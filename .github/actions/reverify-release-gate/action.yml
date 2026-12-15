@@ -1,9 +1,9 @@
 name: Reverify release gate reuse
 description: >-
   Before a tagged Hub or Web deploy, require the selected request's gates for
-  this exact release. A beta deploy must be that main revision or its release
+  this exact release. A beta deploy must be that default-branch revision or its release
   commit. A stable deploy must be the release commit of a verified beta source
-  that main still contains.
+  that the default branch still contains.
 
 inputs:
   component:
@@ -105,14 +105,15 @@ runs:
           const { data: requestRun } = requestResponse;
           if (requestRun.path !== ".github/workflows/production-release-request.yml" ||
               requestRun.event !== "workflow_dispatch" ||
-              requestRun.head_branch !== "main") {
+              !context.payload.repository.default_branch ||
+              requestRun.head_branch !== context.payload.repository.default_branch) {
             core.setFailed(unauthorized);
             return;
           }
-          // A beta request tested either this exact main revision or its
+          // A beta request tested either this exact default-branch revision or its
           // release commit (that revision plus the stamped release version). A
           // stable request tested the release commit of a verified beta's
-          // source, which the request's main revision contains.
+          // source, which the request's default-branch revision contains.
           try {
             require("child_process").execFileSync("node",
               ["scripts/release-commit.mjs", process.env.RELEASE_CHANNEL === "stable" ? "verify-cut" : "verify",

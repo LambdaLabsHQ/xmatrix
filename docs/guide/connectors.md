@@ -95,7 +95,7 @@ Each app's actions are listed in its panel under **Apps** and in the composer. T
 | Stripe | `stripe` | Failed payments, disputes, and subscription changes. Connect with Stripe, or every event of an object from a webhook you create | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute` (read only) |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `api_schema`, `query`, `inspect_url`, sitemaps, properties, verification |
-| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (writes ask by default; [guide](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-calendar.md)) |
+| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (writes ask by default; [guide](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
 | Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status` (ask by default) |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
@@ -173,7 +173,7 @@ One million micros is one unit of the account currency. Average daily budgets
 are not hard spending caps; Google can spend above the average on a day. Native
 ad review/serving is asynchronous. Query before repeating any write whose
 outcome was not confirmed. The complete configuration and stable acceptance
-contract is in the [Google Ads connector documentation](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-ads.md).
+contract is in the [Google Ads connector documentation](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-ads.md).
 
 ## Shipping an app to the App Store
 
@@ -222,7 +222,7 @@ The age rating answers are your statements to Apple about the app, so nothing is
 
 `review_messages` reads the newest review thread, including its thread and message IDs and attachment metadata. Add a thread ID to read an older thread, and a message ID for its longer text. With the saved Web session, `review_attachments` lists files and `review_attachment` returns one signed, expiring download URL; fetch that file without Apple cookies or an API key.
 
-`review_draft` reads an unsent reply and its current digest. `edit_review_draft` creates a draft, or updates/deletes a named draft with its digest. `send_review_draft` sends that exact draft and verifies Apple's resulting message. Drafts remain unsent until that separate action; sending a reply does not resubmit the app. Inspect the thread before retrying an uncertain send. See the [review workflow](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/app-store-connect-review.md) for the command arguments and limits.
+`review_draft` reads an unsent reply and its current digest. `edit_review_draft` creates a draft, or updates/deletes a named draft with its digest. `send_review_draft` sends that exact draft and verifies Apple's resulting message. Drafts remain unsent until that separate action; sending a reply does not resubmit the app. Inspect the thread before retrying an uncertain send. See the [review workflow](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/app-store-connect-review.md) for the command arguments and limits.
 
 ### Uploading files
 

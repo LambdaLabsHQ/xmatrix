@@ -1,14 +1,14 @@
 name: CLI Release Cache
 
-# Maintains warm per-target release kache stores on the default branch (`main`)
+# Maintains warm per-target release kache stores on the default branch (`beta`)
 # for ephemeral GitHub-hosted runners. Production CLI releases run on immutable
 # version tags (`refs/tags/xmatrix-v*`), which can read Actions caches scoped to
-# `main` but cannot read caches written by earlier tags. Because library crates
+# `beta` but cannot read caches written by earlier tags. Because library crates
 # in `packages/cli-rs` keep version 0.0.0, every dependency and unchanged crate
 # hits kache byte-for-byte when `cli-build.yml` stamps a release version.
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
     paths:
       - packages/cli-rs/**
       - .github/workflows/cli-build.yml
@@ -44,7 +44,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
           # Warm both macOS per-target kache stores sequentially on one
-          # `xcode-27` (macOS 27) VM so main pushes do not compete for two Apple Silicon
+          # `xcode-27` (macOS 27) VM so beta pushes do not compete for two Apple Silicon
           # runners simultaneously alongside CLI and iOS releases.
           - part: macos-arm64
             target: aarch64-apple-darwin,x86_64-apple-darwin

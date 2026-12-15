@@ -190,7 +190,7 @@ jobs:
         uses: ./.github/actions/disable-windows-defender
 
       # Hosted CLI releases run on immutable version tags (`refs/tags/xmatrix-v*`),
-      # which restore the warm per-target kache store maintained on `main`
+      # which restore the warm per-target kache store maintained on `beta`
       # (`cli-release-cache.yml`). Library crates stay at 0.0.0 so a release
       # version stamp only recompiles the top-level binary crate.
       - uses: ./.github/actions/cli-release-kache-restore

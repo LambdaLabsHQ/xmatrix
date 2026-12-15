@@ -114,7 +114,7 @@ test("CI and production Web builds restore React Compiler caches only for the cu
   );
   const prodSave = server.jobs.build.steps.find((step) => step.name === "Save the production React Compiler cache");
   assert.ok(prodSave, "server-release.yml saves the production React Compiler cache on main prebuilds");
-  assert.match(prodSave.if, /github\.ref == 'refs\/heads\/main'/u);
+  assert.match(prodSave.if, /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/u);
   assert.match(prodSave.if, /inputs\.target == 'web-prebuild'/u);
   assert.match(prodSave.if, /steps\.web-compiler-cache\.outputs\.cache-hit != 'true'/u);
   assert.equal(prodSave.with.key, prodRestore.with.key);

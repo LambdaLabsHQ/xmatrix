@@ -94,7 +94,7 @@ GitHub 연결은 `repo:` 기능의 기반이기도 합니다. 연결하면 스�
 | Stripe | `stripe` | 결제 실패, 분쟁, 구독 변경 (Stripe 연결 또는 직접 생성한 웹훅의 객체별 모든 이벤트) | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute` (읽기 전용) |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`, 사이트맵, 속성, 인증 |
-| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (쓰기는 기본 승인 필요; [가이드](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-calendar.md)) |
+| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (쓰기는 기본 승인 필요; [가이드](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
 | Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status` (기본 승인 필요) |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
@@ -161,7 +161,7 @@ GitHub 연결은 `repo:` 기능의 기반이기도 합니다. 연결하면 스�
 @googleads:set_campaign_status:1234567890/987654321 {"status":"ENABLED","currencyCode":"USD","expectedDailyBudgetMicros":"1000000"}
 ```
 
-100만 micros는 계정 통화의 1단위입니다. 평균 일일 예산은 엄격한 지출 상한이 아니므로 Google이 특정 날에 평균보다 더 많이 지출할 수 있습니다. 네이티브 광고 심사 및 게재는 비동기로 진행됩니다. 결과가 확실하지 않은 쓰기 작업은 재시도하기 전에 먼저 조회하세요. 전체 구성과 안정화된 승인 계약은 [Google Ads 커넥터 문서](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-ads.md)에서 확인할 수 있습니다.
+100만 micros는 계정 통화의 1단위입니다. 평균 일일 예산은 엄격한 지출 상한이 아니므로 Google이 특정 날에 평균보다 더 많이 지출할 수 있습니다. 네이티브 광고 심사 및 게재는 비동기로 진행됩니다. 결과가 확실하지 않은 쓰기 작업은 재시도하기 전에 먼저 조회하세요. 전체 구성과 안정화된 승인 계약은 [Google Ads 커넥터 문서](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-ads.md)에서 확인할 수 있습니다.
 
 ## App Store에 앱 배포하기
 
@@ -210,7 +210,7 @@ App Store Connect를 연결하면 에이전트가 빌드 업로드부터 스토�
 
 `review_messages`는 최신 심사 스레드의 스레드 ID, 메시지 ID, 첨부 파일 메타데이터를 읽어 옵니다. 이전 스레드는 스레드 ID를, 긴 본문은 메시지 ID를 지정해 조회하세요. 저장된 Web 세션이 있으면 `review_attachments`로 파일 목록을 보고 `review_attachment`로 만료되는 서명된 다운로드 URL을 받아 Apple 쿠키나 API 키 없이 파일을 내려받을 수 있습니다.
 
-`review_draft`는 미전송 답변 초안과 현재 다이제스트를 읽습니다. `edit_review_draft`는 새 초안을 만들거나 다이제스트를 지정해 기존 초안을 수정·삭제합니다. `send_review_draft`는 해당 초안을 전송하고 Apple에 반영된 메시지를 검증합니다. 이 별도 작업을 실행하기 전까지 초안은 전송되지 않으며, 답변을 보낸다고 앱이 자동 재제출되지는 않습니다. 전송 결과가 불확실하면 재시도 전에 스레드를 먼저 확인하세요. 자세한 인자와 제한 사항은 [심사 워크플로 문서](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/app-store-connect-review.md)를 참고하세요.
+`review_draft`는 미전송 답변 초안과 현재 다이제스트를 읽습니다. `edit_review_draft`는 새 초안을 만들거나 다이제스트를 지정해 기존 초안을 수정·삭제합니다. `send_review_draft`는 해당 초안을 전송하고 Apple에 반영된 메시지를 검증합니다. 이 별도 작업을 실행하기 전까지 초안은 전송되지 않으며, 답변을 보낸다고 앱이 자동 재제출되지는 않습니다. 전송 결과가 불확실하면 재시도 전에 스레드를 먼저 확인하세요. 자세한 인자와 제한 사항은 [심사 워크플로 문서](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/app-store-connect-review.md)를 참고하세요.
 
 ### 파일 업로드
 

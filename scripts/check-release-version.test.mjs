@@ -14,7 +14,9 @@ function componentFixture(t, prefix) {
   execFileSync("git", ["init", "--bare", "--quiet", origin], { stdio: "pipe" });
   disableDetachedGitMaintenance(origin);
   repo.git("remote", "add", "origin", origin);
-  repo.git("push", "origin", "main");
+  repo.git("push", "origin", "main:beta");
+  repo.event = path.join(origin, "dispatch.json");
+  writeFileSync(repo.event, JSON.stringify({ repository: { default_branch: "beta" } }));
   return repo;
 }
 
@@ -29,11 +31,19 @@ test("a frozen component finishes after a newer parallel tag without admitting c
   repo.git("push", "origin", "xmatrix-v1.11.2-beta.13");
   repo.git("checkout", "--quiet", "--detach", release);
   const run = (overrides = {}, args = ["scripts/check-release-version.mjs"]) => spawnSync(process.execPath, args, {
-    cwd: repo.root, encoding: "utf8", env: { ...process.env, XMATRIX_RELEASE_BASE_REF: "",
+    cwd: repo.root, encoding: "utf8", env: { ...process.env, XMATRIX_RELEASE_BASE_REF: "", GITHUB_EVENT_PATH: repo.event,
       GITHUB_REF_NAME: tag, GITHUB_SHA: release, ...overrides },
   });
   const finished = run();
   assert.equal(finished.status, 0, finished.stderr);
+  // A stale local branch and a tag of the same name cannot stand in for
+  // the active default branch during migration or recovery.
+  writeFileSync(repo.event, JSON.stringify({ repository: { default_branch: "main" } }));
+  repo.git("push", "origin", "main:refs/tags/main");
+  assert.notEqual(run().status, 0);
+  repo.git("push", "origin", "refs/heads/main:refs/heads/main");
+  const recovered = run();
+  assert.equal(recovered.status, 0, recovered.stderr);
   const newCut = run({}, ["scripts/version.mjs", "check-release-order", "--require-new-version"]);
   assert.notEqual(newCut.status, 0, "new release cuts still reject a version below the latest tag");
   assert.match(newCut.stderr, /downgrade detected/u);
@@ -74,7 +84,7 @@ test("a multi-wave stable tag verifies cleanly even after newer betas exist, whi
   const run = (overrides = {}, args = ["scripts/check-release-version.mjs"]) => spawnSync(process.execPath, args, {
     cwd: repo.root, encoding: "utf8", env: {
       ...process.env,
-      XMATRIX_RELEASE_BASE_REF: "",
+      XMATRIX_RELEASE_BASE_REF: "", GITHUB_EVENT_PATH: repo.event,
       XMATRIX_LAST_PRODUCTION_VERSION: "2.0.1-beta.1",
       XMATRIX_LAST_STABLE_VERSION: "2.0.0",
       GITHUB_REF_NAME: wave2Tag,

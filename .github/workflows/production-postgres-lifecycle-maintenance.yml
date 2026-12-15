@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       broker_run_id:
-        description: Authorized main-ref broker run
+        description: Authorized default-branch broker run
         required: true
         type: string
       dry_run:
@@ -83,18 +83,19 @@ jobs:
             const tagObject = (await github.rest.git.getTag({
               ...context.repo, tag_sha: tagRef.sha,
             })).data.object;
-            const mainSha = (await github.rest.git.getRef({
-              ...context.repo, ref: "heads/main",
+            const defaultBranch = context.payload.repository.default_branch;
+            const defaultSha = (await github.rest.git.getRef({
+              ...context.repo, ref: `heads/${defaultBranch}`,
             })).data.object.sha;
             const comparison = await github.rest.repos.compareCommitsWithBasehead({
-              ...context.repo, basehead: `${broker.head_sha}...${mainSha}`,
+              ...context.repo, basehead: `${broker.head_sha}...${defaultSha}`,
             });
             requireLifecycleExecutionAuthority({
-              broker, productionRuns, sameTagRuns, tag, tagCommitSha: tagObject.sha,
+              broker, defaultBranch, productionRuns, sameTagRuns, tag, tagCommitSha: tagObject.sha,
               currentRunId: context.runId, currentDisplayTitle: currentRun?.display_title,
               currentSha: context.sha,
               dryRun: process.env.DRY_RUN, maxRows: process.env.MAX_ROWS,
-              brokerIsInMain: comparison.data.status === "identical" || comparison.data.status === "ahead",
+              brokerIsInDefaultBranch: comparison.data.status === "identical" || comparison.data.status === "ahead",
             });
             core.setOutput("maintenance_sha", context.sha);
       # Persistent self-hosted runners can keep sparse-checkout state from a

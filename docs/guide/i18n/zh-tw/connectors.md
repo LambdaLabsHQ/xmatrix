@@ -94,7 +94,7 @@ GitHub 支援的類型包括 `issues`、`pulls`、`comments`、`reviews`、`comm
 | Stripe | `stripe` | 付款失敗、爭議款項與訂閱異動。可透過 Connect with Stripe 連線，或自建 Webhook 接收物件所有事件 | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute`（唯讀） |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`、`create_doc`、`append_doc`、`read_sheet`、`update_sheet`、`create_sheet`、`list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`、`inspect_url`、sitemaps、資源屬性、驗證 |
-| Google Calendar | `googlecalendar` | | `list_calendars`、`list_events`、`get_event`、`freebusy`、`create_event`、`update_event`、`delete_event`（寫入操作預設先詢問；詳見[指南](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-calendar.md)） |
+| Google Calendar | `googlecalendar` | | `list_calendars`、`list_events`、`get_event`、`freebusy`、`create_event`、`update_event`、`delete_event`（寫入操作預設先詢問；詳見[指南](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)） |
 | Google Analytics | `googleanalytics` | | `list_properties`、`report`、`api_schema`、`api_read` |
 | Google Ads | `googleads` | | `list_accounts`、`read_account`、`query`、`validate_mutations`；`mutate`、`set_campaign_status`（預設先詢問） |
 | Google Play Console | `googleplay` | | `list_apps`、`tracks`、`release`、`base_plans`、`base_plan`、`one_time_product`、`api_operations`、`api_schema`、`api_read`、`api_plan`、`api_write`、`api_upload` |
@@ -161,7 +161,7 @@ GitHub 支援的類型包括 `issues`、`pulls`、`comments`、`reviews`、`comm
 @googleads:set_campaign_status:1234567890/987654321 {"status":"ENABLED","currencyCode":"USD","expectedDailyBudgetMicros":"1000000"}
 ```
 
-一百萬 micros 等於該帳戶幣別的 1 元。平均每日預算並非絕對花費上限，Google 單日實際花費可能會超過平均值。原生廣告審查與投放屬於非同步流程；若某次寫入結果尚未確認，重試前請先查詢最新狀態。完整設定與驗收規格請參閱 [Google Ads 連接器文件](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/google-ads.md)。
+一百萬 micros 等於該帳戶幣別的 1 元。平均每日預算並非絕對花費上限，Google 單日實際花費可能會超過平均值。原生廣告審查與投放屬於非同步流程；若某次寫入結果尚未確認，重試前請先查詢最新狀態。完整設定與驗收規格請參閱 [Google Ads 連接器文件](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-ads.md)。
 
 ## 將應用程式上架至 App Store
 
@@ -210,7 +210,7 @@ GitHub 支援的類型包括 `issues`、`pulls`、`comments`、`reviews`、`comm
 
 `review_messages` 會讀取最新的審查討論串，包含討論串 ID、訊息 ID 與附件中繼資料。加上討論串 ID 可查詢較舊的討論串，加上訊息 ID 則可讀取完整長文。搭配已儲存的 Web 工作階段，`review_attachments` 會列出附件清單，而 `review_attachment` 會回傳一組有時效的簽章下載網址，不需 Apple Cookie 或 API 金鑰即可直接下載檔案。
 
-`review_draft` 用來讀取尚未送出的草稿與其摘要值（digest）。`edit_review_draft` 可建立新草稿，或搭配摘要值更新／刪除既有草稿。`send_review_draft` 會送出該份確切草稿並確認 Apple 端已成立該則訊息。在執行送出動作前，草稿都不會寄出；送出回覆本身也不會重新送審應用程式。若送出狀態不明確，重試前請先檢查討論串內容。完整指令參數與限制請參閱 [App Review 回覆流程文件](https://github.com/LambdaLabsHQ/xmatrix/blob/main/docs/connectors/app-store-connect-review.md)。
+`review_draft` 用來讀取尚未送出的草稿與其摘要值（digest）。`edit_review_draft` 可建立新草稿，或搭配摘要值更新／刪除既有草稿。`send_review_draft` 會送出該份確切草稿並確認 Apple 端已成立該則訊息。在執行送出動作前，草稿都不會寄出；送出回覆本身也不會重新送審應用程式。若送出狀態不明確，重試前請先檢查討論串內容。完整指令參數與限制請參閱 [App Review 回覆流程文件](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/app-store-connect-review.md)。
 
 ### 上傳檔案
 

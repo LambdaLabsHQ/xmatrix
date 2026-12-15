@@ -65,10 +65,11 @@ test("verifyCiLedgerForScope fails closed when any required ledger proof is miss
 });
 
 test("serverBetaTagMessage and buildServerBetaReceipt satisfy release-train and R2 receipt contracts", () => {
-  const msg = serverBetaTagMessage({ tag: "xmatrix-v4.16.1-beta.422", scope: ["hub", "web"], sha: SHA, runId: 999 });
+  const msg = serverBetaTagMessage({ tag: "xmatrix-v4.16.1-beta.422", scope: ["hub", "web"], sha: SHA, runId: 999, requestRef: "refs/heads/beta" });
   assert.match(msg, /^scope: hub,web$/mu);
   assert.match(msg, new RegExp(`^source: ${SHA}$`, "mu"));
   assert.match(msg, /^channel: beta$/mu);
+  assert.match(msg, /^request_ref: refs\/heads\/beta$/mu);
   assert.match(msg, /^workflow: deploy-server-beta\.yml$/mu);
   assert.match(msg, /^run: 999$/mu);
 

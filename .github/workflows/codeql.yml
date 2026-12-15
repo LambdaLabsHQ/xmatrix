@@ -1,12 +1,12 @@
 name: CodeQL
 
 # Code scanning, apart from the release train. CodeQL's security-extended
-# queries file code scanning alerts on main; they are findings to work
+# queries file code scanning alerts on beta; they are findings to work
 # through, not a verdict on a release, so no train waits for them. Each push
-# to main scans what every beta ships: Hub, Web and Desktop JavaScript and
+# to beta scans what every beta ships: Hub, Web and Desktop JavaScript and
 # TypeScript, and the workflows. A daily run, or one dispatched by hand, scans every
 # language, Rust, Kotlin and Swift included. A scan that has started
-# finishes; while it runs, GitHub keeps only the newest waiting push, so main
+# finishes; while it runs, GitHub keeps only the newest waiting push, so beta
 # is scanned as often as a scan takes. Cancelling the running scan for each
 # push left none finishing while merges arrived every few minutes. Test code never ships, so it
 # is not scanned. The JavaScript and TypeScript analysis runs as two halves
@@ -17,7 +17,7 @@ name: CodeQL
 # setup must stay disabled: it refuses a workflow's upload while it is on.
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:

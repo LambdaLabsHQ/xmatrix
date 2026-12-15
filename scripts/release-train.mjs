@@ -498,6 +498,7 @@ export function localTagRecord(root, tag) {
     commit: git(root, ["rev-parse", `refs/tags/${tag}^{commit}`]),
     scope: (field("scope") ?? "").split(",").filter(Boolean),
     source: field("source"),
+    requestRef: field("request_ref"),
     channel: field("channel"),
     workflow: field("workflow"),
     run: field("run"),
@@ -612,7 +613,9 @@ function stableBaseline(tagNames) {
  * Release that shipped every component asked for, and its source must contain
  * the last stable's source, so no component's stable ever moves back.
  */
-export async function checkStable(root, { candidate, bump, scope, sha, iosReleaseType, baseline }, { tagNames, mainSha, productionState }) {
+export async function checkStable(root, { candidate, bump, scope, sha, iosReleaseType, baseline },
+  { tagNames, mainSha, productionState, requestRef }) {
+  if (!["refs/heads/main", "refs/heads/beta"].includes(requestRef)) throw new Error("Missing or invalid development ref");
   const resolvedIosReleaseType = normalizeIosReleaseType(iosReleaseType, scope);
   if (!isBetaTag(candidate) || !tagNames.includes(candidate)) {
     throw new Error(`${candidate} is not a published beta tag`);
@@ -624,6 +627,11 @@ export async function checkStable(root, { candidate, bump, scope, sha, iosReleas
     }
   }
   const record = tagRecord(root, candidate);
+  // A stable rebuild executes the candidate's own workflows. Older tags
+  // predate request_ref and require the original main-only checks.
+  if ((record.requestRef ?? "refs/heads/main") !== requestRef) {
+    throw new Error(`${candidate} was verified on a different development branch. Verify a fresh beta from ${requestRef}`);
+  }
   if (sha && record.commit !== sha) throw new Error(`${candidate} no longer points at ${sha}`);
   let state;
   try {
@@ -764,7 +772,7 @@ async function plan(root) {
     let stable;
     try {
       stable = await checkStable(root, { ...intent.stable, scope: intent.scope, sha: intent.sha },
-        { tagNames, mainSha: trainSha, productionState });
+        { tagNames, mainSha: trainSha, productionState, requestRef: process.env.GITHUB_REF });
     } catch (error) {
       // An intent was checked before it was recorded. Temporary absence of
       // that proof is not a new decision to discard it or ship a beta instead.
@@ -834,7 +842,7 @@ async function intent(root, { runId, channel, components, candidate, bump, iosRe
     bump, candidate, iosReleaseType: resolvedIosReleaseType, baseline: stableBaseline(tagNames),
   });
   const stable = await checkStable(root, { candidate, bump, scope, iosReleaseType: resolvedIosReleaseType }, {
-    tagNames, mainSha, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN, root),
+    tagNames, mainSha, requestRef: process.env.GITHUB_REF, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN, root),
   });
   console.log(`${candidate} can ship as stable ${stable.tag} (${scope.join(",")}, wave=${stable.wave}, ios_release_type=${stable.iosReleaseType}) from ${stable.sourceSha}.`);
   output("ref", ref);

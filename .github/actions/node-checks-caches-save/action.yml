@@ -51,11 +51,11 @@ runs:
       shell: bash
       run: node apps/chrome-extension/scripts/build-app-cache.mjs check-dirty --before "${{ inputs.chrome-extension-fingerprint }}" --github-output
     - name: Trim the Chrome extension React Compiler cache
-      if: runner.environment == 'github-hosted' && inputs.chrome-extension-cache-hit != 'true' && steps.chrome-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || steps.chrome-dirty.outputs.dirty == 'true' || !startsWith(inputs.chrome-extension-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
+      if: runner.environment == 'github-hosted' && inputs.chrome-extension-cache-hit != 'true' && steps.chrome-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || steps.chrome-dirty.outputs.dirty == 'true' || !startsWith(inputs.chrome-extension-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
       shell: bash
       run: node apps/chrome-extension/scripts/build-app-cache.mjs prune --max-mb 32
     - name: Save the Chrome extension React Compiler cache
-      if: runner.environment == 'github-hosted' && inputs.chrome-extension-cache-hit != 'true' && steps.chrome-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || steps.chrome-dirty.outputs.dirty == 'true' || !startsWith(inputs.chrome-extension-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
+      if: runner.environment == 'github-hosted' && inputs.chrome-extension-cache-hit != 'true' && steps.chrome-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || steps.chrome-dirty.outputs.dirty == 'true' || !startsWith(inputs.chrome-extension-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
       uses: actions/cache/save@v6
       with:
         path: ~/.cache/xmatrix/chrome-extension-build-app
@@ -66,11 +66,11 @@ runs:
       shell: bash
       run: node scripts/turbo-cache.mjs check-dirty --before "${{ inputs.turbo-fingerprint }}" --github-output
     - name: Trim the Turbo cache
-      if: runner.environment == 'github-hosted' && inputs.turbo-cache-hit != 'true' && steps.turbo-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || steps.turbo-dirty.outputs.dirty == 'true' || !startsWith(inputs.turbo-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
+      if: runner.environment == 'github-hosted' && inputs.turbo-cache-hit != 'true' && steps.turbo-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || steps.turbo-dirty.outputs.dirty == 'true' || !startsWith(inputs.turbo-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
       shell: bash
       run: node scripts/turbo-cache.mjs prune --max-mb 64
     - name: Save the Turbo cache
-      if: runner.environment == 'github-hosted' && inputs.turbo-cache-hit != 'true' && steps.turbo-dirty.outputs.fingerprint != 'empty' && (github.ref == 'refs/heads/main' || steps.turbo-dirty.outputs.dirty == 'true' || !startsWith(inputs.turbo-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
+      if: runner.environment == 'github-hosted' && inputs.turbo-cache-hit != 'true' && steps.turbo-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || steps.turbo-dirty.outputs.dirty == 'true' || !startsWith(inputs.turbo-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
       uses: actions/cache/save@v6
       with:
         path: ~/.cache/xmatrix/turbo

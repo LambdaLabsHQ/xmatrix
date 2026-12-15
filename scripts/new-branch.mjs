@@ -4,9 +4,9 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 /**
- * Create a branch on `LambdaLabsHQ/xmatrix` directly at the current `main`
+ * Create a branch on `LambdaLabsHQ/xmatrix` directly at the current default branch
  * commit via the `xmatrix-branch-creator` GitHub App, avoiding GitHub Actions
- * queue wait while keeping the `branches-from-main-only` ruleset enforced for
+ * queue wait while keeping the branch creation ruleset enforced for
  * all ordinary pushes.
  *
  * Usage:
@@ -48,7 +48,7 @@ export function validateBranchName(name, checkRefFormat = defaultCheckRefFormat)
   if (
     !trimmed
     || trimmed !== name
-    || trimmed === "main"
+    || ["main", "beta", "stable"].includes(trimmed)
     || trimmed.startsWith("refs/")
     || trimmed.startsWith(HANDOFF_BRANCH_PREFIX)
     || !checkRefFormat(trimmed)
@@ -107,7 +107,7 @@ function formatApiError(step, result) {
   return new Error(`GitHub API failed during ${step} (HTTP ${result.status}): ${detail}`);
 }
 
-export async function createBranchAtMain({
+export async function createBranchAtDefault({
   name,
   repository = DEFAULT_REPOSITORY,
   appId = DEFAULT_APP_ID,
@@ -140,10 +140,15 @@ export async function createBranchAtMain({
   }
   const token = tokenRes.json.token;
 
-  const mainCommit = await githubJson(fetchImpl, `${base}/repos/${owner}/${repo}/commits/main`, { token });
-  const sha = mainCommit.json?.sha;
-  if (!mainCommit.ok || typeof sha !== "string" || !sha) {
-    throw formatApiError("main commit lookup", mainCommit);
+  const repoUrl = `${base}/repos/${owner}/${repo}`;
+  const info = await githubJson(fetchImpl, repoUrl, { token });
+  if (!info.ok) throw formatApiError("repository lookup", info);
+  const defaultBranch = info.json?.default_branch;
+  if (!["main", "beta"].includes(defaultBranch)) throw new Error("Unexpected development branch");
+  const tip = await githubJson(fetchImpl, `${repoUrl}/git/ref/heads/${defaultBranch}`, { token });
+  const sha = tip.json?.object?.sha;
+  if (!tip.ok || !/^[0-9a-f]{40}$/u.test(sha ?? "")) {
+    throw formatApiError("default branch lookup", tip);
   }
 
   const created = await githubJson(fetchImpl, `${base}/repos/${owner}/${repo}/git/refs`, {
@@ -159,10 +164,10 @@ export async function createBranchAtMain({
     const existing = await githubJson(fetchImpl, `${base}/repos/${owner}/${repo}/git/ref/heads/${encodeRefPath(branch)}`, { token });
     const existingSha = existing.json?.object?.sha;
     if (existing.ok && existingSha === sha) {
-      return { status: "already_at_main", branch, sha };
+      return { status: "already_at_default", branch, sha };
     }
     if (existing.ok && typeof existingSha === "string") {
-      throw new Error(`${branch} already exists at ${existingSha}, not at main ${sha}; choose another name`);
+      throw new Error(`${branch} already exists at ${existingSha}, not at ${defaultBranch} ${sha}; choose another name`);
     }
   }
 
@@ -192,7 +197,7 @@ export function parseArgs(argv) {
 
 async function runCli() {
   const { name, repository } = parseArgs(process.argv.slice(2));
-  const result = await createBranchAtMain({
+  const result = await createBranchAtDefault({
     name,
     repository,
     appId: process.env.XMATRIX_BRANCH_CREATOR_APP_ID || DEFAULT_APP_ID,
@@ -201,7 +206,7 @@ async function runCli() {
   if (result.status === "created") {
     console.log(`created ${result.branch} at ${result.sha}`);
   } else {
-    console.log(`${result.branch} already exists at main ${result.sha}`);
+    console.log(`${result.branch} already exists at the default branch tip ${result.sha}`);
   }
   console.log(`next: git fetch origin ${result.branch} && git switch ${result.branch}`);
 }

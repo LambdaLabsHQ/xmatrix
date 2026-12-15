@@ -28,11 +28,11 @@ concurrency:
 
 jobs:
   dispatch:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-us-release"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
-      # Main's selection policy only. This job still receives no production credentials.
+      # Default branch selection policy only. This job still receives no production credentials.
       - uses: actions/checkout@v6
         with:
           persist-credentials: false

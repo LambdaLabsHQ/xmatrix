@@ -16,7 +16,7 @@ runs:
   using: composite
   steps:
     - name: Trim and stop the kache cache writer
-      if: runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && inputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
+      if: runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && inputs.cache-hit != 'true' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || !startsWith(inputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
       shell: bash
       env:
         KACHE_MAX_SIZE: 640MiB
@@ -25,7 +25,7 @@ runs:
         "$RUSTC_WRAPPER" gc
         bash "${{ github.action_path }}/../../scripts/stop-kache-daemon.sh"
     - name: Save the kache store
-      if: runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && inputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
+      if: runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && inputs.cache-hit != 'true' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || !startsWith(inputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
       uses: actions/cache/save@v6
       with:
         path: |
