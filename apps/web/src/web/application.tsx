@@ -61,6 +61,15 @@ const router = createRouter({
   defaultPreload: false,
 });
 
+// createRoot commits the providers before the lazy route is available. Keep
+// the server frame outside that root until the first route (or error) commits.
+if (document.getElementById("startup-frame")) {
+  const unsubscribe = router.subscribe("onRendered", () => {
+    document.getElementById("startup-frame")?.remove();
+    unsubscribe();
+  });
+}
+
 // Preserve the native bridge and the active AuthProvider across sign-in.
 // Public documents and provider handoffs still require a document navigation.
 function navigate(href: string, replace: boolean) {

@@ -28,8 +28,14 @@ function entry(key) {
   };
 }
 
+// The workspace route is lazy so login and OAuth screens never pay for it.
+// On /app the browser already knows the route at HTML parse time. Fetch its
+// static graph alongside the bootstrap instead of waiting for router startup.
+const layout = entry("src/app/(en)/workspace/layout.tsx");
+const workspace = entry("src/web/main.tsx");
 const entries = {
-  workspace: entry("src/web/main.tsx"),
+  workspace,
+  appPreload: [layout.js, ...layout.preload].filter(file => !workspace.preload.includes(file)),
   reader: entry("src/web/reader-client.tsx"),
 };
 

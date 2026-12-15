@@ -14,7 +14,7 @@ await dev({
   devToolbar: { enabled: false },
   vite: {
     define: {
-      __WEB_ENTRIES__: JSON.stringify({ workspace: entry("/src/web/main.tsx"), reader: entry("/src/web/reader-client.tsx") }),
+      __WEB_ENTRIES__: JSON.stringify({ appPreload: [], workspace: entry("/src/web/main.tsx"), reader: entry("/src/web/reader-client.tsx") }),
       __WEB_DIGEST__: '"development"',
       __STARTUP_FRAME__: '""',
     },

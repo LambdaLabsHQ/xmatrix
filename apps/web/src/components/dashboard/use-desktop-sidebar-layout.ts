@@ -19,7 +19,7 @@ import { clampDesktopSidebarWidth, readStoredDesktopSidebarWidth } from "./works
 
 /** The desktop channel sidebar's width: stored per device, dragged or keyed. */
 export function useDesktopSidebarLayout() {
-  const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX);
+  const [desktopSidebarWidth, setDesktopSidebarWidth] = useState(readStoredDesktopSidebarWidth);
 
   const [resizingDesktopSidebar, setResizingDesktopSidebar] = useState(false);
 
@@ -27,10 +27,6 @@ export function useDesktopSidebarLayout() {
     startX: number;
     startWidth: number;
   } | null>(null);
-
-  useEffect(() => {
-    setDesktopSidebarWidth(readStoredDesktopSidebarWidth());
-  }, []);
 
   const updateDesktopSidebarWidth = useCallback((value: number | ((current: number) => number)) => {
     setDesktopSidebarWidth((current) => {
