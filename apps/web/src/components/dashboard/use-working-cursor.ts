@@ -435,8 +435,8 @@ export function useWorkingCursorViewportPartition(
   // W3C observe callback even when scrollRoot's dimensions did not change).
   useEffect(() => {
     if (!scrollRoot || !hasRelevantCursors) return;
-    const onScroll = () => scrollScheduleRef.current?.();
-    scrollRoot.addEventListener("scroll", onScroll, { passive: true });
+    const scheduleMeasure = () => scrollScheduleRef.current?.();
+    scrollRoot.addEventListener("scroll", scheduleMeasure, { passive: true });
     let lastWidth = Math.round(scrollRoot.clientWidth);
     let lastHeight = Math.round(scrollRoot.clientHeight);
     const observer = typeof ResizeObserver === "function"
@@ -451,8 +451,16 @@ export function useWorkingCursorViewportPartition(
         })
       : null;
     observer?.observe(scrollRoot);
+    // A comment fold moves the caret without scrolling, resizing the viewport
+    // or receiving another presence frame. Read its new position after layout.
+    const folds = new MutationObserver(scheduleMeasure);
+    folds.observe(scrollRoot, {
+      subtree: true,
+      attributeFilter: ["data-comment-body-clamped", "data-hidden-count"],
+    });
     return () => {
-      scrollRoot.removeEventListener("scroll", onScroll);
+      folds.disconnect();
+      scrollRoot.removeEventListener("scroll", scheduleMeasure);
       observer?.disconnect();
     };
   }, [scrollRoot, hasRelevantCursors]);

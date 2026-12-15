@@ -84,10 +84,12 @@ export function CollapsibleCommentBody({
   children,
   className = "",
   contentKey,
+  cursors,
 }: {
   readonly children: ReactNode;
   readonly className?: string;
   readonly contentKey?: string | number;
+  readonly cursors?: ReactNode;
 }) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -107,17 +109,21 @@ export function CollapsibleCommentBody({
     return () => observer.disconnect();
   }, [expanded, contentKey]);
 
+  // Keep the caret outside the measured text. A clipped descendant still has
+  // its unfolded coordinates and adding a cursor line can itself trigger a fold.
+  const clamped = !expanded && overflows;
   return (
     <div className={className}>
       <div className="relative">
         <div
           ref={contentRef}
-          data-comment-body-clamped={!expanded && overflows ? "true" : "false"}
+          data-comment-body-clamped={clamped ? "true" : "false"}
           className={expanded ? undefined : "max-h-[6.4em] overflow-hidden"}
         >
           {children}
         </div>
-        {!expanded && overflows && (
+        {!clamped && cursors}
+        {clamped && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-card via-card/75 to-transparent"
@@ -137,6 +143,7 @@ export function CollapsibleCommentBody({
           <span>{expanded ? "收起" : "展开全文"}</span>
         </button>
       )}
+      {clamped && cursors && <span className="ml-2">{cursors}</span>}
     </div>
   );
 }
