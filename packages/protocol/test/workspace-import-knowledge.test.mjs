@@ -56,9 +56,9 @@ test("obsidian keeps hierarchy, wikilinks, embeds, and duplicate titles", () => 
   const plan = parsed.pages.find((p) => p.title === "Plan");
   assert.ok(plan);
   assert.equal(plan.sourceKey, "obsidian:Vault/Projects/Plan.md");
-  assert.match(plan.rawBody, /\[Daily\]\(Vault\/Daily\.md\)/u);
-  assert.match(plan.rawBody, /\[other\]\(Vault\/Notes\/Daily\.md\)/u);
-  assert.match(plan.rawBody, /!\[shot\.png\]\(Vault\/shot\.png\)/u);
+  assert.match(plan.rawBody, /\[Daily\]\(\.\.\/Daily\.md\)/u);
+  assert.match(plan.rawBody, /\[other\]\(\.\.\/Notes\/Daily\.md\)/u);
+  assert.match(plan.rawBody, /!\[shot\.png\]\(\.\.\/shot\.png\)/u);
   assert.match(plan.rawBody, /\[spec\.pdf\]\(spec\.pdf\)/u);
   assert.ok(parsed.pages.some((p) => p.sourceKind === "folder" && p.title === "Projects"));
   assert.ok(plan.aliasPaths.includes("vault/projects/plan.md"));
@@ -89,7 +89,34 @@ test("evernote restores checklists, duplicate titles, and md5-matched binaries",
   const bin = [...(parsed.extractedBinaries?.values() ?? [])][0];
   assert.ok(bin);
   assert.deepEqual([...bin], [...png]);
-  assert.match(first.rawBody, /!\[pic\.png\]\(evernote\/Shop\/pic\.png\)/u);
+  assert.match(first.rawBody, /!\[pic\.png\]\([0-9a-f]{12}\/pic\.png\)/u);
+  assert.equal([...parsed.extractedBinaries.keys()][0]?.includes("Books/"), false);
+});
+
+test("outer folder links stay relative and evernote hashes do not collide", () => {
+  const parsed = parseObsidianExport([
+    { path: "Vault/Home.md", text: "[[研发/计划#周一|Roadmap]] ![[shot.png]] ![[spec.pdf]]" },
+    { path: "Vault/研发/计划.md", text: "[[Home]]" },
+    { path: "Vault/shot.png", bytes: new Uint8Array([1]) },
+    { path: "Vault/spec.pdf", bytes: new Uint8Array([2]) },
+  ]);
+  const home = parsed.pages.find((page) => page.exportPath === "Vault/Home.md");
+  assert.match(home.rawBody, /\[Roadmap\]\(研发\/计划\.md#周一\)/u);
+  assert.match(home.rawBody, /!\[shot\.png\]\(shot\.png\)/u);
+  assert.match(home.rawBody, /\[spec\.pdf\]\(spec\.pdf\)/u);
+  assert.doesNotMatch(home.rawBody, /Vault\/Vault/u);
+  const back = parsed.pages.find((page) => page.exportPath === "Vault/研发/计划.md");
+  assert.match(back.rawBody, /\[Home\]\(\.\.\/Home\.md\)/u);
+
+  const pngA = Uint8Array.from([1, 2, 3]);
+  const pngB = Uint8Array.from([4, 5, 6]);
+  const note = (bytes) => `<note><title>Ideas</title><content><![CDATA[<en-note><en-media type="image/png" hash="${createHash("md5").update(bytes).digest("hex")}"/></en-note>]]></content><resource><data>${Buffer.from(bytes).toString("base64")}</data><mime>image/png</mime><resource-attributes><file-name>photo.png</file-name></resource-attributes></resource></note>`;
+  const evernote = parseEvernoteExport([{ path: "Books/Journal.enex", text: `<en-export>${note(pngA)}${note(pngB)}</en-export>` }]);
+  const hrefs = evernote.pages.map((page) => page.rawBody.match(/!\[[^\]]*\]\(([^)]+)\)/u)?.[1]);
+  assert.equal(hrefs[0] === hrefs[1], false);
+  assert.ok(hrefs.every((href) => href && !href.startsWith("Books/")));
+  assert.equal(evernote.extractedBinaries.size, 2);
+  assert.ok([...evernote.extractedBinaries.keys()].every((key) => key.startsWith("Books/") && !key.includes("Books/Books")));
 });
 
 test("docx xml and generic folder keep links, media, csv, and same titles", () => {
@@ -113,19 +140,28 @@ test("docx xml and generic folder keep links, media, csv, and same titles", () =
   assert.match(md, /\[Site\]\(https:\/\/example\.com\)/u);
   assert.match(md, /!\[pic\.png\]\(word\/media\/pic\.png\)/u);
   assert.match(md, /- item/u);
-  assert.match(md, /\| A \| B \|/u);
+  assert.match(md, /\| A \| B \|\n\| --- \| --- \|\n\| 1 \| 2 \|/u);
+  const placed = parseDocxXmlToMarkdown({
+    documentXml: `<w:document><w:body><w:p><w:r><w:drawing><a:blip r:embed="rId3"/></w:drawing></w:r></w:p></w:body></w:document>`,
+    relsXml: `<Relationship Id="rId3" Target="media/pic.png"/>`,
+    mediaPrefix: "word",
+    pageDir: "Team",
+    mediaPaths: new Set(["Team/Delivery__media/pic.png"]),
+  });
+  assert.match(placed, /!\[pic\.png\]\(Delivery__media\/pic\.png\)/u);
+  assert.doesNotMatch(placed, /Team\/Team/u);
 
   const parsed = parseGenericDocsExport([
     { path: "notes/A.md", text: "See [[B]]" },
     { path: "notes/B.md", text: "---\ntitle: B\n---\nbody" },
     { path: "other/B.md", text: "second" },
-    { path: "sheet.csv", text: "H1,H2\n1,2" },
+    { path: "sheet.csv", text: "H1,H2\n\"Build, ship\",\"line1\nline2\"" },
     { path: "page.html", text: "<h1>Page</h1><p>Hi <b>there</b></p>" },
   ]);
   assert.equal(parsed.sourceId, "docs");
   const bPages = parsed.pages.filter((p) => p.title.startsWith("B"));
   assert.equal(bPages.length, 2);
-  assert.match(parsed.pages.find((p) => p.exportPath === "notes/A.md").rawBody, /\[B\]\(notes\/B\.md|other\/B\.md\)/u);
-  assert.match(parsed.pages.find((p) => p.exportPath === "sheet.csv").rawBody, /\| H1 \| H2 \|/u);
+  assert.match(parsed.pages.find((p) => p.exportPath === "notes/A.md").rawBody, /\[B\]\(B\.md\)/u);
+  assert.match(parsed.pages.find((p) => p.exportPath === "sheet.csv").rawBody, /\| Build, ship \| line1<br>line2 \|/u);
   assert.equal(parsed.pages.find((p) => p.exportPath === "page.html").title, "Page");
 });

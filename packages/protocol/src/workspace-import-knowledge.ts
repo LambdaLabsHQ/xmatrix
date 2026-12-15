@@ -1,4 +1,4 @@
-import type { ParsedNotionExportPage } from "./notion-migration.js";
+import { parseCsvRows, type ParsedNotionExportPage } from "./notion-migration.js";
 import type { ParsedWorkspaceImport, WorkspaceImportRawFile } from "./workspace-import-types.js";
 
 const SKIP_DIR = new Set([".obsidian", ".trash", ".git", "__MACOSX", "node_modules"]);
@@ -236,20 +236,39 @@ function resolveBySuffix(index: ReadonlyMap<string, string>, key: string): strin
   return best;
 }
 
-function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>): string {
-  return body.replace(/!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/gu, (full, target: string, alias?: string) => {
+function dirnameOf(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index < 0 ? "" : path.slice(0, index);
+}
+
+function relativeTo(fromDir: string, targetPath: string): string {
+  const from = fromDir ? fromDir.split("/") : [];
+  const to = targetPath.split("/").filter(Boolean);
+  let shared = 0;
+  while (shared < from.length && shared < to.length && from[shared] === to[shared]) shared += 1;
+  const rel = [...from.slice(shared).map(() => ".."), ...to.slice(shared)].join("/");
+  return rel || ".";
+}
+
+function rewriteWikilinks(body: string, noteByStem: ReadonlyMap<string, string>, fromFile: string): string {
+  const fromDir = dirnameOf(fromFile);
+  return body.replace(/!?\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/gu, (full, target: string, heading?: string, alias?: string) => {
     const raw = target.trim().replaceAll("\\", "/");
     const isEmbed = full.startsWith("!");
     const sized = isEmbed && alias != null && /^\d+$/u.test(alias.trim());
     const fileLabel = raw.split("/").at(-1) ?? raw;
     const label = (sized ? fileLabel : alias?.trim() || fileLabel).trim();
     const key = raw.toLowerCase();
-    const resolved = noteByStem.get(key) ?? resolveBySuffix(noteByStem, key) ?? (raw.includes("/") ? raw : noteByStem.get(stemTitle(key).toLowerCase()) ?? raw);
+    const absolute = noteByStem.get(key)
+      ?? resolveBySuffix(noteByStem, key)
+      ?? (raw.includes("/") ? undefined : noteByStem.get(stemTitle(key).toLowerCase()));
+    const path = absolute ? relativeTo(fromDir, absolute) : raw;
+    const anchor = heading?.trim() ? `#${heading.trim().replaceAll(" ", "%20")}` : "";
     if (isEmbed) {
       const image = /\.(png|jpe?g|gif|webp|svg)$/iu.test(raw);
-      return image ? `![${label}](${resolved})` : `[${label}](${resolved})`;
+      return image ? `![${label}](${path}${anchor})` : `[${label}](${path}${anchor})`;
     }
-    return `[${label}](${resolved})`;
+    return `[${label}](${path}${anchor})`;
   });
 }
 
@@ -314,7 +333,7 @@ export function parseObsidianExport(
       parentSourceKey: parent,
       exportPath: note.path,
       title,
-      rawBody: rewriteWikilinks(fm.body, noteByStem).trim(),
+      rawBody: rewriteWikilinks(fm.body, noteByStem, note.path).trim(),
       sourceKind: "page",
       aliasPaths: [note.path, note.path.replace(/\.(md|markdown)$/iu, "")],
     });
@@ -443,7 +462,7 @@ export function parseEvernoteExport(
         const hash = md5(bytes);
         const mime = tagText(resource, "mime") ?? "application/octet-stream";
         const fileName = tagText(resource, "file-name") || `resource-${index + 1}`;
-        const path = `evernote/${titleRaw}/${fileName}`.replaceAll(" ", "-");
+        const path = posix(`${dirnameOf(file.path)}/${hash.slice(0, 12)}/${fileName}`);
         binaries.set(path, bytes);
         assets.push(path);
         byHash.set(hash, { path, mime });
@@ -454,7 +473,8 @@ export function parseEvernoteExport(
         if (!found) return "";
         const image = found.mime.startsWith("image/");
         const name = found.path.split("/").pop() ?? "file";
-        return image ? `![${name}](${found.path})` : `[${name}](${found.path})`;
+        const href = relativeTo(dirnameOf(file.path), found.path);
+        return image ? `![${name}](${href})` : `[${name}](${href})`;
       });
       body = htmlToMarkdown(body);
       if (tags.length) body = `${body}\n\nTags: ${tags.join(", ")}`.trim();
@@ -482,7 +502,9 @@ export function parseDocxXmlToMarkdown(input: {
   documentXml: string;
   relsXml?: string;
   mediaPrefix?: string;
-  mediaPaths?: readonly string[];
+  /** Directory of the `.docx` page. Image links are relative to this directory. */
+  pageDir?: string;
+  mediaPaths?: ReadonlySet<string> | readonly string[];
 }): string {
   const rels = new Map<string, string>();
   if (input.relsXml) {
@@ -524,8 +546,14 @@ export function parseDocxXmlToMarkdown(input: {
       while ((token = tokenRe.exec(paragraph))) {
         if (token[1] != null && token[2] == null) {
           const id = attr(token[1], "r:embed");
-          const target = rels.get(id) ?? input.mediaPaths?.find((p) => p.includes(id)) ?? "";
-          const path = target ? posix(`${prefix}/${target.replace(/^\/+/, "")}`) : "";
+          const rel = rels.get(id) ?? "";
+          const list = input.mediaPaths == null ? [] : [...input.mediaPaths];
+          const fileName = rel.split("/").pop() ?? "";
+          const listed = list.find((item) => item.includes(id))
+            ?? list.find((item) => fileName && (item.endsWith(`/${fileName}`) || item.endsWith(fileName)))
+            ?? "";
+          const target = listed || rel;
+          const path = target ? docxMediaHref(target, prefix, input.pageDir ?? "") : "";
           const name = path.split("/").pop() || "image";
           chunks.push(path ? `![${name}](${path})` : "");
         } else if (token[2] != null) {
@@ -547,11 +575,21 @@ export function parseDocxXmlToMarkdown(input: {
     if (!rows.length) continue;
     const width = Math.max(...rows.map((r) => r.length));
     const norm = rows.map((r) => [...r, ...Array(Math.max(0, width - r.length)).fill("")]);
-    lines.push(`| ${norm[0]!.join(" | ")} |`);
-    lines.push(`| ${norm[0]!.map(() => "---").join(" | ")} |`);
-    for (const row of norm.slice(1)) lines.push(`| ${row.join(" | ")} |`);
+    const tableLines = [
+      `| ${norm[0]!.join(" | ")} |`,
+      `| ${norm[0]!.map(() => "---").join(" | ")} |`,
+      ...norm.slice(1).map((row) => `| ${row.join(" | ")} |`),
+    ];
+    lines.push(tableLines.join("\n"));
   }
   return lines.join("\n\n").trim();
+}
+
+function docxMediaHref(target: string, prefix: string, pageDir: string): string {
+  const cleaned = target.replaceAll("\\", "/").replace(/^\//u, "");
+  const alreadyPlaced = cleaned.startsWith(`${prefix}/`) || cleaned.split("/").length > 2;
+  const absolute = alreadyPlaced ? posix(cleaned) : posix(`${prefix}/${cleaned}`);
+  return pageDir ? relativeTo(pageDir, absolute) : absolute;
 }
 
 function plainRuns(xml: string): string {
@@ -623,13 +661,14 @@ export function parseGenericDocsExport(
     let body = file.text ?? "";
     let title = stemTitle(file.path);
     if (file.path.toLowerCase().endsWith(".csv")) {
-      const rows = body.trim().split(/\r?\n/u).map((line) => line.split(",").map((c) => c.trim()));
+      const rows = parseCsvRows(body).map((row) => row.map((cell) => cell.replaceAll("|", "\\|").replace(/[\r\n]+/gu, "<br>")));
       if (rows.length) {
-        const width = rows[0]!.length;
+        const width = Math.max(...rows.map((row) => row.length));
+        const norm = rows.map((row) => [...row, ...Array(width - row.length).fill("")]);
         body = [
-          `| ${rows[0]!.join(" | ")} |`,
+          `| ${norm[0]!.join(" | ")} |`,
           `| ${Array(width).fill("---").join(" | ")} |`,
-          ...rows.slice(1).map((r) => `| ${r.join(" | ")} |`),
+          ...norm.slice(1).map((row) => `| ${row.join(" | ")} |`),
         ].join("\n");
       }
     } else if (/\.html?$/iu.test(file.path)) {
@@ -639,10 +678,12 @@ export function parseGenericDocsExport(
     } else if (/document\.xml$/iu.test(file.path)) {
       const rels = expanded.find((item) => item.path.endsWith("word/_rels/document.xml.rels"))?.text;
       const media = [...binaries.keys()].filter((p) => p.includes("/word/media/"));
+      const docxPage = file.path.replace(/\/word\/document\.xml$/iu, ".docx");
       body = parseDocxXmlToMarkdown({
         documentXml: body,
         relsXml: rels,
-        mediaPrefix: file.path.slice(0, file.path.lastIndexOf("/")),
+        mediaPrefix: dirnameOf(file.path),
+        pageDir: dirnameOf(docxPage),
         mediaPaths: media,
       });
       const heading = /^#\s+(.+)$/mu.exec(body);
@@ -650,7 +691,7 @@ export function parseGenericDocsExport(
     } else if (/\.(md|markdown)$/iu.test(file.path)) {
       const fm = frontmatter(body);
       title = fm.title || title;
-      body = rewriteWikilinks(fm.body, stems);
+      body = rewriteWikilinks(fm.body, stems, file.path);
     }
     const dir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
     const parent = ensureFolders("docs:", drafts, byPath, dir.replace(/\/word$/u, ""));
