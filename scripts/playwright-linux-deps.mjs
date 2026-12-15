@@ -174,6 +174,36 @@ async function pointCurrentAt(cacheDir, targetDir) {
   await rename(temporary, current);
 }
 
+// A runner image may still list versions already retired by its mirror.
+// Retry that failure once with job-local signed indexes and a clean archive
+// directory so the successful subset of the first attempt is never unpacked.
+export async function downloadPlaywrightPackages(dir, packages, spawn = spawnSync) {
+  const env = { ...commandEnv(), LC_ALL: "C" };
+  const first = spawn("apt-get", ["download", ...packages], {
+    cwd: dir, env, encoding: "utf8", stdio: ["ignore", "inherit", "pipe"],
+  });
+  if (first.error) throw first.error;
+  if (first.stderr) process.stderr.write(first.stderr);
+  if (first.status === 0) return dir;
+  if (first.status !== 100 || !/404\s+Not Found/i.test(first.stderr ?? "")) {
+    throw new Error(`apt-get download exited with code ${first.status}`);
+  }
+  const retry = path.join(dir, "retry");
+  const lists = path.join(dir, "lists");
+  const cache = path.join(dir, "cache");
+  await mkdir(retry);
+  await mkdir(path.join(lists, "partial"), { recursive: true });
+  await mkdir(path.join(cache, "archives", "partial"), { recursive: true });
+  const options = ["-o", `Dir::State::lists=${lists}`, "-o", `Dir::Cache=${cache}`];
+  const isolated = { ...env, APT_CONFIG: path.join(rootDir, "scripts/test-postgres-apt.conf") };
+  for (const args of [["update"], ["download", ...packages]]) {
+    const result = spawn("apt-get", [...options, ...args], { cwd: retry, env: isolated, stdio: "inherit" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`apt-get ${args[0]} exited with code ${result.status}`);
+  }
+  return retry;
+}
+
 async function install(cacheDir, engines) {
   if (process.platform !== "linux") {
     throw new Error("Playwright user-space dependencies are only supported on Linux.");
@@ -233,13 +263,13 @@ async function install(cacheDir, engines) {
     await rm(downloadDir, { recursive: true, force: true });
     await mkdir(downloadDir, { recursive: true });
     try {
-      run("apt-get", ["download", ...packages], { cwd: downloadDir });
-      const archives = (await readdir(downloadDir)).filter((name) => name.endsWith(".deb"));
+      const archivesDir = await downloadPlaywrightPackages(downloadDir, packages);
+      const archives = (await readdir(archivesDir)).filter((name) => name.endsWith(".deb"));
       if (archives.length === 0) {
         throw new Error("apt-get did not download any dependency archives.");
       }
       for (const archive of archives) {
-        run("dpkg-deb", ["--extract", path.join(downloadDir, archive), targetDir]);
+        run("dpkg-deb", ["--extract", path.join(archivesDir, archive), targetDir]);
       }
       await writeFile(markerPath, signature, "utf8");
     } finally {

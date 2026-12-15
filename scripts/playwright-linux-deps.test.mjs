@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
+  downloadPlaywrightPackages,
   parseMissingPackages,
   playwrightLinuxLibraryPath,
 } from "./playwright-linux-deps.mjs";
@@ -30,4 +33,37 @@ test("playwrightLinuxLibraryPath preserves the inherited loader path", () => {
 
   assert.equal(entries.at(-1), "/existing/libs");
   assert.ok(entries.some((entry) => entry.endsWith(path.join("current", "usr", "lib"))));
+});
+
+test("a retired Ubuntu package triggers one private index refresh and a clean download", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "playwright-apt-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const result = await downloadPlaywrightPackages(dir, ["liba", "libb"], (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return calls.length === 1 ? { status: 100, stderr: "E: Failed to fetch package.deb 404  Not Found\n" } : { status: 0 };
+  });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0].args, ["download", "liba", "libb"]);
+  assert.equal(result, path.join(dir, "retry"));
+  for (const { cmd, args, opts } of calls.slice(1)) {
+    assert.equal(cmd, "apt-get");
+    assert.equal(opts.cwd, result);
+    assert.equal(path.basename(opts.env.APT_CONFIG), "test-postgres-apt.conf");
+    assert.ok(args.includes(`Dir::State::lists=${path.join(dir, "lists")}`));
+    assert.ok(args.includes(`Dir::Cache=${path.join(dir, "cache")}`));
+  }
+  assert.equal(calls[1].args.at(-1), "update");
+  assert.deepEqual(calls[2].args.slice(-3), calls[0].args);
+});
+
+test("a normal download or non-404 failure never refreshes the runner indexes", async () => {
+  let calls = 0;
+  const download = status => downloadPlaywrightPackages("unused", ["liba"], () => {
+    calls++;
+    return { status };
+  });
+  assert.equal(await download(0), "unused");
+  await assert.rejects(download(100), /code 100/);
+  assert.equal(calls, 2);
 });
