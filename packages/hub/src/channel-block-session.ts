@@ -286,6 +286,7 @@ export interface ChannelBlockAgentStreamCommitReceipt {
   readonly sequence?: number;
   readonly body?: string;
   readonly notice?: string;
+  readonly settledRecoveryOpIds?: readonly string[];
 }
 
 export type ChannelBlockAgentStreamCloseResult = ChannelBlockAgentStreamStepResult &
@@ -315,6 +316,8 @@ interface ActiveAgentBlockStream {
   readonly authorLabel: string;
   readonly mode: BlockStreamMode;
   readonly baseBody: string;
+  /** Pinned entityVersion at stream open so a mid-stream Human flush cannot let a later Agent keyframe clobber the newer persisted version. */
+  readonly entityVersion: number;
   streamedText: string;
   /** Null after rejecting a replay. Its deltas have no valid base until a full reopen. */
   lastSeq: number | null;
@@ -3114,10 +3117,10 @@ export class ChannelBlockSession {
   }
 
   private buildStreamingStateFrame(
-    stream: Pick<ActiveAgentBlockStream, "from" | "placement" | "since">,
+    stream: Pick<ActiveAgentBlockStream, "entityVersion" | "from" | "placement" | "since">,
     payload: { readonly body: string } | { readonly baseLiveRev: number; readonly append: string },
   ): HumanChannelBlockStateMessage {
-    const createMeta = this.entityVersion === 0
+    const createMeta = stream.entityVersion === 0
       ? {
           ...(stream.from ? { from: stream.from } : {}),
           ...(stream.placement ? { placement: stream.placement } : {}),
@@ -3128,7 +3131,7 @@ export class ChannelBlockSession {
       type: "channel_block_state",
       channelId: this.ports.channelId,
       blockId: this.ports.blockId,
-      entityVersion: this.entityVersion,
+      entityVersion: stream.entityVersion,
       liveRev: this.liveRev,
       status: "streaming",
       ...payload,
@@ -3224,6 +3227,7 @@ export class ChannelBlockSession {
       authorLabel: input.authorLabel || "agent",
       mode: input.mode,
       baseBody,
+      entityVersion: active?.entityVersion ?? this.entityVersion,
       streamedText: initialText,
       lastSeq: input.initialSeq ?? 0,
       lastKeyframeAt: Date.now(),
@@ -3303,6 +3307,7 @@ export class ChannelBlockSession {
       readonly convergedBody: string;
       readonly baseBody: string;
       readonly placement?: BlockStreamPlacement;
+      readonly recoveryOpIds?: readonly string[];
     }) => Promise<ChannelBlockAgentStreamCommitReceipt>;
   }): Promise<ChannelBlockAgentStreamCloseResult> {
     return this.runSerializedCommit(async (): Promise<ChannelBlockAgentStreamCloseResult> => {
@@ -3317,13 +3322,14 @@ export class ChannelBlockSession {
       const isCreate = this.unpersisted;
       let convergedBody = targetAgentBody;
       let safeLocalForCommit = this.committedBody;
+      let humanMovedPastBase = false;
       if (!isCreate) {
         // Because AI stream previews never enter `this.fragment`, `safeLocalForCommit`
         // contains strictly pure Human edits — including BOTH live dirty edits AND
         // edits the Human already flushed to PG (`this.dirty === false`) while the
         // Agent stream was open. Never gate on `this.dirty`!
         safeLocalForCommit = this.computeSafeLocalBody(targetAgentBody);
-        const humanMovedPastBase = safeLocalForCommit !== stream.baseBody;
+        humanMovedPastBase = safeLocalForCommit !== stream.baseBody;
         if (humanMovedPastBase) {
           if (stream.mode === "append") {
             convergedBody = this.computeAgentStreamBody("append", safeLocalForCommit, finalStreamedText);
@@ -3347,6 +3353,9 @@ export class ChannelBlockSession {
           }
         }
       }
+      const foldedRecoveryOpIds = !isCreate && humanMovedPastBase
+        ? this.collectLiveRecoveryOpIds(safeLocalForCommit)
+        : [];
       const epochBefore = this.editEpoch;
       try {
         const receipt = await input.commitStream({
@@ -3354,7 +3363,11 @@ export class ChannelBlockSession {
           convergedBody,
           baseBody: isCreate ? stream.baseBody : this.committedBody,
           ...(stream.placement ? { placement: stream.placement } : {}),
+          ...(foldedRecoveryOpIds.length > 0 ? { recoveryOpIds: foldedRecoveryOpIds } : {}),
         });
+        if (foldedRecoveryOpIds.length > 0) {
+          this.clearSettledRecoveryOpIds(receipt.settledRecoveryOpIds ?? foldedRecoveryOpIds);
+        }
         if (!this.doc || !this.fragment) {
           const committedVer = blockStreamCommitVersion(this.entityVersion, Number(receipt.entityVersion ?? 1));
           const persistedBody = typeof receipt.body === "string" ? normalizeBlockBody(receipt.body) : convergedBody;
@@ -3493,15 +3506,99 @@ export class ChannelBlockSession {
     // untouched and emit a dominating persisted frame carrying `this.committedBody`.
     const finalBody = readShardFragment(this.fragment);
     this.dirty = finalBody !== this.committedBody;
+    const rollbackLiveRev = this.entityVersion > stream.entityVersion ? 0 : this.liveRev;
+    if (rollbackLiveRev === 0) this.liveRev = 0;
     return {
       type: "channel_block_state",
       channelId: this.ports.channelId,
       blockId: this.ports.blockId,
       entityVersion: this.entityVersion,
-      liveRev: this.liveRev,
+      liveRev: rollbackLiveRev,
       status: "persisted",
       body: this.committedBody,
     };
+  }
+
+  private collectLiveRecoveryOpIds(body: string, explicitRecoveryOpIds?: readonly string[]): string[] {
+    if (!this.doc || !this.fragment) return [];
+    const { live: liveYjsOpIds, invalidated: invalidatedYjsOpIds } = classifyYjsRecoveryOps(this.doc, this.fragment);
+    const blockedOpIds = new Set<string>(invalidatedYjsOpIds);
+    for (const revokedId of this.revokedYjsRecoveryOpIds) {
+      blockedOpIds.add(revokedId);
+    }
+    const mergedOpSet = new Set<string>();
+    for (const liveId of liveYjsOpIds) {
+      if (!blockedOpIds.has(liveId)) {
+        mergedOpSet.add(liveId);
+      }
+    }
+    if (explicitRecoveryOpIds !== undefined) {
+      const normalizedFlushOps: string[] = [];
+      for (const id of explicitRecoveryOpIds) {
+        const trimmed = id.trim();
+        if (trimmed && !blockedOpIds.has(trimmed)) {
+          mergedOpSet.add(trimmed);
+          normalizedFlushOps.push(trimmed);
+        }
+      }
+      this.pendingFlushRecoveryOps = normalizedFlushOps.length > 0
+        ? { body, opIds: [...new Set(normalizedFlushOps)] }
+        : null;
+    } else if (this.pendingFlushRecoveryOps && this.pendingFlushRecoveryOps.body === body) {
+      for (const id of this.pendingFlushRecoveryOps.opIds) {
+        if (!blockedOpIds.has(id)) {
+          mergedOpSet.add(id);
+        }
+      }
+    }
+    return Array.from(mergedOpSet);
+  }
+
+  private clearSettledRecoveryOpIds(settledIds: readonly string[]): void {
+    if (settledIds.length === 0) return;
+    const settledSet = new Set(settledIds);
+    if (this.pendingFlushRecoveryOps) {
+      const remaining = this.pendingFlushRecoveryOps.opIds.filter((id) => !settledSet.has(id));
+      this.pendingFlushRecoveryOps = remaining.length > 0
+        ? { body: this.pendingFlushRecoveryOps.body, opIds: remaining }
+        : null;
+    }
+    if (this.doc) {
+      clearYjsRecoveryOps(this.doc, settledIds);
+    }
+  }
+
+  private advanceEntityVersion(nextVersion: number): void {
+    if (nextVersion > this.entityVersion) {
+      this.entityVersion = nextVersion;
+      if (!this.activeAgentStream) {
+        this.liveRev = 0;
+      }
+    }
+  }
+
+  /** Syncs non-body authoritative metadata (such as attachment add/remove) without touching Yjs prose. */
+  async applyExternalMetadata(input: {
+    readonly entityVersion?: number;
+    readonly hasAttachments?: boolean;
+  }): Promise<{ applied: boolean }> {
+    while (this.flushing) {
+      await this.flushing.catch(() => null);
+    }
+    if (!this.doc || !this.fragment) return { applied: false };
+    let changed = false;
+    if (typeof input.entityVersion === "number" && input.entityVersion > this.entityVersion) {
+      this.advanceEntityVersion(input.entityVersion);
+      changed = true;
+    }
+    if (typeof input.hasAttachments === "boolean" && input.hasAttachments !== this.hasAttachments) {
+      this.hasAttachments = input.hasAttachments;
+      changed = true;
+    }
+    if (changed) {
+      await this.persistSnapshot();
+    }
+    return { applied: changed };
   }
 
   connect(client: ChannelBlockSessionClient, options?: { resumed?: boolean }): void {
@@ -4207,37 +4304,7 @@ export class ChannelBlockSession {
     // and automatically drop on undo OR partial deletion!) with body-bound FLUSH recoveryOpIds,
     // strictly filtering ALL sources (including live Yjs anchors re-injected by a sibling
     // window's stale SYNC frame, #131-2) through `blockedOpIds` (#123-2, #127-1, #131-2).
-    const { live: liveYjsOpIds, invalidated: invalidatedYjsOpIds } = classifyYjsRecoveryOps(this.doc, this.fragment);
-    const blockedOpIds = new Set<string>(invalidatedYjsOpIds);
-    for (const revokedId of this.revokedYjsRecoveryOpIds) {
-      blockedOpIds.add(revokedId);
-    }
-    const mergedOpSet = new Set<string>();
-    for (const liveId of liveYjsOpIds) {
-      if (!blockedOpIds.has(liveId)) {
-        mergedOpSet.add(liveId);
-      }
-    }
-    if (options.recoveryOpIds !== undefined) {
-      const normalizedFlushOps: string[] = [];
-      for (const id of options.recoveryOpIds) {
-        const trimmed = id.trim();
-        if (trimmed && !blockedOpIds.has(trimmed)) {
-          mergedOpSet.add(trimmed);
-          normalizedFlushOps.push(trimmed);
-        }
-      }
-      this.pendingFlushRecoveryOps = normalizedFlushOps.length > 0
-        ? { body, opIds: [...new Set(normalizedFlushOps)] }
-        : null;
-    } else if (this.pendingFlushRecoveryOps && this.pendingFlushRecoveryOps.body === body) {
-      for (const id of this.pendingFlushRecoveryOps.opIds) {
-        if (!blockedOpIds.has(id)) {
-          mergedOpSet.add(id);
-        }
-      }
-    }
-    const effectiveRecoveryOpIds = Array.from(mergedOpSet);
+    const effectiveRecoveryOpIds = this.collectLiveRecoveryOpIds(body, options.recoveryOpIds);
 
     try {
       const diffPreviousBody = notifyAgents && this.unnotifiedCommit && this.lastNotifiedBody !== body
@@ -4258,17 +4325,7 @@ export class ChannelBlockSession {
           : {}),
       });
       if (effectiveRecoveryOpIds.length > 0) {
-        const cleared = committed.settledRecoveryOpIds ?? effectiveRecoveryOpIds;
-        const clearedSet = new Set(cleared);
-        if (this.pendingFlushRecoveryOps) {
-          const remaining = this.pendingFlushRecoveryOps.opIds.filter((id) => !clearedSet.has(id));
-          this.pendingFlushRecoveryOps = remaining.length > 0
-            ? { body: this.pendingFlushRecoveryOps.body, opIds: remaining }
-            : null;
-        }
-        if (this.doc) {
-          clearYjsRecoveryOps(this.doc, cleared);
-        }
+        this.clearSettledRecoveryOpIds(committed.settledRecoveryOpIds ?? effectiveRecoveryOpIds);
       }
       if (!this.doc || !this.fragment) return committed;
       const persistedBody = typeof committed.body === "string"
@@ -4317,7 +4374,7 @@ export class ChannelBlockSession {
       ) || liveDivergedFromPersisted || body !== live;
       this.committedBody = persistedBody;
       if (notifyAgents) this.lastNotifiedBody = persistedBody;
-      this.entityVersion = committed.entityVersion;
+      this.advanceEntityVersion(committed.entityVersion);
       this.unnotifiedCommit = !notifyAgents;
       this.ports.broadcast(
         encodeChannelBlockNotice({
@@ -4369,17 +4426,13 @@ export class ChannelBlockSession {
             writeShardFragment(this.fragment, rollbackTarget, ORIGIN_EXTERNAL);
           }
           this.committedBody = rollbackTarget;
+          if (typeof errDetails?.currentEntityVersion === "number") {
+            this.advanceEntityVersion(errDetails.currentEntityVersion);
+          }
           this.dirty = false;
           if (code === "recovery_op_already_settled") {
             const settledList = settledIds.length > 0 ? settledIds : effectiveRecoveryOpIds;
-            const settledSet = new Set(settledList);
-            if (this.pendingFlushRecoveryOps) {
-              const remaining = this.pendingFlushRecoveryOps.opIds.filter((id) => !settledSet.has(id));
-              this.pendingFlushRecoveryOps = remaining.length > 0
-                ? { body: this.pendingFlushRecoveryOps.body, opIds: remaining }
-                : null;
-            }
-            clearYjsRecoveryOps(this.doc, settledList);
+            this.clearSettledRecoveryOpIds(settledList);
           }
         }
       }
@@ -4452,7 +4505,7 @@ export class ChannelBlockSession {
     if (incomingNotifies) {
       this.lastNotifiedBody = incomingBody;
     }
-    this.entityVersion = input.entityVersion;
+    this.advanceEntityVersion(input.entityVersion);
     if (input.hasAttachments !== undefined) {
       this.hasAttachments = input.hasAttachments;
     }
@@ -4487,13 +4540,14 @@ export class ChannelBlockSession {
     readonly body?: unknown;
     readonly editedAt?: unknown;
     readonly editedBy?: unknown;
+    readonly settledRecoveryOpIds?: unknown;
   }>(input: {
     readonly incomingBody: string;
     readonly baseBody?: string;
     readonly authorLabel: string;
     readonly authorId?: string;
     readonly notifyAgents?: boolean;
-    readonly commitExternal: (convergedBody: string) => Promise<T>;
+    readonly commitExternal: (convergedBody: string, recoveryOpIds?: readonly string[]) => Promise<T>;
   }): Promise<T> {
     return this.runSerializedCommit(async (): Promise<T> => {
       if (!this.doc || !this.fragment) {
@@ -4519,8 +4573,20 @@ export class ChannelBlockSession {
                 prefer,
               ).text,
             );
+      const foldedRecoveryOpIds = safeLocalForCommit !== this.committedBody
+        ? this.collectLiveRecoveryOpIds(safeLocalForCommit)
+        : [];
       const epochBefore = this.editEpoch;
-      const receipt = await input.commitExternal(convergedBody);
+      const receipt = await input.commitExternal(
+        convergedBody,
+        foldedRecoveryOpIds.length > 0 ? foldedRecoveryOpIds : undefined,
+      );
+      if (foldedRecoveryOpIds.length > 0) {
+        const settled = Array.isArray(receipt.settledRecoveryOpIds)
+          ? receipt.settledRecoveryOpIds.filter((s): s is string => typeof s === "string")
+          : foldedRecoveryOpIds;
+        this.clearSettledRecoveryOpIds(settled);
+      }
       if (!this.doc || !this.fragment) return receipt;
       const persistedBody = typeof receipt.body === "string"
         ? normalizeBlockBody(receipt.body)
@@ -4561,7 +4627,7 @@ export class ChannelBlockSession {
       if (incomingNotifies) {
         this.lastNotifiedBody = persistedBody;
       }
-      this.entityVersion = nextVersion;
+      this.advanceEntityVersion(nextVersion);
       this.unnotifiedCommit = blockSessionExternalUnnotifiedAfter(this.unnotifiedCommit, incomingNotifies);
       this.dirty = reconciled !== persistedBody;
       await this.persistSnapshot();
@@ -4637,10 +4703,19 @@ export class ChannelBlockSession {
       });
       if (!this.doc) return;
       await this.persistSnapshot();
-      this.hibernate();
+      // Re-check liveness and transient flush failures AFTER async awaits:
+      // never hibernate if a client connected, an Agent stream opened, or dirty/unnotified
+      // edits remain due to a transient error (so the host keeps the retry alarm armed).
+      const stillNeedsRetry = this.lastFlushOutcomeState === "transient_error"
+        && (this.dirty || this.unnotifiedCommit);
+      if (this.clients.size === 0 && this.activeAgentStream === null && !stillNeedsRetry) {
+        this.hibernate();
+      }
     } else if (action === "persist_and_hibernate") {
       await this.persistSnapshot();
-      this.hibernate();
+      if (this.clients.size === 0 && this.activeAgentStream === null && !this.dirty && !this.unnotifiedCommit) {
+        this.hibernate();
+      }
     }
   }
 

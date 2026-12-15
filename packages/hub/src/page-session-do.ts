@@ -103,15 +103,21 @@ async function loadBlockShardsFromStorage(
   return out;
 }
 
+function chunkKeyPrefix(prefix: string, gen?: string): string {
+  return gen ? `${prefix}${gen}:` : prefix;
+}
+
 async function writeByteChunks(
   storage: DurableObjectStorage,
   prefix: string,
   chunks: readonly Uint8Array[],
+  gen?: string,
 ): Promise<void> {
+  const keyPrefix = chunkKeyPrefix(prefix, gen);
   for (let i = 0; i < chunks.length; i += DO_STORAGE_BATCH_LIMIT) {
     const batch: Record<string, Uint8Array> = {};
     for (let j = i; j < Math.min(i + DO_STORAGE_BATCH_LIMIT, chunks.length); j++) {
-      batch[`${prefix}${j}`] = chunks[j]!;
+      batch[`${keyPrefix}${j}`] = chunks[j]!;
     }
     await storage.put(batch);
   }
@@ -122,11 +128,13 @@ async function deleteSurplusByteChunks(
   prefix: string,
   fromIndex: number,
   previousCount: number,
+  previousGen?: string,
 ): Promise<void> {
   if (previousCount <= fromIndex) return;
+  const keyPrefix = chunkKeyPrefix(prefix, previousGen);
   const keys: string[] = [];
   for (let i = fromIndex; i < previousCount; i++) {
-    keys.push(`${prefix}${i}`);
+    keys.push(`${keyPrefix}${i}`);
   }
   for (let i = 0; i < keys.length; i += DO_STORAGE_BATCH_LIMIT) {
     await storage.delete(keys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
@@ -137,16 +145,18 @@ async function loadByteChunksFromStorage(
   storage: DurableObjectStorage,
   prefix: string,
   count: number,
+  gen?: string,
 ): Promise<Uint8Array[] | null> {
   if (!Number.isInteger(count) || count <= 0) return null;
+  const keyPrefix = chunkKeyPrefix(prefix, gen);
   const out: Uint8Array[] = [];
   for (let i = 0; i < count; i += DO_STORAGE_BATCH_LIMIT) {
     const end = Math.min(i + DO_STORAGE_BATCH_LIMIT, count);
     const keys: string[] = [];
-    for (let j = i; j < end; j++) keys.push(`${prefix}${j}`);
+    for (let j = i; j < end; j++) keys.push(`${keyPrefix}${j}`);
     const loaded = await storage.get<Uint8Array>(keys);
     for (let j = i; j < end; j++) {
-      const chunk = loaded.get(`${prefix}${j}`);
+      const chunk = loaded.get(`${keyPrefix}${j}`);
       if (!(chunk instanceof Uint8Array)) return null;
       out.push(chunk);
     }
@@ -270,7 +280,9 @@ export class RelayPageSession extends DurableObject<Env> {
   private pageId: string | null = null;
   private rehydrated: Promise<void> | null = null;
   private persistedDocChunkCount = 0;
+  private persistedDocChunkGen: string | undefined;
   private persistedBaseBodyChunkCount = 0;
+  private persistedBaseBodyChunkGen: string | undefined;
   private summaryStarting: Promise<void> | null = null;
   /** Co-writers already told to join, until their socket is here. One tell, not one per keystroke. */
   private readonly waking = new Set<string>();
@@ -378,27 +390,42 @@ export class RelayPageSession extends DurableObject<Env> {
       },
       blockShardsEnabled: () => Boolean(this.spaceId && isPageSessionBlockShardsEnabled(this.env, this.spaceId)),
       loadShards: (blockIds) => loadBlockShardsFromStorage(this.ctx.storage, blockIds),
-      loadDocChunks: (count) => loadByteChunksFromStorage(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, count),
-      loadBaseBodyChunks: (count) => loadByteChunksFromStorage(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, count),
+      loadDocChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, count, gen),
+      loadBaseBodyChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, count, gen),
       persist: async (state, shardDelta, docChunks, baseBodyChunks) => {
         const nextDocChunkCount = docChunks?.length ?? 0;
+        const nextDocChunkGen = state.docChunkGen;
         const nextBaseBodyChunkCount = baseBodyChunks?.length ?? 0;
+        const nextBaseBodyChunkGen = state.baseBodyChunkGen;
         if (docChunks && nextDocChunkCount > 0) {
-          await writeByteChunks(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, docChunks);
+          await writeByteChunks(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, docChunks, nextDocChunkGen);
         }
         if (baseBodyChunks && nextBaseBodyChunkCount > 0) {
-          await writeByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, baseBodyChunks);
+          await writeByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, baseBodyChunks, nextBaseBodyChunkGen);
         }
         if (shardDelta) await persistBlockShardDelta(this.ctx.storage, shardDelta);
+        // Atomic commit point: `"state"` flips to the new generation only after all new chunks landed.
         await this.ctx.storage.put("state", state);
+        const docDeleteFrom = nextDocChunkGen && nextDocChunkGen !== this.persistedDocChunkGen ? 0 : nextDocChunkCount;
         await deleteSurplusByteChunks(
-          this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, nextDocChunkCount, this.persistedDocChunkCount,
+          this.ctx.storage,
+          DOC_UPDATE_CHUNK_STORAGE_PREFIX,
+          docDeleteFrom,
+          this.persistedDocChunkCount,
+          this.persistedDocChunkGen,
         );
+        const baseDeleteFrom = nextBaseBodyChunkGen && nextBaseBodyChunkGen !== this.persistedBaseBodyChunkGen ? 0 : nextBaseBodyChunkCount;
         await deleteSurplusByteChunks(
-          this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, nextBaseBodyChunkCount, this.persistedBaseBodyChunkCount,
+          this.ctx.storage,
+          BASE_BODY_CHUNK_STORAGE_PREFIX,
+          baseDeleteFrom,
+          this.persistedBaseBodyChunkCount,
+          this.persistedBaseBodyChunkGen,
         );
         this.persistedDocChunkCount = nextDocChunkCount;
+        this.persistedDocChunkGen = nextDocChunkGen;
         this.persistedBaseBodyChunkCount = nextBaseBodyChunkCount;
+        this.persistedBaseBodyChunkGen = nextBaseBodyChunkGen;
       },
       send: (connectionId, data) => {
         for (const socket of this.ctx.getWebSockets()) {
@@ -463,7 +490,9 @@ export class RelayPageSession extends DurableObject<Env> {
         if (first) this.bind(first.spaceId, first.pageId);
         const persisted = await this.ctx.storage.get<PageSessionState>("state");
         this.persistedDocChunkCount = persisted?.docChunkCount ?? 0;
+        this.persistedDocChunkGen = persisted?.docChunkGen;
         this.persistedBaseBodyChunkCount = persisted?.baseBodyChunkCount ?? 0;
+        this.persistedBaseBodyChunkGen = persisted?.baseBodyChunkGen;
         const persistedEditor = persisted?.editors?.length
           ? persisted.editors[persisted.editors.length - 1]?.principal
           : undefined;
