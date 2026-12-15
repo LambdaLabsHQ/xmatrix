@@ -9,6 +9,7 @@ import {
   utf8ByteLength,
   WEB_PROXY_ROUTES,
   type NotionDiscoveredItem,
+  type NotionImportOAuthCompleteResponse,
   type NotionMigrationAccessMode,
   type NotionMigrationBatchResponse,
   type NotionMigrationConflictPolicy,
@@ -42,6 +43,100 @@ export interface NotionDiscoverResponse {
 }
 
 export type NotionSyncBatchResponse = NotionSyncPagesResponse;
+
+export interface PendingNotionImportSession {
+  readonly importSession: string;
+  readonly workspaceId: string | null;
+  readonly workspaceName: string | null;
+  readonly savedAt: number;
+}
+
+const NOTION_IMPORT_SESSION_STORAGE_KEY = "xmatrix:notion-import-session";
+const NOTION_IMPORT_SESSION_MAX_AGE_MS = 2 * 60 * 60_000;
+
+export function savePendingNotionImportSession(session: Omit<PendingNotionImportSession, "savedAt">): void {
+  try {
+    window.sessionStorage.setItem(
+      NOTION_IMPORT_SESSION_STORAGE_KEY,
+      JSON.stringify({ ...session, savedAt: Date.now() }),
+    );
+  } catch {
+    // Blocked storage degrades gracefully; the user can authorize again.
+  }
+}
+
+export function readPendingNotionImportSession(): PendingNotionImportSession | null {
+  try {
+    const raw = window.sessionStorage.getItem(NOTION_IMPORT_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingNotionImportSession>;
+    if (
+      typeof parsed.importSession !== "string"
+      || !parsed.importSession.trim()
+      || typeof parsed.savedAt !== "number"
+      || Date.now() - parsed.savedAt > NOTION_IMPORT_SESSION_MAX_AGE_MS
+    ) {
+      window.sessionStorage.removeItem(NOTION_IMPORT_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return {
+      importSession: parsed.importSession,
+      workspaceId: typeof parsed.workspaceId === "string" ? parsed.workspaceId : null,
+      workspaceName: typeof parsed.workspaceName === "string" ? parsed.workspaceName : null,
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingNotionImportSession(): void {
+  try {
+    window.sessionStorage.removeItem(NOTION_IMPORT_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore blocked storage.
+  }
+}
+
+export function startNotionImportOAuth(input: {
+  readonly token: string;
+  readonly returnOrigin: string;
+  readonly returnPath: string;
+  readonly returnTo?: "desktop";
+  readonly signal?: AbortSignal;
+}): Promise<{ readonly url: string }> {
+  return xmatrixApiRequest<{ url: string }>({
+    url: WEB_PROXY_ROUTES.migrations_notion_oauth_start,
+    token: input.token,
+    method: "POST",
+    signal: input.signal,
+    body: {
+      returnOrigin: input.returnOrigin,
+      returnPath: input.returnPath,
+      ...(input.returnTo ? { returnTo: input.returnTo } : {}),
+    },
+  });
+}
+
+export function completeNotionImportOAuth(input: {
+  readonly token: string;
+  readonly state: string;
+  readonly code?: string;
+  readonly error?: string;
+  readonly signal?: AbortSignal;
+}): Promise<NotionImportOAuthCompleteResponse> {
+  return xmatrixApiRequest<NotionImportOAuthCompleteResponse>({
+    url: WEB_PROXY_ROUTES.migrations_notion_oauth_complete,
+    token: input.token,
+    method: "POST",
+    signal: input.signal,
+    body: {
+      state: input.state,
+      ...(input.code ? { code: input.code } : {}),
+      ...(input.error ? { error: input.error } : {}),
+    },
+  });
+}
 
 export interface NotionMigrationFailure {
   readonly key: string;
@@ -124,6 +219,7 @@ export interface NotionMigrationTargetConfig {
 
 export async function discoverAllNotionItems(input: {
   readonly token: string;
+  readonly importSession?: string;
   readonly sourceSpaceId?: string;
   readonly notionToken?: string;
   readonly signal?: AbortSignal;
@@ -142,6 +238,7 @@ export async function discoverAllNotionItems(input: {
       method: "POST",
       signal: input.signal,
       body: {
+        ...(input.importSession ? { importSession: input.importSession } : {}),
         ...(input.sourceSpaceId ? { sourceSpaceId: input.sourceSpaceId } : {}),
         ...(input.notionToken ? { notionToken: input.notionToken } : {}),
         ...(cursor ? { cursor } : {}),
@@ -507,6 +604,7 @@ export async function runNotionExportMigration(input: {
  */
 export async function runNotionApiMigration(input: {
   readonly token: string;
+  readonly importSession?: string;
   readonly sourceSpaceId?: string;
   readonly notionToken?: string;
   readonly initialItems: readonly NotionDiscoveredItem[];
@@ -628,6 +726,7 @@ export async function runNotionApiMigration(input: {
         signal: input.signal,
         body: {
           targetSpaceId: prepared.space.id,
+          ...(input.importSession ? { importSession: input.importSession } : {}),
           ...(input.sourceSpaceId ? { sourceSpaceId: input.sourceSpaceId } : {}),
           ...(input.notionToken ? { notionToken: input.notionToken } : {}),
           parentPageId: effectiveParentPageId,

@@ -266,6 +266,8 @@ export const ROUTES: readonly RouteSpec[] = [
   ["migrations/notion/discover", P, HUB_ROUTES.migrations_notion_discover, { POST: "integration" }],
   ["migrations/notion/sync-pages", P, HUB_ROUTES.migrations_notion_sync_pages, { POST: "integration" }],
   ["migrations/notion/import-batch", P, HUB_ROUTES.migrations_notion_import_batch, WEB_POST],
+  ["migrations/notion/oauth/start", P, HUB_ROUTES.migrations_notion_oauth_start, { POST: "integration" }],
+  ["migrations/notion/oauth/complete", P, HUB_ROUTES.migrations_notion_oauth_complete, { POST: "integration" }],
   ["migrations/notion/media", {
     POST: {
       binaryBody: true,
