@@ -1,2 +1,5 @@
-- If you leave a Flow while an image is uploading, the draft keeps your text and any images that finished uploading. Files with square brackets in their names no longer leave a gray placeholder. You can attach the interrupted image again when you return.
+- If you switch away from a Flow while an image is uploading and return in the same tab, your draft keeps the text and images that finished uploading. Files with square brackets in their names no longer leave a gray placeholder. You can attach the interrupted image again when you return.
+- Recently visited Flows now refresh in the background, so switching back can show new messages and Memory edits sooner.
+- On desktop, the workspace stays visible as it opens. Returning to a Flow restores the sidebar width, pinned rows and details column.
+- The embedded editor keeps your draft open if you need to sign in again while saving.
 - Agents can load the public xMatrix versioning skill again. Its release commands use the beta branch. Links to the Google Ads connector guide and privacy policy history now follow the repository’s default branch.

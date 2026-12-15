@@ -73,6 +73,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   const history = new BlockHistory();
   const initialDoc = buildInitialDoc(propsRef.current.initialBody, docCacheRef.current);
   const initialOpenBody = editableMarkdownOf(initialDoc);
+  const restoredUploads = Boolean(propsRef.current.initialDraftAttachments?.length);
   let baselineMarkdown = propsRef.current.initialBaselineBody !== undefined
     ? editableMarkdownOf(buildInitialDoc(propsRef.current.initialBaselineBody, docCacheRef.current))
     : initialOpenBody;
@@ -472,7 +473,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       if (confirmed.trim()) propsRef.current.onUserInputEngaged?.();
       setDraftText(confirmed);
       updatePicks(updateComposerInvocationDraft(picksRef.current, confirmed));
-      if (canPublishDraft()) propsRef.current.onBodyChange?.(confirmed);
+      if (canPublishDraft()) propsRef.current.onBodyChange?.(confirmed, attachedFilesRef.current);
     }
     ensureStagedAppendAnchor(activeView);
     const pendingAppend = propsRef.current.stagedAppendMarkdown;
@@ -825,7 +826,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       failedAccessToken: authAccessTokenRef.current ?? null,
     } : null);
     if (!view.isDestroyed) {
-      if (canPublishDraft()) propsRef.current.onBodyChange?.(currentMarkdown());
+      if (canPublishDraft()) propsRef.current.onBodyChange?.(currentMarkdown(), attachedFilesRef.current);
       emitDraft(true, true);
       view.focus();
     }
@@ -870,7 +871,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       initialDirty: Boolean(propsRef.current.initialDirty),
       allowUnchangedShortcutCommit: propsRef.current.allowUnchangedShortcutCommit,
       totalAttachmentCount: allAttachments.length + remainingExistingFileAttachments,
-      pendingAttachmentCount: attachments.length,
+      // Restored files are part of the opening draft. A new upload marks
+      // hasUserDocChange, but merely mounting or blurring the draft must not send it.
+      pendingAttachmentCount: restoredUploads && !hasUserDocChange ? 0 : attachments.length,
       pendingAutoSummonSettle,
       pendingEditNotifySettle,
       isZeroAgentChannel: zeroAgentChannel,
@@ -1600,7 +1603,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     } else {
       if (!dismissed && hasDirtyOnUnmount && canPublishDraft()) {
         const persistedOnUnmount = withoutPendingPictures(currentMdOnUnmount, activePendingUploads);
-        propsRef.current.onBodyChange?.(persistedOnUnmount);
+        // Pending previews die with this view. Keep completed uploads paired
+        // with their UUIDs so the next view can preview and serialize them.
+        propsRef.current.onBodyChange?.(persistedOnUnmount, unsentOnUnmount);
       }
       if (!activeImeComposing) {
         crdtSession?.bindComposingGate(null);
