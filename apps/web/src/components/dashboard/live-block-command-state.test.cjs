@@ -6,8 +6,9 @@ const { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } = require("./live-b
 const {
   caretLineHoldsEditingCommand,
   commandFenceDecorations,
-  landHintDecoration,
   liveBlockCommandState,
+  pendingCommandActionCopy,
+  resolvePendingCommandAction,
 } = require("./live-block-command-state.ts");
 
 function caretAtEndOfLine(doc, lineIndex) {
@@ -41,10 +42,11 @@ test("\u21b5 lands only from the line holding an editing command, never from pro
   assert.equal(caretLineHoldsEditingCommand(caretAtEndOfLine(doc, 0), inline, posOf), false);
   assert.equal(caretLineHoldsEditingCommand(caretAtEndOfLine(doc, 1), inline, posOf), true);
   assert.equal(caretLineHoldsEditingCommand({ ...caretAtEndOfLine(doc, 1), inCode: true }, inline, posOf), false);
-  assert.equal(landHintDecoration(caretAtEndOfLine(doc, 0), inline, posOf), null);
-  const hint = landHintDecoration(caretAtEndOfLine(doc, 1), inline, posOf);
-  assert.ok(hint);
-  assert.equal(hint.from, caretAtEndOfLine(doc, 1).lineEnd);
+  assert.deepEqual(
+    resolvePendingCommandAction(liveBlockCommandState("intro prose", text)),
+    { kind: "inline", shortcutGlyph: "↵" },
+  );
+  assert.equal(resolvePendingCommandAction(liveBlockCommandState(text, text)), null);
 });
 
 test("a norn block that has not landed is drawn editing; a landed one is not", () => {
@@ -60,25 +62,18 @@ test("a norn block that has not landed is drawn editing; a landed one is not", (
   const landedText = editableMarkdownOf(landedDoc);
   assert.equal(commandFenceDecorations(landedDoc, landedText, liveBlockCommandState(landed, landedText).fences).length, 0);
 
-  // Caret inside a pending norn/collaborators fence shows the ⌘↵ land hint.
+  // Pending norn/collaborators fence resolves to the block-footer ⌘↵ action.
   const state = liveBlockCommandState(landed, text);
-  const codeNode = doc.firstChild;
-  const fenceHint = landHintDecoration(
-    {
-      lineStart: 1,
-      lineEnd: 1 + codeNode.content.size,
-      inCode: true,
-      codeLanguage: codeNode.attrs.language,
-      codeText: codeNode.textContent,
-    },
-    state,
-    (offset) => proseMirrorPosOfMarkdownOffset(doc, offset, text),
-    text,
-  );
-  assert.ok(fenceHint);
+  assert.deepEqual(resolvePendingCommandAction(state), { kind: "fence", shortcutGlyph: "⌘↵" });
+  assert.deepEqual(pendingCommandActionCopy({ kind: "fence", shortcutGlyph: "⌘↵" }, "zh"), {
+    desktopConfirmLabel: "⌘↵ 应用",
+    touchConfirmLabel: "应用更改",
+    cancelLabel: "取消",
+    tone: "primary",
+  });
 });
 
-test("deleting a landed command enters draft deletion state with ↵ hint and Enter confirmation", () => {
+test("deleting a landed command enters draft deletion state with destructive footer confirmation", () => {
   const landed = "修一下 bug @antigravity";
   const deleted = "修一下 bug";
   const doc = markdownToPageDoc(deleted);
@@ -89,7 +84,24 @@ test("deleting a landed command enters draft deletion state with ↵ hint and En
   assert.equal(state.hasDeletedCommand, true);
   const line = caretAtEndOfLine(doc, 0);
   assert.equal(caretLineHoldsEditingCommand(line, state.inline, posOf, state.hasDeletedCommand), true);
-  const hint = landHintDecoration(line, state, posOf, text);
-  assert.ok(hint);
-  assert.equal(hint.from, line.lineEnd);
+  const action = resolvePendingCommandAction(state);
+  assert.deepEqual(action, { kind: "deleted", shortcutGlyph: "↵" });
+  assert.deepEqual(pendingCommandActionCopy(action, "zh"), {
+    desktopConfirmLabel: "↵ 确认移除",
+    touchConfirmLabel: "确认移除",
+    cancelLabel: "取消",
+    tone: "destructive",
+  });
+  assert.deepEqual(pendingCommandActionCopy({ kind: "inline", shortcutGlyph: "↵" }, "zh"), {
+    desktopConfirmLabel: "↵ 确认",
+    touchConfirmLabel: "确认执行",
+    cancelLabel: "取消",
+    tone: "primary",
+  });
+  assert.deepEqual(pendingCommandActionCopy({ kind: "inline", shortcutGlyph: "↵" }, "en"), {
+    desktopConfirmLabel: "↵ Confirm",
+    touchConfirmLabel: "Confirm",
+    cancelLabel: "Cancel",
+    tone: "primary",
+  });
 });

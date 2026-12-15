@@ -16,6 +16,7 @@ import {
   LOCAL_CURSOR_DEFAULT_PILL_WIDTH_PX,
   isLocalHumanEditorSurfaceFocus,
   shouldShowLocalHumanCursor,
+  shouldShowLocalHumanCursorFlag,
   shouldUseCustomLocalCaret,
   type LocalHumanCursorHorizontalClip,
   type LocalHumanCursorPillPlacement,
@@ -147,6 +148,7 @@ export function useLocalHumanCursorController(params: {
 
   const [visible, setVisible] = useState(false);
   const [showBar, setShowBar] = useState(false);
+  const [showFlag, setShowFlag] = useState(false);
   const [typing, setTyping] = useState(false);
   const barVisibilityRef = useAnimationVisibility(visible && showBar && !typing);
   const setBarRef = useCallback(
@@ -201,6 +203,7 @@ export function useLocalHumanCursorController(params: {
     let isTyping = false;
     let isVisible = false;
     let isBarShown = false;
+    let isFlagShown = false;
     let appliedCustomCaret: boolean | null = null;
     let lastBarTransition = "";
     let lastBarHeight = -1;
@@ -239,6 +242,11 @@ export function useLocalHumanCursorController(params: {
       if (isBarShown === next) return;
       isBarShown = next;
       setShowBar(next);
+    };
+    const commitShowFlag = (next: boolean) => {
+      if (isFlagShown === next) return;
+      isFlagShown = next;
+      setShowFlag(next);
     };
     const commitPlacement = (next: LocalHumanCursorPillPlacement) => {
       if (currentPlacement === next) return;
@@ -289,10 +297,15 @@ export function useLocalHumanCursorController(params: {
         composing: composing || Boolean(adapter.isComposing?.()),
         finePointer,
       });
+      const canShowFlag = shouldShowLocalHumanCursorFlag({
+        focused,
+        editable: surfaceEditable,
+        finePointer,
+      });
 
       syncNativeCaretAttr(useCustomBar);
 
-      if (!canShow) {
+      if (!canShow || (!useCustomBar && !canShowFlag)) {
         hasPaintedOnce = false;
         instantNextFrame = true;
         repeatNavActive = false;
@@ -300,6 +313,7 @@ export function useLocalHumanCursorController(params: {
         clearTypingTimer();
         commitTyping(false);
         commitShowBar(false);
+        commitShowFlag(false);
         commitVisible(false);
         return;
       }
@@ -336,6 +350,7 @@ export function useLocalHumanCursorController(params: {
       if (!layout.visible) {
         instantNextFrame = true;
         commitShowBar(false);
+        commitShowFlag(false);
         commitVisible(false);
         return;
       }
@@ -391,6 +406,7 @@ export function useLocalHumanCursorController(params: {
       instantNextFrame = false;
       commitPlacement(layout.placement);
       commitShowBar(useCustomBar);
+      commitShowFlag(canShowFlag);
       commitVisible(true);
     };
 
@@ -514,7 +530,7 @@ export function useLocalHumanCursorController(params: {
   // focused editor has a visible flag, so only that editor tracks a pointer.
   useEffect(() => {
     const flag = pillRef.current;
-    if (!visible || hideFlag || !flag) return;
+    if (!visible || !showFlag || hideFlag || !flag) return;
     const reveal = (event: PointerEvent) => {
       const rect = flag.getBoundingClientRect();
       pointerRef.current = { x: event.clientX, y: event.clientY };
@@ -536,7 +552,7 @@ export function useLocalHumanCursorController(params: {
       doc.removeEventListener("pointercancel", clear);
       doc.removeEventListener("pointerup", releaseTouch);
     };
-  }, [visible, hideFlag]);
+  }, [visible, showFlag, hideFlag]);
 
   const statusText = typing ? typingStatusText : idleStatusText;
 
@@ -571,7 +587,7 @@ export function useLocalHumanCursorController(params: {
         className={cn(
           CURSOR_FLAG_FADE,
           "absolute left-0 top-0 inline-flex h-[24px] max-w-[min(18rem,100%)] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white",
-          (!visible || hideFlag || !label) && "hidden",
+          (!visible || !showFlag || hideFlag || !label) && "hidden",
         )}
         style={{ backgroundColor: color, color: "#ffffff" }}
       >
