@@ -55,7 +55,7 @@ import {
   LiveBlockChipActionsProvider,
   useLiveBlockChipActions,
 } from "./invocation-inspector-context";
-import { invocationSpanTargetSummary, segmentMentionBody } from "./live-block-invocation-spans";
+import { indexMentionInteractions, invocationSpanTargetSummary, projectMentionInteractions, segmentMentionBody } from "./live-block-invocation-spans";
 export { mentionSourceAbsoluteOffsets } from "./mention-source-offsets";
 export {
   buildMentionReadMessageScope,
@@ -216,12 +216,7 @@ export function MentionReadMessageScopeProvider({
   const index = useMentionReadIndex(Boolean(source));
   const value = useMemo(() => {
     if (!source) return scope;
-    const interactionsByStart = new Map<number, InteractionSegment<MentionReadTarget>>();
-    let offset = 0;
-    for (const segment of segmentMentionBody(source, scope, index)) {
-      if (segment.presentationRef !== null) interactionsByStart.set(offset, segment);
-      offset += segment.text.length;
-    }
+    const interactionsByStart = indexMentionInteractions(segmentMentionBody(source, scope, index));
     return { ...scope, interactionsByStart };
   }, [scope, index, source]);
   return <MessageScopeContext.Provider value={value}>{children}</MessageScopeContext.Provider>;
@@ -273,22 +268,10 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
   );
   const segments = useMemo(() => {
     if (rawMarkdown || sourcePosition === undefined) return segmentMentionBody(text, scope, base);
-    const parts: InteractionSegment<MentionReadTarget>[] = [];
-    // A leaf can end before the punctuation that disqualifies an address.
-    // Only project complete expressions at their original literal @ offset.
     const positions = sourcePosition && scope?.sourceBody && scope.interactionsByStart?.size
       ? mentionSourceAbsoluteOffsets(scope.sourceBody, sourcePosition, text, chunkBaseOffset)
       : undefined;
-    let cursor = 0;
-    for (const [start, absolute] of positions ?? []) {
-      const segment = scope?.interactionsByStart?.get(absolute);
-      if (!segment || start < cursor || !text.startsWith(segment.text, start)) continue;
-      if (start > cursor) parts.push({ presentationRef: null, text: text.slice(cursor, start) });
-      parts.push(segment);
-      cursor = start + segment.text.length;
-    }
-    if (cursor < text.length) parts.push({ presentationRef: null, text: text.slice(cursor) });
-    return parts;
+    return projectMentionInteractions(text, positions, scope?.interactionsByStart);
   }, [text, rawMarkdown, sourcePosition, chunkBaseOffset, base, scope]);
   if (!operational) return <PageReferenceRichText text={text} />;
   return <>{segments.map((segment, index) => {

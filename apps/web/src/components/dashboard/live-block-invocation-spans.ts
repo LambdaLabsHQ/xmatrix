@@ -228,6 +228,38 @@ export function invocationSpanTargetSummary(
   return { stopsInstance: false, targetLabel: fallbackToken };
 }
 
+type MentionInteraction = InteractionSegment<MentionReadTarget>;
+
+export function indexMentionInteractions(segments: readonly MentionInteraction[]): ReadonlyMap<number, MentionInteraction> {
+  const interactions = new Map<number, MentionInteraction>();
+  let offset = 0;
+  for (const segment of segments) {
+    if (segment.presentationRef !== null) interactions.set(offset, segment);
+    offset += segment.text.length;
+  }
+  return interactions;
+}
+
+/** Only complete expressions at literal source positions can own a chip.
+ * Both the editor and the renderer decode character references in Markdown. */
+export function projectMentionInteractions(
+  text: string,
+  positions?: ReadonlyMap<number, number>,
+  interactions?: ReadonlyMap<number, MentionInteraction>,
+): MentionInteraction[] {
+  const parts: MentionInteraction[] = [];
+  let cursor = 0;
+  for (const [start, absolute] of positions ?? []) {
+    const segment = interactions?.get(absolute);
+    if (!segment || start < cursor || !text.startsWith(segment.text, start)) continue;
+    if (start > cursor) parts.push({ presentationRef: null, text: text.slice(cursor, start) });
+    parts.push(segment);
+    cursor = start + segment.text.length;
+  }
+  if (cursor < text.length) parts.push({ presentationRef: null, text: text.slice(cursor) });
+  return parts;
+}
+
 /** Resolve the original Markdown once, before a renderer splits its text
  * into leaves or decodes character references. Read and Edit use the same
  * spans, including which occurrence owns each receipt. */
@@ -237,13 +269,13 @@ export function segmentMentionBody(
   mentionIndex?: MentionReadIndex | null,
 ): InteractionSegment<MentionReadTarget>[] {
   if (!/[@＠]/u.test(text)) return [{ presentationRef: null, text }];
-  const nonOperationalRanges = scope?.sourceBody === text && scope.nonOperationalRanges
+  const original = scope?.sourceBody === text ? scope.literalMentionSource : undefined;
+  const source = original?.body ?? text;
+  const nonOperationalRanges = scope?.sourceBody === source && scope.nonOperationalRanges
     ? scope.nonOperationalRanges
-    : nonOperationalMentionRanges(text);
-  const literalStarts = scope?.sourceBody === text ? scope.literalMentionStarts : undefined;
+    : nonOperationalMentionRanges(source);
   const allowed = (start: number) =>
-    (!literalStarts || literalStarts.has(start))
-    && isMentionAddressStart(text, start) && isOperationalMentionStart(start, nonOperationalRanges);
+    isMentionAddressStart(source, start) && isOperationalMentionStart(start, nonOperationalRanges);
   const launches = scope?.launches ?? [];
   const resolveMentionIndex = mentionIndex || launches.length > 0
     ? (run: string) =>
@@ -253,12 +285,13 @@ export function segmentMentionBody(
         )
     : null;
   const records = buildMessageInteractionRecords<MentionReadTarget>(
-    { ...scope, sourceBody: text, nonOperationalRanges },
+    { ...scope, sourceBody: source, nonOperationalRanges },
     resolveMentionIndex
       ? { mentions: (run) => splitMentionSegments(run, resolveMentionIndex(run)) }
       : undefined,
   );
-  return segmentMessageInteraction<MentionReadTarget>(text, records, allowed);
+  const segments = segmentMessageInteraction<MentionReadTarget>(source, records, allowed);
+  return original ? projectMentionInteractions(text, original.offsets, indexMentionInteractions(segments)) : segments;
 }
 
 /**

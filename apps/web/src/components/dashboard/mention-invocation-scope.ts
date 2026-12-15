@@ -39,7 +39,7 @@ export type MentionReadMessageScope = {
   nornDelivery?: NornInstanceDelivery;
   sourceBody?: string;
   /** When Markdown decoding changed the text, only literal source addresses can carry receipts. */
-  literalMentionStarts?: ReadonlyMap<number, number>;
+  literalMentionSource?: { body: string; offsets: ReadonlyMap<number, number> };
   nonOperationalRanges?: readonly NonOperationalMentionRange[];
   launchStatusUnavailable?: boolean;
   onRetryLaunch?: (launch: SerializedAgentLaunch) => Promise<void>;
@@ -124,7 +124,7 @@ export function buildMentionReadMessageScope(input: BuildMentionReadMessageScope
     continuations: contextOnly || edited ? [] : (input.continuations ?? []),
     ...(contextOnly || !input.executions ? {} : { executions: input.executions }),
     sourceBody: displayBody,
-    ...(literalMentionStarts ? { literalMentionStarts } : {}),
+    ...(literalMentionStarts ? { literalMentionSource: { body: rawBody, offsets: literalMentionStarts } } : {}),
     nonOperationalRanges,
     ...(input.launchStatusUnavailable !== undefined ? { launchStatusUnavailable: input.launchStatusUnavailable } : {}),
     ...(input.onRetryLaunch ? { onRetryLaunch: input.onRetryLaunch } : {}),
