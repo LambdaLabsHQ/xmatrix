@@ -110,9 +110,9 @@ test("planHubTransportAttempt and pure hop/error/renewal policies hold across 10
           for (const renewedAfter401 of [false, true]) {
             responseCases += 1;
             const d = decideHubHopResponse({ hop, status, hasEdgeProxyMarker, isExtension, renewedAfter401 });
-            if (status === 401 && !isExtension && !renewedAfter401) {
+            if (status === 401 && !renewedAfter401) {
               assert.deepEqual(d, { outcome: "retry_after_401_renewal" });
-            } else if (status === 401 || status === 426) {
+            } else if (!isExtension && (status === 401 || status === 426)) {
               assert.deepEqual(d, { outcome: "fallback_web_and_notify", status });
             } else if (hop === "edge" && !hasEdgeProxyMarker && (status === 404 || status === 405)) {
               assert.deepEqual(d, { outcome: "disable_edge_and_next_hop" });
@@ -226,7 +226,15 @@ test("exhaustive bounded-branch verification of fetchWithHubTransport invariants
     if (transport === "direct" || isExtension) {
       assert.equal(edgeCalls.length, 0, "direct/extension must never call /_hub");
     }
-    if (isExtension) assert.equal(renewals.length, 0, "extension never invokes browser cookie renewal");
+    if (isExtension) {
+      assert.deepEqual(renewals, hop1Outcome === "401" ? [true] : []);
+      if (hop1Outcome === "401" || hop1Outcome === "426") {
+        const replay = hop1Outcome === "401" && renew401Outcome === "renewed";
+        assert.equal(sends.length, replay ? 2 : 1, "never repeat a refusal via the packaged proxy");
+        if (replay) assert.equal(sends[1].auth, `Bearer ${renewedToken}`);
+        if (!thrown) assert.equal(response.status, replay ? (hop2Outcome === "ok" ? 200 : 401) : Number(hop1Outcome));
+      }
+    }
 
     // Invariant 4: Expired non-extension JWT never sends an expired token to /_hub.
     if (tokenExpired && !isExtension) {
@@ -241,7 +249,7 @@ test("exhaustive bounded-branch verification of fetchWithHubTransport invariants
       assert.equal(events.length, 0, "aborted pre-renewal must emit 0 rejection events");
       return;
     }
-    if (!isExtension && hop1Outcome === "401" && renew401Outcome === "abort" && (!tokenExpired || preRenewOutcome === "renewed")) {
+    if (hop1Outcome === "401" && renew401Outcome === "abort" && (isExtension || !tokenExpired || preRenewOutcome === "renewed")) {
       assert.ok(isAbortError(thrown), `aborted 401 renewal must throw AbortError, got ${thrown}`);
       assert.equal(sends.length, 1, "aborted 401 renewal must not fall back to web");
       assert.equal(events.length, 0, "aborted 401 renewal must emit 0 rejection events");
@@ -315,11 +323,40 @@ test("exhaustive bounded-branch verification of fetchWithHubTransport invariants
         }
       }
     }
-    // 3. Extension window: never touches /_hub or browser cookie renewal across all outcomes.
-    for (const hop1Outcome of ["ok", "401", "426", "net_err", "abort"]) {
-      verifiedTraces += 1;
-      await runScenario({ transport, isExtension: true, tokenExpired: false, preRenewOutcome: "failed", hop1Outcome, renew401Outcome: "failed", hop2Outcome: "ok" });
+    // 3. The packaged frame asks its owning worker only after an explicit 401.
+    for (const tokenExpired of [false, true]) {
+      for (const hop1Outcome of ["ok", "401", "426", "net_err", "abort"]) {
+        for (const renew401Outcome of hop1Outcome === "401" ? ["renewed", "failed", "abort"] : ["failed"]) {
+          for (const hop2Outcome of renew401Outcome === "renewed" ? ["ok", "401", "abort"] : ["ok"]) {
+            verifiedTraces += 1;
+            await runScenario({ transport, isExtension: true, tokenExpired, preRenewOutcome: "failed",
+              hop1Outcome, renew401Outcome, hop2Outcome });
+          }
+        }
+      }
     }
   }
   assert.ok(verifiedTraces >= 100, `expected exhaustive trace coverage, ran ${verifiedTraces}`);
+});
+
+test("a refused extension write never moves to a different account or reuses the refused bearer", async (t) => {
+  await admitWindow(t, { extension: true });
+  const now = Math.floor(Date.now() / 1000);
+  const token = makeJwt("reader", now + 1800);
+  const { url, method, body } = ROUTES.command;
+  for (const candidate of [null, token, makeJwt("another-reader", now + 3600), makeJwt("reader", now - 1)]) {
+    const unregister = registerLiveSessionTokenBridge({ getToken: () => token, renewToken: async () => candidate });
+    const attempts = [];
+    const refusal = Response.json({ code: "signed_out" }, { status: 401 });
+    try {
+      const result = await fetchWithHubTransport(async (target, init) => {
+        attempts.push([classifyTarget(target), new Headers(init.headers).get("authorization")]);
+        return refusal;
+      }, url, { method, body, headers: { Authorization: `Bearer ${token}` } });
+      assert.equal(result, refusal);
+      assert.deepEqual(attempts, [["direct", `Bearer ${token}`]]);
+    } finally {
+      unregister();
+    }
+  }
 });

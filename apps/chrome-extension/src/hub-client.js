@@ -168,11 +168,37 @@ export async function signOut(deps, session) {
   });
 }
 
-/**
- * Runs an authenticated call, renewing the access token once when the Hub says
- * it expired. `store` holds the session: `get()` and `set(sessionOrNull)`.
- * A refused renewal clears the session, so the popup asks to sign in again.
- */
+// A foreground frame and a background send can both observe one refusal.
+// Only calls for the same stored session may share the renewal.
+const renewals = new WeakMap();
+
+function renewStoredSession(scoped, store, session) {
+  const pending = renewals.get(store);
+  if (pending && sameSession(pending.session, session)) return pending.result;
+  const result = refreshSession(scoped, session).then(async (renewed) => {
+    if (session.user?.id && renewed.user?.id && renewed.user.id !== session.user.id) {
+      throw new HubError(403, "Sign in again with the original account.", "account_mismatch");
+    }
+    const saved = await store.set(renewed, session);
+    return saved ? renewed.token : null;
+  }, async (error) => {
+    if (!(error instanceof HubError) || (error.status !== 401 && error.status !== 403)) throw error;
+    await store.set(null, session);
+    return null;
+  }).finally(() => {
+    if (renewals.get(store)?.result === result) renewals.delete(store);
+  });
+  renewals.set(store, { session, result });
+  return result;
+}
+
+/** A renewal belongs only to the sign-in and access token that requested it. */
+export function sameSession(current, expected) {
+  return Boolean(current && current.token === expected.token && current.refreshToken === expected.refreshToken
+    && current.hubUrl === expected.hubUrl && current.user?.id === expected.user?.id);
+}
+
+/** Retry a refused call once, using only the replacement for its original session. */
 export async function withSession(deps, store, call) {
   const session = await store.get();
   if (!session) throw new HubError(401, "Sign in to xMatrix first.", "signed_out");
@@ -182,18 +208,9 @@ export async function withSession(deps, store, call) {
   } catch (error) {
     if (!(error instanceof HubError) || error.status !== 401) throw error;
   }
-  let renewed;
-  try {
-    renewed = await refreshSession(scoped, session);
-  } catch (error) {
-    if (error instanceof HubError && (error.status === 401 || error.status === 403)) {
-      await store.set(null);
-      throw new HubError(401, "Your xMatrix sign-in ended. Sign in again.", "signed_out");
-    }
-    throw error;
-  }
-  await store.set(renewed);
-  return call(scoped, renewed.token);
+  const token = await renewStoredSession(scoped, store, session);
+  if (!token || token === session.token) throw new HubError(401, "Your xMatrix sign-in ended. Sign in again.", "signed_out");
+  return call(scoped, token);
 }
 
 /** When an access token (a JWT) expires, in ms since the epoch; 0 when it cannot be read. */
@@ -210,22 +227,12 @@ export function tokenExpiresAt(token) {
  * A current access token for the side panel's app, renewed first when it has
  * less than `minLifeMs` left. The refresh token stays here.
  */
-export async function freshAccessToken(deps, store, minLifeMs = 10 * 60 * 1000) {
-  const session = await store.get();
+export async function freshAccessToken(deps, store, minLifeMs = 10 * 60 * 1000, current) {
+  const session = current ?? await store.get();
   if (!session) return null;
   if (tokenExpiresAt(session.token) - Date.now() > minLifeMs) return session.token;
   const scoped = { ...deps, hubUrl: session.hubUrl || deps.hubUrl };
-  try {
-    const renewed = await refreshSession(scoped, session);
-    await store.set(renewed);
-    return renewed.token;
-  } catch (error) {
-    if (error instanceof HubError && (error.status === 401 || error.status === 403)) {
-      await store.set(null);
-      return null;
-    }
-    throw error;
-  }
+  return renewStoredSession(scoped, store, session);
 }
 
 export async function listSpaces(deps, token) {
