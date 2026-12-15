@@ -1,3 +1,5 @@
+import type { IfcImePhase } from "@xmatrix/core-mbt";
+import { flushViewDomObserver, isDirectEdit } from "./document-native-input";
 import type { Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { isTargetOwnedByEditorDom } from "./editor-foreign-ui";
@@ -14,6 +16,8 @@ export type DeferredImeMetaEntry = readonly [key: unknown, value: unknown];
 export interface DocumentImeGuardOptions {
   /** Returns the current live EditorView, or null before mount / after destroy. */
   readonly getView: () => EditorView | null;
+  /** The input envelope owns candidate confirmation, including after DOM composition ends. */
+  readonly getCandidatePhase?: () => IfcImePhase | undefined;
   /** Optional ref mirror kept in sync for legacy callers outside ProseMirror. */
   readonly busyRef?: { current: boolean };
   /** Called immediately when composition starts or continues. */
@@ -68,20 +72,7 @@ export interface DocumentImeGuard {
   destroy(): void;
 }
 
-/**
- * Synchronously flushes any pending ProseMirror `DOMObserver` mutations (such as
- * post-`compositionend` or voice-dictation text written into `contenteditable`
- * before ProseMirror's microtask or 20ms settle timer runs) into `view.state.doc`.
- */
-export function flushViewDomObserver(view: EditorView | null | undefined): void {
-  if (!view || view.isDestroyed) return;
-  const observer = (view as EditorView & {
-    domObserver?: { forceFlush?: () => void; flush?: () => void };
-  }).domObserver;
-  if (!observer) return;
-  observer.forceFlush?.();
-  observer.flush?.();
-}
+export { flushViewDomObserver };
 
 type DocumentImePhase = "idle" | "composing" | "settling" | "key_grace" | "destroyed";
 
@@ -101,13 +92,12 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
   let keyGraceTimer: ReturnType<typeof setTimeout> | null = null;
   let deferredMetas: DeferredImeMetaEntry[] = [];
 
+  const isComposing = () => phase !== "destroyed"
+    && (phase === "composing" || options.getCandidatePhase?.() === "composing");
+
   const syncBusyRef = () => {
     if (options.busyRef) {
-      options.busyRef.current =
-        phase === "composing"
-        || phase === "settling"
-        || phase === "key_grace"
-        || keyGraceTimer !== null;
+      options.busyRef.current = isBusy();
     }
   };
 
@@ -138,9 +128,9 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     const rawViewComposing = Boolean(activeView && !activeView.isDestroyed && activeView.composing);
     return (
       shouldDeferLiveBlockCommit({
-        composing: phase === "composing",
+        composing: isComposing(),
         viewComposing: rawViewComposing && !staleViewComposing,
-        settling: phase === "settling",
+        settling: phase === "settling" || options.getCandidatePhase?.() === "uncertain_candidate",
       })
       || phase === "key_grace"
       || keyGraceTimer !== null
@@ -293,8 +283,8 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
 
   const isDirectNonComposingTextInput = (event: InputEvent, view: EditorView): boolean =>
     !isLiveBlockImeInputEvent(event)
-    && (event.inputType === "insertText" || event.inputType === "deleteContentBackward")
-    && phase !== "composing"
+    && isDirectEdit(event.inputType)
+    && !isComposing()
     && phase !== "settling"
     && (!view.composing || staleViewComposing);
 
@@ -313,11 +303,15 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
       if (isLiveBlockImeInputEvent(inputEvent)) {
         enterComposition();
       } else if (keyGraceTimer !== null && isDirectNonComposingTextInput(inputEvent, inputView)) {
-        // A plain insert or Backspace resolves a speculative Process/229 key.
-        // Release it before completion and Backspace bindings check isBusy().
+        // A direct edit resolves Process/229 before command bindings run.
         clearKeyGraceTimer();
         if (phase === "key_grace") phase = "idle";
         syncBusyRef();
+        // A command can consume beforeinput without a trailing input.
+        // Drain once after dispatch unless another composition has started.
+        queueMicrotask(() => {
+          if ((pendingSettle || deferredMetas.length > 0) && !isBusy(inputView)) flushBareKeySettle(inputView);
+        });
       }
       return false;
     },
@@ -365,7 +359,7 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
 
   return {
     isBusy,
-    isComposing: () => phase === "composing",
+    isComposing,
     enterComposition,
     scheduleSettle,
     settleNow,

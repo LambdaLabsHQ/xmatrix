@@ -2782,3 +2782,16 @@ test "cold_start_open_bundle_admission enforces fail-closed revision and exact-t
   assert_eq(bundle_rev_mismatch.admit_channel_metadata, false)
   assert_eq(bundle_rev_mismatch.admit_window_sidecars, false)
 }
+
+///|
+test "native deletion preserves the target or a directional caret" {
+  assert_eq(@core.ifc_native_delete_start(8, 4, 5, 5, true), 1)
+  assert_eq(@core.ifc_native_delete_start(8, 4, 1, 1, false), 1)
+  assert_eq(@core.ifc_native_delete_start(8, 4, 1, 5, true), 1)
+  assert_eq(@core.ifc_native_delete_start(8, 8, 3, 3, true), 3)
+  assert_eq(@core.ifc_native_delete_start(8, 3, 1, 5, true), -1)
+  assert_eq(@core.ifc_native_delete_start(8, 3, 4, 4, true), -1)
+  assert_eq(@core.ifc_native_delete_start(8, 3, 4, 4, false), -1)
+  assert_eq(@core.ifc_native_delete_start(8, 9, 4, 4, true), -1)
+  assert_eq(@core.ifc_native_delete_start(8, 4, 7, 9, true), -1)
+}

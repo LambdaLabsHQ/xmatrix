@@ -1,13 +1,12 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { Selection } = require("prosemirror-state");
-const { EditorState } = require("prosemirror-state");
+const { applyDocumentTransaction } = require("../document/document-transaction.ts");
+const { EditorState, Plugin, Selection } = require("prosemirror-state");
 const Y = require("yjs");
 const { setMeta, yCursorPluginKey, ySyncPlugin, ySyncPluginKey } = require("y-prosemirror");
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const {
-  applyLiveBlockTransaction,
   decideCrdtAttach,
   editableMarkdownOf,
   isDeferrableImeDecorationTransaction,
@@ -46,7 +45,7 @@ function editor() {
     dispatch(transaction) {
       this.dispatches += 1;
       this.lastMeta = transaction.getMeta(yCursorPluginKey);
-      applyLiveBlockTransaction(this, transaction);
+      applyDocumentTransaction(this, transaction);
     },
   };
   return { doc, view };
@@ -57,6 +56,39 @@ function flushTimers() {
     setTimeout(resolve, 20);
   });
 }
+
+test("a filtered edit produces no receipt, even though its proposed steps change the document", () => {
+  const { view, doc } = editor();
+  view.state = EditorState.create({
+    doc: markdownToPageDoc("你好"),
+    plugins: [new Plugin({ filterTransaction: () => false })],
+  });
+  const deletion = view.state.tr.delete(2, 3);
+  assert.equal(deletion.docChanged, true);
+  assert.equal(applyDocumentTransaction(view, deletion) === null, true);
+  assert.equal(view.state.doc.textContent, "你好");
+  doc.destroy();
+});
+
+test("the receipt includes plugin changes in order even when the requested transaction only moves the cursor", () => {
+  const { view, doc } = editor();
+  view.state = EditorState.create({
+    doc: markdownToPageDoc("a"),
+    plugins: [new Plugin({
+      appendTransaction(transactions, _old, state) {
+        if (transactions.some((tr) => tr.selectionSet)) return state.tr.insertText("b", 2);
+        return null;
+      },
+    })],
+  });
+  const move = view.state.tr.setSelection(Selection.atEnd(view.state.doc));
+  const receipt = applyDocumentTransaction(view, move);
+  assert.equal(receipt.docChanged, true);
+  assert.equal(receipt.selectionSet, true);
+  assert.deepEqual(receipt.transactions.map((tr) => tr.doc.textContent), ["a", "ab"]);
+  assert.equal(view.state.doc.textContent, "ab");
+  doc.destroy();
+});
 
 test("a live editor still applies the cursor update y-prosemirror queues on a timer", async () => {
   const { doc, view } = editor();

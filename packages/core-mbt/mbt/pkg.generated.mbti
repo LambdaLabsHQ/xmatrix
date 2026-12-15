@@ -318,6 +318,8 @@ pub fn ifc_ime_reduce(Int32, Int32, Bool, Bool, Int32, Bool, Bool, Bool, Bool) -
 
 pub fn ifc_live_anchor_rebase_mode(Bool, Bool, Bool) -> Int32
 
+pub fn ifc_native_delete_start(Int32, Int32, Int32, Int32, Bool) -> Int32
+
 pub fn ifc_op_fifo_can_commit(Bool, Int32) -> Bool
 
 pub fn ifc_op_ledger_replay_decision(Int32, Bool, Bool) -> Int32

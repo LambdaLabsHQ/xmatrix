@@ -72,7 +72,7 @@ function run(command, args, options = {}) {
   }
 }
 
-async function playwrightDependencyDryRun() {
+async function playwrightDependencyDryRun(engines) {
   const shimDir = await mkdtemp(path.join(os.tmpdir(), "xmatrix-playwright-apt-"));
   const aptShim = path.join(shimDir, "apt-get");
   const shim = `#!/usr/bin/env bash
@@ -141,7 +141,7 @@ exec "$real_apt_get" "\${filtered[@]}"
         "install",
         "--with-deps",
         "--dry-run",
-        "chromium",
+        ...engines,
       ],
       {
         cwd: rootDir,
@@ -174,7 +174,7 @@ async function pointCurrentAt(cacheDir, targetDir) {
   await rename(temporary, current);
 }
 
-async function install(cacheDir) {
+async function install(cacheDir, engines) {
   if (process.platform !== "linux") {
     throw new Error("Playwright user-space dependencies are only supported on Linux.");
   }
@@ -183,7 +183,7 @@ async function install(cacheDir) {
   // list. Minimal runner images can omit the corresponding apt repository;
   // filter only packages with no candidate before asking apt which available
   // runtime libraries are actually missing.
-  const dryRun = await playwrightDependencyDryRun();
+  const dryRun = await playwrightDependencyDryRun(engines);
   if (dryRun.error) throw dryRun.error;
 
   const output = `${dryRun.stdout || ""}\n${dryRun.stderr || ""}`;
@@ -262,7 +262,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
   const cacheDir = path.resolve(
     process.argv[2] || path.join(os.homedir(), ".cache", "xmatrix", "playwright-linux-deps"),
   );
-  install(cacheDir).catch((error) => {
+  const engines = process.argv.slice(3);
+  install(cacheDir, engines.length ? engines : ["chromium"]).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });

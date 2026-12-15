@@ -32,7 +32,8 @@ import { isAttachmentPickerActive, subscribeNativeAttachmentPanel } from "./comp
 import { buildMentionSpanDecorations, keyEvent, type ComposerField, type MentionDecorationInputs } from "./composer-editor";
 import { updateComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
-import { applyLiveBlockTransaction, decideCrdtAttach, detectActiveMentionQuery, editableMarkdownOf, isLiveBlockCodeSelection, LIVE_BLOCK_CRDT_ATTACH_QUIET_MS, LIVE_BLOCK_CRDT_SYNC_WAIT_MS, markdownCursorOffsetsOf, minimalDocDiffTransaction, proseMirrorPosOfMarkdownOffset, reconcileCrdtAttachBody, remapMarkdownOffsetAcrossDiff, shouldKeepLiveBlockOpenOnBlur, textblockMayActivateCompletion } from "./live-block-editor-helpers";
+import { applyDocumentTransaction } from "@/components/document/document-transaction";
+import { decideCrdtAttach, detectActiveMentionQuery, editableMarkdownOf, isLiveBlockCodeSelection, LIVE_BLOCK_CRDT_ATTACH_QUIET_MS, LIVE_BLOCK_CRDT_SYNC_WAIT_MS, markdownCursorOffsetsOf, minimalDocDiffTransaction, proseMirrorPosOfMarkdownOffset, reconcileCrdtAttachBody, remapMarkdownOffsetAcrossDiff, shouldKeepLiveBlockOpenOnBlur, textblockMayActivateCompletion } from "./live-block-editor-helpers";
 import { caretLineHoldsEditingCommand, commandFenceDecorations, liveBlockCommandState, type LiveBlockCommandState } from "./live-block-command-state";
 import { buildMentionReadMessageScope } from "./mention-read-chip";
 import { adjacentInvocationSpanForDelete, computeInvocationSpanRemovalRange, computeLiveBlockInvocationSpans, selectionEntersInvocationSpan, stepIntoInvocationSpan, type LiveBlockInvocationSpan } from "./live-block-invocation-spans";
@@ -807,7 +808,15 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   };
 
   const buildBasePlugins = (): Plugin[] => [
-    createTcbInputGuardPlugin(),
+    createTcbInputGuardPlugin({
+      isBusy: isImeBusy,
+      onKeyDown: (_view, event) => {
+        if (imeGuard.handleKeyDown(event)) return false;
+        if (isImeBusy()) return false;
+        if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
+        return completionRef.current.handleCompletionKeyDown(keyEvent(event));
+      },
+    }),
     createTcbTokenPinPlugin(),
     keymap(sealKeymapCommands(buildSharedFormattingBindings({
       "Mod-a": handleSelectAll,
@@ -1160,7 +1169,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       session.crdtSession = new ChannelBlockYjsSession(sessionInput);
       session.crdtSession.start();
     }
-    session.crdtSession.bindComposingGate(() => imeGuard.isComposing());
+    // The transport checks immediately, even before the EditorView mounts.
+    session.crdtSession.bindComposingGate(imeGuard.isBusy);
     return session.crdtSession;
   };
 
@@ -1249,12 +1259,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       const mentions = mentionDecorations(state);
       const comments = commentDecorationsRef.current(state.doc);
       return comments.length > 0 ? mentions.add(state.doc, comments) : mentions;
-    },
-    handleKeyDown: (_view, event) => {
-      if (imeGuard.handleKeyDown(event)) return false;
-      if (isImeBusy()) return false;
-      if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
-      return completionRef.current.handleCompletionKeyDown(keyEvent(event));
     },
     handleTextInput: (inputView, from, _to, text) => {
       if (isImeBusy(inputView)) return false;
@@ -1524,18 +1528,20 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       if (imeGuard.deferTransaction(transaction, this, [yCursorPluginKey, referencesKey, programsKey, remoteChangesKey, flowInlineEmbedsKey, externalWorkingCursorsKey])) {
         return;
       }
-      const applied = applyLiveBlockTransaction(this, transaction);
+      const applied = applyDocumentTransaction(this, transaction);
       if (!applied) return;
-      if ((transaction.docChanged || transaction.selectionSet) && armedDeleteRef.current) {
+      if ((applied.docChanged || applied.selectionSet) && armedDeleteRef.current) {
         setArmedDeleteState(null);
       }
-      if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
+      if (applied.docChanged || applied.selectionSet || applied.storedMarksSet) {
         localCursorSyncRef.current?.();
         syncSelectionBarRef.current(this);
       }
       const { before, next: nextState } = applied;
-      if (transaction.docChanged) {
-        session.tcbDomEnvelope?.markTransactionApplied(transaction);
+      if (applied.docChanged) {
+        for (const accepted of applied.transactions) {
+          if (accepted.docChanged) session.tcbDomEnvelope?.markTransactionApplied(accepted);
+        }
         notifyCommentDocChangedRef.current(this);
         const ySyncMeta = transaction.getMeta(ySyncPluginKey) as
           | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
@@ -1622,7 +1628,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
             scheduleAutoCommit(this);
           }
         }
-      } else if (transaction.selectionSet) {
+      } else if (applied.selectionSet) {
         if (!transaction.getMeta("liveBlockInit") && !transaction.getMeta("liveBlockSync")) {
           updateMentionMenu(this);
         }
@@ -1740,8 +1746,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     onNativeImeCommit: () => {
       // Flush the extension outbox before a quick tab close, without cutting
       // short a new composition or a still-active ProseMirror edit.
-      if (propsRef.current.onConfirmedDraftChange && !view.isDestroyed && !view.composing && !imeGuard.isComposing()) {
-        imeGuard.settleNow(view);
+      if (!view.isDestroyed && !view.composing && !imeGuard.isComposing()) {
+        if (propsRef.current.onConfirmedDraftChange) imeGuard.settleNow(view);
+        session.crdtSession?.flushPendingIfReady();
       }
     },
     onImeEffect: (effect) => {

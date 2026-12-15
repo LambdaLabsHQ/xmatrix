@@ -2,7 +2,7 @@
  * Minimal TCB Editor Input Bridge (`tcb-editor-input-bridge.ts`).
  *
  * Physical enforcement boundary sitting directly in front of ProseMirror:
- *   1. Private `KERNEL_WRITE_PLAN_SYM`: only transactions minted inside this TCB
+ *   1. Explicit application commands: only transactions sealed by the editor
  *      (or verified native browser edits / authorized `y-sync$` CRDT updates) pass
  *      ProseMirror's `filterTransaction` gate.
  *   2. Capture-phase Trusted Input Envelope + `DOMObserver` tamper detector:
@@ -17,7 +17,7 @@
  *        emitting a narrow ProseMirror range replacement sealed with
  *        `KERNEL_WRITE_PLAN_SYM`, preventing stale whole-body overwrites.
  */
-import { Plugin, PluginKey, TextSelection, type Command, type Transaction } from "prosemirror-state";
+import { Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import type { Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import {
@@ -26,7 +26,9 @@ import {
   ySyncPluginKey,
   yUndoPluginKey,
 } from "y-prosemirror";
-import { ifcLiveAnchorRebaseMode } from "@xmatrix/core-mbt";
+import { isDocumentCommand, sealDocumentCommand } from "../document/document-transaction";
+import { documentNativeKeyProps, flushViewDomObserver, isDirectDeletion, type DocumentKeyHandlers } from "../document/document-native-input";
+import { ifcLiveAnchorRebaseMode, ifcNativeDeleteStart } from "@xmatrix/core-mbt";
 import {
   FOREIGN_EDITOR_UI_ATTR,
   isTargetOwnedByEditorDom,
@@ -45,10 +47,9 @@ import {
   type SettledOpEntry,
 } from "./tcb-editor-pure-reducers";
 
-// Module-private capability seal: external React/completion/preview code CANNOT
-// forge this private Symbol token to pass `filterTransaction` or claim input application.
-const KERNEL_WRITE_PLAN_TOKEN = Symbol("xmatrix.tcb.kernelWritePlan");
-const kernelWritePlanMetaKey = new PluginKey<typeof KERNEL_WRITE_PLAN_TOKEN>("xmatrix.tcb.kernelWritePlan");
+// Only an identified, accepted transaction may confirm a DOM edit.
+const INPUT_IDENTITY_SEAL = Symbol("xmatrix.tcb.inputIdentity");
+export { sealKeymapCommands } from "../document/document-transaction";
 
 export interface TcbInputIdentity {
   readonly txToken?: number;
@@ -57,13 +58,13 @@ export interface TcbInputIdentity {
 }
 
 interface TcbInputIdentityMeta extends TcbInputIdentity {
-  readonly seal: typeof KERNEL_WRITE_PLAN_TOKEN;
+  readonly seal: typeof INPUT_IDENTITY_SEAL;
 }
 
 const tcbInputIdentityMetaKey = new PluginKey<TcbInputIdentityMeta>("xmatrix.tcb.inputIdentity");
 
 interface DomActiveInputTracker {
-  readonly getPendingInsertToken: () => number | null;
+  readonly tokenFor: (event: Event) => number;
   readonly getActiveImeSession: () => {
     readonly sessionId: number;
     readonly updateSeq: number;
@@ -255,25 +256,6 @@ export function dispatchPinnedCompletionFromLiveAnchor(
 }
 
 /**
- * Wrap ProseMirror keymap commands so authorized keyboard actions seal their
- * transactions with the private `KERNEL_WRITE_PLAN_TOKEN`.
- */
-export function sealKeymapCommands(
-  bindings: Record<string, Command>,
-): Record<string, Command> {
-  const sealed: Record<string, Command> = {};
-  for (const [key, cmd] of Object.entries(bindings)) {
-    sealed[key] = (state, dispatch, view) =>
-      cmd(
-        state,
-        dispatch ? (tr) => dispatch(sealKernelTransaction(tr)) : undefined,
-        view,
-      );
-  }
-  return sealed;
-}
-
-/**
  * Exact conversion from a flat `doc.textContent` character offset to a valid
  * ProseMirror document position inside the owning text/paragraph node (never
  * landing on inter-paragraph structural boundaries like pos 5 between `<p>abc</p>`
@@ -332,13 +314,14 @@ export function flatTextOffsetOfProseMirrorPos(doc: PmNode, pmPos: number): numb
   return acc;
 }
 
-export interface TcbGuardCallbacks {
+export interface TcbGuardCallbacks extends DocumentKeyHandlers {
   readonly onRejectedTransaction?: (reason: string) => void;
   readonly onTamperRejected?: (details: { expected: string; observed: string }) => void;
   readonly isAllowedLegacyMeta?: (tr: Transaction) => boolean;
 }
 
 interface PendingTrustedNativeInput {
+  readonly event: Event;
   readonly inputType: string;
   readonly data: string | null;
   readonly isComposing: boolean;
@@ -347,6 +330,20 @@ interface PendingTrustedNativeInput {
   readonly preEditText: string;
   readonly selFrom: number;
   readonly selTo: number;
+}
+
+/** Compare the complete prefix and suffix, not just the change in length. */
+function matchesDeletion(input: PendingTrustedNativeInput, tr: Transaction): boolean {
+  const before = normalizeDomSpaces(input.preEditText);
+  const after = normalizeDomSpaces(tr.doc.textContent);
+  const start = ifcNativeDeleteStart({
+    before: before.length,
+    after: after.length,
+    start: flatTextOffsetOfProseMirrorPos(tr.before, input.selFrom),
+    end: flatTextOffsetOfProseMirrorPos(tr.before, input.selTo),
+    backward: input.inputType.endsWith("Backward"),
+  });
+  return start >= 0 && before.slice(0, start) + before.slice(start + before.length - after.length) === after;
 }
 
 /**
@@ -491,7 +488,7 @@ function mapCaretAcrossWholeDocDiff(
  * ProseMirror `filterTransaction` + `handleTextInput` physical write gate.
  * Rejects any document-mutating transaction — EVEN if it forges plain string metadata
  * like `.setMeta("uiEvent", "input")` or `.setMeta("paste", true)` — unless it originates from:
- *   (a) TCB-sealed private Symbol token `KERNEL_WRITE_PLAN_TOKEN`,
+ *   (a) an explicitly sealed editor command,
  *   (b) Real `ySyncPluginKey` / `yUndoPluginKey` CRDT sync/undo transaction, OR
  *   (c) Real browser `isTrusted === true` native editing verified against the captured
  *       `beforeinput` envelope (preserving normal character typing like `prefix` -> `prefixX`
@@ -500,22 +497,17 @@ function mapCaretAcrossWholeDocDiff(
  */
 export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Plugin {
   let pendingTrusted: PendingTrustedNativeInput | null = null;
-  let pendingClearTimer: ReturnType<typeof setTimeout> | null = null;
   let beforeInputConsumedInTurn = false;
   let activeView: EditorView | null = null;
   // Tracks the contiguous flat text span written during an ongoing non-keydown
   // dictation turn sequence (`start..end`), so WebKit collapsed/empty `getTargetRanges()`
   // updates can replace ONLY text produced by this dictation session and NEVER
   // pre-existing text before it. Cleared on keydown typing, compositionend, blur, or tamper.
-  let activeDictationSpan: {
-    start: number;
-    end: number;
-    text: string;
-    relStart?: unknown;
-    relEnd?: unknown;
-  } | null = null;
-  let endDictationOnTurnComplete = false;
-  let keydownInTurn: "backspace" | "other" | null = null;
+  type DictationSpan = { start: number; end: number; text: string; relStart?: unknown; relEnd?: unknown };
+  let activeDictationSpan: DictationSpan | null = null;
+  // A candidate validated by this filter can still be declined by a later
+  // plugin. Publish its range only when ProseMirror applies that transaction.
+  const dictationUpdates = new WeakMap<Transaction, DictationSpan | null>();
 
   const captureDictationRelativePositions = (view: EditorView | null) => {
     if (!view || view.isDestroyed || !activeDictationSpan) return;
@@ -547,26 +539,11 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     }
   };
 
-  // Use macrotask `setTimeout(..., 0)` (NEVER `Promise.resolve().then(...)`) so the
-  // trusted browser envelope stays alive through DOM mutation and ProseMirror's
-  // `MutationObserver` (`DOMObserver.flush`) microtask — including CJK `Input.insertText`
-  // turns that fire `beforeinput` -> DOM mutate -> `input` without a preceding `keydown`.
-  const schedulePendingClear = () => {
-    if (pendingClearTimer !== null) {
-      clearTimeout(pendingClearTimer);
-    }
-    pendingClearTimer = setTimeout(() => {
-      pendingClearTimer = null;
-      beforeInputConsumedInTurn = false;
-      if (endDictationOnTurnComplete) {
-        endDictationOnTurnComplete = false;
-        activeDictationSpan = null;
-      }
-      // The latest native event owns the only timer, including for a key
-      // that made no change or a selection remapped by a remote transaction.
-      pendingTrusted = null;
-      keydownInTurn = null;
-    }, 0);
+  // One native operation, closed by its input (including delayed DOM
+  // records), cancellation, the next gesture, blur or view destruction.
+  const closeInput = () => {
+    pendingTrusted = null;
+    beforeInputConsumedInTurn = false;
   };
 
   const onBeforeInput = (event: Event) => {
@@ -580,10 +557,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       ? resolveBeforeInputProseMirrorRange(liveView, ie)
       : { from: 1, to: 1, hasExplicitRange: false };
     const inputType = ie.inputType ?? "insertText";
-    const fromKeydown = inputType === "deleteContentBackward"
-      ? keydownInTurn === "backspace"
-      : keydownInTurn !== null;
-    keydownInTurn = null;
+    const fromKeydown = pendingTrusted?.event.type === "keydown";
     if (
       fromKeydown
       || (inputType !== "insertText" && inputType !== "insertReplacementText" && inputType !== "insertCompositionText")
@@ -591,6 +565,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       activeDictationSpan = null;
     }
     pendingTrusted = {
+      event,
       inputType,
       data: ie.data ?? null,
       isComposing: Boolean(ie.isComposing),
@@ -600,13 +575,12 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       selFrom: range.from,
       selTo: range.to,
     };
-    schedulePendingClear();
   };
 
   const onBlurResetDictation = (event: Event) => {
     if (activeView && !activeView.isDestroyed && !isTargetOwnedByEditorDom(activeView.dom, event.target)) return;
     activeDictationSpan = null;
-    endDictationOnTurnComplete = false;
+    closeInput();
   };
 
   const onTrustedEvent = (event: Event) => {
@@ -614,58 +588,50 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
     if (
       activeView
       && !activeView.isDestroyed
-      && !isTargetOwnedByEditorDom(activeView.dom, event.target, {
-        allowTaskCheckbox: event.type === "click",
-      })
+      && !isTargetOwnedByEditorDom(activeView.dom, event.target)
     ) {
       return;
     }
-    if (event.type === "click") {
-      const target = event.target;
-      if (!(target instanceof HTMLInputElement && target.type === "checkbox")) return;
-    }
-    if (event.type === "keydown") {
-      const ke = event as KeyboardEvent;
-      keydownInTurn = ke.key === "Backspace" && ke.keyCode !== 229 ? "backspace" : "other";
-    }
-    if (event.type === "compositionend") {
-      endDictationOnTurnComplete = true;
-      if (!pendingTrusted) {
-        // Composition already committed before `compositionend`: close dictation session on macrotask
-        // (and immediately if no pending transaction is expected).
-        setTimeout(() => {
-          if (endDictationOnTurnComplete) {
-            endDictationOnTurnComplete = false;
-            activeDictationSpan = null;
-          }
-        }, 0);
-      }
-    }
-    // If the `beforeinput` for this exact browser input turn ALREADY produced and applied
-    // its ProseMirror transaction, do NOT re-open `pendingTrusted` on the trailing `input`
-    // event — otherwise a rogue `input` listener mutating DOM would bypass the tamper gate!
-    if (event.type === "input" && beforeInputConsumedInTurn) {
+    if (event.type === "keyup" || event.type === "pointerdown") {
+      closeInput();
       return;
     }
-    if (!pendingTrusted) {
-      beforeInputConsumedInTurn = false;
-      const view = activeView;
+    const view = activeView;
+    if (!view || view.isDestroyed) return;
+    const terminal = event.type === "input" || event.type === "compositionend";
+    if (event.type === "keydown") {
+      closeInput();
+    }
+    // The DOM observer may have dispatched before the trailing input.
+    // Never reopen that operation for a second document change.
+    if (event.type === "compositionend") activeDictationSpan = null;
+    if (terminal && beforeInputConsumedInTurn) {
+      closeInput();
+      return;
+    }
+    if (!pendingTrusted || pendingTrusted.event.type !== "beforeinput") {
+      const ie = event as InputEvent;
       pendingTrusted = {
-        inputType: event.type,
-        data: "data" in event && typeof (event as InputEvent).data === "string"
-          ? (event as InputEvent).data
-          : null,
-        isComposing: "isComposing" in event
-          ? Boolean((event as InputEvent).isComposing)
-          : event.type === "compositionupdate",
+        event,
+        inputType: ie.inputType || event.type,
+        data: ie.data ?? null,
+        isComposing: Boolean(ie.isComposing) || event.type === "compositionupdate",
         hasExplicitRange: false,
-        fromKeydown: event.type === "keydown",
-        preEditText: view && !view.isDestroyed ? view.state.doc.textContent : "",
-        selFrom: view && !view.isDestroyed ? view.state.selection.from : 1,
-        selTo: view && !view.isDestroyed ? view.state.selection.to : 1,
+        fromKeydown: event.type === "keydown" || pendingTrusted?.event.type === "keydown",
+        preEditText: view.state.doc.textContent,
+        selFrom: view.state.selection.from,
+        selTo: view.state.selection.to,
       };
     }
-    schedulePendingClear();
+    if (terminal) {
+      // Drain WebKit's deferred table edits and the final IME mutation
+      // while the owning operation is still present. No elapsed-time grant.
+      try {
+        flushViewDomObserver(view);
+      } finally {
+        closeInput();
+      }
+    }
   };
 
   return new Plugin({
@@ -681,7 +647,8 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         "cut",
         "drop",
         "keydown",
-        "click",
+        "keyup",
+        "pointerdown",
         "compositionupdate",
         "compositionend",
       ] as const;
@@ -695,16 +662,9 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           }
         },
         destroy() {
-          if (pendingClearTimer !== null) {
-            clearTimeout(pendingClearTimer);
-            pendingClearTimer = null;
-          }
           activeView = null;
-          pendingTrusted = null;
+          closeInput();
           activeDictationSpan = null;
-          endDictationOnTurnComplete = false;
-          keydownInTurn = null;
-          beforeInputConsumedInTurn = false;
           dom.removeEventListener("beforeinput", onBeforeInput, true);
           dom.removeEventListener("blur", onBlurResetDictation, true);
           for (const evt of otherNativeEvents) {
@@ -713,37 +673,17 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         },
       };
     },
-    props: {
-      handleDOMEvents: {
-        beforeinput(view, event) {
-          if (event.inputType !== "deleteContentBackward"
-            || !/Android \d/u.test(view.dom.ownerDocument.defaultView?.navigator.userAgent ?? "")) return false;
-
-          // Claim only ProseMirror's Android workaround. Its delayed observer
-          // outlives this input turn and its retry can steal focus from the
-          // next editor. Returning true here leaves native deletion enabled.
-          if (!event.isTrusted || !view.editable || !isTargetOwnedByEditorDom(view.dom, event.target)) return true;
-          if (!event.cancelable || event.isComposing || view.composing || pendingTrusted?.fromKeydown) return true;
-
-          // A virtual keyboard may send only Process/229 or no keydown. Give
-          // the normal Backspace bindings (chips, joins, lists) the same first
-          // refusal they get for hardware keys, before the DOM can change.
-          const key = new KeyboardEvent("keydown", { key: "Backspace", code: "Backspace", keyCode: 8 });
-          if (view.someProp("handleKeyDown", (handle) => handle(view, key))) {
-            event.preventDefault();
-            pendingTrusted = null;
-          }
-          return true;
-        },
-      },
-    },
-    filterTransaction(tr, state) {
-      if (!tr.docChanged) return true;
-      // 1. Unforgeable TCB private Symbol token (`KERNEL_WRITE_PLAN_TOKEN`)
-      if (tr.getMeta(kernelWritePlanMetaKey) === KERNEL_WRITE_PLAN_TOKEN) return true;
-      // 2. Authorized Yjs CRDT synchronization or Yjs undo/redo via imported PluginKey objects
-      const ySyncMeta = tr.getMeta(ySyncPluginKey);
-      if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) {
+    props: documentNativeKeyProps(callbacks),
+    state: {
+      init: () => null,
+      apply(tr, _value, state) {
+        if (dictationUpdates.has(tr)) {
+          activeDictationSpan = dictationUpdates.get(tr) ?? null;
+          const viewRef = activeView;
+          if (activeDictationSpan) queueMicrotask(() => captureDictationRelativePositions(viewRef));
+        }
+        const sync = tr.getMeta(ySyncPluginKey);
+        if (!sync || typeof sync !== "object" || !("isChangeOrigin" in sync)) return null;
         if (activeDictationSpan && tr.docs.length > 0) {
           const prevDoc = tr.docs[0];
           const prevSpan = activeDictationSpan;
@@ -831,6 +771,16 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             selTo: nextSelTo,
           };
         }
+        return null;
+      },
+    },
+    filterTransaction(tr, state) {
+      if (!tr.docChanged) return true;
+      // 1. Explicitly sealed application command
+      if (isDocumentCommand(tr)) return true;
+      // 2. Authorized Yjs CRDT synchronization or Yjs undo/redo via imported PluginKey objects
+      const ySyncMeta = tr.getMeta(ySyncPluginKey);
+      if (ySyncMeta && typeof ySyncMeta === "object" && "isChangeOrigin" in ySyncMeta) {
         return true;
       }
       const yUndoMeta = tr.getMeta(yUndoPluginKey);
@@ -839,12 +789,26 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
       //    ONLY while a real `isTrusted === true` native browser event was captured on `view.dom`.
       //    Forged `.setMeta("uiEvent", "input")` / `.setMeta("paste", true)` without a real
       //    trusted browser event has `pendingTrusted === null` and is REJECTED!
-      if (pendingTrusted !== null) {
+      const nativeEvent = pendingTrusted?.event;
+      // A completed beforeinput with no input (for example at an empty
+      // boundary) cannot authorize a later dispatch. A MutationObserver
+      // callback between the events must describe the current browser DOM.
+      const isInputRuleTr = pendingTrusted && state.plugins.some(
+        (p) => Boolean((p.spec as { isInputRules?: boolean }).isInputRules) && tr.getMeta(p) !== undefined,
+      );
+      const matchesDom = activeView && !activeView.isDestroyed
+        && nativeEvent?.type === "beforeinput" && nativeEvent.eventPhase === 0
+        && (isInputRuleTr || normalizeDomSpaces(readEditableDomText(activeView.dom)) === normalizeDomSpaces(tr.doc.textContent));
+      if (pendingTrusted && nativeEvent && !nativeEvent.defaultPrevented
+        && (nativeEvent.eventPhase !== 0 || matchesDom)) {
         const trusted = pendingTrusted;
+        if (!trusted.isComposing && isDirectDeletion(trusted.inputType) && !matchesDeletion(trusted, tr)) {
+          pendingTrusted = null;
+          beforeInputConsumedInTurn = true;
+          callbacks.onRejectedTransaction?.("NATIVE_DELETE_TARGET_MISMATCH");
+          return false;
+        }
         const tracker = activeView ? domInputTrackers.get(activeView.dom) : undefined;
-        const isInputRuleTr = state.plugins.some(
-          (p) => Boolean((p.spec as { isInputRules?: boolean }).isInputRules) && tr.getMeta(p) !== undefined,
-        );
         // Guard against mid-input DOM tamper on single-line `insertText` DOMObserver flushes
         // (e.g., if rogue script replaced paragraph text during an insertText turn), while
         // permitting ProseMirror `inputRules`, browser-specified `getTargetRanges()`, and
@@ -852,8 +816,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
         // ProseMirror's lingering `activeView.composing` flag to skip out-of-range checks).
         if (
           !isInputRuleTr
-          && trusted
-          && trusted.inputType === "insertText"
+          && (trusted.inputType === "insertText" || trusted.inputType === "insertReplacementText")
           && trusted.data !== null
           && !/[\r\n]/u.test(trusted.data)
           && activeView
@@ -898,14 +861,15 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           }
           if (boundedReplaceStart === null) {
             callbacks.onTamperRejected?.({ expected, observed: tr.doc.textContent });
-            const pendingToken = tracker?.getPendingInsertToken() ?? undefined;
+            const pendingToken = tracker?.tokenFor(trusted.event);
             pendingTrusted = null;
             activeDictationSpan = null;
+            beforeInputConsumedInTurn = true;
             const viewRef = activeView;
             const safeFrom = Math.max(0, Math.min(trusted.selFrom, viewRef.state.doc.content.size));
             const safeTo = Math.max(safeFrom, Math.min(trusted.selTo, viewRef.state.doc.content.size));
             queueMicrotask(() => {
-              if (!viewRef.isDestroyed) {
+              if (!viewRef.isDestroyed && !trusted.event.defaultPrevented && viewRef.state.doc === state.doc) {
                 viewRef.dispatch(
                   sealKernelTransaction(
                     viewRef.state.tr.insertText(trusted.data ?? "", safeFrom, safeTo),
@@ -917,39 +881,15 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
             });
             return false;
           }
-          const nextEnd = boundedReplaceStart + trusted.data.length;
-          if (trusted.fromKeydown || endDictationOnTurnComplete) {
-            activeDictationSpan = null;
-            endDictationOnTurnComplete = false;
-          } else if (
-            activeDictationSpan !== null
-            && flatFrom >= activeDictationSpan.start
-            && flatTo <= activeDictationSpan.end
-            && boundedReplaceStart >= activeDictationSpan.start
-          ) {
-            const nextStart = activeDictationSpan.start;
-            activeDictationSpan = {
-              start: nextStart,
-              end: nextEnd,
-              text: tr.doc.textContent.slice(nextStart, nextEnd),
-            };
-            const viewRef = activeView;
-            queueMicrotask(() => captureDictationRelativePositions(viewRef));
-          } else {
-            activeDictationSpan = {
-              start: boundedReplaceStart,
-              end: nextEnd,
-              text: tr.doc.textContent.slice(boundedReplaceStart, nextEnd),
-            };
-            const viewRef = activeView;
-            queueMicrotask(() => captureDictationRelativePositions(viewRef));
-          }
-        } else if (
-          endDictationOnTurnComplete
-          || (trusted && (trusted.fromKeydown || (trusted.inputType !== "insertText" && trusted.inputType !== "insertReplacementText")))
-        ) {
-          activeDictationSpan = null;
-          endDictationOnTurnComplete = false;
+          const end = boundedReplaceStart + trusted.data.length;
+          const start = activeDictationSpan && flatFrom >= activeDictationSpan.start
+            && flatTo <= activeDictationSpan.end && boundedReplaceStart >= activeDictationSpan.start
+            ? activeDictationSpan.start : boundedReplaceStart;
+          dictationUpdates.set(tr, trusted.fromKeydown ? null : {
+            start, end, text: tr.doc.textContent.slice(start, end),
+          });
+        } else if (trusted.fromKeydown || (trusted.inputType !== "insertText" && trusted.inputType !== "insertReplacementText")) {
+          dictationUpdates.set(tr, null);
         }
         // Tag this verified native browser transaction with the exact active input / IME
         // session identity so `markTransactionApplied(tr)` NEVER mistakes unrelated
@@ -968,25 +908,17 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
           if (isComp) {
             if (activeIme) {
               tr.setMeta(tcbInputIdentityMetaKey, {
-                seal: KERNEL_WRITE_PLAN_TOKEN,
+                seal: INPUT_IDENTITY_SEAL,
                 imeSessionId: activeIme.sessionId,
                 imeUpdateSeq: activeIme.updateSeq,
                 ...(activeIme.txToken !== null ? { txToken: activeIme.txToken } : {}),
               });
             }
-          } else if (
-            trusted
-            && (trusted.inputType === "insertText"
-              || trusted.inputType === "insertReplacementText"
-              || trusted.inputType === "insertFromPaste")
-          ) {
-            const pendingToken = tracker.getPendingInsertToken();
-            if (pendingToken !== null) {
-              tr.setMeta(tcbInputIdentityMetaKey, {
-                seal: KERNEL_WRITE_PLAN_TOKEN,
-                txToken: pendingToken,
-              });
-            }
+          } else {
+            tr.setMeta(tcbInputIdentityMetaKey, {
+              seal: INPUT_IDENTITY_SEAL,
+              txToken: tracker.tokenFor(trusted.event),
+            });
           }
         }
         pendingTrusted = null;
@@ -1013,7 +945,7 @@ export function createTcbInputGuardPlugin(callbacks: TcbGuardCallbacks = {}): Pl
 
 /**
  * Execute a validated 4-part `LiveTokenPin` completion inside TCB, attaching the
- * private `KERNEL_WRITE_PLAN_SYM` so only narrow pinned replacements pass.
+ * editor command seal so only narrow pinned replacements pass.
  */
 export function dispatchPinnedCompletion(
   view: EditorView,
@@ -1043,11 +975,10 @@ export function dispatchPinnedCompletion(
 
   const tr = view.state.tr
     .insertText(plan.insertText, plan.replaceFrom, plan.replaceTo)
-    .setMeta(kernelWritePlanMetaKey, KERNEL_WRITE_PLAN_TOKEN)
     .setMeta("liveBlockPinnedCompletion", true);
   const caretPos = Math.min(plan.replaceFrom + plan.insertText.length, tr.doc.content.size);
   tr.setSelection(TextSelection.near(tr.doc.resolve(caretPos)));
-  view.dispatch(tr);
+  view.dispatch(sealDocumentCommand(tr));
   return plan;
 }
 
@@ -1057,10 +988,10 @@ export function dispatchPinnedCompletion(
  * or IME session identity. Never exported to non-TCB view/projection modules.
  */
 export function sealKernelTransaction(tr: Transaction, identity?: TcbInputIdentity): Transaction {
-  tr.setMeta(kernelWritePlanMetaKey, KERNEL_WRITE_PLAN_TOKEN);
+  sealDocumentCommand(tr);
   if (identity) {
     tr.setMeta(tcbInputIdentityMetaKey, {
-      seal: KERNEL_WRITE_PLAN_TOKEN,
+      seal: INPUT_IDENTITY_SEAL,
       ...identity,
     });
   }
@@ -1072,6 +1003,7 @@ export function sealKernelTransaction(tr: Transaction, identity?: TcbInputIdenti
 // ============================================================================
 
 export interface TrustedDomEnvelope {
+  readonly event: InputEvent;
   readonly txToken: number;
   readonly inputType: string;
   readonly data: string | null;
@@ -1201,6 +1133,16 @@ export function attachTcbDomInputEnvelope(
   callbacks: DomBridgeCallbacks,
 ): DomEnvelopeController {
   let nextDomTxToken = 1;
+  // Both capture listeners refer to the very same event, regardless of
+  // registration order. An unrelated beforeinput cannot borrow its token.
+  const eventTokens = new WeakMap<Event, number>();
+  const tokenFor = (event: Event): number => {
+    const existing = eventTokens.get(event);
+    if (existing !== undefined) return existing;
+    const token = nextDomTxToken++;
+    eventTokens.set(event, token);
+    return token;
+  };
   let imeState: ImeEnvelopeState = createInitialImeEnvelopeState();
   let kernelDocState = createInitialIfcDocState();
   let lastTrustedEnvelope: TrustedDomEnvelope | null = null;
@@ -1245,10 +1187,10 @@ export function attachTcbDomInputEnvelope(
       opBodyHash: BigInt(text.length + txToken * 31),
       opCommitNow: true,
     });
-    kernelDocState = step.next;
     if (step.writePlanKind !== "atomic_commit_plan") return;
-    recordAppliedToken(txToken);
     callbacks.applyTrustedInsert(from, to, text, txToken);
+    // Only the accepted transaction can settle this token.
+    if (appliedTxTokens.has(txToken)) kernelDocState = step.next;
   }
 
   function transitionImeState(nextState: ImeEnvelopeState, alreadyCountedCandidate?: string) {
@@ -1291,8 +1233,7 @@ export function attachTcbDomInputEnvelope(
           const replaceFrom = applied ? applied.from : effect.from;
           const replaceTo = applied ? applied.to : effect.to;
           applyInsertOnce(replaceFrom, replaceTo, effect.text, txToken);
-        } else {
-          recordAppliedToken(txToken);
+          if (!appliedTxTokens.has(txToken)) continue;
         }
       } else if (effect.kind === "emit_history_intent") {
         callbacks.applyHistoryIntent(effect.direction);
@@ -1302,7 +1243,7 @@ export function attachTcbDomInputEnvelope(
   }
 
   domInputTrackers.set(dom, {
-    getPendingInsertToken: () => (lastTrustedEnvelope ? lastTrustedEnvelope.txToken : null),
+    tokenFor,
     getActiveImeSession: () => {
       if (imeState.core.phase !== "composing" && imeState.core.phase !== "uncertain_candidate") {
         return null;
@@ -1489,7 +1430,8 @@ export function attachTcbDomInputEnvelope(
       && (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste")
     ) {
       const captured: TrustedDomEnvelope = {
-        txToken: nextDomTxToken++,
+        event: e,
+        txToken: tokenFor(e),
         inputType: e.inputType,
         data: e.data,
         preEditText: callbacks.readAuthoritativeText(),
@@ -1610,14 +1552,14 @@ export function attachTcbDomInputEnvelope(
           ...(lastImeSessionTxToken !== null ? { txToken: lastImeSessionTxToken } : {}),
         };
       }
-      if (lastTrustedEnvelope) {
+      if (lastTrustedEnvelope && !lastTrustedEnvelope.event.defaultPrevented) {
         return { txToken: lastTrustedEnvelope.txToken };
       }
       return null;
     },
     markTransactionApplied(tr: Transaction) {
       const idMeta = tr.getMeta(tcbInputIdentityMetaKey) as TcbInputIdentityMeta | undefined;
-      if (!idMeta || idMeta.seal !== KERNEL_WRITE_PLAN_TOKEN) {
+      if (!idMeta || idMeta.seal !== INPUT_IDENTITY_SEAL) {
         // Unrelated transaction (concurrent remote Yjs CRDT edit, another local edit,
         // completion, undo, etc.): NEVER consume `lastTrustedEnvelope` or mark any IME
         // candidate as applied! Rebase any pending live offsets cleanly through CRDT / `tr.mapping`.
@@ -1716,7 +1658,7 @@ export function attachTcbDomInputEnvelope(
         return { accepted: true, tampered: false, resultingText: authText };
       }
 
-      if (!env || appliedTxTokens.has(env.txToken)) {
+      if (!env || env.event.defaultPrevented || appliedTxTokens.has(env.txToken)) {
         callbacks.onTamperRejected?.({ expected: authText, observed: observedDomText });
         callbacks.reconcileDomFromAuthoritative(authText);
         return { accepted: false, tampered: true, resultingText: authText };
@@ -1758,7 +1700,10 @@ export function attachTcbDomInputEnvelope(
 
       if (normalizeDomSpaces(observedDomText) === normalizeDomSpaces(expectedText)) {
         applyInsertOnce(env.selectionStart, env.selectionEnd, insertStr, env.txToken);
-        return { accepted: true, tampered: false, resultingText: expectedText };
+        const resultingText = callbacks.readAuthoritativeText();
+        const accepted = appliedTxTokens.has(env.txToken);
+        if (!accepted) callbacks.reconcileDomFromAuthoritative(resultingText);
+        return { accepted, tampered: false, resultingText };
       }
 
       // DOM batch was polluted during the real input turn (e.g., stale completion/script
@@ -1766,8 +1711,9 @@ export function attachTcbDomInputEnvelope(
       // preserve the user's real trusted beforeinput payload, and restore DOM from kernel!
       callbacks.onTamperRejected?.({ expected: expectedText, observed: observedDomText });
       applyInsertOnce(env.selectionStart, env.selectionEnd, insertStr, env.txToken);
-      callbacks.reconcileDomFromAuthoritative(expectedText);
-      return { accepted: false, tampered: true, resultingText: expectedText };
+      const resultingText = callbacks.readAuthoritativeText();
+      callbacks.reconcileDomFromAuthoritative(resultingText);
+      return { accepted: false, tampered: true, resultingText };
     },
     destroy() {
       lastTrustedEnvelope = null;

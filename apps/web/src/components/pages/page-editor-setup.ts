@@ -1,3 +1,4 @@
+import { documentNativeKeyProps } from "../document/document-native-input";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema,
 } from "@xmatrix/protocol/page-document";
@@ -594,6 +595,7 @@ export function editorPlugins(input: {
   onChanges?: (changes: PageSessionChanges | null) => void;
   placeholder: () => string | undefined;
   onBlockChange?: (blockId: string) => void;
+  isImeBusy?: (view: EditorView) => boolean;
   handleKeyDown: (view: EditorView, event: KeyboardEvent) => boolean;
   openConversation: (conversationId: string) => void;
   /** Told whether the page holds a `norn run` block, and again when that changes. */
@@ -624,7 +626,7 @@ export function editorPlugins(input: {
       openCommentIds: input.openCommentIds,
     }),
     ...pageUndo(input.fragment, input.session, input.awareness, input.onChanges),
-    new Plugin({ props: { handleKeyDown: input.handleKeyDown } }),
+    new Plugin({ props: documentNativeKeyProps({ onKeyDown: input.handleKeyDown, isBusy: input.isImeBusy }) }),
     ...buildSharedMarkdownPlugins({
       references: input.references,
       preMarkdownPlugins: [pageTriggers()],
