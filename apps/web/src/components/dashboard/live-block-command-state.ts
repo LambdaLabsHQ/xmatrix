@@ -43,9 +43,6 @@ export function liveBlockCommandState(landedMarkdown: string, currentMarkdown: s
 export const COMMAND_EDITING_BLOCK_CLASS =
   "app-command-editing-block outline outline-1 outline-dashed outline-offset-2 outline-[color-mix(in_oklab,var(--primary)_55%,transparent)] rounded-[10px]";
 
-const LAND_HINT_CLASS =
-  "app-command-land-hint ms-[0.4em] text-[0.82em] font-medium select-none pointer-events-none text-[color-mix(in_oklab,var(--muted-foreground)_70%,transparent)]";
-
 function fenceBody(markdown: string, command: WrittenBlockCommand): string {
   const lines = markdown.slice(command.start, command.end).split(/\r?\n/u);
   return lines.slice(1, -1).join("\n").trim();
@@ -117,122 +114,78 @@ export function caretLineHoldsEditingCommand(
   });
 }
 
-function caretInsidePendingFence(
-  caret: LiveBlockCaretLine,
-  markdown: string,
-  fences: readonly WrittenBlockCommand[],
-): boolean {
-  if (!caret.inCode || fences.length === 0) return false;
-  const kind = fenceKindOfLanguage(caret.codeLanguage);
-  if (!kind) return false;
-  const body = (caret.codeText ?? "").trim();
-  return fences.some((command) => command.kind === kind && fenceBody(markdown, command) === body);
+export interface PendingCommandAction {
+  readonly kind: "inline" | "deleted" | "fence";
+  readonly shortcutGlyph: "↵" | "⌘↵";
 }
 
-export interface LandHintActions {
-  readonly onConfirm?: () => void;
-  readonly onCancel?: () => void;
-  readonly locale?: "zh" | "en";
+export interface PendingCommandActionCopy {
+  readonly desktopConfirmLabel: string;
+  readonly touchConfirmLabel: string;
+  readonly cancelLabel: string;
+  readonly tone: "primary" | "destructive";
 }
 
 /**
- * Confirmation hint at the end of the caret's line while it holds an editing or
- * deleted declarative command (`↵`), or a pending `norn`/`collaborators` code
- * fence (`⌘↵`). When interactive callbacks are supplied by `LiveBlockEditor`,
- * renders compact clickable Confirm / Cancel buttons right beside the dashed
- * command highlight so declarative side effects are explicit and reversible.
+ * Pure summary of whether the current block holds an unlanded declarative
+ * command (`@agent`, `@provider:action`, removed command, or pending `norn` /
+ * `collaborators` fence) that should surface the block-footer confirmation bar.
+ *
+ * Rendering confirmation controls in the block footer rather than inline at
+ * `caret.lineEnd` keeps touch and mouse taps near the text caret physically
+ * separated from execution confirmation and avoids colliding with the floating
+ * collaborator cursor flag.
  */
-export function landHintDecoration(
-  caret: LiveBlockCaretLine,
-  commandsOrInline: readonly WrittenBlockCommand[] | LiveBlockCommandState,
-  posOf: (offset: number) => number,
-  markdown = "",
-  actions?: LandHintActions,
-): Decoration | null {
-  const isState = "inline" in commandsOrInline;
-  const inline = isState ? commandsOrInline.inline : commandsOrInline;
-  const fences = isState ? commandsOrInline.fences : [];
-  const hasDeletedCommand = isState ? commandsOrInline.hasDeletedCommand : false;
-  let glyph: string | null = null;
-  let kind: "inline" | "deleted" | "fence" | null = null;
-  if (caretLineHoldsEditingCommand(caret, inline, posOf, hasDeletedCommand)) {
-    glyph = "↵";
-    kind = hasDeletedCommand && inline.length === 0 ? "deleted" : "inline";
-  } else if (caretInsidePendingFence(caret, markdown, fences)) {
-    glyph = "⌘↵";
-    kind = "fence";
+export function resolvePendingCommandAction(
+  commands: LiveBlockCommandState,
+): PendingCommandAction | null {
+  if (commands.inline.length > 0) {
+    return { kind: "inline", shortcutGlyph: "↵" };
   }
-  if (!glyph || !kind) return null;
-  const at = caret.lineEnd;
-  const label = glyph;
-  const interactive = Boolean(actions?.onConfirm || actions?.onCancel);
-  const locale = actions?.locale ?? "en";
-  return Decoration.widget(at, () => {
-    if (!interactive) {
-      const hint = document.createElement("span");
-      hint.className = LAND_HINT_CLASS;
-      hint.setAttribute("aria-hidden", "true");
-      hint.setAttribute("contenteditable", "false");
-      hint.setAttribute("data-testid", "live-block-command-land-hint");
-      hint.textContent = label;
-      return hint;
-    }
-    const bar = document.createElement("span");
-    bar.className =
-      "app-command-land-hint ms-[0.45em] inline-flex items-center gap-1 align-baseline select-none text-[11px] font-medium leading-tight";
-    bar.setAttribute("contenteditable", "false");
-    bar.setAttribute("data-testid", "live-block-command-land-hint");
-    bar.addEventListener("mousedown", (event) => event.preventDefault());
+  if (commands.hasDeletedCommand) {
+    return { kind: "deleted", shortcutGlyph: "↵" };
+  }
+  if (commands.fences.length > 0) {
+    return { kind: "fence", shortcutGlyph: "⌘↵" };
+  }
+  return null;
+}
 
-    if (actions?.onConfirm) {
-      const confirmBtn = document.createElement("button");
-      confirmBtn.type = "button";
-      confirmBtn.setAttribute("data-testid", "live-block-command-confirm");
-      confirmBtn.className =
-        kind === "deleted"
-          ? "inline-flex cursor-pointer items-center gap-0.5 rounded-[5px] bg-[color-mix(in_oklab,var(--destructive)_14%,transparent)] px-1.5 py-0.5 text-[11px] font-semibold text-destructive transition-colors hover:bg-[color-mix(in_oklab,var(--destructive)_22%,transparent)]"
-          : "inline-flex cursor-pointer items-center gap-0.5 rounded-[5px] bg-[color-mix(in_oklab,var(--primary)_14%,transparent)] px-1.5 py-0.5 text-[11px] font-semibold text-primary transition-colors hover:bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]";
-      const confirmCopy =
-        locale === "zh"
-          ? kind === "deleted"
-            ? `${label} 确认移除`
-            : kind === "fence"
-              ? `${label} 应用`
-              : `${label} 确认`
-          : kind === "deleted"
-            ? `${label} Confirm removal`
-            : kind === "fence"
-              ? `${label} Apply`
-              : `${label} Confirm`;
-      confirmBtn.textContent = confirmCopy;
-      confirmBtn.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        actions.onConfirm?.();
-      });
-      bar.appendChild(confirmBtn);
-    }
-
-    if (actions?.onCancel) {
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.setAttribute("data-testid", "live-block-command-cancel");
-      cancelBtn.className =
-        "inline-flex cursor-pointer items-center rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground";
-      cancelBtn.textContent = locale === "zh" ? "取消" : "Cancel";
-      cancelBtn.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        actions.onCancel?.();
-      });
-      bar.appendChild(cancelBtn);
-    }
-
-    return bar;
-  }, {
-    side: 1,
-    key: `land-hint-${kind}-${label}-${at}-${interactive ? locale : "static"}`,
-    ignoreSelection: true,
-    ...(interactive ? { stopEvent: () => true } : {}),
-  });
+export function pendingCommandActionCopy(
+  action: PendingCommandAction,
+  locale: "zh" | "en",
+): PendingCommandActionCopy {
+  const tone = action.kind === "deleted" ? "destructive" : "primary";
+  if (locale === "zh") {
+    const touchConfirmLabel =
+      action.kind === "deleted"
+        ? "确认移除"
+        : action.kind === "fence"
+          ? "应用更改"
+          : "确认执行";
+    const desktopShort =
+      action.kind === "deleted"
+        ? "确认移除"
+        : action.kind === "fence"
+          ? "应用"
+          : "确认";
+    return {
+      desktopConfirmLabel: `${action.shortcutGlyph} ${desktopShort}`,
+      touchConfirmLabel,
+      cancelLabel: "取消",
+      tone,
+    };
+  }
+  const touchConfirmLabel =
+    action.kind === "deleted"
+      ? "Confirm removal"
+      : action.kind === "fence"
+        ? "Apply"
+        : "Confirm";
+  return {
+    desktopConfirmLabel: `${action.shortcutGlyph} ${touchConfirmLabel}`,
+    touchConfirmLabel,
+    cancelLabel: "Cancel",
+    tone,
+  };
 }

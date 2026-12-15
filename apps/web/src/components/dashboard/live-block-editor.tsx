@@ -62,6 +62,7 @@ import type { CollaborativeSelectionRange } from "./collaborative-selection";
 import type { RichMessageCollaborativeCursor } from "./workspace-shell-rich-message";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { useReaderLocale } from "@/lib/onboarding-locale";
+import { liveBlockCommandState, pendingCommandActionCopy, resolvePendingCommandAction } from "./live-block-command-state";
 import { useLiveBlockReferenceTargets } from "./use-live-block-reference-targets";
 import { isSafeMessageImageSrc } from "./attachment-media-type";
 import { flowInlineEmbedsKey } from "./live-block-decorations";
@@ -631,14 +632,19 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     mentionFacePortals.snapshot,
   );
   const readerLocale = useReaderLocale();
-  const readerLocaleRef = useRef(readerLocale);
-  readerLocaleRef.current = readerLocale;
   const [armedDelete, setArmedDelete] = useState<LiveBlockArmedDeleteState | null>(null);
   const armedDeleteRef = useRef<LiveBlockArmedDeleteState | null>(null);
   const setArmedDeleteState = (next: LiveBlockArmedDeleteState | null) => {
     armedDeleteRef.current = next;
     setArmedDelete(next);
   };
+  const commandActionsRef = useRef<{
+    onConfirm: (options?: { readonly blurAfter?: boolean }) => void;
+    onCancel: () => void;
+  }>({
+    onConfirm: () => {},
+    onCancel: () => {},
+  });
   const invocationSpanActionsRef = useRef<{
     onEdit: (spanKey: string) => void;
     onArmDelete: (spanKey: string) => void;
@@ -1095,14 +1101,14 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     tableToolbarPos, setTableToolbarPos, linkDraft, setLinkDraft, syncSelectionBarRef, imeGuardRef,
     localCursorSyncRef, completionFieldRef, activeCompletionBlockRef, fileInputRef, uploadFilesRef,
     uploadingCountRef, picks, setPicks, picksRef, canPublishDraftRef, updatePicks, sendDraftRef,
-    reportHumanCursorRef, draftText, setDraftText, setLandedDraft, mentionQuery, setMentionQuery,
+    reportHumanCursorRef, draftText, setDraftText, landedDraft, setLandedDraft, mentionQuery, setMentionQuery,
     mentionIndex, setMentionIndex, attachedFiles, setAttachedFiles, inlineImageIds,
     setInlineImageIds, pendingUploads, setPendingUploads, pendingUploadsRef, openDraftImage,
     setOpenDraftImageId, openDraftImageIdRef, isEmptyDoc, setIsEmptyDoc, commitError,
     setCommitError, retryCommitRef, attachMenuOpen, attachMenuRef, attachOwnerId, referenceTargets,
     referenceTargetsRef, removeInlineImageBySrcRef, imageViewsRef, attachmentPortals,
     attachmentPortalEntries, invocationPortals, mentionFacePortals, mentionFacePortalEntries,
-    readerLocaleRef, armedDelete, armedDeleteRef, setArmedDeleteState, invocationSpanActionsRef,
+    readerLocale, armedDelete, armedDeleteRef, setArmedDeleteState, commandActionsRef, invocationSpanActionsRef,
     setBoundBlockIdState, setLocalLandedAt, localLandedAtRef, refreshImageViews,
     cancelPendingUpload, pickNativeAttachment, handleAttachButtonClick, handleAttachButtonClickRef,
     syncCaretRectRef, caretPopoverPos, fallbackMentionPopoverPos, mentionOpenRef, mentionQueryRef,
@@ -1178,8 +1184,8 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     pendingUploads, setAttachedFiles, cancelPendingUpload, commitError, setCommitError, retryCommitRef, attachMenuRef, attachMenuOpen,
     handleAttachButtonClick, attachOwnerId, pickNativeAttachment, completionEnabled, menuRef,
     caretPopoverPos, openDraftImage, draftGalleryImages, setOpenDraftImageId, attachmentPortalEntries,
-    mentionFacePortalEntries, invocationCandidates, invocationScope, armedDelete, invocationSpanActionsRef,
-    mentionQuery, fallbackMentionPopoverPos, applyMentionRef, mentionIndex,
+    mentionFacePortalEntries, invocationCandidates, invocationScope, armedDelete, commandActionsRef, invocationSpanActionsRef,
+    mentionQuery, fallbackMentionPopoverPos, applyMentionRef, mentionIndex, draftText, landedDraft, readerLocale,
   } = bindings;
 
   // Only a change of document identity or portal owner may recreate the editor.
@@ -1287,6 +1293,19 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
   }, [filteredMentions.length, setMentionIndex]);
 
   const [imeComposing, setImeComposing] = useState(false);
+  const lastConfirmPointerTypeRef = useRef<string>("");
+  const pendingCommandAction = useMemo(
+    () => resolvePendingCommandAction(liveBlockCommandState(landedDraft, draftText)),
+    [landedDraft, draftText],
+  );
+  const pendingCommandCopy = pendingCommandAction
+    ? pendingCommandActionCopy(pendingCommandAction, readerLocale)
+    : null;
+  const showAttachButton = Boolean(
+    (props.showAttachButton ?? props.mode === "insert")
+    && (props.onUploadFile || props.onUploadImage),
+  );
+  const showFooterRow = showAttachButton || Boolean(pendingCommandCopy);
 
   const localCursorIdentity = useMemo(() => {
     const displayName = user?.name?.trim()
@@ -1543,35 +1562,103 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           ) : null}
         />
       )}
-      {(props.showAttachButton ?? props.mode === "insert") && (props.onUploadFile || props.onUploadImage) && (
+      {showFooterRow && (
         <div
-          ref={attachMenuRef}
           className={cn(
-            "relative mt-1.5 flex items-center text-muted-foreground",
-            props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
+            "relative flex items-center gap-2 text-muted-foreground",
+            pendingCommandCopy ? "mt-2 [@media(pointer:coarse)]:mt-2.5" : "mt-1.5",
+            !pendingCommandCopy && props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
           )}
         >
-          <button
-            type="button"
-            aria-label="Attach photo or video"
-            title="Attach photo, video, or file"
-            aria-expanded={attachMenuOpen ? true : undefined}
-            data-testid="live-block-attach-button"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={handleAttachButtonClick}
-            className="-ml-2 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground/55 transition-colors hover:bg-muted/60 hover:text-foreground"
-          >
-            <ImagePlus className="size-4" aria-hidden="true" />
-          </button>
-          {attachMenuOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-2rem)]">
-              <PaperPopover className="overflow-hidden">
-                <ComposerAttachmentPanel
-                  id={`${attachOwnerId}:menu`}
-                  active={-1}
-                  onSelect={pickNativeAttachment}
-                />
-              </PaperPopover>
+          {showAttachButton && (
+            <div
+              ref={attachMenuRef}
+              className={cn(
+                "relative flex items-center",
+                props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
+              )}
+            >
+              <button
+                type="button"
+                aria-label="Attach photo or video"
+                title="Attach photo, video, or file"
+                aria-expanded={attachMenuOpen ? true : undefined}
+                data-testid="live-block-attach-button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={handleAttachButtonClick}
+                className="-ml-2 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground/55 transition-colors hover:bg-muted/60 hover:text-foreground"
+              >
+                <ImagePlus className="size-4" aria-hidden="true" />
+              </button>
+              {attachMenuOpen && (
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-2rem)]">
+                  <PaperPopover className="overflow-hidden">
+                    <ComposerAttachmentPanel
+                      id={`${attachOwnerId}:menu`}
+                      active={-1}
+                      onSelect={pickNativeAttachment}
+                    />
+                  </PaperPopover>
+                </div>
+              )}
+            </div>
+          )}
+          {pendingCommandCopy && (
+            <div
+              data-testid="live-block-command-land-hint"
+              data-command-action-kind={pendingCommandAction?.kind}
+              className={cn(
+                "app-command-land-hint flex items-center gap-1.5 select-none [@media(pointer:coarse)]:gap-2",
+                props.showAttachButton === true
+                  ? "ml-auto"
+                  : "ml-auto md:ml-0 [@media(hover:none)]:ml-auto",
+                "flex-row-reverse md:flex-row [@media(hover:none)]:flex-row-reverse",
+              )}
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              <button
+                type="button"
+                data-testid="live-block-command-confirm"
+                onPointerDown={(event) => {
+                  lastConfirmPointerTypeRef.current = event.pointerType;
+                }}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const isTouch =
+                    lastConfirmPointerTypeRef.current === "touch"
+                    || (typeof window !== "undefined"
+                      && typeof window.matchMedia === "function"
+                      && window.matchMedia("(pointer: coarse)").matches);
+                  lastConfirmPointerTypeRef.current = "";
+                  commandActionsRef.current.onConfirm({ blurAfter: isTouch });
+                }}
+                className={cn(
+                  "inline-flex cursor-pointer items-center justify-center rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-colors",
+                  "[@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:rounded-lg [@media(pointer:coarse)]:px-3.5 [@media(pointer:coarse)]:text-[13px]",
+                  pendingCommandCopy.tone === "destructive"
+                    ? "bg-[color-mix(in_oklab,var(--destructive)_14%,transparent)] text-destructive hover:bg-[color-mix(in_oklab,var(--destructive)_22%,transparent)]"
+                    : "bg-[color-mix(in_oklab,var(--primary)_14%,transparent)] text-primary hover:bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]",
+                )}
+              >
+                <span className="[@media(pointer:coarse)]:hidden">{pendingCommandCopy.desktopConfirmLabel}</span>
+                <span className="hidden [@media(pointer:coarse)]:inline">{pendingCommandCopy.touchConfirmLabel}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="live-block-command-cancel"
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  commandActionsRef.current.onCancel();
+                }}
+                className={cn(
+                  "inline-flex cursor-pointer items-center justify-center rounded-md px-2 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground",
+                  "[@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:rounded-lg [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:text-[13px]",
+                )}
+              >
+                {pendingCommandCopy.cancelLabel}
+              </button>
             </div>
           )}
         </div>

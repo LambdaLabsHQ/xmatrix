@@ -1306,7 +1306,8 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Write in document" }).click();
-  const tailEditor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]');
+  const tailWrap = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor-wrap]');
+  const tailEditor = tailWrap.locator("[data-live-block-editor]");
   await expect(tailEditor).toBeVisible();
   await tailEditor.click();
   await page.keyboard.type("修一下状态同步 @codex");
@@ -1315,9 +1316,15 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await page.keyboard.press("Escape");
   await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
   await expect(tailEditor.locator(".app-composer-chip-lead .app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
-  await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toContainText("↵");
-  await expect(tailEditor.locator('[data-testid="live-block-command-confirm"]')).toBeVisible();
-  await expect(tailEditor.locator('[data-testid="live-block-command-cancel"]')).toBeVisible();
+  await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveCount(0);
+  const landHint = tailWrap.locator('[data-testid="live-block-command-land-hint"]');
+  await expect(landHint).toContainText("↵");
+  await expect(tailWrap.locator('[data-testid="live-block-command-confirm"]')).toBeVisible();
+  await expect(tailWrap.locator('[data-testid="live-block-command-cancel"]')).toBeVisible();
+  const [editorBox, hintBox] = await Promise.all([tailEditor.boundingBox(), landHint.boundingBox()]);
+  expect(editorBox).not.toBeNull();
+  expect(hintBox).not.toBeNull();
+  expect(hintBox!.y).toBeGreaterThanOrEqual(editorBox!.y + editorBox!.height - 1);
   await expect(tailEditor.locator(".app-mention-invocation")).toHaveCount(0);
 
   // Press Enter: command lands in place, editor stays open, and Starting appears immediately with its leading avatar.
@@ -1494,4 +1501,119 @@ test("inline hover edit and delete confirmation work on landed declarative comma
   await expect.poll(async () => (await fixtureRequestBodies(page, "inline-hover-patch")).length).toBe(1);
   const [patchBody] = await fixtureRequestBodies(page, "inline-hover-patch") as Array<{ body: string }>;
   expect(patchBody.body).toBe("请帮我排查这个问题");
+});
+
+test.describe("mobile touch command confirmation separation", () => {
+  test.use({ viewport: { width: 390, height: 852 }, isMobile: true, hasTouch: true });
+
+  test("touch editing hides the local writing pill, separates confirm controls below the text, and dismisses focus on explicit tap", async ({ page }) => {
+    const nowIso = "2026-09-13T00:00:10.000Z";
+    const committedId = "message-mobile-touch-confirm";
+    const committedMessage = {
+      messageId: committedId,
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      body: "修一下同步问题 @codex",
+      sentAt: nowIso,
+      entityVersion: 1,
+      from: E2E_USER_SENDER,
+    };
+
+    await installWorkspaceStubs(page, {
+      spaces: [E2E_SPACE],
+      channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1 }],
+      agents: [{
+        agentId: "agent-codex",
+        name: "codex",
+        kind: "agent",
+        vendor: "openai",
+        online: true,
+        status: "online",
+        instances: [{
+          instanceId: "inst-codex-1",
+          name: "codex:1",
+          online: true,
+          status: "online",
+          machineName: "Workstation",
+        }],
+      }],
+    });
+    await fixtureJson(page, "mobile-confirm-history", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: [{
+        messageId: "message-mobile-seed",
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: "之前有一条记录。",
+        sentAt: E2E_NOW,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+      }],
+      hasMore: false,
+    });
+    await fixtureJson(page, "mobile-confirm-post", "**/api/xmatrix/channels/channel-general/messages", {
+      message: committedMessage,
+    }, { method: "POST", status: 201 });
+    await fixtureJson(page, "mobile-confirm-patch", `**/api/xmatrix/channels/channel-general/messages/${committedId}`, {
+      message: { ...committedMessage, entityVersion: 2, editedAt: nowIso },
+    }, { method: "PATCH", status: 200 });
+    await fixtureJson(page, "mobile-confirm-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+      launches: [],
+      rejections: [],
+      continuations: [],
+    });
+
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Write in document" }).tap();
+    const tailWrap = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor-wrap]');
+    const tailEditor = tailWrap.locator("[data-live-block-editor]");
+    await expect(tailEditor).toBeVisible();
+    await tailEditor.tap();
+    await page.keyboard.type("修一下同步问题 @codex");
+    await page.keyboard.press("Escape");
+
+    // Local human cursor pill ("正在写") stays hidden on coarse touch devices so it never crowds the caret.
+    await expect(tailWrap.locator('[data-local-human-cursor-flag="true"]')).toBeHidden();
+
+    // Command confirmation sits cleanly in the footer below the editor text — never inline beside the caret.
+    await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveCount(0);
+    const landHint = tailWrap.locator('[data-testid="live-block-command-land-hint"]');
+    const confirmBtn = tailWrap.locator('[data-testid="live-block-command-confirm"]');
+    const cancelBtn = tailWrap.locator('[data-testid="live-block-command-cancel"]');
+    await expect(landHint).toBeVisible();
+    await expect(confirmBtn).toBeVisible();
+    await expect(cancelBtn).toBeVisible();
+
+    const [editorBox, hintBox, confirmBox] = await Promise.all([
+      tailEditor.boundingBox(),
+      landHint.boundingBox(),
+      confirmBtn.boundingBox(),
+    ]);
+    expect(editorBox).not.toBeNull();
+    expect(hintBox).not.toBeNull();
+    expect(confirmBox).not.toBeNull();
+    expect(hintBox!.y).toBeGreaterThanOrEqual(editorBox!.y + editorBox!.height + 4);
+    expect(confirmBox!.height).toBeGreaterThanOrEqual(34);
+
+    // Tapping near the end of the text line to reposition the caret never confirms or lands `@codex`.
+    await page.touchscreen.tap(editorBox!.x + editorBox!.width - 10, editorBox!.y + editorBox!.height / 2);
+    await page.waitForTimeout(400);
+    const beforeCommits = [
+      ...(await fixtureRequestBodies(page, "mobile-confirm-post")),
+      ...(await fixtureRequestBodies(page, "mobile-confirm-patch")),
+    ] as Array<{ body?: string }>;
+    expect(beforeCommits.some((entry) => String(entry.body ?? "").includes("@codex"))).toBe(false);
+    await expect(landHint).toBeVisible();
+
+    // Explicitly tapping the separated footer Confirm button lands `@codex` and dismisses editor focus.
+    await confirmBtn.tap();
+    await expect.poll(async () => {
+      const allCommits = [
+        ...(await fixtureRequestBodies(page, "mobile-confirm-post")),
+        ...(await fixtureRequestBodies(page, "mobile-confirm-patch")),
+      ] as Array<{ body?: string }>;
+      return allCommits.some((entry) => entry.body === "修一下同步问题 @codex");
+    }).toBe(true);
+    await expect(landHint).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-live-block-editor]") !== null)).toBe(false);
+  });
 });
