@@ -9,6 +9,69 @@ test.use(E2E_DESKTOP_CONTEXT);
 
 const BACKGROUND_READS = ["workspaces", "machine-daemons"];
 
+test.describe("Workspace reload", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("Ctrl+R shows the opening frame before any HTML arrives and cancellation restores the workspace", async ({ page }) => {
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+    await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+    const create = page.locator(".app-sidebar .app-list-create");
+    await expect(create).toBeEnabled();
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    // Locators wait for navigation to finish. Check the first frame in
+    // the document that received the key while the response is held.
+    const frames: boolean[] = [];
+    await page.exposeFunction("recordReloadFrame", (busy: boolean) => frames.push(busy));
+    await page.evaluate(() => {
+      window.addEventListener("keydown", event => {
+        if (event.key !== "r") return;
+        requestAnimationFrame(() => {
+          const center = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+          Reflect.get(window, "recordReloadFrame")(!!center?.closest(".xmatrix-app-shell[aria-busy=true]"));
+        });
+      }, true);
+    });
+    const url = page.url();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let reloads = 0;
+    await page.route(url, async route => {
+      reloads++;
+      await held;
+      await route.continue();
+    });
+    const loading = page.locator(".xmatrix-app-shell[aria-busy=true]");
+    try {
+      await page.keyboard.press("r");
+      await expect.poll(() => frames).toEqual([false]);
+      expect(reloads).toBe(0);
+      await create.click();
+      const editor = page.getByTestId("new-conversation").getByLabel("What should happen");
+      await expect(editor).toBeFocused();
+      await page.keyboard.insertText("Keep this draft");
+      await page.keyboard.press("Control+r");
+      await expect.poll(() => frames).toEqual([false, true]);
+      await expect.poll(() => reloads).toBe(1);
+      await page.keyboard.press("x");
+      await page.keyboard.press("Escape");
+      await expect(loading).toHaveCount(0);
+      await expect(editor).toBeFocused();
+      await expect(editor).toHaveText("Keep this draft");
+      await page.keyboard.press("Control+r");
+      await expect.poll(() => frames).toEqual([false, true, true]);
+      await expect.poll(() => reloads).toBe(2);
+    } finally {
+      release();
+    }
+    await expect(loading).toHaveCount(0);
+    await expect(create).toBeEnabled();
+    expect(page.url()).toBe(url);
+    expect(reloads).toBe(2);
+    expect(errors).toEqual([]);
+  });
+});
+
 test.describe("Phone startup navigation", () => {
   test.use(E2E_MOBILE_CONTEXT);
   test("the loading dock cannot accept a tap until the workspace can respond", async ({ page }) => {
