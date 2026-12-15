@@ -460,7 +460,7 @@ function entryState(state: Record<string, unknown> | null): Record<string, unkno
  * workspace viewing stack.
  */
 export function pushBrowserPath(path: string, state?: Record<string, unknown>) {
-  if (currentFullBrowserLocation() === path) return;
+  if (currentLoginReturnPath() === path) return;
   if (!path.includes("#") && currentBrowserLocation() === path) return;
   const isPhone = window.matchMedia("(max-width: 767px)").matches;
   const navId = isPhone ? recordNavHistoryReplace(path) : recordNavHistoryPush(path);
@@ -471,7 +471,7 @@ export function pushBrowserPath(path: string, state?: Record<string, unknown>) {
 }
 
 export function replaceBrowserPath(path: string, options?: { readonly preserveMeta?: boolean }) {
-  if (currentFullBrowserLocation() === path) return;
+  if (currentLoginReturnPath() === path) return;
   const navId = recordNavHistoryReplace(path, options);
   window.history.replaceState(entryState(withNavEntryId(null, navId)), "", path);
 }
@@ -494,11 +494,6 @@ export { appLinkDocumentAddressFromHash, appLinkMessageIdFromHash } from "./chan
 export function currentBrowserLocation(fallbackPath = "/app"): string {
   if (typeof window === "undefined") return fallbackPath;
   return `${window.location.pathname}${window.location.search}`;
-}
-
-export function currentFullBrowserLocation(fallbackPath = "/app"): string {
-  if (typeof window === "undefined") return fallbackPath;
-  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
 }
 
 
