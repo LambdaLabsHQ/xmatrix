@@ -642,7 +642,30 @@ export function parseRaftExport(
       if (targetName) containerTitle = targetName;
       if (targetId) containerId = targetId;
 
+      let handledContainer = false;
+      const pushRaftDocuments = (kind: "note" | "memory", list: unknown) => {
+        if (!Array.isArray(list)) return;
+        handledContainer = true;
+        for (const docRaw of list) {
+          const doc = asRecord(docRaw);
+          if (!doc) continue;
+          const docId = firstString(doc, ["id", "slug"]) || `${kind}-${drafts.length + 1}`;
+          const docTitle = firstString(doc, ["title", "name", "key"]) || (kind === "memory" ? "Memory" : "Untitled Note");
+          const docBody = extractTextContent(doc.content ?? doc.body ?? doc.markdown ?? doc.text ?? doc.summary);
+          drafts.push({
+            sourceKey: `raft:${kind}:${docId}`,
+            parentSourceKey: ensureFolder(dir),
+            exportPath: `${dir ? `${dir}/` : ""}${docId}.md`,
+            title: docTitle,
+            rawBody: docBody,
+            sourceKind: "page",
+            aliasPaths: [],
+          });
+        }
+      };
+
       if (Array.isArray(rec.channels)) {
+        handledContainer = true;
         for (const chRaw of rec.channels) {
           const ch = asRecord(chRaw);
           if (!ch) continue;
@@ -660,34 +683,17 @@ export function parseRaftExport(
             aliasPaths: [`${dir ? `${dir}/` : ""}${chName}.md`],
           });
         }
-        continue;
       }
 
-      if (Array.isArray(rec.notes)) {
-        for (const noteRaw of rec.notes) {
-          const note = asRecord(noteRaw);
-          if (!note) continue;
-          const noteId = firstString(note, ["id", "slug"]) || `note-${drafts.length + 1}`;
-          const noteTitle = firstString(note, ["title", "name"]) || "Untitled Note";
-          const noteBody = extractTextContent(note.content ?? note.body ?? note.markdown);
-          drafts.push({
-            sourceKey: `raft:note:${noteId}`,
-            parentSourceKey: ensureFolder(dir),
-            exportPath: `${dir ? `${dir}/` : ""}${noteId}.md`,
-            title: noteTitle,
-            rawBody: noteBody,
-            sourceKind: "page",
-            aliasPaths: [],
-          });
-        }
-      }
+      pushRaftDocuments("note", rec.notes);
+      pushRaftDocuments("memory", rec.memories ?? rec.memory);
 
       if (Array.isArray(rec.messages)) {
         for (const m of rec.messages) {
           const mRec = asRecord(m);
           if (mRec) rawMessages.push(mRec);
         }
-      } else if (rec.sender || rec.text || rec.content || rec.body) {
+      } else if (!handledContainer && (rec.sender || rec.text || rec.content || rec.body)) {
         rawMessages.push(rec);
       }
     }
@@ -866,24 +872,48 @@ export function parseMulticaExport(
   }
 
   // 2. Parse Multica CLI / Workspace JSON files
-  for (const { clean, dir, parsedItems } of parsedJsonFiles(files)) {
+  const projectsById = new Map<string, string>();
+  const parsedMulticaJson = parsedJsonFiles(files);
+  for (const { parsedItems } of parsedMulticaJson) {
+    for (const item of parsedItems) {
+      const rec = asRecord(item);
+      if (!rec || !Array.isArray(rec.projects)) continue;
+      for (const projRaw of rec.projects) {
+        const proj = asRecord(projRaw);
+        if (!proj) continue;
+        const pid = firstString(proj, ["id", "project_id", "projectId", "slug"]);
+        const pname = firstString(proj, ["name", "title"]);
+        if (pid && pname && !projectsById.has(pid)) {
+          projectsById.set(pid, pname);
+        }
+      }
+    }
+  }
+
+  for (const { clean, dir, parsedItems } of parsedMulticaJson) {
     const items: Record<string, unknown>[] = [];
     for (const item of parsedItems) {
       const rec = asRecord(item);
       if (!rec) continue;
       const ws = firstString(asRecord(rec.workspace), ["name"]) || firstString(rec, ["workspaceName"]);
       if (ws) workspaceName = ws;
+      let handledContainer = Array.isArray(rec.projects);
       if (Array.isArray(rec.issues)) {
+        handledContainer = true;
         for (const row of rec.issues) {
           const r = asRecord(row);
           if (r) items.push(r);
         }
-      } else if (Array.isArray(rec.items)) {
+      }
+      if (Array.isArray(rec.items)) {
+        handledContainer = true;
         for (const row of rec.items) {
           const r = asRecord(row);
           if (r) items.push(r);
         }
-      } else if (Array.isArray(rec.agents)) {
+      }
+      if (Array.isArray(rec.agents)) {
+        handledContainer = true;
         const agentLines = rec.agents
           .map((a) => asRecord(a))
           .filter((a): a is Record<string, unknown> => Boolean(a))
@@ -899,7 +929,8 @@ export function parseMulticaExport(
             aliasPaths: [],
           });
         }
-      } else {
+      }
+      if (!handledContainer) {
         items.push(rec);
       }
     }
@@ -908,9 +939,15 @@ export function parseMulticaExport(
       const rec = items[i]!;
       const id = firstString(rec, ["id", "identifier", "key"]) || `${clean}-${i + 1}`;
       const title = firstString(rec, ["title", "name", "subject"]) || id;
+      const projectRec = asRecord(rec.project);
+      const projectId = firstString(projectRec, ["id", "project_id", "projectId"]) || firstString(rec, ["project_id", "projectId"]);
+      const rawProjectField = typeof rec.project === "string" ? rec.project.trim() : "";
       const project =
-        firstString(asRecord(rec.project), ["name", "title"])
-        || firstString(rec, ["projectName", "project_name", "project"]);
+        firstString(projectRec, ["name", "title"])
+        || firstString(rec, ["projectName", "project_name"])
+        || (projectId ? projectsById.get(projectId) ?? "" : "")
+        || (rawProjectField ? projectsById.get(rawProjectField) ?? rawProjectField : "")
+        || projectId;
       const parentSourceKey = ensureProjectFolder(project, ensureFolder(dir));
       const pageDir = dir;
       const meta: string[] = [];
@@ -1218,9 +1255,10 @@ function extractT3TablesIntoStore(
   };
 
   // Discover both V2 (`orchestration_v2_projection_*`) and V1 (`projection_*` / plain) tables.
+  // Match `_projects` strictly so `orchestration_v2_projection_threads` is never mistaken for projects!
   const v2TableNames = [...tables.keys()].filter((name) => name.startsWith("orchestration_v2_projection_"));
   const v2ProjectRows = v2TableNames
-    .filter((name) => name.includes("project"))
+    .filter((name) => name.endsWith("_projects"))
     .flatMap((name) => tables.get(name) ?? []);
   const v2ThreadRows = v2TableNames
     .filter((name) => name.endsWith("_threads") || name === "orchestration_v2_projection_threads")
@@ -1418,6 +1456,27 @@ export function parseT3Export(
   }
 
   // 2. Parse T3 Chat `threads-export-*.json` and T3 Code JSON / JSONL dumps (`role` / `text` / `created_at`)
+  const appendJsonMessageToBucket = (bucket: T3ThreadBucket, m: Record<string, unknown>, fallbackId: string, orderIndex: number) => {
+    const role = firstString(m, ["role", "author", "sender"]) || "message";
+    const text = extractTextContent(m.text ?? m.content ?? m.body ?? m.parts);
+    const attachments = formatAttachmentMarkdown(m.attachments ?? m.files, "", lookup);
+    if (!text && attachments.length === 0) return;
+    const msgId = firstString(m, ["id", "message_id", "messageId"]) || fallbackId;
+    if (bucket.seenMessageIds.has(msgId)) return;
+    bucket.seenMessageIds.add(msgId);
+    const tsRaw = m.created_at ?? m.createdAt ?? m.timestamp;
+    bucket.messages.push({
+      id: msgId,
+      author: role.charAt(0).toUpperCase() + role.slice(1),
+      text,
+      timestampMs: parseTimestampMs(tsRaw),
+      timestampLabel: formatUtcTimestamp(tsRaw),
+      parentId: firstString(m, ["parent_id", "parentId", "reply_to", "replyTo"]) || null,
+      attachments,
+      orderIndex,
+    });
+  };
+
   const jsonFiles = sortedTextFiles(files, JSON_EXT_RE);
   for (const file of jsonFiles) {
     const parsedItems = parseJsonOrJsonl(file.text ?? "");
@@ -1425,7 +1484,9 @@ export function parseT3Export(
     for (const item of parsedItems) {
       const rec = asRecord(item);
       if (!rec) continue;
+      let handledContainer = false;
       if (Array.isArray(rec.projects)) {
+        handledContainer = true;
         for (const pRaw of rec.projects) {
           const p = asRecord(pRaw);
           const pid = firstString(p, ["id", "project_id", "projectId"]);
@@ -1434,51 +1495,38 @@ export function parseT3Export(
         }
       }
       if (Array.isArray(rec.threads)) {
+        handledContainer = true;
         for (let t = 0; t < rec.threads.length; t++) {
           const thr = asRecord(rec.threads[t]);
           if (!thr) continue;
           const id = firstString(thr, ["id", "thread_id", "threadId"]) || `${file.path}#${t + 1}`;
-          if (threadsById.has(id)) continue;
-          const projectId = firstString(thr, ["project_id", "projectId"]) || null;
-          const bucket: T3ThreadBucket = {
-            id,
-            title: firstString(thr, ["title", "name"]) || `Thread ${t + 1}`,
-            projectId,
-            projectName: (projectId ? projectsById.get(projectId) : null) || firstString(thr, ["project", "projectName"]) || null,
-            messages: [],
-            seenMessageIds: new Set(),
-          };
-          const msgs = Array.isArray(thr.messages) ? thr.messages : [];
-          let mIdx = 0;
-          for (const mRaw of msgs) {
-            const m = asRecord(mRaw);
-            if (!m) continue;
-            const role = firstString(m, ["role", "author", "sender"]) || "message";
-            const text = extractTextContent(m.text ?? m.content ?? m.body ?? m.parts);
-            const attachments = formatAttachmentMarkdown(m.attachments ?? m.files, "", lookup);
-            if (!text && attachments.length === 0) continue;
-            const tsRaw = m.created_at ?? m.createdAt ?? m.timestamp;
-            bucket.messages.push({
-              id: firstString(m, ["id", "message_id"]) || `${id}-m-${mIdx}`,
-              author: role.charAt(0).toUpperCase() + role.slice(1),
-              text,
-              timestampMs: parseTimestampMs(tsRaw),
-              timestampLabel: formatUtcTimestamp(tsRaw),
-              parentId: firstString(m, ["parent_id", "reply_to"]) || null,
-              attachments,
-              orderIndex: mIdx++,
-            });
+          let bucket = threadsById.get(id);
+          if (!bucket) {
+            const projectId = firstString(thr, ["project_id", "projectId"]) || null;
+            bucket = {
+              id,
+              title: firstString(thr, ["title", "name"]) || `Thread ${t + 1}`,
+              projectId,
+              projectName: (projectId ? projectsById.get(projectId) : null) || firstString(thr, ["project", "projectName"]) || null,
+              messages: [],
+              seenMessageIds: new Set(),
+            };
+            threadsById.set(id, bucket);
           }
-          threadsById.set(id, bucket);
+          const msgs = Array.isArray(thr.messages) ? thr.messages : [];
+          for (let mIdx = 0; mIdx < msgs.length; mIdx++) {
+            const m = asRecord(msgs[mIdx]);
+            if (m) appendJsonMessageToBucket(bucket, m, `${id}-m-${mIdx}`, bucket.messages.length);
+          }
         }
-        continue;
       }
       if (Array.isArray(rec.messages)) {
+        handledContainer = true;
         for (const mRaw of rec.messages) {
           const m = asRecord(mRaw);
           if (m) flatMessages.push(m);
         }
-      } else if (rec.role || rec.text || rec.content) {
+      } else if (!handledContainer && (rec.role || rec.text || rec.content)) {
         flatMessages.push(rec);
       }
     }
@@ -1487,33 +1535,21 @@ export function parseT3Export(
       let idx = 0;
       const defaultTid = basenamePosix(file.path).replace(/\.(?:json|jsonl|ndjson)$/iu, "");
       for (const m of flatMessages) {
-        const tid = firstString(m, ["thread_id", "threadId"]) || defaultTid;
+        const tid = firstString(m, ["thread_id", "threadId", "conversation_id", "conversationId"]) || defaultTid;
         let bucket = threadsById.get(tid);
         if (!bucket) {
           bucket = {
             id: tid,
             title: firstString(m, ["thread_title", "title"]) || tid,
-            projectId: null,
+            projectId: firstString(m, ["project_id", "projectId"]) || null,
             projectName: firstString(m, ["project", "project_name"]) || null,
             messages: [],
             seenMessageIds: new Set(),
           };
           threadsById.set(tid, bucket);
         }
-        const role = firstString(m, ["role", "sender", "author"]) || "message";
-        const text = extractTextContent(m.text ?? m.content ?? m.body);
-        if (!text) continue;
-        const tsRaw = m.created_at ?? m.createdAt ?? m.timestamp;
-        bucket.messages.push({
-          id: firstString(m, ["id", "message_id"]) || `${tid}-${idx}`,
-          author: role.charAt(0).toUpperCase() + role.slice(1),
-          text,
-          timestampMs: parseTimestampMs(tsRaw),
-          timestampLabel: formatUtcTimestamp(tsRaw),
-          parentId: null,
-          attachments: [],
-          orderIndex: idx++,
-        });
+        appendJsonMessageToBucket(bucket, m, `${tid}-${idx}`, bucket.messages.length);
+        idx++;
       }
     }
   }
@@ -1601,120 +1637,28 @@ export function parseOrcaExport(
     const dir = dirnamePosix(clean);
     const parsedItems = parseJsonOrJsonl(file.text ?? "");
 
-    for (let idx = 0; idx < parsedItems.length; idx++) {
-      const rec = asRecord(parsedItems[idx]);
-      if (!rec) continue;
-
-      // Case A: Container holding `conversations` / `sessions` / `threads`
-      const list = Array.isArray(rec.conversations)
-        ? rec.conversations
-        : Array.isArray(rec.sessions)
-          ? rec.sessions
-          : Array.isArray(rec.threads)
-            ? rec.threads
-            : null;
-      if (list) {
-        const containerProject =
-          firstString(asRecord(rec.project), ["name"])
-          || firstString(rec, ["project", "repo", "worktree"]);
-        for (let i = 0; i < list.length; i++) {
-          const conv = asRecord(list[i]);
-          if (!conv) continue;
-          const convId = firstString(conv, ["id", "sessionId", "session_id", "conversationId"]) || `${clean}-${i + 1}`;
-          const convTitle = firstString(conv, ["title", "name", "summary"]) || `Conversation ${i + 1}`;
-          const group =
-            firstString(asRecord(conv.project), ["name"])
-            || firstString(conv, ["project", "repo", "worktree", "branch"])
-            || containerProject;
-          const parentSourceKey = ensureOrcaGroup(group, ensureFolder(dir));
-          const msgs = Array.isArray(conv.messages)
-            ? conv.messages
-            : Array.isArray(conv.turns)
-              ? conv.turns
-              : [];
-          drafts.push({
-            sourceKey: `orca:conv:${convId}`,
-            parentSourceKey,
-            exportPath: `${dir ? `${dir}/` : ""}${convId}.md`,
-            title: convTitle,
-            rawBody: renderThreadedTimelineMarkdown(normalizeRaftMessages(msgs, dir, lookup)),
-            sourceKind: "page",
-            aliasPaths: [],
-          });
-        }
-        continue;
-      }
-
-      // Case B: `orca worktree show --json` (worktree metadata + diff review comments)
-      const worktreeRec = asRecord(rec.worktree) ?? (rec.branch || rec.diffComments || rec.reviewComments || rec.comments ? rec : null);
-      if (worktreeRec && (worktreeRec.branch || worktreeRec.diffComments || worktreeRec.reviewComments || worktreeRec.worktreePath)) {
-        const wtId = firstString(worktreeRec, ["id", "name", "branch"]) || basenamePosix(clean).replace(/\.json$/iu, "");
-        const wtTitle = firstString(worktreeRec, ["title", "name", "branch"]) || wtId;
-        const project = firstString(worktreeRec, ["repo", "project", "repository"]);
-        const parentSourceKey = ensureOrcaGroup(project, ensureFolder(dir));
-        const sections: string[] = [];
-        const meta: string[] = [];
-        const branch = firstString(worktreeRec, ["branch"]);
-        const wtPath = firstString(worktreeRec, ["path", "worktreePath"]);
-        if (branch) meta.push(`- **Branch**: \`${branch}\``);
-        if (wtPath) meta.push(`- **Path**: \`${wtPath}\``);
-        if (meta.length > 0) sections.push(meta.join("\n"));
-
-        const reviewComments = Array.isArray(worktreeRec.diffComments)
-          ? worktreeRec.diffComments
-          : Array.isArray(worktreeRec.reviewComments)
-            ? worktreeRec.reviewComments
-            : Array.isArray(worktreeRec.comments)
-              ? worktreeRec.comments
-              : [];
-        if (reviewComments.length > 0) {
-          const commentBlocks: string[] = ["## Review notes"];
-          for (const cRaw of reviewComments) {
-            const c = asRecord(cRaw);
-            if (!c) continue;
-            const fileRef = firstString(c, ["file", "path", "filePath"]);
-            const lineRef = firstString(c, ["line", "lineRange", "startLine"]);
-            const author = firstString(asRecord(c.author), ["name"]) || firstString(c, ["author", "sender"]) || "Reviewer";
-            const body = extractTextContent(c.body ?? c.comment ?? c.text ?? c.content);
-            const loc = fileRef ? ` \`${fileRef}${lineRef ? `:${lineRef}` : ""}\`` : "";
-            commentBlocks.push(`- **${author}**${loc}: ${body}`);
-            if (Array.isArray(c.replies)) {
-              for (const rRaw of c.replies) {
-                const r = asRecord(rRaw);
-                if (!r) continue;
-                const rAuthor = firstString(asRecord(r.author), ["name"]) || firstString(r, ["author", "sender"]) || "Reply";
-                commentBlocks.push(`  - **${rAuthor}**: ${extractTextContent(r.body ?? r.text ?? r.content)}`);
-              }
-            }
-          }
-          sections.push(commentBlocks.join("\n"));
-        }
-
-        if (Array.isArray(worktreeRec.messages) && worktreeRec.messages.length > 0) {
-          sections.push(`## Conversation\n\n${renderThreadedTimelineMarkdown(normalizeRaftMessages(worktreeRec.messages, dir, lookup))}`);
-        }
-
-        drafts.push({
-          sourceKey: `orca:worktree:${wtId}:${idx}`,
-          parentSourceKey,
-          exportPath: `${dir ? `${dir}/` : ""}${wtId}.md`,
-          title: wtTitle,
-          rawBody: sections.join("\n\n"),
-          sourceKind: "page",
-          aliasPaths: [],
-        });
-        continue;
-      }
-
-      // Case C: Single conversation object (`{ id, title, messages: [...] }`)
-      if (Array.isArray(rec.messages) || Array.isArray(rec.turns)) {
-        const convId = firstString(rec, ["id", "sessionId", "conversationId"]) || basenamePosix(clean).replace(/\.json$/iu, "");
-        const convTitle = firstString(rec, ["title", "name"]) || convId;
-        const group = firstString(asRecord(rec.project), ["name"]) || firstString(rec, ["project", "repo", "worktree"]);
+    const ingestConversationList = (
+      list: readonly unknown[],
+      containerProject: string,
+      keySuffix: string,
+    ) => {
+      for (let i = 0; i < list.length; i++) {
+        const conv = asRecord(list[i]);
+        if (!conv) continue;
+        const convId = firstString(conv, ["id", "sessionId", "session_id", "conversationId"]) || `${clean}-${keySuffix}-${i + 1}`;
+        const convTitle = firstString(conv, ["title", "name", "summary"]) || `Conversation ${i + 1}`;
+        const group =
+          firstString(asRecord(conv.project), ["name"])
+          || firstString(conv, ["project", "repo", "worktree", "branch"])
+          || containerProject;
         const parentSourceKey = ensureOrcaGroup(group, ensureFolder(dir));
-        const msgs = (Array.isArray(rec.messages) ? rec.messages : rec.turns) as unknown[];
+        const msgs = Array.isArray(conv.messages)
+          ? conv.messages
+          : Array.isArray(conv.turns)
+            ? conv.turns
+            : [];
         drafts.push({
-          sourceKey: `orca:conv:${convId}:${idx}`,
+          sourceKey: `orca:conv:${convId}`,
           parentSourceKey,
           exportPath: `${dir ? `${dir}/` : ""}${convId}.md`,
           title: convTitle,
@@ -1722,6 +1666,130 @@ export function parseOrcaExport(
           sourceKind: "page",
           aliasPaths: [],
         });
+      }
+    };
+
+    const ingestWorktree = (worktreeRec: Record<string, unknown>, wtIdx: number, fallbackProject: string) => {
+      const wtId = firstString(worktreeRec, ["id", "name", "branch"]) || `${basenamePosix(clean).replace(/\.json$/iu, "")}-${wtIdx}`;
+      const wtTitle = firstString(worktreeRec, ["title", "name", "branch"]) || wtId;
+      const project = firstString(asRecord(worktreeRec.project), ["name"])
+        || firstString(worktreeRec, ["repo", "project", "repository"])
+        || fallbackProject;
+      const parentSourceKey = ensureOrcaGroup(project, ensureFolder(dir));
+      const sections: string[] = [];
+      const meta: string[] = [];
+      const branch = firstString(worktreeRec, ["branch"]);
+      const wtPath = firstString(worktreeRec, ["path", "worktreePath"]);
+      if (branch) meta.push(`- **Branch**: \`${branch}\``);
+      if (wtPath) meta.push(`- **Path**: \`${wtPath}\``);
+      if (meta.length > 0) sections.push(meta.join("\n"));
+
+      const reviewComments = Array.isArray(worktreeRec.diffComments)
+        ? worktreeRec.diffComments
+        : Array.isArray(worktreeRec.reviewComments)
+          ? worktreeRec.reviewComments
+          : Array.isArray(worktreeRec.comments)
+            ? worktreeRec.comments
+            : [];
+      if (reviewComments.length > 0) {
+        const commentBlocks: string[] = ["## Review notes"];
+        for (const cRaw of reviewComments) {
+          const c = asRecord(cRaw);
+          if (!c) continue;
+          const fileRef = firstString(c, ["file", "path", "filePath"]);
+          const lineRef = firstString(c, ["line", "lineRange", "startLine"]);
+          const author = firstString(asRecord(c.author), ["name"]) || firstString(c, ["author", "sender"]) || "Reviewer";
+          const body = extractTextContent(c.body ?? c.comment ?? c.text ?? c.content);
+          const loc = fileRef ? ` \`${fileRef}${lineRef ? `:${lineRef}` : ""}\`` : "";
+          commentBlocks.push(`- **${author}**${loc}: ${body}`);
+          if (Array.isArray(c.replies)) {
+            for (const rRaw of c.replies) {
+              const r = asRecord(rRaw);
+              if (!r) continue;
+              const rAuthor = firstString(asRecord(r.author), ["name"]) || firstString(r, ["author", "sender"]) || "Reply";
+              commentBlocks.push(`  - **${rAuthor}**: ${extractTextContent(r.body ?? r.text ?? r.content)}`);
+            }
+          }
+        }
+        sections.push(commentBlocks.join("\n"));
+      }
+
+      if (Array.isArray(worktreeRec.messages) && worktreeRec.messages.length > 0) {
+        sections.push(`## Conversation\n\n${renderThreadedTimelineMarkdown(normalizeRaftMessages(worktreeRec.messages, dir, lookup))}`);
+      }
+
+      const nestedConvs = Array.isArray(worktreeRec.conversations)
+        ? worktreeRec.conversations
+        : Array.isArray(worktreeRec.sessions)
+          ? worktreeRec.sessions
+          : Array.isArray(worktreeRec.threads)
+            ? worktreeRec.threads
+            : null;
+
+      if (sections.length > 0 || !nestedConvs) {
+        drafts.push({
+          sourceKey: `orca:worktree:${wtId}:${wtIdx}`,
+          parentSourceKey,
+          exportPath: `${dir ? `${dir}/` : ""}${wtId}.md`,
+          title: wtTitle,
+          rawBody: sections.join("\n\n"),
+          sourceKind: "page",
+          aliasPaths: [],
+        });
+      }
+      if (nestedConvs) {
+        ingestConversationList(nestedConvs, project || wtTitle, `wt-${wtIdx}`);
+      }
+    };
+
+    for (let idx = 0; idx < parsedItems.length; idx++) {
+      const rec = asRecord(parsedItems[idx]);
+      if (!rec) continue;
+      let handled = false;
+      const containerProject =
+        firstString(asRecord(rec.project), ["name"])
+        || firstString(rec, ["project", "repo", "repository", "worktree"]);
+
+      // Case A: Array of worktrees (`{ worktrees: [{ branch, reviewComments, conversations }] }`)
+      if (Array.isArray(rec.worktrees)) {
+        handled = true;
+        for (let w = 0; w < rec.worktrees.length; w++) {
+          const wt = asRecord(rec.worktrees[w]);
+          if (wt) ingestWorktree(wt, idx * 100 + w, containerProject);
+        }
+      }
+
+      // Case B: Single worktree object (`{ worktree: {...} }` or top-level worktree record)
+      const explicitWorktree = asRecord(rec.worktree);
+      const isTopLevelWorktree = !explicitWorktree
+        && !Array.isArray(rec.worktrees)
+        && Boolean(rec.branch || rec.diffComments || rec.reviewComments || rec.worktreePath);
+      if (explicitWorktree) {
+        handled = true;
+        ingestWorktree(explicitWorktree, idx, containerProject);
+      } else if (isTopLevelWorktree) {
+        handled = true;
+        ingestWorktree(rec, idx, containerProject);
+      }
+
+      // Case C: Container holding `conversations` / `sessions` / `threads` (when not already ingested inside top-level worktree)
+      if (!isTopLevelWorktree) {
+        const list = Array.isArray(rec.conversations)
+          ? rec.conversations
+          : Array.isArray(rec.sessions)
+            ? rec.sessions
+            : Array.isArray(rec.threads)
+              ? rec.threads
+              : null;
+        if (list) {
+          handled = true;
+          ingestConversationList(list, containerProject, `c-${idx}`);
+        }
+      }
+
+      // Case D: Single conversation object (`{ id, title, messages: [...] }`)
+      if (!handled && (Array.isArray(rec.messages) || Array.isArray(rec.turns))) {
+        ingestConversationList([rec], containerProject, `single-${idx}`);
       }
     }
   }

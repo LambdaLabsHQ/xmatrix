@@ -298,3 +298,107 @@ test("parseOrcaExport imports CLI conversations and worktree diff review comment
   assert.match(wt.rawBody, /`src\/app\.ts:42`: Split this helper/);
   assert.match(wt.rawBody, /Split done/);
 });
+
+test("sibling containers and project mapping regressions (T3 Chat, Raft, Orca worktrees[], T3 V2 projects, Multica projects[])", () => {
+  // 1. T3 Chat sibling threads[] + messages[] with threadId association & message id dedup
+  const t3Chat = parseT3Export([
+    {
+      path: "threads-export.json",
+      text: JSON.stringify({
+        threads: [
+          { id: "th-1", title: "Alpha Chat" },
+          { id: "th-2", title: "Beta Chat" },
+        ],
+        messages: [
+          { id: "m1", threadId: "th-1", role: "user", content: "Hello Alpha", createdAt: "2026-12-15T01:00:00Z" },
+          { id: "m1", threadId: "th-1", role: "user", content: "Hello Alpha", createdAt: "2026-12-15T01:00:00Z" },
+          { id: "m2", threadId: "th-1", role: "assistant", content: "Hi back", createdAt: "2026-12-15T01:01:00Z" },
+          { id: "m3", threadId: "th-2", role: "user", content: "Hello Beta", createdAt: "2026-12-15T02:00:00Z" },
+        ],
+      }),
+    },
+  ]);
+  const alphaChat = t3Chat.pages.find((p) => p.title === "Alpha Chat");
+  const betaChat = t3Chat.pages.find((p) => p.title === "Beta Chat");
+  assert.ok(alphaChat && betaChat);
+  assert.equal((alphaChat.rawBody.match(/Hello Alpha/g) ?? []).length, 1, "duplicate message id deduplicated");
+  assert.match(alphaChat.rawBody, /Hi back/);
+  assert.match(betaChat.rawBody, /Hello Beta/);
+
+  // 2. Raft single JSON containing channels[], notes[], and memories[]
+  const raft = parseRaftExport([
+    {
+      path: "workspace.json",
+      text: JSON.stringify({
+        channels: [{ id: "ch1", name: "general", messages: [{ id: "rm1", sender: { name: "Ada" }, text: "Channel msg" }] }],
+        notes: [{ id: "n1", title: "Release Note", content: "Note body" }],
+        memories: [{ id: "mem1", title: "Team Memory", content: "Always verify live" }],
+      }),
+    },
+  ]);
+  assert.ok(raft.pages.find((p) => p.title === "general" && p.rawBody.includes("Channel msg")));
+  assert.ok(raft.pages.find((p) => p.title === "Release Note" && p.rawBody.includes("Note body")));
+  assert.ok(raft.pages.find((p) => p.title === "Team Memory" && p.rawBody.includes("Always verify live")));
+
+  // 3. Orca worktrees[] containing BOTH reviewComments and conversations
+  const orca = parseOrcaExport([
+    {
+      path: "orca-export.json",
+      text: JSON.stringify({
+        worktrees: [
+          {
+            id: "wt-1",
+            name: "feat-payments",
+            branch: "feat/payments",
+            repo: "acme/billing",
+            reviewComments: [{ file: "pay.ts", line: 10, author: "Bob", body: "Check idempotency" }],
+            conversations: [
+              { id: "oc-1", title: "Stripe debug", messages: [{ id: "om1", role: "user", text: "Why 409?" }] },
+            ],
+          },
+        ],
+      }),
+    },
+  ]);
+  assert.ok(orca.pages.find((p) => p.title === "feat-payments" && p.rawBody.includes("Check idempotency")));
+  assert.ok(orca.pages.find((p) => p.title === "Stripe debug" && p.rawBody.includes("Why 409?")));
+
+  // 4. T3 Code V2-only SQLite: orchestration_v2_projection_projects name ("QA Data") NOT overwritten by thread title ("Same")
+  const v2Only = buildSqliteBytes((db) => {
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_projects (id TEXT PRIMARY KEY, name TEXT);
+      CREATE TABLE orchestration_v2_projection_threads (id TEXT PRIMARY KEY, project_id TEXT, title TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items (id TEXT PRIMARY KEY, thread_id TEXT, kind TEXT, payload_json TEXT);
+    `);
+    db.prepare("INSERT INTO orchestration_v2_projection_projects VALUES (?, ?)").run("p-qa", "QA Data");
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)").run("t-same", "p-qa", "Same");
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?)").run(
+      "item-1",
+      "t-same",
+      "user_message",
+      JSON.stringify({ role: "user", text: "Check project name" }),
+    );
+  });
+  const t3V2 = parseT3Export([{ path: "userdata/statev2.sqlite", bytes: v2Only }]);
+  const qaFolder = t3V2.pages.find((p) => p.sourceKind === "folder" && p.title === "QA Data");
+  const sameThread = t3V2.pages.find((p) => p.sourceKind === "page" && p.title === "Same");
+  assert.ok(qaFolder, "QA Data project folder preserved");
+  assert.ok(sameThread, "Same thread preserved");
+  assert.equal(sameThread.parentSourceKey, qaFolder.sourceKey);
+
+  // 5. Multica sibling projects[].id mapped to issues[].project_id
+  const multica = parseMulticaExport([
+    {
+      path: "multica.json",
+      text: JSON.stringify({
+        projects: [{ id: "proj-42", name: "Platform" }],
+        issues: [{ id: "MUL-9", project_id: "proj-42", title: "Fix worker", description: "Queue stall" }],
+      }),
+    },
+  ]);
+  const platformFolder = multica.pages.find((p) => p.sourceKind === "folder" && p.title === "Platform");
+  const issue = multica.pages.find((p) => p.title === "Fix worker");
+  assert.ok(platformFolder, "Multica project folder created from projects[].id");
+  assert.ok(issue);
+  assert.equal(issue.parentSourceKey, platformFolder.sourceKey);
+});
