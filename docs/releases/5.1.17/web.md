@@ -1,0 +1,3 @@
+- When you return to a Flow, new messages and edits stay visible even if an older refresh finishes later. This includes text sent just after uploading videos.
+- On Android, you can press Backspace repeatedly in a Flow without deleted characters reappearing. Moving to another field keeps the cursor there.
+- Reopening a Flow can update a saved copy in one request, even if someone edited or deleted a message while you were away. The app also prepares updates in the background for your next visit.
