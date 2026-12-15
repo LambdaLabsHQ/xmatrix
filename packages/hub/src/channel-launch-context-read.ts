@@ -11,6 +11,7 @@ import { linkedPages } from "./index-routes-pages";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { runPrincipalOf } from "./run-principal";
+import { postgresDocumentWindows, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { getChannel } from "./spaces";
 import type { Env } from "./types";
 
@@ -87,6 +88,12 @@ export async function readChannelLaunchContextForCaller(
     const result = await channelMessageResult(async () => ({ ...await readLaunchContext({
       channelId, startedForId, readAt: new Date().toISOString().replace(/\.\d{3}Z$/u, "Z"),
       reader: run ? { agentId: run.agentId, instanceId: run.instanceId ?? undefined } : undefined,
+      documentWindow: async id => {
+        if (id.startsWith(NORN_DELIVERY_PREFIX)) return undefined;
+        const windows = await withPostgresMessageRequestScope(env,
+          scope => postgresDocumentWindows(env, { channelId, principal, messageIds: [id] }, scope));
+        return windows.get(id);
+      },
       history: async (page) => {
         const history = await channelMessageHistory(env, { channelId, principal, ...page });
         const rawContentRevision = (history.contentAuthority as { contentRevision?: unknown } | undefined)?.contentRevision;

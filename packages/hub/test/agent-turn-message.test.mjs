@@ -49,10 +49,11 @@ test("a message written in the Chrome side panel names the page and how to read 
 
 test("a mid-channel block names its write-time anchor and structural parent in the turn header", () => {
   const inserted = { ...base, afterMessageId: "m0", parentMessageId: "p0" };
-  assert.equal(
-    renderAgentTurnMessage(inserted, {}, AT),
-    "xMatrix channel c1 messageId=m1 afterMessageId=m0 parentMessageId=p0 deliveredAt=2026-10-25T22:00:00.000Z from Ann [user]:hello",
-  );
+  const text = renderAgentTurnMessage(inserted, {}, AT);
+  assert.equal(text.split("\n")[0],
+    "xMatrix channel c1 messageId=m1 afterMessageId=m0 parentMessageId=p0 deliveredAt=2026-10-25T22:00:00.000Z from Ann [user]:hello");
+  assert.match(text, /after:m1/);
+  assert.doesNotMatch(text, /under:m1/);
 });
 
 test("a sequenced block or async wake carries its #seq handle alongside messageId and replyToMessageId", () => {
@@ -62,4 +63,10 @@ test("a sequenced block or async wake carries its #seq handle alongside messageI
     renderAgentTurnMessage(wake, {}, AT),
     "xMatrix channel c1 #19 messageId=norn-end:norn-ask:1 replyToMessageId=norn-ask:1 deliveredAt=2026-10-25T22:00:00.000Z from xMatrix [system]:Answered: Yes",
   );
+});
+
+test("document excerpts omit absent sequence numbers", () => {
+  const text = renderAgentTurnMessage({ ...base, entityVersion: 2 }, { document: [base] }, AT);
+  assert.match(text, /- \[id=m1\]/u);
+  assert.doesNotMatch(text, /#undefined/u);
 });

@@ -347,3 +347,49 @@ test("an @-address to a busy Instance records it in interruptedInstances; steeri
   assert.equal(addressedIdle.frame.steerAllowed, undefined);
   assert.equal(addressedIdle.delivery.interruptedInstances, undefined);
 });
+
+test("live edits use the recipient's document order, including a prior run and an adjacent top-level block", async () => {
+  const calls = [];
+  const source = { channelId: "channel-1", messageId: "source", sequence: 400, position: "B",
+    from: HUMAN_SENDER, body: "changed", sentAt: "2026-01-01T00:00:00Z", entityVersion: 2,
+    editedAt: "2026-01-02T00:00:00Z", editedBy: HUMAN_SENDER };
+  const read = async query => {
+    calls.push(query);
+    const block = (messageId, sequence, position, extra) =>
+      ({ ...source, messageId, sequence, position, body: messageId, ...extra });
+    return new Map([["source", [
+      block("earlier", 412, "A"), source,
+      block("child", 3, "C", { parentMessageId: "source", from: { kind: "agent", identityId: "agent:agent-1", label: "Old", instanceId: "old" } }),
+      block("tail", 2, "D", { from: { kind: "agent", identityId: "agent:peer", label: "Peer" } }),
+      block("foreign", 7, "E", { channelId: "another" }),
+      block("gone", 5, "F", { recalledAt: source.sentAt }),
+    ]]]);
+  };
+  const transport = new AgentInstanceRuntimeTransport({ readDocumentWindows: read });
+  const socket = connect(transport, attachment("online", "running"));
+  await transport.deliverChannelMessage({ ...source, deliveryKind: "update", wakeAllLiveAgents: true });
+  assert.deepEqual(calls, [{ channelId: "channel-1", agentId: "agent-1", messageIds: ["source"] }]);
+  const { prompt } = socket.sent.at(-1);
+  assert.match(prompt, /#412 .*earlier.*\n.*source.*\n.*#3 .*child.*same Agent.*\n.*#2 .*tail.*Peer/u);
+  assert.match(prompt, /under:source/);
+  assert.doesNotMatch(prompt, /foreign|gone|patch:source|patch:child/);
+});
+
+test("the editing Instance needs no window, a sibling still reads it", async () => {
+  const reads = [];
+  const transport = new AgentInstanceRuntimeTransport({
+    async readDocumentWindows(query) { reads.push(query.agentId); return new Map(); },
+  });
+  const author = connect(transport, attachment("online", "running"));
+  const edit = { channelId: "channel-1", messageId: "self-edited", sequence: 4,
+    from: HUMAN_SENDER, body: "corrected", sentAt: "2026-01-01T00:00:00Z", entityVersion: 2,
+    editedAt: "2026-01-02T00:00:00Z", deliveryKind: "update", wakeAllLiveAgents: true,
+    editedBy: { kind: "agent", identityId: "agent:agent-1", instanceId: "instance-1", label: "Agent:1" } };
+  await transport.deliverChannelMessage(edit);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(author.sent.map(frame => frame.type), ["channel_message_updated"]);
+  const sibling = connect(transport, siblingAttachment("instance-2", "run-2"));
+  await transport.deliverChannelMessage({ ...edit, entityVersion: 3 });
+  assert.deepEqual(reads, ["agent-1"]);
+  assert.equal(sibling.sent.at(-1).type, "channel_message_received");
+});
