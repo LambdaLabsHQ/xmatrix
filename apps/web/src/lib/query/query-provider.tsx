@@ -3,11 +3,12 @@
 import { QueryCache, QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 
+import { boundIdleFlowLayout } from "./flow-layout-retention";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
 import { shouldRetryXMatrixQuery, xmatrixRetryDelayMs } from "./api-client";
 
 function createClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     // React Query names a query that resolved to undefined only in development.
     // Name it in every build: a response did not have the shape its reader
     // expects. The e2e page fixture fails on this line.
@@ -27,6 +28,8 @@ function createClient(): QueryClient {
       mutations: { retry: false },
     },
   });
+  boundIdleFlowLayout(client.getQueryCache());
+  return client;
 }
 
 // Query's reconnect refetch follows the same signal as every socket and sync

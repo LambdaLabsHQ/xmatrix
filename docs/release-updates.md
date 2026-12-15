@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — reopen a recently viewed Flow after a break
+
+Web keeps up to 128 inactive layout queries per reader for up to an hour
+after a visit. An unchanged Flow can show its verified edits and linked
+Memory while the original background refreshes run. Changed revisions and
+new Agent messages still need matching edit coverage. This adds no disk
+data or wire changes. To roll back, revert the Web change and publish a
+verified Web beta.
+
 ## Unreleased — zero-RTT cold-start Flow bundle and Memory snapshot hydration
 
 Web now persists each Flow's non-sensitive opening bundle (Memory links,
