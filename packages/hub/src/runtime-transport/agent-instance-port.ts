@@ -20,6 +20,7 @@ import {
   routingModelOptionNamed,
   routingModelOptions,
   sanitizeAgentInstancePresentation,
+  isQuietMessage,
   spaceFlowFeedFactOf,
   type AgentStatus,
   type ChannelMessage,
@@ -480,7 +481,7 @@ export class AgentInstanceRuntimeTransport {
     options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
   ): AgentChannelLiveDeliveryResult | Promise<AgentChannelLiveDeliveryResult> {
     const read = this.backend.readDocumentWindows;
-    if (read && isDocumentEdit(input) && spaceFlowFeedFactOf(input.metadata) === undefined &&
+    if (read && isDocumentEdit(input) && !isQuietMessage(input.metadata) && spaceFlowFeedFactOf(input.metadata) === undefined &&
         (input.deliveryKind !== "update" || input.wakeAllLiveAgents || input.wakeSubscriberInstanceIds?.length)) {
       const recipients = new Set<string>();
       for (const [, session] of this.sockets.entries()) {
@@ -567,10 +568,7 @@ export class AgentInstanceRuntimeTransport {
       matched += 1;
       if (input.deliveryKind === "update") {
         try {
-          const isSpaceFlowSignal = spaceFlowFeedFactOf(message.metadata) !== undefined;
-          if (!isSpaceFlowSignal) {
-            this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
-          }
+          this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
           delivered += 1;
           recordConnectedInstance(session);
           // A terminal update on a subscribed fact block wakes the explicit
@@ -584,7 +582,9 @@ export class AgentInstanceRuntimeTransport {
               agentId: session.principal.agentId,
               channelInstanceId: session.run.channelInstanceId,
             };
-            const isFactFeedUpdate = message.from.kind === "app" || spaceFlowFeedFactOf(message.metadata) !== undefined;
+            const isFactFeedUpdate = message.from.kind === "app"
+              || isQuietMessage(message.metadata)
+              || spaceFlowFeedFactOf(message.metadata) !== undefined;
             const explicitlyAddressed = !isFactFeedUpdate && (
               attentionTargets !== null
                 ? attentionTargets.has(session.run.instanceId)
