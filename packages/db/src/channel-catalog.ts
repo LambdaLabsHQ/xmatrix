@@ -40,6 +40,7 @@ export interface ChannelHeadMessage {
   authorKind: string;
   authorId: string;
   sentAt: string;
+  editedAt?: string;
   recalledAt: string | null;
   /** The stored preview; when present, the payload fields are not read. */
   preview: MessagePreview | null;
@@ -119,6 +120,8 @@ interface CatalogRow extends ChannelPresentationRow, CatalogAttentionRow {
   fresh_ink_seen_blocks?: unknown;
   visible_human_ids: string[] | null;
   head_message_id: string | null;
+  head_timeline_sequence: string | number | null;
+  head_edited_at: string | Date | null;
   head_sent_at: string | Date | null;
   head_author_kind: string | null;
   head_author_id: string | null;
@@ -345,7 +348,8 @@ function serialize(
     updatedAt,
     ...(row.head_message_id && row.head_sent_at ? { headMessage: {
       messageId: row.head_message_id,
-      sequence: historyHeadSequence,
+      sequence: safeCount(row.head_timeline_sequence),
+      ...(row.head_edited_at ? { editedAt: iso(row.head_edited_at) } : {}),
       authorKind: row.head_author_kind ?? "user",
       authorId: row.head_author_id ?? "",
       sentAt: iso(row.head_sent_at),
@@ -452,19 +456,35 @@ const PREVIEW_FALLBACK_JOIN = `LEFT JOIN LATERAL (
     AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
     AND ${notNornAskSql("message")}
   ORDER BY message.timeline_sequence DESC LIMIT 1
-) preview_fallback ON TRUE`;
+) preview_fallback ON TRUE
+LEFT JOIN LATERAL (
+  SELECT ${HEAD_MESSAGE_COLUMNS},message.edited_at
+  FROM data.message_mutations change
+  JOIN data.messages message ON message.space_id=change.space_id
+    AND message.channel_id=change.channel_id AND message.message_id=change.message_id
+    AND message.edited_at=change.occurred_at
+  WHERE change.space_id=channel.space_id AND change.channel_id=channel.channel_id
+    AND change.occurred_at > COALESCE(preview_fallback.sent_at,head.sent_at)
+    AND change.mutation_kind='edit'
+    AND message.deleted_at IS NULL AND message.recalled_at IS NULL
+    AND message.author_kind IN ('user','agent') AND message.message_kind NOT IN (${NOT_FOR_READING_KINDS})
+    AND ${notNornAskSql("message")}
+  ORDER BY change.occurred_at DESC, message.timeline_sequence DESC LIMIT 1
+) latest_edit ON TRUE`;
+
+// The append head still owns history coverage and unread counts. Only the
+// preview follows a later text edit. Use the channel mutation index after
+// the latest visible append, never a sort of the entire message history.
 const HEAD_MESSAGE_FIELDS = `
   COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
     WHERE counter.space_id=channel.space_id AND counter.channel_id=channel.channel_id),0)
     AS content_revision,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.message_id ELSE preview_fallback.message_id END AS head_message_id,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.sent_at ELSE preview_fallback.sent_at END AS head_sent_at,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.author_kind ELSE preview_fallback.author_kind END AS head_author_kind,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.author_id ELSE preview_fallback.author_id END AS head_author_id,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.recalled_at ELSE preview_fallback.recalled_at END AS head_recalled_at,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.preview_json ELSE preview_fallback.preview_json END AS head_preview_json,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.payload_bundle_base64 ELSE preview_fallback.payload_bundle_base64 END AS head_payload_bundle_base64,
-  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.legacy_body ELSE preview_fallback.legacy_body END AS head_legacy_body,`;
+  latest_edit.edited_at AS head_edited_at,
+  ${["message_id", "timeline_sequence", "sent_at", "author_kind", "author_id", "recalled_at",
+    "preview_json", "payload_bundle_base64", "legacy_body"].map((field) =>
+    `CASE WHEN latest_edit.message_id IS NOT NULL THEN latest_edit.${field}
+      WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.${field} ELSE preview_fallback.${field} END AS head_${field},`
+  ).join("\n")}`;
 
 /* The newest message that holds the principal's attention rides the row too. */
 const WAITING_MESSAGE_FIELDS = `
@@ -748,7 +768,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v25`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v26`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -982,7 +1002,7 @@ export class PostgresChannelCatalogRepository {
       requestId, "channel-catalog.resolve", spaceId, async (transaction, placement) => {
       activePlacement = placement;
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v24",
+        name: "channel_catalog_resolve_v25",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,

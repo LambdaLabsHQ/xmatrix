@@ -57,6 +57,7 @@ import { mergeEvaluationTraceRecord } from "./proof-term-model";
 import { channelAppPath, routeChannelTarget } from "@/components/dashboard/channel-links";
 import { maybePushRecipientScopedNativeMessageNotification } from "./recipient-scoped-native-message-notification";
 import { noteAgentAnswered } from "@/lib/star-prompt";
+import { textEditAt } from "./flow-preview";
 import { channelLastMessagePreviewFromEntry } from "./workspace-shell-formatters";
 import { channelAfterMessage } from "./channel-message-summary";
 import { channelKey, reconcileRecalled } from "@/components/dashboard/composer-draft-algebra";
@@ -1196,6 +1197,15 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // the copy this reader holds; a message not held is read with its window.
           const committed = applyUpdate();
           if (committed) channelLive.blockStream.committed(committed);
+          // An old edited block need not be in this reader's retained window.
+          // Update only the list projection. History still loads by document position.
+          const entry = committed ?? message.message;
+          if (!committed && textEditAt(entry)) {
+            const arrival = { entry, preview: channelLastMessagePreviewFromEntry(entry), known: true, historyCount: 0, activity: false };
+            const reads = viewerReadsOf(userId);
+            if (!reads.has(entry.channelId)) reads.hold(arrival);
+            realtimeChannels.patchOne(entry.channelId, channel => channelAfterMessage(channel, arrival), placeChannel, "live");
+          }
           const updatedActivity = channelActivityOf(message.message.metadata);
           if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
             channelLive.store.committedWork(message.message.messageId);

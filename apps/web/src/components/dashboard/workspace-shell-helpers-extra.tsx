@@ -630,19 +630,6 @@ export function historyMessageCountEstimate(messages: ChannelMessage[]): number 
   return Math.max(latestSequence(messages), messages.length);
 }
 
-export function latestHistorySentAt(messages: ChannelMessage[]): string | undefined {
-  return latestHistoryEntry(messages)?.sentAt;
-}
-
-export function latestHistoryEntry(messages: ChannelMessage[]): ChannelMessage | undefined {
-  return messages.reduce<ChannelMessage | undefined>((latest, message) => {
-    if (!latest) return message;
-    const bySequence = (message.sequence || 0) - (latest.sequence || 0);
-    if (bySequence !== 0) return bySequence > 0 ? message : latest;
-    return timestampMs(message.sentAt) >= timestampMs(latest.sentAt) ? message : latest;
-  }, undefined);
-}
-
 export function isOwnChannelMessage(message: ChannelMessage, userId: string): boolean {
   return (
     message.from.kind === "user" &&

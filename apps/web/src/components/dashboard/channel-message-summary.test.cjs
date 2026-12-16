@@ -58,6 +58,18 @@ test("a frame that comes late leaves the newer preview, time and count as they a
   assert.equal(late.lastMessage.messageId, "m42");
 });
 
+test("an edit outside the tail survives a late append replay without advancing read or append cursors", () => {
+  const edited = arrival(3, EARLIER, { known: true });
+  edited.preview.editedAt = LATER;
+  const next = channelAfterMessage(channel(), edited);
+  assert.equal(next.lastMessage.messageId, "m3");
+  assert.equal(next.lastMessage.sentAt, EARLIER);
+  assert.equal(next.updatedAt, LATER);
+  assert.equal(next.historyHeadSequence, 40);
+  assert.equal(next.readSequence, 40);
+  assert.equal(channelAfterMessage(next, arrival(40, AT)), next);
+});
+
 test("an edit of the newest message replaces its preview", () => {
   const current = channelAfterMessage(channel(), arrival(41, LATER));
   const edited = arrival(41, LATER, { known: true });

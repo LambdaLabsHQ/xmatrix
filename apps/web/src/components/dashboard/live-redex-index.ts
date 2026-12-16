@@ -97,7 +97,7 @@ export function collectOpenRedexes(
 
 export type DocumentOpeningAnchor =
   | { readonly index: "LAST"; readonly align: "end"; readonly useTailOpening: true }
-  | { readonly index: number; readonly align: "center"; readonly useTailOpening: false };
+  | { readonly index: number; readonly align: "center"; readonly useTailOpening: false; readonly edit?: { readonly body: string; readonly start?: number } };
 
 /**
  * Pure declarative document opening anchor: replaces blind chat-room bottom-snapping
@@ -134,6 +134,7 @@ export function resolveDocumentOpeningAnchor(params: {
   readonly activeCursorBlockIds?: ReadonlySet<string>;
   readonly targetRowIndex?: number | null;
   readonly targetSource?: "explicit" | "preview";
+  readonly edit?: { readonly body: string; readonly start?: number };
 }): DocumentOpeningAnchor {
   const { rows, openRedexes, activeCursorBlockIds, targetRowIndex, targetSource = "explicit" } = params;
   if (rows.length === 0) {
@@ -145,6 +146,12 @@ export function resolveDocumentOpeningAnchor(params: {
     && Number.isInteger(targetRowIndex)
     && targetRowIndex >= 0
     && targetRowIndex <= lastIndex;
+
+  // Even the final block can be taller than the viewport. Align its
+  // changed passage rather than the bottom edge of the entire document.
+  if (hasValidTarget && params.edit) {
+    return { index: targetRowIndex, align: "center", useTailOpening: false, edit: params.edit };
+  }
 
   // 0. Explicit jump target (or mid-document Flow row preview target) paints directly at that row on frame 1.
   // A sidebar preview target whose row has been superseded by newer appended tail rows is a stale tail

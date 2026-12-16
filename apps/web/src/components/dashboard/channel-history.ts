@@ -441,7 +441,7 @@ function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): 
   if (incomingIsOlderEdit) {
     const heldRecord = held as Record<string, unknown>;
     const newerContent: Record<string, unknown> = {};
-    for (const key of ["body", "editedAt", "editedBy", "previousBody", "entityVersion"] as const) {
+    for (const key of ["body", "editedAt", "editStart", "editedBy", "previousBody", "entityVersion"] as const) {
       if (heldRecord[key] !== undefined) newerContent[key] = heldRecord[key];
     }
     incoming = { ...incoming, ...newerContent };

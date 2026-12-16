@@ -573,6 +573,8 @@ export interface ChannelReplyContext {
   from: MessageSender;
   bodyPreview: string;
   sentAt: string;
+  /** A Flow preview can point to an older message with a newer text edit. */
+  editedAt?: string;
   recalledAt?: string;
   /**
    * Per-channel sequence of the quoted message. A reader that jumps to the

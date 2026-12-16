@@ -1,3 +1,4 @@
+import { previewTime } from "./flow-preview";
 import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
 import { sameValue } from "../../lib/same-value";
 
@@ -39,8 +40,9 @@ export function channelAfterMessage<C extends ChannelSnapshot>(channel: C, arriv
   const readSequence = arrival.activity && channel.readSequence !== undefined && channel.readSequence >= held
     ? Math.max(channel.readSequence, messageCount)
     : channel.readSequence;
-  const updatedAt = time(entry.sentAt) > time(channel.updatedAt) ? entry.sentAt : channel.updatedAt;
-  const newest = arrival.preview && (!channel.lastMessage || time(arrival.preview.sentAt) >= time(channel.lastMessage.sentAt));
+  const activityAt = arrival.preview?.editedAt ?? entry.sentAt;
+  const updatedAt = time(activityAt) > time(channel.updatedAt) ? activityAt : channel.updatedAt;
+  const newest = arrival.preview && (!channel.lastMessage || previewTime(arrival.preview) >= previewTime(channel.lastMessage));
   const lastMessage = newest && !sameValue(arrival.preview, channel.lastMessage) ? arrival.preview : channel.lastMessage;
   if (messageCount === channel.messageCount && historyHeadSequence === channel.historyHeadSequence &&
       readSequence === channel.readSequence && updatedAt === channel.updatedAt && lastMessage === channel.lastMessage) {

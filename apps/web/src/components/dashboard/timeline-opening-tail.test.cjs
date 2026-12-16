@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
-const { loadTypeScriptModule } = require("./typescript-require.cjs");
+const { installTypeScriptRequire, loadTypeScriptModule } = require("./typescript-require.cjs");
+installTypeScriptRequire();
 
 const {
   adoptTimelineRowHost,
