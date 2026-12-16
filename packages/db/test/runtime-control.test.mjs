@@ -1160,3 +1160,21 @@ test("markRunResting replays once on 55P03 and pre-COMMIT loss, never replays an
   assert.equal(await finish(), undefined);
   assert.equal(watchPostgresLockWait("runtime_idle_sleep_run_lock_v1", undefined, options), undefined);
 });
+
+test("invocation history exposes the same-channel handoff edge and the resumed model", async () => {
+  const launch = { ...connectedLaunch(), instance_id: "channel-1:2",
+    run_metadata_json: { handoffSourceInstanceId: "channel-1:1" } };
+  const source = { schemaVersion: 1, kind: "reborn", sourceMessageId: "message-1", sourceMessageVersion: 1,
+    sourceMention: "@Alpha:2", sourceInstanceId: launch.instance_id, sourceRunId: launch.run_id,
+    sourceName: "Alpha", sourceOrdinal: 2, targetInstanceId: launch.instance_id };
+  const continuation = { ...launch, run_id: "run-2", invocation_source_json: source, run_status: "running",
+    run_metadata_json: { preferredRuntimeModel: "resumed" } };
+  const db = database(query => placedChannel(query) ?? (query.name === "runtime_agent_launches_envelope_v1"
+    ? launchEnvelope({ launches: [launch, { ...launch, launch_id: "other",
+      run_metadata_json: { handoffSourceInstanceId: "another-channel:1" } }], continuations: [continuation] }) : []));
+  const page = await new PostgresRuntimeRepository(db).queryAgentLaunches({
+    requestId: "handoff-history", channelId: "channel-1", sourceMessageIds: ["message-1"], actorUserId: "user-1",
+  });
+  assert.deepEqual(page.launches.map(item => item.handoffSourceInstanceId), ["channel-1:1", undefined]);
+  assert.equal(page.continuations[0].targetModel, "resumed");
+});

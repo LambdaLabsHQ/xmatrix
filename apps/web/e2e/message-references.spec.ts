@@ -144,11 +144,32 @@ test("channel: and page: references render as chips that open their targets", as
   const section = browser.getByTestId("page-reference-chip");
   await expect(section).toContainText("Relay › Notes");
   await section.hover();
-  await expect(browser.getByTestId("page-reference-preview")).toContainText("none");
-  await expect(browser.getByTestId("page-reference-preview").locator("strong")).toHaveText("none");
+  const pagePreview = browser.getByTestId("page-reference-preview");
+  await expect(pagePreview).toContainText("none");
+  await expect(pagePreview.locator("strong")).toHaveText("none");
+  await pagePreview.hover();
+  const previewStyle = await pagePreview.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      material: element.getAttribute("data-material"),
+      border: style.borderTopWidth,
+      shadow: style.boxShadow,
+      backdropFilter: style.backdropFilter,
+      radius: style.borderTopLeftRadius,
+      background: style.backgroundColor,
+    };
+  });
+  expect(previewStyle.material).toBe("paper-popover");
+  expect(previewStyle.border).toBe("0px");
+  expect(previewStyle.shadow).toBe("none");
+  expect(previewStyle.backdropFilter).toBe("none");
+  expect(Number.parseFloat(previewStyle.radius)).toBeGreaterThanOrEqual(6);
+  expect(Number.parseFloat(previewStyle.radius)).toBeLessThanOrEqual(10);
+  expect(previewStyle.background).not.toBe("rgba(0, 0, 0, 0)");
 
   await channels.nth(0).hover();
   await expect(browser.getByTestId("channel-reference-preview")).toContainText("Where trains ship");
+  await expect(browser.getByTestId("channel-reference-preview")).toHaveAttribute("data-material", "paper-popover");
   await channels.nth(0).click();
   await expect(browser).toHaveURL(/release-train/u);
 

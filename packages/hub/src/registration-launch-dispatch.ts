@@ -614,6 +614,7 @@ export function holdRegistrationUsageLimit(env: Env, input: {
 /** A reborn of a source Instance as a fresh registration Run of its tuple,
  * on `preferredRuntimeModel` instead of its predecessor's model when given. */
 export function prepareRegistrationReborn(env: Env, input: {
+  declarationRequestId?: string;
   commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
   sourceInstanceId: string; sourceMention?: string; prompt: string; quotaRetry?: import("@xmatrix/protocol").AgentQuotaRetryAdmission;
   preferredRuntimeModel?: string;
@@ -851,6 +852,7 @@ async function placedRebornRepository(input: { env?: AppConnectorEnv; database: 
 /** Reborn: the successor is a registration Run of the predecessor's tuple. A
  * refusal is a coded `RegistrationAccessError` the caller reports. */
 export async function executeRegistrationRebornPrepare(input: {
+  declarationRequestId?: string;
   env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase; commandId: string; actorUserId: string;
   channelId: string; sourceMessageId: string; sourceInstanceId: string; sourceMention?: string; prompt: string;
   quotaRetry?: import("@xmatrix/protocol").AgentQuotaRetryAdmission; preferredRuntimeModel?: string;

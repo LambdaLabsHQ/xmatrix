@@ -280,10 +280,12 @@ export function buildLaunchInspectorEntry({
 }
 
 export function MentionContinuationChip({
+  declaration,
   record,
   unavailable,
   launch,
 }: {
+  declaration?: { label: string; content: ReactNode };
   record: SerializedAgentContinuation;
   unavailable?: boolean;
   /** The successor's launch on a handoff, whose picks the card keeps showing. */
@@ -303,8 +305,8 @@ export function MentionContinuationChip({
       sourceMessageId={record.sourceMessageId}
       instanceId={record.targetInstanceId || record.sourceInstanceId}
       channelId={record.channelId}
-      label={label}
-      name={record.sourceName}
+      label={declaration?.label ?? label}
+      name={declaration ? record.targetName : record.sourceName}
       variant={handoff ? "handoff" : undefined}
       labelContent={
         handoff ? (
@@ -318,7 +320,7 @@ export function MentionContinuationChip({
             view={handoffView(record, { auto: false, fresh: false, unavailable })}
             filled={written.filled}
           />
-        ) : undefined
+        ) : declaration?.content
       }
       destinationName={record.kind === "handoff" ? record.targetName : undefined}
       face={faces.successor}

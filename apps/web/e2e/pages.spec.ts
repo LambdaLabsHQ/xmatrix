@@ -758,17 +758,36 @@ test("a page: reference in a message is a chip with preview that opens the page"
   await chip.hover();
   const preview = browser.getByTestId("page-reference-preview");
   await expect(preview).toContainText("In progress");
-  // It portals into the app root, where the theme lives: a styled panel
-  // anchored under the chip, not bare text spread across the page.
+  // It portals into the app root, where the theme lives: a flat borderless
+  // warm-paper PaperPopover anchored under the 5px paper reference chip.
   const panel = await preview.evaluate((element) => {
     const style = getComputedStyle(element);
-    return { inApp: Boolean(element.closest(".xmatrix-app")), background: style.backgroundColor,
-      border: style.borderTopWidth, radius: style.borderTopLeftRadius };
+    const paper = element.closest(".app-message-timeline, .xmatrix-app");
+    return {
+      inApp: Boolean(element.closest(".xmatrix-app")),
+      material: element.getAttribute("data-material"),
+      background: style.backgroundColor,
+      paperBackground: paper ? getComputedStyle(paper).backgroundColor : "",
+      border: style.borderTopWidth,
+      shadow: style.boxShadow,
+      backdropFilter: style.backdropFilter,
+      radius: style.borderTopLeftRadius,
+    };
+  });
+  const chipStyle = await chip.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { radius: style.borderTopLeftRadius, border: style.borderTopWidth, shadow: style.boxShadow };
   });
   expect(panel.inApp).toBe(true);
+  expect(panel.material).toBe("paper-popover");
   expect(panel.background).not.toBe("rgba(0, 0, 0, 0)");
-  expect(panel.border).toBe("1px");
-  expect(panel.radius).toBe("16px");
+  expect(panel.background).not.toBe(panel.paperBackground);
+  expect(panel.border).toBe("0px");
+  expect(panel.shadow).toBe("none");
+  expect(panel.backdropFilter).toBe("none");
+  expect(Number.parseFloat(panel.radius)).toBeGreaterThanOrEqual(6);
+  expect(Number.parseFloat(panel.radius)).toBeLessThanOrEqual(10);
+  expect(chipStyle).toEqual({ radius: "5px", border: "0px", shadow: "none" });
   const chipBox = (await chip.boundingBox())!;
   const previewBox = (await preview.boundingBox())!;
   expect(previewBox.width).toBeLessThanOrEqual(320);

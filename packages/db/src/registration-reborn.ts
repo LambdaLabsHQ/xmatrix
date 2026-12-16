@@ -89,7 +89,7 @@ function text(value: unknown, code = "invalid_registration_reborn"): string {
 
 type ContinuationInput = ReturnType<typeof continuationInput>;
 
-function continuationInput(raw: { commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
+function continuationInput(raw: { declarationRequestId?: string; commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
   sourceInstanceId: string; sourceMention?: string; prompt: string; quotaRetry?: AgentQuotaRetryAdmission;
   preferredRuntimeModel?: string }) {
   const preferred = raw.preferredRuntimeModel;
@@ -97,6 +97,7 @@ function continuationInput(raw: { commandId: string; actorUserId: string; channe
       preferred.length > 160 || hasControlCharacter(preferred))) throw new RegistrationAccessError("invalid_registration_reborn", 400);
   return { commandId: text(raw.commandId), actorUserId: text(raw.actorUserId), channelId: text(raw.channelId),
     sourceMessageId: text(raw.sourceMessageId), sourceInstanceId: text(raw.sourceInstanceId),
+    ...(raw.declarationRequestId !== undefined ? { declarationRequestId: text(raw.declarationRequestId) } : {}),
     sourceMention: typeof raw.sourceMention === "string" ? raw.sourceMention : undefined,
     prompt: typeof raw.prompt === "string" ? raw.prompt.slice(0, 64 * 1024) : "",
     ...(raw.quotaRetry ? { quotaRetry: raw.quotaRetry } : {}),
@@ -255,7 +256,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * model the successor runs instead of its predecessor's (a quota retry whose
    * model is used up): one of the registration's declared models, or on the
    * runtime default a model of the runtime's own catalog, empty for its default. */
-  async prepare(raw: { commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
+  async prepare(raw: { declarationRequestId?: string; commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
     sourceInstanceId: string; sourceMention?: string; prompt: string; quotaRetry?: AgentQuotaRetryAdmission;
     preferredRuntimeModel?: string }) {
     return this.recordResume(continuationInput(raw), "reborn");
@@ -710,11 +711,14 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     }
     const requested = parseRegistrationResourceLimits({ workspaces: workspaceReferences(source, physical),
       models: modelResource ? [modelResource] : [], capabilities: [] });
-    // An in-place edit is new work even after an earlier version woke this
-    // Instance. Keep the original reservation for appends and explicit reborns.
-    const suffix = await digestCanonicalCloneCborV1(wakeVersion > 1
-      ? ["wake", input.sourceMessageId, input.sourceInstanceId, wakeVersion]
-      : ["reborn", input.sourceMessageId, input.sourceInstanceId]);
+    // A declaration remains the same presentation anchor across button clicks.
+    // Reserve once per request while preserving the existing keys for message
+    // commands, quota recovery and automatic wakes.
+    const suffix = await digestCanonicalCloneCborV1(input.declarationRequestId
+      ? ["declaration-reborn", input.sourceMessageId, input.sourceInstanceId, input.declarationRequestId]
+      : wakeVersion > 1
+        ? ["wake", input.sourceMessageId, input.sourceInstanceId, wakeVersion]
+        : ["reborn", input.sourceMessageId, input.sourceInstanceId]);
     // The successor is the next Run of the predecessor's Instance, reserved
     // under the resume key so a replay receives the same Run.
     const runId = (await reserveNaturalKey(tx, { creationKey: `run:reborn:${suffix}`, channelId: input.channelId,
