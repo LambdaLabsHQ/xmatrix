@@ -324,16 +324,36 @@ function channelNameStorageKey(name: string, channelId: string): string {
   return `${portableNameKey(name).slice(0, 298 - suffix.length)}\u001f${suffix}`;
 }
 
-function idempotentReplay(
+const REPLAYED_SPACE_CONTROL_RESULT = Symbol("xmatrix.spaceControlReplayed");
+
+export function markReplayedSpaceControlResult<T extends Record<string, unknown>>(result: T): T {
+  Object.defineProperty(result, REPLAYED_SPACE_CONTROL_RESULT, {
+    value: true,
+    enumerable: false,
+    configurable: true,
+  });
+  return result;
+}
+
+export function isReplayedSpaceControlResult(value: unknown): boolean {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    (value as Record<PropertyKey, unknown>)[REPLAYED_SPACE_CONTROL_RESULT] === true,
+  );
+}
+
+async function idempotentReplay(
   transaction: DatabaseTransaction,
   spaceId: string,
   commandId: string,
   commandKind: string,
   requestDigest: string,
 ): Promise<Record<string, unknown> | null> {
-  return readSpaceCommandReplay(transaction, "space_control_idempotency_read_v1",
+  const replay = await readSpaceCommandReplay(transaction, "space_control_idempotency_read_v1",
     { spaceId, commandId, commandKind, requestDigest }, () => new SpaceControlError(
       "idempotency_conflict", 409, "command id was already used for another request"));
+  return replay ? markReplayedSpaceControlResult(replay) : null;
 }
 
 /** Requires the actor to own or administer the Space. */
