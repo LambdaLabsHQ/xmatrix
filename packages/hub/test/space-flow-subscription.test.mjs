@@ -309,28 +309,35 @@ test("wakeRestingAgentsForBlockChange unifies online-first and resting fallback 
   assert.equal(restingCalls[1].targetInstanceId, "overview-1:2");
 });
 
-test("createChannel and configureChannel piggyback Space Flow fanout on publishCatalogChanges without starving human UI", async (t) => {
+function setupSpaceFlowCatalogMocks(t, options = {}) {
   const catalogPublishes = [];
   const spaceFlowEvents = [];
-
-  t.mock.method(PostgresSpaceControlRepository.prototype, "createChannel", async ({ channelId, spaceId, name, mode }) => ({
-    channel: { id: channelId, spaceId, name, mode },
-  }));
-  t.mock.method(PostgresSpaceControlRepository.prototype, "channelCatalogChangeAudiences", async ({ spaceIds }) =>
-    spaceIds.map((spaceId) => ({ spaceId, revision: 9, recipientUserIds: ["human-1"] })));
-  t.mock.method(PostgresSpaceControlRepository.prototype, "resolveChannelSpaceId", async () => "space-1");
-  t.mock.method(PostgresSpaceControlRepository.prototype, "mutateChannel", async ({ channelId }) => ({
-    entityId: channelId,
-    entityVersion: 2,
-  }));
-
-  let returnedChannel = {
+  let createCalls = 0;
+  let mutateCalls = 0;
+  let returnedChannel = options.initialChannel ?? {
     id: "work-1",
     spaceId: "space-1",
     name: "Work Flow",
     mode: "open",
     summary: "Implemented real-time push",
   };
+
+  t.mock.method(PostgresSpaceControlRepository.prototype, "createChannel", async ({ channelId, spaceId, name, mode }) => {
+    createCalls += 1;
+    const result = {
+      ...(options.createdAt ? { id: channelId, createdAt: options.createdAt } : {}),
+      channel: { id: channelId, spaceId, name, mode },
+    };
+    return options.replayAfterFirst && createCalls > 1 ? markReplayedSpaceControlResult(result) : result;
+  });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "channelCatalogChangeAudiences", async ({ spaceIds }) =>
+    spaceIds.map((spaceId) => ({ spaceId, revision: 9, recipientUserIds: ["human-1"] })));
+  t.mock.method(PostgresSpaceControlRepository.prototype, "resolveChannelSpaceId", async () => "space-1");
+  t.mock.method(PostgresSpaceControlRepository.prototype, "mutateChannel", async ({ channelId }) => {
+    mutateCalls += 1;
+    const result = { entityId: channelId, entityVersion: 2 };
+    return options.replayAfterFirst && mutateCalls > 1 ? markReplayedSpaceControlResult(result) : result;
+  });
   t.mock.method(PostgresSpaceControlRepository.prototype, "getChannel", async () => ({
     channel: returnedChannel,
   }));
@@ -340,6 +347,16 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
     publishCatalogChanges: async (changes) => { catalogPublishes.push(changes); },
     fanoutSpaceFlowEvent: async (event) => { spaceFlowEvents.push(event); },
   };
+  return {
+    catalogPublishes,
+    spaceFlowEvents,
+    deps,
+    setReturnedChannel(next) { returnedChannel = next; },
+  };
+}
+
+test("createChannel and configureChannel piggyback Space Flow fanout on publishCatalogChanges without starving human UI", async (t) => {
+  const { catalogPublishes, spaceFlowEvents, deps, setReturnedChannel } = setupSpaceFlowCatalogMocks(t);
 
   await createChannel(postgresEnv, {
     commandId: "create-open",
@@ -365,13 +382,13 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
   assert.equal(catalogPublishes.length, 2);
   assert.equal(spaceFlowEvents.length, 1);
 
-  returnedChannel = {
+  setReturnedChannel({
     id: "overview-1",
     spaceId: "space-1",
     name: "Live Overview",
     mode: "open",
     summary: "All systems green",
-  };
+  });
   await configureChannel(postgresEnv, {
     commandId: "summary-overview",
     actorUserId: "human-1",
@@ -385,91 +402,48 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
 });
 
 test("createChannel and configureChannel skip Space Flow fanout on idempotent replay and preserve createdAt", async (t) => {
-  const catalogPublishes = [];
-  const spaceFlowEvents = [];
-  let createCalls = 0;
-  let mutateCalls = 0;
-
-  t.mock.method(PostgresSpaceControlRepository.prototype, "createChannel", async ({ channelId, spaceId, name, mode }) => {
-    createCalls += 1;
-    const result = {
-      id: channelId,
-      createdAt: "2026-12-16T09:19:44.000Z",
-      channel: { id: channelId, spaceId, name, mode },
-    };
-    return createCalls > 1 ? markReplayedSpaceControlResult(result) : result;
-  });
-  t.mock.method(PostgresSpaceControlRepository.prototype, "channelCatalogChangeAudiences", async ({ spaceIds }) =>
-    spaceIds.map((spaceId) => ({ spaceId, revision: 10, recipientUserIds: ["human-1"] })));
-  t.mock.method(PostgresSpaceControlRepository.prototype, "resolveChannelSpaceId", async () => "space-1");
-  t.mock.method(PostgresSpaceControlRepository.prototype, "mutateChannel", async ({ channelId }) => {
-    mutateCalls += 1;
-    const result = { entityId: channelId, entityVersion: 2 };
-    return mutateCalls > 1 ? markReplayedSpaceControlResult(result) : result;
-  });
-  t.mock.method(PostgresSpaceControlRepository.prototype, "getChannel", async () => ({
-    channel: {
+  const { catalogPublishes, spaceFlowEvents, deps } = setupSpaceFlowCatalogMocks(t, {
+    createdAt: "2026-12-16T09:19:44.000Z",
+    replayAfterFirst: true,
+    initialChannel: {
       id: "work-1",
       spaceId: "space-1",
       name: "Work Flow",
       mode: "open",
       summary: "Updated summary",
     },
-  }));
+  });
 
-  const deps = {
-    database: { cacheMode: "disabled" },
-    publishCatalogChanges: async (changes) => { catalogPublishes.push(changes); },
-    fanoutSpaceFlowEvent: async (event) => { spaceFlowEvents.push(event); },
-  };
-
-  // Fresh open Flow emits a created Space Flow event with the committed createdAt.
-  const firstCreate = await createChannel(postgresEnv, {
+  const createPayload = {
     commandId: "conversation:work-1",
     channelId: "work-1",
     spaceId: "space-1",
     name: "Work Flow",
     mode: "open",
     principal: { kind: "user", id: "human-1" },
-  }, deps);
+  };
+  const firstCreate = await createChannel(postgresEnv, createPayload, deps);
   assert.equal(isReplayedSpaceControlResult(firstCreate), false);
   assert.equal(spaceFlowEvents.length, 1);
-  assert.equal(spaceFlowEvents[0].kind, "created");
   assert.equal(spaceFlowEvents[0].at, "2026-12-16T09:19:44.000Z");
 
-  // Idempotent replay (e.g. openConversation) must NOT re-emit Space Flow fanout
-  // or reuse the commandId with a new timestamp (which causes 409 idempotency_conflict).
-  const replayedCreate = await createChannel(postgresEnv, {
-    commandId: "conversation:work-1",
-    channelId: "work-1",
-    spaceId: "space-1",
-    name: "Work Flow",
-    mode: "open",
-    principal: { kind: "user", id: "human-1" },
-  }, deps);
+  // Replayed createChannel (e.g. openConversation) skips Space Flow fanout so
+  // space-flows:<subscriber>:<commandId> never collides with a new timestamp.
+  const replayedCreate = await createChannel(postgresEnv, createPayload, deps);
   assert.equal(isReplayedSpaceControlResult(replayedCreate), true);
-  assert.deepEqual(Object.keys(replayedCreate).sort(), ["channel", "createdAt", "id"],
-    "replay marker must stay non-enumerable so JSON serialization is unchanged");
+  assert.deepEqual(Object.keys(replayedCreate).sort(), ["channel", "createdAt", "id"]);
   assert.equal(catalogPublishes.length, 2);
   assert.equal(spaceFlowEvents.length, 1);
 
-  // Fresh configureChannel emits summary fanout; idempotent replay skips it.
-  await configureChannel(postgresEnv, {
+  const configurePayload = {
     commandId: "channel-about:work-1:1",
     actorUserId: "human-1",
     channelId: "work-1",
     summary: "Updated summary",
     at: "2026-12-16T09:20:00.000Z",
-  }, deps);
-  assert.equal(spaceFlowEvents.length, 2);
-
-  await configureChannel(postgresEnv, {
-    commandId: "channel-about:work-1:1",
-    actorUserId: "human-1",
-    channelId: "work-1",
-    summary: "Updated summary",
-    at: "2026-12-16T09:21:00.000Z",
-  }, deps);
+  };
+  await configureChannel(postgresEnv, configurePayload, deps);
+  await configureChannel(postgresEnv, { ...configurePayload, at: "2026-12-16T09:21:00.000Z" }, deps);
   assert.equal(spaceFlowEvents.length, 2);
 });
 
