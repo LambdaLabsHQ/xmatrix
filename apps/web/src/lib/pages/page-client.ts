@@ -17,6 +17,7 @@ export type {
   PageAwareness, PageBlame, PageComment, PageCommentReply, PageCommentStatus, PageConversation, PageDocument, PageLatestResult, PageLinkAnchor, PageLink, PageOverview, PageRecentChangeEntry, PageRecentChangesFeed, PageResult, PageRevision,
   PageRevisionMoment, PageSummary, PageTreeActivity, PageTreeAgent,
 };
+import { visibleParent } from "./page-path";
 import { withAttemptTimeout, xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import {
@@ -509,8 +510,7 @@ export function pageChildren(pages: readonly PageSummary[]): Map<string | null, 
   const known = new Set(pages.map((page) => page.pageId));
   const children = new Map<string | null, PageSummary[]>();
   for (const page of pages) {
-    // A page whose parent the reader cannot open shows at the top level.
-    const parent = page.parentPageId && known.has(page.parentPageId) ? page.parentPageId : null;
+    const parent = visibleParent(page, known);
     const list = children.get(parent) ?? [];
     list.push(page);
     children.set(parent, list);

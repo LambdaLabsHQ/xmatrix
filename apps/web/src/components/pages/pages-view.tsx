@@ -125,6 +125,7 @@ import { LazyDocumentEditor } from "@/components/document/lazy-document-editor";
 import {
   hydrateCachedPageDocument, pageDocumentQuery, pageLinksQuery, preloadPageChunks, usePageAgents, usePageTree,
 } from "./page-tree-panel";
+import { PageMoveDialog } from "./page-move-dialog";
 import { PageDocumentStatic } from "./page-document-static";
 import type { PageFocusTarget } from "./page-focus-target";
 
@@ -148,6 +149,7 @@ const NO_RECENT_DIFF_REPORT: RecentDiffReport = { count: 0, current: 0, ready: f
 type PageDialogState =
   | "share"
   | "delete"
+  | "move"
   | { kind: "conversations"; blockId: string | null };
 
 const documentTitle = (blocks: PageDocBlock[], markdown: string | undefined): string | null =>
@@ -224,7 +226,7 @@ function channelInstanceStatuses(channel: LiveChannel | undefined): Readonly<Rec
 }
 
 function PagesView({
-  spaceId, token, selectedPageId, onSelectPage, onOpenSection, onPageDeleted, conversation, onSend, activeConversationId = null,
+  spaceId, token, selectedPageId, onSelectPage, onShowInTree, onOpenSection, onPageDeleted, conversation, onSend, activeConversationId = null,
   renderConversation, onConversationDockChange, onOpenConversation,
   onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop",
   onRegisterSectionTarget, peekSectionTarget, onReturnToMessage,
@@ -239,6 +241,7 @@ function PagesView({
   onSelectPage: (pageId: string) => void;
   onOpenSection: (pageId: string, blockId?: string | null, opening?: PageEditOpening) => void;
   onPageDeleted: () => void;
+  onShowInTree: (pageId: string) => void;
   conversation: (conversationId: string) => ChannelSnapshot | null;
   onSend: (channel: ChannelSnapshot, body: string) => Promise<string | null>;
   activeConversationId?: string | null;
@@ -1844,6 +1847,8 @@ function PagesView({
               setShareAnchor(anchor);
               setDialog((o) => (o === "share" ? null : "share"));
             }}
+            onShowInTree={page ? () => onShowInTree(page.pageId) : undefined}
+            onRequestMove={() => setDialog("move")}
             onRequestDelete={() => setDialog("delete")}
             onOpenDetails={phone && !docked ? () => setOverlayDetailsOpen(true) : undefined}
           />
@@ -1943,6 +1948,11 @@ function PagesView({
           )}
           {page && (
             <>
+              {dialog === "move" && page.canEdit && canEdit && (
+                <PageMoveDialog spaceId={spaceId} token={token} page={page} pages={pages} admin={canMigrate}
+                  onClose={() => setDialog(null)}
+                  onMoved={() => { setDialog(null); onShowInTree(page.pageId); }} />
+              )}
               <DeletePageDialog open={dialog === "delete"} title={page.title} hasChildren={hasChildren} onClose={() => setDialog(null)} onDelete={removePage} />
               <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
                 canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
