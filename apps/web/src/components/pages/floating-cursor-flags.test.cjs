@@ -3,10 +3,16 @@ const { test } = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  AVATAR_FLAG_SIZE,
   FLOATING_CURSOR_GAP_PX,
+  MIN_MARGIN_LABEL_WIDTH,
+  MIN_MOBILE_LABEL_WIDTH,
+  MOBILE_RAIL_RESERVE_PX,
   computeFloatingFlagLimits,
+  decideMobileInlineRow,
   packFloatingFlagOffsets,
   resolveConstrainedRowSpan,
+  resolveDesktopMarginMode,
 } = require("./floating-cursor-flags.ts");
 
 test("resolveConstrainedRowSpan clamps comment cards inside prose and prose inside wide timelines", () => {
@@ -108,4 +114,91 @@ test("packFloatingFlagOffsets keeps crowded flags inside comment cards and prose
   assert.ok(proseFirstLeft >= proseLeft, `proseFirstLeft ${proseFirstLeft} < ${proseLeft}`);
   assert.ok(proseSecondRight <= proseLeft + proseWidth, `proseSecondRight ${proseSecondRight} > ${proseLeft + proseWidth}`);
   assert.ok(proseSecondLeft - proseFirstRight >= FLOATING_CURSOR_GAP_PX);
+});
+
+test("resolveDesktopMarginMode expands full nameplates in roomy desktop right margins and degrades to avatars only when narrow", () => {
+  // Spacious desktop right margin (prose ends at 960, pane ends at 1260 -> 294px free).
+  const roomy = resolveDesktopMarginMode(960, 1260);
+  assert.equal(roomy.mode, "label");
+  assert.equal(roomy.left, 960 + FLOATING_CURSOR_GAP_PX);
+  assert.equal(roomy.limit, 1260 - (960 + FLOATING_CURSOR_GAP_PX));
+  assert.ok(roomy.limit >= MIN_MARGIN_LABEL_WIDTH);
+
+  // Exact threshold: 72px available -> still expands full nameplate.
+  const exact = resolveDesktopMarginMode(900, 900 + FLOATING_CURSOR_GAP_PX + MIN_MARGIN_LABEL_WIDTH);
+  assert.equal(exact.mode, "label");
+  assert.equal(exact.limit, MIN_MARGIN_LABEL_WIDTH);
+
+  // Narrow desktop pane (only 50px right of prose) -> collapses to 24px circular avatar.
+  const narrow = resolveDesktopMarginMode(900, 956);
+  assert.equal(narrow.mode, "avatar");
+  assert.equal(narrow.limit, AVATAR_FLAG_SIZE);
+  assert.equal(narrow.left, 900 + FLOATING_CURSOR_GAP_PX);
+
+  // Extremely tight pane (16px right of prose) -> clamps avatar inside outerRight.
+  const tight = resolveDesktopMarginMode(900, 916);
+  assert.equal(tight.mode, "avatar");
+  assert.equal(tight.limit, AVATAR_FLAG_SIZE);
+  assert.ok(tight.left + AVATAR_FLAG_SIZE <= 916 || tight.left === 900);
+});
+
+test("decideMobileInlineRow keeps line-end nameplates inline whenever clear and degrades to rail only when crowded", () => {
+  // 390px phone: prose right at 348, outerRight at 384; caret at 240 -> 144px clear -> inline!
+  const roomyLineEnd = decideMobileInlineRow({
+    start: 240,
+    rowRight: 348,
+    outerRight: 384,
+    flagCount: 1,
+    isCardOrScroll: false,
+    reserveRail: false,
+  });
+  assert.equal(roomyLineEnd.inline, true);
+  assert.equal(roomyLineEnd.availRight, 384);
+
+  // Same line when a nearby rail avatar occupies the right edge -> clamps to 384 - 38 = 346, still >= 72px.
+  const besideRail = decideMobileInlineRow({
+    start: 240,
+    rowRight: 348,
+    outerRight: 384,
+    flagCount: 1,
+    isCardOrScroll: false,
+    reserveRail: true,
+  });
+  assert.equal(besideRail.inline, true);
+  assert.equal(besideRail.availRight, 384 - MOBILE_RAIL_RESERVE_PX);
+
+  // Nearly full line (caret at 330, only 54px to outerRight < 72px) -> degrades to right-edge rail.
+  const fullLine = decideMobileInlineRow({
+    start: 330,
+    rowRight: 348,
+    outerRight: 384,
+    flagCount: 1,
+    isCardOrScroll: false,
+    reserveRail: false,
+  });
+  assert.equal(fullLine.inline, false);
+
+  // Two collaborators sharing a short remaining span (110px -> (110-6)/2 = 52px < 72px) -> degrades to rail.
+  const crowdedPair = decideMobileInlineRow({
+    start: 274,
+    rowRight: 348,
+    outerRight: 384,
+    flagCount: 2,
+    isCardOrScroll: false,
+    reserveRail: false,
+  });
+  assert.equal(crowdedPair.inline, false);
+
+  // Inside a comment card on mobile: never spills outside card's rowRight even if outerRight is wider.
+  const insideCard = decideMobileInlineRow({
+    start: 220,
+    rowRight: 320,
+    outerRight: 384,
+    flagCount: 1,
+    isCardOrScroll: true,
+    reserveRail: false,
+  });
+  assert.equal(insideCard.inline, true);
+  assert.equal(insideCard.availRight, 320);
+  assert.ok(insideCard.availRight - 220 >= MIN_MOBILE_LABEL_WIDTH);
 });

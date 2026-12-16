@@ -79,6 +79,8 @@ export function useIsMobileCursorViewport(): boolean {
 export interface MeasuredMobileCaretPosition {
   readonly direction: MobileCursorRailDirection;
   readonly targetY: number;
+  /** True when the collaborator's inline nameplate fits on-screen without covering text, so the right rail omits a duplicate avatar. */
+  readonly inlined?: boolean;
 }
 
 function caretPositionsEqual(
@@ -88,7 +90,7 @@ function caretPositionsEqual(
   if (a.size !== b.size) return false;
   for (const [key, va] of a) {
     const vb = b.get(key);
-    if (!vb || vb.direction !== va.direction || Math.abs(vb.targetY - va.targetY) > 1) {
+    if (!vb || vb.direction !== va.direction || Boolean(vb.inlined) !== Boolean(va.inlined) || Math.abs(vb.targetY - va.targetY) > 1) {
       return false;
     }
   }
@@ -125,7 +127,9 @@ export function useMobileCaretPositions(
         const centerY = Math.round((rect.top - rootRect.top) / scaleY - dy + rect.height / (2 * scaleY));
         const direction: MobileCursorRailDirection =
           centerY < 0 ? "above" : centerY > layoutHeight ? "below" : "in";
-        next.set(key, { direction, targetY: centerY });
+        const flag = el.querySelector<HTMLElement>('[data-working-cursor-flag="true"]');
+        const inlined = direction === "in" && Boolean(flag) && !flag!.hasAttribute("data-mobile-rail-fallback");
+        next.set(key, { direction, targetY: centerY, inlined });
       }
       setPositions((prev) => (caretPositionsEqual(prev, next) ? prev : next));
     };
@@ -143,7 +147,7 @@ export function useMobileCaretPositions(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-cursor-actor-key", "data-cursor-state"],
+      attributeFilter: ["data-cursor-actor-key", "data-cursor-state", "data-mobile-rail-fallback"],
     });
 
     return () => {

@@ -84,34 +84,30 @@ for (const width of [390, 1360]) {
         expect(Math.abs(pressed.y + pressed.height / 2 - metrics.centerY)).toBeLessThan(1);
         await page.mouse.up();
       } else {
-        // Mobile (<= 767px): prose renders ONLY the pure caret bar (floating flag hidden);
-        // the collaborator's flat avatar tracks the caret's Y in the fixed-X right column.
-        await expect(flag).toBeHidden();
-        const railBtn = page.getByTestId("mobile-cursor-rail").locator(`[data-mobile-cursor-rail-actor="agent:${actor.id}"]`);
-        await expect(railBtn).toBeVisible();
-        await expect(railBtn).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
-        const alignment = await page.evaluate((actorId) => {
-          const caret = document.querySelector<HTMLElement>(`[data-cursor-actor-key="agent:${actorId}"]`);
-          const av = document.querySelector<HTMLElement>(`[data-mobile-cursor-rail-actor="agent:${actorId}"]`);
-          if (!caret || !av) return null;
-          const cRect = caret.getBoundingClientRect();
-          const aRect = av.getBoundingClientRect();
-          const cMid = cRect.top + cRect.height / 2;
-          const aMid = aRect.top + aRect.height / 2;
-          return { dy: Math.abs(cMid - aMid), shadow: getComputedStyle(av).boxShadow };
-        }, actor.id);
-        expect(alignment).not.toBeNull();
-        expect(alignment!.dy).toBeLessThan(8);
-        expect(alignment!.shadow).toBe("none");
-        await railBtn.tap();
+        // Mobile (<= 767px): a clear line end renders the full inline nameplate centered
+        // on the caret's own line without overlapping prose or duplicating a right-rail avatar.
+        await expect(flag).toBeVisible();
+        const mobileMetrics = await flag.evaluate((el) => {
+          const caret = el.parentElement!.getBoundingClientRect();
+          const box = el.getBoundingClientRect();
+          return {
+            clearOfCaretLeft: box.left >= caret.left + 4,
+            withinViewport: box.right <= window.innerWidth,
+            centeredOnLine: Math.abs((box.top + box.bottom) / 2 - (caret.top + caret.bottom) / 2) <= 2,
+          };
+        });
+        expect(mobileMetrics).toEqual({
+          clearOfCaretLeft: true,
+          withinViewport: true,
+          centeredOnLine: true,
+        });
+        await expect(
+          page.getByTestId("mobile-cursor-rail").locator(`[data-mobile-cursor-rail-actor="agent:${actor.id}"]`),
+        ).toHaveCount(0);
+        await flag.tap();
       }
       const details = page.getByTestId("cursor-instance-popover");
       await expect(details).toBeVisible();
-      if (width <= 600) {
-        const ear = page.getByTestId("cursor-popover-paper-ear");
-        await expect(ear).toBeVisible();
-        await expect(row.locator(`[data-cursor-actor-key="agent:${actor.id}"]`)).toHaveAttribute("data-mobile-cursor-focused", "true");
-      }
       await page.keyboard.press("Escape");
       await expect(details).toHaveCount(0);
       setActivity("idle");
@@ -249,8 +245,16 @@ for (const width of [390, 1360]) {
           withinViewport: true,
         });
 
-        // 3. Remote human collaborator (in-comment and in-block) also tracks on the same
-        //    fixed-X right rail, keeps inline pills hidden, and opens the flat paper popover.
+        // Tapping one of the crowded right-rail fallback avatars opens the flat paper popover with ear.
+        await railAvatars.first().click();
+        await expect(page.getByTestId("cursor-instance-popover")).toBeVisible();
+        await expect(page.getByTestId("cursor-popover-paper-ear")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("cursor-instance-popover")).toHaveCount(0);
+
+        // 3. Remote human collaborator alone at a clear line end inside an inline comment card
+        //    renders her inline nameplate directly (without duplicating on MobileCursorRail)
+        //    and opens her profile popover on tap.
         send({
           type: "working_presence",
           channelId: E2E_CHANNEL.id,
@@ -261,15 +265,15 @@ for (const width of [390, 1360]) {
             since: Date.now() - 500,
           },
         });
-        const humanAvatar = rail.locator('[data-mobile-cursor-rail-actor="user:user-mobile-peer"]');
-        await expect(humanAvatar).toBeVisible();
-        await expect(commentCard.locator("[data-working-cursor-flag]").first()).toBeHidden();
-        await humanAvatar.click();
-        const humanPopover = page.getByTestId("cursor-instance-popover");
-        await expect(humanPopover).toBeVisible();
-        await expect(humanPopover).toContainText("Alice");
-        await expect(page.getByTestId("cursor-popover-paper-ear")).toBeVisible();
-        await expect(humanPopover.getByRole("button", { name: "Profile" })).toBeVisible();
+        const humanFlag = commentCard.locator('[data-working-cursor-flag="true"]').filter({ hasText: "Alice" });
+        await expect(humanFlag).toBeVisible();
+        await expect(humanFlag).toContainText("正在改");
+        await expect(rail.locator('[data-mobile-cursor-rail-actor="user:user-mobile-peer"]')).toHaveCount(0);
+        await expect.poll(async () => humanFlag.evaluate((el) => {
+          const card = el.closest("[data-comment-card-id]")!.getBoundingClientRect();
+          const box = el.getBoundingClientRect();
+          return box.left >= card.left - 0.5 && box.right <= card.right + 0.5;
+        })).toBe(true);
       }
     });
   });
@@ -309,12 +313,15 @@ test.describe("Desktop editing with a collaborator", () => {
       return { lines: lines.length, x: last.right - 48, y: last.top + 2 };
     });
     expect(point.lines).toBeGreaterThan(1);
-    const clearOfText = () => flag.evaluate(el => {
-      const prose = el.closest("p")!.getBoundingClientRect();
-      const box = el.getBoundingClientRect();
-      return box.left >= prose.right && box.right <= window.innerWidth;
+    const readWrappedFlags = () => measureWrappedFlagsClearance(flags);
+    const expectExpanded = () => expect.poll(readWrappedFlags).toEqual({
+      allRightOfLineInk: true,
+      allClearOfPrevLine: true,
+      allInsideViewport: true,
+      allExpandedNameplate: true,
+      disjoint: true,
     });
-    await expect.poll(clearOfText).toBe(true);
+    await expectExpanded();
     await page.mouse.click(point.x, point.y);
     await expect(row.locator('[data-live-block-editor="edit"]')).toBeFocused();
     await expect(page.getByTestId("cursor-instance-popover")).toHaveCount(0);
@@ -322,7 +329,7 @@ test.describe("Desktop editing with a collaborator", () => {
     await expect(row.locator("[data-local-human-cursor-flag]")).toBeHidden();
     await page.keyboard.insertText("调整");
     await expect(paragraph).toContainText("调整");
-    await expect.poll(clearOfText).toBe(true);
+    await expectExpanded();
 
     const peer = space.agents[1]!.instances[0]!;
     send({
@@ -333,11 +340,85 @@ test.describe("Desktop editing with a collaborator", () => {
       },
     });
     await expect(flags).toHaveCount(2);
-    await expect.poll(() => flags.evaluateAll(els => {
-      const [a, b] = els.map(el => el.getBoundingClientRect()).sort((a, b) => a.top - b.top);
-      return !!a && !!b && Math.abs(a.left - b.left) < 1 && b.top >= a.bottom;
-    })).toBe(true);
+    await expect.poll(async () => {
+      const m = await readWrappedFlags();
+      return m.allRightOfLineInk && m.allInsideViewport && m.disjoint;
+    }).toBe(true);
     await flag.click();
     await expect(page.getByTestId("cursor-instance-popover")).toBeVisible();
   });
+
+  test("spacious desktop right margin expands wrapped collaborators as full nameplates without overlapping text", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 820 });
+    const space = workingAgentsSpace(2, "wide-margin", { focusedInstances: 2 });
+    const actor = space.agents[0]!.instances[0]!;
+    const peer = space.agents[1]!.instances[0]!;
+    const body = "镜头缩放和双手分开，靠近时会改变取景。".repeat(4);
+    const history = channelHistory(3, "widemargin", row => row === 2 ? body : `段落${row}`);
+    const send = await openWorkingAgentsSpace(page, space, history, "段落3");
+    await conversationOpened(page);
+    const row = page.locator('[id="message:widemargin-2"]');
+    const flags = row.locator("[data-working-cursor-flag]");
+    await expect(page.locator("[data-working-cursor-flag]").first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    send({
+      type: "working_presence", channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: actor.id, name: actor.label },
+        blockId: "widemargin-2", verb: "tool", object: "正在核对镜头缩放位置", since: Date.now(),
+      },
+    });
+    send({
+      type: "working_presence", channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: peer.id, name: peer.label },
+        blockId: "widemargin-2", verb: "thinking", since: Date.now(),
+      },
+    });
+    await expect(flags).toHaveCount(2);
+    await expect.poll(() => measureWrappedFlagsClearance(flags)).toEqual({
+      allRightOfLineInk: true,
+      allClearOfPrevLine: true,
+      allInsideViewport: true,
+      allExpandedNameplate: true,
+      disjoint: true,
+    });
+  });
 });
+
+async function measureWrappedFlagsClearance(flags: import("@playwright/test").Locator) {
+  return flags.evaluateAll((els) => {
+    const p = els[0]?.closest("p");
+    if (!p?.firstChild) {
+      return {
+        allRightOfLineInk: false,
+        allClearOfPrevLine: false,
+        allInsideViewport: false,
+        allExpandedNameplate: false,
+        disjoint: false,
+      };
+    }
+    const range = document.createRange();
+    range.selectNodeContents(p.firstChild);
+    const lines = range.getClientRects();
+    const last = lines[lines.length - 1]!;
+    const prev = lines[lines.length - 2]!;
+    const items = els.map((el) => ({
+      rect: el.getBoundingClientRect(),
+      avatar: el.hasAttribute("data-margin-avatar"),
+    })).sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
+    let disjoint = true;
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i - 1]!.rect;
+      const b = items[i]!.rect;
+      if (b.left < a.right + 4 && b.top < a.bottom - 0.5) disjoint = false;
+    }
+    return {
+      allRightOfLineInk: items.every((i) => i.rect.left >= last.right),
+      allClearOfPrevLine: items.every((i) => i.rect.top >= prev.bottom - 1),
+      allInsideViewport: items.every((i) => i.rect.right <= window.innerWidth),
+      allExpandedNameplate: items.every((i) => !i.avatar && i.rect.width >= 72),
+      disjoint,
+    };
+  });
+}

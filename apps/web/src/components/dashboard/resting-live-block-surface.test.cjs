@@ -111,4 +111,10 @@ test("LiveBlockEditor monotonically latches active editor and live-block-view de
     /increaseViewportBy=\{\s*\(compactLayout \|\| timelineScrollRoot\.clientWidth < 768\)\s*&& !focusedLiveBlockId\s*&& !activeLiveEdit\s*&& !activeLiveInsert/,
     "MessageTimeline must expand mobile Virtuoso viewport preload while inline editing is active",
   );
+  const restingSource = fs.readFileSync(path.join(__dirname, "resting-live-block-surface.tsx"), "utf8");
+  assert.match(
+    restingSource,
+    /const\s+dangerousHtml\s*=\s*useMemo\(\(\)\s*=>\s*\(\{\s*__html:\s*html\s*\}\),\s*\[html\]\)/,
+    "RestingLiveBlockSurface must memoize dangerouslySetInnerHTML so React 19 does not wipe mounted cursor portals on unrelated re-renders",
+  );
 });

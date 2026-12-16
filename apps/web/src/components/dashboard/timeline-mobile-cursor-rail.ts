@@ -123,6 +123,10 @@ export function buildTimelineMobileCursorRailItems(
     const actorKey = `agent:${placed.instanceId}`;
     const measured = mobileCaretPositions.get(actorKey);
     if (!measured) return;
+    if (measured.inlined) {
+      byKey.delete(actorKey);
+      return;
+    }
     const waitingOnViewer = isWorkingCursorWaitingOnViewer(placed.record, viewerUserId);
     const active = !placed.resting;
     const fallbackFace: FaceOf = placed.descriptor.face ?? resolveOffscreenActor({
@@ -167,6 +171,10 @@ export function buildTimelineMobileCursorRailItems(
       const actorKey = `user:${entry.actorId}`;
       const measured = mobileCaretPositions.get(actorKey);
       if (!measured) continue;
+      if (measured.inlined) {
+        byKey.delete(actorKey);
+        continue;
+      }
       const active = !entry.resting;
       byKey.set(actorKey, {
         actorKey,
@@ -192,6 +200,10 @@ export function buildTimelineMobileCursorRailItems(
       const actorKey = `user:${rec.actor.id}`;
       const measured = mobileCaretPositions.get(actorKey);
       if (!measured) continue;
+      if (measured.inlined) {
+        byKey.delete(actorKey);
+        continue;
+      }
       const resolved = resolveOffscreenActor(rec.actor);
       const color = workingCursorColors.get(actorKey) ?? resolveWorkingCursorColor(rec.actor);
       const active = rec.verb !== "idle";
@@ -218,6 +230,10 @@ export function buildTimelineMobileCursorRailItems(
     const actorKey = `user:${draft.actor.id}`;
     const measured = mobileCaretPositions.get(actorKey);
     if (!measured) continue;
+    if (measured.inlined) {
+      byKey.delete(actorKey);
+      continue;
+    }
     const presented = resolveRemoteDraftPresentation(draft);
     byKey.set(actorKey, {
       actorKey,
@@ -239,7 +255,7 @@ export function buildTimelineMobileCursorRailItems(
   if (viewerUserId) {
     const selfKey = `user:${viewerUserId}`;
     const selfMeasured = mobileCaretPositions.get(selfKey);
-    if (selfMeasured && !byKey.has(selfKey)) {
+    if (selfMeasured && !selfMeasured.inlined && !byKey.has(selfKey)) {
       const selfName = cursorDirectory.names.get(selfKey) ?? "You";
       const selfFace: FaceOf = cursorDirectory.faces.get(selfKey) ?? { kind: "user", id: viewerUserId, name: selfName };
       byKey.set(selfKey, {
