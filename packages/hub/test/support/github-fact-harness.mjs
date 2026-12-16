@@ -1,38 +1,83 @@
-/** Shared in-memory `upsertFact` test double for GitHub webhook subscription tests. */
-export function createInMemoryGitHubFactStore({ wokenLiveInstanceIds = [] } = {}) {
+import * as db from "@xmatrix/db";
+import * as protocol from "@xmatrix/protocol";
+import * as connectorDelivery from "../../src/connector-message-delivery.ts";
+import * as frame from "../../src/runtime-transport/channel-message-frame.ts";
+import { loadCommonJsSourceModule } from "./commonjs-source-module.mjs";
+
+/** Exercise the production append, fact and delivery paths. Only storage,
+ * live transport receipts and the final registration call are simulated. */
+export function createInMemoryGitHubFactStore({ wokenLiveInstanceIds = [], onUpdate, onAppend } = {}) {
   const blocks = new Map();
-  const upserted = [];
-  const upsertFact = async (_env, input) => {
-    const key = `${input.channelId}:${input.messageId}`;
-    const existing = blocks.get(key);
-    const outcome = input.merge(existing?.appMetadata);
-    const mode = existing ? (outcome.unchanged ? "unchanged" : "edited") : "appended";
-    if (!outcome.unchanged) {
-      blocks.set(key, {
-        channelId: input.channelId,
-        messageId: input.messageId,
-        body: outcome.body,
-        appMetadata: outcome.appMetadata,
-      });
-    }
-    upserted.push({
-      channelId: input.channelId,
-      messageId: input.messageId,
-      mode,
-      outcome,
-      subscriberInstanceIds: input.subscriberInstanceIds,
-      ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
-      ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
-    });
-    return {
-      ok: true,
-      mode,
-      messageId: input.messageId,
-      outcome,
-      wokenLiveInstanceIds: outcome.terminal
-        ? (input.subscriberInstanceIds ?? []).filter((id) => wokenLiveInstanceIds.includes(id))
-        : [],
-    };
+  const upserted = [], appended = [], woken = [], published = [];
+  const updateCommandIds = [], appendCommandIds = [], aboutSchedules = [];
+  const audience = { recipientUserIds: [], recipientNotifications: [], instanceOwnerUserIds: ["owner"] };
+  const dependencies = {
+    "@xmatrix/db": db,
+    "@xmatrix/protocol": protocol,
+    "./connector-message-delivery": connectorDelivery,
+    "./message-sender-presentation": { productMessageSenderPresentation: snapshot => snapshot },
+    "./runtime-transport/channel-message-frame": frame,
+    "./channel-about-schedule": { scheduleChannelAbout: async (_env, input) => { aboutSchedules.push(input); } },
+    "./billing-notice": { postBillingNotice: async () => {} },
+    "./connectors/result-retention": { armAppResultRetention: async () => {} },
+    "./registration-launch-dispatch": { wakeRestingInstances: async (_env, input) => {
+      woken.push(input);
+      return { woken: [], refused: [] };
+    } },
+    "./postgres-message-authority": {
+      withPostgresMessageRequestScope: async (_env, run) => run({}),
+      postgresMessageRoute: async () => ({ spaceId: "space-1" }),
+      postgresMessageLiveAudience: async () => audience,
+      postgresMessageUpdateAppFact: async (_env, input) => {
+        updateCommandIds.push(input.commandId);
+        if (onUpdate) return onUpdate(input, updateCommandIds.length - 1);
+        const key = input.channelId + ":" + input.messageId;
+        const existing = blocks.get(key);
+        if (!existing) return null;
+        const outcome = input.merge(existing.appMetadata);
+        const entityVersion = existing.entityVersion + (outcome.unchanged ? 0 : 1);
+        const editedMessage = { ...existing, body: outcome.body, appMetadata: outcome.appMetadata, entityVersion };
+        if (!outcome.unchanged) blocks.set(key, editedMessage);
+        return { outcome, unchanged: outcome.unchanged, receipt: { entityVersion }, editedMessage };
+      },
+      postgresMessageAppend: async (_env, channelId, command) => {
+        appendCommandIds.push(command.commandId);
+        if (onAppend) return onAppend(command, appendCommandIds.length - 1);
+        const { messageId, body } = command;
+        const key = channelId + ":" + messageId;
+        const reused = blocks.has(key);
+        const senderSnapshot = command.xmatrixAuthor ? { kind: "system", identityId: "xmatrix" }
+          : { kind: "app", identityId: command.appAuthorId };
+        if (!reused) blocks.set(key, { channelId, messageId, body, entityVersion: 1, appMetadata: command.residual?.appMetadata });
+        return { senderSnapshot, entityVersion: 1, sequence: 1, liveRouting: audience, reused };
+      },
+    },
+    "./runtime-transport/runtime-principal-delivery": {
+      deliverToAudience: async ({ request, onResponse }) => {
+        const share = { instances: true, owner: "owner" };
+        published.push(request(share));
+        await onResponse?.(share, Response.json({ agent: { wokenInstanceIds: wokenLiveInstanceIds } }));
+      },
+      runtimeJsonRequest: (_url, payload) => payload,
+    },
   };
-  return { blocks, upserted, upsertFact };
+  const load = name => loadCommonJsSourceModule(new URL("../../src/" + name + ".ts", import.meta.url),
+    id => dependencies[id] ?? {});
+  const ready = (async () => {
+    dependencies["./unified-block-wake"] = await load("unified-block-wake");
+    const messages = dependencies["./channel-messages"] = await load("channel-messages");
+    const product = await load("product-message-append");
+    return { ...messages, ...product };
+  })();
+  const upsertFact = async (env, input) => {
+    const result = await (await ready).upsertChannelGitHubFact(env, input);
+    upserted.push({ ...input, ...result });
+    return result;
+  };
+  const append = async (env, channelId, input) => {
+    appended.push({ channelId, ...input });
+    return (await ready).dispatchProductMessageAppend(env, channelId, input);
+  };
+  return { blocks, upserted, upsertFact, append, appended, woken, published, updateCommandIds, appendCommandIds, aboutSchedules,
+    upsertChannelGitHubFact: upsertFact, upsertAppFact: async (...args) => (await ready).upsertChannelAppFact(...args) };
 }

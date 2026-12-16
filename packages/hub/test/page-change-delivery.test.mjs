@@ -84,7 +84,7 @@ test("resolvePageEditTargetConversations prioritizes source Flow ahead of linked
   );
 });
 
-test("selectPageEditRestingWakePlan wakes resting Flow agents when no live agent is active", () => {
+test("selectPageEditRestingWakePlan wakes resting Flow agents even alongside live peers", () => {
   const plainEdit = analyzePageEditForDelivery("## Plan\n\nOld text", "## Plan\n\nNew text");
   const restingOlder = {
     id: "flow-1:1",
@@ -113,24 +113,15 @@ test("selectPageEditRestingWakePlan wakes resting Flow agents when no live agent
     lastSeenAt: "2026-12-08T13:00:00.000Z",
   };
 
-  // No live agents -> wakes newest resting instance first (falling through only on quota exhaustion).
-  assert.deepEqual(selectPageEditRestingWakePlan(plainEdit, [restingOlder, restingNewer]), {
-    mode: "targets",
-    instanceIds: ["flow-1:2", "flow-1:1"],
-    wakeAllTargets: false,
-  });
-
-  // Live peer already present -> unmentioned edit wakes live peer only (no resting wake).
-  assert.deepEqual(selectPageEditRestingWakePlan(plainEdit, [restingNewer, livePeer]), {
-    mode: "none",
-  });
+  for (const audience of [[restingOlder, restingNewer], [restingNewer, livePeer]]) {
+    assert.deepEqual(selectPageEditRestingWakePlan(plainEdit, audience), { mode: "all" });
+  }
 
   // Explicit @codex:1 targets resting peer even when a live peer exists.
   const targetedEdit = analyzePageEditForDelivery("## Plan\n\nOld", "## Plan\n\n@codex:1 please check");
   assert.deepEqual(selectPageEditRestingWakePlan(targetedEdit, [restingOlder, livePeer]), {
     mode: "targets",
     instanceIds: ["flow-1:1"],
-    wakeAllTargets: true,
   });
 
   // Explicit @all wakes all resting peers.

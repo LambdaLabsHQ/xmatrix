@@ -6,7 +6,7 @@ const BODY_HASH = "a".repeat(64);
 const DIGEST_B = "b".repeat(64);
 const DIGEST_C = "c".repeat(64);
 
-integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space @agent bypass, offlineReason/stop-fence exclusions, reply targeting, @person suppression, and Agent silence on full PostgreSQL schema", async () => {
+integration("resolveMessageWorkTarget broadcasts to Channel peers regardless of sleep while respecting bare mentions on full PostgreSQL schema", async () => {
   const f = await isolatedPostgres("message_work_target", { shard: true });
   const database = createAuthorityDatabase({ connectionString: f.url.toString(), shardId: "shard-0" });
   const placement = { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 };
@@ -137,9 +137,9 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       mode: "all_live", targetInstanceId: null,
     });
 
-    // 4. Reply to resting ch-1:8 without @: targets resting ch-1:8 (does NOT divert to live peers).
+    // 4. Reply to resting ch-1:8 without @: the same audience as a reply to a live peer.
     assert.deepEqual(await resolve({ body: "resume your draft", senderKind: "user", replyToMessageId: "msg-sleep" }), {
-      mode: "resting", targetInstanceId: "ch-1:8",
+      mode: "all_live", targetInstanceId: null,
     });
 
     // 5. Reply to terminal ch-1:7 without @: Human and Agent senders equally fall back to all_live when live peers exist.
@@ -184,14 +184,14 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       mode: "all_live", targetInstanceId: null,
     });
 
-    // 9b. Solo live Agent (ch-1:1 offline, only ch-1:2 live): ch-1:2 excludes itself and returns none (does not wake resting peers).
+    // 9b. Solo live Agent (ch-1:1 offline, only ch-1:2 live): the sleeping peers still receive work.
     await f.run("UPDATE data.runs SET status = 'stopped' WHERE run_id = 'ch-1:1#1'");
     await f.run("UPDATE data.instances SET status = 'offline' WHERE instance_id = 'ch-1:1'");
     assert.deepEqual(await resolve({ body: "solo agent post", senderKind: "agent", senderInstanceId: "ch-1:2" }), {
-      mode: "none", targetInstanceId: null,
+      mode: "all_live", targetInstanceId: null,
     });
 
-    // 10. Only resting instances + one offline starting Run left: picks ONLY the most recently updated resting instance (ch-1:9),
+    // 10. Only resting instances + one offline starting Run left: all sleeping peers receive work,
     // even if its already-exited predecessor Run carries a pending stop intent (matching registration_wake_resting_candidates_v6).
     await f.run(`INSERT INTO data.registration_stop_intents
       (run_id, space_id, owner_user_id, machine_id, harness, instance_id, channel_id, hostname, execution_key, allocation_id, reason_code, control_id, state)
@@ -199,8 +199,10 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
     await f.run("UPDATE data.runs SET status = 'stopped' WHERE run_id IN ('ch-1:1#1', 'ch-1:2#1')");
     await f.run("UPDATE data.instances SET status = 'offline' WHERE instance_id IN ('ch-1:1', 'ch-1:2')");
     assert.deepEqual(await resolve({ body: "Continue the interrupted work", senderKind: "user" }), {
-      mode: "resting", targetInstanceId: "ch-1:9",
+      mode: "all_live", targetInstanceId: null,
     });
+    await f.run("UPDATE data.instances SET rest_state='stopped' WHERE rest_state IN ('sleeping','interrupted')");
+    assert.deepEqual(await resolve({ body: "No peers", senderKind: "user" }), { mode: "none", targetInstanceId: null });
   } finally {
     await database.close?.();
     await f.close();

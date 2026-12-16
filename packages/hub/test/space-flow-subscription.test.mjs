@@ -24,7 +24,7 @@ import {
   fanoutSpaceFlowCatalogEvent,
   notifySubscribedSpaceFlowSnapshot,
 } from "../src/space-flow-subscription.ts";
-import { wakeRestingAgentsForBlockChange } from "../src/unified-block-wake.ts";
+import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 
 const postgresEnv = {
   RELAY_POSTGRES: { connectionString: "postgres://authority.invalid/xmatrix" },
@@ -133,7 +133,6 @@ test("fanoutSpaceFlowCatalogEvent persists a folded quiet live source block and 
   assert.equal(upserts[0].input.xmatrixAuthor, true);
   assert.equal(upserts[0].input.includeActivityProvenance, false);
   assert.equal(upserts[0].input.scheduleAbout, false);
-  assert.equal(upserts[0].input.wakeResting, true);
   assert.match(upserts[0].outcome.body, /channel:work-1/u);
   assert.match(upserts[0].outcome.body, /Merged PR #3504/u);
   assert.ok(spaceFlowFeedFactOf(upserts[0].outcome.appMetadata));
@@ -256,57 +255,34 @@ test("AgentInstanceRuntimeTransport delivers quiet folded source updates with ch
   assert.equal(sent[1].type, "channel_message_received");
   assert.equal(sent[1].interruptRequested, undefined, "live source update must never interrupt active turn");
   assert.equal(sent[1].ackRequired, true);
+
+  const append = await transport.deliverChannelMessage({
+    ...parsed, deliveryKind: undefined, editedAt: undefined, entityVersion: 1, messageId: "new-source", sequence: 2,
+  });
+  assert.deepEqual(append.wokenInstanceIds, ["overview-1:1"]);
+  assert.equal(sent[2].type, "channel_message_received");
+  assert.equal(sent[2].deliveryIntent, undefined);
+  assert.equal(sent[2].interruptRequested, undefined);
 });
 
-test("wakeRestingAgentsForBlockChange unifies online-first and resting fallback for unscoped and subscriber-scoped updates", async () => {
-  const restingCalls = [];
-  const fakeWake = async (_env, input) => {
-    restingCalls.push(input);
-    return {
-      woken: [{ instanceId: input.targetInstanceId ?? "overview-1:1", intentId: "intent-1", state: "waiting" }],
-      refused: [],
-    };
-  };
-
-  // 1. Unscoped update when a live instance already woke -> skips resting wake.
-  const skipped = await wakeRestingAgentsForBlockChange(postgresEnv, {
-    channelId: "overview-1",
-    messageId: "app:xmatrix:source:space-flows:overview-1",
-    commandId: "cmd-1",
-    wakeKey: "wk-1",
-    prompt: "Updated",
-    wokenLiveInstanceIds: ["overview-1:1"],
-  }, fakeWake);
-  assert.deepEqual(skipped, []);
-  assert.equal(restingCalls.length, 0);
-
-  // 2. Unscoped update when 0 live instances woke -> wakes resting resident Agents cleanly.
-  const wokeAll = await wakeRestingAgentsForBlockChange(postgresEnv, {
-    channelId: "overview-1",
-    messageId: "app:xmatrix:source:space-flows:overview-1",
-    commandId: "cmd-2",
-    wakeKey: "wk-2",
-    prompt: "Updated while resting",
-    wokenLiveInstanceIds: [],
-  }, fakeWake);
-  assert.deepEqual(wokeAll, ["overview-1:1"]);
-  assert.equal(restingCalls.length, 1);
-  assert.equal(restingCalls[0].targetInstanceId, undefined);
-  assert.equal(restingCalls[0].actorUserId, undefined);
-
-  // 3. Subscriber-scoped update wakes ONLY subscribers not already woken live.
-  const wokeMissing = await wakeRestingAgentsForBlockChange(postgresEnv, {
-    channelId: "overview-1",
-    messageId: "app:sentry:fact:issue:1",
-    commandId: "cmd-3",
-    wakeKey: "wk-3",
-    prompt: "Sentry alert",
-    subscriberInstanceIds: ["overview-1:1", "overview-1:2"],
-    wokenLiveInstanceIds: ["overview-1:1"],
-  }, fakeWake);
-  assert.deepEqual(wokeMissing, ["overview-1:2"]);
-  assert.equal(restingCalls.length, 2);
-  assert.equal(restingCalls[1].targetInstanceId, "overview-1:2");
+test("committed quiet revisions reach sleeping peers alongside a live peer, once per change", async () => {
+  const store = createInMemoryGitHubFactStore({ wokenLiveInstanceIds: ["overview:1"] });
+  const repository = { connectorEventRoutes: async () => [
+    { spaceId: "sp", channelId: "overview", features: ["updates"], authorityRootUserId: "owner" },
+  ] };
+  const publish = (requestId, summary) => fanoutSpaceFlowCatalogEvent(postgresEnv, repository, {
+    requestId,
+    event: { spaceId: "sp", sourceChannelId: "flow", sourceChannelName: "Work", sourceChannelMode: "open",
+      kind: "summary", summary, at: "2026-12-16T08:00:00.000Z" },
+  }, { upsertFact: store.upsertAppFact, cleanupLegacyBlock: async () => true });
+  await publish("first", "Changed");
+  await publish("second", "Shipped");
+  await publish("replayed", "Shipped");
+  const id = "app:xmatrix:source:space-flows:overview";
+  assert.deepEqual(store.published.map(frame => [frame.messageId, frame.wakeAllLiveAgents]), [[id, true], [id, true]]);
+  assert.deepEqual(store.woken.map(call => [call.sourceMessageId, call.sourceEntityVersion, call.targetInstanceId]),
+    [[id, 1, undefined], [id, 2, undefined]]);
+  assert.match(store.woken[1].prompt, /Shipped/u);
 });
 
 function setupSpaceFlowCatalogMocks(t, options = {}) {

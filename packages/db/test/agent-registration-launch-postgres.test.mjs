@@ -1292,6 +1292,42 @@ integration("launch survives a hostname change with stale Workspace metadata and
     // A second message finds the sleeper already waking and wakes nobody.
     const again = await reborn.wakeResting({ commandId: "wake-again", channelId: "channel", sourceMessageId: "repository" });
     assert.deepEqual(again, { woken: [], refused: [] });
+    // The same quiet source stays in place across multiple sleep cycles. A
+    // pending-intent replay alone cannot detect reuse of an old successor Run.
+    const sourceMessageId = "app:xmatrix:source:space-flows:channel";
+    await sql(`INSERT INTO data.messages VALUES ('space','channel',$1,'system','xmatrix',$2,2,2,31,NULL,now(),NULL,NULL)`,
+      [sourceMessageId, await digestCanonicalCloneCborV1("first edit")]);
+    const sleepAgain = async intentId => {
+      const resumed = await reborn.advance({ intentId, actorUserId: "owner", channelId: "channel" });
+      assert.equal(resumed.state, "prepared");
+      await sql(`UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1`, [intentId]);
+      await sql(`UPDATE data.runs SET status='exited' WHERE run_id=$1`, [intentId]);
+      await sql(`UPDATE data.instances SET status='offline',rest_state='sleeping' WHERE run_id=$1`, [intentId]);
+      return resumed.spawnPayload;
+    };
+    await sleepAgain(repoWake.intent_id);
+    const pushEdit = (sourceEntityVersion, commandId) => reborn.wakeResting({
+      commandId, channelId: "channel", sourceMessageId, sourceEntityVersion, prompt: "edit " + sourceEntityVersion,
+    });
+    const firstPush = await pushEdit(2, "push");
+    assert.deepEqual(firstPush.woken.map(item => item.instanceId), [repoSleeper.instanceId]);
+    const firstSpawn = await sleepAgain(firstPush.woken[0].intentId);
+    assert.equal(firstSpawn.sourceMessageId, sourceMessageId);
+    assert.deepEqual(await pushEdit(2, "new-delivery-id"), { woken: [], refused: [] },
+      "same version cannot wake a second time after sleep");
+    await sql(`UPDATE data.messages SET entity_version=3,invocation_input_version=3,body_hash=$2 WHERE message_id=$1`,
+      [sourceMessageId, await digestCanonicalCloneCborV1("second edit")]);
+    const nextPush = await pushEdit(3, "push");
+    assert.deepEqual(nextPush.refused, [], "a new version cannot conflict with an earlier wake");
+    assert.deepEqual(nextPush.woken.map(item => item.instanceId), [repoSleeper.instanceId]);
+    assert.notEqual(nextPush.woken[0].intentId, firstPush.woken[0].intentId);
+    assert.deepEqual((await pushEdit(4, "during-startup")).woken, [], "only one pending wake per Instance");
+    const secondSpawn = await sleepAgain(nextPush.woken[0].intentId);
+    assert.equal(secondSpawn.prompt, "edit 3");
+    assert.notEqual(secondSpawn.executionKey, firstSpawn.executionKey);
+    assert.equal(secondSpawn.resumeSessionKey, firstSpawn.resumeSessionKey);
+    assert.deepEqual(await pushEdit(2, "obsolete"), { woken: [], refused: [] }, "an older delivery remains a no-op");
+    await sql(`UPDATE data.instances SET rest_state='stopped' WHERE instance_id=$1`, [repoSleeper.instanceId]);
     // Stopping a resting Instance only ends its rest.
     await sql(`UPDATE data.agent_reborn_intents SET state='failed' WHERE intent_id=$1`, [wakeIntent.intent_id]);
     const stoppedRest = await new PostgresRuntimeRepository(database).stopRestingInstances({ requestId: "rest-stop",
