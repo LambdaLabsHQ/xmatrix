@@ -1,0 +1,3 @@
+- Hovering other items in the sidebar no longer cancels the active Flow's message load, and Flow switching now prioritizes foreground reads and retries partial background warmups for faster click-to-visible loading.
+- Mobile collaborator cursor rail avatars are larger and stay at full opacity with crisp initials, and the homepage mobile preview restores its walnut wood grain backdrop.
+- Anonymous visits to the public homepage no longer trigger background Memory preview API requests.
