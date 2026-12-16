@@ -2901,7 +2901,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // Leave the jump armed (unless aborted by leaving channel); layout effect may page older or wait.
     } finally {
       finishMessageJumpSeek(requestId);
-      // Empty and failed seeks also release the first-frame hold.
+      // An empty or interrupted seek must wake the position-page fallback.
       if (s.pendingMessageJumpRef.current?.requestId === requestId) bumpMessageJumpRevision();
     }
   }

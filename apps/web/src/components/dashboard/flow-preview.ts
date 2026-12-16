@@ -50,7 +50,6 @@ export interface FlowOpeningTarget {
   readonly sequence?: number;
   readonly editedAt?: string;
   readonly editStart?: number;
-  readonly seekAttempted?: boolean;
 }
 
 /** A newer in-window edit can overtake the catalog during prewarm. An edit
@@ -73,6 +72,5 @@ export function flowOpeningTarget(
     ? commonAffixLengths(message.previousBody, message.body).prefix : undefined);
   return {
     messageId: newest.messageId, sequence: newest.sequence, source: "preview", editedAt: newest.editedAt, editStart,
-    seekAttempted: pending?.messageId === newest.messageId && pending.seekAttempted,
   };
 }

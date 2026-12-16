@@ -62,7 +62,7 @@ const functions = loadShellFunctions(
   shellModules,
   ORDERING_FUNCTIONS,
   "exports.mergeChannels = mergeChannels; exports.commitCatalogChannels = commitCatalogChannels;",
-  {},
+  { previewTime: require("./flow-preview.ts").previewTime },
 );
 const {
   mergeChannels,

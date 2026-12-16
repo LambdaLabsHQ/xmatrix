@@ -1378,10 +1378,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     && !olderLoadFailed
     && !inPageMargin;
   // A position-ordered tail may not contain the previewed block. Keep both
-  // surfaces behind the opening gate until its bounded seek has had a chance.
+  // surfaces hidden through the seek and its position-page fallback. A
+  // failed page or an exhausted history releases a stale preview target.
   const waitingForPreview = !inPageMargin && openingJumpTarget?.source === "preview"
     && openingTargetRowIndex < 0 && hasOlderMessages && !olderLoadFailed
-    && openingJumpTarget.sequence !== undefined && !openingJumpTarget.seekAttempted
+    && openingJumpTarget.sequence !== undefined
     && !timeline.some(item => item.messageId === openingJumpTarget.messageId);
   const openingDecisionRef = useRef<{ listKey: string; anchor: typeof openingAnchor } | null>(null);
   if (rows.length === 0 && openingDecisionRef.current?.listKey === timelineListKey) {

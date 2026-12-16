@@ -227,7 +227,7 @@ test.describe("desktop", () => {
     expect(paintedRowMoves(frames).filter((move) => move.row === rowId)).toEqual([]);
   });
 
-  async function openFlowPreview(page: Page, target: "middle" | "tail" | "edit" | "distant") {
+  async function openFlowPreview(page: Page, target: "middle" | "tail" | "edit" | "distant" | "fallback") {
     const history = channelHistoryFixture(60, "preview-jump");
     const anchoredChange = {
       messageId: "preview-jump-anchored",
@@ -240,17 +240,18 @@ test.describe("desktop", () => {
       sentAt: new Date(Date.parse(E2E_NOW) + 61 * 60_000).toISOString(),
       from: E2E_USER_SENDER,
     };
-    const editIndex = target === "distant" ? 4 : 40;
-    const before = target === "distant" ? "A preceding paragraph.\n\n".repeat(70) : "";
+    const distant = target === "distant" || target === "fallback";
+    const editIndex = distant ? 4 : 40;
+    const before = distant ? "A preceding paragraph.\n\n".repeat(70) : "";
     const edited = {
       ...history[editIndex]!,
       body: before + "Changed passage" + "\n\nA long unchanged paragraph.".repeat(80),
       editedAt: new Date(Date.parse(anchoredChange.sentAt) + 60_000).toISOString(),
       editStart: before.length,
     };
-    const editing = target === "edit" || target === "distant";
+    const editing = target === "edit" || distant;
     // The catalog may still name the last append when a warm history has a newer edit.
-    const preview = target === "distant" ? edited : anchoredChange;
+    const preview = distant ? edited : anchoredChange;
     const channels = [
       {
         ...E2E_CHANNEL,
@@ -291,9 +292,9 @@ test.describe("desktop", () => {
     await fixtureJson(page, "preview-jump-history", "**/api/xmatrix/channels/channel-general/history**", {
       ...coverage, messages: ordered, hasMore: false,
     });
-    if (target === "distant") {
+    if (distant) {
       await fixtureJson(page, "preview-jump-seek", "**/api/xmatrix/channels/channel-general/history**beforeSequence=6**", {
-        ...coverage, messages: ordered.slice(0, 5), hasMore: false,
+        ...coverage, messages: target === "fallback" ? [] : ordered.slice(0, 5), hasMore: false,
       });
     }
     await fixtureJson(page, "preview-jump-older", "**/api/xmatrix/channels/channel-general/history**beforePosition=**", {
@@ -330,7 +331,7 @@ test.describe("desktop", () => {
     expect(frames.some((frame) => !frame.opening)).toBe(true);
     // A distant edit may need one network read. No readable frame may show
     // the tail first or move the changed line when the virtual list takes over.
-    const readable = target === "distant" ? frames.filter(frame => Object.keys(frame.tops).length > 0) : frames;
+    const readable = distant ? frames.filter(frame => Object.keys(frame.tops).length > 0) : frames;
     expect(readable.filter((frame) => frame.tops[targetRowId] === undefined)).toEqual([]);
     expect(paintedRowMoves(frames).filter((move) => move.row === targetRowId)).toEqual([]);
     if (editing) {
@@ -346,7 +347,7 @@ test.describe("desktop", () => {
     await openFlowPreview(page, "middle");
   });
 
-  for (const kind of ["edit", "distant"] as const) {
+  for (const kind of ["edit", "distant", "fallback"] as const) {
     test(`opening a Flow reveals the latest changed passage on the first frame (${kind})`, async ({ page }) => {
       await openFlowPreview(page, kind);
     });
