@@ -20,7 +20,7 @@ export const DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS = "pt-1.5";
 
 /** Shared quiet placeholder text rhythm inside `document-tail-trigger`. */
 export const DOCUMENT_TAIL_TRIGGER_TEXT_CLASS =
-  "block min-w-0 flex-1 text-[15px] leading-[1.65] text-muted-foreground/45 select-none";
+  "app-document-placeholder block min-w-0 flex-1 text-[15px] leading-[1.65] text-muted-foreground/45 select-none";
 
 /** Mobile/touch attach icon beside the tail trigger: 32px hit area with `-my-1`
     (effective layout height 24px <= 24.75px text line box) so hit-target chrome
@@ -31,4 +31,4 @@ export const DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS =
 /** Shared empty-block placeholder overlay inside `LiveBlockEditor`, matching
     `RICH_MESSAGE_CLASS_NAME` (`mt-0.5 text-[15px] leading-[1.65]`). */
 export const DOCUMENT_EDITOR_PLACEHOLDER_CLASS =
-  "pointer-events-none absolute inset-x-0 top-0 mt-0.5 text-[15px] leading-[1.65] text-muted-foreground/45 select-none";
+  "app-document-placeholder pointer-events-none absolute inset-x-0 top-0 mt-0.5 text-[15px] leading-[1.65] text-muted-foreground/45 select-none";
