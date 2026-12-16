@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — Stop homepage Memory preview from prefetching Hub API pages
+
+`PageTreePanel` now requires a non-empty auth token before running speculative
+page-document prefetching, hover prewarming, or page-tree mutations, matching
+`usePageTree` and `usePageAgents`. Anonymous visitors on the public homepage no
+longer trigger HTTP 426 requests against `/api/xmatrix/spaces/preview-acme/pages/*`.
+Verify with `page-list-model.test.cjs` and `site-home.spec.ts`. Web only; no
+migration required. Roll back with a CI-validated Web beta reverting this change.
+
 ## Unreleased — Keep the selected Flow loading while browsing the sidebar
 
 A new hover no longer cancels a history request already claimed by the open

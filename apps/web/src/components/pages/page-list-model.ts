@@ -194,3 +194,10 @@ export function describePageRowMeta(
     text: age ? `Edited ${age}` : "",
   };
 }
+
+export function canPrefetchPageTree(
+  spaceId: string | null | undefined,
+  token: string | null | undefined,
+): boolean {
+  return Boolean(spaceId && token && token.trim().length > 0);
+}

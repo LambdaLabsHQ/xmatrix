@@ -3,6 +3,7 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  canPrefetchPageTree,
   DEFAULT_MEMORY_LIST_MODE,
   MEMORY_LIST_MODE_STORAGE_KEY,
   describePageRowMeta,
@@ -185,4 +186,13 @@ test("parent title map, breadcrumb path, and duplicate title detection support f
   const dupes = duplicatePageTitleSet(pages);
   assert.equal(dupes.has("现状"), true);
   assert.equal(dupes.has("增长与市场"), false);
+});
+
+test("canPrefetchPageTree skips unauthenticated or preview trees without a token", () => {
+  assert.equal(canPrefetchPageTree("preview-acme", ""), false);
+  assert.equal(canPrefetchPageTree("preview-acme", "   "), false);
+  assert.equal(canPrefetchPageTree("preview-acme", null), false);
+  assert.equal(canPrefetchPageTree(null, "tok_live"), false);
+  assert.equal(canPrefetchPageTree("", "tok_live"), false);
+  assert.equal(canPrefetchPageTree("space-1", "tok_live"), true);
 });
