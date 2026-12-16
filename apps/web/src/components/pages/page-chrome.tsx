@@ -15,8 +15,6 @@ import {
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
-import { WorkingCursorEdgeCounter } from "@/components/dashboard/working-cursor-row";
-import type { OffscreenActivityItem } from "@/components/dashboard/working-cursor-state";
 import { Button } from "@/components/ui/button";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { LiquidGlassCard, LiquidGlassPill } from "@/components/ui/material-surfaces";
@@ -24,7 +22,6 @@ import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { agentState, type MarginConversation } from "./page-margin-model";
-import { NAMED_PAGE_PEN_CLASS, PenContent } from "./page-pen";
 import { userErrorMessage } from "@/lib/user-facing-error";
 
 /**
@@ -64,112 +61,6 @@ export interface PresentPerson {
   thinking?: boolean;
   /** How long it has thought, as briefly as a face's tag can say it: "19s", "2m". */
   brief?: string;
-}
-
-/** Room a face needs to carry its name beside it. */
-const NAMED_PEN_ROOM = 110;
-
-/** An Agent on the page, by the line it is at: its top in the document column, and whether that is out of view. */
-export interface PagePen { person: PresentPerson; top: number; away: "above" | "below" | null }
-
-/**
- * Each Agent on the page, on a phone and a desktop alike, is its face at the right edge beside the line its pen is at, where
- * Google Docs keeps what others do to the text (§3.2). The face travels with the text, and when the line
- * is scrolled out of view it waits at the top or bottom of the edge, pointing the way. A tap on a face
- * that is away goes back to its line; on one beside its line, it opens what the Agent is doing.
- */
-export function PagePens({ pens, room = 0, onJump, onOpen }: {
-  pens: PagePen[];
-  /** Room beside the text column. Where a face fits with its name (a desktop), it carries its name and what it
-   *  is doing, filled in its colour; on a phone it is the face alone. */
-  room?: number;
-  onJump: (person: PresentPerson) => void; onOpen: (person: PresentPerson) => void;
-}) {
-  if (pens.length === 0) return null;
-  const named = room >= NAMED_PEN_ROOM;
-  const abovePens = pens.filter((pen) => pen.away === "above" && !pen.person.idle);
-  const belowPens = pens.filter((pen) => pen.away === "below" && !pen.person.idle);
-  const aboveBlockIds = [...new Set(abovePens.map((pen) => pen.person.blockId).filter(Boolean))];
-  const belowBlockIds = [...new Set(belowPens.map((pen) => pen.person.blockId).filter(Boolean))];
-  const penToOffscreenItem = (pen: PagePen): OffscreenActivityItem => ({
-    actorKey: `${pen.person.agent ? "agent" : "user"}:${pen.person.key}`,
-    actorKind: pen.person.agent ? "agent" : "user",
-    actorId: pen.person.key,
-    name: pen.person.name,
-    face: pen.person.face,
-    action: pen.person.doing && pen.person.doing !== "writing"
-      ? pen.person.doing
-      : pen.person.thinking
-        ? "思考中"
-        : pen.person.editing
-          ? "正在改"
-          : "在看",
-    blockId: pen.person.blockId || pen.person.key,
-    color: pen.person.color,
-    waitingOnViewer: false,
-    active: Boolean(pen.person.editing || pen.person.thinking),
-    anchorX: 0,
-    since: 0,
-  });
-  const aboveItems = abovePens.map((pen) => penToOffscreenItem(pen));
-  const belowItems = belowPens.map((pen) => penToOffscreenItem(pen));
-  const jumpByBlock = (list: readonly PagePen[], blockId: string, actorKey?: string) => {
-    const target = (actorKey
-      ? list.find((pen) => `${pen.person.agent ? "agent" : "user"}:${pen.person.key}` === actorKey)
-      : undefined)
-      ?? list.find((pen) => (pen.person.blockId || pen.person.key) === blockId);
-    if (target) onJump(target.person);
-  };
-  return (
-    <div className={cn("page-pens pointer-events-none absolute inset-y-0", named ? "is-named left-full ml-2.5" : "-right-6 w-8")}
-      style={named ? { width: room - 18 } : undefined} data-testid="page-pens">
-      {named && aboveItems.length > 0 && (
-        <div className="pointer-events-auto sticky top-2 z-20 mb-1 flex justify-start">
-          <WorkingCursorEdgeCounter
-            direction="above"
-            layout="compact"
-            blockIds={aboveBlockIds}
-            items={aboveItems}
-            onJump={(blockId, _seq, actorKey) => jumpByBlock(abovePens, blockId, actorKey)}
-          />
-        </div>
-      )}
-      {pens.map(({ person, top, away }) => {
-        const Chevron = away === "above" ? ChevronUp : ChevronDown;
-        return (
-          // A spacer, not a margin, sets the line: a sticky face may not leave its own margin box.
-          <div key={person.key} className="absolute inset-0">
-            {/* Its height eases, so the face glides to the line the Agent moves on to. */}
-            <div className="page-pen-spacer transition-[height] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none" style={{ height: Math.max(0, top) }} />
-            <button type="button" onClick={() => (away ? onJump(person) : onOpen(person))} data-away={away ?? undefined}
-              className={cn(
-                "page-pen group/pen pointer-events-auto sticky top-3 bottom-[52px] [.app-page-article_&]:bottom-4 [-webkit-tap-highlight-color:transparent]",
-                named ? NAMED_PAGE_PEN_CLASS : "grid place-items-center w-[32px] h-[28px] -mt-[3px]",
-                person.idle && "is-idle",
-                person.editing && "is-writing",
-              )}
-              style={{ "--page-pen-color": person.color } as CSSProperties}
-              aria-label={`${person.name} is ${person.editing ? "writing" : "here"}${away ? `, ${away}` : ""}`}
-              title={`${person.name} · ${person.detail}`}>
-              <PenContent person={person} named={named} />
-              {away && <Chevron className={cn("page-pen-way absolute size-3 -ml-1.5 text-foreground group-data-[away=above]/pen:-top-[13px] group-data-[away=below]/pen:-bottom-[13px]", named ? "left-[15px]" : "left-1/2")} aria-hidden="true" strokeWidth={2.5} />}
-            </button>
-          </div>
-        );
-      })}
-      {named && belowItems.length > 0 && (
-        <div className="pointer-events-auto sticky bottom-2 z-20 mt-1 flex justify-start">
-          <WorkingCursorEdgeCounter
-            direction="below"
-            layout="compact"
-            blockIds={belowBlockIds}
-            items={belowItems}
-            onJump={(blockId, _seq, actorKey) => jumpByBlock(belowPens, blockId, actorKey)}
-          />
-        </div>
-      )}
-    </div>
-  );
 }
 
 /**
