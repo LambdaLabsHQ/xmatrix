@@ -91,12 +91,46 @@ struct InboundChannelMessage {
     hub_prompt: Option<String>,
 }
 
+fn parse_inline_comment_target(body: &str) -> Option<&str> {
+    let rest = body.strip_prefix("```comment")?;
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))?;
+    let mut target = None;
+    for line in rest.lines() {
+        if line.trim() == "```" {
+            return target;
+        }
+        if let Some((key, value)) = line.split_once(':')
+            && key.trim().eq_ignore_ascii_case("target")
+        {
+            let value = value.trim();
+            if !value.is_empty() {
+                target = Some(value);
+            }
+        }
+    }
+    None
+}
+
 impl InboundChannelMessage {
+    fn is_inline_comment_turn(&self) -> bool {
+        parse_inline_comment_target(&self.body).is_some()
+            || self.hub_prompt.as_deref().is_some_and(|prompt| {
+                prompt.contains("[xMatrix document placement]") && prompt.contains("inline comment ")
+            })
+    }
+
     fn reply_anchor(&self) -> Option<crate::runtime_live_output::ReplyAnchor<'_>> {
         use crate::runtime_live_output::ReplyAnchor;
         let id = self.message_id.trim();
         if id.is_empty() {
             return None;
+        }
+        if self.is_inline_comment_turn() {
+            // Never trap first `edit:self` inside an inline comment thread via `after:<id>`.
+            return Some(ReplyAnchor::Append);
         }
         if self.parent_message_id.is_some() {
             // `under` on a child appends to its parent's entire group.
@@ -177,11 +211,17 @@ impl InboundChannelMessage {
         if self.hub_prompt.is_none()
             && let Some(anchor) = self.reply_anchor()
         {
-            let (placement, source) = anchor.marker();
-            text.push_str(&format!(
-                "\n\n[xMatrix document placement] Check current passages with xmatrix channel history {} --order position. Update affected passages in place when an earlier block changed. For new material here use ⟦doc {placement}:{source}⟧ (or append at the tail if newer turns already follow it); do not back-patch above newer turns.",
-                self.channel_id
-            ));
+            if let Some(target_id) = parse_inline_comment_target(&self.body) {
+                text.push_str(&format!(
+                    "\n\n[xMatrix document placement] This message is inline comment {} on block {target_id}. Do NOT blindly reply inside the comment thread or default to `after:{}`. Judge where your response belongs and whether to crystallize/resolve it: write substantive answers/examples/revisions into the main body (`⟦doc patch:{target_id}⟧` / `⟦doc edit:{target_id}⟧`, `⟦doc under:{target_id}⟧`, or `⟦doc append⟧`) and mark `⟦doc comment resolve:{}⟧` when fulfilled; use `⟦doc comment reply:{}⟧` only for side-thread discussion. Check `xmatrix channel history {} --order position` if uncertain.",
+                    self.message_id, self.message_id, self.message_id, self.message_id, self.channel_id
+                ));
+            } else if let Some((placement, source)) = anchor.marker() {
+                text.push_str(&format!(
+                    "\n\n[xMatrix document placement] Check current passages with xmatrix channel history {} --order position. Update affected passages in place when an earlier block changed. For new material here use ⟦doc {placement}:{source}⟧ (or append at the tail if newer turns already follow it); do not back-patch above newer turns.",
+                    self.channel_id
+                ));
+            }
         }
         let text = match crate::runtime_marked_reply::take_receipts(&self.channel_id) {
             Some(receipts) => format!("{receipts}\n\n{text}"),

@@ -457,6 +457,7 @@ mod tests {
         assert!(taught.contains("causal order"));
         assert!(taught.contains("stop back-patching"));
         assert!(taught.contains("still typing"));
+        assert!(taught.contains("Judge where to answer inline comments & whether to crystallize"));
         assert!(taught.contains("advance a complete thought on turn 1") || taught.contains("Advance a complete thought on turn 1"));
         assert!(taught.contains("do not ask clarifying questions"));
         let turn_taught = channel_turn(&prompts, "channel-1", true);
