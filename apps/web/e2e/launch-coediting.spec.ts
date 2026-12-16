@@ -493,8 +493,8 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
 test.describe("Daniel screenshot regression on 390px mobile", () => {
   test.use({ ...E2E_MOBILE_CONTEXT, viewport: { width: 390, height: 844 } });
 
-  test("390px wraps long inline code cleanly inside prose width and keeps work row on one line without hover toolbar", async ({ page }) => {
-    const { replyId, workId } = await openDanielRegressionSpace(page, "daniel-mobile", 14);
+  test("390px wraps long inline code cleanly inside prose width and keeps work details on the avatar rail without a hover toolbar", async ({ page }) => {
+    const { replyId, workId, authorInst } = await openDanielRegressionSpace(page, "daniel-mobile", 14);
 
     const overflow = await page.locator(`[id="message:${replyId}"]`).evaluate((row) => {
       const rich = row.querySelector<HTMLElement>(".rich-message")!.getBoundingClientRect();
@@ -508,11 +508,19 @@ test.describe("Daniel screenshot regression on 390px mobile", () => {
 
     await expect(page.locator(`[id="message:${workId}"]`)).toHaveCount(0);
     const replyRow = page.locator(`[id="message:${replyId}"]`);
-    await expect(replyRow.locator('[data-working-cursor-flag="true"] [data-work-elapsed]')).toBeVisible();
+    await expect(replyRow.locator('[data-working-cursor-flag="true"]:visible')).toHaveCount(0);
+    await expect(replyRow.locator(`[data-working-cursor-caret][data-cursor-actor-key="agent:${authorInst.id}"]`)).toBeVisible();
+    const avatar = page.getByTestId("mobile-cursor-rail").locator(`[data-mobile-cursor-rail-actor="agent:${authorInst.id}"]`);
+    await expect(avatar).toBeVisible();
+    await expect(avatar).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
     await expect(replyRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
     if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
       await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/daniel-content-390.png` });
     }
+    await avatar.tap();
+    const details = page.getByTestId("cursor-instance-popover");
+    await expect(details).toBeVisible();
+    await expect(details).toContainText(/working \d+m \d+s/u);
   });
 });

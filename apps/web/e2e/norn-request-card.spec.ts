@@ -430,15 +430,19 @@ test("live agent thinking cursor renders below an open Norn card on mobile witho
     },
   });
 
-  const cursorFlag = page.locator(`[id="message:${richMessage.messageId}"] [data-working-cursor-flag="true"]`).first();
-  await expect(cursorFlag).toBeVisible({ timeout: 10_000 });
-  await expect(cursorFlag).toContainText("antigravity:2");
+  const row = page.locator(`[id="message:${richMessage.messageId}"]`);
+  const caret = row.locator('[data-working-cursor-caret][data-cursor-actor-key="agent:inst-antigravity-2"]');
+  await expect(caret).toBeVisible();
+  await expect(row.locator('[data-working-cursor-flag="true"]')).toBeHidden();
+  const avatar = page.getByTestId("mobile-cursor-rail").getByRole("button", { name: /^antigravity:2 /u });
+  await expect(avatar).toBeVisible();
+  await expect(avatar).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
 
   const duringThinking = await measureLayout();
-  const cursorBox = await cursorFlag.boundingBox();
+  const cursorBox = await caret.boundingBox();
   expect(cursorBox).not.toBeNull();
 
-  // Cursor pill sits below the card rather than inside its header/headline strip.
+  // The caret sits below the card rather than inside its header/headline strip.
   expect(cursorBox!.y).toBeGreaterThanOrEqual(duringThinking.cardBox.y + duringThinking.cardBox.height - 1);
 
   // Card box, heading wrap/width, and option button coordinates must be completely unaffected.
