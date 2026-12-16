@@ -114,3 +114,14 @@ test("homepage display headings use the self-hosted Manrope face", () => {
   assert.doesNotMatch(heroSource, /tracking-\[-0\.055em\]/);
   assert.ok(heroSource.includes(`preload("/fonts/${face[1]}", { as: "font"`), "the hero preloads the face the CSS uses");
 });
+
+test("site text-wrap rules exclude embedded live app previews so trailing cursors stay inline", () => {
+  assert.match(
+    siteCss,
+    /\.site-page :is\(h1, h2, h3\):not\(\.xmatrix-app \*\) \{\s*text-wrap: balance;\s*\}/,
+  );
+  assert.match(
+    siteCss,
+    /\.site-page :is\(p, li\):not\(\.xmatrix-app \*\) \{\s*text-wrap: pretty;\s*\}/,
+  );
+});
