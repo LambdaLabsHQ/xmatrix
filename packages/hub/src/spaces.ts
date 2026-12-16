@@ -1,4 +1,5 @@
 import {
+  isReplayedSpaceControlResult,
   PostgresChannelCatalogRepository,
   PostgresSpaceControlRepository,
   type AuthorityDatabase,
@@ -234,14 +235,15 @@ export async function createChannel(env: SpacesEnv, input: {
 }, dependencies: SpacesDependencies = {}) {
   const { repository, requestId } = spaces(env, dependencies, input.commandId);
   const created = await repository.createChannel({ requestId, ...input });
-  const spaceFlowEvent: SpaceFlowCatalogEvent | undefined = input.mode === "open"
+  const replayed = isReplayedSpaceControlResult(created);
+  const spaceFlowEvent: SpaceFlowCatalogEvent | undefined = !replayed && input.mode === "open"
     ? {
         spaceId: input.spaceId,
         sourceChannelId: input.channelId,
         sourceChannelName: input.name,
         sourceChannelMode: "open",
         kind: "created",
-        at: new Date().toISOString(),
+        at: typeof created.createdAt === "string" ? created.createdAt : new Date().toISOString(),
       }
     : undefined;
   const publish = publishCatalogChanges(env, dependencies, repository, requestId, [input.spaceId], spaceFlowEvent);
@@ -274,8 +276,10 @@ export async function configureChannel(env: SpacesEnv,
   const configuredChannel = configured.channel && typeof configured.channel === "object" && !Array.isArray(configured.channel)
     ? configured.channel as Record<string, unknown>
     : undefined;
+  const replayed = isReplayedSpaceControlResult(result);
   const spaceFlowEvent: SpaceFlowCatalogEvent | undefined =
-    configuredChannel
+    !replayed
+    && configuredChannel
     && (input.summary !== undefined || input.name !== undefined)
     && configuredChannel.mode === "open"
     && typeof configuredChannel.spaceId === "string"

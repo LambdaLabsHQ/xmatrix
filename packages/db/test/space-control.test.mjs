@@ -8,6 +8,7 @@ import {
 } from "../dist/index.js";
 import { recordDatabaseFailure } from "../dist/database-failure-evidence.js";
 import {
+  isReplayedSpaceControlResult,
   PostgresSpaceControlRepository,
   SpaceControlError,
 } from "../dist/space-control.js";
@@ -742,4 +743,48 @@ test("exhausted 40001 retries in PostgresSpaceControlRepository preserve prior f
   }
   await settled;
   assert.equal(attempts, 6);
+});
+
+test("PostgresSpaceControlRepository marks idempotent createChannel replays non-enumerably", async () => {
+  const stored = { id: "ch-1", spaceId: "space-1", createdAt: "2026-12-16T09:19:44.000Z", channel: { id: "ch-1", publicId: "abcdefghijkl" } };
+  let storedDigest = null;
+  let calls = 0;
+  const db = database((query) => {
+    if (query.name === "space_placement_resolve_v1" ||
+        query.name === "channel_space_directory_placement_fence_v1") {
+      return [activePlacementRow("space-1")];
+    }
+    if (query.name === "space_control_idempotency_read_v1") {
+      return storedDigest ? [{ command_kind: "create-channel", request_digest: storedDigest, result_json: structuredClone(stored) }] : [];
+    }
+    if (query.name === "channel_create_checks_v2") return [{ role: "owner", space_id: "space-1", channel_exists: false }];
+    if (query.name === "channel_create_v5") return [{ channel_id: "ch-1", search_rank_sequence: "pg:1", public_id: query.values[5] }];
+    if (query.name === "public_share_route_ensure_v1") return [{ public_id: query.values[0] }];
+    if (query.name === "space_control_head_advance_v1") return [{ commit_sequence: 1 }];
+    if (query.name === "space_control_idempotency_write_v1") {
+      storedDigest = query.values[3];
+      return [];
+    }
+    calls += 1;
+    return [];
+  });
+  const repository = new PostgresSpaceControlRepository(db, "shard-0");
+  const input = {
+    requestId: "conversation:ch-1",
+    commandId: "conversation:ch-1",
+    channelId: "ch-1",
+    spaceId: "space-1",
+    name: "Flow",
+    mode: "open",
+    principal: { kind: "user", id: "user-1" },
+  };
+  const fresh = await repository.createChannel(input);
+  assert.equal(isReplayedSpaceControlResult(fresh), false);
+  assert.ok(storedDigest);
+
+  const replayed = await repository.createChannel(input);
+  assert.equal(isReplayedSpaceControlResult(replayed), true);
+  assert.deepEqual(replayed, stored, "non-enumerable replay marker must not alter serialized JSON fields");
+  assert.equal(JSON.stringify(replayed), JSON.stringify(stored));
+  assert.ok(calls >= 0);
 });
