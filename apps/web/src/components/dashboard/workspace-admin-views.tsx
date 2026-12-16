@@ -613,6 +613,7 @@ export async function fetchChannelHistory(
     ifContentRevision?: number;
     /** When true, request sidecar data alongside the initial history page on the static `/api/channels/open` URL. */
     includeOpenBundle?: boolean;
+    priority?: RequestInit["priority"];
     signal?: AbortSignal;
     timeoutMs?: number;
   }
@@ -634,6 +635,7 @@ export async function fetchChannelHistory(
           : "sequence" as const;
       const openRes = await hubReadResponse({
         hubPath: HUB_ROUTES.channel_open,
+        priority: options.priority,
         webUrl: WEB_PROXY_ROUTES.channel_open,
         method: "POST",
         body: {
@@ -693,6 +695,7 @@ export async function fetchChannelHistory(
     }
     // From the Hub straight when it answers this page (lib/query/hub-read.ts), else through the Web.
     const res = await hubReadResponse({
+      priority: options.priority,
       hubPath: `${HUB_ROUTES.channel_history(channelId)}?${params.toString()}`,
       webUrl: `${WEB_PROXY_ROUTES.channel_history(channelId)}?${params.toString()}`,
       token,
@@ -725,6 +728,7 @@ export async function fetchChannelHistoryTailsBatch(input: {
   return withAttemptTimeout(CHANNEL_HISTORY_FETCH_TIMEOUT_MS, input.signal, async (signal) => {
     const res = await hubReadResponse({
       hubPath: HUB_ROUTES.channel_tails,
+      priority: "low",
       webUrl: WEB_PROXY_ROUTES.channel_tails,
       method: "POST",
       body: {

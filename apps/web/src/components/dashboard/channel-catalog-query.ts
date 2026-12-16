@@ -75,6 +75,7 @@ async function requestCatalogPage(input: {
     hubPath: `${HUB_ROUTES.channel_catalog_page}${query}`,
     webUrl: `${WEB_PROXY_ROUTES.channel_catalog_page}${query}`,
     token: input.token,
+    priority: input.params.has("countsOnly") ? "low" : input.params.has("cursor") ? "auto" : "high",
     signal,
   }).catch(unanswered);
   if (response.status === 404 || response.status === 426) {
@@ -143,6 +144,7 @@ export async function fetchChannelCatalogResolve(input: {
 }): Promise<ChannelSnapshotCatalogResolveResult> {
   const response = await hubReadResponse({
     hubPath: HUB_ROUTES.channel_catalog_resolve,
+    priority: "high",
     webUrl: WEB_PROXY_ROUTES.channel_catalog_resolve,
     token: input.token,
     method: "POST",

@@ -89,20 +89,50 @@ conditional open. The Hub returns an append delta or, on revision drift or
 overflow, a complete position window. The latter replaces held rows including
 deletions. Legacy responses retain the existing catch-up and rebuild path.
 
-After startup settles, recent-Channel history read-ahead considers only the first
-eight Channels in the current Space's catalog order, with two concurrent reads
-and a 600 ms initial delay. Each free lane selects from current eligibility:
-open, empty, cached, or recently attempted Channels are skipped. There is no
-separate queue of Channel IDs to keep synchronized with navigation or cache
-writes. Catalog churn does not abort reads already in flight; changing the token
-or unmounting aborts them and clears the pending timer. Attempt timestamps belong
-to that token's lifetime, with a 60-second retry window.
+The selected Channel keeps its in-flight open when the pointer moves on to
+another row. A second hover can supersede a speculative read. Only another
+consumer taking its own preload can displace the claimed read. Both slots
+expire after 15 seconds and are cancelled on teardown. Browser priority hints
+favor the first catalog page, route resolution and foreground history over
+counts and background reads.
 
-Read-ahead fills only missing in-memory history windows. It neither replaces a
-window populated by an interactive open nor persists a verified local replica.
-Normal history authorization still gates rendering. The browser warm-up tests
-hold both lanes while an interactive open overtakes a waiting Channel, then
-verify that the newly open or cached Channel is not read again speculatively.
+After startup settles, read-ahead starts after 80 ms. It considers the first
+64 Channels in the Space and can also warm older rows exposed by scrolling
+or search. One batch of up to eight histories runs at a time, so recent
+Channels can paint before the rest of the list arrives. A partial batch
+can mean the Hub reached its byte limit. Omitted rows get one more chance
+through the same selection checks, skipping open and cached Channels. A
+second omission or an empty batch gets the ordinary 60-second cooldown.
+A new head, revision or socket can make a Channel eligible again. Native iOS
+retains its single batch of up to 16 Channels with 20 rows apiece and no
+immediate retry. Low power or thermal pressure suppresses speculation.
+Older Hubs without the batch route use two individual read lanes.
+
+Read-ahead can initialize an empty window or extend coverage at the same
+revision. The foreground read owns changes to an existing revision.
+Authorization, content version and layout checks still gate display.
+
+### Continuous switch budgets
+
+The full Web CI performance project runs `channel-visible-performance.spec.ts`
+in isolation. It measures pointer down to the first painted frame containing
+the selected message in the timeline viewport. A fresh workspace opens two
+different Channels per case over 15 rounds. Each round clears browser storage.
+The socket authenticates without serving history. The open endpoint adds a
+fixed 500 ms delay so a cache miss is observable.
+
+| Case | Samples | Median below | P95 below |
+| --- | ---: | ---: | ---: |
+| Preloaded | 30 | 120 ms | 250 ms |
+| Recovered from a partial batch | 30 | 120 ms | 250 ms |
+| Uncached including one delayed open | 30 | 620 ms | 750 ms |
+
+The cold median must include the delay. The test prints each distribution
+summary as `[channel-visible-ms]`. The separate socket test counts actual
+open and legacy history requests while only socket focus supplies the text.
+These measurements cover switching within an authenticated workspace.
+Track process launch and real network conditions separately with startup
+timing reports.
 
 The current route resolves with `includeParticipants: false`. This additive
 request option skips closed-member enumeration, Agent presence, open-Space member

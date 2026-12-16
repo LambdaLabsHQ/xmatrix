@@ -6,6 +6,7 @@ import {
   E2E_USER_SENDER,
   fixtureJson,
   fixtureRequests,
+  fixtureRule,
   installWorkspaceStubs,
 } from "./workspace-fixtures";
 
@@ -82,28 +83,20 @@ async function openUncachedChannelWorkspace(page: Page): Promise<{
       }, 25);
     });
   });
-  // Registered before the workspace stubs, which is what the `page.route`
-  // version did and what the assertions below were written against: the shared
-  // per-channel history rule is registered after this one and therefore wins,
-  // so this rule only ever answers what that one does not.
-  //
-  // NOTE: that makes the `toEqual([])` assertion below vacuous — this rule
-  // cannot record a request it never serves. Registering it after the shared
-  // stubs makes it win instead, and it then shows the app does fetch this
-  // history over REST. Whether that request is a regression or was always
-  // expected is a product question, not one to settle inside a
-  // test-infrastructure change, so the original ordering is kept here.
-  await fixtureJson(
-    page,
-    PERFORMANCE_HISTORY_RULE,
-    "**/api/xmatrix/channels/channel-performance/history**",
-    { messages: [historyMessage], hasMore: false },
-    { delayMs: 200 }
-  );
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
     channels: [baseChannel, targetChannel],
   });
+  // Match the actual POST as well as the legacy path, after shared stubs.
+  // Only the socket supplies the expected prose, even on a slow runner.
+  await fixtureJson(page, "empty-tails", "**/api/xmatrix/channels/tails", { tails: [] });
+  await fixtureRule(page, {
+    id: "target-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: targetChannel.id, delayMs: 5_000,
+      json: { history: { messages: [], hasMore: false } } },
+  });
+  await fixtureJson(page, PERFORMANCE_HISTORY_RULE, "**/api/xmatrix/channels/channel-performance/history**",
+    { messages: [], hasMore: false });
   await page.goto("/app", { waitUntil: "domcontentloaded" });
   await expect(
     page.locator(`[data-channel-row-id="${targetChannel.id}"]`),
@@ -111,18 +104,13 @@ async function openUncachedChannelWorkspace(page: Page): Promise<{
   return { targetSocketHistoryReads };
 }
 
-/**
- * Selecting an uncached channel must read its history over the socket that is
- * already open, never a fresh HTTP fetch. The two paths are stubbed with
- * different delays so a regression is visible in the counters: the socket
- * answers `user_focus_channel`, and the REST route must stay untouched.
- *
- * This deliberately asserts no wall-clock budget. It used to require the paint
- * within 100ms, a threshold picked to sit between the 25ms socket stub and the
- * 200ms REST stub. That number measured host contention as much as the product
- * — on a loaded machine it failed while both path counters were still correct
- * — so the path assertions below carry the contract on their own.
- */
+// The HTTP preload races socket focus. Pointer intent, route resolution
+// and the history consumer should all share that single open.
+async function expectSharedOpen(page: Page) {
+  expect(await fixtureRequests(page, "target-open")).toHaveLength(1);
+  expect(await fixtureRequests(page, PERFORMANCE_HISTORY_RULE)).toHaveLength(0);
+}
+
 test("an uncached channel paints its fetched history from the open socket", async ({ page }) => {
   const { targetSocketHistoryReads } = await openUncachedChannelWorkspace(page);
 
@@ -143,7 +131,7 @@ test("an uncached channel paints its fetched history from the open socket", asyn
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(page.locator(".app-message-timeline").getByText(historyMessage.body)).toBeVisible();
 
-  expect(await fixtureRequests(page, PERFORMANCE_HISTORY_RULE)).toEqual([]);
+  await expectSharedOpen(page);
   expect(targetSocketHistoryReads.count).toBe(1);
 
   await page.locator(`[data-channel-row-id="${baseChannel.id}"]`).click();
@@ -159,7 +147,7 @@ test("keyboard activation of an uncached channel keeps the socket history page",
   await title.focus();
   await title.press("Enter");
   await expect(page.locator(".app-message-timeline").getByText(historyMessage.body)).toBeVisible();
-  expect(await fixtureRequests(page, PERFORMANCE_HISTORY_RULE)).toEqual([]);
+  await expectSharedOpen(page);
   expect(targetSocketHistoryReads.count).toBe(1);
 });
 
@@ -170,7 +158,7 @@ test.describe("touch channel switch", () => {
     const { targetSocketHistoryReads } = await openUncachedChannelWorkspace(page);
     await page.locator(`[data-channel-row-id="${targetChannel.id}"]`).tap();
     await expect(page.locator(".app-message-timeline").getByText(historyMessage.body)).toBeVisible();
-    expect(await fixtureRequests(page, PERFORMANCE_HISTORY_RULE)).toEqual([]);
+    await expectSharedOpen(page);
     expect(targetSocketHistoryReads.count).toBe(1);
   });
 });

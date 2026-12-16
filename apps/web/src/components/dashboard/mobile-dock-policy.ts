@@ -104,22 +104,22 @@ export interface ChannelWarmupBudget {
 /**
  * Thermal-aware tiered channel-history warmup budget:
  * - Thermal pressure / Low Power Mode: 0 speculative background requests.
- * - iOS nominal: 1 lightweight batch (Top 16 active flows × 20 rows = 95%+ tap hit rate,
- *   >80% less background download & IDB churn than warming 64 × 50 rows).
- * - Desktop / Web browser: full 64 channels across 2 × 32-channel batches.
+ * - iOS nominal: preserve one batch of up to 16 Channels × 20 rows.
+ * - Elsewhere: return the first eight histories without waiting for 32
+ *   Channels to share one response and compete for the same byte budget.
  */
-export function resolveChannelWarmupBudget(desktopDefaults: ChannelWarmupBudget): ChannelWarmupBudget {
+export function resolveChannelWarmupBudget(limits: ChannelWarmupBudget): ChannelWarmupBudget {
   if (isUnderThermalPressure()) {
     return { maxChannels: 0, batchSize: 0, limit: 0 };
   }
   if (isIosThermalShell()) {
     return {
-      maxChannels: Math.min(16, desktopDefaults.maxChannels),
-      batchSize: Math.min(16, desktopDefaults.batchSize),
-      limit: Math.min(20, desktopDefaults.limit),
+      maxChannels: Math.min(16, limits.maxChannels),
+      batchSize: Math.min(16, limits.batchSize),
+      limit: Math.min(20, limits.limit),
     };
   }
-  return desktopDefaults;
+  return { ...limits, batchSize: Math.min(8, limits.batchSize) };
 }
 
 /**
