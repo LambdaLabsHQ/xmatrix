@@ -361,18 +361,19 @@ test("a picked mention reuses the viewing-state chip in the draft with its leadi
   await expect(lead.locator(".app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
   const style = await chip.evaluate((node) => {
     const cs = getComputedStyle(node);
+    const prose = getComputedStyle(node.closest("p")!);
     return {
       commandState: node.getAttribute("data-command-state"),
-      fill: cs.backgroundColor,
       borderTopStyle: cs.borderTopStyle,
-      weight: cs.fontWeight,
+      font: [cs.fontFamily, cs.fontSize, cs.fontWeight],
+      proseFont: [prose.fontFamily, prose.fontSize, prose.fontWeight],
       radius: cs.borderTopRightRadius,
     };
   });
   // Unlanded commands draw hollow (dashed border, transparent fill) in the viewing-state chip until ↵ lands them.
   expect(style.commandState).toBe("editing");
   expect(style.borderTopStyle).toBe("dashed");
-  expect(Number(style.weight)).toBeGreaterThanOrEqual(600);
+  expect(style.font).toEqual(style.proseFont);
   expect(parseFloat(style.radius)).toBeGreaterThan(0);
   await page.screenshot({ path: testInfo.outputPath("draft-chip.png") });
 
