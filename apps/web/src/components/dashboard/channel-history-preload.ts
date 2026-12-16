@@ -1,27 +1,40 @@
 import { isCachedHistoryStaleForChannel, type ChannelCatalogVersion } from "./channel-history-warmup";
 
-/** One bounded, presentation-only read. It never grants permission to render. */
+type Preload<T> = {
+  key: string;
+  controller: AbortController;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout>;
+  promise: Promise<T | undefined>;
+};
+
+function cancel(entry?: Preload<unknown>): void {
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  entry.controller.abort();
+}
+
+/** One speculative read and the one already claimed by the active Channel.
+ * Neither grants permission to render. */
 export class ChannelHistoryPreload<T extends {
   historyHeadSequence?: number;
   contentRevision?: number;
   messages: readonly { sequence?: number }[];
 }> {
-  private pending?: {
-    key: string;
-    controller: AbortController;
-    expiresAt: number;
-    timer: ReturnType<typeof setTimeout>;
-    promise: Promise<T | undefined>;
-  };
+  private pending?: Preload<T>;
+  private opening?: Preload<T>;
 
   start(key: string, read: (signal: AbortSignal) => Promise<T>, now = Date.now()): void {
     if (this.pending?.key === key && this.pending.expiresAt > now) return;
-    this.clear();
+    if (this.opening?.key === key && this.opening.expiresAt > now) return;
+    cancel(this.pending);
     const controller = new AbortController();
     this.pending = {
       key, controller, expiresAt: now + 15_000,
       timer: setTimeout(() => {
-        if (this.pending?.controller === controller) this.clear();
+        if (this.pending?.controller === controller) this.pending = undefined;
+        if (this.opening?.controller === controller) this.opening = undefined;
+        controller.abort();
       }, 15_000),
       // A speculative failure must not become an unhandled rejection or poison
       // the normal authorized read's retry path.
@@ -36,14 +49,19 @@ export class ChannelHistoryPreload<T extends {
   async take(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): Promise<T | undefined> {
     const entry = this.pending;
     if (!entry || entry.key !== key) return undefined;
+    this.pending = undefined;
     if (entry.expiresAt <= now) {
-      this.clear();
+      cancel(entry);
       return undefined;
     }
+    // Moving across the sidebar may replace the next hover, never the
+    // network read the active history query is already waiting on.
+    cancel(this.opening);
+    this.opening = entry;
     const page = await entry.promise;
-    if (this.pending !== entry) return undefined;
+    if (this.opening !== entry) return undefined;
     clearTimeout(entry.timer);
-    this.pending = undefined;
+    this.opening = undefined;
     // Read the bound after awaiting hover, since the directory can advance
     // while the page is in flight. The same verified predicate admits a
     // position tail with sequence evidence but no explicit head field.
@@ -51,8 +69,9 @@ export class ChannelHistoryPreload<T extends {
   }
 
   clear(): void {
-    if (this.pending) clearTimeout(this.pending.timer);
-    this.pending?.controller.abort();
+    cancel(this.pending);
+    cancel(this.opening);
+    this.opening = undefined;
     this.pending = undefined;
   }
 }

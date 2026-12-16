@@ -56,3 +56,21 @@ test("a revision change while awaiting hover rejects an equal-head page, and a c
   preload.start("key", async () => current);
   assert.deepEqual(await preload.take("key", readCatalog), current);
 });
+
+test("hovering another row cannot discard the in-flight page the selected Channel is using", async () => {
+  const preload = new ChannelHistoryPreload();
+  const first = { messages: [{ sequence: 7 }] };
+  const second = { messages: [{ sequence: 8 }] };
+  let resolveFirst;
+  let aborted = false;
+  preload.start("selected", signal => new Promise(resolve => {
+    signal.addEventListener("abort", () => { aborted = true; });
+    resolveFirst = resolve;
+  }));
+  const opening = preload.take("selected", catalog(7));
+  preload.start("hover", async () => second);
+  resolveFirst(first);
+  assert.equal(await opening, first);
+  assert.equal(aborted, false);
+  assert.equal(await preload.take("hover", catalog(8)), second);
+});

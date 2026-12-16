@@ -22,6 +22,7 @@ import {
   seedBundledPageSummaries,
 } from "./channel-open-bundle-cache";
 import {
+  isIosThermalShell,
   isMobileThermalShell,
   isUnderThermalPressure,
   resolveChannelWarmupBudget,
@@ -34,24 +35,15 @@ import {
   type ChannelHistoryPage,
 } from "./workspace-admin-views";
 import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
-
-const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 8;
-const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
 import { requireSnapshot } from "./channel-history-input";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
 
-/**
- * Opening a Channel the reader has not visited this session costs a full Hub
- * round trip behind a skeleton. Once startup has settled, batch-read the latest
- * tail of up to 32 Channels per single `POST /api/channels/tails` round trip
- * into the in-memory history cache + IDB so switching to BOTH recent and older
- * Channels paints in 0 ms network latency (< 10 ms frame 1).
- *
- * Also exposes `warmChannels(extra)` so scrolling the sidebar, expanding
- * "Earlier Flows", or viewing search results batch-warms newly revealed old
- * Channels before the user even clicks.
- */
+const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 8;
+const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
+
+/** Read recent tails in catalog order. Sidebar and search can supply
+ * newly visible older Channels through warmChannels. */
 export function useChannelHistoryWarmup(input: {
   token: string | undefined;
   userId: string | null | undefined;
@@ -98,7 +90,7 @@ export function useChannelHistoryWarmup(input: {
     token: string;
     controller: AbortController;
     /** Each Channel's last read: when, for which head & contentRevision, and on which socket connection. */
-    attempts: Map<string, { at: number; head: number; contentRevision?: number; socketConnection: object | null; read: boolean }>;
+    attempts: Map<string, { at: number; head: number; contentRevision?: number; socketConnection: object | null; read: boolean; retryOmission?: boolean }>;
     /** Top Memory-rich sidebar channels whose full `openBundle` was already warmed for this head/revision. */
     bundleAttempts: Map<string, { head: number; contentRevision?: number; socketConnection: object | null }>;
     bundleQueue: Array<{ channelId: string; spaceId: string; head: number; contentRevision?: number; socketConnection: object | null }>;
@@ -143,6 +135,7 @@ export function useChannelHistoryWarmup(input: {
       const attempt = queue.attempts.get(id);
       if (!attempt || attempt.head < head || attempt.socketConnection !== socketConnection) return undefined;
       if (contentRevision !== undefined && (attempt.contentRevision ?? 0) < contentRevision) return undefined;
+      if (attempt.retryOmission) return undefined;
       return attempt.read ? Number.POSITIVE_INFINITY : attempt.at;
     };
     const activeWarmupBudget = () => resolveChannelWarmupBudget({
@@ -263,6 +256,7 @@ export function useChannelHistoryWarmup(input: {
           const markRead = beginHistoryTailRead();
           try {
             const bundlePage = await fetchChannelHistory(queue.token, task.channelId, {
+              priority: "low",
               limit: INITIAL_HISTORY_LIMIT,
               includeOpenBundle: true,
               signal,
@@ -326,7 +320,9 @@ export function useChannelHistoryWarmup(input: {
           const batch = queue.nextBatch();
           if (!batch) break;
           const now = Date.now();
+          const retries = new Set<string>();
           const ids = batch.targets.map(({ id, head, contentRevision }) => {
+            if (queue.attempts.get(id)?.retryOmission) retries.add(id);
             queue.attempts.set(id, { at: now, head, contentRevision, socketConnection: batch.socketConnection, read: false });
             return id;
           });
@@ -368,7 +364,12 @@ export function useChannelHistoryWarmup(input: {
                   enqueueHalfWarmedBundle(id, batch.spaceId, page, batch.socketConnection);
                 } else {
                   const attempt = queue.attempts.get(id);
-                  if (attempt) attempt.read = true;
+                  // A partial response may have exhausted its byte budget.
+                  // Reconsider omitted rows once through the normal eligibility
+                  // checks. An absent or revoked Channel cannot spin the lane.
+                  if (attempt && batchResult.pages.size > 0 && !retries.has(id) && !isIosThermalShell()) {
+                    attempt.retryOmission = true;
+                  }
                 }
               }
             } catch {
@@ -381,6 +382,7 @@ export function useChannelHistoryWarmup(input: {
           try {
             const page = await fetchChannelHistory(queue.token, channelId, {
               limit: rowLimit,
+              priority: "low",
               signal,
             });
             commitWarmedPage(channelId, page, markRead);

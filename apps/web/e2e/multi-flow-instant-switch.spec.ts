@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
+import { fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import {
   conversationOpened,
   E2E_CHANNEL,
@@ -305,5 +305,38 @@ test("top sidebar Memory-rich Flow auto-completes openBundle after /api/channels
   await clickAndAssertInstantSwitch(page, chB.id, "Prewarmed release committee update.");
   expect((await fixtureRequests(page, "held-edits")).length).toBe(0);
   expect((await fixtureRequests(page, "held-pages")).length).toBe(0);
+  await releaseFixture(page, "held-open");
+});
+
+test("a truncated warmup still prepares the next Flow before click without repeatedly reading omissions", async ({ page }) => {
+  const active = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const candidates = ["first", "second", "missing"].map((name, i) =>
+    buildChannelRow(`channel-${name}`, name, (i + 1) * 30_000, 1, 5));
+  const [first, second, missing] = candidates;
+  const tail = (channel: typeof active) => ({
+    channelId: channel.id, historyHeadSequence: 1, contentAuthority: channel.contentAuthority,
+    hasMore: false, emptyMemoryContext: true,
+    messages: [{ channelId: channel.id, messageId: channel.name, sequence: 1,
+      from: E2E_USER_SENDER, body: `Already loaded ${channel.name}`, sentAt: E2E_NOW }],
+  });
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [active, ...candidates] });
+  await fixtureRule(page, {
+    id: "partial", pattern: "**/api/xmatrix/channels/tails",
+    responder: { kind: "sequence", responses: [
+      { json: { tails: [tail(first!)] } },
+      { json: { tails: [tail(second!)] } },
+    ] },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  const batches = async () => (await fixtureRequestBodies(page, "partial")).map(body => body.channelIds);
+  const expected = [candidates.map(channel => channel.id), [second!.id, missing!.id]];
+  await expect.poll(batches).toEqual(expected);
+  await deferAllChannelReads(page, second!.id);
+  await page.locator(`[data-channel-row-id="${second!.id}"]`).click();
+  await expect(page.locator('[id="message:second"]')).toBeVisible();
+  await conversationOpened(page);
+  expect(await batches()).toEqual(expected);
   await releaseFixture(page, "held-open");
 });
