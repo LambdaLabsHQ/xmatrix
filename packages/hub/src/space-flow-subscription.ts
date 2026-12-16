@@ -9,7 +9,7 @@ import {
   type SpaceFlowFeedItem,
   type SpaceFlowSubscription,
 } from "@xmatrix/protocol";
-import { deliverChannelMessage } from "./channel-messages";
+import { channelMessageCommand, deliverChannelMessage } from "./channel-messages";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import {
   postgresMessageLiveAudience,
@@ -64,11 +64,38 @@ const SPACE_FLOW_SYSTEM_SENDER = {
 } as const;
 
 let lastSignalEntityVersion = 0;
+const cleanedLegacyFeedChannels = new Set<string>();
 
 function nextSignalEntityVersion(): number {
   const now = Date.now();
   lastSignalEntityVersion = now > lastSignalEntityVersion ? now : lastSignalEntityVersion + 1;
   return lastSignalEntityVersion;
+}
+
+/**
+ * Best-effort permanent removal of any pre-cutover visible `app:xmatrix:space-flows:<channelId>`
+ * block left in a subscribed Flow from earlier builds.
+ */
+export async function deleteLegacySpaceFlowFeedBlock(
+  env: Env,
+  input: {
+    commandId: string;
+    channelId: string;
+    actorUserId: string;
+  },
+): Promise<boolean> {
+  const messageId = spaceFlowFeedMessageId(input.channelId);
+  try {
+    await channelMessageCommand(env, input.channelId, "delete-message", {
+      commandId: `space-flows-cleanup:${input.channelId}:${input.commandId}`.slice(0, 200),
+      channelId: input.channelId,
+      messageId,
+      principal: { kind: "user", id: input.actorUserId },
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function formatInvisibleSpaceFlowEventBody(event: SpaceFlowCatalogEvent): string {
@@ -148,6 +175,7 @@ export async function fanoutSpaceFlowCatalogEvent(
   },
   dependencies: {
     deliverSignal?: DeliverSpaceFlowSignal;
+    cleanupLegacyBlock?: typeof deleteLegacySpaceFlowFeedBlock;
   } = {},
 ): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
   const { event } = input;
@@ -164,6 +192,8 @@ export async function fanoutSpaceFlowCatalogEvent(
     return { notifiedChannelIds: [], wokenInstanceIds: [] };
   }
   const deliver = dependencies.deliverSignal ?? deliverInvisibleSpaceFlowSignal;
+  const cleanupLegacy = dependencies.cleanupLegacyBlock ?? deleteLegacySpaceFlowFeedBlock;
+  const useIsolateCleanupCache = !dependencies.cleanupLegacyBlock;
   const item: SpaceFlowFeedItem = {
     channelId: event.sourceChannelId,
     name: event.sourceChannelName,
@@ -183,6 +213,18 @@ export async function fanoutSpaceFlowCatalogEvent(
         targetChannelId: subscriber.channelId,
       })) {
         return;
+      }
+      const cleanupActorId = subscriber.subscribedByUserId ?? subscriber.createdByUserId;
+      if (cleanupActorId && (!useIsolateCleanupCache || !cleanedLegacyFeedChannels.has(subscriber.channelId))) {
+        if (useIsolateCleanupCache) {
+          if (cleanedLegacyFeedChannels.size >= 256) cleanedLegacyFeedChannels.clear();
+          cleanedLegacyFeedChannels.add(subscriber.channelId);
+        }
+        await cleanupLegacy(env, {
+          commandId: input.requestId,
+          channelId: subscriber.channelId,
+          actorUserId: cleanupActorId,
+        });
       }
       const factOutcome = mergeSpaceFlowFeedFact(undefined, {
         spaceId: event.spaceId,
@@ -228,6 +270,7 @@ export async function notifySubscribedSpaceFlowSnapshot(
   },
   dependencies: {
     deliverSignal?: DeliverSpaceFlowSignal;
+    cleanupLegacyBlock?: typeof deleteLegacySpaceFlowFeedBlock;
   } = {},
 ): Promise<{ wokenInstanceIds: string[] }> {
   const shardId = postgresAuthorityShardId(env, "Space Flow subscription");
