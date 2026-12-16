@@ -10,6 +10,25 @@ only after a successful deployment receipt. The Web deployment receipt covers
 Web. The Chrome job summary records the extension version, SHA-256 and store
 state separately.
 
+## Update the store listing
+
+The [Chrome Web Store API](https://developer.chrome.com/docs/webstore/api/reference/rest)
+uploads a package. Chrome takes the title and summary from its manifest.
+Google manages the remaining [listing fields](https://developer.chrome.com/docs/webstore/cws-dashboard-listing)
+in the dashboard. The build exports the [English materials](../../apps/chrome-extension/store/listing.md)
+from the same checkout as a separate `chrome-listing-<run id>-<attempt>`
+artifact. Download it from the run or through the GitHub API with the CLI.
+
+```sh
+gh run download "$RUN_ID" --name "chrome-listing-$RUN_ID-$ATTEMPT" --dir chrome-listing
+```
+
+If the download expires or fails, use `apps/chrome-extension/store` at
+that release tag. Follow `listing.md` once the preceding review has cleared.
+Coordinate with the stable release owner so the next upload does not pick up
+a partial draft. Only the release train uploads extension code. A listing-only
+review can defer the next package until a later stable Web release.
+
 ## Activate once
 
 Use a dedicated Google Cloud service account and workload identity pool.

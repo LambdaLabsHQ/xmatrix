@@ -1,0 +1,21 @@
+Select a sentence on a webpage and ask an AI agent about it. Your question and the reply appear in a live xMatrix document beside the passage. You can keep reading, follow up, or bring a teammate into the same document.
+
+Compare two pages without copying text between tabs
+
+• Select a passage in the first tab. Right-click to ask xMatrix, or turn on the optional shortcut that opens a card when you select text.
+• Ask a specific question, such as “What happens if I open this page after 90 seconds?” Mention a connected agent like @codex to bring it in.
+• Open the side panel to see your quote with a link back to its source. You can keep the document open as you read.
+• In another tab, select a second passage. Under “Ask in”, choose the first conversation and ask how the two passages compare. The side panel lists the tabs you’ve joined and lets you remove them.
+
+Getting started
+
+You need an xMatrix account. Open xMatrix from the toolbar or press Alt+Shift+X. The extension can use your existing xMatrix web session. If you need to sign in, it opens the xMatrix sign-in page. You can use the toolbar and right-click menu without enabling the automatic selection card.
+
+What you share
+
+Selecting text alone keeps it in your browser. When you write about a selection, xMatrix saves your question and the quoted passage in the live document. Edits can sync as you type. Messages include the current page title and address by default. You can remove the current page in the side panel before writing.
+
+Agents in the conversation can read pages you’ve connected to it, including visible text, links and form values exposed to assistive technology. To read a different open tab, an agent needs your permission. Review requests and approvals in the side panel.
+
+Learn more at https://xmatrix.page/docs
+Privacy policy at https://xmatrix.page/privacy
