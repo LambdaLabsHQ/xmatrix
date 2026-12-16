@@ -39,6 +39,14 @@ A Manifest V3 extension that puts the person's xMatrix Space in Chrome's side pa
   - Host access to the Hub only.
 - **Ask beside selections (optional):** the field beside selected text needs access to web pages, `https://*/*` and `http://*/*`. That access is requested only when the person clicks *Turn on* on the panel's screen after sign-in. The extension then registers `src/selection.js`, which reads only the selected text, and sends it only with a question the person sends. Without that access, the context menu injects the same script into the one tab it was used on.
 
+## Store releases
+
+The stable Web release train can submit the packaged extension for review.
+The [setup and recovery guide](../../docs/operations/chrome-store.md) covers
+keyless publisher access, review status and how to pause submissions.
+Chrome updates store installations when idle. Closing an open side panel
+after saving work lets a pending update install.
+
 ## Develop
 
 ```sh
