@@ -1,4 +1,5 @@
 import { cursorIntersectSpan, cursorRowFlagLimit } from "@xmatrix/core-mbt";
+import { layoutMobileCursorRail } from "../dashboard/mobile-cursor-rail-layout";
 import { readActiveGlideOffset } from "../dashboard/use-working-cursor";
 import { layoutOffscreenCursorOffsets } from "../dashboard/working-cursor-state";
 
@@ -6,6 +7,8 @@ interface FlagAnchor {
   readonly flag: HTMLElement;
   readonly x: number;
   readonly y: number;
+  readonly height: number;
+  readonly atLineEnd: boolean;
   readonly width: number;
 }
 
@@ -169,6 +172,53 @@ function resolveCaretBounds(
   return { clip, left: span.left, width: span.width, containers };
 }
 
+const AVATAR_FLAG_SIZE = 24;
+const MIN_LABEL_WIDTH = 88;
+
+// Only a single line ending at the caret has a clear upper-right corner.
+// Wrapped lines put the preceding line of text in the top half of the flag.
+// Walk the inline ancestors only, without measuring or scanning the text.
+function hasClearLineEnd(caret: HTMLElement, height: number): boolean {
+  const block = caret.closest("p, h1, h2, h3, h4, h5, h6, li");
+  if (!block || block.getBoundingClientRect().height > height + 1) return false;
+  for (let node: Node | null = caret; node && node !== block; node = node.parentNode) {
+    for (let next = node.nextSibling; next; next = next.nextSibling) {
+      if (next instanceof Element && next.matches("[data-working-cursor-caret], .ProseMirror-trailingBreak, .ProseMirror-separator")) continue;
+      if (next.nodeType === Node.TEXT_NODE && !next.nodeValue) continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+function setPixels(flag: HTMLElement, key: string, value: number) {
+  const px = `${value}px`;
+  if (flag.style.getPropertyValue(key) !== px) flag.style.setProperty(key, px);
+}
+
+interface MarginAvatar extends FlagAnchor {
+  readonly right: number;
+}
+
+// Keep the original clickable button and its accessible name. Reuse the rail's
+// collision handling in document coordinates so scrolling needs no extra work.
+function placeMarginAvatars(items: readonly MarginAvatar[], origin: number, contentHeight: number) {
+  const positions = layoutMobileCursorRail(
+    items.map(({ y, height }, index) => ({
+      actorKey: String(index), direction: "in", targetY: y + height / 2 - origin, priority: 0,
+    })),
+    contentHeight,
+    { avatarSize: AVATAR_FLAG_SIZE, topInset: AVATAR_FLAG_SIZE / 2, bottomInset: AVATAR_FLAG_SIZE / 2 },
+  );
+  for (const position of positions) {
+    const { flag, right, x, y } = items[Number(position.actorKey)]!;
+    flag.toggleAttribute("data-margin-avatar", true);
+    setPixels(flag, "--cursor-flag-limit", AVATAR_FLAG_SIZE);
+    setPixels(flag, "--cursor-flag-left", right + GAP - x);
+    setPixels(flag, "--cursor-flag-top", position.y + origin - y);
+  }
+}
+
 /** Keep the caret at its text position. Only move and compress the labels inside their visible container. */
 function placeRow(row: FlagAnchor[], left: number, width: number) {
   const avail = Math.max(0, Math.floor(width));
@@ -187,10 +237,11 @@ function placeRow(row: FlagAnchor[], left: number, width: number) {
     const limit = limits[index]!;
     const prev = prevLimits[index];
     if (prev !== null && limit > prev) anyLimitIncreased = true;
-    const px = `${limit}px`;
-    if (flag.style.getPropertyValue("--cursor-flag-limit") !== px) {
-      flag.style.setProperty("--cursor-flag-limit", px);
+    if (flag.hasAttribute("data-margin-avatar")) {
+      flag.removeAttribute("data-margin-avatar");
+      flag.style.removeProperty("--cursor-flag-top");
     }
+    setPixels(flag, "--cursor-flag-limit", limit);
   });
 
   const measuredWidths = anyLimitIncreased
@@ -206,10 +257,7 @@ function placeRow(row: FlagAnchor[], left: number, width: number) {
   );
 
   row.forEach(({ flag }, index) => {
-    const px = `${leftOffsets[index] ?? 0}px`;
-    if (flag.style.getPropertyValue("--cursor-flag-left") !== px) {
-      flag.style.setProperty("--cursor-flag-left", px);
-    }
+    setPixels(flag, "--cursor-flag-left", leftOffsets[index] ?? 0);
   });
 }
 
@@ -258,7 +306,10 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       if (!flagRect.width && !flagRect.height) continue;
       const { dx, dy } = readActiveGlideOffset(caret);
       const y = rect.top - dy;
-      const entry = { flag, x: rect.left - dx, y, width: flagRect.width };
+      const entry = {
+        flag, x: rect.left - dx, y, height: rect.height, width: flagRect.width,
+        atLineEnd: hasClearLineEnd(caret, rect.height),
+      };
       const resolved = resolveCaretBounds(caret, scope, left, right);
       for (const container of resolved.containers) activeContainers.add(container);
       const row = rows.find(line => line.clip === resolved.clip && Math.abs(line.flags[0]!.y - y) < 4);
@@ -278,7 +329,25 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       observedContainers.add(container);
       resize.observe(container);
     }
-    for (const row of rows) placeRow(row.flags, row.left, row.width);
+    const margin: MarginAvatar[] = [];
+    for (const row of rows) {
+      // Cards and horizontal scrollports have their own clipping boundary.
+      const prose = row.clip ?? scope;
+      if (!prose.matches(".page-document, [data-message-row-content], [data-cursor-bounds='prose']") ||
+          prose.closest(`${SCROLL_CLIP_SELECTOR}, ${CARD_CLIP_SELECTOR}`)) {
+        placeRow(row.flags, row.left, row.width);
+        continue;
+      }
+      const right = row.left + row.width;
+      const start = Math.ceil(Math.max(row.left, ...row.flags.map(item => item.x + 6.5)));
+      if (row.flags.every(item => item.atLineEnd) &&
+          cursorRowFlagLimit(Math.max(0, right - start), row.flags.length, GAP) >= MIN_LABEL_WIDTH) {
+        placeRow(row.flags, start, right - start);
+      } else {
+        for (const item of row.flags) margin.push({ ...item, right });
+      }
+    }
+    if (margin.length) placeMarginAvatars(margin, bounds.top - scope.scrollTop, scope.scrollHeight);
   };
   const schedule = () => {
     if (!frame && (observed.size || flags.length)) frame = requestAnimationFrame(layout);
