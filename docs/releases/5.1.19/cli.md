@@ -1,0 +1,4 @@
+- Supports live standby AI collaborators in New flow and onboarding, with hardened standby warming, slot matching, and catch-up delivery for edits made while an agent is joining.
+- Improves OpenCode support with native account sign-in alongside ChatGPT, native launch model discovery before the first Space session, and more reliable OpenCode auto-updates.
+- Adds full-Space Notion migration (creating a new Space or merging into an existing one) and unifies Markdown and multilingual `@` mention boundaries across Hub, Web, and CLI.
+- Improves live-document reliability and diagnostics: preserves chronological frontier order and live question revisions, hardens UTF-16 streaming, waits for Hub admission before announcing the daemon, keeps `daemon profile-status --json` parseable, and updates default links to `xmatrix.page`.

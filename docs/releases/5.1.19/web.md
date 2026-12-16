@@ -1,0 +1,3 @@
+- Pressing `Ctrl+N` on Windows and Linux or `⌘N` on macOS opens a New flow draft inside the xMatrix desktop app again, and the sidebar New flow button displays the shortcut hint.
+- Flows now use a unified collapsible fold style for collapsed blocks and quiet live sources such as Space Flows updates, keeping routine background activity folded out of the way until you expand it.
+- Inline comment cards in Flows and Memory pages now use the full card width with action controls in a dedicated top row, improving readability on narrow screens and in multi-level Markdown lists.
