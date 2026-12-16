@@ -376,7 +376,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
    * The history read takes this page instead of waiting on the socket, so an
    * uncached Channel paints one Hub round trip after the reader's intent.
    */
-  const preloadChannelHistory = useCallback((channelId: string) => {
+  const preloadChannelHistory = useCallback((channelId: string, priority: RequestInit["priority"] = "high") => {
     if (!token || !authenticatedUserId) return;
     const heldWindow = historyBook.get(channelId);
     const catalogVersion = mergeChannelHighWater(channelId, undefined);
@@ -428,6 +428,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     historyPreloadRef.current.start(historyPreloadKey(token, channelId), async (signal) => {
       const page = await fetchChannelHistory(token, channelId, {
         limit: INITIAL_HISTORY_LIMIT,
+        priority,
         // Always include the window's final-state bundle so preloaded opens paint
         // prose, Memory slices, PageEditCards, and private connector results in one pass.
         includeOpenBundle: true,
@@ -535,6 +536,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           options.afterSequence === undefined;
         const page = await fetchChannelHistory(accessToken, channelId, {
           ...sharedOptions,
+          ...(isInitialTail ? { priority: "high" } : {}),
           ...(isOlderPageQuery && sharedOptions.timeoutMs === undefined
             ? { timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS }
             : {}),
@@ -1487,7 +1489,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         preloadChannelHistory(channelId);
         return;
       }
-      dwell = setTimeout(() => preloadChannelHistory(channelId), CHANNEL_ROW_INTENT_DWELL_MS);
+      dwell = setTimeout(() => preloadChannelHistory(channelId, "auto"), CHANNEL_ROW_INTENT_DWELL_MS);
     };
     const onPointerDown = (event: PointerEvent) => {
       const channelId = rowChannelId(event.target);

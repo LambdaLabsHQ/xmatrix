@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — Keep the selected Flow loading while browsing the sidebar
+
+A new hover no longer cancels a history request already claimed by the open
+Flow. The Web client prioritizes foreground reads and warms smaller batches.
+It retries omissions from partial responses once, preserving native iOS
+request limits. The browser performance suite checks click-to-visible
+latency for cached, partially preloaded and uncached Flows. Verify with the
+Channel switch and visible-message benchmarks. Web only. Recovery is a
+CI-validated Web beta reverting this change.
+
 ## Unreleased — Open a Flow at its latest text change
 
 The Flow list and the opening viewport now follow a later edit to an earlier
