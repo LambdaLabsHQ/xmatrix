@@ -20,6 +20,7 @@ import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import {
+  canPrefetchPageTree,
   DEFAULT_MEMORY_LIST_MODE,
   describePageRowMeta,
   duplicatePageTitleSet,
@@ -732,8 +733,8 @@ export function PageTreePanel({
   useEffect(() => clearHoverPrefetchTimer, [clearHoverPrefetchTimer]);
 
   const prefetchNow = useCallback((pageId: string) => {
+    if (!canPrefetchPageTree(spaceId, token) || !spaceId || isVirtualPageId(pageId)) return;
     preloadPageChunks();
-    if (!spaceId || isVirtualPageId(pageId)) return;
     documentSessionPool?.prewarmDocument(pageId);
     const summary = tree.data?.find((page) => page.pageId === pageId);
     const headQuery = pageDocumentQuery(userId, spaceId, pageId, token, summary?.headRevision);
@@ -772,10 +773,10 @@ export function PageTreePanel({
 
   const prewarmImmediate = useCallback((pageId: string) => {
     clearHoverPrefetchTimer();
-    if (!spaceId || isVirtualPageId(pageId)) return;
+    if (!canPrefetchPageTree(spaceId, token) || !spaceId || isVirtualPageId(pageId)) return;
     documentSessionPool?.prewarmDocument(pageId, { immediate: true });
     prefetchNow(pageId);
-  }, [clearHoverPrefetchTimer, documentSessionPool, prefetchNow, spaceId]);
+  }, [clearHoverPrefetchTimer, documentSessionPool, prefetchNow, spaceId, token]);
 
   const cancelHoverPrewarm = useCallback((pageId: string) => {
     if (hoverPrefetchTimerRef.current?.pageId === pageId) {
@@ -790,7 +791,7 @@ export function PageTreePanel({
   const prefetchBatch = layout === "phone" ? PHONE_PAGE_PREFETCH_BATCH : PAGE_PREFETCH_BATCH;
   const prefetchDelayMs = layout === "phone" ? PHONE_PAGE_PREFETCH_DELAY_MS : PAGE_PREFETCH_DELAY_MS;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {
-    if (!paneActive || !spaceId || !tree.data?.length || isUnderThermalPressure()) return;
+    if (!paneActive || !canPrefetchPageTree(spaceId, token) || !spaceId || !tree.data?.length || isUnderThermalPressure()) return;
     const pages = (viewMode === "recent" ? recentPages : tree.data).slice(0, prefetchLimit);
     // Defer speculative document prefetches so the primary view (overview, briefing,
     // catalog) settles without competing for bandwidth. Passing `p.headRevision` lets
@@ -836,7 +837,7 @@ export function PageTreePanel({
 
   const moveMutation = useMutation({
     mutationFn: async ({ pageId, drop }: { pageId: string; drop: PageDrop }) => {
-      if (!spaceId) return;
+      if (!canPrefetchPageTree(spaceId, token) || !spaceId) return;
       const key = xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]);
       const previous = queryClient.getQueryData<PageSummary[]>(key);
       if (previous) queryClient.setQueryData(key, pageTreeAfterDrop(previous, pageId, drop));
