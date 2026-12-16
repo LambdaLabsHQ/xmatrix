@@ -14,12 +14,16 @@ async function stubImageUpload(page: Page, held = false) {
 }
 
 async function openNewConversation(page: Page, mode: "open" | "closed") {
+  await page.clock.install();
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "look at this", mode });
   await stubImageUpload(page);
   const composer = await startNewConversation(page);
-  await composer.getByLabel("What should happen").fill("look at this");
   if (mode === "closed") await composer.getByTitle("Open: everyone in the Space can see it").click();
+  // This case checks explicit submission. A slow file chooser or test runner
+  // must not let the caption's pause timer create the channel first.
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
+  await composer.getByLabel("What should happen").fill("look at this");
   return composer;
 }
 
@@ -161,12 +165,16 @@ for (const mode of ["open", "closed"] as const) {
     // The upload only makes the file exist in the Space; no conversation is made for it.
     await expect.poll(() => fixtureRequests(page, "upload-bytes"))
       .toEqual([expect.stringMatching(/\/scope\/space%3Aspace-personal$/u)]);
+    // Deliver the fixture's asynchronous XHR completion before the pause timer.
+    await page.clock.runFor(100);
+    await expect(composer.getByTestId("live-block-uploading")).toHaveCount(0);
     expect(await fixtureRequests(page, "conversation-create")).toEqual([]);
 
     await expect(composer.locator('[data-testid="live-block-inline-image"] img[alt="shot.png"]')).toBeVisible();
     await expect(composer.getByLabel("What should happen")).not.toContainText("attachment:");
 
     await composer.getByLabel("What should happen").press("ControlOrMeta+Enter");
+    await page.clock.resume();
     await expect(composer).toBeHidden();
     await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
       .toEqual([expect.objectContaining({
