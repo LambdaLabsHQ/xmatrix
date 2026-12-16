@@ -130,6 +130,47 @@ fn replying_to_an_edited_child_uses_its_position_in_the_document() {
 }
 
 #[test]
+fn inline_comment_turns_avoid_trapping_default_reply_anchor_inside_comment_thread() {
+    let mut comment_root = test_channel_message(
+        "c11",
+        "chan-comment",
+        "```comment\ntarget: b10\nquote: 金标 + 矩阵号\n```\n给我找几个例子？",
+    );
+    comment_root.parent_message_id = Some("b10".into());
+    let root_msg =
+        inbound_channel_message_from_event(channel_live_event(comment_root, None, None)).unwrap();
+    assert_eq!(
+        root_msg.reply_anchor(),
+        Some(crate::runtime_live_output::ReplyAnchor::Append)
+    );
+    let fallback_prompt = inbound_channel_batch_prompt(&[root_msg], &test_agent_record());
+    assert!(fallback_prompt.contains("⟦doc patch:b10⟧"), "{fallback_prompt}");
+    assert!(
+        fallback_prompt.contains("⟦doc comment resolve:c11⟧"),
+        "{fallback_prompt}"
+    );
+    assert!(
+        !fallback_prompt.contains("For new material here use ⟦doc after:c11⟧"),
+        "{fallback_prompt}"
+    );
+
+    let mut hub_comment_reply = test_channel_message("r13", "chan-comment", "给我找几个例子？");
+    hub_comment_reply.parent_message_id = Some("b10".into());
+    hub_comment_reply.after_message_id = Some("c11".into());
+    let mut reply_msg =
+        inbound_channel_message_from_event(channel_live_event(hub_comment_reply, None, None))
+            .unwrap();
+    reply_msg.hub_prompt = Some(
+        "xMatrix channel chan-comment #13 messageId=r13 from Daniel [user]:给我找几个例子？\n\n[xMatrix document placement] This message is a reply in inline comment #11 (c11) on block #10 (b10)."
+            .into(),
+    );
+    assert_eq!(
+        reply_msg.reply_anchor(),
+        Some(crate::runtime_live_output::ReplyAnchor::Append)
+    );
+}
+
+#[test]
 fn combined_inbound_attachments_collects_all_messages() {
     let messages = vec![
         InboundChannelMessage {

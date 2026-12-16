@@ -311,3 +311,33 @@ test("a restart can place a changed passage older than the launch transcript wit
   assert.match(context.startedForPrompt, /after:early/);
   assert.doesNotMatch(context.startedForPrompt, /under:early/);
 });
+
+test("launching on a new inline comment reply loads its document window and guides main-body placement", async () => {
+  const target = message("b10", 10, "Agent", "金标 + 矩阵号高信息量回复");
+  const root = message("c11", 11, "Daniel", "```comment\ntarget: b10\nquote: 金标 + 矩阵号高信息量回复\n```\n值得展开", {
+    parentMessageId: "b10",
+    entityVersion: 1,
+  });
+  const reply = message("r12", 12, "Daniel", "给我找几个例子？", {
+    parentMessageId: "b10",
+    afterMessageId: "c11",
+    entityVersion: 1,
+  });
+  let requestedWindowId = null;
+  const context = await readLaunchContext({
+    channelId: "c1",
+    startedForId: "r12",
+    readAt: READ_AT,
+    history: async () => ({ messages: [target, root, reply], hasMore: false }),
+    about: async () => null,
+    documentWindow: async (id) => {
+      requestedWindowId = id;
+      return [target, root, reply];
+    },
+  });
+  assert.equal(requestedWindowId, "r12");
+  assert.match(context.startedForPrompt, /a reply in inline comment #11 \(c11\) on block #10 \(b10\)/u);
+  assert.match(context.startedForPrompt, /⟦doc patch:b10⟧/u);
+  assert.match(context.startedForPrompt, /⟦doc comment resolve:c11⟧/u);
+  assert.doesNotMatch(context.startedForPrompt, /For new material here use `⟦doc after:r12⟧`/u);
+});

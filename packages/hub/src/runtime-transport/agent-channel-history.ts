@@ -2,7 +2,7 @@ import type {
   AgentInstanceClientMessage,
   AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
-import { isDocumentEdit, loadDocumentWindows, renderAgentTurnMessage, type ReadDocumentWindows } from "../agent-turn-message";
+import { loadDocumentWindows, needsDocumentWindow, renderAgentTurnMessage, type ReadDocumentWindows } from "../agent-turn-message";
 import {
   compareMessagePosition,
   crossChannelReplyRelay,
@@ -678,7 +678,7 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
       }];
     });
     const documents = await loadDocumentWindows(this.readDocumentWindows, channelId, recipient.agentId,
-      frames.filter(frame => frame.deliveryIntent !== "context" && isDocumentEdit(frame.message))
+      frames.filter(frame => frame.deliveryIntent !== "context" && needsDocumentWindow(frame.message))
         .map(frame => frame.message.messageId));
     for (const frame of frames) {
       frame.prompt = renderAgentTurnMessage(frame.message,
