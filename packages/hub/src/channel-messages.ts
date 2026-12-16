@@ -11,6 +11,7 @@ import {
   addressesInstance,
   CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_ACTIVITY_PROVENANCE,
+  CHANNEL_QUIET_MESSAGE_KIND,
   computeEditCursorSpan,
   diffBirthplaceSummonDelta,
   hasBirthplaceDeclarationCandidates,
@@ -29,6 +30,7 @@ import {
   wakeRestingInstances,
   type MessageLaunchRejection,
 } from "./registration-launch-dispatch";
+import { wakeRestingAgentsForBlockChange } from "./unified-block-wake";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { evaluateEditWakeGate } from "./edit-wake-gate";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
@@ -1317,6 +1319,10 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     subscriberInstanceIds?: readonly string[];
     includeActivityProvenance?: boolean;
     scheduleAbout?: boolean;
+    /** Wake resting Agents automatically when `outcome.terminal` fires (default: `true`). */
+    wakeResting?: boolean;
+    /** Optional prompt text used when resuming resting Agents (defaults to `outcome.body`). */
+    restingWakePrompt?: string;
     underMessageId?: string;
     afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
@@ -1327,6 +1333,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
   messageId: string;
   outcome: TMerge;
   wokenLiveInstanceIds: string[];
+  wokenInstanceIds: string[];
 }> {
   const {
     channelId,
@@ -1336,6 +1343,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     principal,
     includeActivityProvenance = true,
     scheduleAbout = true,
+    wakeResting = true,
   } = input;
   const authorLogId = xmatrixAuthor ? XMATRIX_SYSTEM_AUTHOR_ID : (appAuthorId ?? "github");
   const subscribers = input.subscriberInstanceIds?.filter((id) => id.trim().length > 0) ?? [];
@@ -1362,7 +1370,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
       }
       if (updated) {
         if (updated.unchanged) {
-          return { ok: true, mode: "unchanged", messageId, outcome: updated.outcome, wokenLiveInstanceIds: [] };
+          return { ok: true, mode: "unchanged", messageId, outcome: updated.outcome, wokenLiveInstanceIds: [], wokenInstanceIds: [] };
         }
         const shouldWakeHere = Boolean(updated.outcome.terminal) && !updated.outcome.shouldAlertFailure;
         const wakeSubscribers = shouldWakeHere ? subscribers : [];
@@ -1392,10 +1400,22 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             });
           }
         }
+        const wokenRestingIds = shouldWakeHere && wakeResting
+          ? await wakeRestingAgentsForBlockChange(env, {
+              channelId,
+              messageId,
+              commandId: attemptCommandId,
+              wakeKey: `${messageId}:${attemptCommandId}`,
+              prompt: input.restingWakePrompt ?? updated.outcome.body,
+              subscriberInstanceIds: subscribers,
+              wokenLiveInstanceIds,
+            })
+          : [];
+        const wokenInstanceIds = [...new Set([...wokenLiveInstanceIds, ...wokenRestingIds])];
         if (scheduleAbout && (!includeActivityProvenance || Boolean(updated.outcome.terminal))) {
           await scheduleChannelAbout(env, { channelId, event: { kind: "edit" } }).catch(() => undefined);
         }
-        return { ok: true, mode: "edited", messageId, outcome: updated.outcome, wokenLiveInstanceIds };
+        return { ok: true, mode: "edited", messageId, outcome: updated.outcome, wokenLiveInstanceIds, wokenInstanceIds };
       }
 
       const outcome = input.merge(undefined);
@@ -1493,6 +1513,18 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           });
         }
       }
+      const wokenRestingIds = shouldWakeInitial && wakeResting
+        ? await wakeRestingAgentsForBlockChange(env, {
+            channelId,
+            messageId,
+            commandId: attemptCommandId,
+            wakeKey: `${messageId}:${attemptCommandId}`,
+            prompt: input.restingWakePrompt ?? outcome.body,
+            subscriberInstanceIds: subscribers,
+            wokenLiveInstanceIds,
+          })
+        : [];
+      const wokenInstanceIds = [...new Set([...wokenLiveInstanceIds, ...wokenRestingIds])];
       if (scheduleAbout && committed.reused !== true && (!includeActivityProvenance || Boolean(outcome.terminal)) &&
           Number.isSafeInteger(sequence) && sequence >= 1) {
         await scheduleChannelAbout(env, {
@@ -1500,7 +1532,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           event: { kind: sequence === 1 ? "first_message" : "new_message" },
         }).catch(() => undefined);
       }
-      return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds };
+      return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds, wokenInstanceIds };
     }
     throw new MessageAuthorityError("message_version_conflict", 409, "App fact block changed concurrently");
   });
@@ -1515,12 +1547,18 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
     messageId: string;
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
+    wakeResting?: boolean;
     underMessageId?: string;
     afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
 ) {
-  return upsertChannelAppFact(env, { ...input, appAuthorId: "github", includeActivityProvenance: true });
+  return upsertChannelAppFact(env, {
+    ...input,
+    appAuthorId: "github",
+    includeActivityProvenance: true,
+    wakeResting: input.wakeResting ?? false,
+  });
 }
 
 export async function channelMessageAnnotations(
@@ -2096,7 +2134,7 @@ export function selectAgentRunWorkBlockId(
     if (!msg) continue;
     const messageId = typeof msg.messageId === "string" ? msg.messageId.trim() : "";
     if (!messageId || msg.recalledAt) continue;
-    if (msg.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND) continue;
+    if (msg.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND || msg.messageKind === CHANNEL_QUIET_MESSAGE_KIND) continue;
     const from = recordObject(msg.from);
     const senderSnapshot = recordObject(msg.senderSnapshot);
     const msgInstanceId =

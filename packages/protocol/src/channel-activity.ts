@@ -1,4 +1,5 @@
 import { activityIsAgentContext, activityWorkDiffAdmits } from "@xmatrix/core-mbt";
+import { CHANNEL_QUIET_MESSAGE_KIND, isQuietMessage } from "./block-fold.js";
 import {
   CONNECTOR_RECEIPT_FIXES_KEY,
   connectorReceiptFixesOf,
@@ -41,9 +42,13 @@ export const isChannelActivity = (metadata: unknown): boolean => provenanceOf(me
 export const isAgentContextMessage = (metadata: unknown): boolean =>
   activityIsAgentContext(provenanceOf(metadata));
 
-/** The timeline kind a message is appended with: an activity entry's own, whatever the writer asked for. */
+/** The timeline kind a message is appended with: activity or quiet source takes precedence over caller input. */
 export const activityMessageKind = (requested: string | undefined, metadata: unknown): string | undefined =>
-  isChannelActivity(metadata) ? CHANNEL_ACTIVITY_MESSAGE_KIND : requested;
+  isChannelActivity(metadata)
+    ? CHANNEL_ACTIVITY_MESSAGE_KIND
+    : isQuietMessage(metadata)
+      ? CHANNEL_QUIET_MESSAGE_KIND
+      : requested;
 
 /** The Hub's record that a questionnaire card was answered or withdrawn. */
 export const QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE = "xmatrix.questionnaire";

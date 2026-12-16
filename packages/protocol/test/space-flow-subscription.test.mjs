@@ -3,8 +3,11 @@ import test from "node:test";
 
 import {
   allowsSpaceFlowFanoutEdge,
+  blockFoldOf,
   channelSpaceFlowSubscription,
   HUB_ROUTES,
+  isQuietMessage,
+  legacySpaceFlowFeedMessageId,
   mergeSpaceFlowFeedFact,
   SPACE_FLOW_FEED_MAX_ITEMS,
   SPACE_FLOW_FEED_METADATA_KEY,
@@ -14,7 +17,8 @@ import {
 } from "../dist/index.js";
 
 test("space:flows message id and route helpers", () => {
-  assert.equal(spaceFlowFeedMessageId("ch-1"), "app:xmatrix:space-flows:ch-1");
+  assert.equal(spaceFlowFeedMessageId("ch-1"), "app:xmatrix:source:space-flows:ch-1");
+  assert.equal(legacySpaceFlowFeedMessageId("ch-1"), "app:xmatrix:space-flows:ch-1");
   assert.equal(HUB_ROUTES.channel_space_flows("ch/1"), "/api/channels/ch%2F1/space-flows");
   assert.equal(WEB_PROXY_ROUTES.channel_space_flows("ch/1"), "/api/xmatrix/channels/ch%2F1/space-flows");
 });
@@ -96,9 +100,12 @@ test("mergeSpaceFlowFeedFact seeds quietly, wakes on real delta, deduplicates id
       { channelId: "ch-a", name: "Alpha", summary: "Initial work", kind: "summary", at: "2026-12-15T20:55:00.000Z" },
     ],
   });
-  assert.equal(seeded.terminal, false);
+  assert.equal(seeded.terminal, true);
   assert.equal(seeded.unchanged, false);
   assert.equal(seeded.fact.items.length, 1);
+  assert.equal(isQuietMessage(seeded.appMetadata), true);
+  assert.equal(blockFoldOf(seeded.appMetadata)?.kind, "source");
+  assert.equal(blockFoldOf(seeded.appMetadata)?.defaultCollapsed, true);
   assert.notEqual(seeded.fact.latest, seeded.fact.items[0], "latest and items[0] must not share object identity (CanonicalCloneCborV1)");
 
   // Pushing the exact same content is a no-op (no wake)
