@@ -27,7 +27,7 @@ html[data-highlight-inherit] .site-page::selection {
   background: oklch(0.82 0.085 75 / 0.34);
 }
 
-.site-page :is(h1, h2, h3) {
+.site-page :is(h1, h2, h3):not(.xmatrix-app *) {
   text-wrap: balance;
 }
 
@@ -38,7 +38,10 @@ html[data-highlight-inherit] .site-page::selection {
   letter-spacing: -0.02em;
 }
 
-.site-page :is(p, li) {
+/* Keep site-level `text-wrap: pretty` out of embedded `.xmatrix-app` live previews:
+   Chromium's `text-wrap: pretty` drops trailing `position: absolute` collaborator
+   carets onto a phantom line below wrapped paragraphs. */
+.site-page :is(p, li):not(.xmatrix-app *) {
   text-wrap: pretty;
 }
 
