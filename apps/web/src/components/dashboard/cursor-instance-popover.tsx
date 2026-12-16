@@ -2,7 +2,7 @@
 
 import { memo, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Activity, ArrowRightLeft, AtSign, MessageSquare, PauseCircle, Square } from "lucide-react";
+import { Activity, ArrowRightLeft, AtSign, MessageSquare, PauseCircle, Square, User } from "lucide-react";
 import type { ChannelActivity, FaceOf } from "@xmatrix/protocol";
 import { channelPresenceInstances } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -29,6 +29,7 @@ import {
 import { cn } from "@/lib/utils";
 
 export interface CursorInstanceDetails {
+  readonly actorKind?: "agent" | "user";
   readonly instanceId: string;
   readonly name: string;
   readonly face: FaceOf;
@@ -67,6 +68,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   details,
   onClose,
   onOpenConversation,
+  onOpenProfile,
   onOpenTrace,
   onMention,
   onInterrupt,
@@ -78,6 +80,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   details: CursorInstanceDetails;
   onClose: () => void;
   onOpenConversation?: () => void;
+  onOpenProfile?: () => void;
   onOpenTrace?: () => void;
   onMention?: () => void;
   onInterrupt?: () => void;
@@ -195,24 +198,31 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
 
   if (typeof document === "undefined") return null;
 
-  const status = liveInstance?.status ?? details.status;
-  const isBusy = status === "busy" || status === "waiting" || Boolean(progress) || Boolean(details.persistedWork?.inProgress && !movedOn);
-  const currentStep = formatInstanceLiveProgress(progress);
-  const fallbackStatusLine = details.statusText || (status === "busy" ? "Working" : status === "waiting" ? "Waiting" : "Idle");
+  const isHuman = details.actorKind === "user";
+  const status = isHuman ? details.status : (liveInstance?.status ?? details.status);
+  const isBusy = !isHuman && (status === "busy" || status === "waiting" || Boolean(progress) || Boolean(details.persistedWork?.inProgress && !movedOn));
+  const currentStep = isHuman ? undefined : formatInstanceLiveProgress(progress);
+  const fallbackStatusLine = isHuman
+    ? (details.statusText || (status === "idle" ? "在看" : "在线"))
+    : (details.statusText || (status === "busy" ? "Working" : status === "waiting" ? "Waiting" : "Idle"));
   const statusLine = currentStep && runningTally
     ? `${currentStep} · ${runningTally}`
-    : currentStep || (runningTally ? `${fallbackStatusLine} · ${runningTally}` : fallbackStatusLine);
-  const machine = liveInstance?.hostname || liveInstance?.hostName || liveInstance?.machineId || details.machine;
-  const model = liveInstance?.model || details.model;
-  const effort = liveInstance?.effort || details.effort;
-  const gitBranch = liveInstance?.gitBranch || details.gitBranch;
-  const goal = liveInstance?.goal?.objective || details.goal;
-  const metaPills = [machine, account, model, effort, gitBranch].filter(
+    : currentStep || (!isHuman && runningTally ? `${fallbackStatusLine} · ${runningTally}` : fallbackStatusLine);
+  const machine = isHuman ? undefined : (liveInstance?.hostname || liveInstance?.hostName || liveInstance?.machineId || details.machine);
+  const model = isHuman ? undefined : (liveInstance?.model || details.model);
+  const effort = isHuman ? undefined : (liveInstance?.effort || details.effort);
+  const gitBranch = isHuman ? undefined : (liveInstance?.gitBranch || details.gitBranch);
+  const goal = isHuman ? undefined : (liveInstance?.goal?.objective || details.goal);
+  const metaPills = [machine, isHuman ? undefined : account, model, effort, gitBranch].filter(
     (entry): entry is string => Boolean(entry && entry.trim()),
   );
-  const canStop = Boolean(controls && details.instanceId);
-  const caretColor = details.color ?? resolveWorkingCursorColor({ kind: "agent", id: details.instanceId, name: details.name });
-  const showSteps = steps.length > 0 || (isBusy && isPhase && Boolean(progress));
+  const canStop = !isHuman && Boolean(controls && details.instanceId);
+  const caretColor = details.color ?? resolveWorkingCursorColor({ kind: isHuman ? "user" : "agent", id: details.instanceId, name: details.name });
+  const showSteps = !isHuman && (steps.length > 0 || (isBusy && isPhase && Boolean(progress)));
+  const hasActions = Boolean(
+    (isHuman && onOpenProfile)
+    || (!isHuman && (onOpenConversation || onOpenTrace || onMention || (isBusy && onInterrupt) || onHandoff || canStop)),
+  );
 
   const earFillClass =
     "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_35%,var(--app-panel-paper,oklch(0.976_0.005_85)))]";
@@ -360,7 +370,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
           </div>
         )}
 
-        {handoffOpen && onHandoff ? (
+        {handoffOpen && onHandoff && !isHuman ? (
           <HandoffTargetPicker
             sourceLabel={details.name}
             options={handoffOptions}
@@ -368,33 +378,39 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
             onHandoff={onHandoff}
             onComplete={onClose}
           />
-        ) : (
+        ) : hasActions ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {onOpenConversation && (
+          {isHuman && onOpenProfile && (
+            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenProfile(); }}>
+              <User className="size-3" aria-hidden="true" />
+              <span>Profile</span>
+            </button>
+          )}
+          {!isHuman && onOpenConversation && (
             <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenConversation(); }}>
               <MessageSquare className="size-3" aria-hidden="true" />
               <span>Conversation</span>
             </button>
           )}
-          {onOpenTrace && (
+          {!isHuman && onOpenTrace && (
             <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenTrace(); }}>
               <Activity className="size-3" aria-hidden="true" />
               <span>Trace</span>
             </button>
           )}
-          {onMention && (
+          {!isHuman && onMention && (
             <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onMention(); }}>
               <AtSign className="size-3" aria-hidden="true" />
               <span>Mention</span>
             </button>
           )}
-          {isBusy && onInterrupt && (
+          {!isHuman && isBusy && onInterrupt && (
             <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onInterrupt(); }}>
               <PauseCircle className="size-3" aria-hidden="true" />
               <span>Interrupt</span>
             </button>
           )}
-          {onHandoff && (
+          {!isHuman && onHandoff && (
             <button
               type="button"
               data-action="handoff"
@@ -426,7 +442,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
             </button>
           )}
         </div>
-        )}
+        ) : null}
         </PaperPopover>
       </div>
     </>,

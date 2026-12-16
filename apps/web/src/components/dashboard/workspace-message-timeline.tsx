@@ -165,6 +165,7 @@ import {
   type BlockAttachedCursorItem,
 } from "./working-cursor-row";
 import {
+  buildMobileHumanCursorPopover,
   MobileCursorRail,
   useIsMobileCursorViewport,
   useMobileCaretPositions,
@@ -2899,11 +2900,17 @@ export const MessageTimeline = memo(function MessageTimeline({
       for (const entry of list) parts.push(`${blockId}:${entry.instanceId}:${entry.resting ? "0" : "1"}`);
     }
     for (const entry of tailAgentCursors) parts.push(`tail:${entry.instanceId}:${entry.resting ? "0" : "1"}`);
+    for (const [threadId, list] of commentCursorsByThread) {
+      for (const entry of list) parts.push(`c:${threadId}:${entry.actorKind}:${entry.actorId}:${entry.resting ? "0" : "1"}`);
+    }
     for (const [blockId, list] of humanCursorsByBlock) {
       for (const rec of list) parts.push(`h:${blockId}:${rec.actor.id}`);
     }
+    for (const draft of liveBlockDrafts) {
+      parts.push(`d:${draft.mode}:${draft.draftId}:${draft.actor.id}`);
+    }
     return parts.join("|");
-  }, [agentCursorsByBlock, humanCursorsByBlock, mobileCursorRailEnabled, tailAgentCursors]);
+  }, [agentCursorsByBlock, commentCursorsByThread, humanCursorsByBlock, liveBlockDrafts, mobileCursorRailEnabled, tailAgentCursors]);
 
   const mobileCaretPositions = useMobileCaretPositions(
     opening ? null : timelineScrollRoot,
@@ -2989,13 +2996,34 @@ export const MessageTimeline = memo(function MessageTimeline({
     for (const entry of tailAgentCursors) upsertPlacedAgent(entry);
     for (const list of commentCursorsByThread.values()) {
       for (const entry of list) {
-        if (entry.actorKind !== "agent") continue;
-        upsertPlacedAgent({
-          instanceId: entry.actorId,
+        if (entry.actorKind === "agent") {
+          upsertPlacedAgent({
+            instanceId: entry.actorId,
+            blockId: entry.entryId ?? entry.threadId,
+            descriptor: entry.descriptor,
+            record: entry.record,
+            resting: entry.resting,
+          });
+          continue;
+        }
+        if (entry.actorId === viewerUserId) continue;
+        const actorKey = `user:${entry.actorId}`;
+        const measured = mobileCaretPositions.get(actorKey);
+        if (!measured) continue;
+        const active = !entry.resting;
+        byKey.set(actorKey, {
+          actorKey,
+          actorKind: "user",
+          actorId: entry.actorId,
+          name: entry.descriptor.label,
+          face: entry.descriptor.face ?? resolveOffscreenActor(entry.record.actor).face,
+          color: entry.descriptor.color,
+          active,
+          statusText: entry.descriptor.verbText || formatWorkingCursorAction(entry.record, viewerUserId),
           blockId: entry.entryId ?? entry.threadId,
-          descriptor: entry.descriptor,
-          record: entry.record,
-          resting: entry.resting,
+          direction: measured.direction,
+          targetY: measured.targetY,
+          priority: active ? 3 : 1,
         });
       }
     }
@@ -3027,16 +3055,66 @@ export const MessageTimeline = memo(function MessageTimeline({
       }
     }
 
+    // 4. Place remote human live insert/edit drafts (may not yet appear in `humanCursorsByBlock`).
+    for (const draft of liveBlockDrafts) {
+      if (draft.actor.id === viewerUserId) continue;
+      const actorKey = `user:${draft.actor.id}`;
+      const measured = mobileCaretPositions.get(actorKey);
+      if (!measured) continue;
+      const presented = resolveRemoteDraftPresentation(draft);
+      byKey.set(actorKey, {
+        actorKey,
+        actorKind: "user",
+        actorId: draft.actor.id,
+        name: presented.label,
+        face: presented.face,
+        color: presented.color,
+        active: true,
+        statusText: draft.mode === "edit" ? "正在改" : "正在写",
+        blockId: draft.blockId ?? draft.afterBlockId ?? draft.underBlockId ?? draft.draftId,
+        direction: measured.direction,
+        targetY: measured.targetY,
+        priority: 3,
+      });
+    }
+
+    // 5. Same-account multi-device Yjs co-editing carets mounted in DOM.
+    if (viewerUserId) {
+      const selfKey = `user:${viewerUserId}`;
+      const selfMeasured = mobileCaretPositions.get(selfKey);
+      if (selfMeasured && !byKey.has(selfKey)) {
+        const selfName = cursorDirectory.names.get(selfKey) ?? "You";
+        const selfFace: FaceOf = cursorDirectory.faces.get(selfKey) ?? { kind: "user", id: viewerUserId, name: selfName };
+        byKey.set(selfKey, {
+          actorKey: selfKey,
+          actorKind: "user",
+          actorId: viewerUserId,
+          name: selfName,
+          face: selfFace,
+          color: localCrdtUserColor,
+          active: true,
+          statusText: "正在改",
+          direction: selfMeasured.direction,
+          targetY: selfMeasured.targetY,
+          priority: 3,
+        });
+      }
+    }
+
     return Array.from(byKey.values());
   }, [
     aboveOffscreenItems,
     agentCursorsByBlock,
     belowOffscreenItems,
     commentCursorsByThread,
+    cursorDirectory,
     humanCursorsByBlock,
+    liveBlockDrafts,
+    localCrdtUserColor,
     mobileCaretPositions,
     mobileCursorRailEnabled,
     resolveOffscreenActor,
+    resolveRemoteDraftPresentation,
     tailAgentCursors,
     viewerUserId,
     workingCursorColors,
@@ -3057,16 +3135,16 @@ export const MessageTimeline = memo(function MessageTimeline({
         return;
       }
       if (item.actorKind === "user") {
-        const userId = item.actorId.replace(/^user:/, "");
-        if (userId) stableOnOpenHumanProfile(userId);
+        setOpenCursorPopover(buildMobileHumanCursorPopover(item, event.currentTarget.getBoundingClientRect()));
         return;
       }
+      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
       const instance = cursorInstancesById.get(item.actorId);
       const persistedMeta = persistedWorkByInstance.get(item.actorId);
-      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
       setOpenCursorPopover({
         ...anchor,
         details: {
+          actorKind: "agent",
           instanceId: item.actorId,
           name: item.name,
           face: item.face,
@@ -3088,7 +3166,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       cursorInstancesById,
       inspectedMobileActorKey,
       persistedWorkByInstance,
-      stableOnOpenHumanProfile,
     ],
   );
   const cursorAssignmentCacheRef = useRef(
@@ -4867,24 +4944,40 @@ export const MessageTimeline = memo(function MessageTimeline({
                   mobileAnchor={openCursorPopover.mobileAnchor}
                   details={openCursorPopover.details}
                   onClose={closeCursorPopover}
-                  onOpenTrace={() => {
-                    const inst = cursorInstancesById.get(openCursorPopover.details.instanceId);
-                    stableOnOpenAgentTrace({
-                      id: openCursorPopover.details.instanceId,
-                      instanceId: openCursorPopover.details.instanceId,
-                      instanceIds: [openCursorPopover.details.instanceId],
-                      exactInstanceIds: [openCursorPopover.details.instanceId],
-                      instanceScoped: true,
-                      channelId: channel?.id,
-                      name: openCursorPopover.details.name,
-                      status: inst?.status,
-                      goal: inst?.goal,
-                      face: openCursorPopover.details.face,
-                    });
-                  }}
-                  onMention={onComposeMention ? () => onComposeMention(`@${openCursorPopover.details.name}`) : undefined}
+                  onOpenProfile={
+                    openCursorPopover.details.actorKind === "user"
+                      ? () => {
+                          const userId = openCursorPopover.details.instanceId.replace(/^user:/, "");
+                          if (userId) stableOnOpenHumanProfile(userId);
+                        }
+                      : undefined
+                  }
+                  onOpenTrace={
+                    openCursorPopover.details.actorKind === "user"
+                      ? undefined
+                      : () => {
+                          const inst = cursorInstancesById.get(openCursorPopover.details.instanceId);
+                          stableOnOpenAgentTrace({
+                            id: openCursorPopover.details.instanceId,
+                            instanceId: openCursorPopover.details.instanceId,
+                            instanceIds: [openCursorPopover.details.instanceId],
+                            exactInstanceIds: [openCursorPopover.details.instanceId],
+                            instanceScoped: true,
+                            channelId: channel?.id,
+                            name: openCursorPopover.details.name,
+                            status: inst?.status,
+                            goal: inst?.goal,
+                            face: openCursorPopover.details.face,
+                          });
+                        }
+                  }
+                  onMention={
+                    openCursorPopover.details.actorKind !== "user" && onComposeMention
+                      ? () => onComposeMention(`@${openCursorPopover.details.name}`)
+                      : undefined
+                  }
                   onInterrupt={
-                    onInterruptAgentInstance
+                    openCursorPopover.details.actorKind !== "user" && onInterruptAgentInstance
                       ? () => onInterruptAgentInstance(
                           openCursorPopover.details.name,
                           openCursorPopover.details.instanceId,
@@ -4892,7 +4985,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                       : undefined
                   }
                   onHandoff={
-                    onHandoffCursorInstance
+                    openCursorPopover.details.actorKind !== "user" && onHandoffCursorInstance
                       ? (successorAgent) => onHandoffCursorInstance(
                           openCursorPopover.details.instanceId,
                           openCursorPopover.details.name,

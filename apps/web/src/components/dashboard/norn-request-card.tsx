@@ -458,7 +458,7 @@ export function NornRequestCard({
                     data-cursor-actor-key={actorKey}
                     data-working-cursor-flag="true"
                     onClick={cursor.onClick}
-                    className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold text-white shadow-none transition-opacity hover:opacity-90"
+                    className="max-md:hidden! inline-flex max-w-[220px] items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold text-white shadow-none transition-opacity hover:opacity-90"
                     style={{ backgroundColor: cursor.color }}
                     title={cursor.verbText ? `${cursor.label} · ${cursor.verbText}` : cursor.label}
                   >
