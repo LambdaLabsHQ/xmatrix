@@ -1,4 +1,9 @@
-import { postgresDatabase as database, connectionString, integration } from "./postgres-database.fixture.mjs";
+import {
+  postgresDatabase as database,
+  connectionString,
+  integration,
+  integrationAuthority,
+} from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
 
 import { Client } from "pg";
@@ -382,6 +387,31 @@ integration("every support read is shown: one note an hour that counts its reads
     });
   });
 
+integration("pendingForChannel executes its placed single_read CTE through PgAuthorityDatabase (XMATRIX-HUB-GD)",
+  async () => {
+    await withCrossSpaceFixture(async ({ ids, repository, proof }) => {
+      const { grant } = await repository.request({
+        requestId: crypto.randomUUID(),
+        proof,
+        channelId: ids.debug,
+        scope: "channel",
+        reason: "placed single_read smoke",
+      });
+      const live = new PostgresCrossSpaceReadRepository(integrationAuthority());
+      const listed = await live.pendingForChannel({
+        requestId: crypto.randomUUID(),
+        channelId: ids.source,
+        viewerUserId: ids.owner,
+      });
+      assert.deepEqual(listed.map((item) => item.id), [grant.id]);
+      await assert.rejects(() => live.pendingForChannel({
+        requestId: crypto.randomUUID(),
+        channelId: ids.secret,
+        viewerUserId: ids.owner,
+      }), code("channel_not_found"));
+    });
+  });
+
 /** A live Run working in the support conversation a handoff opened. */
 async function supportRun(client, ids, channelId) {
   const instanceId = `${channelId}:1`;
@@ -409,9 +439,18 @@ async function crossSpaceFixture(client) {
   const ids = await fixture(client, `csr-${crypto.randomUUID()}`);
   // The Run executes under its Space Agent Registration, which this file does not exercise.
   const real = database(client);
-  const db = { ...real, transaction: (context, callback) => real.transaction(context, (tx) => callback({
-    query: async (query) => registeredRunRows(query, { runId: ids.run, spaceId: ids.home, ownerUserId: ids.owner })
-      ?? tx.query(query) })) };
+  const wrapDb = (target) => ({
+    ...target,
+    openSession: () => {
+      const session = target.openSession();
+      return { ...wrapDb(session), close: () => session.close() };
+    },
+    transaction: (context, callback) => target.transaction(context, (tx) => callback({
+      query: async (query) => registeredRunRows(query, { runId: ids.run, spaceId: ids.home, ownerUserId: ids.owner })
+        ?? tx.query(query),
+    })),
+  });
+  const db = wrapDb(real);
   return { ids, database: db, repository: new PostgresCrossSpaceReadRepository(db), proof: proofOf(ids) };
 }
 

@@ -8,13 +8,15 @@ import { crossSpaceGrantDecide, crossSpaceGrantEffectiveStatus, sha256Hex } from
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
-import { requireChannelCapability } from "./channel-capability-policy.js";
+import { channelCapabilityCte, requireAuthorizedChannel, requireChannelCapability } from "./channel-capability-policy.js";
 import { commandFields } from "./command-fields.js";
 import { PostgresEntitySpaceDirectory } from "./entity-directory.js";
 import {
   PostgresChannelSpaceDirectory,
   PostgresSpacePlacementDirectory,
 } from "./placement.js";
+import { singleReadStatements } from "./single-read-statements.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 /**
  * Cross-Space read grants (docs/cross-space-read-grants.md).
@@ -107,25 +109,47 @@ export async function removeOldTerminalGrants(tx: DatabaseTransaction, spaceId: 
 export class PostgresCrossSpaceReadRepository {
   private readonly channels: PostgresChannelSpaceDirectory;
   private readonly entities: PostgresEntitySpaceDirectory;
-  private readonly placements: PostgresSpacePlacementDirectory;
 
   constructor(private readonly database: AuthorityDatabase) {
     if (database.cacheMode !== "disabled") throw new CrossSpaceReadError(
       "cached_authority_forbidden", 500, "Cross-Space read authority requires uncached PostgreSQL");
-    this.placements = new PostgresSpacePlacementDirectory(database);
     this.channels = new PostgresChannelSpaceDirectory(database);
     this.entities = new PostgresEntitySpaceDirectory(database);
   }
 
-  /** One transaction on the shard that holds `spaceId`, while it is not moving. */
-  protected async inSpace<T>(requestId: string, operation: string, spaceId: string,
-    work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
-    const placement = await this.placements.resolveWritable(
+  private async spacePlacement(database: AuthorityDatabase, requestId: string, operation: string, spaceId: string) {
+    const placement = await new PostgresSpacePlacementDirectory(database).resolveWritable(
       { requestId, operation: `${operation}.placement` }, spaceId, () => new CrossSpaceReadError(
         "space_placement_unavailable", 503, "Space placement is unavailable", true),
       () => new CrossSpaceReadError("space_not_found", 404, "Space not found"));
-    return this.database.transaction({ requestId, operation, placement: { spaceId,
-      shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, work);
+    return { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch };
+  }
+
+  /**
+   * One database-only transaction on the shard that holds `spaceId`, while it
+   * is not moving. Replays once on a fresh checkout if the connection drops or
+   * a lock times out before COMMIT; COMMIT uncertainty is never replayed.
+   */
+  protected async inSpace<T>(requestId: string, operation: string, spaceId: string,
+    work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    const placement = await this.spacePlacement(this.database, requestId, operation, spaceId);
+    return retryTransactionBeforeCommit(this.database, { requestId, operation, placement }, work);
+  }
+
+  /**
+   * Lock-free reads on the shard that holds `spaceId`. Each statement runs as
+   * an implicit `single_read` with its own placement fence and one bounded
+   * replay on a dropped connection or opening 53300, skipping BEGIN/COMMIT.
+   */
+  protected async inSpaceRead<T>(requestId: string, operation: string, spaceId: string,
+    work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    const session = this.database.openSession();
+    try {
+      const placement = await this.spacePlacement(session, requestId, operation, spaceId);
+      return await work(singleReadStatements(session, { requestId, operation, placement }));
+    } finally {
+      await session.close();
+    }
   }
 
   /** The target Channel's Space, or not found; never an existence oracle. */
@@ -146,7 +170,7 @@ export class PostgresCrossSpaceReadRepository {
     const route = await this.entities.resolve({ requestId, operation: "cross-space-read.run.locate" }, "run", runId);
     if (!route || route.spaceId !== proof.spaceId) throw new CrossSpaceReadError(
       "agent_run_forbidden", 403, "Credentials do not match a live Run");
-    return this.inSpace(requestId, "cross-space-read.run.prove", route.spaceId, async (tx) => {
+    return this.inSpaceRead(requestId, "cross-space-read.run.prove", route.spaceId, async (tx) => {
       const run = (await tx.query<QueryResultRow>({ name: "cross_space_read_run_v2", text: `SELECT
           r.owner_user_id,r.channel_id,r.status,r.metadata_json,i.instance_id,
           COALESCE(registration.display_name,r.metadata_json->>'agentName') AS agent_name
@@ -166,7 +190,7 @@ export class PostgresCrossSpaceReadRepository {
         throw new CrossSpaceReadError("agent_run_forbidden", 403, "Credentials do not match a live Run");
       }
       await requireRunRegistrationAccess(tx, { runId, channelId: proof.channelId,
-        phase: run.status === "starting" ? "admission" : "continuation",
+        phase: run.status === "starting" ? "admission" : "continuation", lock: "none",
         error: (code, status) => new CrossSpaceReadError(code, status, "Registration no longer authorizes this Run") });
       return { ownerUserId: String(run.owner_user_id),
         agentName: run.agent_name ? String(run.agent_name).slice(0, 200) : null,
@@ -275,12 +299,39 @@ export class PostgresCrossSpaceReadRepository {
     const channelId = text(input.channelId, "channelId");
     const viewerUserId = text(input.viewerUserId, "viewerUserId");
     const spaceId = await this.channelSpace(requestId, channelId);
-    const candidates = await this.inSpace(requestId, "cross-space-read.notice.list", spaceId, async (tx) => {
-      await this.requireOwnerRead(tx, spaceId, channelId, viewerUserId);
-      return tx.query<QueryResultRow>({ name: "cross_space_read_notice_list_v1", text: `SELECT grant_id,grant_space_id
-        FROM data.cross_space_read_notices WHERE space_id=$1 AND channel_id=$2 AND owner_user_id=$3
-          AND expires_at>$4 ORDER BY requested_at DESC,grant_id LIMIT ${PENDING_LIST_LIMIT}`,
-      values: [spaceId, channelId, viewerUserId, new Date().toISOString()], maxRows: PENDING_LIST_LIMIT });
+    const candidates = await this.inSpaceRead(requestId, "cross-space-read.notice.list", spaceId, async (tx) => {
+      const rows = await tx.query<QueryResultRow & {
+        channel_authorized: boolean;
+        notice_rows: QueryResultRow[];
+      }>({
+        name: "cross_space_read_notice_list_v2",
+        text: `WITH req_input AS (
+            SELECT $1::text AS space_id, $2::text AS channel_id,
+              'user'::text AS principal_kind, $3::text AS principal_id
+          ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "req_input" })},
+          notices AS (
+            SELECT grant_id,grant_space_id,requested_at
+            FROM data.cross_space_read_notices
+            WHERE EXISTS (SELECT 1 FROM authorized_channel)
+              AND space_id=$1 AND channel_id=$2 AND owner_user_id=$3 AND expires_at>$4
+            ORDER BY requested_at DESC,grant_id
+            LIMIT ${PENDING_LIST_LIMIT}
+          )
+          SELECT
+            EXISTS (SELECT 1 FROM authorized_channel) AS channel_authorized,
+            COALESCE(
+              (SELECT jsonb_agg(
+                jsonb_build_object('grant_id', grant_id, 'grant_space_id', grant_space_id)
+                ORDER BY requested_at DESC, grant_id
+              ) FROM notices),
+              '[]'::jsonb
+            ) AS notice_rows`,
+        values: [spaceId, channelId, viewerUserId, new Date().toISOString()],
+        maxRows: 1,
+      });
+      requireAuthorizedChannel(rows[0]?.channel_authorized,
+        () => new CrossSpaceReadError("channel_not_found", 404, "Channel not found"));
+      return Array.isArray(rows[0]?.notice_rows) ? rows[0].notice_rows : [];
     });
     const grants: CrossSpaceReadGrant[] = [];
     for (const candidate of candidates) {
@@ -314,7 +365,7 @@ export class PostgresCrossSpaceReadRepository {
     const grantId = text(input.grantId, "grantId");
     const principal = input.principal;
     if (principal.kind === "agent") await this.proveRun(requestId, principal.proof);
-    return this.inSpace(requestId, "cross-space-read.read", spaceId, async (tx) => {
+    return this.inSpaceRead(requestId, "cross-space-read.read", spaceId, async (tx) => {
       const row = (await tx.query<QueryResultRow>({ name: "cross_space_read_get_v1", text: `SELECT
           ${GRANT_COLUMNS} FROM data.cross_space_read_grants WHERE space_id=$1 AND grant_id=$2 LIMIT 1`,
       values: [spaceId, grantId], maxRows: 1 }))[0];
