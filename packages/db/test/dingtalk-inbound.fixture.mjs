@@ -48,11 +48,13 @@ export async function inboundFixture(run) {
     await run({ client,database,sql,app,identity,key,spaces,selection,scope,verifierDigest,installs,companies,consent,inbox,
       request,time,message,visible,parent,inbound,accept,current,finish });
   } finally {
-    await sql("DELETE FROM data.app_dingtalk_inbound_receipts WHERE app_identity=$1",[identity]);
-    for (const table of ["app_dingtalk_company_fences","app_dingtalk_company_visibility"])
-      await sql(`DELETE FROM data.${table} WHERE app_identity=$1`,[identity]);
-    for (const table of ["app_connector_connections","space_members","space_deletions"])
-      await sql(`DELETE FROM data.${table} WHERE space_id=ANY($1::text[])`,[spaces]);
+    await Promise.all([
+      sql("DELETE FROM data.app_dingtalk_inbound_receipts WHERE app_identity=$1",[identity]),
+      ...["app_dingtalk_company_fences","app_dingtalk_company_visibility"].map((table) =>
+        sql(`DELETE FROM data.${table} WHERE app_identity=$1`,[identity])),
+      ...["app_connector_connections","space_members","space_deletions"].map((table) =>
+        sql(`DELETE FROM data.${table} WHERE space_id=ANY($1::text[])`,[spaces])),
+    ]);
     await database.close?.(); await client.end();
   }
 }

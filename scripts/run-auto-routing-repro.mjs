@@ -120,11 +120,68 @@ let hubContentCachePlanFile = "";
 const shouldPrebundle = hubSuiteFiles
   && process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY;
+const billingTestFile = "packages/billing-official/test/official-billing-postgres.test.mjs";
+const crossDbDbTestFile = "packages/db/test/dingtalk-crossdb-postgres.test.mjs";
+const crossDbHubTestFile = "packages/hub/test/connector-dingtalk-crossdb.test.mjs";
+const crossDbTestFiles = [crossDbDbTestFile, crossDbHubTestFile];
+const rawSeededDir = process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR || "";
+const seededDir = rawSeededDir.startsWith("~/") ? join(os.homedir(), rawSeededDir.slice(2)) : rawSeededDir;
+const saveSeed = Boolean(seededDir) && process.env.XMATRIX_TEST_POSTGRES_SAVE_SEED === "1";
+const hasSeededCluster = Boolean(seededDir) && existsSync(join(seededDir, "PG_VERSION"));
+let effectiveSeededDir = hasSeededCluster ? seededDir : "";
+let dbSuite = null;
+let pkgCachePlan = null;
+let parallelToRun = [];
+let serialToRun = [];
+let runBillingOfficial = false;
+let runCrossClusterDb = false;
+let runCrossClusterHub = false;
+let runCrossCluster = false;
+let hubPackagesAllCached = false;
+if (hubSuitePackages) {
+  dbSuite = postgresSuitePlan();
+  const allPackagePgFiles = [
+    ...dbSuite.parallel,
+    ...dbSuite.serial,
+    billingTestFile,
+    ...crossDbTestFiles,
+  ];
+  pkgCachePlan = partitionCachedTests({
+    rootDir: root,
+    scope: "hub-packages",
+    files: allPackagePgFiles,
+    extraFiles: [
+      "scripts/run-auto-routing-repro.mjs",
+      "packages/db/scripts/package-tests.mjs",
+      "packages/db/scripts/test-dingtalk-crossdb.mjs",
+    ],
+    forcePostgres: true,
+  });
+  const uncachedSet = new Set(pkgCachePlan.uncachedFiles.map((file) => file.replaceAll("\\", "/")));
+  parallelToRun = pkgCachePlan.enabled
+    ? dbSuite.parallel.filter((file) => uncachedSet.has(file.replaceAll("\\", "/")))
+    : dbSuite.parallel;
+  serialToRun = pkgCachePlan.enabled
+    ? dbSuite.serial.filter((file) => uncachedSet.has(file.replaceAll("\\", "/")))
+    : dbSuite.serial;
+  runBillingOfficial = !pkgCachePlan.enabled || uncachedSet.has(billingTestFile);
+  runCrossClusterDb = !pkgCachePlan.enabled || uncachedSet.has(crossDbDbTestFile);
+  runCrossClusterHub = !pkgCachePlan.enabled || uncachedSet.has(crossDbHubTestFile);
+  runCrossCluster = runCrossClusterDb || runCrossClusterHub;
+  hubPackagesAllCached = pkgCachePlan.enabled && pkgCachePlan.uncachedFiles.length === 0;
+  if (pkgCachePlan.enabled) {
+    console.log(
+      `[hub-packages] content cache: ${pkgCachePlan.cachedFiles.length}/${allPackagePgFiles.length} unchanged, `
+      + `${pkgCachePlan.uncachedFiles.length} to run`,
+    );
+  }
+}
+const skipBootstrapForCachedPackages = hubSuitePackages && !hubSuiteFiles && hubPackagesAllCached && !saveSeed;
 try {
   // Overlap workspace package builds (and Hub test worker prebundling once
   // those dist artifacts are ready) with PostgreSQL bootstrap and migration
   // so fresh CI runners never pay both setups serially.
-  buildAndPrebundlePromise = (async () => {
+  buildAndPrebundlePromise = skipBootstrapForCachedPackages ? Promise.resolve() : (async () => {
     const buildResult = await spawnBuffered("pnpm", [
       "exec", "turbo", "run", "build", "--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official",
       "--output-logs=new-only", ...turboCacheArgs(),
@@ -167,11 +224,7 @@ try {
     }
   })();
 
-  const setupPostgresPromise = (async () => {
-    const rawSeededDir = process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR || "";
-    const seededDir = rawSeededDir.startsWith("~/") ? join(os.homedir(), rawSeededDir.slice(2)) : rawSeededDir;
-    const saveSeed = Boolean(seededDir) && process.env.XMATRIX_TEST_POSTGRES_SAVE_SEED === "1";
-    const hasSeededCluster = Boolean(seededDir) && existsSync(join(seededDir, "PG_VERSION"));
+  const setupPostgresPromise = skipBootstrapForCachedPackages ? Promise.resolve() : (async () => {
     const pgStartArgs = ["-D", data, "-l", join(directory, "postgres.log"),
       "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
       "-w", "start"];
@@ -209,14 +262,21 @@ try {
     if (needsWorkerTemplate || saveSeed) {
       await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", workerTemplate]);
     }
-    if (saveSeed) {
-      // Cleanly checkpoint and copy PGDATA before any test writes to it so
-      // subsequent CI runs restore a pre-migrated PG 17 cluster in <1s.
+    // Cleanly checkpoint and copy PGDATA before any test writes to it:
+    // - when saveSeed is enabled, persist it to the CI seed cache directory;
+    // - on a seed-cache miss in hub-packages (e.g. PRs adding migrations),
+    //   also hand a local snapshot to test-dingtalk-crossdb.mjs so it clones
+    //   the freshly migrated cluster instead of re-running 2x initdb + migrate.
+    const snapshotDir = saveSeed
+      ? seededDir
+      : (hubSuitePackages && runCrossCluster ? join(directory, "pg-seeded") : "");
+    if (snapshotDir) {
       await runAsync("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
       started = false;
-      rmSync(seededDir, { recursive: true, force: true });
-      mkdirSync(seededDir, { recursive: true, mode: 0o700 });
-      await runAsync("cp", ["-a", `${data}/.`, `${seededDir}/`]);
+      rmSync(snapshotDir, { recursive: true, force: true });
+      mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+      await runAsync("cp", ["-a", `${data}/.`, `${snapshotDir}/`]);
+      effectiveSeededDir = snapshotDir;
       await runAsync("pg_ctl", pgStartArgs);
       started = true;
     }
@@ -244,55 +304,26 @@ try {
   // clusters (never touching `routing_repro`), so overlap it with the shared
   // cluster's parallel/serial suites to keep `hub (static)` off the critical path.
   if (hubSuitePackages) {
-    const dbSuite = postgresSuitePlan();
-    const billingTestFile = "packages/billing-official/test/official-billing-postgres.test.mjs";
-    const crossDbTestFiles = [
-      "packages/db/test/dingtalk-crossdb-postgres.test.mjs",
-      "packages/hub/test/connector-dingtalk-crossdb.test.mjs",
-    ];
-    const allPackagePgFiles = [
-      ...dbSuite.parallel,
-      ...dbSuite.serial,
-      billingTestFile,
-      ...crossDbTestFiles,
-    ];
-    const pkgCachePlan = partitionCachedTests({
-      rootDir: root,
-      scope: "hub-packages",
-      files: allPackagePgFiles,
-      extraFiles: [
-        "scripts/run-auto-routing-repro.mjs",
-        "packages/db/scripts/package-tests.mjs",
-        "packages/db/scripts/test-dingtalk-crossdb.mjs",
-      ],
-      forcePostgres: true,
-    });
-    const uncachedSet = new Set(pkgCachePlan.uncachedFiles.map((file) => file.replaceAll("\\", "/")));
-    const parallelToRun = pkgCachePlan.enabled
-      ? dbSuite.parallel.filter((file) => uncachedSet.has(file.replaceAll("\\", "/")))
-      : dbSuite.parallel;
-    const serialToRun = pkgCachePlan.enabled
-      ? dbSuite.serial.filter((file) => uncachedSet.has(file.replaceAll("\\", "/")))
-      : dbSuite.serial;
-    const runBillingOfficial = !pkgCachePlan.enabled || uncachedSet.has(billingTestFile);
-    const runCrossCluster = !pkgCachePlan.enabled || crossDbTestFiles.some((file) => uncachedSet.has(file));
-    if (pkgCachePlan.enabled) {
-      console.log(
-        `[hub-packages] content cache: ${pkgCachePlan.cachedFiles.length}/${allPackagePgFiles.length} unchanged, `
-        + `${pkgCachePlan.uncachedFiles.length} to run`,
-      );
-    }
     if (pkgCachePlan.uncachedFiles.length > 0) {
+      const cpuCount = os.availableParallelism?.() || 4;
+      const crossClusterEnv = {
+        ...packagePostgresEnv,
+        ...(effectiveSeededDir ? { XMATRIX_TEST_POSTGRES_SEEDED_DIR: effectiveSeededDir } : {}),
+        XMATRIX_DINGTALK_CROSSDB_RUN_DB: runCrossClusterDb ? "1" : "0",
+        XMATRIX_DINGTALK_CROSSDB_RUN_HUB: runCrossClusterHub ? "1" : "0",
+        ...(runCrossClusterDb && effectiveSeededDir && cpuCount <= 4 && parallelToRun.length <= 24
+          ? { XMATRIX_DINGTALK_CROSSDB_PAIRS: "2" }
+          : {}),
+      };
       const dbCrossClusterPromise = runCrossCluster
         ? spawnBuffered(
-            "pnpm",
-            ["--filter", "@xmatrix/db", "run", "test:postgres"],
-            packagePostgresEnv,
+            "node",
+            ["packages/db/scripts/test-dingtalk-crossdb.mjs"],
+            crossClusterEnv,
           )
         : Promise.resolve({ status: 0, output: "" });
       let primaryError = null;
       try {
-        const cpuCount = os.availableParallelism?.() || 4;
         const dbConcurrency = Math.min(
           parallelToRun.length,
           cpuCount <= 4 ? 5 : Math.min(10, cpuCount),
@@ -303,13 +334,13 @@ try {
         // of piling onto one 73s tail lane while another finishes in 34s.
         const dbFileWeights = new Map([
           ["client-postgres.test.mjs", 23],
-          ["release-migrations-postgres.test.mjs", 20],
-          ["migration-index-drift-postgres.test.mjs", 17],
-          ["drop-automations-migration-postgres.test.mjs", 15],
+          ["migration-index-drift-postgres.test.mjs", 15],
           ["dingtalk-inbound-postgres.test.mjs", 15],
           ["agent-registration-launch-postgres.test.mjs", 14],
           ["space-secret-postgres.test.mjs", 11],
+          ["release-migrations-postgres.test.mjs", 10],
           ["machine-control-lock-postgres.test.mjs", 10],
+          ["drop-automations-migration-postgres.test.mjs", 9],
           ["account-deletion-postgres.test.mjs", 9],
           ["app-credential-postgres.test.mjs", 7],
           ["legacy-hostname-retirement-postgres.test.mjs", 7],

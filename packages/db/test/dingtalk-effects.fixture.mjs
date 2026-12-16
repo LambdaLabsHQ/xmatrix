@@ -10,17 +10,19 @@ export async function effectFixture(run, constructors={}) {
     f.applicationName='dt-effects:'+spaceId;
     f.database=createAuthorityDatabase({connectionString,shardId:'shard-0',applicationName:f.applicationName,statementTimeoutMs:5000,transactionTimeoutMs:10000,lockTimeoutMs:2000});
     f.inbox=new (constructors.PostgresDingTalkInboundInboxRepository??PostgresDingTalkInboundInboxRepository)(f.database,f.key);
-    await f.sql(`INSERT INTO data.spaces(space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
-      VALUES($1,'owner','Effect test',$1,1,'{}',now(),now())`,[spaceId]);
-    await f.sql(`INSERT INTO data.space_control_heads(space_id,commit_sequence,updated_at) VALUES($1,0,now())`,[spaceId]);
-    await f.sql(`INSERT INTO control.space_placement(space_id,shard_id,placement_epoch,state,plan_class,created_at,updated_at)
-      VALUES($1,'shard-0',1,'active','test',now(),now())`,[spaceId]);
-    await f.sql(`INSERT INTO data.space_members(space_id,user_id,role,version,created_at,updated_at)
-      VALUES($1,'target','member',1,now(),now())`,[spaceId]);
-    await f.sql(`INSERT INTO data.channels(channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
-      VALUES($1,$2,'Effect test',$1,'closed',$1,1,'{}',now(),now())`,[channelId,spaceId]);
-    await f.sql(`INSERT INTO data.channel_access(space_id,channel_id,subject_kind,subject_id,grant_version,created_at,updated_at)
-      VALUES($1,$2,'user','target',1,now(),now())`,[spaceId,channelId]);
+    await Promise.all([
+      f.sql(`INSERT INTO data.spaces(space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
+        VALUES($1,'owner','Effect test',$1,1,'{}',now(),now())`,[spaceId]),
+      f.sql(`INSERT INTO data.space_control_heads(space_id,commit_sequence,updated_at) VALUES($1,0,now())`,[spaceId]),
+      f.sql(`INSERT INTO control.space_placement(space_id,shard_id,placement_epoch,state,plan_class,created_at,updated_at)
+        VALUES($1,'shard-0',1,'active','test',now(),now())`,[spaceId]),
+      f.sql(`INSERT INTO data.space_members(space_id,user_id,role,version,created_at,updated_at)
+        VALUES($1,'target','member',1,now(),now())`,[spaceId]),
+      f.sql(`INSERT INTO data.channels(channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+        VALUES($1,$2,'Effect test',$1,'closed',$1,1,'{}',now(),now())`,[channelId,spaceId]),
+      f.sql(`INSERT INTO data.channel_access(space_id,channel_id,subject_kind,subject_id,grant_version,created_at,updated_at)
+        VALUES($1,$2,'user','target',1,now(),now())`,[spaceId,channelId]),
+    ]);
     await f.inbound();await f.accept(await f.message());const [job]=await f.inbox.claim(f.request());
     const source=await f.current(job);
     await f.sql(`INSERT INTO data.app_source_relations(relation_id,connection_id,space_id,channel_id,source_kind,source_ref,
@@ -45,12 +47,13 @@ export async function effectFixture(run, constructors={}) {
     };
     try { await run({ ...f,spaceId,channelId,relationId,job,source,cap,destination,messages,appendInput }); }
     finally {
-      for (const table of ['app_source_relations','message_sequence_reservations','message_mutations','message_attention','message_attention_revisions','messages','idempotency_keys','outbox','channel_content_counters','channel_message_sequences','channel_access','space_control_heads','channels']) {
-        await f.sql(`DELETE FROM data.${table} WHERE space_id=$1`,[spaceId]);
-      }
-      await f.sql("DELETE FROM control.scoped_control_command_replays WHERE scope_kind='space' AND scope_id=$1",[spaceId]);
-      await f.sql('DELETE FROM control.space_placement WHERE space_id=$1',[spaceId]);
-      await f.sql('DELETE FROM data.spaces WHERE space_id=$1',[spaceId]);
+      const cleanupTables = ['app_source_relations','message_sequence_reservations','message_mutations','message_attention','message_attention_revisions','messages','idempotency_keys','outbox','channel_content_counters','channel_message_sequences','channel_access','space_control_heads','channels'];
+      await Promise.all([
+        ...cleanupTables.map((table) => f.sql(`DELETE FROM data.${table} WHERE space_id=$1`,[spaceId])),
+        f.sql("DELETE FROM control.scoped_control_command_replays WHERE scope_kind='space' AND scope_id=$1",[spaceId]),
+        f.sql('DELETE FROM control.space_placement WHERE space_id=$1',[spaceId]),
+        f.sql('DELETE FROM data.spaces WHERE space_id=$1',[spaceId]),
+      ]);
       await f.database.close?.();
     }
   });

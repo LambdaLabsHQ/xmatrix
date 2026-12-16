@@ -244,14 +244,20 @@ do not validate the Hub's message coordination and authority fixtures. In the
 Hub suite (`scripts/run-auto-routing-repro.mjs`), `packages/db/scripts/package-tests.mjs`
 auto-discovers PostgreSQL-gated test files under `packages/db/test` instead of
 maintaining a manual list, so newly added database integration tests run in
-`hub (static)` automatically (serializing the few fixtures that reset shared
+`hub (packages)` automatically (serializing the few fixtures that reset shared
 tables, and running `packages/billing-official` and the two-cluster DingTalk
-suite once via workspace `test:postgres`). After applying migrations once at
+suite selectively per uncached file via `packages/db/scripts/test-dingtalk-crossdb.mjs`,
+reusing a local pre-migrated cluster snapshot on seed-cache misses so migration
+PRs never run `initdb` and the full migration sequence three times). After
+applying migrations once at
 cluster startup, the runner snapshots a clean unseeded template database
 (`XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE`) so `isolatedPostgres()` clones fresh
 isolated databases under a PostgreSQL advisory lock in tens of milliseconds
 instead of re-running the full migration sequence per test (while `migrate: false`
-and `migrationFixture()` still exercise `migrate.mjs` directly). The throwaway
+and `migrationFixture()` still exercise `migrate.mjs` directly). When every
+`hub-packages` test hits the content-addressed pass cache and no seed snapshot
+needs saving, the runner skips PostgreSQL bootstrap and Turbo build altogether.
+The throwaway
 test clusters in `scripts/run-auto-routing-repro.mjs` and
 `packages/db/scripts/test-dingtalk-crossdb.mjs` start in non-durable mode
 (`initdb --no-sync` with `fsync=off`, `synchronous_commit=off`, and
