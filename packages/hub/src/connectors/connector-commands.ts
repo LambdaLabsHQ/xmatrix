@@ -392,7 +392,7 @@ function xActionPreview(actionId: string, prepared: Record<string, string>): Rec
     return {
       account,
       title: prepared.title ?? "",
-      ...(prepared.imageCount ? { images: prepared.imageCount } : {}),
+      ...(prepared.mediaCount ? { media: prepared.mediaCount } : prepared.imageCount ? { images: prepared.imageCount } : {}),
       markdown: clipPreview(prepared.markdown, 1_000),
     };
   }
