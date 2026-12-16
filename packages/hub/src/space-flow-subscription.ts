@@ -16,6 +16,7 @@ import {
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
 import { POSTGRES_AUTHORITY_TIMEOUTS, postgresAuthorityShardId } from "./postgres-authority-http";
+import { wakeRestingInstances } from "./registration-launch-dispatch";
 import type { Env } from "./types";
 
 export interface SpaceFlowCatalogEvent {
@@ -33,6 +34,7 @@ export interface SpaceFlowAgentSignalDelivery {
   channelId: string;
   messageId: string;
   spaceId: string;
+  requestId: string;
   at: string;
   body: string;
   metadata: Record<string, unknown>;
@@ -118,40 +120,62 @@ function formatInvisibleSpaceFlowSnapshotBody(items: readonly SpaceFlowFeedItem[
   return `${header}\n${body}\n\n${guidance}`;
 }
 
-async function deliverInvisibleSpaceFlowSignal(
+const RESTING_WAKE_CATCHUP_HINT =
+  "（你刚从休眠中被后台实时推送唤醒，如有需要可顺手用 `xmatrix channels` 扫一眼休眠期间活跃的公开 Flow 摘要并补齐过期状态。）";
+
+export async function deliverInvisibleSpaceFlowSignal(
   env: Env,
   input: SpaceFlowAgentSignalDelivery,
+  dependencies: {
+    readLiveAudience?: (channelId: string) => Promise<{ instanceOwnerUserIds: string[] }>;
+    deliverLive?: typeof deliverChannelMessage;
+    wakeResting?: typeof wakeRestingInstances;
+  } = {},
 ): Promise<{ wokenInstanceIds: string[] }> {
-  const audience = await withPostgresMessageRequestScope(env, (scope) =>
-    postgresMessageLiveAudience(env, input.channelId, scope),
-  );
-  if (audience.instanceOwnerUserIds.length === 0) {
-    return { wokenInstanceIds: [] };
+  const audience = dependencies.readLiveAudience
+    ? await dependencies.readLiveAudience(input.channelId)
+    : await withPostgresMessageRequestScope(env, (scope) =>
+      postgresMessageLiveAudience(env, input.channelId, scope),
+    );
+  if (audience.instanceOwnerUserIds.length > 0) {
+    const deliverLive = dependencies.deliverLive ?? deliverChannelMessage;
+    const delivery = await deliverLive(
+      env,
+      {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        sequence: 1,
+        deliveryKind: "update",
+        entityVersion: nextSignalEntityVersion(),
+        sentAt: input.at,
+        editedAt: input.at,
+        body: input.body,
+        from: { ...SPACE_FLOW_SYSTEM_SENDER },
+        metadata: input.metadata,
+        wakeAllLiveAgents: true,
+      },
+      {
+        // Invisible background trigger: deliver ONLY to live Agent instances,
+        // never to Human WebSockets and never persisted in `data.messages`.
+        recipientUserIds: [],
+        recipientNotifications: [],
+        instanceOwnerUserIds: audience.instanceOwnerUserIds,
+      },
+    );
+    if (delivery.wokenInstanceIds.length > 0) {
+      return { wokenInstanceIds: delivery.wokenInstanceIds };
+    }
   }
-  const delivery = await deliverChannelMessage(
-    env,
-    {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      sequence: 1,
-      deliveryKind: "update",
-      entityVersion: nextSignalEntityVersion(),
-      sentAt: input.at,
-      editedAt: input.at,
-      body: input.body,
-      from: { ...SPACE_FLOW_SYSTEM_SENDER },
-      metadata: input.metadata,
-      wakeAllLiveAgents: true,
-    },
-    {
-      // Invisible background trigger: deliver ONLY to live Agent instances,
-      // never to Human WebSockets and never persisted in `data.messages`.
-      recipientUserIds: [],
-      recipientNotifications: [],
-      instanceOwnerUserIds: audience.instanceOwnerUserIds,
-    },
-  );
-  return { wokenInstanceIds: delivery.wokenInstanceIds };
+  const wakeResting = dependencies.wakeResting ?? wakeRestingInstances;
+  const wakeKey = `space-flows:${input.channelId}:${input.requestId}`.slice(0, 160);
+  const resumed = await wakeResting(env, {
+    commandId: `space-flows-wake:${input.channelId}:${input.requestId}`.slice(0, 200),
+    channelId: input.channelId,
+    sourceMessageId: input.messageId,
+    wakeKey,
+    prompt: `${input.body}\n\n${RESTING_WAKE_CATCHUP_HINT}`,
+  });
+  return { wokenInstanceIds: resumed.woken.map((entry) => entry.instanceId) };
 }
 
 /**
@@ -234,6 +258,7 @@ export async function fanoutSpaceFlowCatalogEvent(
       const result = await sendSpaceFlowSignal(deliver, env, {
         channelId: subscriber.channelId,
         spaceId: event.spaceId,
+        requestId: input.requestId,
         at: event.at,
         body,
         metadata: factOutcome.appMetadata,
@@ -301,6 +326,7 @@ export async function notifySubscribedSpaceFlowSnapshot(
   return sendSpaceFlowSignal(deliver, env, {
     channelId: input.channelId,
     spaceId: input.spaceId,
+    requestId: input.commandId,
     at: input.at,
     body: formatInvisibleSpaceFlowSnapshotBody(initialItems, input.at),
     metadata: factOutcome.appMetadata,
