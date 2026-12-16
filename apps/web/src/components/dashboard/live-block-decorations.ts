@@ -133,8 +133,10 @@ export function liveBlockPictureRowDecorations(): Plugin {
  * Builds ProseMirror decorations for landed invocation spans: hides the raw
  * Markdown span with `.page-reference-source` (already styled for
  * `.app-live-block-editor` in `page-document.css`) and portals the shared
- * `InteractionSegmentView` right at `span.to` (`side: -1`) so a caret resting
- * at `span.to` sits cleanly after the visible chip.
+ * `InteractionSegmentView` just before its hidden source. ProseMirror marks
+ * widgets at the start of a mutated text node dirty, even with a stable key.
+ * Keep the source between the widget and the prose being typed after it.
+ * Positive side leaves the caret at `from` before the chip.
  */
 export function buildLiveBlockInvocationDecorations(
   spans: readonly LiveBlockInvocationSpan[],
@@ -146,12 +148,24 @@ export function buildLiveBlockInvocationDecorations(
     decorations.push(Decoration.inline(span.from, span.to, { class: "page-reference-source" }));
     decorations.push(
       Decoration.widget(
-        span.to,
+        span.from,
         () => {
           const element = document.createElement("span");
           element.className = "live-block-invocation-widget inline";
           element.contentEditable = "false";
           element.dataset.liveInvocationWidget = "true";
+          // Remember the layout this widget opened with. A chip already showing
+          // its routing details should keep them when the author clicks to edit.
+          const { segment } = span;
+          if (segment.presentationRef === "launch.v1" && segment.boundOrdinal === undefined
+            && !segment.launch && !segment.rejection && !segment.reused) {
+            // Reserve the stage width and defer only the auto-filled choices until blur.
+            element.classList.add(
+              "[[data-live-block-focused]_&_.app-mention-invocation-status]:min-w-[8.75em]",
+              "[[data-live-block-focused]_&_.app-mention-invocation-status]:justify-center",
+              "[[data-live-block-focused]_&_.app-summon-fill]:hidden",
+            );
+          }
           // Opening/clicking the invocation popover leaves the editor's selection
           // outside the raw mention span so ProseMirror does not collapse the chip.
           element.addEventListener("mousedown", (event) => event.preventDefault());
@@ -159,7 +173,7 @@ export function buildLiveBlockInvocationDecorations(
           return element;
         },
         {
-          side: -1,
+          side: 1,
           ignoreSelection: true,
           stopEvent: () => true,
           marks: [],
