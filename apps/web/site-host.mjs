@@ -119,10 +119,14 @@ export function legacyPushServiceWorkerCleanup(url, env) {
 export function siteOriginRedirect(url, env) {
   const context = secondaryHostContext(env);
   if (!context || !context.secondaryHosts.has(url.host) || isSitePath(url.pathname)) return null;
-  const destination = new URL(`${url.pathname}${url.search}`, context.appOrigin);
+  const normalizedPath = `/${url.pathname.replace(/^[/\\]+/u, "")}`;
+  const destination = new URL(context.appOrigin.href);
+  destination.pathname = normalizedPath;
+  destination.search = url.search;
+  if (destination.origin !== context.appOrigin.origin) return null;
   if (
     context.legacyHosts.has(url.host)
-    && LEGACY_HINT_PATH.test(url.pathname)
+    && LEGACY_HINT_PATH.test(normalizedPath)
     && !destination.searchParams.has(LEGACY_HOST_QUERY_PARAM)
   ) {
     destination.searchParams.set(LEGACY_HOST_QUERY_PARAM, url.host);
