@@ -80,6 +80,7 @@ import {
   type MovedChildTransition,
 } from "./message-move.js";
 
+import { editMutationPayload } from "./message-edited-since.js";
 import {
   runMessageEditRowUpdate,
   runMessageTombstoneRowUpdate,
@@ -1531,19 +1532,6 @@ function activeMessagePlacement(spaceId: string, placement: SpacePlacement): Spa
     throw new MessageAuthorityError("space_placement_unavailable", 503, "Space placement is unavailable", true);
   }
   return placement;
-}
-
-function editMutationPayload(
-  recordDigest: string, bodyHash: string,
-  input: { wakeMentionScope?: string | null; nextBody?: string | null },
-) {
-  return {
-    recordDigest,
-    wakeMentionScope: input.wakeMentionScope ?? null,
-    ...(typeof input.wakeMentionScope === "string" && typeof input.nextBody === "string"
-      ? { wakeBody: input.nextBody, wakeBodyHash: bodyHash }
-      : {}),
-  };
 }
 
 export class PostgresMessageRepository {

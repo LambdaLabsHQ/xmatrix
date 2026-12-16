@@ -16,6 +16,20 @@ import { checkedStoredIso } from "./stored-values.js";
 const DEFAULT_EDITED_SINCE_LIMIT = 20;
 const MAX_EDITED_SINCE_LIMIT = 50;
 
+/** Serialize the replay evidence consumed below for single and multi-block edits. */
+export function editMutationPayload(
+  recordDigest: string, bodyHash: string,
+  input: { wakeMentionScope?: string | null; nextBody?: string | null },
+) {
+  return {
+    recordDigest,
+    wakeMentionScope: input.wakeMentionScope ?? null,
+    ...(typeof input.wakeMentionScope === "string" && typeof input.nextBody === "string"
+      ? { wakeBody: input.nextBody, wakeBodyHash: bodyHash }
+      : {}),
+  };
+}
+
 export interface ChannelEditedMessagesSinceInput {
   requestId: string;
   spaceId: string;
