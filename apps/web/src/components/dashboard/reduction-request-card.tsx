@@ -76,8 +76,8 @@ export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment
   const cardLeft = resolved.cardLeft > 0 ? resolved.cardLeft : 0;
   return {
     className: resolved.showPointer
-      ? "relative mt-1.5 mb-2 w-full max-w-[28rem] min-w-0 p-3"
-      : "relative my-2 w-full max-w-[28rem] min-w-0 p-3",
+      ? "relative mt-1.5 mb-2 w-full max-w-[28rem] min-w-0 px-3.5 py-3"
+      : "relative my-2 w-full max-w-[28rem] min-w-0 px-3.5 py-3",
     style: cardLeft > 0
       ? { marginLeft: `${cardLeft}px`, maxWidth: `min(28rem, calc(100% - ${cardLeft}px))` }
       : undefined,
@@ -430,7 +430,7 @@ function InlineCommentEntryBody({
     <CollapsibleCommentBody
       contentKey={entry.body}
       cursors={cursorNodes}
-      className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]"
+      className="mt-1.5 text-[13.5px] leading-[1.6] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.6] [&_.rich-message_p:not(:first-child)]:mt-1.5 [&_.rich-message_ul:not(:first-child)]:mt-1.5 [&_.rich-message_ul]:pl-[1.25em] [&_.rich-message_ol:not(:first-child)]:mt-1.5 [&_.rich-message_ol]:pl-[1.45em] [&_.rich-message_li+li]:mt-1 [&_.rich-message_li_ul]:mt-1 [&_.rich-message_li_ol]:mt-1 [&_.rich-message_blockquote:not(:first-child)]:mt-1.5 [&_.rich-message_pre:not(:first-child)]:mt-1.5"
     >
       {renderBody && effectiveBody !== undefined
         ? (effectiveBody ? renderBody(effectiveBody) : null)
@@ -602,15 +602,11 @@ export function InlineCommentThreadCard({
     }
   }
 
+  const hasTopToolbar = threadWindow.collapsibleCount > 0 || threadWindow.visibleEntries.length === 0;
+
   const entryList = (
-    <div className="min-w-0 flex-1 space-y-2.5 break-words [overflow-wrap:anywhere]">
-      <CommentThreadFoldToggle
-        expanded={threadWindow.expanded}
-        hiddenCount={threadWindow.hiddenCount}
-        collapsibleCount={threadWindow.collapsibleCount}
-        onToggle={() => threadWindow.setExpanded((prev) => !prev)}
-      />
-      {threadWindow.visibleEntries.map((entry) => {
+    <div className="min-w-0 space-y-2.5 break-words [overflow-wrap:anywhere]">
+      {threadWindow.visibleEntries.map((entry, index) => {
         const entryCursors = (entry.messageId ? entryCursorsByKey.get(entry.messageId) : undefined)
           ?? entryCursorsByKey.get(entry.id);
         const inlinePlaces = collectInlineCommentAttachmentPlaces(entry.body, entry.attachments?.length ?? 0);
@@ -633,18 +629,22 @@ export function InlineCommentThreadCard({
               );
             }
           : null;
+        const showInlineActions = index === 0 && !hasTopToolbar && Boolean(actionControls);
         return (
           <div
             key={entry.id}
             data-comment-entry-id={entry.messageId ?? entry.id}
             data-comment-entry-status={entry.sendStatus}
-            className="min-w-0"
+            className={index > 0 ? "min-w-0 border-t border-foreground/[0.06] pt-2.5" : "min-w-0"}
           >
-            <div className="flex items-center gap-1.5">
-              <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
-              {entry.sendStatus === "pending" && (
-                <span className="text-[11px] text-muted-foreground">发送中…</span>
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
+                {entry.sendStatus === "pending" && (
+                  <span className="shrink-0 text-[11px] text-muted-foreground">发送中…</span>
+                )}
+              </div>
+              {showInlineActions ? actionControls : null}
             </div>
             <MessagePicturesContext.Provider value={drawPicture}>
               <InlineCommentEntryBody
@@ -656,7 +656,7 @@ export function InlineCommentThreadCard({
               />
             </MessagePicturesContext.Provider>
             {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
-              <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 pl-[26px] text-[11.5px]">
+              <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
                 <span className={statusInkClass("alert")}>
                   {entry.sendError || (entry.sendStatus === "unconfirmed" ? "发送结果未确认" : "发送失败")}
                 </span>
@@ -681,7 +681,7 @@ export function InlineCommentThreadCard({
               </div>
             )}
             {footerAttachments.length > 0 && (
-              <div className="mt-1.5 flex flex-wrap gap-1.5 pl-[26px]">
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {footerAttachments.map((attachment) => {
                   const originKey = commentAttachmentOriginKey(entry.id, attachment.id);
                   return (
@@ -722,15 +722,32 @@ export function InlineCommentThreadCard({
       className={chrome.className}
     >
       {chrome.pointerNode}
-      <div className="flex items-start justify-between gap-2.5">
-        {entryList}
-        {actionControls}
-      </div>
+      {hasTopToolbar && (
+        <div
+          data-comment-header-bar="true"
+          className={
+            threadWindow.visibleEntries.length > 0
+              ? "mb-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-foreground/[0.07] pb-2"
+              : "flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
+          }
+        >
+          <div className="min-w-0">
+            <CommentThreadFoldToggle
+              expanded={threadWindow.expanded}
+              hiddenCount={threadWindow.hiddenCount}
+              collapsibleCount={threadWindow.collapsibleCount}
+              onToggle={() => threadWindow.setExpanded((prev) => !prev)}
+            />
+          </div>
+          {actionControls}
+        </div>
+      )}
+      {entryList}
 
       {threadFooterCursors.length > 0 && (
         <div
           data-comment-cursors={commentId}
-          className="mt-2 flex flex-wrap items-center gap-1.5 pl-[26px]"
+          className="mt-2 flex flex-wrap items-center gap-1.5"
         >
           {threadFooterCursors.map((cursor) =>
             renderPlacedCommentCursor(cursor, commentId, {
@@ -748,7 +765,7 @@ export function InlineCommentThreadCard({
       )}
 
       {canEdit && onReply && (
-        <div className="mt-2.5 border-t border-border/50 pt-2">
+        <div className="mt-2.5 border-t border-foreground/[0.08] pt-2">
           <PendingCommentAttachmentsStrip
             attachments={paste.attachments}
             uploadingCount={paste.uploadingCount}
