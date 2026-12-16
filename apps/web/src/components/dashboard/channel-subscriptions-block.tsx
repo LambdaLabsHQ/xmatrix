@@ -361,8 +361,8 @@ export function ChannelSubscriptionsBlock({
                   </p>
                   <p className="text-[11px] leading-snug text-muted-foreground">
                     {spaceFlowSubscribed
-                      ? "Live updates for open Flows in this Space"
-                      : "Push open Flow creations and summary updates here"}
+                      ? "Active agents here receive updates from other open Flows"
+                      : "Send updates from open Flows to active agents here"}
                   </p>
                 </div>
                 {onToggleSpaceFlows ? (
