@@ -5,6 +5,7 @@ import { Check } from "lucide-react";
 import {
   CenteredDialogShell, DialogButton, DialogPanelFooter, DialogPanelHeader,
 } from "@/components/dashboard/centered-dialog-shell";
+import { actionClass } from "@/components/ui/action-tone";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { pageChildren, type PageSummary } from "@/lib/pages/page-client";
 import { pagePath, pathLabel } from "@/lib/pages/page-path";
@@ -68,9 +69,9 @@ export function PageMoveDialog({ spaceId, token, page, pages, admin, onClose, on
       <div className="min-h-0 max-h-[42dvh] overflow-y-auto overscroll-contain px-3 pb-3 text-sm">
         {matches.map(({ parentPageId, label }) => (
           <button key={parentPageId ?? ""} type="button" aria-pressed={chosen === parentPageId} disabled={busy}
-            className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-foreground/[0.06] aria-pressed:bg-foreground/[0.08]"
+            className={actionClass({ variant: "quiet", size: "lg" }, "min-h-fit w-full text-left whitespace-normal aria-pressed:bg-muted")}
             onClick={() => setChosen(parentPageId)}>
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
+            <span className="min-w-0 flex-1 py-2 [overflow-wrap:anywhere]">{label}</span>
             {chosen === parentPageId && <Check aria-hidden="true" className="size-4 shrink-0" />}
           </button>
         ))}
