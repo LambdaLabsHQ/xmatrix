@@ -562,24 +562,23 @@ test.describe("mobile narrow live work row", () => {
       },
     });
 
-    // On mobile 390px, live work renders ONLY the pure caret in prose (floating pill hidden)
-    // and places the collaborator's flat avatar in the fixed-X right column aligned to the caret.
+    // On mobile 390px, a short line end renders the inline nameplate right beside the caret
+    // without overlapping prose or duplicating an avatar in the right rail.
     await expect(page.locator(".app-work-fold")).toHaveCount(0);
     await expect(page.locator('button[data-action="trace"], button[data-action="stop"]')).toHaveCount(0);
     const hostRow = page.locator('[id="message:pre-2"]');
     const flag = hostRow.locator('[data-working-cursor-flag="true"]');
     await expect(hostRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
-    await expect(flag).toBeHidden();
+    await expect(flag).toBeVisible();
     await expect(hostRow).not.toContainText(/edited\s+\d/i);
     await expect(hostRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
     const railAvatar = page.getByTestId("mobile-cursor-rail").locator(`[data-mobile-cursor-rail-actor="agent:${inst.id}"]`);
-    await expect(railAvatar).toBeVisible();
-    await expect(railAvatar.locator(".identity-avatar")).toHaveCount(1);
+    await expect(railAvatar).toHaveCount(0);
     const overflowX = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     expect(overflowX).toBe(false);
 
-    // Tapping the right-rail avatar unfolds the existing warm-paper CursorInstancePopover with paper ear,
+    // Tapping the inline nameplate unfolds the existing warm-paper CursorInstancePopover with
     // live steps, Trace, and Stop.
     send({
       type: "instance_live",
@@ -590,10 +589,9 @@ test.describe("mobile narrow live work row", () => {
       state: "thinking",
       workMessageId,
     });
-    await railAvatar.tap();
+    await flag.tap();
     const popover = page.getByTestId("cursor-instance-popover");
     await expect(popover).toBeVisible();
-    await expect(page.getByTestId("cursor-popover-paper-ear")).toBeVisible();
     await expect(popover.getByTestId("cursor-popover-work-steps")).toBeVisible();
     await expect(popover.getByRole("button", { name: "Trace" })).toBeVisible();
     await expect(popover.getByRole("button", { name: "Stop" })).toBeVisible();

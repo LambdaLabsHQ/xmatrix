@@ -281,7 +281,7 @@ export function LivePagePreview({ width, padding }: { width?: string; padding?: 
       if (!activity) return [];
       const actorKey = `${writer.kind}:${writer.actorId}`;
       const measured = mobileCaretPositions.get(actorKey);
-      if (!measured) return [];
+      if (!measured || measured.inlined) return [];
       const active = activity === "writing" || activity === "editing" || activity === "thinking";
       return [{
         actorKey,
@@ -340,6 +340,7 @@ export function LivePagePreview({ width, padding }: { width?: string; padding?: 
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <article
             ref={setArticleEl}
+            data-mobile-cursor-rail={isMobileViewport ? "true" : undefined}
             className="app-page-article min-h-0 min-w-0 flex-1 overflow-hidden p-[var(--site-live-page-padding,1.75rem_3rem_3rem)]"
             style={padding ? { "--site-live-page-padding": padding } as CSSProperties : undefined}
           >
