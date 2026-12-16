@@ -254,6 +254,14 @@ function measureCaretLineTextRight(
 ): number {
   const yMid = caretY + caretHeight / 2;
   let maxRight = caretX;
+  const recordRect = (r: DOMRect) => {
+    if (r.width <= 0 || r.height <= 0) return;
+    const top = r.top / scaleY;
+    const bottom = r.bottom / scaleY;
+    if (yMid >= top - 2 && yMid <= bottom + 2) {
+      maxRight = Math.max(maxRight, r.right / scaleX);
+    }
+  };
   const range = block.ownerDocument.createRange();
   const walk = (parent: Node) => {
     for (let child = parent.firstChild; child; child = child.nextSibling) {
@@ -267,23 +275,11 @@ function measureCaretLineTextRight(
           walk(child);
           continue;
         }
-        const r = child.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          const top = r.top / scaleY;
-          const bottom = r.bottom / scaleY;
-          if (yMid >= top - 2 && yMid <= bottom + 2) {
-            maxRight = Math.max(maxRight, r.right / scaleX);
-          }
-        }
+        recordRect(child.getBoundingClientRect());
       } else if (child.nodeType === Node.TEXT_NODE && child.nodeValue && child.nodeValue.length > 0) {
         range.selectNodeContents(child);
         for (const r of Array.from(range.getClientRects())) {
-          if (r.width <= 0 || r.height <= 0) continue;
-          const top = r.top / scaleY;
-          const bottom = r.bottom / scaleY;
-          if (yMid >= top - 2 && yMid <= bottom + 2) {
-            maxRight = Math.max(maxRight, r.right / scaleX);
-          }
+          recordRect(r);
         }
       }
     }

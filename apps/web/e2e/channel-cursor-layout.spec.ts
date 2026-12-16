@@ -313,27 +313,15 @@ test.describe("Desktop editing with a collaborator", () => {
       return { lines: lines.length, x: last.right - 48, y: last.top + 2 };
     });
     expect(point.lines).toBeGreaterThan(1);
-    const clearOfText = () => flag.evaluate(el => {
-      const p = el.closest("p")!;
-      const range = document.createRange();
-      range.selectNodeContents(p.firstChild!);
-      const lines = range.getClientRects();
-      const last = lines[lines.length - 1]!;
-      const prev = lines[lines.length - 2]!;
-      const box = el.getBoundingClientRect();
-      return {
-        rightOfLineInk: box.left >= last.right,
-        clearOfPrevLine: box.top >= prev.bottom - 1,
-        insideViewport: box.right <= window.innerWidth,
-        expandedNameplate: !el.hasAttribute("data-margin-avatar") && box.width >= 72,
-      };
+    const readWrappedFlags = () => measureWrappedFlagsClearance(flags);
+    const expectExpanded = () => expect.poll(readWrappedFlags).toEqual({
+      allRightOfLineInk: true,
+      allClearOfPrevLine: true,
+      allInsideViewport: true,
+      allExpandedNameplate: true,
+      disjoint: true,
     });
-    await expect.poll(clearOfText).toEqual({
-      rightOfLineInk: true,
-      clearOfPrevLine: true,
-      insideViewport: true,
-      expandedNameplate: true,
-    });
+    await expectExpanded();
     await page.mouse.click(point.x, point.y);
     await expect(row.locator('[data-live-block-editor="edit"]')).toBeFocused();
     await expect(page.getByTestId("cursor-instance-popover")).toHaveCount(0);
@@ -341,12 +329,7 @@ test.describe("Desktop editing with a collaborator", () => {
     await expect(row.locator("[data-local-human-cursor-flag]")).toBeHidden();
     await page.keyboard.insertText("调整");
     await expect(paragraph).toContainText("调整");
-    await expect.poll(clearOfText).toEqual({
-      rightOfLineInk: true,
-      clearOfPrevLine: true,
-      insideViewport: true,
-      expandedNameplate: true,
-    });
+    await expectExpanded();
 
     const peer = space.agents[1]!.instances[0]!;
     send({
@@ -357,19 +340,10 @@ test.describe("Desktop editing with a collaborator", () => {
       },
     });
     await expect(flags).toHaveCount(2);
-    await expect.poll(() => flags.evaluateAll(els => {
-      const p = els[0]!.closest("p")!;
-      const range = document.createRange();
-      range.selectNodeContents(p.firstChild!);
-      const lines = range.getClientRects();
-      const last = lines[lines.length - 1]!;
-      const [a, b] = els.map(el => el.getBoundingClientRect()).sort((x, y) => x.top - y.top || x.left - y.left);
-      if (!a || !b) return false;
-      const disjoint = b.top >= a.bottom - 0.5 || b.left >= a.right + 4;
-      return a.left >= last.right && b.left >= last.right
-        && a.right <= window.innerWidth && b.right <= window.innerWidth
-        && disjoint;
-    })).toBe(true);
+    await expect.poll(async () => {
+      const m = await readWrappedFlags();
+      return m.allRightOfLineInk && m.allInsideViewport && m.disjoint;
+    }).toBe(true);
     await flag.click();
     await expect(page.getByTestId("cursor-instance-popover")).toBeVisible();
   });
@@ -402,29 +376,49 @@ test.describe("Desktop editing with a collaborator", () => {
       },
     });
     await expect(flags).toHaveCount(2);
-    await expect.poll(() => flags.evaluateAll(els => {
-      const p = els[0]!.closest("p")!;
-      const range = document.createRange();
-      range.selectNodeContents(p.firstChild!);
-      const lines = range.getClientRects();
-      const last = lines[lines.length - 1]!;
-      const prev = lines[lines.length - 2]!;
-      const items = els.map((el) => ({
-        rect: el.getBoundingClientRect(),
-        avatar: el.hasAttribute("data-margin-avatar"),
-      })).sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
-      const [a, b] = items;
-      if (!a || !b) return false;
-      const disjoint = b.rect.left >= a.rect.right + 4 || b.rect.top >= a.rect.bottom - 0.5;
-      return !a.avatar && !b.avatar
-        && a.rect.left >= last.right && b.rect.left >= last.right
-        && a.rect.top >= prev.bottom - 1 && b.rect.top >= prev.bottom - 1
-        && a.rect.right <= window.innerWidth && b.rect.right <= window.innerWidth
-        && a.rect.width >= 72 && b.rect.width >= 72
-        && disjoint;
-    })).toBe(true);
-    if (process.env.CAPTURE_DESKTOP_PROOF) {
-      await page.screenshot({ path: process.env.CAPTURE_DESKTOP_PROOF });
-    }
+    await expect.poll(() => measureWrappedFlagsClearance(flags)).toEqual({
+      allRightOfLineInk: true,
+      allClearOfPrevLine: true,
+      allInsideViewport: true,
+      allExpandedNameplate: true,
+      disjoint: true,
+    });
   });
 });
+
+async function measureWrappedFlagsClearance(flags: import("@playwright/test").Locator) {
+  return flags.evaluateAll((els) => {
+    const p = els[0]?.closest("p");
+    if (!p?.firstChild) {
+      return {
+        allRightOfLineInk: false,
+        allClearOfPrevLine: false,
+        allInsideViewport: false,
+        allExpandedNameplate: false,
+        disjoint: false,
+      };
+    }
+    const range = document.createRange();
+    range.selectNodeContents(p.firstChild);
+    const lines = range.getClientRects();
+    const last = lines[lines.length - 1]!;
+    const prev = lines[lines.length - 2]!;
+    const items = els.map((el) => ({
+      rect: el.getBoundingClientRect(),
+      avatar: el.hasAttribute("data-margin-avatar"),
+    })).sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
+    let disjoint = true;
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i - 1]!.rect;
+      const b = items[i]!.rect;
+      if (b.left < a.right + 4 && b.top < a.bottom - 0.5) disjoint = false;
+    }
+    return {
+      allRightOfLineInk: items.every((i) => i.rect.left >= last.right),
+      allClearOfPrevLine: items.every((i) => i.rect.top >= prev.bottom - 1),
+      allInsideViewport: items.every((i) => i.rect.right <= window.innerWidth),
+      allExpandedNameplate: items.every((i) => !i.avatar && i.rect.width >= 72),
+      disjoint,
+    };
+  });
+}
