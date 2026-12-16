@@ -1,0 +1,1 @@
+- Packaged Chrome extension builds matching this release are now submitted automatically to the Chrome Web Store after stable Web deployment, bringing the Chrome Web Store listing up to date with the current web sign-in and side-panel experience.
