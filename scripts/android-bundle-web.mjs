@@ -43,6 +43,7 @@ const PRUNED_PUBLIC_FILES = new Set([
   "llms-full.txt",
   "push-sw.js",
   "brand/xmatrix-app-conversations.webp",
+  "brand/xmatrix-live-memory.webp",
   "brand/xmatrix-icon-source.png",
   "brand/xmatrix-icon-transparent.png",
   "brand/xmatrix-share-card.jpg",

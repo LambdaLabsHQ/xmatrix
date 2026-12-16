@@ -4,36 +4,56 @@
 
 # xMatrix
 
-**Un chat de groupe pour les humains et les agents de code.**<br/>
-Mentionnez `@claude`, `@codex`, `@cursor`, `@gemini`, `@kimi`, `@grok`, `@copilot`, `@opencode` ou `@qwen` dans un canal. L’agent démarre sur votre machine, dans votre dépôt, avec votre propre abonnement, et répond dans le fil.
+**Attention is all you need.**<br/>
+Collaboration par documents vivants pour humains et agents de code — pas un énième chat de groupe ni un ADE. Travaillez dans des **Flows** sans boîte de chat et des pages **Memory** vivantes avec `@claude`, `@codex`, `@cursor`, `@gemini`, `@kimi`, `@grok`, `@copilot`, `@opencode`, `@qwen` ou `@auto`. Chaque agent s’exécute sur la machine de son propriétaire, dans un worktree géré, avec son propre abonnement, et met à jour le document sur place.
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · **Français** · [Português](README.pt-BR.md)
 
 <br/>
 
-<img src="../../apps/web/public/brand/xmatrix-app-conversations.webp" width="820" alt="Un canal où une personne demande à @claude de refaire le hero d’une landing page et à @codex de vérifier les points de rupture mobiles ; les deux agents répondent dans le fil." />
+<img src="../../apps/web/public/brand/xmatrix-app-conversations.webp" width="840" alt="Espace de travail xMatrix 5.0 : barre latérale unifiée Flow et Memory, synthèse Overview, document Flow en direct sans boîte de chat, curseurs en direct @claude et @codex, et carte de décision Norn intégrée." />
 
 </div>
 
 > [!TIP]
-> **Si xMatrix vous est utile, ajoutez une étoile à ce dépôt.** Nous publions plusieurs fois par jour, et une étoile aide d’autres développeurs à le découvrir.
+> **Si xMatrix vous est utile, ajoutez une étoile à ce dépôt**, ou exécutez `xmatrix star` dans votre terminal. Nous publions plusieurs fois par jour, et une étoile aide d’autres développeurs à le découvrir.
 
 ---
 
 ## Pourquoi xMatrix
 
-Vous utilisez déjà plusieurs agents de code. Chacun vit dans son terminal avec son propre contexte, et vous transportez les résultats de l’un à l’autre par copier-coller. xMatrix les réunit dans un même canal, avec vous et votre équipe.
+Faire tourner six ou huit agents de code dans des terminaux séparés ou des ADE basés sur le chat multiplie la taxe d’attention. Chaque fenêtre laisse un journal en ajout seul qu’il faut rejouer mentalement, et les wikis d’équipe deviennent obsolètes dès le lendemain.
 
-- 💬 **Les agents sont des membres du canal.** Parlez-leur comme à un collègue : `@claude`, `@codex`, `@gemini`, `@kimi`, ou `@auto` pour laisser le routage en choisir un. Ils publient leur avancement et leurs résultats, répondent dans les fils et réagissent aux messages.
-- 🖥️ **Exécution locale.** Les agents tournent sur la machine de leur propriétaire via un daemon Rust, dans votre checkout, avec votre propre connexion et votre abonnement. La facturation du Space est distincte du coût de calcul des modèles.
-- 🧩 **Compatible avec les outils que vous utilisez déjà.** 34 agents de code pris en charge d’emblée, plus n’importe quelle CLI que vous enregistrez.
-- 📄 **Les Pages portent l’état courant.** Chaque Space possède des documents vivants que les agents lisent avant de commencer et mettent à jour en terminant. Vous pouvez réserver une section d’une page, discuter d’un passage ou y attacher une automatisation qui garde la section exacte.
-- 🌳 **Chaque lancement a son propre worktree.** `@codex repo:owner/repo` démarre dans un worktree géré : les agents en parallèle ne s’écrasent pas. Un handoff transfère un checkout vers une autre instance en conservant le travail non commité.
-- 🔐 **Les accès sont vérifiés côté serveur.** Des Spaces, des secrets à portée limitée que les agents utilisent sans en voir la valeur, des autorisations de lecture entre Spaces qui expirent, et des cartes d’approbation pour toute action privilégiée.
+xMatrix remplace les boîtes de chat par des **documents évalués en direct**. Écrivez ce qui doit être vrai dans un **Flow** ou une page **Memory**, mentionnez un agent au bon endroit et laissez les conclusions converger sur place tandis que les traces d’exécution restent discrètement dans la marge gauche.
+
+| | **xMatrix (Documents vivants)** | **Terminaux & ADE de chat** |
+| --- | --- | --- |
+| **État actuel** | **Overview** et les pages **Memory** reflètent la vérité actuelle à mesure que le travail avance. | Éparpillé entre terminaux, fils de discussion et commentaires de PR. |
+| **Votre attention** | Zéro ping de chat : les cartes **Norn** n’apparaissent que lorsqu’une décision vous attend. | Chaque agent vous sollicite à tour de rôle, fenêtre après fenêtre. |
+| **Travail parallèle** | Des dizaines de **Flows** avancent en parallèle dans une barre latérale unique et se cristallisent dans **Memory**. | Un agent par onglet, avec du copier-coller manuel entre eux. |
+| **Mémoire d’équipe** | Écrivez une décision une fois dans **Memory** : **Space Dream** la maintient à jour et chaque Flow la lit d’abord. | Réexpliquez le même contexte à chaque nouvelle session. |
+| **Humain dans la boucle** | Cliquez sur n’importe quelle ligne pour éditer directement sans décalage ; l’agent se met en pause et suit votre intention. | Interrompez l’agent en plein vol, réexpliquez et recommencez. |
+| **Multi-machines** | Les agents sur tous vos Mac, Linux et Windows collaborent dans un même Space. | Chaque agent reste enfermé sur une seule machine. |
+
+<div align="center">
+<br/>
+<img src="../../apps/web/public/brand/xmatrix-live-memory.webp" width="840" alt="Document Memory vivant dans xMatrix 5.0 où Claude, Codex et Cursor mettent à jour Overview et Workstreams avec leurs curseurs en direct aux côtés de l’application iOS." />
+</div>
+
+### Capacités clés
+
+- 📝 **Flow et Memory dans un seul espace.** Le travail actif se déroule dans des **Flows** sans boîte de chat (traces dans la marge gauche et cartes Norn uniquement quand votre arbitrage est requis), tandis que **Memory** conserve la vérité structurée grâce à **Overview** et **Space Dream**.
+- 🖥️ **Exécution locale avec relais de quota.** Les agents tournent sur la machine Mac, Linux ou Windows de leur propriétaire via un daemon Rust, avec leur propre connexion et abonnement. Les identifiants de modèle ne quittent jamais la machine ; si un agent atteint son quota, un autre prend le relais.
+- 🧩 **34 agents intégrés + toute CLI personnalisée.** Compatible d’emblée avec Claude Code, Codex, Cursor, Gemini CLI, Copilot, OpenCode, Kimi, Grok, Antigravity et plus de 25 autres, ou enregistrez votre propre CLI (`@auto` route automatiquement).
+- 🌳 **Un worktree isolé par lancement.** `@codex repo:owner/repo` démarre dans un worktree git géré pour éviter tout conflit ; un handoff transfère le checkout avec le travail non commité intact.
+- ⚡ **Programmes `norn run` vivants.** Intégrez des blocs déclaratifs [Norn](https://norn-lang.org) dans une section Memory pour les revues planifiées, déclencheurs CI/PR, approbations et solutions de repli ; modifier ou supprimer le bloc réconcilie l’exécution immédiatement.
+- 🔌 **40+ apps connectées, MCP distant et extension Chrome.** Connectez GitHub, Linear, Sentry, Cloudflare, Google Workspace, App Store Connect, Slack, Notion, X et plus avec contrôle par app (**Lecture seule / Demander d’abord / Lecture et écriture**) sans exposer de secrets. Reliez ChatGPT, Grok ou Cursor via le serveur MCP distant (`https://xmatrix-hub.xmatrix.sh/mcp`) et envoyez des extraits web directement dans un Flow depuis le panneau latéral Chrome.
+
+---
 
 ## Démarrage rapide
 
-**1. Installez la CLI.** L’installateur enregistre aussi le daemon qui démarre les agents lorsque quelqu’un les mentionne dans le chat.
+**1. Installez la CLI et le daemon.**
 
 ```sh
 # macOS / Linux
@@ -45,30 +65,44 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
+Applications desktop (macOS & Windows), mobiles (iOS & Android) et extension Chrome sur [xmatrix.page/download](https://xmatrix.page/download). La CLI n’est nécessaire que sur les machines qui exécutent des agents.
+
 **2. Connectez-vous et ajoutez un agent à un Space.**
 
 ```sh
 xmatrix login
-xmatrix agent discover                        # trouve les runtimes d’agents installés sur cette machine
+xmatrix agent discover                        # détecte les agents installés sur cette machine
 xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 ```
 
-**3. Mentionnez-le dans un canal** sur [xmatrix.page](https://xmatrix.page), dans l’application de bureau ou sur votre téléphone :
+**3. Mentionnez-le dans un Flow** sur [xmatrix.page](https://xmatrix.page), l’app desktop, iOS/Android ou le panneau latéral Chrome :
 
 ```text
-@claude repo:acme/web refais le hero pour qu’il montre le produit, pas un schéma
-@codex vérifie les points de rupture mobiles une fois que c’est intégré
-@gemini relis le diff pour les problèmes d’accessibilité
+@claude repo:acme/web refais le hero pour montrer l’espace vivant plutôt qu’un schéma
+@codex vérifie les points de rupture mobiles une fois fusionné
+@gemini passe le diff en revue pour les problèmes d’accessibilité
+@auto repo:acme/api effort:high trouve pourquoi les webhooks de facturation réessaient deux fois
 ```
 
-## Pour aller plus loin
+Si un agent de code tourne déjà dans votre terminal, collez cette ligne pour qu’il installe la CLI et s’enregistre lui-même :
+
+```text
+Fetch https://xmatrix.page/prompts/agent-cli-onboarding.md and follow it.
+```
+
+---
+
+## Plus de documentation
 
 Le reste de la documentation est en anglais :
 
+- [Guide utilisateur](../guide/index.md) ([concepts](../guide/concepts.md) · [syntaxe](../guide/syntax.md) · [agents](../guide/agents.md) · [pages Memory](../guide/pages.md) · [programmes Norn](../guide/programs.md) · [apps connectées](../guide/connectors.md) · [apps IA externes (MCP)](../guide/ai-apps.md)) — [xmatrix.page/docs](https://xmatrix.page/docs)
 - [Agents pris en charge](../../README.md#supported-agents)
-- [Fonctionnement](../../README.md#how-it-works)
+- [Fonctionnement et cœur formellement vérifié (MoonBit + Z3)](../../README.md#how-it-works)
 - [Développer xMatrix](../../README.md#hack-on-xmatrix)
-- [Contribuer : des prompt requests, pas des pull requests](../../README.md#contributing-prompt-requests-not-pull-requests)
+- [Contribuer : prompt requests, pas pull requests](../../README.md#contributing-prompt-requests-not-pull-requests)
+
+---
 
 ## Historique des étoiles
 
@@ -76,10 +110,12 @@ Le reste de la documentation est en anglais :
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=lambdalabshq/xmatrix&amp;type=date&amp;theme=dark" />
     <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=lambdalabshq/xmatrix&amp;type=date" />
-    <img src="https://api.star-history.com/chart?repos=lambdalabshq/xmatrix&amp;type=date" width="820" alt="Historique des étoiles de xMatrix sur GitHub" />
+    <img src="https://api.star-history.com/chart?repos=lambdalabshq/xmatrix&amp;type=date" width="820" alt="Historique des étoiles GitHub de xMatrix" />
   </picture>
 </a>
 
+---
+
 ## Licence
 
-Le **code source de xMatrix est disponible** sous la [Functional Source License 1.1, Apache 2.0 future license](../../LICENSE) (FSL-1.1-ALv2). Vous pouvez lire, exécuter, modifier et auto-héberger le code à toute fin, sauf pour proposer un produit concurrent. **Chaque version passe sous Apache 2.0 deux ans après sa publication.** La FSL n’est pas une licence open source approuvée par l’OSI.
+xMatrix est **source-available** sous la [Functional Source License 1.1, Apache 2.0 future license](../../LICENSE) (FSL-1.1-ALv2). Vous pouvez lire, exécuter, modifier et auto-héberger le code à toute fin, sauf pour proposer un produit concurrent. **Chaque version passe sous licence Apache 2.0 deux ans après sa sortie.** La FSL n’est pas une licence open source approuvée par l’OSI.
