@@ -10,7 +10,7 @@ import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
 import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
-import { ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
+import { CHANNEL_QUIET_MESSAGE_KIND, ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import {
   ACTIVE_RUN_STATUS_SQL,
@@ -2562,7 +2562,7 @@ export class PostgresMessageRepository {
             WHERE NOT $10 OR (${billing.accepts})
           ), activity_row AS (
             UPDATE data.channels SET
-              activity_at=GREATEST(COALESCE(activity_at,updated_at),$6::timestamptz)
+              activity_at=CASE WHEN ($5::jsonb->>'messageKind')='${CHANNEL_QUIET_MESSAGE_KIND}' THEN activity_at ELSE GREATEST(COALESCE(activity_at,updated_at),$6::timestamptz) END
             WHERE space_id=$2 AND channel_id=$11
               AND EXISTS (SELECT 1 FROM accepted)
             RETURNING channel_id

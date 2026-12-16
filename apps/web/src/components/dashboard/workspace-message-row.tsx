@@ -27,9 +27,12 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import {
+  blockFoldOf,
   browserPageOf,
   connectorReceiptFixesOf,
+  deriveDefaultBlockFoldSummary,
   eventCardOf,
+  resolveBlockFold,
   spaceFlowFeedFactOf,
   legacyConnectorEventCard,
   existingInstanceMentionScanner,
@@ -211,6 +214,7 @@ import {
 collaborativeInkRange,resolveWorkingCursorColor
 } from "./working-cursor-state";
 import { extractCoEditInsertedRanges,isPendingHumanCoEdit } from "./coedit-inline-trace";
+import { blockFoldGroupId, CollapsibleBlockFold } from "./collapsible-block-fold";
 import { SupersededBlockFold } from "./superseded-block-fold";
 import { evaluateSwipeCommentGesture } from "./swipe-comment-gesture";
 import {
@@ -719,6 +723,8 @@ export const MessageRow = memo(function MessageRow({
   stalledNoticeState,
   prReviewStates,
   renderConnectorGroup,
+  blockFoldExpanded,
+  onToggleBlockFold,
   liveEditActive = false,
   liveEditFocused = false,
   liveEditCaret,
@@ -805,6 +811,8 @@ export const MessageRow = memo(function MessageRow({
   };
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   renderConnectorGroup?: (group: TimelineItem) => ReactNode;
+  blockFoldExpanded?: boolean;
+  onToggleBlockFold?: (groupId: string) => void;
   liveEditActive?: boolean;
   liveEditFocused?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
@@ -1611,6 +1619,9 @@ export const MessageRow = memo(function MessageRow({
     baseCardBody = (
       <SpaceFlowFeedSlip
         fact={spaceFlowFeed}
+        messageId={message.messageId}
+        expanded={blockFoldExpanded}
+        onToggle={message.messageId && onToggleBlockFold ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!)) : undefined}
         onOpenInternalAppLink={onOpenInternalAppLink}
       />
     );
@@ -1690,13 +1701,21 @@ export const MessageRow = memo(function MessageRow({
     () => (!recalled && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
     [displayBody, hasCardBody, parsedReductionRequest, recalled],
   );
+  const resolvedBlockFold = useMemo(
+    () => (!recalled && !hasCardBody && !parsedReductionRequest
+      ? resolveBlockFold({ body: displayBody, metadata: message.metadata })
+      : null),
+    [displayBody, hasCardBody, message.metadata, parsedReductionRequest, recalled],
+  );
+  const isMetadataFoldedBlock = Boolean(blockFoldOf(message.metadata));
+  const isLegacySupersededFold = resolvedBlockFold?.source === "legacy_superseded_fence";
   // A comment added while editing must not unmount the editor under the user.
   const [startsWithComments] = useState(() => Boolean(openReductionAnchors?.length));
   const isAlwaysLiveSurface = Boolean(
     canCoEditBlock
     && !contextOnly
     && !parsedReductionRequest
-    && !parsedSupersededBlock
+    && !resolvedBlockFold
     // Keep reader-only affordances until explicit edit. The persistent
     // editor does not render passage splits, reference previews or media controls.
     && displayBody.length <= PLAIN_TEXT_MESSAGE_LENGTH
@@ -1962,8 +1981,8 @@ export const MessageRow = memo(function MessageRow({
     ? ""
     : parsedReductionRequest
       ? parsedReductionRequest.content
-      : parsedSupersededBlock
-        ? parsedSupersededBlock.originalBody
+      : resolvedBlockFold
+        ? resolvedBlockFold.displayBody
         : displayBody;
   const prose = useMemo<RowProseInput>(() => ({
     message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
@@ -2153,17 +2172,64 @@ export const MessageRow = memo(function MessageRow({
     </MentionReadMessageScopeProvider>
   );
   const orphanCommentId = parsedReductionRequest ? commentItemIdentity(message) : null;
+  const blockFoldToggleHandler = useMemo(
+    () => (message.messageId && onToggleBlockFold
+      ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!))
+      : undefined),
+    [message.messageId, onToggleBlockFold],
+  );
+  const isBlockFoldOpen = Boolean(resolvedBlockFold && (blockFoldExpanded || editing));
   const presentedBody = cardBody ?? (
     orphanCommentId && renderInlineCommentSlot
       ? (renderInlineCommentSlot([orphanCommentId]) ?? renderedProseContent)
-      : parsedSupersededBlock
-        ? <SupersededBlockFold parsed={parsedSupersededBlock}>{renderedProseContent}</SupersededBlockFold>
+      : resolvedBlockFold
+        ? isLegacySupersededFold && parsedSupersededBlock
+          ? (
+              <SupersededBlockFold
+                parsed={parsedSupersededBlock}
+                expanded={isBlockFoldOpen}
+                onToggle={blockFoldToggleHandler}
+              >
+                {renderedProseContent}
+              </SupersededBlockFold>
+            )
+          : (
+              <CollapsibleBlockFold
+                fold={resolvedBlockFold}
+                expanded={isBlockFoldOpen}
+                onToggle={blockFoldToggleHandler}
+              >
+                {renderedProseContent}
+              </CollapsibleBlockFold>
+            )
         : renderedProseContent
   );
+  const canToggleDefaultBlockFold = Boolean(
+    canEditMessage
+    && !hasCardBody
+    && !parsedReductionRequest
+    && !recalled
+    && !isLegacySupersededFold
+    && message.messageId,
+  );
+  const handleToggleDefaultBlockFold = useCallback(() => {
+    if (!canToggleDefaultBlockFold) return;
+    if (isMetadataFoldedBlock) {
+      void onEdit(message, message.body, { fold: null });
+      return;
+    }
+    void onEdit(message, message.body, {
+      fold: {
+        defaultCollapsed: true,
+        summary: deriveDefaultBlockFoldSummary(message.body),
+        kind: "context",
+      },
+    });
+  }, [canToggleDefaultBlockFold, isMetadataFoldedBlock, message, onEdit]);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
   const canSwipeComment = Boolean(
-    onQuickCommentBlock && !editing && !recalled && !hasCardBody && !parsedReductionRequest && !parsedSupersededBlock && message.messageId,
+    onQuickCommentBlock && !editing && !recalled && !hasCardBody && !parsedReductionRequest && (!resolvedBlockFold || isBlockFoldOpen) && message.messageId,
   );
   const handleProseTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     if (!canSwipeComment || event.touches.length !== 1) {
@@ -2332,6 +2398,8 @@ export const MessageRow = memo(function MessageRow({
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && (!editing || isAlwaysLiveSurface) ? requestEdit : undefined}
+          blockFolded={isMetadataFoldedBlock}
+          onToggleFold={canToggleDefaultBlockFold ? handleToggleDefaultBlockFold : undefined}
           onRecall={canRecallMessage ? () => onRecall(message) : undefined}
           proofLabel={proofSummary?.compactLabel}
           proofOpen={proofOpen}

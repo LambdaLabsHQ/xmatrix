@@ -11,6 +11,7 @@ import { readChannelInstances, withChannelInstanceRecords } from "./channel-agen
 import {
   channelVisibilityScope,
   CHANNEL_ACTIVITY_MESSAGE_KIND,
+  CHANNEL_QUIET_MESSAGE_KIND,
   AGENT_INSTRUCTION_MESSAGE_KINDS,
   NORN_ASK_MESSAGE_PREFIX,
   type ChannelCatalogPageFilter,
@@ -422,13 +423,14 @@ function pageChannelFilterSql(view: ChannelCatalogPageView): string {
 }
 
 /* Messages nobody needs to read: activity entries (docs/design/conversation-activity.md
-   §3.2), instructions to one Agent Instance, and the switch receipt an older Hub
-   posted before a command's answer sat on the command itself. */
-const NOT_FOR_READING_KINDS = [CHANNEL_ACTIVITY_MESSAGE_KIND, ...AGENT_INSTRUCTION_MESSAGE_KINDS,
+   §3.2), human-side quiet live sources (`xmatrix.quiet`), instructions to one Agent
+   Instance, and the switch receipt an older Hub posted before a command's answer sat on
+   the command itself. */
+const NOT_FOR_READING_KINDS = [CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND,
+  ...AGENT_INSTRUCTION_MESSAGE_KINDS, "xmatrix.system.control-switch"].map((kind) => `'${kind}'`).join(",");
+/* What a list row previews: the newest message a person reads, never an instruction or quiet live source. */
+const NOT_FOR_PREVIEW_KINDS = [CHANNEL_QUIET_MESSAGE_KIND, ...AGENT_INSTRUCTION_MESSAGE_KINDS,
   "xmatrix.system.control-switch"].map((kind) => `'${kind}'`).join(",");
-/* What a list row previews: the newest message a person reads, never an instruction. */
-const NOT_FOR_PREVIEW_KINDS = [...AGENT_INSTRUCTION_MESSAGE_KINDS, "xmatrix.system.control-switch"]
-  .map((kind) => `'${kind}'`).join(",");
 /* A question an Agent asked with a command is read on its card: its program and its end are the asker's
    alone (isNornAskProgramMessage), so they neither preview nor need reading. */
 const notNornAskSql = (alias: string): string => `${alias}.message_id NOT LIKE '${NORN_ASK_MESSAGE_PREFIX}%'

@@ -1,5 +1,7 @@
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
+import { blockFoldOf } from "./block-fold.js";
 import { channelActivityOf } from "./channel-activity.js";
+import { spaceFlowFeedFactOf } from "./space-flow-subscription.js";
 import { eventCardOf, type EventCard, type EventCardWords } from "./event-card.js";
 import { githubPullRequestFactOf } from "./github-pull-request-fact.js";
 import { githubWorkflowRunFactOf } from "./github-workflow-run-fact.js";
@@ -686,6 +688,8 @@ export function hasValidAppMessagePresentation(metadata: unknown): boolean {
   if (eventCardOf(record)) return true;
   if (githubPullRequestFactOf(record)) return true;
   if (githubWorkflowRunFactOf(record)) return true;
+  if (spaceFlowFeedFactOf(record)) return true;
+  if (blockFoldOf(record)) return true;
   if (channelActivityOf(record)) return true;
   if (record.xmatrixProvenance === "system_fact") return true;
   if (typeof record.xmatrixPrivateConnectorResultOwner === "string"

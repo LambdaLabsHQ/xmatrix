@@ -8,8 +8,15 @@
  * (blocking self-edges and mutual `space:flows` subscriber cycles).
  */
 
+import {
+  BLOCK_FOLD_METADATA_KEY,
+  BLOCK_QUIET_METADATA_KEY,
+  type BlockFold,
+} from "./block-fold.js";
+
 export const SPACE_FLOW_FEED_METADATA_KEY = "xmatrixSpaceFlowFeed" as const;
-const SPACE_FLOW_FEED_MESSAGE_PREFIX = "app:xmatrix:space-flows:" as const;
+const SPACE_FLOW_FEED_MESSAGE_PREFIX = "app:xmatrix:source:space-flows:" as const;
+const LEGACY_SPACE_FLOW_FEED_MESSAGE_PREFIX = "app:xmatrix:space-flows:" as const;
 export const SPACE_FLOW_FEED_MAX_ITEMS = 12;
 export const SPACE_FLOW_MAX_SUBSCRIBERS = 5;
 
@@ -41,6 +48,11 @@ export interface SpaceFlowFeedFact {
 
 export function spaceFlowFeedMessageId(channelId: string): string {
   return `${SPACE_FLOW_FEED_MESSAGE_PREFIX}${channelId.trim()}`;
+}
+
+/** Legacy pre-unification message id cleaned up on unsubscribe / migration. */
+export function legacySpaceFlowFeedMessageId(channelId: string): string {
+  return `${LEGACY_SPACE_FLOW_FEED_MESSAGE_PREFIX}${channelId.trim()}`;
 }
 
 function plainObject(candidate: unknown): Record<string, unknown> | undefined {
@@ -156,6 +168,39 @@ function formatSpaceFlowFeedLine(item: SpaceFlowFeedItem): string {
   return item.kind === "created" ? `${label}（新建 Flow）` : label;
 }
 
+export function spaceFlowFeedBlockFold(fact: SpaceFlowFeedFact): BlockFold {
+  const latest = fact.latest ?? fact.items[0];
+  if (!latest) {
+    return {
+      defaultCollapsed: true,
+      kind: "source",
+      summary: "Space Flows · 实时监听公开 Flow 动态（暂无更新）",
+      updatedAt: fact.updatedAt,
+    };
+  }
+  const detail = latest.summary
+    ? `${latest.name} — ${latest.summary}`
+    : latest.kind === "created"
+      ? `${latest.name}（新建）`
+      : latest.name;
+  const rawSummary = `Space Flows · ${detail}（${fact.items.length} 条动态）`;
+  const summary = compactFieldText(rawSummary, 160) ?? "Space Flows · 实时动态源";
+  return {
+    defaultCollapsed: true,
+    kind: "source",
+    summary,
+    updatedAt: fact.updatedAt,
+  };
+}
+
+function spaceFlowFeedAppMetadata(fact: SpaceFlowFeedFact): Record<string, unknown> {
+  return {
+    [SPACE_FLOW_FEED_METADATA_KEY]: fact,
+    [BLOCK_FOLD_METADATA_KEY]: spaceFlowFeedBlockFold(fact),
+    [BLOCK_QUIET_METADATA_KEY]: true,
+  };
+}
+
 export function formatSpaceFlowFeedBody(fact: SpaceFlowFeedFact): string {
   if (fact.items.length === 0) {
     return "Space Flows 实时推送已开启（监听本 Space 所有公开 Flow 的新建与摘要更新）。";
@@ -196,7 +241,7 @@ export function mergeSpaceFlowFeedFact(
     if (sameContent && previous) {
       return {
         body: formatSpaceFlowFeedBody(previous),
-        appMetadata: { [SPACE_FLOW_FEED_METADATA_KEY]: previous },
+        appMetadata: spaceFlowFeedAppMetadata(previous),
         terminal: false,
         unchanged: true,
         fact: previous,
@@ -216,7 +261,7 @@ export function mergeSpaceFlowFeedFact(
     };
     return {
       body: formatSpaceFlowFeedBody(fact),
-      appMetadata: { [SPACE_FLOW_FEED_METADATA_KEY]: fact },
+      appMetadata: spaceFlowFeedAppMetadata(fact),
       terminal: true,
       unchanged: false,
       fact,
@@ -251,8 +296,8 @@ export function mergeSpaceFlowFeedFact(
   );
   return {
     body: formatSpaceFlowFeedBody(fact),
-    appMetadata: { [SPACE_FLOW_FEED_METADATA_KEY]: fact },
-    terminal: false,
+    appMetadata: spaceFlowFeedAppMetadata(fact),
+    terminal: fact.items.length > 0 && !unchanged,
     unchanged,
     fact,
   };
