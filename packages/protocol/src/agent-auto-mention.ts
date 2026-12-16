@@ -6,7 +6,7 @@ import { CONDITION_BREAK, CONDITION_FIELDS, launchConditionWords, launchHeads } 
 import { CONDITION_DELIMITER_SOURCE, isMentionCloseBoundary } from "./mention-boundary.js";
 import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
 import { hasControlCharacter } from "./field-validation.js";
-import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
+import { CONNECTOR_MANIFESTS_BY_ID } from "./app-connector-manifests.js";
 
 export type AutoLaunchField = "repo" | "pwd" | "machine" | "model" | "effort" | "harness" | "launch" | "parameters" | "goal" | "reuse";
 export type LaunchReusePolicy = "idle" | "any";
@@ -49,8 +49,6 @@ export function machineTagSelects(tag: string, machineId: string, machineName?: 
   return !!name && name !== UNNAMED_MACHINE && tag === name;
 }
 
-const CONNECTOR_IDS: ReadonlySet<string> = new Set(APP_CONNECTOR_PROVIDER_MANIFESTS.map(manifest => manifest.id));
-
 /**
  * Detection only: legacy launch text must never become an executable fallback.
  * An app connector command whose target is `new` (`@google:create_doc:new <title>`)
@@ -58,7 +56,7 @@ const CONNECTOR_IDS: ReadonlySet<string> = new Set(APP_CONNECTOR_PROVIDER_MANIFE
  */
 export function hasRetiredAgentLaunchMention(body: string): boolean {
   const mentions = [...body.matchAll(createInstanceMentionScanner())]
-    .filter(match => !CONNECTOR_IDS.has(match[1]!.split(":")[0]!.toLowerCase())).map(match => {
+    .filter(match => !CONNECTOR_MANIFESTS_BY_ID.has(match[1]!.split(":")[0]!.toLowerCase())).map(match => {
     const text = `@${match[1]}`;
     const start = match.index! + match[0].length - text.length;
     return { start, end: start + text.length };

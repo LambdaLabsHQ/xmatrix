@@ -1,4 +1,5 @@
 import type { QueryResultRow } from "pg";
+import { SPACE_CONNECTOR } from "@xmatrix/protocol";
 import { STRIPE_NATIVE_GRANT_SQL } from "./stripe-account-routing.js";
 import { RESOURCE_PAGE_SIZE, resourcePages } from "./resource-pages.js";
 import { commandDigest as digest } from "./command-digest.js";
@@ -761,8 +762,29 @@ export class PostgresAppRepository {
     });
   }
 
+  /** The workspace supplies its own event source. No credentials, installation
+   * or admin configuration are created by a subscription. */
+  async ensureSpaceConnection(input: { requestId: string; spaceId: string; channelId: string; actorUserId: string }) {
+    const { spaceId, channelId, actorUserId } = input;
+    const connectionId = `${spaceId}:${SPACE_CONNECTOR.id}`;
+    return this.database.transaction({ requestId: input.requestId, operation: "app.space-connection" }, async tx => {
+      await connectionChannel(tx, channelId, actorUserId, spaceId, true);
+      await tx.query({ name: "app_space_connection_v1", text: `INSERT INTO data.app_connector_connections
+        (connection_id,space_id,provider_id,provider_name,status,auth_mode,scopes_json,secret_refs_json,
+         capabilities_json,channel_ids_json,created_by,search_rank_sequence,version,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,'configured',$5,'[]','[]','[]','[]',$6,$7,1,now(),now())
+        ON CONFLICT (connection_id) DO NOTHING`,
+      values: [connectionId, spaceId, SPACE_CONNECTOR.id, SPACE_CONNECTOR.name,
+        SPACE_CONNECTOR.auth.type, actorUserId, `builtin:${connectionId}`], maxRows: 0 });
+      return connectionId;
+    });
+  }
+
   /** Subscription authority, read only after authenticating the provider delivery. */
   async connectorEventRoutes(input: { requestId: string; connectionId: string; sourceRef: string;
+    /** For Channel-originated events, require a current open source in this
+     * Space and suppress loops even when the source falls beyond the route limit. */
+    originChannelId?: string;
     limit: number; oauthBinding?: { providerId: string; appClientId: string; installationId: string; credentialVersion?: number; grantGeneration?: string;
       /** Slack's own time for the event, fenced to the workspace's current claim. */ eventAt?: string };
     googleChatBinding?: { appIdentity: string; chatSpace: string; grantGeneration: string };
@@ -804,7 +826,7 @@ export class PostgresAppRepository {
           AND NOT EXISTS (SELECT 1 FROM data.app_connector_credentials v WHERE v.connection_id=c.connection_id)))`;
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.connector-event-routes" }, async (tx) => {
-      const rows = await tx.query<QueryResultRow>({ name: "app_connector_event_routes_v13", text: `SELECT
+      const rows = await tx.query<QueryResultRow>({ name: "app_connector_event_routes_v14", text: `SELECT
         r.space_id,r.channel_id,r.created_by,r.features_json,
         (SELECT s.metadata_json FROM data.spaces s WHERE s.space_id=r.space_id) AS space_metadata_json
         FROM data.app_source_relations r JOIN data.app_connector_connections c
@@ -812,6 +834,11 @@ export class PostgresAppRepository {
         JOIN data.channels channel ON channel.channel_id=r.channel_id AND channel.space_id=r.space_id
         WHERE r.connection_id=$1 AND ${LIVE_SOURCE_RELATION_SQL} AND r.source_kind='repository'
           AND lower(r.source_ref)=$2
+          AND ($17::text IS NULL OR (EXISTS (SELECT 1 FROM data.channels origin
+            WHERE origin.channel_id=$17 AND origin.space_id=r.space_id AND origin.mode='open')
+            AND NOT EXISTS (SELECT 1 FROM data.app_source_relations back
+              WHERE back.connection_id=$1 AND back.channel_id=$17 AND back.source_kind='repository'
+                AND lower(back.source_ref)=$2)))
           AND ($4::text IS NULL OR ($4='stripe' AND EXISTS (SELECT 1 FROM data.app_stripe_account_grants a
             WHERE ${STRIPE_NATIVE_GRANT_SQL} AND a.app_client_id=$5 AND a.account_id=$6 AND a.grant_generation=$8::uuid))
             OR ($4<>'stripe' AND EXISTS (SELECT 1 FROM data.app_connector_oauth_installations i
@@ -839,7 +866,7 @@ export class PostgresAppRepository {
           binding?.appClientId ?? null, binding?.installationId ?? null, binding?.credentialVersion ?? null,
           binding?.grantGeneration ?? null, chat?.appIdentity ?? null, chat?.chatSpace ?? null,
           chat?.grantGeneration ?? null, roomProvider, wecom?.appIdentity ?? null, wecom?.companyDigest ?? null, wecom?.grantGeneration ?? null,
-          binding?.eventAt === undefined ? null : iso(binding.eventAt)], maxRows: bounded ? limit + 1 : limit });
+          binding?.eventAt === undefined ? null : iso(binding.eventAt), input.originChannelId ?? null], maxRows: bounded ? limit + 1 : limit });
       if (bounded && rows.length > limit) throw new AppControlError("too_many_routes", 503,
         chat ? "Google Chat event routing exceeds its bound" : "Sentry event routing exceeds its bound", true);
       return rows.map((row) => ({ spaceId: String(row.space_id), channelId: String(row.channel_id),
@@ -856,6 +883,7 @@ export class PostgresAppRepository {
     const spaceId = text(input.spaceId, "spaceId", 300);
     const actorUserId = text(input.actorUserId, "actorUserId", 300);
     const providerId = text(input.provider.id, "provider.id", 80).toLowerCase();
+    if (providerId === SPACE_CONNECTOR.id) throw new AppControlError("invalid_app_request", 400, "Built-in connection");
     const body = object(input.body, "body");
     const at = iso(input.at);
     const requestDigest = await digest({ ...input, at: undefined });
@@ -975,6 +1003,7 @@ export class PostgresAppRepository {
     const spaceId = text(input.spaceId, "spaceId", 300);
     await requireSpace(tx, spaceId, actor.id, true);
     const providerId = text(input.providerId, "providerId", 80).toLowerCase();
+    if (providerId === SPACE_CONNECTOR.id) throw new AppControlError("invalid_app_request", 400, "Built-in connection");
     const rows = await tx.query<QueryResultRow>({ name: "app_connection_delete_lock_v1", text: `SELECT *
       FROM data.app_connector_connections WHERE space_id=$1 AND provider_id=$2 FOR UPDATE`,
     values: [spaceId, providerId], maxRows: 1 });

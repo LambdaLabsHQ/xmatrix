@@ -141,6 +141,19 @@ function googleActionConnector(input: Omit<ConnectorBase, "credentials" | "oauth
   };
 }
 
+// A native event source uses the same commands as installed connectors, but
+// does not appear in the catalog of third-party apps to connect.
+const space = eventConnector({
+  id: "space", name: "Space", kind: "docs", credentials: [],
+  description: "Follow open Flows in this Space.",
+  source: { label: "Source", description: "Open Flows", pattern: "^flows$", placeholder: "flows" },
+  features: [{ id: "updates", label: "Open Flow updates", description: "New Flows, titles and summaries" }],
+});
+export const SPACE_CONNECTOR: AppConnectorProviderManifest = {
+  ...space, builtIn: true, events: { ...space.events!, ingress: false, singleSource: "flows" },
+};
+export const SPACE_FLOW_SOURCE = `${SPACE_CONNECTOR.id}:${SPACE_CONNECTOR.events!.singleSource}`;
+
 export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
   actionConnector({
     id: "x", name: "X", kind: "chat",

@@ -1,7 +1,7 @@
 import { ControlError } from "@xmatrix/db";
 import { base64DecodeBytes } from "./relay-v2-primitives";
 import {
-  APP_CONNECTOR_PROVIDER_MANIFESTS,
+  CONNECTOR_MANIFESTS_BY_ID,
   type AppConnectorCompletionDynamicSource,
   type AppConnectorCompletionOption,
   type AppConnectorExecutionStatus,
@@ -278,10 +278,8 @@ const GITHUB_CONNECTOR_COMMENT_PAGE_LIMIT = 20;
 const GITHUB_CONNECTOR_REPOSITORY_PAGE_SIZE = 100;
 const GITHUB_CONNECTOR_REPOSITORY_PAGE_LIMIT = 10;
 
-const PROVIDERS_BY_ID = new Map(APP_CONNECTOR_PROVIDER_MANIFESTS.map((provider) => [provider.id, provider]));
-
 export function getAppConnectorProvider(providerId: string): AppConnectorProviderManifest | undefined {
-  return PROVIDERS_BY_ID.get(providerId.trim().toLowerCase() as AppConnectorProviderManifest["id"]);
+  return CONNECTOR_MANIFESTS_BY_ID.get(providerId.trim().toLowerCase());
 }
 
 /**

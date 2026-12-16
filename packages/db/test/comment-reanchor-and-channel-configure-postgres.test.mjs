@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createAuthorityDatabase } from "../dist/index.js";
+import { createAuthorityDatabase, PostgresAppRepository } from "../dist/index.js";
 import { PostgresSpaceControlRepository } from "../dist/space-control.js";
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
@@ -102,24 +102,26 @@ integration("same-Space channel_configure serializes space_control_heads via row
   assert.equal(first.entityVersion, 3);
   assert.equal(second.entityVersion, 3);
 
-  // Space Flows subscriber reads run as placed single_read and exclude deleted Channels.
-  await sql(
-    `INSERT INTO data.channels
-      (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
-     VALUES
-      ('ch-sub', $1, 'Feed', 'feed', 'open', 'pg:feed', 1,
-       '{"spaceFlowSubscription":{"enabled":true,"scope":"open","subscribedAt":"2026-12-15T19:42:00.000Z","subscribedByUserId":"owner"}}'::jsonb, $2, $2),
-      ('ch-deleted-sub', $1, 'Gone', 'gone', 'deleted', 'pg:gone', 1,
-       '{"spaceFlowSubscription":{"enabled":true,"scope":"open","subscribedAt":"2026-12-15T19:42:00.000Z","subscribedByUserId":"owner"}}'::jsonb, $2, $2)`,
-    [spaceId, now],
-  );
-  const subscribers = await repo.listSpaceFlowSubscribers({
-    requestId: randomUUID(),
-    spaceId,
-    excludeChannelId: channelId,
-    limit: 10,
+  // Space events share the connector relation and its Channel lifecycle checks.
+  const apps = new PostgresAppRepository(db);
+  await sql(`INSERT INTO data.channels
+    (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, created_at, updated_at)
+    VALUES ('ch-sub', $1, 'Feed', 'feed', 'open', 'pg:feed', 1, $2, $2),
+           ('ch-other', $1, 'Other', 'other', 'open', 'pg:other', 1, $2, $2)`, [spaceId, now]);
+  const connectionId = await apps.ensureSpaceConnection({
+    requestId: randomUUID(), channelId, spaceId, actorUserId: "owner",
   });
-  assert.deepEqual(subscribers.map((s) => s.channelId), ["ch-sub"]);
+  const sourceRef = "space:flows";
+  for (const id of ["ch-sub", "ch-other"]) {
+    await apps.command({ commandId: randomUUID(), principal: { kind: "user", id: "owner" },
+      connectionId, channelId: id, sourceKind: "repository", sourceRef, features: ["updates"] }, "put-relation");
+  }
+  const routes = originChannelId => apps.connectorEventRoutes({
+    requestId: randomUUID(), connectionId, sourceRef, originChannelId, limit: 1,
+  });
+  assert.deepEqual(await routes("ch-sub"), [], "even a subscriber outside the first route page cannot cause a cycle");
+  await sql("UPDATE data.channels SET mode='deleted' WHERE channel_id='ch-other'");
+  assert.deepEqual((await routes(channelId)).map(r => r.channelId), ["ch-sub"]);
   const recentOpen = await repo.listRecentOpenSpaceFlows({
     requestId: randomUUID(),
     spaceId,

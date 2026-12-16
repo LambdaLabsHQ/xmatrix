@@ -3,7 +3,7 @@ import { appResultRetentionNotice, CONNECTOR_RECEIPT_FIXES_KEY, CONNECTOR_RECEIP
 import { recordCommandResult } from "../command-result";
 import type { AppConnectorProviderManifest, AppConnectorRemedy, ConnectorResultVisibility } from "@xmatrix/protocol";
 import { dispatchProductMessageAppend } from "../product-message-append";
-import { appCommand, CONNECTED_APPS_NEED_MEMBER, usableAppConnections } from "../apps";
+import { appCommand, appRepository, CONNECTED_APPS_NEED_MEMBER, usableAppConnections } from "../apps";
 import { getChannel } from "../spaces";
 import type { ConnectorCommandInput } from "./provider";
 import { callingAgentOf } from "./agent-caller";
@@ -35,7 +35,7 @@ export interface CommandScope {
 
 async function channelSpace(manifest: AppConnectorProviderManifest, env: ConnectorCommandInput["env"],
   channelId: string, principal: { kind: "user"; id: string }): Promise<string> {
-  const { channel } = await getChannel(env, { channelId, principal });
+  const { channel } = await getChannel(env, { channelId, principal, includeQuota: false });
   const spaceId = record(channel).spaceId;
   if (typeof spaceId !== "string" || !spaceId) throw new Error(`${manifest.name} connector Channel has no Space`);
   return spaceId;
@@ -51,6 +51,12 @@ export async function commandScope(manifest: AppConnectorProviderManifest, input
   const listed = await usableAppConnections(input.env, { spaceId, channelId: input.channelId, actorUserId: input.actorUserId });
   if (!listed) return CONNECTED_APPS_NEED_MEMBER;
   const connection = listed.map(record).find((candidate) => candidate.providerId === manifest.id);
+  if (!connection && manifest.builtIn) {
+    const connectionId = await appRepository(input.env).ensureSpaceConnection({
+      requestId: crypto.randomUUID(), spaceId, channelId: input.channelId, actorUserId: input.actorUserId,
+    });
+    return { principal, spaceId, connectionId };
+  }
   if (!connection || connection.status !== "configured" || typeof connection.id !== "string") {
     if (connection?.status === "disconnected") return `${manifest.name} is disconnected in this Space; reconnect it in Apps → ${manifest.name}`;
     if (connection?.status === "error" && typeof connection.id === "string") {

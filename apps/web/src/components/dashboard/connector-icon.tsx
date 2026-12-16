@@ -1,6 +1,6 @@
 "use client";
 
-import { APP_CONNECTOR_PROVIDER_MANIFESTS, type SerializedAppConnectorConnection } from "@xmatrix/protocol";
+import { CONNECTOR_MANIFESTS, type SerializedAppConnectorConnection } from "@xmatrix/protocol";
 import { Bug, GitPullRequest, ListTodo, MessageSquare, PlugZap, Rocket, Siren, Webhook } from "lucide-react";
 import Image from "@/web/image";
 
@@ -30,12 +30,12 @@ const CONNECTOR_KIND_ICONS: Partial<Record<AppConnectorManifest["kind"], React.C
 
 // The same checked-in vendor assets identify Apps and their message authors.
 // Stable component identities avoid remounting subscription controls on refresh.
-const CONNECTOR_VENDOR_ICONS = new Map(APP_CONNECTOR_PROVIDER_MANIFESTS.map(provider => [provider.id,
+const CONNECTOR_VENDOR_ICONS = new Map(CONNECTOR_MANIFESTS.map(provider => [provider.id,
   function ConnectorVendorIcon({ className }: { className?: string }) {
     return <Image src={`/app-connectors/${provider.id}.svg`} alt="" width={24} height={24}
       className={cn("shrink-0 object-contain", className)} />;
   }]));
 
-export function connectorIcon(connector: AppConnectorManifest): React.ComponentType<{ className?: string }> {
+export function connectorIcon(connector: Pick<AppConnectorManifest, "id" | "kind">): React.ComponentType<{ className?: string }> {
   return CONNECTOR_VENDOR_ICONS.get(connector.id) ?? CONNECTOR_KIND_ICONS[connector.kind] ?? PlugZap;
 }

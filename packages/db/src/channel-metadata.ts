@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { channelSpaceFlowSubscription, channelSummarySource } from "@xmatrix/protocol";
+import { channelSummarySource } from "@xmatrix/protocol";
 
 type ChannelMetadata = Record<string, unknown> | undefined;
 
@@ -13,12 +13,10 @@ export function channelCreator(metadata: ChannelMetadata, fallback: string | und
 /** A Channel's topic, its summary and where that summary came from, as a serialized Channel carries them. */
 export function channelDescription(metadata: ChannelMetadata): Record<string, unknown> {
   const summarySource = typeof metadata?.summary === "string" ? channelSummarySource(metadata) : undefined;
-  const spaceFlowSubscription = channelSpaceFlowSubscription(metadata);
   return {
     ...(typeof metadata?.topic === "string" ? { topic: metadata.topic } : {}),
     ...(typeof metadata?.summary === "string" ? { summary: metadata.summary } : {}),
     ...(summarySource ? { summarySource } : {}),
-    ...(spaceFlowSubscription ? { spaceFlowSubscription } : {}),
   };
 }
 

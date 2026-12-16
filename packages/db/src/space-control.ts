@@ -7,7 +7,8 @@ import { readsOnly } from "./space-roles.js";
 import { lockTransfer, requireTransferAdmin, transferSnapshot, transferView, validateTransfer, type TransferRole, type TransferRow } from "./channel-transfer.js";
 import type { QueryResultRow } from "pg";
 import {
-  channelSpaceFlowSubscription,
+  SPACE_CONNECTOR,
+  SPACE_FLOW_SOURCE,
   channelVisibilityScope,
   ACTIVE_RUN_STATUS_SQL,
   derivePublicSlugFromTitle,
@@ -15,7 +16,6 @@ import {
   portableNameKey,
   TERMINAL_RUN_STATUS_SQL,
   sha256Hex,
-  type SpaceFlowSubscription,
 } from "@xmatrix/protocol";
 import { spaceBilling, type BillingRejection, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { assertAccountSpaceActionAdmitted, assertAccountSpaceClosureAuthorization, type AccountSpaceClosureAuthorization } from "./account-space-closure-authorization.js";
@@ -157,7 +157,6 @@ export type PostgresChannelMutation = PostgresChannelMutationBase & {
    * summary written without one keeps no source rather than an earlier one.
    */
   summaryAuthor?: AboutTaskAuthor;
-  spaceFlowSubscription?: SpaceFlowSubscription | null;
   spaceId?: string;
   moveTree?: Array<{ channelId: string; expectedVersion: number }>;
 };
@@ -603,7 +602,7 @@ function recordSummarySource(
 
 function applyChannelTopicSummaryPatch(
   metadata: Record<string, unknown>,
-  input: Pick<Extract<PostgresChannelMutation, { kind: "channel_configure" }>, "topic" | "summary" | "summaryAuthor" | "spaceFlowSubscription">,
+  input: Pick<Extract<PostgresChannelMutation, { kind: "channel_configure" }>, "topic" | "summary" | "summaryAuthor">,
   at: string,
 ): void {
   if (input.topic !== undefined) {
@@ -614,10 +613,6 @@ function applyChannelTopicSummaryPatch(
     if (input.summary === null) delete metadata.summary;
     else metadata.summary = input.summary.trim();
     recordSummarySource(metadata, input, at);
-  }
-  if (input.spaceFlowSubscription !== undefined) {
-    if (input.spaceFlowSubscription === null) delete metadata.spaceFlowSubscription;
-    else metadata.spaceFlowSubscription = input.spaceFlowSubscription;
   }
 }
 
@@ -3004,74 +2999,6 @@ export class PostgresSpaceControlRepository {
   }
 
   /**
-   * List Channels in `spaceId` currently subscribed to real-time Space Flow
-   * pushes (`metadata_json.spaceFlowSubscription.enabled === true`), excluding
-   * `excludeChannelId`.
-   */
-  async listSpaceFlowSubscribers(input: {
-    requestId: string;
-    spaceId: string;
-    excludeChannelId: string;
-    limit: number;
-  }): Promise<Array<{
-    channelId: string;
-    mode: "open" | "closed";
-    subscribedByUserId?: string;
-    createdByUserId?: string;
-  }>> {
-    const { requestId, spaceId, excludeChannelId, limit } = this.normalizeSpaceFlowQuery(input);
-    return this.inSpaceSingleRead(requestId, "channel.space-flow-subscribers", spaceId, async (transaction) => {
-      const rows = await transaction.query<QueryResultRow & {
-        channel_id: string;
-        mode: string;
-        metadata_json: Record<string, unknown> | null;
-        created_by_user_id: string | null;
-      }>({
-        name: "channel_list_space_flow_subscribers_v4",
-        text: `SELECT c.channel_id, c.mode, c.metadata_json,
-            (SELECT s.owner_user_id FROM data.spaces s WHERE s.space_id = c.space_id LIMIT 1) AS created_by_user_id
-          FROM data.channels c
-          WHERE c.space_id = $1
-            AND c.mode <> 'deleted'
-            AND c.channel_id <> $2
-            AND (c.metadata_json->'spaceFlowSubscription'->>'enabled') = 'true'
-          ORDER BY c.updated_at DESC
-          LIMIT $3`,
-        values: [spaceId, excludeChannelId, limit],
-        maxRows: limit,
-      });
-      const result: Array<{
-        channelId: string;
-        mode: "open" | "closed";
-        subscribedByUserId?: string;
-        createdByUserId?: string;
-      }> = [];
-      for (const row of rows) {
-        const sub = channelSpaceFlowSubscription(row.metadata_json);
-        if (!sub) continue;
-        const createdBy = channelPresentation({
-          channel_id: row.channel_id,
-          space_id: spaceId,
-          name: "",
-          mode: row.mode,
-          metadata_json: row.metadata_json,
-          version: 0,
-          created_at: "",
-          updated_at: "",
-          created_by_fallback: row.created_by_user_id ?? undefined,
-        }).createdBy;
-        result.push({
-          channelId: row.channel_id,
-          mode: row.mode === "closed" ? "closed" : "open",
-          ...(sub.subscribedByUserId ? { subscribedByUserId: sub.subscribedByUserId } : {}),
-          ...(createdBy ? { createdByUserId: createdBy } : {}),
-        });
-      }
-      return result;
-    });
-  }
-
-  /**
    * Recent open, non-subscriber Flows in `spaceId` used to seed a newly
    * subscribed Channel's Space Flow feed slip.
    */
@@ -3090,16 +3017,18 @@ export class PostgresSpaceControlRepository {
         activity_at: Date | string | null;
         updated_at: Date | string;
       }>({
-        name: "channel_list_recent_open_space_flows_v3",
+        name: "channel_list_recent_open_space_flows_v4",
         text: `SELECT channel_id, name, metadata_json, activity_at, updated_at
           FROM data.channels
           WHERE space_id = $1
             AND mode = 'open'
             AND channel_id <> $2
-            AND COALESCE((metadata_json->'spaceFlowSubscription'->>'enabled') = 'true', FALSE) = FALSE
+            AND NOT EXISTS (SELECT 1 FROM data.app_source_relations r
+              WHERE r.connection_id=$4 AND r.space_id=$1 AND r.channel_id=channels.channel_id
+                AND r.source_kind='repository' AND r.source_ref=$5)
           ORDER BY GREATEST(COALESCE(activity_at, updated_at), updated_at) DESC
           LIMIT $3`,
-        values: [spaceId, excludeChannelId, limit],
+        values: [spaceId, excludeChannelId, limit, `${spaceId}:${SPACE_CONNECTOR.id}`, SPACE_FLOW_SOURCE],
         maxRows: limit,
       });
       return rows.map((row) => ({

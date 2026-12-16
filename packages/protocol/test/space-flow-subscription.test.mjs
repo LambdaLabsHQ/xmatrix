@@ -4,7 +4,6 @@ import test from "node:test";
 import {
   allowsSpaceFlowFanoutEdge,
   blockFoldOf,
-  channelSpaceFlowSubscription,
   HUB_ROUTES,
   isQuietMessage,
   legacySpaceFlowFeedMessageId,
@@ -23,32 +22,6 @@ test("space:flows message id and route helpers", () => {
   assert.equal(WEB_PROXY_ROUTES.channel_space_flows("ch/1"), "/api/xmatrix/channels/ch%2F1/space-flows");
 });
 
-test("channelSpaceFlowSubscription validates metadata strictly", () => {
-  assert.equal(channelSpaceFlowSubscription(undefined), undefined);
-  assert.equal(channelSpaceFlowSubscription({ spaceFlowSubscription: { enabled: false } }), undefined);
-  assert.equal(
-    channelSpaceFlowSubscription({
-      spaceFlowSubscription: { enabled: true, scope: "closed", subscribedAt: "2026-12-15T21:00:00.000Z" },
-    }),
-    undefined,
-  );
-  assert.deepEqual(
-    channelSpaceFlowSubscription({
-      spaceFlowSubscription: {
-        enabled: true,
-        scope: "open",
-        subscribedAt: "2026-12-15T21:00:00.000Z",
-        subscribedByUserId: "u-1",
-      },
-    }),
-    {
-      enabled: true,
-      scope: "open",
-      subscribedAt: "2026-12-15T21:00:00.000Z",
-      subscribedByUserId: "u-1",
-    },
-  );
-});
 
 test("allowsSpaceFlowFanoutEdge blocks closed Flows, self-loops, and mutual subscriber cycles", () => {
   assert.equal(

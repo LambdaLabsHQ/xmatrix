@@ -8,7 +8,7 @@ import {
   type PostgresMembershipMutation,
   type SpaceControlPrincipal,
 } from "@xmatrix/db";
-import { channelSpaceFlowSubscription } from "@xmatrix/protocol";
+import { appRepository } from "./apps";
 
 import { isBlockPlacementsEnabled, type BlockPlacementsFlagEnv } from "./block-placements-flag";
 import { withChannelHeadPreview } from "./channel-head-preview";
@@ -90,7 +90,7 @@ async function publishCatalogChanges(env: SpacesEnv, dependencies: SpacesDepende
       if (dependencies.fanoutSpaceFlowEvent) {
         await dependencies.fanoutSpaceFlowEvent(spaceFlowEvent);
       } else {
-        await fanoutSpaceFlowCatalogEvent(env as Env, repository, { requestId, event: spaceFlowEvent });
+        await fanoutSpaceFlowCatalogEvent(env as Env, appRepository(env, dependencies.directoryDatabase), { requestId, event: spaceFlowEvent });
       }
     } catch (error) {
       console.error("Space Flow subscription fanout failed", error);
@@ -240,7 +240,6 @@ export async function createChannel(env: SpacesEnv, input: {
         sourceChannelId: input.channelId,
         sourceChannelName: input.name,
         sourceChannelMode: "open",
-        sourceIsSubscriber: Boolean(channelSpaceFlowSubscription(input.metadata)),
         kind: "created",
         at: new Date().toISOString(),
       }
@@ -277,7 +276,6 @@ export async function configureChannel(env: SpacesEnv,
     : undefined;
   const spaceFlowEvent: SpaceFlowCatalogEvent | undefined =
     configuredChannel
-    && input.spaceFlowSubscription === undefined
     && (input.summary !== undefined || input.name !== undefined)
     && configuredChannel.mode === "open"
     && typeof configuredChannel.spaceId === "string"
@@ -287,10 +285,6 @@ export async function configureChannel(env: SpacesEnv,
           sourceChannelId: input.channelId,
           sourceChannelName: configuredChannel.name,
           sourceChannelMode: "open",
-          sourceIsSubscriber: Boolean(
-            configuredChannel.spaceFlowSubscription
-            ?? channelSpaceFlowSubscription(configuredChannel.metadata),
-          ),
           kind: input.summary !== undefined ? "summary" : "renamed",
           ...(typeof configuredChannel.summary === "string" && configuredChannel.summary.trim()
             ? { summary: configuredChannel.summary.trim() }

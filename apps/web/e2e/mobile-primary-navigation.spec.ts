@@ -732,6 +732,37 @@ test("channel details keeps web back navigation above the material sheet", async
   await expect(page.getByRole("button", { name: "Back to channels" })).toBeVisible();
 });
 
+test("Flow details list Space and GitHub sources together without a separate subscribe control", async ({ page }) => {
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [E2E_CHANNEL],
+  });
+  await fixtureJson(page, "flow-connections", "**/app-connections?channelId=channel-general", {
+    connections: [{
+      id: "space-personal:space",
+      providerId: "space",
+      status: "configured",
+      channelState: {
+        subscriptions: [{ kind: "repository", source: "space:flows", features: ["updates"] }],
+      },
+    }, {
+      id: "github",
+      providerId: "github",
+      status: "configured",
+      channelState: {
+        subscriptions: [{ kind: "repository", source: "github:repo:team/project", features: ["issues"] }],
+      },
+    }],
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  const { details } = await openChannelDetailsFrom(page, "More");
+  await expect(details.getByText("team/project", { exact: true })).toBeVisible();
+  await expect(details.getByRole("heading", { name: "Subscriptions" })).toHaveCount(1);
+  await expect(details.getByText("space:flows", { exact: true })).toBeVisible();
+  await expect(details.getByText("Open Flow updates", { exact: true })).toBeVisible();
+  await expect(details.getByRole("button", { name: /^Subscribe/ })).toHaveCount(0);
+});
+
 test("channel details navigation matches the content cards on a phone", async ({ page }, testInfo) => {
   // Empty blocks are not drawn, so the channel carries a Summary to measure.
   await openGeneralChannel(page, { ...E2E_CHANNEL, summary: "Planning the paper composer." });
