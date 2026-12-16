@@ -1,6 +1,6 @@
 import { isOperationalMentionStart, nonOperationalMentionRanges } from "./operational-mention-context.js";
 import { matchInteractionGrammar } from "./message-interaction-grammar.js";
-import { APP_CONNECTOR_PROVIDER_MANIFESTS, type AppConnectorProviderManifest } from "./app-connector-manifests.js";
+import { CONNECTOR_MANIFESTS_BY_ID, type AppConnectorProviderManifest } from "./app-connector-manifests.js";
 
 export interface ParsedConnectorActionCommand {
   actionId: string;
@@ -39,7 +39,7 @@ export function parseConnectorInvocation(body: string): ConnectorInvocation | un
   const written = parseConnectorStatement(body);
   if (!written) return undefined;
   const { invocation } = written;
-  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find(candidate => candidate.id === invocation.provider);
+  const manifest = CONNECTOR_MANIFESTS_BY_ID.get(invocation.provider);
   return manifest && connectorOperationIds(manifest).includes(invocation.action) ? invocation : undefined;
 }
 
@@ -73,7 +73,7 @@ export function incompleteConnectorHead(body: string): { start: number; end: num
   const match = /^[@＠][\u200B-\u200D\uFEFF]*([A-Za-z0-9_-]+):([A-Za-z0-9_.-]*)$/u.exec(line);
   if (!match) return undefined;
   const provider = match[1]!.toLowerCase();
-  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find(candidate => candidate.id === provider);
+  const manifest = CONNECTOR_MANIFESTS_BY_ID.get(provider);
   if (!manifest) return undefined;
   const word = match[2]!.toLowerCase();
   const operations = connectorOperationIds(manifest);

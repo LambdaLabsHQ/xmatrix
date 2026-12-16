@@ -51,7 +51,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { AgentInstanceTagChips, type AgentInstanceTagSelection } from "./agent-instance-tag-chips";
@@ -226,10 +226,6 @@ export const ChannelDetails = memo(function ChannelDetails({
   const machineCatalog = useAgentRegistrationCatalog(space?.id ?? "", token ?? "", Boolean(space?.id && token));
   const [aboutSummaryBusy, setAboutSummaryBusy] = useState(false);
   const [aboutSummaryError, setAboutSummaryError] = useState<string | null>(null);
-  const [spaceFlowBusy, setSpaceFlowBusy] = useState(false);
-  const [spaceFlowError, setSpaceFlowError] = useState<string | null>(null);
-  const [spaceFlowOverride, setSpaceFlowOverride] = useState<{ channelId: string; enabled: boolean } | null>(null);
-  const queryClient = useQueryClient();
   const [mobileEditingName, setMobileEditingName] = useState(false);
   const [mobileDraftName, setMobileDraftName] = useState("");
   const [mobileConfirmPrivate, setMobileConfirmPrivate] = useState(false);
@@ -238,42 +234,10 @@ export const ChannelDetails = memo(function ChannelDetails({
   const channelSpaceId = channel?.spaceId;
   useEffect(() => {
     setAboutSummaryError(null);
-    setSpaceFlowError(null);
-    setSpaceFlowOverride(null);
     setMobileEditingName(false);
     setMobileConfirmPrivate(false);
     setInspectedAgentId(null);
   }, [channelId]);
-  const channelSpaceFlowEnabled = Boolean(channel?.spaceFlowSubscription?.enabled);
-  const spaceFlowSubscribed =
-    spaceFlowOverride && spaceFlowOverride.channelId === channelId
-      ? spaceFlowOverride.enabled
-      : channelSpaceFlowEnabled;
-  useEffect(() => {
-    if (spaceFlowOverride && spaceFlowOverride.channelId === channelId && spaceFlowOverride.enabled === channelSpaceFlowEnabled) {
-      setSpaceFlowOverride(null);
-    }
-  }, [channelId, channelSpaceFlowEnabled, spaceFlowOverride]);
-  const handleToggleSpaceFlows = useCallback(async () => {
-    if (!token || !channel || spaceFlowBusy) return;
-    const nextEnabled = !spaceFlowSubscribed;
-    setSpaceFlowBusy(true);
-    setSpaceFlowError(null);
-    try {
-      const response = await xmatrixApiRequest<{ ok?: boolean; enabled?: boolean }>({
-        url: WEB_PROXY_ROUTES.channel_space_flows(channel.id),
-        token,
-        method: "POST",
-        body: { enabled: nextEnabled },
-      });
-      setSpaceFlowOverride({ channelId: channel.id, enabled: response.enabled ?? nextEnabled });
-      void queryClient.invalidateQueries({ queryKey: ["channels"] });
-    } catch (error) {
-      setSpaceFlowError(userErrorMessage(error, "That didn't work"));
-    } finally {
-      setSpaceFlowBusy(false);
-    }
-  }, [channel, queryClient, spaceFlowBusy, spaceFlowSubscribed, token]);
   useEffect(() => {
     if (activeInvocation) setInspectedAgentId(null);
   }, [activeInvocation]);
@@ -751,10 +715,6 @@ export const ChannelDetails = memo(function ChannelDetails({
               connectorRevision={connectorRevision}
               onRunConnectorCommand={onRunChannelCommand}
               onManageApps={onManageApps}
-              spaceFlowSubscribed={spaceFlowSubscribed}
-              spaceFlowBusy={spaceFlowBusy}
-              spaceFlowError={spaceFlowError}
-              onToggleSpaceFlows={token && channel && !channelCreating ? () => void handleToggleSpaceFlows() : undefined}
             />
           )}
 

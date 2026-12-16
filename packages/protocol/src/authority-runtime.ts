@@ -72,7 +72,7 @@ export interface SerializedSpaceInvite {
 export type AppConnectorConnectionStatus = "configured" | "disconnected" | "error";
 
 export type AppConnectorProviderId =
-  | "github" | "webhook" | "sentry" | "linear" | "pagerduty" | "gitlab" | "slack" | "jira" | "vercel"
+  | "space" | "github" | "webhook" | "sentry" | "linear" | "pagerduty" | "gitlab" | "slack" | "jira" | "vercel"
   | "cloudflare" | "gcp" | "appstoreconnect" | "feishu" | "discord" | "notion" | "bitbucket" | "circleci" | "buildkite" | "stripe" | "grafana"
   | "opsgenie" | "netlify" | "telegram" | "teams" | "googlechat" | "google" | "googlesearchconsole" | "bingwebmaster" | "googleadsense" | "googleadmob" | "googlecalendar" | "googleanalytics" | "googleads" | "googlebusinessprofile" | "googleplay" | "pagespeed" | "gmail" | "mail" | "x" | "dingtalk" | "wecom" | "openconnector" | "yandexwebmaster";
 export type AppConnectorProviderKind =
@@ -326,8 +326,6 @@ export interface SerializedChannel {
   summary?: string;
   /** Who wrote `summary`, when, and how far into the conversation it reaches. */
   summarySource?: ChannelSummarySource;
-  /** Real-time Space-wide open-Flow subscription attached to this Channel. */
-  spaceFlowSubscription?: import("./space-flow-subscription.js").SpaceFlowSubscription;
   mode: ChannelMode;
   /** Legacy UI count/sequence estimate. Not a Local Replica consistency proof. */
   messageCount?: number;

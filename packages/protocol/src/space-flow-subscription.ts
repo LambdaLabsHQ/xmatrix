@@ -20,13 +20,6 @@ const LEGACY_SPACE_FLOW_FEED_MESSAGE_PREFIX = "app:xmatrix:space-flows:" as cons
 export const SPACE_FLOW_FEED_MAX_ITEMS = 12;
 export const SPACE_FLOW_MAX_SUBSCRIBERS = 5;
 
-export interface SpaceFlowSubscription {
-  enabled: true;
-  scope: "open";
-  subscribedAt: string;
-  subscribedByUserId?: string;
-}
-
 export type SpaceFlowFeedEventKind = "created" | "summary" | "renamed";
 
 export interface SpaceFlowFeedItem {
@@ -65,26 +58,6 @@ function compactFieldText(candidate: unknown, limit: number): string | undefined
   const trimmed = candidate.replace(/\s+/gu, " ").trim();
   if (trimmed.length === 0) return undefined;
   return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit - 1)}…`;
-}
-
-export function channelSpaceFlowSubscription(metadata: unknown): SpaceFlowSubscription | undefined {
-  const root = plainObject(metadata);
-  const raw = plainObject(root?.spaceFlowSubscription);
-  if (!raw || raw.enabled !== true) return undefined;
-  if (raw.scope !== undefined && raw.scope !== "open") return undefined;
-  const subscribedAt = typeof raw.subscribedAt === "string" && raw.subscribedAt.trim()
-    ? raw.subscribedAt.trim()
-    : undefined;
-  if (!subscribedAt) return undefined;
-  const subscribedByUserId = typeof raw.subscribedByUserId === "string" && raw.subscribedByUserId.trim()
-    ? raw.subscribedByUserId.trim()
-    : undefined;
-  return {
-    enabled: true,
-    scope: "open",
-    subscribedAt,
-    ...(subscribedByUserId ? { subscribedByUserId } : {}),
-  };
 }
 
 function parseSpaceFlowFeedItem(value: unknown): SpaceFlowFeedItem | undefined {

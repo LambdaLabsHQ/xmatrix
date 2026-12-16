@@ -1,3 +1,5 @@
+import { SPACE_CONNECTOR } from "@xmatrix/protocol";
+import { SPACE_SUBSCRIPTIONS } from "../space-flow-subscription";
 import type { ConnectorAction, ConnectorDelivery, ConnectorDeliveryResult, ConnectorProvider } from "./provider";
 import { DINGTALK_ACTIONS, GOOGLE_CHAT_ACTIONS, TEAMS_ACTIONS, TELEGRAM_ACTIONS, WECOM_ACTIONS, verifyTelegram } from "./actions/chat-webhooks";
 import { APP_STORE_CONNECT_REVIEW_SETUP_ACTIONS } from "./app-store-connect-review-setup";
@@ -81,6 +83,7 @@ const PROVIDERS: Record<string, {
   verify?: ConnectorProvider["verify"];
   subscriptions?: ConnectorProvider["subscriptions"];
 }> = {
+  [SPACE_CONNECTOR.id]: { subscriptions: SPACE_SUBSCRIPTIONS },
   webhook: { receive: receiveWebhookDelivery },
   sentry: { receive: receiveSentryDelivery, actions: SENTRY_ACTIONS, verify: verifySentry },
   linear: { receive: (delivery) => receiveLinearDelivery(delivery), actions: LINEAR_ACTIONS, verify: verifyLinear },

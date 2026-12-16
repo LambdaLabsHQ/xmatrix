@@ -752,6 +752,10 @@ test("desktop right details rail stays permanently docked on xl+, hides automati
   await expect(header.getByRole("button", { name: "Share", exact: true })).toHaveCount(1);
   await expect(dockedDrawer).toBeVisible();
   await expect(dockedDrawer).toContainText("Persistent right drawer summary for regression check.");
+  await expect(dockedDrawer.getByRole("heading", { name: "Subscriptions" })).toHaveCount(0);
+  await page.reload();
+  await expect(dockedDrawer).toContainText("Persistent right drawer summary for regression check.");
+  await expect(dockedDrawer.getByRole("heading", { name: "Subscriptions" })).toHaveCount(0);
 
   // Below xl (1024px), the docked rail hides automatically with no header drawer button.
   await page.setViewportSize({ width: 1024, height: 900 });

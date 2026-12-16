@@ -19,8 +19,9 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { Bell, Loader2, PlugZap, Radio, X } from "lucide-react";
+import { Bell, Loader2, PlugZap, X } from "lucide-react";
 import {
+  CONNECTOR_MANIFESTS_BY_ID,
   GITHUB_REPOSITORY_FEATURES,
   GITHUB_REPOSITORY_FEATURE_LABELS,
   githubRequiredCapabilities,
@@ -39,7 +40,6 @@ import {
 } from "./channel-connector-commands";
 
 import { LiquidGlassPill } from "@/components/ui/material-surfaces";
-import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { cn } from "@/lib/utils";
 
 import { DetailBlock } from "./workspace-admin-views";
@@ -60,7 +60,7 @@ const SUBSCRIBABLE_PROVIDER_ID = "github";
 const GLASS_ACTION_SM = "inline-flex h-7 items-center px-3 text-xs font-bold disabled:pointer-events-none disabled:opacity-50";
 
 function providerIcon(connection: SerializedAppConnectorConnection) {
-  const connector = APP_CONNECTORS.find((candidate) => candidate.id === connection.providerId);
+  const connector = CONNECTOR_MANIFESTS_BY_ID.get(connection.providerId);
   return connector ? connectorIcon(connector) : PlugZap;
 }
 
@@ -158,7 +158,7 @@ function SubscriptionRow({
      An issue subscription reads here but is edited where it was made. */
   const editableHere = editable && subscription.kind === "repository";
   const current = githubSubscriptionFeatures(subscription.features);
-  const providerFeatures = APP_CONNECTORS.find((connector) => connector.id === connection.providerId)?.events?.features;
+  const providerFeatures = CONNECTOR_MANIFESTS_BY_ID.get(connection.providerId)?.events?.features;
   const eventLabels = connection.providerId === "github"
     ? current.map((feature) => GITHUB_REPOSITORY_FEATURE_LABELS[feature])
     : subscription.features.map((feature) =>
@@ -297,10 +297,6 @@ export function ChannelSubscriptionsBlock({
   connectorRevision,
   onRunConnectorCommand,
   onManageApps,
-  spaceFlowSubscribed = false,
-  spaceFlowBusy = false,
-  spaceFlowError = null,
-  onToggleSpaceFlows,
 }: {
   connections: SerializedAppConnectorConnection[];
   channelId?: string;
@@ -308,10 +304,6 @@ export function ChannelSubscriptionsBlock({
   connectorRevision?: string;
   onRunConnectorCommand?: (body: string) => void;
   onManageApps: () => void;
-  spaceFlowSubscribed?: boolean;
-  spaceFlowBusy?: boolean;
-  spaceFlowError?: string | null;
-  onToggleSpaceFlows?: () => void;
 }) {
   const [pending, setPending] = useState<{ source: string; at: number } | null>(null);
   const subscribed = useMemo(
@@ -339,8 +331,8 @@ export function ChannelSubscriptionsBlock({
       }
     : undefined;
 
-  const hasSpaceFlowControl = Boolean(onToggleSpaceFlows || spaceFlowSubscribed);
-  if (subscribed.length === 0 && !pending && !hasSpaceFlowControl) return null;
+  // Only show existing connector subscriptions and pending edits.
+  if (subscribed.length === 0 && !pending) return null;
 
   return (
     <DetailBlock
@@ -348,64 +340,8 @@ export function ChannelSubscriptionsBlock({
       icon={<Bell className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
     >
       <div className="space-y-2">
-        {hasSpaceFlowControl ? (
-          <div className="flex items-start gap-2.5 py-0.5">
-            <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground/[0.04] text-foreground/75">
-              <Radio className="size-3.5" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-foreground">
-                    Space Flows
-                  </p>
-                  <p className="text-[11px] leading-snug text-muted-foreground">
-                    {spaceFlowSubscribed
-                      ? "Active agents here receive updates from other open Flows"
-                      : "Send updates from open Flows to active agents here"}
-                  </p>
-                </div>
-                {onToggleSpaceFlows ? (
-                  <button
-                    type="button"
-                    data-testid="channel-space-flows-toggle"
-                    aria-pressed={spaceFlowSubscribed}
-                    disabled={spaceFlowBusy}
-                    title={spaceFlowSubscribed
-                      ? "Unsubscribe this Flow from real-time Space Flow updates"
-                      : "Subscribe this Flow to real-time open Space Flow updates"}
-                    onClick={onToggleSpaceFlows}
-                    className={cn(
-                      "shrink-0 px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
-                      spaceFlowSubscribed
-                        ? `${COUNT_CHIP_MATERIAL_CLASS} text-foreground`
-                        : "rounded-full border border-border text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {spaceFlowBusy ? (
-                      <span className="inline-flex items-center gap-1">
-                        <AnimatedIcon icon={Loader2} className="size-3 animate-spin" />
-                        Saving
-                      </span>
-                    ) : spaceFlowSubscribed ? (
-                      "Subscribed"
-                    ) : (
-                      "Subscribe"
-                    )}
-                  </button>
-                ) : null}
-              </div>
-              {spaceFlowError ? (
-                <p role="alert" className="mt-1 text-[11px] leading-snug text-destructive">
-                  {spaceFlowError}
-                </p>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
         {subscribed.length === 0 ? null : (
-          <div className={cn(hasSpaceFlowControl && "border-t border-border/60 pt-2")}>
+          <div>
             {broken.map((connection) => (
               <ConnectionProblem key={connection.id} connection={connection} onManageApps={onManageApps} />
             ))}

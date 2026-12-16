@@ -3,6 +3,7 @@ import type { Context, Hono } from "hono";
 import { runtimeRepository } from "./runtime";
 import {
   AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE,
+  SPACE_CONNECTOR,
   agentSendSubmissionCanonical,
   BLOCK_FOLD_METADATA_KEY,
   callerMessageMetadata,
@@ -19,12 +20,11 @@ import {
 import { ChannelActivityInvalid } from "@xmatrix/protocol";
 import type { ChannelAppMention, ChannelAttachment, InstanceRecord } from "@xmatrix/protocol";
 import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-launch-context";
-import { configureChannel, getChannel } from "./spaces";
-import {
-  buildSpaceFlowSubscriptionValue,
-  deleteLegacySpaceFlowFeedBlock,
-  notifySubscribedSpaceFlowSnapshot,
-} from "./space-flow-subscription";
+import { getChannel } from "./spaces";
+import { SPACE_SUBSCRIPTIONS } from "./space-flow-subscription";
+import { commandScope } from "./connectors/command-support";
+import { applyConnectorSubscription } from "./connectors/subscription-command";
+import { parseConnectorSubscription } from "./connectors/subscription-parse";
 import { subscribeRunToPullRequest } from "./github-pull-request-subscription";
 import { subscribeRunToWorkflowRun, WorkflowRunUrlInvalid } from "./github-workflow-run-subscription";
 import type { Env } from "./types";
@@ -744,45 +744,21 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       return c.json({ error: "enabled must be a boolean", code: "invalid_space_flow_subscription" }, 400);
     }
     const ownerUserId = actor.run ? actor.run.ownerUserId : authUser.id;
-    const at = new Date().toISOString();
-    const commandId = productCommandId(c.req.raw, enabled ? "space-flows-subscribe" : "space-flows-unsubscribe");
-    const nextValue = buildSpaceFlowSubscriptionValue(enabled, ownerUserId, at);
-    const configured = await configureChannel(c.env, {
-      commandId,
-      actorUserId: ownerUserId,
-      at,
-      channelId,
-      spaceFlowSubscription: nextValue,
-    });
-    const configuredChannel = configured.channel && typeof configured.channel === "object" && !Array.isArray(configured.channel)
-      ? configured.channel as Record<string, unknown>
-      : undefined;
-    const spaceId = actor.run?.spaceId
-      ?? (typeof configuredChannel?.spaceId === "string" ? configuredChannel.spaceId : undefined);
-    await deleteLegacySpaceFlowFeedBlock(c.env, {
-      commandId,
-      channelId,
-      actorUserId: ownerUserId,
-    });
-    let wokenInstanceIds: string[] = [];
-    if (enabled && spaceId) {
-      const notified = await notifySubscribedSpaceFlowSnapshot(c.env, {
-        commandId,
-        spaceId,
-        channelId,
-        actorUserId: ownerUserId,
-        at,
-      });
-      wokenInstanceIds = notified.wokenInstanceIds;
+    // Older clients submit a boolean. The connector owns both operations.
+    const action = enabled ? "subscribe" : "unsubscribe";
+    const input = { env: c.env, channelId, actorUserId: ownerUserId,
+      messageId: productCommandId(c.req.raw, `space-flows-${action}`),
+      body: `@${SPACE_CONNECTOR.id}:${action}:${SPACE_CONNECTOR.events!.singleSource}` };
+    const statement = parseConnectorSubscription(SPACE_CONNECTOR, input.body);
+    if (!statement?.ok) throw new Error("Invalid built-in subscription");
+    const scope = await commandScope(SPACE_CONNECTOR, input);
+    if (typeof scope === "string" || (actor.run && actor.run.spaceId !== scope.spaceId)) {
+      return c.json({ error: "Channel not found", code: "channel_not_found" }, 404);
     }
-    return c.json({
-      ok: true,
-      enabled,
-      subscription: enabled ? "subscribed" : "unsubscribed",
-      spaceFlowSubscription: nextValue,
-      wokenInstanceIds,
-      channel: configured.channel,
-    });
+    const result = await applyConnectorSubscription(SPACE_CONNECTOR, input, scope, statement, "", SPACE_SUBSCRIPTIONS);
+    if (result.status !== "completed") return c.json({ error: result.summary }, 400);
+    return c.json({ ok: true, enabled, subscription: enabled ? "subscribed" : "unsubscribed",
+      wokenInstanceIds: result.wokenInstanceIds ?? [] });
   };
   app.post("/api/channels/:channelId/space-flows", (c) => jsonErrors(c, () => handleSpaceFlowSubscription(c)));
   app.delete("/api/channels/:channelId/space-flows", (c) => jsonErrors(c, () => handleSpaceFlowSubscription(c, false)));
