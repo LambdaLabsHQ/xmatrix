@@ -15,7 +15,12 @@ const DOMAIN = "xmatrix:x-media:v1\n";
 
 export type XMediaKind = "image" | "gif" | "video";
 export type XMediaCategory = "tweet_image" | "tweet_gif" | "tweet_video";
-export type XMediaAllow = "video" | "image" | "any";
+export type XMediaAllow = "video" | "image" | "gif" | "any";
+export const X_MEDIA_READY_WINDOW_MS = 140_000;
+
+export function isValidXMediaReceipt(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 4096 && RECEIPT.test(value);
+}
 
 export interface XMediaSpec {
   readonly mimeType: string;
@@ -30,6 +35,7 @@ const MEDIA_SPECS: Readonly<Record<string, XMediaSpec>> = {
   "image/webp": { mimeType: "image/webp", kind: "image", category: "tweet_image", maxBytes: 5 * 1024 * 1024 },
   "image/gif": { mimeType: "image/gif", kind: "gif", category: "tweet_gif", maxBytes: 15 * 1024 * 1024 },
   "video/mp4": { mimeType: "video/mp4", kind: "video", category: "tweet_video", maxBytes: 64 * 1024 * 1024 },
+  "video/quicktime": { mimeType: "video/quicktime", kind: "video", category: "tweet_video", maxBytes: 64 * 1024 * 1024 },
 };
 
 export function xMediaSpec(mimeType: string | undefined): XMediaSpec | undefined {
@@ -39,17 +45,21 @@ export function xMediaSpec(mimeType: string | undefined): XMediaSpec | undefined
 function allowMatches(allow: XMediaAllow, spec: XMediaSpec): boolean {
   if (allow === "video") return spec.kind === "video";
   if (allow === "image") return spec.kind === "image";
+  if (allow === "gif") return spec.kind === "gif";
   return true;
 }
 
 function invalidSourceMessage(allow: XMediaAllow): string {
   if (allow === "video") {
-    return "Select a nonempty MP4 Channel attachment no larger than 64 MiB, with a filename at most 255 bytes";
+    return "Select a nonempty MP4 or MOV Channel attachment no larger than 64 MiB, with a filename at most 255 bytes";
   }
   if (allow === "image") {
     return "Select a nonempty PNG, JPEG, or WebP Channel image no larger than 5 MiB, with a filename at most 255 bytes";
   }
-  return "Select a nonempty PNG/JPEG/WebP image (at most 5 MiB), GIF (at most 15 MiB), or MP4 video (at most 64 MiB) Channel attachment, with a filename at most 255 bytes";
+  if (allow === "gif") {
+    return "Select a nonempty GIF Channel attachment no larger than 15 MiB, with a filename at most 255 bytes";
+  }
+  return "Select a nonempty PNG/JPEG/WebP image (at most 5 MiB), GIF (at most 15 MiB), or MP4/MOV video (at most 64 MiB) Channel attachment, with a filename at most 255 bytes";
 }
 
 /** X allows up to 4 static images, OR 1 GIF, OR 1 video per post — never mixed. */
@@ -351,5 +361,46 @@ export function createXMediaCapability(input: {
     async ready(account, receipt) {
       return (await readyInfo(account, receipt)).mediaId;
     },
+  };
+}
+
+/**
+ * Uploads one prepared Channel attachment and polls X media status until processing
+ * finishes (static images succeed synchronously; GIFs and MP4/MOV videos poll within
+ * the durable executor's bounded window).
+ */
+export async function uploadXMediaUntilReady(input: {
+  media: XMediaCapability;
+  account: XAccountView;
+  preparedSource: Record<string, string>;
+  startedAt: number;
+  timeoutMessage?: string;
+  failedMessage?: string;
+  pause?: (milliseconds: number) => Promise<void>;
+}): Promise<XReadyMedia> {
+  const uploaded = await input.media.upload(input.account, input.preparedSource);
+  let state = uploaded.state;
+  let after = uploaded.checkAfterSeconds;
+  while (state !== "succeeded") {
+    if (state === "failed") {
+      throw new ProviderRequestError(422, input.failedMessage ?? "X could not process this media; nothing was posted");
+    }
+    const wait = Math.min(Math.max(after ?? 1, 1), 10) * 1_000;
+    if (Date.now() + wait - input.startedAt >= X_MEDIA_READY_WINDOW_MS) {
+      throw new ProviderRequestError(504, input.timeoutMessage ?? "X did not finish processing the media in time; nothing was posted");
+    }
+    await (input.pause ?? (milliseconds => new Promise<void>(resolve => { setTimeout(resolve, milliseconds); })))(wait);
+    const status = await input.media.status(input.account, uploaded.receipt);
+    if (status.state === "failed") {
+      throw new ProviderRequestError(422, input.failedMessage ?? "X could not process this media; nothing was posted");
+    }
+    state = status.state;
+    after = status.checkAfterSeconds;
+  }
+  const fallback = xMediaSpec(input.preparedSource.sourceMimeType ?? "video/mp4");
+  return {
+    mediaId: uploaded.mediaId,
+    kind: uploaded.kind ?? fallback?.kind ?? "video",
+    mediaCategory: uploaded.mediaCategory ?? fallback?.category ?? "tweet_video",
   };
 }

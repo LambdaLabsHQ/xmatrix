@@ -3,6 +3,8 @@ import { ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext } from "../provider";
 import type { XAccountView } from "../x-accounts";
 import {
+  isValidXMediaReceipt,
+  uploadXMediaUntilReady,
   validateXMediaCombination,
   xMediaSpec,
   type XMediaCategory,
@@ -15,8 +17,6 @@ const ACCOUNT = /^(?:[0-9]{1,20}|@[A-Za-z0-9_]{1,15})$/u;
 const ID = /^[0-9]{1,20}$/u;
 const SOURCE = /^([A-Za-z0-9_.:-]{1,200})\/([A-Za-z0-9_.:-]{1,200})$/u;
 
-/** How long one publish may take from its first provider call: under the durable executor's recovery window. */
-const PUBLISH_MS = 140_000;
 const MAX_THREAD_POSTS = 10;
 const MAX_THREAD_ATTACHMENTS = 12;
 
@@ -172,19 +172,14 @@ export function createXMediaActions(helpers: AccountHelpers): Record<string, Con
     preparedSource: Record<string, string>,
     startedAt: number,
   ): Promise<{ mediaId: string; category: XMediaCategory }> {
-    const uploaded = await media(context).upload(account, preparedSource);
-    let state = uploaded.state, after = uploaded.checkAfterSeconds;
-    while (state !== "succeeded") {
-      const wait = Math.min(Math.max(after ?? 1, 1), 10) * 1_000;
-      if (Date.now() + wait - startedAt >= PUBLISH_MS) {
-        throw new ProviderRequestError(504, "X did not finish processing the media in time; nothing was posted");
-      }
-      await (helpers.pause ?? (milliseconds => new Promise<void>(resolve => { setTimeout(resolve, milliseconds); })))(wait);
-      const status = await media(context).status(account, uploaded.receipt);
-      if (status.state === "failed") throw new ProviderRequestError(422, "X could not process this media; nothing was posted");
-      state = status.state; after = status.checkAfterSeconds;
-    }
-    return { mediaId: uploaded.mediaId, category: uploaded.mediaCategory ?? categoryOfPrepared(preparedSource) };
+    const ready = await uploadXMediaUntilReady({
+      media: media(context),
+      account,
+      preparedSource,
+      startedAt,
+      ...(helpers.pause ? { pause: helpers.pause } : {}),
+    });
+    return { mediaId: ready.mediaId, category: ready.mediaCategory };
   }
 
   function uploadAction(allow: "video" | "any", actionName: "upload_video" | "upload_media", desc: string, fallbackName: string, receiptLabel: string): ConnectorAction {
@@ -213,8 +208,8 @@ export function createXMediaActions(helpers: AccountHelpers): Record<string, Con
   }
 
   return {
-    upload_video: uploadAction("video", "upload_video", "an MP4 attachment", "video.mp4", "Video receipt"),
-    upload_media: uploadAction("any", "upload_media", "an image/GIF/MP4 attachment", "media", "Media receipt"),
+    upload_video: uploadAction("video", "upload_video", "an MP4 or MOV attachment", "video.mp4", "Video receipt"),
+    upload_media: uploadAction("any", "upload_media", "an image/GIF/MP4/MOV attachment", "media", "Media receipt"),
     /*
      * Upload and post in one approved action, for a post that goes out later than it is approved: an upload
      * receipt lives an hour at most, so the video is uploaded when the post is published, from the exact
@@ -225,7 +220,7 @@ export function createXMediaActions(helpers: AccountHelpers): Record<string, Con
       parse(statement) {
         const input = utf8ByteLength(statement.text) <= 30_000 ? publishVideoInput(statement.text) : undefined;
         if (!ACCOUNT.test(statement.target) || !input?.video || input.replyTo === null) {
-          return 'select an explicit account, the post text and an MP4 attachment in this Channel: @x:publish_video:<account ID or @handle> {"text":"…","video":"<messageId>/<attachmentId>"}';
+          return 'select an explicit account, the post text and an MP4 or MOV attachment in this Channel: @x:publish_video:<account ID or @handle> {"text":"…","video":"<messageId>/<attachmentId>"}';
         }
         if (!helpers.postText(input.text)) return "write a nonempty post within X's character limit";
         return {
@@ -415,7 +410,7 @@ export function createXMediaActions(helpers: AccountHelpers): Record<string, Con
       prepare: helpers.prepareAccount,
       parse(statement) {
         const receipt = statement.text.trim();
-        return ACCOUNT.test(statement.target) && receipt.length <= 4096 && /^xm1\.[A-Za-z0-9_-]+\.[a-f0-9]{64}$/u.test(receipt)
+        return ACCOUNT.test(statement.target) && isValidXMediaReceipt(receipt)
           ? { account: statement.target, receipt }
           : "select an explicit account and its upload_media or upload_video receipt: @x:media_status:<account ID or @handle> <receipt>";
       },

@@ -123,7 +123,7 @@ test("X video source is an explicitly scoped bounded MP4 attachment, never an ar
   assert.equal(f.authorityCalls[0].channelId, "channel-1", "untyped metadata cannot replace the server scope");
   for (const change of [ { mimeType: "image/png" }, { size: 64 * 1024 * 1024 + 1 }, { name: "x".repeat(256) } ]) {
     const bad = fixture(change);
-    await assert.rejects(bad.media.prepareUpload(account, sourceRef), /MP4 Channel attachment/u);
+    await assert.rejects(bad.media.prepareUpload(account, sourceRef), /MP4 or MOV Channel attachment/u);
     assert.equal(bad.calls.length, 0);
   }
   const unsigned = fixture();
@@ -316,11 +316,20 @@ test("X upload_media supports PNG/JPEG/WebP images and GIFs with category-specif
   assert.equal(png.calls.length, callsBeforeReady, "static images finalize synchronously without polling command=STATUS");
 
   const gif = fixture({ name: "demo.gif", mimeType: "image/gif", bytes: new Uint8Array([71, 73, 70, 56]), processing: { state: "succeeded" } });
-  const gifPrepared = await gif.media.prepareUpload(account, { messageId: "m1", attachmentId: "gif1" }, { allow: "any" });
+  const gifPrepared = await gif.media.prepareUpload(account, { messageId: "m1", attachmentId: "gif1" }, { allow: "gif" });
   const gifUploaded = await gif.media.upload(account, gifPrepared);
   assert.equal(gifUploaded.kind, "gif");
   assert.equal(gifUploaded.mediaCategory, "tweet_gif");
   assert.deepEqual(gif.calls[0].body, { media_type: "image/gif", media_category: "tweet_gif", total_bytes: 4 });
+  await assert.rejects(png.media.prepareUpload(account, sourceRef, { allow: "gif" }), /GIF Channel attachment/u);
+
+  const mov = fixture({ name: "clip.mov", mimeType: "video/quicktime", bytes: new Uint8Array([0, 0, 0, 20]), processing: { state: "succeeded" } });
+  const movPrepared = await mov.media.prepareUpload(account, { messageId: "m1", attachmentId: "mov1" }, { allow: "video" });
+  assert.equal(movPrepared.sourceMimeType, "video/quicktime");
+  const movUploaded = await mov.media.upload(account, movPrepared);
+  assert.equal(movUploaded.kind, "video");
+  assert.equal(movUploaded.mediaCategory, "tweet_video");
+  assert.deepEqual(mov.calls[0].body, { media_type: "video/quicktime", media_category: "tweet_video", total_bytes: 4 });
 
   const bigPng = fixture({ name: "huge.png", mimeType: "image/png", size: 5 * 1024 * 1024 + 1 });
   await assert.rejects(bigPng.media.prepareUpload(account, sourceRef, { allow: "any" }), /PNG\/JPEG\/WebP/u);
