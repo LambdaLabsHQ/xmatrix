@@ -1,0 +1,3 @@
+- Pressing `Ctrl+N` on Windows or `⌘N` on macOS opens a New flow draft in the current window instead of being intercepted by the native New Window menu item. New Window remains available from the xMatrix menu and the Space switcher, and new windows appear as soon as navigation begins.
+- Desktop startup is faster and steadier: sign-in overlaps with startup checks, saved history is verified once, app launches are staged until ready, and default links point to `xmatrix.page` while keeping dual-domain compatibility.
+- Standalone Notion sign-in is supported for Space-independent workspace imports.
