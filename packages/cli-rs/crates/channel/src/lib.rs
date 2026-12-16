@@ -1891,9 +1891,6 @@ pub(crate) fn edit_message_payload(
             serde_json::Value::String(base_body.to_string()),
         );
     }
-    if options.notify_agents {
-        payload.insert("notifyAgents".into(), serde_json::Value::Bool(true));
-    }
     payload
 }
 

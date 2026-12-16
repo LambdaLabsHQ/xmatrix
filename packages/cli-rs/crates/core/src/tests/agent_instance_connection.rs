@@ -2362,7 +2362,6 @@ mod operation_failure_tests {
                     final_reply_execution_id: None,
                     launch: None,
                     wait: None,
-                    notify_agents: None,
                     read_through_sequence: None,
                 })
                 .await

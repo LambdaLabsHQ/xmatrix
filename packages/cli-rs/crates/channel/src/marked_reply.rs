@@ -113,13 +113,10 @@ pub async fn send_marked_reply(
 pub struct EditMessageOptions<'a> {
     /// Pre-edit snapshot used by the Hub for concurrent 3-way merge.
     pub base_body: Option<&'a str>,
-    /// Wake newly `@mentioned` peer Agents symmetrically when `launch` is set.
-    pub notify_agents: bool,
 }
 
-/// Edit an existing Channel message in place with optional 3-way merge base and
-/// peer-wake (`notifyAgents`) semantics, returning the committed body and `#seq`
-/// when the Hub echoes them back.
+/// Edit a Channel message with an optional merge base. The Hub routes committed
+/// changes to peers and returns the committed body and sequence.
 pub async fn edit_marked_reply_with_options(
     hub_url: &str,
     token: &str,
@@ -210,12 +207,11 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_payload_carries_base_body_and_notify_agents_when_present() {
+    fn an_edit_payload_carries_only_body_and_optional_merge_base() {
         let payload = serde_json::Value::Object(super::super::edit_message_payload(
             "updated body",
             EditMessageOptions {
                 base_body: Some("old body"),
-                notify_agents: true,
             },
         ));
         assert_eq!(
@@ -223,7 +219,6 @@ mod tests {
             serde_json::json!({
                 "body": "updated body",
                 "baseBody": "old body",
-                "notifyAgents": true,
             })
         );
 
@@ -349,7 +344,6 @@ mod tests {
             "v2-local",
             EditMessageOptions {
                 base_body: Some("v1"),
-                notify_agents: false,
             },
         )
         .await

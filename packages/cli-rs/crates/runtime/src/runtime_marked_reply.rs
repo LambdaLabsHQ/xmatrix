@@ -1267,10 +1267,6 @@ async fn resolve_optional_block_ref_with_refresh(
     }
 }
 
-fn should_notify_agents_on_edit(launch: bool, final_reply: bool, effective_body: &str) -> bool {
-    launch || final_reply || contains_wake_mention(effective_body)
-}
-
 async fn deliver(send: Outgoing) {
     let turn = send.reply.turn.clone();
     let draft_id = send.reply.reply.message_id.clone();
@@ -1462,15 +1458,6 @@ async fn send_reply(send: Outgoing) {
                 .flatten(),
             launch: (bs.mode == BlockStreamMode::Create && reply.launch).then_some(true),
             wait: (bs.mode == BlockStreamMode::Create && reply.wait).then_some(true),
-            notify_agents: match bs.mode {
-                BlockStreamMode::Append => Some(false),
-                BlockStreamMode::Replace => Some(should_notify_agents_on_edit(
-                    reply.launch,
-                    reply.final_reply,
-                    &rendered_body,
-                )),
-                BlockStreamMode::Create => None,
-            },
             read_through_sequence: None,
         };
         match relay.close_block_stream(close_req).await {
@@ -1573,7 +1560,6 @@ async fn send_reply(send: Outgoing) {
         let body = prepared.as_deref().unwrap_or(&rendered_body);
         let options = EditMessageOptions {
             base_body: prepared.as_ref().and(base.as_deref()),
-            notify_agents: should_notify_agents_on_edit(reply.launch, reply.final_reply, body),
         };
         let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
             edit_marked_reply_with_options(&hub_url, &token, target_channel, id, body, options)
@@ -2535,14 +2521,4 @@ Summary: new
         assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
         set_final_reference(None);
     }
-
-    #[test]
-    fn agent_doc_edits_notify_live_peers_on_final_mentions_or_launch_but_not_silent_progress() {
-        assert!(!should_notify_agents_on_edit(false, false, "interim progress"));
-        assert!(should_notify_agents_on_edit(false, true, "final collaborative edit"));
-        assert!(should_notify_agents_on_edit(false, false, "ping @claude:1 please review"));
-        assert!(should_notify_agents_on_edit(true, false, "summon @codex"));
-    }
-
-
 }

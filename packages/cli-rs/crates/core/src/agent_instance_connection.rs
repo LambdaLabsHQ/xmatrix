@@ -547,7 +547,6 @@ pub struct BlockStreamCloseRequest {
     pub final_reply_execution_id: Option<String>,
     pub launch: Option<bool>,
     pub wait: Option<bool>,
-    pub notify_agents: Option<bool>,
     pub read_through_sequence: Option<u64>,
 }
 
@@ -1936,7 +1935,6 @@ impl AgentInstanceConnectionClient {
             final_reply_execution_id: req.final_reply_execution_id,
             launch: req.launch,
             wait: req.wait,
-            notify_agents: req.notify_agents,
             read_through_sequence: req.read_through_sequence,
             attachments: None,
             metadata: None,
