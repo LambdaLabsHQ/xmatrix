@@ -707,7 +707,9 @@ test("same-Space channel_configure uses READ COMMITTED while cross-Space moves k
 });
 
 test("exhausted 40001 retries in PostgresSpaceControlRepository preserve prior failure evidence (XMATRIX-HUB-7N)", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // The command digest runs on a worker before the first retry. Skip each
+  // backoff as it is scheduled, however long that digest takes to finish.
+  t.mock.method(globalThis, "setTimeout", (callback, _delay, ...args) => setImmediate(callback, ...args));
   let attempts = 0;
   const db = channelMutationDatabase((query) => {
     if (query.name === "channel_mutation_head_advance_v1") {
@@ -725,23 +727,16 @@ test("exhausted 40001 retries in PostgresSpaceControlRepository preserve prior f
       throw err;
     }
   });
-  let done = false;
-  const pending = new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(
+  await assert.rejects(new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(
     mutation("channel_configure", { spaceId: "target" }),
     transferTestRef,
-  ).finally(() => { done = true; });
-  const settled = assert.rejects(pending, (error) => {
+  ), (error) => {
     assert.equal(error.code, "40001");
     const evidence = databaseFailureEvidence(error);
     assert.equal(evidence.length, 4, "must retain bounded multi-attempt evidence across 40001 retries");
     assert.equal(evidence[3].durationMs, 16);
     return true;
   });
-  for (let step = 0; step < 30 && !done; step++) {
-    await new Promise((resolve) => setImmediate(resolve));
-    t.mock.timers.tick(5_000);
-  }
-  await settled;
   assert.equal(attempts, 6);
 });
 
