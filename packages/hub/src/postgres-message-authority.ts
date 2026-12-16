@@ -44,7 +44,7 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -768,7 +768,7 @@ export async function postgresMessageAppend(
       senderSnapshot,
       // An activity entry carries the Agent's own step titles, and imported
       // history replays what was said elsewhere: neither mentions nor commands.
-      attentionBody: messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND || imported ? "" : command.body,
+      attentionBody: messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND || messageKind === CHANNEL_QUIET_MESSAGE_KIND || imported ? "" : command.body,
       certifyMessageAsk: !imported,
       ...(command.awaitsResponse === true ? { awaitsResponse: true } : {}),
       ...(command.launch === true ? { launch: true } : {}),
@@ -1364,7 +1364,7 @@ export function projectMessageOutlineCandidates(
   const entries: ChannelOutlineEntry[] = [];
   for (const candidate of candidates) {
     if (candidate.authorKind === "system" || candidate.messageKind === "event") continue;
-    if (candidate.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND) continue;
+    if (candidate.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND || candidate.messageKind === CHANNEL_QUIET_MESSAGE_KIND) continue;
     const bundle = candidate.payloadBundleBase64
       ? decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(candidate.payloadBundleBase64))
       : undefined;
@@ -1976,6 +1976,7 @@ async function prepareEditedCandidate(
     family: "edit-message" | "message-rich-reply-app-metadata";
     incomingBody: unknown;
     baseBody?: string;
+    fold?: unknown;
     actorSnapshot?: Record<string, unknown>;
     appMetadata?: unknown;
     replyToMessageId?: unknown;
@@ -1991,7 +1992,9 @@ async function prepareEditedCandidate(
 }> {
   const { spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family, actorSnapshot } = input;
   const bundle = decodeLocalPayloadBundle(candidate);
-  const incomingBody = family === "edit-message" ? input.incomingBody : bundle.body;
+  const incomingBody = family === "edit-message"
+    ? (input.incomingBody === undefined && input.fold !== undefined ? bundle.body : input.incomingBody)
+    : bundle.body;
   if (typeof incomingBody !== "string" || utf8ByteLength(incomingBody) > 64 * 1024) {
     throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
   }
@@ -2109,15 +2112,27 @@ async function prepareEditedCandidate(
     : input.appMetadata;
   const editAppMetadata = (() => {
     if (family !== "edit-message") return undefined;
+    let next: Record<string, unknown> | undefined = existingAppMetadata;
     if (!isOriginalAuthor && actorSnapshot) {
-      return { ...existingAppMetadata, [LAST_EDITED_BY_METADATA_KEY]: actorSnapshot };
+      next = { ...next, [LAST_EDITED_BY_METADATA_KEY]: actorSnapshot };
+    } else if (isOriginalAuthor && next &&
+        Object.prototype.hasOwnProperty.call(next, LAST_EDITED_BY_METADATA_KEY)) {
+      const { [LAST_EDITED_BY_METADATA_KEY]: _cleared, ...rest } = next;
+      next = Object.keys(rest).length > 0 ? rest : undefined;
     }
-    if (isOriginalAuthor && existingAppMetadata &&
-        Object.prototype.hasOwnProperty.call(existingAppMetadata, LAST_EDITED_BY_METADATA_KEY)) {
-      const { [LAST_EDITED_BY_METADATA_KEY]: _cleared, ...rest } = existingAppMetadata;
-      return Object.keys(rest).length > 0 ? rest : undefined;
+    if (input.fold === null) {
+      if (next && Object.prototype.hasOwnProperty.call(next, BLOCK_FOLD_METADATA_KEY)) {
+        const { [BLOCK_FOLD_METADATA_KEY]: _clearedFold, ...rest } = next;
+        next = Object.keys(rest).length > 0 ? rest : undefined;
+      }
+    } else if (input.fold !== undefined) {
+      const normalizedFold = normalizeBlockFold(input.fold, body);
+      if (!normalizedFold) {
+        throw new MessageAuthorityError("invalid_command", 400, "fold is invalid");
+      }
+      next = { ...next, [BLOCK_FOLD_METADATA_KEY]: normalizedFold };
     }
-    return existingAppMetadata;
+    return next;
   })();
   const residual = family === "message-rich-reply-app-metadata"
     ? {
@@ -2223,6 +2238,7 @@ export async function postgresMessageMutation(
           spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family,
           incomingBody: input.body,
           ...(effectiveBaseBody !== undefined ? { baseBody: effectiveBaseBody } : {}),
+          ...(input.fold !== undefined ? { fold: input.fold } : {}),
           ...(actorSnapshot ? { actorSnapshot } : {}),
           ...(input.appMetadata !== undefined ? { appMetadata: input.appMetadata } : {}),
           ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),

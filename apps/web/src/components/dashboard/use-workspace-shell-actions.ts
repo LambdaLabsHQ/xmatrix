@@ -432,6 +432,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     attachments?: readonly ChannelAttachment[];
     attachmentsOnly?: boolean;
     recoveryOpIds?: readonly string[];
+    fold?: import("@xmatrix/protocol").BlockFold | null;
   };
 
   const handleTimelineEdit = useStableCallback((
@@ -4108,6 +4109,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           ...(baseBody !== undefined ? { baseBody } : {}),
           ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
           ...(options?.recoveryOpIds?.length ? { recoveryOpIds: options.recoveryOpIds } : {}),
+          ...(options?.fold !== undefined ? { fold: options.fold } : {}),
         });
         const mergedAttachments = updated.attachments && updated.attachments.length > 0
           ? updated.attachments

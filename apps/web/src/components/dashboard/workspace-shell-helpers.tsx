@@ -749,6 +749,7 @@ export type MessageRowProps = {
       attachments?: readonly ChannelAttachment[];
       attachmentsOnly?: boolean;
       recoveryOpIds?: readonly string[];
+      fold?: import("@xmatrix/protocol").BlockFold | null;
     },
   ) => void | Promise<LiveBlockOpeningReceipt | void>;
   onRecall: (

@@ -4,12 +4,14 @@ import { runtimeRepository } from "./runtime";
 import {
   AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE,
   agentSendSubmissionCanonical,
+  BLOCK_FOLD_METADATA_KEY,
   callerMessageMetadata,
   CHANNEL_BLOCK_YJS_FRAGMENT,
   CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
   channelBlockYjsSocketPath,
   messagePublicationEvidence,
+  normalizeBlockFold,
   sha256Hex,
   summonMentions,
   type ChannelBlockYjsTicketResponse,
@@ -181,6 +183,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         replyToMessageId?: string;
         appMentions?: ChannelAppMention[];
         metadata?: Record<string, unknown>;
+        fold?: unknown;
         attachments?: unknown;
         senderAgentId?: string;
         senderAgentName?: string;
@@ -389,8 +392,15 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         // Keys only the Hub writes (provenance, activity, relayed-reply origin)
         // never come from the caller: a sender could otherwise pass a message
         // off as a system notice that no Agent is woken by.
+        const normalizedAppendFold = body.fold === undefined || body.fold === null
+          ? undefined
+          : normalizeBlockFold(body.fold, message.body);
+        if (body.fold !== undefined && body.fold !== null && !normalizedAppendFold) {
+          return c.json({ error: "fold must specify defaultCollapsed: true and a non-empty summary" }, 400);
+        }
         const appMetadata = {
           ...callerMessageMetadata(body.metadata),
+          ...(normalizedAppendFold ? { [BLOCK_FOLD_METADATA_KEY]: normalizedAppendFold } : {}),
           ...(authUser.mcpApplication ? { xmatrixMcpApplication: authUser.mcpApplication } : {}),
           ...(message.appMentions?.length ? { appMentions: message.appMentions } : {}),
         };
@@ -760,6 +770,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         commandId,
         spaceId,
         channelId,
+        actorUserId: ownerUserId,
         at,
       });
       wokenInstanceIds = notified.wokenInstanceIds;
@@ -783,6 +794,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       body?: string;
       baseBody?: unknown;
       diffPreviousBody?: unknown;
+      fold?: unknown;
       expectedEntityVersion?: unknown;
       sourceExecutionId?: string;
       notifyAgents?: unknown;
@@ -791,6 +803,9 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     };
     if (body.notifyAgents !== undefined && typeof body.notifyAgents !== "boolean") {
       return c.json({ error: "notifyAgents must be a boolean" }, 400);
+    }
+    if (body.fold !== undefined && body.fold !== null && (typeof body.fold !== "object" || Array.isArray(body.fold))) {
+      return c.json({ error: "fold must be an object or null" }, 400);
     }
     const expectedEntityVersion =
       typeof body.expectedEntityVersion === "number"
@@ -826,7 +841,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       commandId: productCommandId(c.req.raw, "edit-message"),
       messageId,
       channelId,
-      body: body.body,
+      ...(body.body !== undefined ? { body: body.body } : {}),
+      ...(body.fold !== undefined ? { fold: body.fold } : {}),
       ...(typeof body.baseBody === "string" ? { baseBody: body.baseBody } : {}),
       ...(typeof body.diffPreviousBody === "string" ? { diffPreviousBody: body.diffPreviousBody } : {}),
       ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),

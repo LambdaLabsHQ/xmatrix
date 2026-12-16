@@ -2,23 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PostgresSpaceControlRepository } from "@xmatrix/db";
 
-import { mergeSpaceFlowFeedFact, spaceFlowFeedFactOf } from "@xmatrix/protocol";
+import {
+  blockFoldOf,
+  isQuietMessage,
+  mergeSpaceFlowFeedFact,
+  spaceFlowFeedFactOf,
+} from "@xmatrix/protocol";
 import { agentRunHttpRouteAllowed } from "../src/index-shared.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { parseAgentChannelLiveDelivery } from "../src/runtime-transport/channel-live-delivery.ts";
 import { configureChannel, createChannel } from "../src/spaces.ts";
 import {
-  deliverInvisibleSpaceFlowSignal,
   fanoutSpaceFlowCatalogEvent,
+  notifySubscribedSpaceFlowSnapshot,
 } from "../src/space-flow-subscription.ts";
+import { wakeRestingAgentsForBlockChange } from "../src/unified-block-wake.ts";
 
 const postgresEnv = {
   RELAY_POSTGRES: { connectionString: "postgres://authority.invalid/xmatrix" },
   RELAY_POSTGRES_SHARD_ID: "shard-0",
 };
 
-test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and blocks cycles/closed Flows", async () => {
-  const signals = [];
+test("fanoutSpaceFlowCatalogEvent persists a folded quiet live source block and blocks cycles/closed Flows", async () => {
+  const upserts = [];
   const cleanups = [];
   let subscriberQueries = 0;
   const repo = {
@@ -31,9 +37,17 @@ test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and bloc
       ];
     },
   };
-  const deliverSignal = async (_env, signal) => {
-    signals.push(signal);
-    return { wokenInstanceIds: ["overview-1:1"] };
+  const upsertFact = async (_env, input) => {
+    const outcome = input.merge(undefined);
+    upserts.push({ input, outcome });
+    return {
+      ok: true,
+      mode: "edited",
+      messageId: input.messageId,
+      outcome,
+      wokenLiveInstanceIds: ["overview-1:1"],
+      wokenInstanceIds: ["overview-1:1"],
+    };
   };
   const cleanupLegacyBlock = async (_env, input) => {
     cleanups.push(input);
@@ -53,7 +67,7 @@ test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and bloc
       summary: "Top secret",
       at: "2026-12-15T21:00:00.000Z",
     },
-  }, { deliverSignal });
+  }, { upsertFact });
   assert.deepEqual(closedResult, { notifiedChannelIds: [], wokenInstanceIds: [] });
   assert.equal(subscriberQueries, 0);
 
@@ -70,11 +84,11 @@ test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and bloc
       summary: "Refreshed overview",
       at: "2026-12-15T21:01:00.000Z",
     },
-  }, { deliverSignal });
+  }, { upsertFact });
   assert.deepEqual(cyclicResult, { notifiedChannelIds: [], wokenInstanceIds: [] });
   assert.equal(subscriberQueries, 0);
 
-  // Open non-subscriber Flow delivers an invisible signal to overview-1 without persisting a Flow block
+  // Open non-subscriber Flow persists a folded quiet live source block and wakes via unified path
   const openResult = await fanoutSpaceFlowCatalogEvent(postgresEnv, repo, {
     requestId: "req-open",
     event: {
@@ -87,23 +101,62 @@ test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and bloc
       summary: "Merged PR #3504",
       at: "2026-12-15T21:02:00.000Z",
     },
-  }, { deliverSignal, cleanupLegacyBlock });
+  }, { upsertFact, cleanupLegacyBlock });
   assert.equal(subscriberQueries, 1);
   assert.deepEqual(openResult.notifiedChannelIds, ["overview-1"]);
   assert.deepEqual(openResult.wokenInstanceIds, ["overview-1:1"]);
   assert.equal(cleanups.length, 1);
   assert.equal(cleanups[0].channelId, "overview-1");
   assert.equal(cleanups[0].actorUserId, "user-1");
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0].channelId, "overview-1");
-  assert.equal(signals[0].messageId, "app:xmatrix:space-flows:overview-1");
-  assert.match(signals[0].body, /不会写入频道正文/u);
-  assert.match(signals[0].body, /channel:work-1/u);
-  assert.match(signals[0].body, /Merged PR #3504/u);
-  assert.ok(spaceFlowFeedFactOf(signals[0].metadata), "signal carries spaceFlowFeed metadata for non-interrupting Agent delivery");
+  assert.equal(upserts.length, 1);
+  assert.equal(upserts[0].input.channelId, "overview-1");
+  assert.equal(upserts[0].input.messageId, "app:xmatrix:source:space-flows:overview-1");
+  assert.equal(upserts[0].input.xmatrixAuthor, true);
+  assert.equal(upserts[0].input.includeActivityProvenance, false);
+  assert.equal(upserts[0].input.scheduleAbout, false);
+  assert.equal(upserts[0].input.wakeResting, true);
+  assert.match(upserts[0].outcome.body, /channel:work-1/u);
+  assert.match(upserts[0].outcome.body, /Merged PR #3504/u);
+  assert.ok(spaceFlowFeedFactOf(upserts[0].outcome.appMetadata));
+  assert.equal(isQuietMessage(upserts[0].outcome.appMetadata), true);
+  assert.equal(blockFoldOf(upserts[0].outcome.appMetadata)?.kind, "source");
+  assert.equal(blockFoldOf(upserts[0].outcome.appMetadata)?.defaultCollapsed, true);
 });
 
-test("AgentInstanceRuntimeTransport delivers invisible spaceFlowFeed signal as non-interrupting wake without channel_message_updated or DB window reads", async () => {
+test("notifySubscribedSpaceFlowSnapshot seeds the folded quiet source block via unified upsert", async () => {
+  const upserts = [];
+  const res = await notifySubscribedSpaceFlowSnapshot(postgresEnv, {
+    commandId: "cmd-seed",
+    spaceId: "sp-1",
+    channelId: "overview-1",
+    actorUserId: "user-1",
+    at: "2026-12-16T08:00:00.000Z",
+  }, {
+    listRecentFlows: async () => [
+      { channelId: "work-1", name: "Work", summary: "Shipped", updatedAt: "2026-12-16T07:55:00.000Z" },
+    ],
+    upsertFact: async (_env, input) => {
+      const outcome = input.merge(undefined);
+      upserts.push({ input, outcome });
+      return {
+        ok: true,
+        mode: "appended",
+        messageId: input.messageId,
+        outcome,
+        wokenLiveInstanceIds: [],
+        wokenInstanceIds: ["overview-1:1"],
+      };
+    },
+  });
+  assert.deepEqual(res.wokenInstanceIds, ["overview-1:1"]);
+  assert.equal(upserts.length, 1);
+  assert.equal(upserts[0].input.messageId, "app:xmatrix:source:space-flows:overview-1");
+  assert.equal(upserts[0].outcome.terminal, true);
+  assert.equal(isQuietMessage(upserts[0].outcome.appMetadata), true);
+  assert.equal(blockFoldOf(upserts[0].outcome.appMetadata)?.defaultCollapsed, true);
+});
+
+test("AgentInstanceRuntimeTransport delivers quiet folded source updates with channel_message_updated and non-interrupting work", async () => {
   const sent = [];
   let documentWindowReads = 0;
   const socket = {
@@ -149,7 +202,7 @@ test("AgentInstanceRuntimeTransport delivers invisible spaceFlowFeed signal as n
       },
       connectedAt: now,
       lastSeenAt: now,
-      clientVersion: "5.1.17",
+      clientVersion: "5.1.19",
       clientProtocolVersion: 2,
     },
   });
@@ -157,86 +210,84 @@ test("AgentInstanceRuntimeTransport delivers invisible spaceFlowFeed signal as n
 
   const fact = mergeSpaceFlowFeedFact(undefined, {
     spaceId: "sp-1",
-    at: "2026-12-15T23:40:00.000Z",
-    item: { channelId: "work-1", name: "Work", kind: "summary", summary: "Updated", at: "2026-12-15T23:40:00.000Z" },
+    at: "2026-12-16T08:00:00.000Z",
+    item: { channelId: "work-1", name: "Work", kind: "summary", summary: "Updated", at: "2026-12-16T08:00:00.000Z" },
   });
   const parsed = parseAgentChannelLiveDelivery({
     channelId: "overview-1",
-    messageId: "app:xmatrix:space-flows:overview-1",
+    messageId: "app:xmatrix:source:space-flows:overview-1",
     sequence: 1,
     deliveryKind: "update",
-    entityVersion: 1797378000001,
-    sentAt: "2026-12-15T23:40:00.000Z",
-    editedAt: "2026-12-15T23:40:00.000Z",
-    body: "[Space Flow 后台实时推送] channel:work-1 更新",
+    entityVersion: 2,
+    sentAt: "2026-12-16T08:00:00.000Z",
+    editedAt: "2026-12-16T08:00:00.000Z",
+    body: fact.body,
     from: { kind: "system", id: "xmatrix-system", identityId: "xmatrix-system", label: "xMatrix", userId: "", email: "" },
     metadata: fact.appMetadata,
     wakeAllLiveAgents: true,
   });
-  assert.ok(parsed, "parseAgentChannelLiveDelivery must accept invisible spaceFlowFeed update signal");
+  assert.ok(parsed, "parseAgentChannelLiveDelivery must accept persisted quiet live source update");
 
   const result = await transport.deliverChannelMessage(parsed);
 
-  assert.equal(documentWindowReads, 0, "invisible signal must not trigger DB document window reads");
+  assert.equal(documentWindowReads, 0, "quiet live source update skips redundant DB document window reads");
   assert.deepEqual(result.wokenInstanceIds, ["overview-1:1"]);
-  assert.equal(sent.length, 1, "only channel_message_received wake is sent, never channel_message_updated");
-  assert.equal(sent[0].type, "channel_message_received");
-  assert.equal(sent[0].interruptRequested, undefined, "background push must never interrupt active turn");
-  assert.equal(sent[0].ackRequired, true);
+  assert.equal(sent.length, 2, "persisted live source update sends channel_message_updated plus non-interrupting work wake");
+  assert.equal(sent[0].type, "channel_message_updated");
+  assert.equal(sent[1].type, "channel_message_received");
+  assert.equal(sent[1].interruptRequested, undefined, "live source update must never interrupt active turn");
+  assert.equal(sent[1].ackRequired, true);
 });
 
-test("deliverInvisibleSpaceFlowSignal wakes resting resident Agents when no live instance is awake", async () => {
+test("wakeRestingAgentsForBlockChange unifies online-first and resting fallback for unscoped and subscriber-scoped updates", async () => {
   const restingCalls = [];
-  const liveCalls = [];
-  const baseSignal = {
-    channelId: "overview-1",
-    messageId: "app:xmatrix:space-flows:overview-1",
-    spaceId: "sp-1",
-    requestId: "req-sleep-1",
-    at: "2026-12-16T06:55:00.000Z",
-    body: "[Space Flow 后台实时推送] channel:work-1 更新",
-    metadata: mergeSpaceFlowFeedFact(undefined, {
-      spaceId: "sp-1",
-      at: "2026-12-16T06:55:00.000Z",
-      item: { channelId: "work-1", name: "Work", kind: "summary", summary: "Shipped", at: "2026-12-16T06:55:00.000Z" },
-    }).appMetadata,
+  const fakeWake = async (_env, input) => {
+    restingCalls.push(input);
+    return {
+      woken: [{ instanceId: input.targetInstanceId ?? "overview-1:1", intentId: "intent-1", state: "waiting" }],
+      refused: [],
+    };
   };
 
-  // 1. When a live instance wakes directly, resting-wake is skipped.
-  const liveRes = await deliverInvisibleSpaceFlowSignal(postgresEnv, baseSignal, {
-    readLiveAudience: async () => ({ instanceOwnerUserIds: ["user-1"] }),
-    deliverLive: async (_env, payload, routing) => {
-      liveCalls.push({ payload, routing });
-      return { interruptedInstances: [], wokenInstanceIds: ["overview-1:1"] };
-    },
-    wakeResting: async (_env, input) => {
-      restingCalls.push(input);
-      return { woken: [], refused: [] };
-    },
-  });
-  assert.deepEqual(liveRes.wokenInstanceIds, ["overview-1:1"]);
-  assert.equal(liveCalls.length, 1);
-  assert.deepEqual(liveCalls[0].routing.recipientUserIds, []);
+  // 1. Unscoped update when a live instance already woke -> skips resting wake.
+  const skipped = await wakeRestingAgentsForBlockChange(postgresEnv, {
+    channelId: "overview-1",
+    messageId: "app:xmatrix:source:space-flows:overview-1",
+    commandId: "cmd-1",
+    wakeKey: "wk-1",
+    prompt: "Updated",
+    wokenLiveInstanceIds: ["overview-1:1"],
+  }, fakeWake);
+  assert.deepEqual(skipped, []);
   assert.equal(restingCalls.length, 0);
 
-  // 2. When 0 live instances exist (resident Agent went to sleep), wakeRestingInstances wakes it invisibly.
-  const sleepRes = await deliverInvisibleSpaceFlowSignal(postgresEnv, baseSignal, {
-    readLiveAudience: async () => ({ instanceOwnerUserIds: [] }),
-    deliverLive: async () => {
-      throw new Error("should not call deliverLive when no live owners exist");
-    },
-    wakeResting: async (_env, input) => {
-      restingCalls.push(input);
-      return { woken: [{ instanceId: "overview-1:1", intentId: "intent-1", state: "waiting" }], refused: [] };
-    },
-  });
-  assert.deepEqual(sleepRes.wokenInstanceIds, ["overview-1:1"]);
+  // 2. Unscoped update when 0 live instances woke -> wakes resting resident Agents cleanly.
+  const wokeAll = await wakeRestingAgentsForBlockChange(postgresEnv, {
+    channelId: "overview-1",
+    messageId: "app:xmatrix:source:space-flows:overview-1",
+    commandId: "cmd-2",
+    wakeKey: "wk-2",
+    prompt: "Updated while resting",
+    wokenLiveInstanceIds: [],
+  }, fakeWake);
+  assert.deepEqual(wokeAll, ["overview-1:1"]);
   assert.equal(restingCalls.length, 1);
-  assert.equal(restingCalls[0].channelId, "overview-1");
-  assert.equal(restingCalls[0].sourceMessageId, "app:xmatrix:space-flows:overview-1");
-  assert.equal(restingCalls[0].actorUserId, undefined, "invisible wake must not post visible rejection cards");
-  assert.match(restingCalls[0].prompt, /休眠中被后台实时推送唤醒/u);
-  assert.match(restingCalls[0].wakeKey, /^space-flows:overview-1:req-sleep-1$/u);
+  assert.equal(restingCalls[0].targetInstanceId, undefined);
+  assert.equal(restingCalls[0].actorUserId, undefined);
+
+  // 3. Subscriber-scoped update wakes ONLY subscribers not already woken live.
+  const wokeMissing = await wakeRestingAgentsForBlockChange(postgresEnv, {
+    channelId: "overview-1",
+    messageId: "app:sentry:fact:issue:1",
+    commandId: "cmd-3",
+    wakeKey: "wk-3",
+    prompt: "Sentry alert",
+    subscriberInstanceIds: ["overview-1:1", "overview-1:2"],
+    wokenLiveInstanceIds: ["overview-1:1"],
+  }, fakeWake);
+  assert.deepEqual(wokeMissing, ["overview-1:2"]);
+  assert.equal(restingCalls.length, 2);
+  assert.equal(restingCalls[1].targetInstanceId, "overview-1:2");
 });
 
 test("createChannel and configureChannel piggyback Space Flow fanout on publishCatalogChanges without starving human UI", async (t) => {
@@ -271,7 +322,6 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
     fanoutSpaceFlowEvent: async (event) => { spaceFlowEvents.push(event); },
   };
 
-  // 1. Open channel creation publishes to BOTH human WebSocket catalog and Space Flow subscribers
   await createChannel(postgresEnv, {
     commandId: "create-open",
     channelId: "work-1",
@@ -285,7 +335,6 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
   assert.equal(spaceFlowEvents[0].kind, "created");
   assert.equal(spaceFlowEvents[0].sourceChannelId, "work-1");
 
-  // 2. Closed channel creation STILL publishes to human WebSocket catalog, NEVER to Space Flow subscribers
   await createChannel(postgresEnv, {
     commandId: "create-closed",
     channelId: "private-1",
@@ -297,8 +346,6 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
   assert.equal(catalogPublishes.length, 2);
   assert.equal(spaceFlowEvents.length, 1);
 
-  // 3. Summary update on a subscribed Flow STILL publishes to human WebSocket catalog (UI stays live!)
-  //    and carries sourceIsSubscriber=true so cycle guard cuts Flow-to-Flow propagation.
   returnedChannel = {
     id: "overview-1",
     spaceId: "space-1",

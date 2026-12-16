@@ -31,7 +31,9 @@ import {
   channelPresenceInstances,
   faceKey,
   isLiveAgentStatus,
+  resolveBlockFold,
   resolveVisualInsertAnchorId,
+  spaceFlowFeedFactOf,
   staticFace,
   WEB_PROXY_ROUTES,
   type AgentInvocationQueryPage,
@@ -55,6 +57,7 @@ import { setBounded } from "../../lib/bounded-collection";
 import { sameValue,shareByKey } from "../../lib/same-value";
 import { channelTitle } from "./channel-links";
 import { channelWaitingMessageId } from "./message-needs-you-bar";
+import { blockFoldGroupId } from "./collapsible-block-fold";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { buildConversationRows, isFoldOnlyTimelineRow, timelineItemActivity } from "./conversation-activity-rows";
 import { useChannelEvaluationTraces } from "./use-channel-evaluation-traces";
@@ -367,6 +370,7 @@ interface TimelineVirtualRowProps {
   readonly stalledCanStop: boolean | undefined;
   readonly stalledAddress: string | undefined;
   readonly insideFold?: boolean;
+  readonly blockFoldExpanded?: boolean;
   readonly renderConnectorGroup?: MountedMessageRowProps["renderConnectorGroup"];
   readonly renderRow: (props: TimelineVirtualRowProps) => ReactNode;
 }
@@ -2127,6 +2131,17 @@ export const MessageTimeline = memo(function MessageTimeline({
         expandAutoFoldGroup(matchedRow.id);
         expandingGroup = true;
       }
+      if (
+        matchedRow.messageId
+        && (resolveBlockFold({ body: matchedRow.body, metadata: matchedRow.metadata })
+          || spaceFlowFeedFactOf(matchedRow.metadata))
+      ) {
+        const foldId = blockFoldGroupId(matchedRow.messageId);
+        if (!expandedAutoFoldIds.has(foldId)) {
+          expandAutoFoldGroup(foldId);
+          expandingGroup = true;
+        }
+      }
       if (matchedRow.ownedConnectorGroups?.length) {
         for (const group of matchedRow.ownedConnectorGroups) {
           const calls = group.connectorCalls ?? [group];
@@ -3284,6 +3299,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       stalledCanStop,
       stalledAddress,
       insideFold = false,
+      blockFoldExpanded = false,
       renderConnectorGroup,
     } = rowProps;
     const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
@@ -3411,6 +3427,8 @@ export const MessageTimeline = memo(function MessageTimeline({
           stalledNoticeState={stalledNoticeState}
           prReviewStates={prReviewStatesForRow}
           renderConnectorGroup={renderConnectorGroup}
+          blockFoldExpanded={blockFoldExpanded}
+          onToggleBlockFold={toggleAutoFoldGroup}
           liveEditActive={isLiveEditingRow}
           liveEditFocused={isFocusedLiveRow}
           liveEditCaret={isLiveEditingRow ? activeLiveEdit?.caret : undefined}
@@ -3610,6 +3628,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnWriteAtBlock,
     stopReceiptsReady,
     stopsByMessage,
+    toggleAutoFoldGroup,
     unifiedDocumentFlow,
     workingCursorColors,
   ]);
@@ -3695,6 +3714,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       stalledCanStop,
       stalledAddress,
       insideFold,
+      blockFoldExpanded: Boolean(message.messageId && expandedAutoFoldIds.has(blockFoldGroupId(message.messageId))),
       renderConnectorGroup,
       renderRow: renderMemoizedLeafRow,
     };
@@ -3703,6 +3723,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     activeLiveInsert,
     arrivedAt,
     continuedTurnFailures,
+    expandedAutoFoldIds,
     flowAllSelected,
     focusedLiveBlockId,
     inlineComments.threadById,

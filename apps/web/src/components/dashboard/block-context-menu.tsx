@@ -2,7 +2,7 @@
 
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, History, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, History, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -32,6 +32,8 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onRerunCommand,
   onReact,
   onEdit,
+  blockFolded,
+  onToggleFold,
   onRecall,
   proofLabel,
   proofOpen,
@@ -46,6 +48,8 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onRerunCommand?: () => void;
   onReact: (emoji: string) => void;
   onEdit?: () => void;
+  blockFolded?: boolean;
+  onToggleFold?: () => void;
   onRecall?: () => void;
   proofLabel?: string;
   proofOpen?: boolean;
@@ -140,6 +144,11 @@ export const BlockContextMenu = memo(function BlockContextMenu({
         {onEdit && (
           <button type="button" role="menuitem" className={ITEM_CLASS_NAME} onClick={run(onEdit)}>
             <Pencil /> Edit
+          </button>
+        )}
+        {onToggleFold && (
+          <button type="button" role="menuitem" data-action="toggle-block-fold" className={ITEM_CLASS_NAME} onClick={run(onToggleFold)}>
+            {blockFolded ? <ChevronDown /> : <ChevronRight />} {blockFolded ? "Unfold by default" : "Collapse block"}
           </button>
         )}
         {onRecall && (

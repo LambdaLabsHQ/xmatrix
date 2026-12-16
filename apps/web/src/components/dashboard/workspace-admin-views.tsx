@@ -872,6 +872,7 @@ export async function updateChannelMessage(
     diffPreviousBody?: string;
     invocationSelections?: unknown;
     recoveryOpIds?: readonly string[];
+    fold?: import("@xmatrix/protocol").BlockFold | null;
   },
 ): Promise<ChannelMessageEditReceipt> {
   const commandId = options?.commandId ?? crypto.randomUUID();
@@ -891,6 +892,7 @@ export async function updateChannelMessage(
         ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
         ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
         ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
+        ...(options?.fold !== undefined ? { fold: options.fold } : {}),
       },
     });
   });
