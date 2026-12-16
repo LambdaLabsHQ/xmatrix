@@ -31,8 +31,8 @@ export function PageResolvingBadge({
   forceLabel: string;
 }) {
   return (
-    <div className="absolute top-2 right-2 flex items-center gap-1" data-page-resolve-state="resolving">
-      <span className="inline-flex h-6 items-center gap-1 rounded-full bg-card/95 px-2 text-[11px] font-medium text-muted-foreground shadow-xs ring-1 ring-border/60">
+    <div className="flex shrink-0 items-center gap-1" data-page-resolve-state="resolving">
+      <span className="inline-flex h-6 items-center gap-1 rounded-full bg-foreground/6 px-2 text-[11px] font-medium text-muted-foreground">
         <Loader2 className="size-3 animate-spin" aria-hidden="true" />
         <span>结晶中…</span>
       </span>
@@ -43,7 +43,7 @@ export function PageResolvingBadge({
           onClick={onForceResolve}
           title="不等待 AI，直接标记为已解决"
           aria-label={forceLabel}
-          className="inline-flex size-6 items-center justify-center rounded-full bg-card/95 text-muted-foreground shadow-xs ring-1 ring-border/60 hover:bg-foreground/10 hover:text-foreground"
+          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-foreground/6 text-muted-foreground transition hover:bg-foreground/12 hover:text-foreground"
         >
           <Check className="size-3" />
         </button>
@@ -150,6 +150,31 @@ export function PageCommentCard({
     }
   };
 
+  const resolveControl = canResolve ? (
+    resolving ? (
+      <PageResolvingBadge
+        {...(onForceResolve ? { onForceResolve: () => void onForceResolve(comment.commentId) } : {})}
+        forceAction="force-resolve-page-comment"
+        forceLabel="Mark comment resolved directly"
+      />
+    ) : (
+      <button
+        type="button"
+        data-action="resolve-page-comment"
+        disabled={resolvingPending}
+        onClick={() => void onResolve(comment)}
+        title={hasAiResolver || comment.promotedConversationId ? "发起解决：让 AI 总结并结晶到页面" : "标记为已解决"}
+        aria-label="Resolve comment"
+        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-80 transition hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-50"
+      >
+        {resolvingPending ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+      </button>
+    )
+  ) : null;
+
+  const hasQuote = Boolean(comment.anchor?.quote);
+  const hasTopBar = hasQuote || threadWindow.collapsibleCount > 0 || !visibleRoot;
+
   return (
     <PaperPopover
       ref={cardRef}
@@ -172,17 +197,35 @@ export function PageCommentCard({
       )}
     >
       {chrome.pointerNode}
-      <div className="flex items-start gap-2 pr-7">
-        <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center text-[#f2b632]">
-          <CommentBubbleIcon className="page-comment-icon h-[13px] w-[15px]" />
-        </span>
-        <div className="min-w-0 flex-1">
-          {comment.anchor?.quote && (
-            <p className="truncate text-[11.5px] leading-4 text-muted-foreground">
-              “{comment.anchor.quote}”
-            </p>
-          )}
-          <div className="mt-0.5">
+      {hasTopBar && (
+        <div
+          data-comment-header-bar="true"
+          className="mb-2 flex items-center justify-between gap-2 border-b border-foreground/[0.07] pb-1.5"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span className="grid size-4 shrink-0 place-items-center text-[#f2b632]">
+              <CommentBubbleIcon className="page-comment-icon h-[12px] w-[14px]" />
+            </span>
+            {hasQuote ? (
+              <p className="min-w-0 truncate text-[11.5px] leading-4 text-muted-foreground">
+                “{comment.anchor?.quote}”
+              </p>
+            ) : (
+              <CommentThreadFoldToggle
+                expanded={threadWindow.expanded}
+                hiddenCount={threadWindow.hiddenCount}
+                collapsibleCount={threadWindow.collapsibleCount}
+                onToggle={() => threadWindow.setExpanded((prev) => !prev)}
+              />
+            )}
+          </div>
+          {resolveControl}
+        </div>
+      )}
+
+      <div className="min-w-0 space-y-2.5 break-words [overflow-wrap:anywhere]">
+        {hasQuote && threadWindow.collapsibleCount > 0 && (
+          <div>
             <CommentThreadFoldToggle
               expanded={threadWindow.expanded}
               hiddenCount={threadWindow.hiddenCount}
@@ -190,9 +233,17 @@ export function PageCommentCard({
               onToggle={() => threadWindow.setExpanded((prev) => !prev)}
             />
           </div>
-          {visibleRoot && (
-            <>
-              <div className="mt-0.5">
+        )}
+
+        {visibleRoot && (
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                {!hasTopBar && (
+                  <span className="grid size-4 shrink-0 place-items-center text-[#f2b632]">
+                    <CommentBubbleIcon className="page-comment-icon h-[12px] w-[14px]" />
+                  </span>
+                )}
                 <CommentAuthorMeta
                   author={comment.authorLabel}
                   face={commentAuthorFace(comment)}
@@ -200,61 +251,43 @@ export function PageCommentCard({
                   authorClassName="text-[12.5px]"
                 />
               </div>
-              <CollapsibleCommentBody
-                contentKey={comment.body}
-                className="mt-1 text-[13px] leading-[1.45] text-foreground/90"
-              >
-                <p className="whitespace-pre-wrap break-words">{comment.body}</p>
-              </CollapsibleCommentBody>
-            </>
-          )}
-        </div>
-      </div>
-
-      {canResolve && (
-        resolving ? (
-          <PageResolvingBadge
-            {...(onForceResolve ? { onForceResolve: () => void onForceResolve(comment.commentId) } : {})}
-            forceAction="force-resolve-page-comment"
-            forceLabel="Mark comment resolved directly"
-          />
-        ) : (
-          <button
-            type="button"
-            data-action="resolve-page-comment"
-            disabled={resolvingPending}
-            onClick={() => void onResolve(comment)}
-            title={hasAiResolver || comment.promotedConversationId ? "发起解决：让 AI 总结并结晶到页面" : "标记为已解决"}
-            aria-label="Resolve comment"
-            className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-80 transition-opacity hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-50"
-          >
-            {resolvingPending ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-          </button>
-        )
-      )}
-
-      {visibleReplies.length > 0 && (
-        <div className="mt-2 space-y-1.5 border-l-2 border-border/60 pl-2.5">
-          {visibleReplies.map((reply) => (
-            <div key={reply.id} data-testid="page-comment-reply" className="text-[12.5px] leading-[1.4]">
-              <CommentAuthorMeta
-                author={reply.authorLabel}
-                face={commentAuthorFace(reply)}
-                timestamp={reply.createdAt}
-                authorClassName="text-[12.5px]"
-              />
-              <CollapsibleCommentBody contentKey={reply.body} className="text-foreground/85">
-                <p className="whitespace-pre-wrap break-words">{reply.body}</p>
-              </CollapsibleCommentBody>
+              {!hasTopBar ? resolveControl : null}
             </div>
-          ))}
-        </div>
-      )}
+            <CollapsibleCommentBody
+              contentKey={comment.body}
+              className="mt-1.5 text-[13.5px] leading-[1.6] text-foreground/90"
+            >
+              <p className="whitespace-pre-wrap break-words">{comment.body}</p>
+            </CollapsibleCommentBody>
+          </div>
+        )}
+
+        {visibleReplies.map((reply, index) => (
+          <div
+            key={reply.id}
+            data-testid="page-comment-reply"
+            className={cn(
+              "min-w-0 text-[13px] leading-[1.55]",
+              (visibleRoot || index > 0) && "border-t border-foreground/[0.06] pt-2.5",
+            )}
+          >
+            <CommentAuthorMeta
+              author={reply.authorLabel}
+              face={commentAuthorFace(reply)}
+              timestamp={reply.createdAt}
+              authorClassName="text-[12.5px]"
+            />
+            <CollapsibleCommentBody contentKey={reply.body} className="mt-1.5 text-foreground/90">
+              <p className="whitespace-pre-wrap break-words">{reply.body}</p>
+            </CollapsibleCommentBody>
+          </div>
+        ))}
+      </div>
 
       {cursors && cursors.length > 0 && (
         <div
           data-comment-cursors={comment.commentId}
-          className="relative h-0 pl-[26px]"
+          className="relative h-0"
         >
           {cursors.map((cursor) => (
             <PageCollaborativeCursor
