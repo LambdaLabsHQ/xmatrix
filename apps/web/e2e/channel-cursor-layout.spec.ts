@@ -248,6 +248,28 @@ for (const width of [390, 1360]) {
           verticallySeparated: true,
           withinViewport: true,
         });
+
+        // 3. Remote human collaborator (in-comment and in-block) also tracks on the same
+        //    fixed-X right rail, keeps inline pills hidden, and opens the flat paper popover.
+        send({
+          type: "working_presence",
+          channelId: E2E_CHANNEL.id,
+          record: {
+            actor: { kind: "user", id: "user-mobile-peer", name: "Alice" },
+            blockId: "crowd-comment-1",
+            verb: "editing",
+            since: Date.now() - 500,
+          },
+        });
+        const humanAvatar = rail.locator('[data-mobile-cursor-rail-actor="user:user-mobile-peer"]');
+        await expect(humanAvatar).toBeVisible();
+        await expect(commentCard.locator("[data-working-cursor-flag]").first()).toBeHidden();
+        await humanAvatar.click();
+        const humanPopover = page.getByTestId("cursor-instance-popover");
+        await expect(humanPopover).toBeVisible();
+        await expect(humanPopover).toContainText("Alice");
+        await expect(page.getByTestId("cursor-popover-paper-ear")).toBeVisible();
+        await expect(humanPopover.getByRole("button", { name: "Profile" })).toBeVisible();
       }
     });
   });

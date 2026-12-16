@@ -57,12 +57,14 @@ import {
   type CursorPopoverMobileAnchor,
 } from "@/components/dashboard/cursor-instance-popover";
 import {
+  buildMobileHumanCursorPopover,
   MobileCursorRail,
   useMobileCaretPositions,
   useMobileInspectedCaretHighlight,
   type MobileCursorRailItem,
 } from "@/components/dashboard/mobile-cursor-rail";
 import { buildMobileRailAnchorPoint } from "@/components/dashboard/mobile-cursor-rail-layout";
+import { formatPageAwarenessActivity } from "./page-cursor-dom";
 import type { HandoffActionResult } from "@/components/dashboard/handoff-candidates";
 import type { AgentTraceTarget } from "@/components/dashboard/workspace-shell-message-model";
 import { Face } from "@/components/dashboard/face";
@@ -1011,7 +1013,7 @@ function PagesView({
           face: presentFace(entry.state),
           color: u.color?.trim() || "#888888",
           active,
-          statusText: typeof entry.state.activity === "string" ? entry.state.activity : undefined,
+          statusText: formatPageAwarenessActivity(entry.state.activity, Boolean(entry.state.idle)),
           blockId: entry.state.block,
           direction: measured.direction,
           targetY: measured.targetY,
@@ -1042,10 +1044,13 @@ function PagesView({
         setInspectedCursor(null);
         return;
       }
-      if (item.actorKind !== "agent") return;
+      if (item.actorKind === "user") {
+        setInspectedCursor(buildMobileHumanCursorPopover(item, event.currentTarget.getBoundingClientRect()));
+        return;
+      }
+      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
       const entry = mobilePageRailEntries.find((candidate) => candidate.item.actorKey === item.actorKey);
       if (!entry) return;
-      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
       inspectPageAgentCursor({ clientId: entry.clientId, ...anchor });
     },
     [inspectPageAgentCursor, inspectedMobilePageActorKey, mobilePageRailEntries],

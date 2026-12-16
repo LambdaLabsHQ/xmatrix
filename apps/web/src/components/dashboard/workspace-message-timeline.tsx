@@ -165,19 +165,22 @@ import {
   type BlockAttachedCursorItem,
 } from "./working-cursor-row";
 import {
+  buildMobileHumanCursorPopover,
   MobileCursorRail,
   useIsMobileCursorViewport,
   useMobileCaretPositions,
   useMobileInspectedCaretHighlight,
   type MobileCursorRailItem,
 } from "./mobile-cursor-rail";
+import {
+  buildTimelineMobileCaretSignature,
+  buildTimelineMobileCursorRailItems,
+} from "./timeline-mobile-cursor-rail";
 import { buildMobileRailAnchorPoint } from "./mobile-cursor-rail-layout";
 import {
   assignWorkingCursorColors,
   buildOffscreenActivityItems,
-  formatWorkingCursorAction,
   isOpaqueWorkingActorId,
-  isWorkingCursorWaitingOnViewer,
   resolveWorkingCursorColor,
   collaborativeSelectionsForBlock,
 } from "./working-cursor-state";
@@ -2892,18 +2895,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     : null;
   useMobileInspectedCaretHighlight(mobileCursorRailEnabled ? timelineScrollRoot : null, inspectedMobileActorKey);
 
-  const mobileCaretSignature = useMemo(() => {
-    if (!mobileCursorRailEnabled) return "";
-    const parts: string[] = [];
-    for (const [blockId, list] of agentCursorsByBlock) {
-      for (const entry of list) parts.push(`${blockId}:${entry.instanceId}:${entry.resting ? "0" : "1"}`);
-    }
-    for (const entry of tailAgentCursors) parts.push(`tail:${entry.instanceId}:${entry.resting ? "0" : "1"}`);
-    for (const [blockId, list] of humanCursorsByBlock) {
-      for (const rec of list) parts.push(`h:${blockId}:${rec.actor.id}`);
-    }
-    return parts.join("|");
-  }, [agentCursorsByBlock, humanCursorsByBlock, mobileCursorRailEnabled, tailAgentCursors]);
+  const mobileCaretSignature = useMemo(
+    () => buildTimelineMobileCaretSignature({
+      enabled: mobileCursorRailEnabled,
+      agentCursorsByBlock,
+      tailAgentCursors,
+      commentCursorsByThread,
+      humanCursorsByBlock,
+      liveBlockDrafts,
+    }),
+    [agentCursorsByBlock, commentCursorsByThread, humanCursorsByBlock, liveBlockDrafts, mobileCursorRailEnabled, tailAgentCursors],
+  );
 
   const mobileCaretPositions = useMobileCaretPositions(
     opening ? null : timelineScrollRoot,
@@ -2911,136 +2913,42 @@ export const MessageTimeline = memo(function MessageTimeline({
     mobileCaretSignature,
   );
 
-  const mobileCursorRailItems = useMemo<readonly MobileCursorRailItem[]>(() => {
-    if (!mobileCursorRailEnabled) return [];
-    const byKey = new Map<string, MobileCursorRailItem>();
-
-    // 1. Seed offscreen active cursors (may be virtualized out of the DOM).
-    const seedOffscreen = (
-      list: readonly (typeof aboveOffscreenItems)[number][],
-      direction: "above" | "below",
-      targetY: number,
-    ) => {
-      for (const item of list) {
-        if (item.actorKind === "user" && item.actorId === viewerUserId) continue;
-        byKey.set(item.actorKey, {
-          actorKey: item.actorKey,
-          actorKind: item.actorKind,
-          actorId: item.actorId,
-          name: item.name,
-          face: item.face,
-          color: item.color,
-          active: item.active,
-          waitingOnViewer: item.waitingOnViewer,
-          statusText: item.action,
-          blockId: item.blockId,
-          direction,
-          targetY,
-          priority: item.waitingOnViewer ? 5 : item.active ? 4 : 2,
-        });
-      }
-    };
-    seedOffscreen(aboveOffscreenItems, "above", 0);
-    seedOffscreen(belowOffscreenItems, "below", 99_999);
-
-    // 2. Place every mounted Agent cursor (active or parked) at its measured caret Y.
-    const upsertPlacedAgent = (placed: {
-      readonly instanceId: string;
-      readonly blockId?: string;
-      readonly descriptor: {
-        readonly color: string;
-        readonly label: string;
-        readonly verbText: string;
-        readonly face?: FaceOf;
-      };
-      readonly record: WorkingPresenceRecord;
-      readonly resting: boolean;
-    }) => {
-      const actorKey = `agent:${placed.instanceId}`;
-      const measured = mobileCaretPositions.get(actorKey);
-      if (!measured) return;
-      const waitingOnViewer = isWorkingCursorWaitingOnViewer(placed.record, viewerUserId);
-      const active = !placed.resting;
-      const fallbackFace: FaceOf = placed.descriptor.face ?? resolveOffscreenActor({
-        kind: "agent",
-        id: placed.instanceId,
-        name: placed.descriptor.label,
-      }).face;
-      byKey.set(actorKey, {
-        actorKey,
-        actorKind: "agent",
-        actorId: placed.instanceId,
-        name: placed.descriptor.label,
-        face: fallbackFace,
-        color: placed.descriptor.color,
-        active,
-        waitingOnViewer,
-        statusText: placed.descriptor.verbText || formatWorkingCursorAction(placed.record, viewerUserId),
-        blockId: placed.blockId ?? placed.record.blockId,
-        direction: measured.direction,
-        targetY: measured.targetY,
-        priority: waitingOnViewer ? 5 : active ? 4 : 1,
-      });
-    };
-
-    for (const list of agentCursorsByBlock.values()) {
-      for (const entry of list) upsertPlacedAgent(entry);
-    }
-    for (const entry of tailAgentCursors) upsertPlacedAgent(entry);
-    for (const list of commentCursorsByThread.values()) {
-      for (const entry of list) {
-        if (entry.actorKind !== "agent") continue;
-        upsertPlacedAgent({
-          instanceId: entry.actorId,
-          blockId: entry.entryId ?? entry.threadId,
-          descriptor: entry.descriptor,
-          record: entry.record,
-          resting: entry.resting,
-        });
-      }
-    }
-
-    // 3. Place mounted remote Human cursors at their measured caret Y.
-    for (const list of humanCursorsByBlock.values()) {
-      for (const rec of list) {
-        if (rec.actor.id === viewerUserId) continue;
-        const actorKey = `user:${rec.actor.id}`;
-        const measured = mobileCaretPositions.get(actorKey);
-        if (!measured) continue;
-        const resolved = resolveOffscreenActor(rec.actor);
-        const color = workingCursorColors.get(actorKey) ?? resolveWorkingCursorColor(rec.actor);
-        const active = rec.verb !== "idle";
-        byKey.set(actorKey, {
-          actorKey,
-          actorKind: "user",
-          actorId: rec.actor.id,
-          name: resolved.name,
-          face: resolved.face,
-          color,
-          active,
-          statusText: formatWorkingCursorAction(rec, viewerUserId),
-          blockId: rec.blockId,
-          direction: measured.direction,
-          targetY: measured.targetY,
-          priority: active ? 3 : 1,
-        });
-      }
-    }
-
-    return Array.from(byKey.values());
-  }, [
-    aboveOffscreenItems,
-    agentCursorsByBlock,
-    belowOffscreenItems,
-    commentCursorsByThread,
-    humanCursorsByBlock,
-    mobileCaretPositions,
-    mobileCursorRailEnabled,
-    resolveOffscreenActor,
-    tailAgentCursors,
-    viewerUserId,
-    workingCursorColors,
-  ]);
+  const mobileCursorRailItems = useMemo<readonly MobileCursorRailItem[]>(
+    () => buildTimelineMobileCursorRailItems({
+      enabled: mobileCursorRailEnabled,
+      viewerUserId,
+      aboveOffscreenItems,
+      belowOffscreenItems,
+      agentCursorsByBlock,
+      tailAgentCursors,
+      commentCursorsByThread,
+      humanCursorsByBlock,
+      liveBlockDrafts,
+      mobileCaretPositions,
+      workingCursorColors,
+      cursorDirectory,
+      localCrdtUserColor,
+      resolveOffscreenActor,
+      resolveRemoteDraftPresentation,
+    }),
+    [
+      aboveOffscreenItems,
+      agentCursorsByBlock,
+      belowOffscreenItems,
+      commentCursorsByThread,
+      cursorDirectory,
+      humanCursorsByBlock,
+      liveBlockDrafts,
+      localCrdtUserColor,
+      mobileCaretPositions,
+      mobileCursorRailEnabled,
+      resolveOffscreenActor,
+      resolveRemoteDraftPresentation,
+      tailAgentCursors,
+      viewerUserId,
+      workingCursorColors,
+    ],
+  );
 
   const handleMobileRailJump = useCallback(
     (item: MobileCursorRailItem) => {
@@ -3057,16 +2965,16 @@ export const MessageTimeline = memo(function MessageTimeline({
         return;
       }
       if (item.actorKind === "user") {
-        const userId = item.actorId.replace(/^user:/, "");
-        if (userId) stableOnOpenHumanProfile(userId);
+        setOpenCursorPopover(buildMobileHumanCursorPopover(item, event.currentTarget.getBoundingClientRect()));
         return;
       }
+      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
       const instance = cursorInstancesById.get(item.actorId);
       const persistedMeta = persistedWorkByInstance.get(item.actorId);
-      const anchor = buildMobileRailAnchorPoint(event.currentTarget.getBoundingClientRect(), item.actorKey);
       setOpenCursorPopover({
         ...anchor,
         details: {
+          actorKind: "agent",
           instanceId: item.actorId,
           name: item.name,
           face: item.face,
@@ -3088,7 +2996,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       cursorInstancesById,
       inspectedMobileActorKey,
       persistedWorkByInstance,
-      stableOnOpenHumanProfile,
     ],
   );
   const cursorAssignmentCacheRef = useRef(
@@ -4867,24 +4774,40 @@ export const MessageTimeline = memo(function MessageTimeline({
                   mobileAnchor={openCursorPopover.mobileAnchor}
                   details={openCursorPopover.details}
                   onClose={closeCursorPopover}
-                  onOpenTrace={() => {
-                    const inst = cursorInstancesById.get(openCursorPopover.details.instanceId);
-                    stableOnOpenAgentTrace({
-                      id: openCursorPopover.details.instanceId,
-                      instanceId: openCursorPopover.details.instanceId,
-                      instanceIds: [openCursorPopover.details.instanceId],
-                      exactInstanceIds: [openCursorPopover.details.instanceId],
-                      instanceScoped: true,
-                      channelId: channel?.id,
-                      name: openCursorPopover.details.name,
-                      status: inst?.status,
-                      goal: inst?.goal,
-                      face: openCursorPopover.details.face,
-                    });
-                  }}
-                  onMention={onComposeMention ? () => onComposeMention(`@${openCursorPopover.details.name}`) : undefined}
+                  onOpenProfile={
+                    openCursorPopover.details.actorKind === "user"
+                      ? () => {
+                          const userId = openCursorPopover.details.instanceId.replace(/^user:/, "");
+                          if (userId) stableOnOpenHumanProfile(userId);
+                        }
+                      : undefined
+                  }
+                  onOpenTrace={
+                    openCursorPopover.details.actorKind === "user"
+                      ? undefined
+                      : () => {
+                          const inst = cursorInstancesById.get(openCursorPopover.details.instanceId);
+                          stableOnOpenAgentTrace({
+                            id: openCursorPopover.details.instanceId,
+                            instanceId: openCursorPopover.details.instanceId,
+                            instanceIds: [openCursorPopover.details.instanceId],
+                            exactInstanceIds: [openCursorPopover.details.instanceId],
+                            instanceScoped: true,
+                            channelId: channel?.id,
+                            name: openCursorPopover.details.name,
+                            status: inst?.status,
+                            goal: inst?.goal,
+                            face: openCursorPopover.details.face,
+                          });
+                        }
+                  }
+                  onMention={
+                    openCursorPopover.details.actorKind !== "user" && onComposeMention
+                      ? () => onComposeMention(`@${openCursorPopover.details.name}`)
+                      : undefined
+                  }
                   onInterrupt={
-                    onInterruptAgentInstance
+                    openCursorPopover.details.actorKind !== "user" && onInterruptAgentInstance
                       ? () => onInterruptAgentInstance(
                           openCursorPopover.details.name,
                           openCursorPopover.details.instanceId,
@@ -4892,7 +4815,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                       : undefined
                   }
                   onHandoff={
-                    onHandoffCursorInstance
+                    openCursorPopover.details.actorKind !== "user" && onHandoffCursorInstance
                       ? (successorAgent) => onHandoffCursorInstance(
                           openCursorPopover.details.instanceId,
                           openCursorPopover.details.name,
