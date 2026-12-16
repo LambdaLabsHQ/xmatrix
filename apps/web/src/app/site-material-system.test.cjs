@@ -115,9 +115,13 @@ test("homepage display headings use the self-hosted Manrope face", () => {
   assert.ok(heroSource.includes(`preload("/fonts/${face[1]}", { as: "font"`), "the hero preloads the face the CSS uses");
 });
 
-test("embedded live app previews reset text-wrap so site text-wrap: pretty never misplaces trailing cursors", () => {
+test("site text-wrap rules exclude embedded live app previews so trailing cursors stay inline", () => {
   assert.match(
     siteCss,
-    /\.site-page \.xmatrix-app :is\(h1, h2, h3, p, li\) \{\s*text-wrap: wrap;\s*\}/,
+    /\.site-page :is\(h1, h2, h3\):not\(\.xmatrix-app \*\) \{\s*text-wrap: balance;\s*\}/,
+  );
+  assert.match(
+    siteCss,
+    /\.site-page :is\(p, li\):not\(\.xmatrix-app \*\) \{\s*text-wrap: pretty;\s*\}/,
   );
 });
