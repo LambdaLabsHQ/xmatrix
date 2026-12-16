@@ -16,11 +16,27 @@ import { cn } from "@/lib/utils";
 import { Face } from "./face";
 import { readActiveGlideOffset } from "./use-working-cursor";
 import {
+  buildMobileRailAnchorPoint,
   layoutMobileCursorRail,
   MOBILE_CURSOR_AVATAR_SIZE_PX,
   MOBILE_CURSOR_RAIL_MEDIA_QUERY,
   type MobileCursorRailDirection,
 } from "./mobile-cursor-rail-layout";
+
+export function buildMobileHumanCursorPopover(item: MobileCursorRailItem, rect: DOMRect) {
+  return {
+    ...buildMobileRailAnchorPoint(rect, item.actorKey),
+    details: {
+      actorKind: "user" as const,
+      instanceId: item.actorId,
+      name: item.name,
+      face: item.face,
+      color: item.color,
+      status: item.active ? "active" : "idle",
+      statusText: item.statusText,
+    },
+  };
+}
 
 export interface MobileCursorRailItem {
   readonly actorKey: string;
