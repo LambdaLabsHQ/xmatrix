@@ -918,7 +918,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   pointer-events: none;
   user-select: none;
 }
-@media (max-width: 767px) { .page-document .page-edge-room.is-suggestion { width: 2.5rem; } }
 @media (min-width: 1024px) { .page-document .page-edge-room.is-suggestion { display: none; } }
 
 /* The Agent's pen: its own face, in the line at the height of the words it writes and centred on them,

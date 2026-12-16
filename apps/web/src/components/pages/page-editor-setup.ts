@@ -580,7 +580,7 @@ export function scrollToSection(
  */
 export function edgeRoom(beside: "suggestion"): HTMLElement {
   const element = document.createElement("span");
-  element.className = `page-edge-room is-${beside}`;
+  element.className = `page-edge-room is-${beside} max-md:w-10!`;
   element.contentEditable = "false";
   element.setAttribute("aria-hidden", "true");
   return element;
