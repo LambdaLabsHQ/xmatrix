@@ -66,6 +66,8 @@ export interface ProductAgentMentionPort {
    */
   /** Rejects with a coded error when the registration refuses the reborn. */
   prepareRegisteredReborn(input: {
+    /** A separate control request can reuse the same declaration block. */
+    declarationRequestId?: string;
     channelId: string;
     sourceInstanceId: string;
     sourceMessageId: string;

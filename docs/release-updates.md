@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — Follow the current Agent on a Flow declaration
+
+Reborn and Handoff update the existing summon chip and its inspector, even
+when the original summon has no Instance number. Repeating Reborn on one
+declaration now starts a new Run. Retries of the same request reuse its
+reservation. The original Markdown remains editable. Verify the live push
+case in `mention-invocation.spec.ts` and the PostgreSQL registration test.
+Hub and Web, optional response fields, no migration. Roll back with a
+CI-validated beta reverting the changes.
+
 ## Unreleased — Deliver Channel updates across repeated Instance sleep
 
 Ordinary messages, unaddressed edits and Space Flows updates reach sleeping

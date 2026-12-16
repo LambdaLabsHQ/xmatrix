@@ -157,9 +157,10 @@ export function createProductAgentMentionAuthorityPort(input: {
       } satisfies ProductChannelView;
     },
 
-    async prepareRegisteredReborn({ channelId, sourceInstanceId, sourceMessageId, sourceMention, prompt }) {
+    async prepareRegisteredReborn({ channelId, sourceInstanceId, sourceMessageId, sourceMention, prompt, declarationRequestId }) {
       const result = await prepareRegistrationReborn(input.env as Env, {
-        commandId: `registration-reborn:${sourceMessageId}:${sourceInstanceId}`.slice(0, 200),
+        commandId: `registration-reborn:${declarationRequestId ?? sourceMessageId}:${sourceInstanceId}`.slice(0, 200),
+        ...(declarationRequestId ? { declarationRequestId } : {}),
         actorUserId: input.actorUserId, channelId, sourceInstanceId, sourceMessageId, sourceMention, prompt,
       }) as { intentId?: unknown; state?: unknown };
       return handedToReborn(channelId, result);

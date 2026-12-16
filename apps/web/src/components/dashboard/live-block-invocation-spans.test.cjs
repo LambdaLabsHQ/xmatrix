@@ -264,3 +264,50 @@ test("invocationSpanTargetSummary distinguishes live instances from failed/rejec
   };
   assert.deepEqual(invocationSpanTargetSummary(failedSeg), { stopsInstance: false, targetLabel: "@antigravity" });
 });
+
+test("a declaration follows its own handoff and reborn, keeping the original edit span", () => {
+  const original = "@codex machine:build-box model:before";
+  const displayBody = `${original}\n\n@antigravity`;
+  const launch = makeLaunch({ sourceMention: original, targetName: "codex", instanceId: "ch:1:1" });
+  const peer = makeLaunch({ launchId: "peer", instanceId: "ch:1:3", runId: "peer:1" });
+  const successor = makeLaunch({ launchId: "successor", runId: "successor:1", sourceMention: undefined,
+    handoffSourceInstanceId: launch.instanceId, instanceId: "ch:1:2", createdAt: "2026-12-10T19:40:02.000Z" });
+  const reborn = { kind: "reborn", channelId: launch.channelId, sourceMessageId: launch.sourceMessageId,
+    sourceMention: "@antigravity:2", sourceInstanceId: successor.instanceId, targetInstanceId: successor.instanceId,
+    targetName: "antigravity", sourceName: "antigravity", sourceOrdinal: 2, sourceRunId: successor.runId,
+    runId: "successor:2", createdAt: "2026-12-10T19:40:04.000Z", targetModel: "after",
+    reborn: { state: "waiting", stopRequired: true } };
+  const spans = (continuations) => collectLiveBlockInvocationSegments(displayBody, buildMentionReadMessageScope({
+    displayBody, editedAt: launch.createdAt, launches: [successor, peer, launch], continuations,
+  }));
+  const [first, second] = spans([]);
+  assert.equal(first.segment.launch.launchId, successor.launchId);
+  assert.equal(first.segment.mention.text, "@antigravity:2");
+  assert.equal(second.segment.launch.launchId, peer.launchId);
+  const [resumed, other] = spans([reborn]);
+  assert.equal(resumed.segment.record.runId, reborn.runId);
+  assert.equal(resumed.segment.mention.text, "@antigravity:2 model:after");
+  assert.equal(invocationSpanTargetSummary(resumed.segment).targetLabel, "@antigravity:2");
+  assert.equal(resumed.segment.text, original);
+  assert.equal(resumed.end, original.length);
+  assert.equal(other.segment.launch.launchId, peer.launchId);
+  assert.equal(spans([{ ...reborn, sourceMessageId: "another" }])[0].segment.launch, successor);
+});
+
+test("a declarative reborn owns the whole bound or unbound summon even after another restart", () => {
+  const launch = makeLaunch({ instanceId: "ch:1:4" });
+  const record = { channelId: launch.channelId, sourceMessageId: launch.sourceMessageId, kind: "reborn",
+    sourceName: "antigravity", sourceOrdinal: 4, sourceMention: "@antigravity:4",
+    sourceInstanceId: launch.instanceId, targetInstanceId: launch.instanceId, targetName: "antigravity",
+    sourceRunId: launch.runId, runId: "run:2", createdAt: "2026-12-10T19:40:02.000Z" };
+  const again = { ...record, sourceRunId: record.runId, runId: "run:3", createdAt: "2026-12-10T19:40:05.000Z" };
+  for (const address of ["@antigravity", "@antigravity:4"]) {
+    const displayBody = `${address} machine:box model:alpha`;
+    const [span] = collectLiveBlockInvocationSegments(displayBody, buildMentionReadMessageScope({
+      displayBody, launches: [launch], continuations: [again, record],
+    }));
+    assert.equal(span.segment.record?.runId, again.runId);
+    assert.equal(span.segment.mention.text, "@antigravity:4 machine:box model:alpha");
+    assert.equal(span.end, displayBody.length);
+  }
+});

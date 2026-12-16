@@ -3107,7 +3107,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(channelId),
         token: s.token,
         method: "POST",
-        body: { action },
+        body: { action, ...(action.kind === "reborn" ? { requestId: crypto.randomUUID() } : {}) },
       });
       if (!payload.ok) {
         const failedEntry = payload.applied?.find((entry) => entry.status === "error");
