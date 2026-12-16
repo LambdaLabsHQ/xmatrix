@@ -36,6 +36,8 @@ export interface SerializedAgentContinuation extends AgentContinuationSource {
   targetName: string;
   /** The harness of the Agent it starts, which gives its face (faces.ts). */
   targetHarness?: string;
+  /** Model selected for the resumed Run, when one was explicitly recorded. */
+  targetModel?: string;
   /** When the continuation was accepted. */
   createdAt: string;
   /** When the successor Run was created; absent until it exists. */

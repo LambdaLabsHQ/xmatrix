@@ -396,7 +396,9 @@ function renderInteractionSegment(
       return "refused" in segment
         ? <MentionRefusedLifecycleChip kind="reborn" text={segment.text} agentName={segment.agentName}
           ordinal={segment.ordinal} notices={segment.refused} />
-        : <MentionContinuationChip record={segment.record} unavailable={scope?.launchStatusUnavailable} />;
+        : <MentionContinuationChip record={segment.record} unavailable={scope?.launchStatusUnavailable}
+          declaration={segment.mention && { label: segment.mention.text.slice(1),
+            content: <SummonExpression mention={segment.mention} filled={[]} /> }} />;
     case "handoff.v1":
       if ("refused" in segment) return <MentionRefusedLifecycleChip kind="handoff" text={segment.text}
         agentName={segment.agentName} ordinal={segment.ordinal} successor={segment.successor} notices={segment.refused} />;
@@ -427,7 +429,7 @@ function renderInteractionSegment(
       // What the Hub said about any Run this summon started: a failed start, a fallback.
       const runIds = new Set([
         ...(segment.launch ? [segment.launch.runId] : []),
-        ...(scope?.launches ?? []).filter(item => item.sourceMention === segment.mention!.text)
+        ...(scope?.launches ?? []).filter(item => item.sourceMention === segment.text)
           .map(item => item.runId),
       ]);
       const notes = scope?.notices?.filter(notice => notice.runId && runIds.has(notice.runId));

@@ -219,7 +219,8 @@ export function invocationSpanTargetSummary(
   }
   if (segment.presentationRef === "reborn.v1" || segment.presentationRef === "handoff.v1") {
     if ("record" in segment && segment.record) {
-      const label = `@${segment.record.targetName || segment.record.sourceName}`;
+      const slot = segment.mention ? `:${segment.record.sourceOrdinal}` : "";
+      const label = `@${segment.record.targetName || segment.record.sourceName}${slot}`;
       return { stopsInstance: true, targetLabel: label };
     }
     return { stopsInstance: false, targetLabel: fallbackToken };

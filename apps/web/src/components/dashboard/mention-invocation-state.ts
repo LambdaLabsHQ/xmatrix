@@ -2,6 +2,7 @@ import { agentPresetForLauncher, cleanRuntimeOperationFailure, errorCodeStartsWi
   type SerializedAgentMessageExecution, type SerializedAgentInvocationRejection, type SerializedAgentContinuation, type AgentLaunchActivity, type AgentStopInvocation, type AgentInterruptInvocation,
   type AutoLaunchCondition, type AutoLaunchMention, type AutoLaunchTags, type AgentControlInvocation, type AgentControlOutcomeRecord,
   agentControlHandoffStatement, parseRebornInstanceMentions, parseHandoffInstanceMentions, type FaceOf } from "@xmatrix/protocol";
+import { declarationInvocations, successorMention } from "./declaration-invocations";
 import { noticesNaming, type CommandNotice } from "./command-notices";
 
 export type InvocationTone = "active" | "waiting" | "error" | "success" | "neutral";
@@ -645,7 +646,7 @@ type InteractionMention<Target> = { kind: "mention"; text: string; target: Targe
  *  through (docs/design/message-interaction-protocol.md); `null` is plain text. */
 export type InteractionSegment<Target = unknown> =
   | { presentationRef: null; text: string }
-  | { presentationRef: "handoff.v1" | "reborn.v1"; text: string; record: SerializedAgentContinuation }
+  | { presentationRef: "handoff.v1" | "reborn.v1"; text: string; record: SerializedAgentContinuation; mention?: AutoLaunchMention }
   | { presentationRef: "handoff.v1"; text: string; written: WrittenHandoff }
   | { presentationRef: "launch.v1"; text: string; mention?: AutoLaunchMention;
     launch?: SerializedAgentLaunch; rejection?: SerializedAgentInvocationRejection; reused?: CommandResultReusedInstance; boundOrdinal?: number }
@@ -839,7 +840,8 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     invocation: stop.invocation, receipts: stop.receipts });
   if (turnInterrupt) claim(turnInterrupt.text, { presentationRef: "turn-interrupt.v1", text: turnInterrupt.text,
     invocation: turnInterrupt });
-  segments = refine(segments, (run, offset) => splitMentionContinuations(run, records.continuations ?? [],
+  const declarations = declarationInvocations(records.launches ?? [], records.continuations ?? []);
+  segments = refine(segments, (run, offset) => splitMentionContinuations(run, declarations.written,
     start => allowed(start + offset)).map(part => part.kind === "continuation"
     ? { presentationRef: part.record.kind === "reborn" ? "reborn.v1" : "handoff.v1", text: part.text, record: part.record }
     : plain(part.text)));
@@ -896,14 +898,23 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     return out;
   };
   const rejections = records.rejections ?? [];
-  const launchMatches = matchMessageLaunches(text, records.launches ?? [], rejections, allowed);
+  const launchMatches = matchMessageLaunches(text, declarations.roots, rejections, allowed);
+  const replacement = (original: AutoLaunchMention, root?: SerializedAgentLaunch): Segment | undefined => {
+    const current = root && !original.error && declarations.current.get(root.launchId);
+    if (!current) return undefined;
+    const { launch, record } = current;
+    const mention = successorMention(original, launch, record);
+    return record
+      ? { presentationRef: "reborn.v1", text: original.text, record, mention }
+      : { presentationRef: "launch.v1", text: original.text, launch, mention, boundOrdinal: launchInstanceOrdinal(launch) };
+  };
   const claimedBoundIds = new Set<string>();
   segments = refine(segments, (run, offset) => {
     const boundDecls = parseBoundCollaboratorDeclarations(run);
     if (boundDecls.length === 0) return [plain(run)];
     return spliceSpans(run, boundDecls, (decl) => {
       if (!allowed(decl.start + offset)) return undefined;
-      const launch = (records.launches ?? [])
+      const launch = declarations.roots
         .filter((item) => !claimedBoundIds.has(item.launchId) && launchInstanceOrdinal(item) === decl.ordinal)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
       // Outside a birthplace block (no matching launch), a bare `@agent:N` stays
@@ -923,7 +934,7 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
         conditions: decl.parsed.conditions,
         ...(decl.parsed.error ? { error: decl.parsed.error } : {}),
       };
-      return {
+      return replacement(mention, launch) ?? {
         presentationRef: "launch.v1",
         text: run.slice(decl.start, decl.end),
         mention,
@@ -954,7 +965,7 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
       const rejection = launchMatches.rejectionByStart.get(absStart);
       const reused = !launch && !rejection ? takeReusedFor(mention.text) : undefined;
       if (mention.error && !rejection) return undefined;
-      return {
+      return replacement(mention, launch) ?? {
         presentationRef: "launch.v1",
         text: run.slice(mention.start, mention.end),
         mention,
