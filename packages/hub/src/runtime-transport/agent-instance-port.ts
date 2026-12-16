@@ -1,4 +1,4 @@
-import { isDocumentEdit, loadDocumentWindows, renderAgentTurnMessage, type ReadDocumentWindows } from "../agent-turn-message";
+import { loadDocumentWindows, needsDocumentWindow, renderAgentTurnMessage, type ReadDocumentWindows } from "../agent-turn-message";
 import { SWITCH_CONTINUATION_FRAME_CAPABILITY } from "../product-agent-model-effort";
 import { plainDeliveryRecord } from "./delivery-record";
 import {
@@ -481,7 +481,7 @@ export class AgentInstanceRuntimeTransport {
     options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
   ): AgentChannelLiveDeliveryResult | Promise<AgentChannelLiveDeliveryResult> {
     const read = this.backend.readDocumentWindows;
-    if (read && isDocumentEdit(input) && !isQuietMessage(input.metadata) && spaceFlowFeedFactOf(input.metadata) === undefined &&
+    if (read && needsDocumentWindow(input) && !isQuietMessage(input.metadata) && spaceFlowFeedFactOf(input.metadata) === undefined &&
         (input.deliveryKind !== "update" || input.wakeAllLiveAgents || input.wakeSubscriberInstanceIds?.length)) {
       const recipients = new Set<string>();
       for (const [, session] of this.sockets.entries()) {

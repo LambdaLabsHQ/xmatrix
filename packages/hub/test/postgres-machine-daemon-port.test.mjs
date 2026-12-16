@@ -682,6 +682,8 @@ test("every claimed spawn carries official Hub prompts and its harness preset", 
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /causal order/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /stop back-patching/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /still typing/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /Judge where to answer inline comments & whether to crystallize/);
+  assert.match(withTexts.bootstrapPrompts.channelContract, /When answering an inline comment, judge where the response belongs/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /living progress block|durable substance|problem diagnosis/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /xmatrix send|xmatrix channel edit-message|xmatrix confirm\|choose\|ask/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦doc <target>⟧/);

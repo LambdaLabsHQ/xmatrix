@@ -37,7 +37,7 @@ export async function readChannelDocumentWindows(database: AuthorityDatabase, in
     requestId, operation: "message.document-window", statement: "single_read",
     placement: { spaceId, shardId: resolvedPlacement.shardId, placementEpoch: resolvedPlacement.placementEpoch },
   }, tx => tx.query<MessageRow & { authorized: boolean; source_id: string }>({
-    name: "message_document_window_v1",
+    name: "message_document_window_v2",
     text: `WITH window_input AS (
         SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
       ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "window_input" })},
@@ -51,7 +51,7 @@ export async function readChannelDocumentWindows(database: AuthorityDatabase, in
           SELECT src.message_id
           UNION SELECT src.root_id
           UNION ${candidates(`${key} < ${sourceKey}`, "DESC", 3)}
-          UNION ${candidates(`m.parent_message_id = src.root_id AND ${key} < ${sourceKey}`, "DESC", 6)}
+          UNION ${candidates(`m.parent_message_id = src.root_id AND ${key} < ${sourceKey}`, "DESC", 24)}
           UNION ${candidates(`${key} > ${sourceKey}`, "ASC", 80)}
           UNION (
             SELECT m.message_id
@@ -78,7 +78,7 @@ export async function readChannelDocumentWindows(database: AuthorityDatabase, in
         AND m.message_id = s.message_id
       ORDER BY s.source_id, ${position}, m.message_id COLLATE "C"`,
     values: [spaceId, channelId, principal.kind, principal.id, messageIds],
-    maxRows: Math.max(1, messageIds.length * 92),
+    maxRows: Math.max(1, messageIds.length * 110),
   }));
   requireAuthorizedChannel(rows[0]?.authorized,
     () => new MessageAuthorityError("forbidden", 403, "Channel message read is not authorized"));
