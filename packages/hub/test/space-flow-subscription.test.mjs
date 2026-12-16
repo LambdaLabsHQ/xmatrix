@@ -16,6 +16,7 @@ const postgresEnv = {
 
 test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and blocks cycles/closed Flows", async () => {
   const signals = [];
+  const cleanups = [];
   let subscriberQueries = 0;
   const repo = {
     async listSpaceFlowSubscribers({ excludeChannelId }) {
@@ -30,6 +31,10 @@ test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and bloc
   const deliverSignal = async (_env, signal) => {
     signals.push(signal);
     return { wokenInstanceIds: ["overview-1:1"] };
+  };
+  const cleanupLegacyBlock = async (_env, input) => {
+    cleanups.push(input);
+    return true;
   };
 
   // Closed source Flow is rejected before any DB query
@@ -79,10 +84,13 @@ test("fanoutSpaceFlowCatalogEvent delivers invisible Agent-only signals and bloc
       summary: "Merged PR #3504",
       at: "2026-12-15T21:02:00.000Z",
     },
-  }, { deliverSignal });
+  }, { deliverSignal, cleanupLegacyBlock });
   assert.equal(subscriberQueries, 1);
   assert.deepEqual(openResult.notifiedChannelIds, ["overview-1"]);
   assert.deepEqual(openResult.wokenInstanceIds, ["overview-1:1"]);
+  assert.equal(cleanups.length, 1);
+  assert.equal(cleanups[0].channelId, "overview-1");
+  assert.equal(cleanups[0].actorUserId, "user-1");
   assert.equal(signals.length, 1);
   assert.equal(signals[0].channelId, "overview-1");
   assert.equal(signals[0].messageId, "app:xmatrix:space-flows:overview-1");
