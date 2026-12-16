@@ -143,14 +143,20 @@ export function startWebBuildMonitor(options: WebBuildMonitorOptions): () => voi
   let updateReady = false;
   let inFlight: AbortController | null = null;
   let lastCheckedAt = now();
+  let hiddenAt: number | null = isHidden() ? lastCheckedAt : null;
+
+  const reloadIfSafe = (): boolean => {
+    if (life.signal.aborted || !updateReady || !isOnline() || !options.canReloadQuietly()) return false;
+    options.onBeforeReload?.();
+    return tryReloadStaleBuild({ buildId, storage: options.storage, now: now(), reload: options.reload });
+  };
 
   const scheduleHiddenReload = () => {
     if (life.signal.aborted || !updateReady || !isHidden() || hiddenReload.active) return;
     hiddenReload.set(setTimer(() => {
       hiddenReload.clear();
-      if (life.signal.aborted || !updateReady || !isHidden() || !isOnline() || !options.canReloadQuietly()) return;
-      options.onBeforeReload?.();
-      tryReloadStaleBuild({ buildId, storage: options.storage, now: now(), reload: options.reload });
+      if (!isHidden()) return;
+      reloadIfSafe();
     }, hiddenReloadDelayMs));
   };
 
@@ -186,8 +192,19 @@ export function startWebBuildMonitor(options: WebBuildMonitorOptions): () => voi
 
   const unsubscribeVisibility = subscribeVisibility(() => {
     if (life.signal.aborted) return;
-    if (isHidden()) scheduleHiddenReload();
-    else { hiddenReload.clear(); checkForUpdate(); }
+    if (isHidden()) {
+      hiddenAt ??= now();
+      scheduleHiddenReload();
+      return;
+    }
+    const elapsedHiddenMs = hiddenAt !== null ? now() - hiddenAt : 0;
+    hiddenAt = null;
+    hiddenReload.clear();
+    // Mobile OSes (such as iOS WKWebView) suspend background JS timers, so the
+    // hidden timer never fires during suspension. If an update was already ready
+    // and the page rested hidden for at least the quiet delay, reload on resume.
+    if (updateReady && elapsedHiddenMs >= hiddenReloadDelayMs && reloadIfSafe()) return;
+    checkForUpdate();
   });
   poll.set(setPeriodic(checkForUpdate, pollIntervalMs));
 
