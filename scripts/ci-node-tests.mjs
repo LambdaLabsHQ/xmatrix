@@ -89,6 +89,7 @@ const pureContractFiles = Object.freeze([
 const childProcessFiles = Object.freeze([
   "scripts/actions-batch-cleanup.test.mjs",
   "scripts/check-duplicates.test.mjs",
+  "scripts/chrome-store.test.mjs",
   "scripts/ci-aggregate.test.mjs",
   "scripts/ci-ledger.test.mjs",
   "scripts/ci-pnpm-bootstrap.test.mjs",

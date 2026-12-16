@@ -73,4 +73,6 @@ Certify all three:
 
 ## Package
 
-From the stamped release checkout, run `pnpm --filter @xmatrix/protocol build` followed by `pnpm --filter @xmatrix/chrome-extension package`. Check that `manifest.json` reports the intended release and a numeric version higher than the previous upload. Zip the contents of `dist/chrome-extension` with `manifest.json` at the root of the zip.
+Once [automatic submission](../../../docs/operations/chrome-store.md) is enabled, the stable Web train owns the upload. Check its job summary against the dashboard and leave the current draft untouched.
+
+To reproduce the package locally from the stamped release checkout, run `pnpm --filter @xmatrix/protocol build` followed by `pnpm --filter @xmatrix/chrome-extension package`. Check that `manifest.json` reports the intended release and a numeric version higher than the previous upload. Zip the contents of `dist/chrome-extension` with `manifest.json` at the root of the zip.

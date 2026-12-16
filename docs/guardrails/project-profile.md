@@ -24,6 +24,12 @@ fences; browser closure does not discard it. See
 
 English is the default language for repository documentation, guardrails, release docs, and tool instructions. Chinese may be used for existing Chinese design notes or when maintainers explicitly ask for Chinese output.
 
+## Chrome extension
+
+The [Chrome Web Store integration](../operations/chrome-store.md) submits the
+packaged extension after a verified stable Web deployment when the publisher
+is configured. The store controls review and installation remains with Chrome.
+
 ## Release notes
 
 Release notes are published with each successful train and readable at

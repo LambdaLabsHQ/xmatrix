@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — Chrome Web Store submissions from stable Web releases
+
+The stable Web release train can submit the bundled Chrome extension for
+normal review and automatic publication on approval. Existing reviews stay
+in place. No extension permissions or runtime code change. Follow the
+[activation and recovery guide](operations/chrome-store.md) to switch from
+manual uploads, pause submission or recover with a higher stable version.
+
 ## Unreleased — Stop homepage Memory preview from prefetching Hub API pages
 
 `PageTreePanel` now requires a non-empty auth token before running speculative
