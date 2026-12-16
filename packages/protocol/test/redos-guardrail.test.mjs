@@ -101,6 +101,10 @@ const BANNED_REDOS_PATTERNS = [
     name: "Unanchored trailing single-char/digit strip regex `/_+$/`, `/\\*+$/`, `/\\.+$/`, `/\\d+$/` (use trimTrailingChar or a linear tail scan)",
     pattern: /(?<![^(\s,=:;])\/(?:\\?[_\-/*.\\]|\\d)[+*]\$\/[dgimsuvy]*/u,
   },
+  {
+    name: "Single-pass HTML/XML tag strip regex `.replace(/<[^>]+>/, ...)` (use stripHtmlTags from @xmatrix/protocol or direct DOM/Yjs tree traversal)",
+    pattern: /\.replace\(\s*\/<\[\^>\][+*]\/[dgimsuvy]*/u,
+  },
 ];
 
 test("protocol, hub, and web source files do not re-introduce banned polynomial ReDoS regex patterns", () => {
