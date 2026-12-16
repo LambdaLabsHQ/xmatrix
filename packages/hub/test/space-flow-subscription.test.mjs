@@ -7,7 +7,10 @@ import { agentRunHttpRouteAllowed } from "../src/index-shared.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { parseAgentChannelLiveDelivery } from "../src/runtime-transport/channel-live-delivery.ts";
 import { configureChannel, createChannel } from "../src/spaces.ts";
-import { fanoutSpaceFlowCatalogEvent } from "../src/space-flow-subscription.ts";
+import {
+  deliverInvisibleSpaceFlowSignal,
+  fanoutSpaceFlowCatalogEvent,
+} from "../src/space-flow-subscription.ts";
 
 const postgresEnv = {
   RELAY_POSTGRES: { connectionString: "postgres://authority.invalid/xmatrix" },
@@ -180,6 +183,60 @@ test("AgentInstanceRuntimeTransport delivers invisible spaceFlowFeed signal as n
   assert.equal(sent[0].type, "channel_message_received");
   assert.equal(sent[0].interruptRequested, undefined, "background push must never interrupt active turn");
   assert.equal(sent[0].ackRequired, true);
+});
+
+test("deliverInvisibleSpaceFlowSignal wakes resting resident Agents when no live instance is awake", async () => {
+  const restingCalls = [];
+  const liveCalls = [];
+  const baseSignal = {
+    channelId: "overview-1",
+    messageId: "app:xmatrix:space-flows:overview-1",
+    spaceId: "sp-1",
+    requestId: "req-sleep-1",
+    at: "2026-12-16T06:55:00.000Z",
+    body: "[Space Flow 后台实时推送] channel:work-1 更新",
+    metadata: mergeSpaceFlowFeedFact(undefined, {
+      spaceId: "sp-1",
+      at: "2026-12-16T06:55:00.000Z",
+      item: { channelId: "work-1", name: "Work", kind: "summary", summary: "Shipped", at: "2026-12-16T06:55:00.000Z" },
+    }).appMetadata,
+  };
+
+  // 1. When a live instance wakes directly, resting-wake is skipped.
+  const liveRes = await deliverInvisibleSpaceFlowSignal(postgresEnv, baseSignal, {
+    readLiveAudience: async () => ({ instanceOwnerUserIds: ["user-1"] }),
+    deliverLive: async (_env, payload, routing) => {
+      liveCalls.push({ payload, routing });
+      return { interruptedInstances: [], wokenInstanceIds: ["overview-1:1"] };
+    },
+    wakeResting: async (_env, input) => {
+      restingCalls.push(input);
+      return { woken: [], refused: [] };
+    },
+  });
+  assert.deepEqual(liveRes.wokenInstanceIds, ["overview-1:1"]);
+  assert.equal(liveCalls.length, 1);
+  assert.deepEqual(liveCalls[0].routing.recipientUserIds, []);
+  assert.equal(restingCalls.length, 0);
+
+  // 2. When 0 live instances exist (resident Agent went to sleep), wakeRestingInstances wakes it invisibly.
+  const sleepRes = await deliverInvisibleSpaceFlowSignal(postgresEnv, baseSignal, {
+    readLiveAudience: async () => ({ instanceOwnerUserIds: [] }),
+    deliverLive: async () => {
+      throw new Error("should not call deliverLive when no live owners exist");
+    },
+    wakeResting: async (_env, input) => {
+      restingCalls.push(input);
+      return { woken: [{ instanceId: "overview-1:1", intentId: "intent-1", state: "waiting" }], refused: [] };
+    },
+  });
+  assert.deepEqual(sleepRes.wokenInstanceIds, ["overview-1:1"]);
+  assert.equal(restingCalls.length, 1);
+  assert.equal(restingCalls[0].channelId, "overview-1");
+  assert.equal(restingCalls[0].sourceMessageId, "app:xmatrix:space-flows:overview-1");
+  assert.equal(restingCalls[0].actorUserId, undefined, "invisible wake must not post visible rejection cards");
+  assert.match(restingCalls[0].prompt, /休眠中被后台实时推送唤醒/u);
+  assert.match(restingCalls[0].wakeKey, /^space-flows:overview-1:req-sleep-1$/u);
 });
 
 test("createChannel and configureChannel piggyback Space Flow fanout on publishCatalogChanges without starving human UI", async (t) => {
