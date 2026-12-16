@@ -5,8 +5,9 @@ import { LoadingImage } from "@/components/dashboard/content-skeleton";
 import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
 
-export const MENTION_CHIP_CLASS =
-  "app-mention-chip group/mention inline py-0 px-[0.3em] rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal box-decoration-clone";
+export const MENTION_CHIP_BASE_CLASS =
+  "app-mention-chip group/mention inline py-0 px-[0.3em] rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_10%,transparent)] text-primary leading-[inherit] whitespace-normal box-decoration-clone";
+export const MENTION_CHIP_CLASS = `${MENTION_CHIP_BASE_CLASS} font-semibold`;
 export const MENTION_CHIP_SELF_CLASS =
   "app-mention-chip-self bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]";
 export const MENTION_CHIP_AVATAR_CLASS =
@@ -19,13 +20,13 @@ export const MENTION_CHIP_INITIAL_CLASS =
 export const MENTION_CHIP_LABEL_CLASS =
   "app-mention-chip-label min-w-0 [overflow-wrap:anywhere]";
 export const MENTION_INVOCATION_CLASS =
-  `${MENTION_CHIP_CLASS} app-mention-invocation [--invocation-color:var(--primary)] [--mention-chip-color:var(--invocation-color)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.6_0.12_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)] max-w-full border-0 text-start cursor-pointer transition-colors duration-160 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--invocation-color)_18%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--invocation-color)_18%,transparent)] focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]`;
+  `${MENTION_CHIP_BASE_CLASS} app-mention-invocation [--invocation-color:var(--primary)] [--mention-chip-color:var(--invocation-color)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.6_0.12_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)] max-w-full border-0 text-start cursor-pointer transition-colors duration-160 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--invocation-color)_18%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--invocation-color)_18%,transparent)] focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]`;
 export const MENTION_INVOCATION_STATUS_CLASS =
-  "app-mention-invocation-status inline-flex gap-[.25em] items-center align-baseline whitespace-nowrap ms-[.3em] text-[.82em] font-medium select-none [&_svg]:size-[.9em] [&_svg]:self-center";
+  "app-mention-invocation-status inline-flex gap-[.15em] items-center align-baseline whitespace-nowrap ms-[.2em] select-none [&_svg]:size-[.9em] [&_svg]:self-center";
 export const MENTION_INVOCATION_STEP_CLASS =
-  "app-mention-invocation-step data-[state=current]:text-[var(--invocation-color)] data-[state=current]:font-[650] data-[state=failed]:text-destructive data-[state=failed]:font-[650]";
+  "app-mention-invocation-step data-[state=current]:text-[var(--invocation-color)] data-[state=failed]:text-destructive";
 export const SUMMON_CONDITION_CLASS =
-  "app-summon-condition px-[.26em] py-[.02em] rounded-[4px] bg-[color-mix(in_oklab,currentColor_7%,transparent)] text-[0.88em] font-medium text-[color-mix(in_oklch,currentColor_78%,transparent)] break-words data-[jev=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_16%,transparent)] data-[routing=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_16%,transparent)] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none";
+  "app-summon-condition px-[.2em] rounded-[4px] bg-[color-mix(in_oklab,currentColor_7%,transparent)] text-[color-mix(in_oklch,currentColor_78%,transparent)] break-words data-[jev=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_16%,transparent)] data-[routing=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_16%,transparent)] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none";
 
 /** Stable key for a `FaceOf`, used to keep ProseMirror avatar widgets mounted across keystrokes. */
 export function faceIdentityKey(of: FaceOf): string {
