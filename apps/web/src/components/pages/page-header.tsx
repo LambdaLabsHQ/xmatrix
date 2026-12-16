@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
   CornerLeftUp,
   FileDiff,
   FileText,
+  FolderInput,
   History,
   ImagePlus,
+  ListTree,
   Lock,
   MessageSquare,
   MoreHorizontal,
@@ -17,6 +19,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { pagePath, pathLabel } from "@/lib/pages/page-path";
 import type { PageSummary } from "@/lib/pages/page-client";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
@@ -32,21 +35,7 @@ export function buildPageBreadcrumbs(
   pageId: string | null,
   pages: readonly PageSummary[],
 ): readonly PageSummary[] {
-  if (!pageId || pages.length === 0) return [];
-  const byId = new Map(pages.map((entry) => [entry.pageId, entry]));
-  const current = byId.get(pageId);
-  if (!current?.parentPageId) return [];
-  const chain: PageSummary[] = [];
-  const seen = new Set<string>([pageId]);
-  let cursor = current.parentPageId;
-  while (cursor && !seen.has(cursor) && chain.length < 12) {
-    seen.add(cursor);
-    const parent = byId.get(cursor);
-    if (!parent) break;
-    chain.unshift(parent);
-    cursor = parent.parentPageId ?? "";
-  }
-  return chain;
+  return pagePath(new Map(pages.map(entry => [entry.pageId, entry])), pageId).slice(0, -1);
 }
 
 export interface PageHeaderProps {
@@ -80,6 +69,8 @@ export interface PageHeaderProps {
   readonly onOpenHistory: () => void;
   readonly onReplay: () => void;
   readonly onToggleShare: (anchor: HTMLElement) => void;
+  readonly onShowInTree?: () => void;
+  readonly onRequestMove?: () => void;
   readonly onRequestDelete: () => void;
   readonly onOpenDetails?: () => void;
 }
@@ -121,6 +112,8 @@ export function PageHeader(props: PageHeaderProps) {
     onOpenHistory,
     onReplay,
     onToggleShare,
+    onShowInTree,
+    onRequestMove,
     onRequestDelete,
     onOpenDetails,
   } = props;
@@ -146,11 +139,19 @@ export function PageHeader(props: PageHeaderProps) {
     [page?.pageId, pages],
   );
 
+  const breadcrumbNav = useRef<HTMLElement>(null);
+  const breadcrumbLabel = pathLabel(breadcrumbs);
+  useLayoutEffect(() => {
+    // Show the immediate parent next to the title on narrow reading panes.
+    const nav = breadcrumbNav.current;
+    if (nav) nav.scrollLeft = nav.scrollWidth;
+  }, [breadcrumbLabel, mode, phone]);
+
   const canRename = Boolean(canEdit && drawn && onRenameTitle);
 
   const headerClassName = phone
     ? "flex shrink-0 flex-wrap items-center gap-1.5 px-[var(--mobile-content-inset,1.75rem)] py-1"
-    : cn(CHANNEL_HEADER_BAR_CLASS_NAME, "items-center");
+    : cn(CHANNEL_HEADER_BAR_CLASS_NAME, "@container/page-header items-center");
 
   if (mode === "history") {
     return (
@@ -181,7 +182,7 @@ export function PageHeader(props: PageHeaderProps) {
         {backToLabel && onReturnToMessage && (
           <button
             type="button"
-            className="app-page-back inline-flex h-[28px] max-w-[14rem] shrink-0 items-center gap-[4px] rounded-full bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pl-[7px] pr-[11px] text-[12.5px] font-semibold hover:bg-[color-mix(in_oklab,var(--foreground)_9%,transparent)] [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap [&_svg]:size-[15px] [&_svg]:flex-none"
+            className="app-page-back inline-flex h-[28px] max-w-[min(14rem,40%)] shrink-0 items-center gap-[4px] rounded-full bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pl-[7px] pr-[11px] text-[12.5px] font-semibold hover:bg-[color-mix(in_oklab,var(--foreground)_9%,transparent)] [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap [&_svg]:size-[15px] [&_svg]:flex-none"
             data-testid="page-back-to-message"
             onClick={onReturnToMessage}
           >
@@ -208,10 +209,12 @@ export function PageHeader(props: PageHeaderProps) {
           <nav
             aria-label="Page hierarchy"
             data-testid="page-breadcrumbs"
-            className="flex min-w-0 shrink items-center gap-0.5 text-[13px] text-muted-foreground"
+            ref={breadcrumbNav}
+            title={breadcrumbLabel}
+            className="flex min-w-0 max-w-[55%] shrink items-center gap-0.5 overflow-x-auto text-[13px] text-muted-foreground [scrollbar-width:none]"
           >
             {breadcrumbs.map((ancestor) => (
-              <span key={ancestor.pageId} className="flex min-w-0 items-center gap-0.5">
+              <span key={ancestor.pageId} className="flex shrink-0 items-center gap-0.5">
                 <button
                   type="button"
                   onClick={() => onSelectPage(ancestor.pageId)}
@@ -287,7 +290,7 @@ export function PageHeader(props: PageHeaderProps) {
             className={cn(recentChangesOpen && "bg-foreground/[0.07] text-foreground")}
           >
             <FileDiff />
-            {!phone && " Changes"}
+            {!phone && <span className="hidden @2xl/page-header:inline">Changes</span>}
             {visitFresh && !recentChangesOpen && (
               <span
                 className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]"
@@ -304,7 +307,7 @@ export function PageHeader(props: PageHeaderProps) {
               onClick={onOpenHistory}
             >
               <History />
-              {!phone && " History"}
+              {!phone && <span className="hidden @2xl/page-header:inline">History</span>}
               {visitFresh && (
                 <span
                   className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]"
@@ -317,11 +320,12 @@ export function PageHeader(props: PageHeaderProps) {
               variant="ghost"
               size="sm"
               aria-label="Share"
+              title="Share"
               aria-expanded={shareOpen}
               onClick={(event) => onToggleShare(event.currentTarget)}
             >
               <Share />
-              {!phone && " Share"}
+              {!phone && <span className="hidden @2xl/page-header:inline">Share</span>}
             </Button>
 
             <div ref={moreAnchorRef} className="relative">
@@ -350,6 +354,28 @@ export function PageHeader(props: PageHeaderProps) {
                     data-testid="page-more-menu-panel"
                     className="absolute right-0 top-full z-40 mt-1.5 w-56 py-1 text-sm"
                   >
+                    {page && onShowInTree && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
+                        onClick={() => { setMoreOpen(false); onShowInTree(); }}
+                      >
+                        <ListTree className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        Show in tree
+                      </button>
+                    )}
+                    {page?.canEdit && canEdit && onRequestMove && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
+                        onClick={() => { setMoreOpen(false); onRequestMove(); }}
+                      >
+                        <FolderInput className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        Move to…
+                      </button>
+                    )}
                     {showInsertMedia && (
                       <button
                         type="button"

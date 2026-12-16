@@ -2741,3 +2741,72 @@ test("in-place Page comment stays anchored inline when its quoted text is edited
   ]);
   expect(statusBox && cardBox && footerBox && cardBox.y > statusBox.y && cardBox.y < footerBox.y).toBe(true);
 });
+
+async function openNestedMemory(browser: Page) {
+  const relay = page("p-relay", "design", "Relay", "V");
+  const pages = [
+    page("other", null, "Other", "A"), page("other-notes", "other", "Notes", "A"),
+    ...Array.from({ length: 32 }, (_, i) => page(`p-${i}`, null, `Project ${i}`, `B${i}`)),
+    page("work", null, "Work", "C"), page("notes", "work", "Notes", "A"),
+    page("design", null, "Design", "D"), relay,
+    page("child", "p-relay", "Drafts", "V"),
+    { ...page("locked", null, "Locked", "E"), canEdit: false },
+  ];
+  await stubPages(browser, pages);
+  await servePageSession(browser, pageDocument(BODY));
+  await browser.goto(`/app/${E2E_SPACE.id}/pages?page=p-relay`, { waitUntil: "domcontentloaded" });
+  await expect(browser.getByTestId("page-editor")).toContainText("In progress");
+  return { relay, pages };
+}
+
+test("Memory tree reveals the linked page, reopens a collapsed path and follows a move to a namesake", async ({ page: browser }) => {
+  const { relay, pages } = await openNestedMemory(browser);
+  const tree = browser.getByTestId("page-tree");
+  const selected = tree.locator('[data-page-id="p-relay"].app-page-row-selected');
+  await expect(browser.getByTestId("page-breadcrumbs")).toHaveText("Design");
+  await tree.getByTestId("memory-view-toggle").click();
+  await expect(selected).toBeInViewport();
+  const collapse = (id: string) => tree.locator(`[data-page-id="${id}"]`).getByRole("button", { name: "Collapse" }).click();
+  await collapse("other");
+  await collapse("work");
+  await collapse("design");
+  await expect(selected).toHaveCount(0);
+  const menu = browser.getByTestId("page-more-menu");
+  await menu.click();
+  await browser.getByRole("menuitem", { name: "Show in tree" }).click();
+  await expect(selected).toBeInViewport();
+  await expect(tree.locator('[data-page-id="notes"]')).toHaveCount(0);
+  const moved = { ...relay, parentPageId: "notes" };
+  await fixtureJson(browser, "move-relay", "**/pages/p-relay", { page: moved }, { method: "PATCH" });
+  await menu.click();
+  await browser.getByRole("menuitem", { name: "Move to" }).click();
+  const picker = browser.getByRole("dialog", { name: "Move page" });
+  await expect(picker).toContainText("Design › Relay");
+  await expect(picker).not.toContainText("Drafts");
+  await expect(picker).not.toContainText("Locked");
+  await picker.getByRole("searchbox").fill("work notes");
+  await expect(picker).not.toContainText("Other");
+  await picker.getByText("Work › Notes").click();
+  await browser.screenshot({ path: test.info().outputPath("move-page.png") });
+  await fixtureJson(browser, "tree-after-move", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
+    { pages: pages.map(item => item === relay ? moved : item) });
+  await picker.getByRole("button", { name: "Move", exact: true }).click();
+  await expect.poll(() => fixtureRequestBodies(browser, "move-relay")).toEqual([{ parentPageId: "notes", afterPageId: null }]);
+  await expect(browser.getByTestId("page-breadcrumbs").getByRole("button")).toHaveText(["Work", "Notes"]);
+  await expect(tree.locator('[data-page-id="notes"] + ul [data-page-id="p-relay"]')).toBeInViewport();
+  await expect(tree.locator('[data-page-id="other-notes"]')).toHaveCount(0);
+  await expect(browser).toHaveURL(/page=p-relay$/u);
+});
+
+test("Show in tree takes a phone from a direct Memory link to the exact row instead of Recent", async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 393, height: 852 });
+  await openNestedMemory(browser);
+  await browser.getByTestId("page-more-menu").click();
+  await browser.getByRole("menuitem", { name: "Show in tree" }).click();
+  const list = browser.getByTestId("page-list");
+  await expect(list).toHaveAttribute("data-memory-view", "tree");
+  await expect(list.locator('[data-page-id="p-relay"].app-page-row-selected')).toBeInViewport();
+  await browser.screenshot({ path: test.info().outputPath("show-in-tree.png") });
+  await list.locator('[data-page-id="p-relay"] .app-page-row-title').click();
+  await expect(browser.getByTestId("page-mobile-parent-chip")).toHaveText("Design");
+});

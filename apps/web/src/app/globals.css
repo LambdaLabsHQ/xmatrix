@@ -3714,7 +3714,8 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobi
   --page-depth-step: 14px;
   --page-row-hang: 0px;
   --page-row-reach: 0px;
-  padding-left: calc(var(--page-row-start) + var(--page-depth, 0) * var(--page-depth-step));
+  /* Leave room for the page title even at the deepest readable level. */
+  padding-left: min(40%, calc(var(--page-row-start) + var(--page-depth, 0) * var(--page-depth-step)));
   padding-right: var(--app-list-row-end);
 }
 

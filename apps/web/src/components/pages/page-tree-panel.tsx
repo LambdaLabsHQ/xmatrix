@@ -1,8 +1,8 @@
 "use client";
 
 import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { ArrowUpRight, Check, Clock, FileText, Layers, LayoutDashboard, List, ListTree, Lock, MessageSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,9 +10,10 @@ import { ErrorSlip } from "@/components/ui/error-notice";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { userSpaceLocalState } from "@/lib/user-space-local-state";
 import { useAuth } from "@/lib/auth-context";
-import { useScopedEffect } from "@/lib/lifecycle/use-scope";
+import { useScopedEffect, useScopedLayoutEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, pageChildren, type PageSummary, type PageTreeActivity, type PageTreeAgent } from "@/lib/pages/page-client";
+import { pagePath, pathLabel } from "@/lib/pages/page-path";
 import { cn } from "@/lib/utils";
 import { PageListSkeleton } from "@/components/dashboard/view-skeletons";
 import { CountPill } from "@/components/dashboard/count-pill";
@@ -26,8 +27,6 @@ import {
   duplicatePageTitleSet,
   orderRecentPages,
   pageActivityAt,
-  pageBreadcrumbPath,
-  pageParentTitleMap,
   readMemoryListMode,
   writeMemoryListMode,
   type MemoryListMode,
@@ -47,7 +46,7 @@ import { preloadDocumentEditor } from "@/components/document/lazy-document-edito
 import { preloadPagesSurface } from "@/components/document/lazy-pages-surface";
 import { PageTreeRow } from "./page-tree-row";
 import { usePageRowDrag } from "./page-tree-drag";
-import { pageTreeAfterDrop, type PageDrop } from "./page-tree-move";
+import { useMovePage } from "./use-move-page";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
 import { isUnderThermalPressure } from "@/components/dashboard/mobile-dock-policy";
@@ -246,6 +245,7 @@ const PageListItem = memo(function PageListItem({
   flat = false,
   open = false,
   expandHidden = true,
+  labelRef,
   onToggle = NOOP_TOGGLE,
   drag,
   parentTitle = null,
@@ -266,6 +266,7 @@ const PageListItem = memo(function PageListItem({
   flat?: boolean;
   open?: boolean;
   expandHidden?: boolean;
+  labelRef?: Ref<HTMLButtonElement>;
   onToggle?: () => void;
   drag?: ReturnType<typeof usePageRowDrag>;
   parentTitle?: string | null;
@@ -310,6 +311,8 @@ const PageListItem = memo(function PageListItem({
       >
         <button
           type="button"
+          ref={labelRef}
+          aria-current={page.pageId === selectedPageId ? "page" : undefined}
           title={flat && breadcrumb && breadcrumb !== page.title ? breadcrumb : undefined}
           className={cn(
             "flex min-w-0 flex-1 text-left",
@@ -428,7 +431,14 @@ const PageListItem = memo(function PageListItem({
   );
 });
 
-function TreeNode({ page, childrenOf, activity, depth, drag, ...callbacks }: PageRowCallbacks & {
+interface TreeLocation {
+  path: readonly PageSummary[];
+  key: string;
+  request?: { pageId: string } | null;
+}
+
+function TreeNode({ page, childrenOf, activity, depth, drag, location, ...callbacks }: PageRowCallbacks & {
+  location: TreeLocation;
   page: PageSummary;
   childrenOf: Map<string | null, PageSummary[]>;
   activity: PageTreeActivities | undefined;
@@ -437,11 +447,29 @@ function TreeNode({ page, childrenOf, activity, depth, drag, ...callbacks }: Pag
 }) {
   const children = childrenOf.get(page.pageId) ?? [];
   const [open, setOpen] = useState(true);
+  const selected = callbacks.selectedPageId === page.pageId;
+  const ancestor = !selected && location.path[depth]?.pageId === page.pageId;
+  const label = useRef<HTMLButtonElement>(null);
+  // Reopen only on navigation, a move, or a new explicit request. A manual
+  // collapse and the reader's scroll position survive background tree refreshes.
+  useLayoutEffect(() => {
+    if (ancestor) setOpen(true);
+    if (!selected) return;
+    const row = label.current?.closest<HTMLElement>("[data-page-id]");
+    const viewport = row?.closest<HTMLElement>(".app-material-scroll-viewport");
+    if (!row || !viewport) return;
+    const rect = row.getBoundingClientRect();
+    const box = viewport.getBoundingClientRect();
+    if (rect.top < box.top || rect.bottom > box.bottom) {
+      viewport.scrollTop += rect.top - box.top - (viewport.clientHeight - rect.height) / 2;
+    }
+  }, [ancestor, selected, location.key, location.request]);
   return (
     <PageListItem
       page={page}
       activity={activity}
       depth={depth}
+      labelRef={label}
       open={open}
       expandHidden={children.length === 0}
       onToggle={() => setOpen((v) => !v)}
@@ -452,7 +480,7 @@ function TreeNode({ page, childrenOf, activity, depth, drag, ...callbacks }: Pag
         <ul>
           {children.map((child) => (
             <TreeNode key={child.pageId} page={child} childrenOf={childrenOf} activity={activity} depth={depth + 1}
-              drag={drag} {...callbacks} />
+              drag={drag} location={location} {...callbacks} />
           ))}
         </ul>
       )}
@@ -664,6 +692,7 @@ export function MemorySectionHeader({ children }: { children?: ReactNode }) {
 
 export function PageTreePanel({
   spaceId,
+  reveal,
   token,
   selectedPageId,
   onSelectPage,
@@ -682,6 +711,7 @@ export function PageTreePanel({
   spaceId: string | null;
   token: string;
   selectedPageId: string | null;
+  reveal?: { pageId: string } | null;
   onSelectPage: (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => void;
   channels: readonly ChannelSnapshot[];
   /** Starts a new Flow from the empty Memory state (Memory emerges from Flows). */
@@ -705,9 +735,13 @@ export function PageTreePanel({
 }) {
   const paneActive = useAnimationActivity();
   const [viewMode, setViewMode] = useState<MemoryListMode>(DEFAULT_MEMORY_LIST_MODE);
-  useScopedEffect("visit", "memory-list-mode-hydrate", () => {
+  useScopedLayoutEffect("visit", "memory-list-mode-hydrate", () => {
     setViewMode(readMemoryListMode());
   }, []);
+  useLayoutEffect(() => {
+    // Revealing a document does not overwrite the reader's saved list preference.
+    if (reveal) setViewMode("tree");
+  }, [reveal]);
   const handleViewModeChange = useCallback((next: MemoryListMode) => {
     setViewMode(next);
     writeMemoryListMode(next);
@@ -718,7 +752,7 @@ export function PageTreePanel({
   const userId = useAuth().user?.id ?? null;
   const documentSessionPool = useDocumentSessionPool();
   const recentPages = useMemo(() => orderRecentPages(tree.data ?? [], activity), [activity, tree.data]);
-  const parentTitleById = useMemo(() => pageParentTitleMap(tree.data ?? []), [tree.data]);
+  const byId = useMemo(() => new Map(tree.data?.map(page => [page.pageId, page])), [tree.data]);
   const duplicateTitles = useMemo(() => duplicatePageTitleSet(tree.data ?? []), [tree.data]);
 
   const HOVER_PREFETCH_DWELL_MS = 120;
@@ -835,24 +869,11 @@ export function PageTreePanel({
     }, prefetchDelayMs);
   }, [baselinePrefetchLimit, documentSessionPool, paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, preparseLimit, queryClient, recentPages, spaceId, token, tree.data, userId, viewMode]);
 
-  const moveMutation = useMutation({
-    mutationFn: async ({ pageId, drop }: { pageId: string; drop: PageDrop }) => {
-      if (!canPrefetchPageTree(spaceId, token) || !spaceId) return;
-      const key = xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]);
-      const previous = queryClient.getQueryData<PageSummary[]>(key);
-      if (previous) queryClient.setQueryData(key, pageTreeAfterDrop(previous, pageId, drop));
-      try {
-        const { page } = await pageApi.update(spaceId, pageId, token, drop);
-        queryClient.setQueryData<PageSummary[]>(key, (cur) => cur?.map((item) => item.pageId === page.pageId
-          ? { ...item, parentPageId: page.parentPageId, position: page.position, updatedAt: page.updatedAt } : item));
-      } catch (error) {
-        if (previous) queryClient.setQueryData(key, previous);
-        throw error;
-      }
-    },
-  });
+  const moveMutation = useMovePage(spaceId, token);
   const moveError = moveMutation.error ? userErrorMessage(moveMutation.error, "Couldn't move this page") : null;
-  const drag = usePageRowDrag(tree.data ?? [], (pageId, drop) => moveMutation.mutate({ pageId, drop }));
+  const drag = usePageRowDrag(tree.data ?? [], (pageId, drop) => {
+    if (canPrefetchPageTree(spaceId, token)) moveMutation.mutate({ pageId, drop, optimistic: true });
+  });
 
   const { childrenOf, roots, left } = useTreeOverviewSummary(
     spaceId,
@@ -865,6 +886,8 @@ export function PageTreePanel({
   const inset = "px-[var(--app-list-row-start)]";
 
   const highlightedPageId = active ? selectedPageId : null;
+  const path = pagePath(byId, highlightedPageId);
+  const location = { path, key: JSON.stringify(path.map(item => [item.pageId, item.position])), request: reveal };
   const listBody = (
     <>
       {tree.isLoading && (
@@ -934,14 +957,15 @@ export function PageTreePanel({
         </div>
       )}
       {viewMode === "recent" ? (
-        <ul>{recentPages.map((page) => (
-          <PageListItem
+        <ul>{recentPages.map((page) => {
+          const trail = pagePath(byId, page.pageId);
+          return <PageListItem
             key={page.pageId}
             page={page}
             activity={activity}
             flat
-            parentTitle={parentTitleById.get(page.pageId) ?? null}
-            breadcrumb={pageBreadcrumbPath(tree.data ?? [], page.pageId)}
+            parentTitle={trail.at(-2)?.title ?? null}
+            breadcrumb={pathLabel(trail)}
             showParentTag={duplicateTitles.has(page.title.trim().toLowerCase())}
             selectedPageId={highlightedPageId}
             onSelect={(id) => onSelectPage(id, { fromRecent: true, headRevision: page.headRevision })}
@@ -950,11 +974,11 @@ export function PageTreePanel({
             onPointerLeavePage={cancelHoverPrewarm}
             compact={embedded}
             linkedPageIds={linkedPageIds}
-          />
-        ))}</ul>
+          />;
+        })}</ul>
       ) : (
         <ul>{roots.map((page) => (
-          <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0}
+          <TreeNode key={page.pageId} page={page} childrenOf={childrenOf} activity={activity} depth={0} location={location}
             selectedPageId={highlightedPageId} onSelect={onSelectPage} onPrefetch={prefetch}
             onPointerDownPage={prewarmImmediate} onPointerLeavePage={cancelHoverPrewarm}
             drag={layout === "phone" ? undefined : drag}

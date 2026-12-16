@@ -77,32 +77,6 @@ export function orderRecentPages(
     .map((entry) => entry.page);
 }
 
-export function pageParentTitleMap(pages: readonly Pick<PageSummary, "pageId" | "parentPageId" | "title">[]): Map<string, string | null> {
-  const byId = new Map(pages.map((page) => [page.pageId, page]));
-  const result = new Map<string, string | null>();
-  for (const page of pages) {
-    const parent = page.parentPageId ? byId.get(page.parentPageId) : undefined;
-    result.set(page.pageId, parent ? parent.title : null);
-  }
-  return result;
-}
-
-export function pageBreadcrumbPath(
-  pages: readonly Pick<PageSummary, "pageId" | "parentPageId" | "title">[],
-  pageId: string,
-): string {
-  const byId = new Map(pages.map((page) => [page.pageId, page]));
-  const chain: string[] = [];
-  const seen = new Set<string>();
-  let current = byId.get(pageId);
-  while (current && !seen.has(current.pageId)) {
-    seen.add(current.pageId);
-    chain.unshift(current.title);
-    current = current.parentPageId ? byId.get(current.parentPageId) : undefined;
-  }
-  return chain.join(" › ");
-}
-
 export function duplicatePageTitleSet(pages: readonly Pick<PageSummary, "title">[]): Set<string> {
   const counts = new Map<string, number>();
   for (const page of pages) {

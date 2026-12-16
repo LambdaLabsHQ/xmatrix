@@ -229,8 +229,18 @@ it belongs in the repository.**
 
 ### 4.1 Navigation rail
 
-1. **Pages**, at the top. This is the page tree, and the Space root page is the
-   landing page.
+1. **Memory** lists pages in Recent or Tree view. A document's breadcrumbs,
+   Recent path, tree row and move destinations follow the same visible parent
+   links. A readable page whose parent is hidden appears at the top level.
+   Opening a page in Tree expands its ancestors and scrolls its row into view.
+   *Show in tree* also does this from Recent or after a manual collapse. On a
+   phone it returns to the list. Other branches keep their disclosure state.
+
+   *Move to…* searches editable destinations by path, including pages with
+   no children. The current parent and moving subtree are excluded. Space
+   owners and admins can also choose the top level. A confirmed move reveals
+   the page in its new location. The Hub checks access and ancestry on write.
+
    A row that can be edited is dragged with the mouse and dropped on another
    row. The lower half places it immediately after that page, as the same kind
    of sibling; the upper half places it immediately before. The page store
