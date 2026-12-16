@@ -21,8 +21,6 @@ const LivePagePreview = dynamic(
  */
 export function LivePage({ locale = "en" }: { locale?: Locale }) {
   const copy = landingCopy[locale].livePage;
-  // Where the sheet is wide enough, each Agent's face carries its name beside the text; on a tablet and a phone
-  // it is the face alone at the sheet's edge, and the sheet keeps a narrower margin for it.
   const tablet = useMedia("(min-width: 768px)");
   const wide = useMedia("(min-width: 1024px)");
   const [sheet, near] = useNear<HTMLDivElement>();
@@ -38,10 +36,14 @@ export function LivePage({ locale = "en" }: { locale?: Locale }) {
               the page gets at each width while it is written, so neither mounting nor a new line moves what
               follows. */}
           <div ref={sheet} role="img" aria-label={copy.art}
-            className="site-live-page-window min-h-[59rem] min-[360px]:min-h-[49rem] min-[430px]:min-h-[46rem] min-[600px]:min-h-[37.5rem] md:min-h-[34.5rem] lg:min-h-[37.5rem] xl:min-h-[36rem]">
-            {/* Beside the phone the text column gives way, so every Agent's name stays on the sheet. */}
-            {near && <LivePagePreview room={wide ? 200 : 0} width={wide ? "min(40rem, calc(100% - 9.5rem))" : undefined}
-              padding={wide ? undefined : tablet ? "2.5rem 3.5rem 2.75rem 2.5rem" : "1.75rem 2.75rem 2rem 1.25rem"} />}
+            className="site-live-page-window min-h-[60rem] min-[360px]:min-h-[50rem] min-[430px]:min-h-[47rem] min-[600px]:min-h-[39rem] md:min-h-[37rem] lg:min-h-[39rem] xl:min-h-[37.5rem]">
+            {/* Beside the phone the prose column leaves clean breathing room for the overlapping iPhone. */}
+            {near && (
+              <LivePagePreview
+                width={wide ? "min(44rem, calc(100% - 7rem))" : undefined}
+                padding={wide ? undefined : tablet ? "1.75rem 2.5rem 2.5rem" : "1rem 2.375rem 1.75rem 1.5rem"}
+              />
+            )}
           </div>
           {wide && <Phone scene="launch" size={0.86} corner />}
         </div>

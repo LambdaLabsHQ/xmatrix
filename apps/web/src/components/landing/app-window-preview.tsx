@@ -1,26 +1,29 @@
 "use client";
-import { decodeChannelSnapshot } from "@xmatrix/protocol";
+import { decodeChannelSnapshot, type PageSummary } from "@xmatrix/protocol";
 
 import { useMemo, useRef, useState } from "react";
 import { QueryClient, QueryClientContext } from "@tanstack/react-query";
-import { BookOpen, ChevronDown, FileText, Layers, Sparkles } from "lucide-react";
 import type { AgentRegistrationSummary, ChannelMessage, MessageSender, LiveChannel, SerializedSpace } from "@xmatrix/protocol";
 import { MessageTimeline } from "@/components/dashboard/workspace-message-timeline";
 import { ChannelSidebar, WorkspaceRail } from "@/components/dashboard/workspace-shell-modules";
 import { createChannelReadCounts } from "@/components/dashboard/channel-read-counts";
-import { ChannelHeader } from "@/components/dashboard/workspace-shell-chrome";
+import { ChannelHeader, TopWorkspaceBar } from "@/components/dashboard/workspace-shell-chrome";
 import { buildTimeline } from "@/components/dashboard/workspace-shell-recovered";
 import { humanProfileFromSpaceMember } from "@/components/dashboard/human-profile-summary";
 import type { SpaceChannelCatalog } from "@/components/dashboard/use-channel-catalog-paging";
 import type { TimelineJumpHandle } from "@/components/dashboard/workspace-message-timeline";
+import { OverviewRowBody, PageTreePanel } from "@/components/pages/page-tree-panel";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useAuth } from "@/lib/auth-context";
+import { cn } from "@/lib/utils";
 
-/* The real 5.0 app's rail, unified Flow + Memory sidebar, and borderless live
-   document surface—with no bottom chat composer—fed a fixed sample Space
-   instead of the Hub. Nothing here fetches: the preview has no token, which
-   every query waits for, and its own query cache is seeded with the Space's
-   agent registrations. */
+/* The real 5.0 app's rail, unified Flow + Memory sidebar (ChannelSidebar +
+   OverviewRowBody + PageTreePanel), mobile TopWorkspaceBar, and borderless
+   live document surface (MessageTimeline + MobileCursorRail)—with zero bottom
+   chat composer or invented chrome—fed a fixed sample Space instead of the
+   Hub. Nothing here fetches: the preview has no token, which every query waits
+   for, and its own query cache is seeded with the Space's agent registrations
+   and Memory tree. */
 
 const noop = () => {};
 const NO_REBORNING_SENDERS: ReadonlySet<string> = new Set();
@@ -216,74 +219,72 @@ function registration(harness: string): AgentRegistrationSummary {
   };
 }
 
+function sampleMemoryPages(now: number): PageSummary[] {
+  const iso = (minutesAgo: number) => new Date(now - minutesAgo * MINUTE).toISOString();
+  return [
+    {
+      pageId: "preview-page-launch",
+      parentPageId: null,
+      title: "Launch: xMatrix 5.0",
+      position: "a0",
+      accessMode: "open",
+      headRevision: 14,
+      readRevision: 13,
+      agentSuggestOnly: false,
+      canEdit: true,
+      updatedAt: iso(2),
+      lastEditedAt: iso(2),
+      publishedAt: null,
+      governance: false,
+      summary: { text: "Flow, iOS 5.0, and Space Dream verified.", revision: 14, at: iso(2) },
+    },
+    {
+      pageId: "preview-page-arch",
+      parentPageId: "preview-page-launch",
+      title: "Architecture",
+      position: "a0",
+      accessMode: "open",
+      headRevision: 8,
+      readRevision: 8,
+      agentSuggestOnly: false,
+      canEdit: true,
+      updatedAt: iso(18),
+      lastEditedAt: iso(18),
+      publishedAt: null,
+      governance: false,
+    },
+    {
+      pageId: "preview-page-decisions",
+      parentPageId: "preview-page-launch",
+      title: "Decisions",
+      position: "a1",
+      accessMode: "open",
+      headRevision: 6,
+      readRevision: 6,
+      agentSuggestOnly: false,
+      canEdit: true,
+      updatedAt: iso(42),
+      lastEditedAt: iso(42),
+      publishedAt: null,
+      governance: false,
+    },
+  ];
+}
+
+const PREVIEW_LINKED_PAGE_IDS: ReadonlySet<string> = new Set(["preview-page-launch"]);
+
 /** `readerId` is whoever is signed in on this browser, which keys the catalog read. */
-function previewQueryClient(readerId: string) {
+function previewQueryClient(readerId: string, now: number) {
   const client = new QueryClient();
   client.setQueryData(
     xmatrixQueryKeys.domain({ userId: readerId }, "agent-registration-catalog", [space.id]),
     { capabilities: [], registrations: [registration("claude"), registration("codex"), registration("cursor")] },
   );
+  client.setQueryData(
+    xmatrixQueryKeys.domain({ userId: readerId }, "page-tree", [space.id]),
+    sampleMemoryPages(now),
+  );
   return client;
-}
-
-/** Static 5.0 Overview entry for the unified sidebar preview (zero Hub requests). */
-function PreviewOverviewEntry() {
-  return (
-    <div className="shrink-0 px-2 pb-1">
-      <div className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-foreground/85">
-        <Sparkles className="size-3.5 shrink-0 text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-hidden />
-        <span className="font-medium text-foreground">Overview</span>
-        <span className="ml-auto truncate text-[11px] text-muted-foreground">
-          3 changed · <span className="font-[620] text-[var(--m-ink-attention,oklch(0.44_0.12_64))]">1 needs you</span>
-        </span>
-      </div>
-    </div>
-  );
-}
-
-/** Static 5.0 Memory tree rendered under Flow in the unified sidebar preview. */
-function PreviewMemoryTree() {
-  const children = ["Architecture", "Decisions", "Space Dream log"];
-  return (
-    <div className="shrink-0 border-t border-border/50 px-2 pt-2.5 pb-3">
-      <div className="flex items-center justify-between px-2.5 pb-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground uppercase">
-        <span>Memory</span>
-        <span className="text-[10px] font-medium tracking-normal normal-case text-muted-foreground/80">Space Dream</span>
-      </div>
-      <ul className="space-y-0.5 text-[13px] text-foreground/85">
-        <li className="flex items-center gap-1.5 rounded-md bg-foreground/[0.045] px-2 py-1.5 font-medium text-foreground">
-          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="truncate">Launch: xMatrix 5.0</span>
-          <span className="ml-auto size-1.5 shrink-0 rounded-full bg-[#2f6f5e]" aria-hidden />
-        </li>
-        {children.map((name) => (
-          <li key={name} className="flex items-center gap-1.5 rounded-md py-1 pr-2 pl-7 text-[12.5px] text-muted-foreground">
-            <FileText className="size-3 shrink-0 opacity-70" aria-hidden />
-            <span className="truncate">{name}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** Authentic 5.0 mobile bottom tab pill (`Flow` | `Memory`) for iPhone previews. */
-function PreviewMobileTabBar() {
-  return (
-    <div className="pointer-events-none flex shrink-0 justify-center px-4 pt-2 pb-4">
-      <div className="inline-flex items-center gap-1 rounded-full border border-foreground/10 bg-background/90 p-1 shadow-[0_8px_24px_oklch(0.24_0.04_60/0.14)]">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-4 py-1.5 text-[12.5px] font-semibold text-background">
-          <Layers className="size-3.5" aria-hidden />
-          Flow
-        </span>
-        <span className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.5px] font-medium text-muted-foreground">
-          <BookOpen className="size-3.5" aria-hidden />
-          Memory
-        </span>
-      </div>
-    </div>
-  );
 }
 
 export function AppWindowPreview({
@@ -294,9 +295,11 @@ export function AppWindowPreview({
   chrome?: "desktop" | "phone";
 }) {
   const { user } = useAuth();
-  const [queryClient] = useState(() => previewQueryClient(user?.id ?? "anonymous"));
-  const { channels, history } = useMemo(() => sample(Date.now(), scene), [scene]);
+  const [mountedAt] = useState(() => Date.now());
+  const [queryClient] = useState(() => previewQueryClient(user?.id ?? "anonymous", mountedAt));
+  const { channels, history } = useMemo(() => sample(mountedAt, scene), [mountedAt, scene]);
   const selected = channels[0];
+  const isPhone = chrome === "phone";
   const timeline = useMemo(
     () => buildTimeline(history, selected, channels, { id: viewer.id, email: "alex@acme.dev", name: viewer.name }, {}, undefined, undefined, undefined, space.members),
     [channels, history, selected],
@@ -322,7 +325,12 @@ export function AppWindowPreview({
 
   return (
     <QueryClientContext.Provider value={queryClient}>
-    <div className="xmatrix-app xmatrix-desktop-macos site-app-window-app flex h-full min-h-0 w-full bg-background text-foreground">
+    <div
+      className={cn(
+        "xmatrix-app xmatrix-desktop-macos site-app-window-app flex h-full min-h-0 w-full bg-background text-foreground",
+        isPhone && "xmatrix-app-shell site-phone-app",
+      )}
+    >
       <WorkspaceRail
         activeView="messages"
         profile={humanProfileFromSpaceMember(viewer, space.members[1])}
@@ -357,23 +365,64 @@ export function AppWindowPreview({
             onSelect={noop}
             catalogPaging={catalog}
             fallbackChannels={channels}
-            overviewSection={<PreviewOverviewEntry />}
-            memorySection={<PreviewMemoryTree />}
+            overviewSection={
+              <div data-testid="page-overview-entry" className="shrink-0">
+                <OverviewRowBody
+                  left={{ changed: 3, needs: 1, problems: 0 }}
+                  selected={false}
+                  onOpen={noop}
+                  className="app-unified-overview-row [--app-overview-row-start:18px]"
+                />
+              </div>
+            }
+            memorySection={
+              <PageTreePanel
+                embedded
+                hideOverview
+                active={false}
+                spaceId={space.id}
+                token=""
+                selectedPageId={null}
+                onSelectPage={noop}
+                channels={channels}
+                selectedChannelId={selected.id}
+                onOpenDreamFlow={noop}
+                linkedPageIds={PREVIEW_LINKED_PAGE_IDS}
+              />
+            }
           />
         </aside>
         <main className="app-main relative flex min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-card/80">
+          {isPhone && (
+            <TopWorkspaceBar
+              forceMobile
+              channel={selected}
+              spaces={[space]}
+              currentSpaceId={space.id}
+              currentUserId={viewer.id}
+              view="messages"
+              onBack={noop}
+              onOpenMore={noop}
+              onShareChannel={noop}
+              onOpenChannelCollaborators={noop}
+              onOpenChannelDetails={noop}
+              onSelectSpace={noop}
+            />
+          )}
           <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
             <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden">
-              <ChannelHeader
-                channel={selected}
-                spaces={[space]}
-                currentUserId={viewer.id}
-                onRename={noop}
-                onVisibilityChange={noop}
-                renaming={false}
-                updatingVisibility={false}
-                onOpenSearch={noop}
-              />
+              {!isPhone && (
+                <ChannelHeader
+                  channel={selected}
+                  spaces={[space]}
+                  currentUserId={viewer.id}
+                  onRename={noop}
+                  onVisibilityChange={noop}
+                  renaming={false}
+                  updatingVisibility={false}
+                  onOpenSearch={noop}
+                />
+              )}
               <MessageTimeline
                 channel={selected}
                 space={space}
@@ -408,8 +457,8 @@ export function AppWindowPreview({
                 onOpenPage={noop}
                 onJumpToMessage={noop}
                 onMessageExposed={noop}
+                forceMobileCursorRail={isPhone}
               />
-              {chrome === "phone" && <PreviewMobileTabBar />}
             </section>
           </div>
         </main>

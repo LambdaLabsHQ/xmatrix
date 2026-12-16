@@ -1,3 +1,5 @@
+@reference "../liquid-glass.css";
+
 /* Public site layout. Material fill comes from the app primitives
    (WoodPanel, LiquidGlassCard, LiquidGlassPill) so homepage glass/wood
    matches the product app instead of a second blur/paper recipe. */
@@ -419,6 +421,85 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   box-shadow: 0 0 0 1px oklch(0 0 0 / 0.08), 0 4px 14px oklch(0 0 0 / 0.06) !important;
 }
 
+/* On desktop viewports, `.site-phone` hosts the real mobile TopWorkspaceBar
+   and MobileCursorRail inside a 390px scaled screen where `@media (max-width:
+   767px)` does not fire; mirror the exact real mobile topbar and rail rules. */
+.site-phone .xmatrix-app.xmatrix-app-shell {
+  --mobile-horizontal-padding: 1rem;
+  --mobile-content-inset: calc(var(--mobile-horizontal-padding) + 0.875rem);
+  --mobile-topbar-height: 3.75rem;
+  --app-wood-plank-rim: inset 0 1px 0 oklch(1 0 0 / 0.45),
+    inset 1px 0 0 oklch(1 0 0 / 0.18),
+    inset 0 -1px 0 oklch(0 0 0 / 0.3),
+    inset -1px 0 0 oklch(0 0 0 / 0.18);
+  --app-wood-plank-shadow: 0 12px 22px -12px oklch(0 0 0 / 0.5);
+  --app-wood-plank-cast: var(--app-wood-plank-rim), var(--app-wood-plank-shadow);
+}
+
+.site-phone .xmatrix-app.xmatrix-app-shell .app-topbar.app-mobile-channel-detail-bar {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto !important;
+  align-items: center !important;
+  gap: 0.25rem !important;
+  height: var(--mobile-topbar-height) !important;
+  padding: 0 var(--mobile-horizontal-padding) !important;
+  background: var(--background) !important;
+  border: 0 !important;
+}
+
+.site-phone .xmatrix-app.xmatrix-app-shell .app-topbar .app-mobile-back-sign {
+  @apply app-wood-panel-recipe;
+  display: flex;
+  width: fit-content;
+  min-width: 3.25rem;
+  max-width: 100%;
+  min-height: 3.25rem;
+  align-items: center;
+  padding: 0 1.25rem 0 0.25rem;
+  border-radius: 0.875rem;
+  box-shadow: var(--app-wood-plank-cast) !important;
+}
+
+.site-phone .xmatrix-app.xmatrix-app-shell .app-topbar .app-mobile-back-sign > .app-mobile-topbar-back {
+  width: 2.75rem !important;
+  height: 2.75rem !important;
+  color: oklch(0.24 0.05 55) !important;
+  filter: drop-shadow(0 1px 0 oklch(0.97 0.03 85 / 0.55));
+}
+
+.site-phone .xmatrix-app.xmatrix-app-shell .app-mobile-channel-heading .app-mobile-bar-title {
+  font-size: 1.0625rem;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: oklch(0.24 0.05 55);
+  text-shadow: 0 1px 0 oklch(0.97 0.03 85 / 0.55);
+}
+
+.site-phone .xmatrix-app.xmatrix-app-shell .app-mobile-channel-detail-bar > div:last-child {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.125rem;
+}
+
+/* Mobile Flow uses caret-only inline + right-edge avatar rail; hide floating
+   desktop flags and match the exact mobile row inset (`1.75rem` left,
+   `2.375rem` right clearing the 28px avatar column). */
+.site-phone [data-mobile-cursor-rail="true"] [data-working-cursor-flag],
+.site-phone [data-mobile-cursor-rail="true"] .ProseMirror-yjs-cursor-label {
+  display: none !important;
+}
+
+.site-phone [data-mobile-cursor-rail="true"] .app-message-row {
+  padding-inline: var(--mobile-content-inset, 1.75rem) 2.375rem !important;
+}
+
+.site-phone .app-material-liquid-pill {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 .site-phone .xmatrix-app .app-workspace-panel.app-workspace-panel {
   height: 100%;
   width: 100%;
@@ -465,18 +546,19 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
     0 6px 16px oklch(0.25 0.03 60 / 0.1);
 }
 
-/* The live page is drawn by the app's own page (`.xmatrix-app`, for its chips and
-   pens), on the site's warm paper rather than the app's white. */
+/* The live page is drawn by the app's own DocumentSurface + PageHeader +
+   PageEditor (`.xmatrix-app`), on the site's warm paper. */
 .site-live-page-window > .site-live-page.xmatrix-app.xmatrix-app {
   background: transparent;
 }
 
-/* Where an Agent is its face alone at the sheet's edge (a phone, a tablet),
-   the sheet names a narrower padding that keeps a margin for the faces. */
 .site-live-page {
-  padding: var(--site-live-page-padding, 3rem 3.5rem 3.5rem);
   pointer-events: none;
   user-select: none;
+}
+
+.site-live-page-article {
+  padding: var(--site-live-page-padding, 1.75rem 3rem 3rem);
 }
 
 .site-live-page-column {
