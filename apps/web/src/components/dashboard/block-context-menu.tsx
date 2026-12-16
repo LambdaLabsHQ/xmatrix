@@ -40,7 +40,7 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   point: BlockContextMenuPoint;
   provenance: ReactNode;
   copied: boolean;
-  onClose: () => void;
+  onClose: (reason?: "escape") => void;
   onCopy: () => void;
   onWriteAtBlock?: () => void;
   onRerunCommand?: () => void;
@@ -73,19 +73,20 @@ export const BlockContextMenu = memo(function BlockContextMenu({
       if (event.target instanceof Element && event.target.closest("[data-machine-load-tip]")) return;
       if (event.target instanceof Node && ref.current?.contains(event.target)) return;
       onClose();
-    }, onClose);
+    }, () => onClose("escape"));
     const scrolled = (event: Event) => {
       if (event.target instanceof Node && ref.current?.contains(event.target)) return;
       onClose();
     };
+    const closeOnWindow = () => onClose();
     window.addEventListener("scroll", scrolled, { capture: true, passive: true });
-    window.addEventListener("resize", onClose);
-    window.addEventListener("blur", onClose);
+    window.addEventListener("resize", closeOnWindow);
+    window.addEventListener("blur", closeOnWindow);
     return () => {
       stop();
       window.removeEventListener("scroll", scrolled, { capture: true });
-      window.removeEventListener("resize", onClose);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("resize", closeOnWindow);
+      window.removeEventListener("blur", closeOnWindow);
     };
   }, [onClose]);
 

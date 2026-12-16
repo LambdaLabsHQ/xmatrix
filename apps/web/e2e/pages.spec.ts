@@ -642,8 +642,14 @@ test.describe("on a phone", () => {
   test("an Agent's suggestions are taken or left one change at a time, its face beside the change", async ({ page: browser }) => {
     await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
     await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
+    await fixtureJson(browser, "page-agents", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\/agents$/u, {
+      pages: [{ pageId: "p-relay", agents: [{ instanceId: "inst-codex-3", name: "codex:3", status: "busy",
+        conversationId: E2E_CHANNEL.id, activity: "editing" }] }],
+    });
     await stubSuggestion(browser);
-    const editor = await openRelayOnPhone(browser, pageDocument(SUGGEST_LIVE));
+    const session = pageDocument(SUGGEST_LIVE);
+    let push!: (data: Uint8Array) => void;
+    const editor = await openRelayOnPhone(browser, session, { connect: (send) => { push = send; } });
     const mark = browser.getByRole("toolbar", { name: /^claude:2 suggests this change/u });
     await expect(mark).toHaveAccessibleName(/1 of 4$/u);
     // Each change shows where it would land, and nothing is in the page until it is taken.
@@ -659,12 +665,21 @@ test.describe("on a phone", () => {
     const [faceBox, wordsBox] = [(await face.boundingBox())!, (await editor.locator(".page-suggest-in.is-current").boundingBox())!];
     expect(Math.abs(faceBox.y + faceBox.height / 2 - (wordsBox.y + wordsBox.height / 2))).toBeLessThan(6);
     const take = mark.getByRole("button", { name: "Take this change" });
+    // A collaborator at the same line must not intercept the review buttons.
+    push(awarenessFrom(session, AGENT_CLIENT, 1, {
+      user: { id: "inst-codex-3", name: "codex:3", color: "#7a5389", kind: "agent", conversationId: E2E_CHANNEL.id },
+      activity: "editing",
+    }, "Planned"));
+    const avatar = browser.getByTestId("mobile-cursor-rail").getByRole("button", { name: /codex:3/u });
+    await expect(avatar).toBeVisible();
     const [takeBox, lineBox] = [(await take.boundingBox())!, (await marked.boundingBox())!];
-    expect(takeBox.x + takeBox.width).toBeGreaterThan(393 - 12);
     expect(Math.abs(takeBox.y - lineBox.y)).toBeLessThan(24);
     // It keeps room at the edge beside the change, so neither the words nor the pen run under it.
     const [markBox, roomBox] = [(await mark.boundingBox())!,
       (await editor.locator(".page-edge-room.is-suggestion").boundingBox())!];
+    const avatarBox = (await avatar.boundingBox())!;
+    expect(markBox.x + markBox.width).toBeLessThanOrEqual(avatarBox.x);
+    expect(avatarBox.x - (takeBox.x + takeBox.width)).toBeLessThan(12);
     expect(roomBox.x).toBeLessThanOrEqual(markBox.x);
     expect(roomBox.y + roomBox.height).toBeGreaterThanOrEqual(markBox.y + markBox.height - 2);
     expect(faceBox.x + faceBox.width).toBeLessThanOrEqual(markBox.x);

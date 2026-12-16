@@ -182,7 +182,7 @@ export function PageChangeMark({ top, away, label, testId, children }: {
 }) {
   const Chevron = away === "above" ? ChevronUp : ChevronDown;
   return (
-    <div className="page-change-lane pointer-events-none absolute inset-y-0 -right-6 w-10 lg:-right-12" data-testid={testId}>
+    <div className="page-change-lane pointer-events-none absolute inset-y-0 right-0 z-10 w-10 md:-right-6 lg:-right-12" data-testid={testId}>
       {/* A spacer, not a margin, sets the line: a sticky mark may not leave its own margin box. */}
       <div style={{ height: Math.max(0, top) }} />
       <div className="page-change-mark sticky top-3 bottom-[52px] flex flex-col items-center gap-[2px]" data-away={away ?? undefined}>

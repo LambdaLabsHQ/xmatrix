@@ -228,22 +228,26 @@ test("current-Channel activity leaves Markdown alone and opens the latest owned 
   send({ type: "instance_records", records: [{ ...agent.instances[0], agentName: agent.name,
     registration: FIXTURE_AGENT_REGISTRATION, status: "offline", revision: { version: 2, sequence: 0 } }] });
   const row40 = page.locator('[id="message:current-message-40"]');
-  await row40.getByText("Current row 40:").click({ button: "right" });
-  const provenance = page.getByTestId("block-context-menu").getByTestId("block-provenance");
-  await expect(provenance.getByText("instance offline", { exact: true })).toBeVisible();
-  await expect(row40.locator('[data-live-block-resting="true"]')).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
+  const restingRow40 = row40.locator('[data-live-block-resting="true"]');
+  const dismissRow40ContextMenu = async (verifyProvenance: boolean) => {
+    await row40.getByText("Current row 40:").click({ button: "right" });
+    const menu = page.getByTestId("block-context-menu");
+    await expect(menu).toBeVisible();
+    if (verifyProvenance) {
+      await expect(menu.getByTestId("block-provenance").getByText("instance offline", { exact: true })).toBeVisible();
+    }
+    await expect(restingRow40).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(restingRow40).toBeFocused();
+  };
+  await dismissRow40ContextMenu(true);
   // A second right-click on the already-focused resting block still opens the menu
   // and leaves immediate Shift+Tab -> Tab keyboard promotion working.
-  await row40.getByText("Current row 40:").click({ button: "right" });
-  await expect(page.getByTestId("block-context-menu")).toBeVisible();
-  await expect(row40.locator('[data-live-block-resting="true"]')).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
+  await dismissRow40ContextMenu(false);
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
-  await expect(row40.locator('[data-live-block-resting="true"]')).toHaveCount(0);
+  await expect(restingRow40).toHaveCount(0);
   await expect(row40.locator('.ProseMirror[contenteditable="true"]')).toBeVisible();
   await page.keyboard.press("Escape");
   // Presence-discovered cards remain searchable while the shell uses its
