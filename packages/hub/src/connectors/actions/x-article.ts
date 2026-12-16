@@ -2,48 +2,120 @@ import { utf8ByteLength } from "@xmatrix/protocol";
 import { ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext, ConnectorActionStatement } from "../provider";
 import type { XAccountView } from "../x-accounts";
-import { compileXArticleMarkdown } from "../x-article";
-import type { XMediaCapability, XMediaSourceReference } from "../x-media";
+import { compileXArticleMarkdown, type XArticleMediaItem, type XArticleMediaScheme } from "../x-article";
+import {
+  isValidXMediaReceipt,
+  uploadXMediaUntilReady,
+  xMediaSpec,
+  type XMediaAllow,
+  type XMediaCapability,
+  type XMediaCategory,
+  type XMediaSourceReference,
+} from "../x-media";
 
 const ACCOUNT = /^(?:[0-9]{1,20}|@[A-Za-z0-9_]{1,15})$/u;
 const ACCOUNT_DRAFT = /^([0-9]{1,20}|@[A-Za-z0-9_]{1,15})\/([0-9]{1,19})$/u;
 const SOURCE = /^([A-Za-z0-9_.:-]{1,200})\/([A-Za-z0-9_.:-]{1,200})$/u;
-const IMAGE_KEY = /^[A-Za-z0-9_-]{1,64}$/u;
+const MEDIA_KEY = /^[A-Za-z0-9_-]{1,64}$/u;
 const ID = /^[0-9]{1,19}$/u;
 const MAX_MARKDOWN_BYTES = 24_000;
-const MAX_ARTICLE_IMAGES = 8;
+const MAX_ARTICLE_JSON_BYTES = 36_000;
+const MAX_ARTICLE_MEDIA = 8;
 
 interface ArticleHelpers {
   capability(context: ConnectorActionContext): NonNullable<ConnectorActionContext["x"]>;
   prepareAccount(context: ConnectorActionContext, input: Record<string, string>): Promise<Record<string, string>>;
   frozenAccount(context: ConnectorActionContext, input: Record<string, string>): Promise<XAccountView>;
+  pause?(milliseconds: number): Promise<void>;
 }
+
+type ArticleMediaInput =
+  | { kind: "attachment"; ref: XMediaSourceReference; allow: XMediaAllow }
+  | { kind: "receipt"; receipt: string; allow: XMediaAllow };
 
 interface ParsedArticleSource {
   title: string;
   markdown: string;
-  coverImage?: XMediaSourceReference;
-  images: Record<string, XMediaSourceReference>;
+  cover?: ArticleMediaInput;
+  inline: Record<string, ArticleMediaInput>;
 }
 
-interface FrozenArticleImages {
+type FrozenArticleMediaEntry =
+  | { kind: "attachment"; prepared: Record<string, string>; allow: XMediaAllow }
+  | { kind: "receipt"; receipt: string; allow: XMediaAllow };
+
+interface FrozenArticleMedia {
+  cover?: FrozenArticleMediaEntry;
+  inline: Record<string, FrozenArticleMediaEntry>;
+}
+
+interface LegacyFrozenArticleImages {
   cover?: Record<string, string>;
   inline: Record<string, Record<string, string>>;
 }
 
-function parseSourceRef(value: unknown): XMediaSourceReference | undefined {
+function parseMediaEntry(value: unknown, allow: XMediaAllow): ArticleMediaInput | undefined {
+  if (isValidXMediaReceipt(value)) return { kind: "receipt", receipt: value, allow };
   if (typeof value !== "string") return undefined;
   const match = value.match(SOURCE);
-  return match ? { messageId: match[1]!, attachmentId: match[2]! } : undefined;
+  return match ? { kind: "attachment", ref: { messageId: match[1]!, attachmentId: match[2]! }, allow } : undefined;
+}
+
+function schemeToAllow(scheme: XArticleMediaScheme | undefined): XMediaAllow {
+  if (scheme === "image" || scheme === "gif" || scheme === "video") return scheme;
+  return "any";
+}
+
+function isImageEntry(entry: FrozenArticleMediaEntry): boolean {
+  if (entry.kind === "attachment") {
+    return xMediaSpec(entry.prepared.sourceMimeType ?? "video/mp4")?.kind === "image";
+  }
+  return entry.allow === "image";
+}
+
+function validateCategoryForAllow(category: XMediaCategory, allow: XMediaAllow, label: string): void {
+  if (allow === "image" && category !== "tweet_image") {
+    throw new ProviderRequestError(400, `Article ${label} must be a PNG, JPEG, or WebP image`);
+  }
+  if (allow === "gif" && category !== "tweet_gif") {
+    throw new ProviderRequestError(400, `Article ${label} must be a GIF`);
+  }
+  if (allow === "video" && category !== "tweet_video") {
+    throw new ProviderRequestError(400, `Article ${label} must be an MP4 or MOV video`);
+  }
+}
+
+function parseMediaRecord(
+  raw: unknown,
+  fieldName: "images" | "media",
+  allow: XMediaAllow,
+): Record<string, ArticleMediaInput> | string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return `${fieldName} must be an object mapping media keys to <messageId>/<attachmentId> or upload receipts`;
+  }
+  const parsed: Record<string, ArticleMediaInput> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!MEDIA_KEY.test(key)) return `invalid article media key "${key}"; use letters, digits, - or _`;
+    const entry = parseMediaEntry(value, allow);
+    if (!entry) {
+      return `${fieldName}.${key} must name a Channel attachment as <messageId>/<attachmentId> or an upload_media/upload_video receipt`;
+    }
+    parsed[key] = entry;
+  }
+  return parsed;
 }
 
 function parseArticleJson(text: string): ParsedArticleSource | string {
-  if (utf8ByteLength(text) > 28_000) return "article input is too large; keep markdown within 24,000 UTF-8 bytes";
+  if (utf8ByteLength(text) > MAX_ARTICLE_JSON_BYTES) {
+    return "article input is too large; keep markdown within 24,000 UTF-8 bytes";
+  }
   let body: unknown;
-  try { body = JSON.parse(text); } catch { return 'supply a JSON object: {"title":"…","markdown":"…","coverImage":"optional <msg>/<att>","images":{"key":"<msg>/<att>"}}'; }
+  try { body = JSON.parse(text); } catch {
+    return 'supply a JSON object: {"title":"…","markdown":"…","coverImage":"optional <msg>/<att>","images":{"key":"<msg>/<att>"},"media":{"key":"<msg>/<att> or receipt"}}';
+  }
   if (!body || typeof body !== "object" || Array.isArray(body) ||
-      Object.keys(body).some(key => !["title", "markdown", "coverImage", "images"].includes(key))) {
-    return "article JSON accepts only title, markdown, optional coverImage, and optional images";
+      Object.keys(body).some(key => !["title", "markdown", "coverImage", "coverMedia", "images", "media"].includes(key))) {
+    return "article JSON accepts only title, markdown, optional coverImage/coverMedia, optional images, and optional media";
   }
   const fields = body as Record<string, unknown>;
   if (typeof fields.title !== "string" || !fields.title.trim() || fields.title.trim().length > 200) {
@@ -52,32 +124,54 @@ function parseArticleJson(text: string): ParsedArticleSource | string {
   if (typeof fields.markdown !== "string" || !fields.markdown.trim() || utf8ByteLength(fields.markdown) > MAX_MARKDOWN_BYTES) {
     return "article markdown must be nonempty and at most 24,000 UTF-8 bytes";
   }
-  let coverImage: XMediaSourceReference | undefined;
+  if (Object.hasOwn(fields, "coverImage") && Object.hasOwn(fields, "coverMedia")) {
+    return "supply either coverImage or coverMedia, not both";
+  }
+  let cover: ArticleMediaInput | undefined;
   if (Object.hasOwn(fields, "coverImage")) {
-    coverImage = parseSourceRef(fields.coverImage);
-    if (!coverImage) return "coverImage must name a Channel image attachment as <messageId>/<attachmentId>";
+    cover = parseMediaEntry(fields.coverImage, "image");
+    if (!cover) return "coverImage must name a Channel image attachment as <messageId>/<attachmentId> or an upload_media receipt";
+  } else if (Object.hasOwn(fields, "coverMedia")) {
+    cover = parseMediaEntry(fields.coverMedia, "any");
+    if (!cover) return "coverMedia must name a Channel media attachment as <messageId>/<attachmentId> or an upload_media/upload_video receipt";
   }
-  const images: Record<string, XMediaSourceReference> = {};
+
+  let images: Record<string, ArticleMediaInput> = {};
   if (Object.hasOwn(fields, "images")) {
-    if (!fields.images || typeof fields.images !== "object" || Array.isArray(fields.images)) {
-      return "images must be an object mapping image keys to <messageId>/<attachmentId>";
-    }
-    const entries = Object.entries(fields.images as Record<string, unknown>);
-    if (entries.length > MAX_ARTICLE_IMAGES) return `X Article accepts at most ${MAX_ARTICLE_IMAGES} inline images`;
-    for (const [key, value] of entries) {
-      if (!IMAGE_KEY.test(key)) return `invalid article image key "${key}"; use letters, digits, - or _`;
-      const ref = parseSourceRef(value);
-      if (!ref) return `images.${key} must name a Channel image attachment as <messageId>/<attachmentId>`;
-      images[key] = ref;
+    const parsedImages = parseMediaRecord(fields.images, "images", "image");
+    if (typeof parsedImages === "string") return parsedImages;
+    images = parsedImages;
+  }
+  let media: Record<string, ArticleMediaInput> = {};
+  if (Object.hasOwn(fields, "media")) {
+    const parsedMedia = parseMediaRecord(fields.media, "media", "any");
+    if (typeof parsedMedia === "string") return parsedMedia;
+    media = parsedMedia;
+  }
+
+  for (const key of Object.keys(media)) {
+    if (Object.hasOwn(images, key)) {
+      return `duplicate article media key "${key}" declared in both images and media`;
     }
   }
+  const totalInline = Object.keys(images).length + Object.keys(media).length;
+  if (totalInline > MAX_ARTICLE_MEDIA) {
+    return `X Article accepts at most ${MAX_ARTICLE_MEDIA} inline media items`;
+  }
+
   const compiled = compileXArticleMarkdown({
     title: fields.title,
     markdown: fields.markdown,
     declaredImageKeys: Object.keys(images),
+    declaredMediaKeys: Object.keys(media),
   });
   if (compiled.error) return compiled.error;
-  return { title: fields.title.trim(), markdown: fields.markdown, ...(coverImage ? { coverImage } : {}), images };
+
+  const inline: Record<string, ArticleMediaInput> = { ...images };
+  for (const [key, entry] of Object.entries(media)) {
+    inline[key] = { ...entry, allow: schemeToAllow(compiled.referencedMedia?.[key]) };
+  }
+  return { title: fields.title.trim(), markdown: fields.markdown, ...(cover ? { cover } : {}), inline };
 }
 
 function mediaCapability(context: ConnectorActionContext): XMediaCapability {
@@ -97,49 +191,123 @@ function responseField(payload: Record<string, unknown>, field: "id" | "post_id"
   return value;
 }
 
+function readFrozenMedia(input: Record<string, string>): FrozenArticleMedia {
+  if (input.frozenMedia) return JSON.parse(input.frozenMedia) as FrozenArticleMedia;
+  if (input.frozenImages) {
+    const legacy = JSON.parse(input.frozenImages) as LegacyFrozenArticleImages;
+    const inline: Record<string, FrozenArticleMediaEntry> = {};
+    for (const [key, prepared] of Object.entries(legacy.inline ?? {})) {
+      inline[key] = { kind: "attachment", prepared, allow: "image" };
+    }
+    return {
+      ...(legacy.cover ? { cover: { kind: "attachment", prepared: legacy.cover, allow: "image" } } : {}),
+      inline,
+    };
+  }
+  return { inline: {} };
+}
+
 export function createXArticleActions(helpers: ArticleHelpers): Record<string, ConnectorAction> {
+  async function freezeEntry(
+    context: ConnectorActionContext,
+    account: XAccountView,
+    entry: ArticleMediaInput,
+  ): Promise<FrozenArticleMediaEntry> {
+    if (entry.kind === "receipt") {
+      return { kind: "receipt", receipt: entry.receipt, allow: entry.allow };
+    }
+    const prepared = await mediaCapability(context).prepareUpload(account, entry.ref, { allow: entry.allow });
+    return { kind: "attachment", prepared, allow: entry.allow };
+  }
+
   async function prepareArticle(context: ConnectorActionContext, input: Record<string, string>): Promise<Record<string, string>> {
     const prepared = await helpers.prepareAccount(context, input);
     if (input.draftId) return prepared;
     const account = await helpers.frozenAccount(context, prepared);
-    const coverRef = input.coverImageRef ? JSON.parse(input.coverImageRef) as XMediaSourceReference : undefined;
-    const inlineRefs = input.imageRefs ? JSON.parse(input.imageRefs) as Record<string, XMediaSourceReference> : {};
-    const frozen: FrozenArticleImages = { inline: {} };
-    if (coverRef) {
-      frozen.cover = await mediaCapability(context).prepareUpload(account, coverRef, { allow: "image" });
+    const coverInput: ArticleMediaInput | undefined = input.coverMediaInput
+      ? JSON.parse(input.coverMediaInput) as ArticleMediaInput
+      : input.coverImageRef
+        ? { kind: "attachment", ref: JSON.parse(input.coverImageRef) as XMediaSourceReference, allow: "image" }
+        : undefined;
+    const inlineInputs: Record<string, ArticleMediaInput> = input.mediaInputs
+      ? JSON.parse(input.mediaInputs) as Record<string, ArticleMediaInput>
+      : input.imageRefs
+        ? Object.fromEntries(
+          Object.entries(JSON.parse(input.imageRefs) as Record<string, XMediaSourceReference>)
+            .map(([key, ref]) => [key, { kind: "attachment", ref, allow: "image" as const }]),
+        )
+        : {};
+    const frozen: FrozenArticleMedia = { inline: {} };
+    if (coverInput) {
+      frozen.cover = await freezeEntry(context, account, coverInput);
     }
-    for (const [key, ref] of Object.entries(inlineRefs)) {
-      frozen.inline[key] = await mediaCapability(context).prepareUpload(account, ref, { allow: "image" });
+    for (const [key, entry] of Object.entries(inlineInputs)) {
+      frozen.inline[key] = await freezeEntry(context, account, entry);
     }
-    const imageCount = (frozen.cover ? 1 : 0) + Object.keys(frozen.inline).length;
+    const entries = [...(frozen.cover ? [frozen.cover] : []), ...Object.values(frozen.inline)];
+    const mediaCount = entries.length;
+    const imageCount = entries.filter(isImageEntry).length;
     return {
       ...prepared,
-      ...(imageCount ? { frozenImages: JSON.stringify(frozen), imageCount: String(imageCount) } : {}),
+      ...(mediaCount ? { frozenMedia: JSON.stringify(frozen), mediaCount: String(mediaCount) } : {}),
+      ...(imageCount ? { imageCount: String(imageCount) } : {}),
     };
   }
 
-  async function uploadArticleImage(context: ConnectorActionContext, account: XAccountView, preparedImage: Record<string, string>, label: string): Promise<string> {
-    const uploaded = await mediaCapability(context).upload(account, preparedImage);
-    if (uploaded.mediaCategory !== "tweet_image") {
-      throw new ProviderRequestError(400, `Article ${label} must be a PNG, JPEG, or WebP image`);
+  async function resolveArticleMedia(
+    context: ConnectorActionContext,
+    account: XAccountView,
+    entry: FrozenArticleMediaEntry,
+    label: string,
+    startedAt: number,
+  ): Promise<XArticleMediaItem> {
+    const cap = mediaCapability(context);
+    let mediaId: string;
+    let mediaCategory: XMediaCategory;
+    if (entry.kind === "receipt") {
+      if (cap.readyInfo) {
+        const info = await cap.readyInfo(account, entry.receipt);
+        mediaId = info.mediaId;
+        mediaCategory = info.mediaCategory;
+      } else {
+        mediaId = await cap.ready(account, entry.receipt);
+        mediaCategory = entry.allow === "video" ? "tweet_video" : entry.allow === "gif" ? "tweet_gif" : "tweet_image";
+      }
+      if (!ID.test(mediaId)) throw new ProviderRequestError(502, `X did not confirm the uploaded media for Article ${label}`);
+    } else {
+      const ready = await uploadXMediaUntilReady({
+        media: cap,
+        account,
+        preparedSource: entry.prepared,
+        startedAt,
+        timeoutMessage: `X did not finish processing Article ${label} in time; no draft was created`,
+        failedMessage: `X could not process Article ${label}; no draft was created`,
+        ...(helpers.pause ? { pause: helpers.pause } : {}),
+      });
+      mediaId = ready.mediaId;
+      mediaCategory = ready.mediaCategory;
     }
-    return uploaded.mediaId;
+    validateCategoryForAllow(mediaCategory, entry.allow, label);
+    return { mediaId, mediaCategory };
   }
 
   async function createDraft(context: ConnectorActionContext, account: XAccountView, input: Record<string, string>): Promise<{ id: string; title: string }> {
     const title = input.title ?? "";
     const markdown = input.markdown ?? "";
-    const frozen: FrozenArticleImages = input.frozenImages ? JSON.parse(input.frozenImages) as FrozenArticleImages : { inline: {} };
-    const coverMediaId = frozen.cover ? await uploadArticleImage(context, account, frozen.cover, "coverImage") : undefined;
-    const imageMediaIds: Record<string, string> = {};
-    for (const [key, preparedImage] of Object.entries(frozen.inline)) {
-      imageMediaIds[key] = await uploadArticleImage(context, account, preparedImage, `image "${key}"`);
+    const frozen = readFrozenMedia(input);
+    const startedAt = Date.now();
+    const coverMedia = frozen.cover
+      ? await resolveArticleMedia(context, account, frozen.cover, "cover media", startedAt)
+      : undefined;
+    const mediaItems: Record<string, XArticleMediaItem> = {};
+    for (const [key, entry] of Object.entries(frozen.inline)) {
+      mediaItems[key] = await resolveArticleMedia(context, account, entry, `media "${key}"`, startedAt);
     }
     const compiled = compileXArticleMarkdown({
       title,
       markdown,
-      ...(coverMediaId ? { coverMediaId } : {}),
-      imageMediaIds,
+      ...(coverMedia ? { coverMedia } : {}),
+      mediaItems,
     });
     if (compiled.error || !compiled.payload) {
       throw new ProviderRequestError(400, compiled.error ?? "Article markdown is invalid");
@@ -173,8 +341,8 @@ export function createXArticleActions(helpers: ArticleHelpers): Record<string, C
       account: statement.target,
       title: parsed.title,
       markdown: parsed.markdown,
-      ...(parsed.coverImage ? { coverImageRef: JSON.stringify(parsed.coverImage) } : {}),
-      ...(Object.keys(parsed.images).length ? { imageRefs: JSON.stringify(parsed.images) } : {}),
+      ...(parsed.cover ? { coverMediaInput: JSON.stringify(parsed.cover) } : {}),
+      ...(Object.keys(parsed.inline).length ? { mediaInputs: JSON.stringify(parsed.inline) } : {}),
     };
   }
 

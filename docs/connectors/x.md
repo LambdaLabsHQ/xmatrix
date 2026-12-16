@@ -64,21 +64,50 @@ authorizing account can access; choose visibility and Space accordingly.
 | `accounts` | `*` | Lists the caller's usable connected accounts without keys |
 | `read_post` | `<account ID or @handle>/<post ID>` | Reads one selected post |
 | `timeline` | `<account ID or @handle>` | Reads up to ten of the selected account's own recent posts |
-| `upload_media` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel PNG/JPEG/WebP image (<= 5 MiB), GIF (<= 15 MiB), or MP4 video (<= 64 MiB) under its own write approval |
-| `upload_video` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel MP4 attachment under its own write approval |
+| `upload_media` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel PNG/JPEG/WebP image (<= 5 MiB), GIF (<= 15 MiB), or MP4/MOV video (<= 64 MiB) under its own write approval |
+| `upload_video` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel MP4 or MOV attachment under its own write approval |
 | `media_status` | `<account ID or @handle> <media receipt>` | Reads processing status once for the scoped upload receipt (static images return `succeeded` immediately) |
 | `post` | `<account ID or @handle> {"text":"…","replyTo":"…","mediaReceipt":"…","mediaReceipts":[…]}` | Publishes the exact text (supporting X Premium long posts up to 25,000 chars), optional `replyTo`, and up to 4 ready images, 1 GIF, or 1 video under the app permission |
-| `publish_media` | `<account ID or @handle> {"text":"…","media":["<message ID>/<attachment ID>"],"replyTo":"…"}` | Uploads 1–4 images, 1 GIF, or 1 MP4 from this Channel and publishes with the exact text (and optional `replyTo`) under one write approval |
-| `publish_video` | `<account ID or @handle> {"text":"…","video":"<message ID>/<attachment ID>","replyTo":"…"}` | Uploads one current-Channel MP4 attachment and publishes it with the exact text (and optional `replyTo`) under one write approval |
+| `publish_media` | `<account ID or @handle> {"text":"…","media":["<message ID>/<attachment ID>"],"replyTo":"…"}` | Uploads 1–4 images, 1 GIF, or 1 MP4/MOV video from this Channel and publishes with the exact text (and optional `replyTo`) under one write approval |
+| `publish_video` | `<account ID or @handle> {"text":"…","video":"<message ID>/<attachment ID>","replyTo":"…"}` | Uploads one current-Channel MP4 or MOV attachment and publishes it with the exact text (and optional `replyTo`) under one write approval |
 | `thread` | `<account ID or @handle> {"posts":[{"text":"…","media":["…"]},{"text":"…"}],"replyTo":"…"}` | Uploads all attached Channel media and publishes 2–10 chained posts (threads or main post plus first-reply link) under one write approval |
 | `edit_post` | `<account ID or @handle>/<post ID> {"text":"…"}` | Edits a recent post via X `edit_options.previous_post_id` (requires X Premium within X's edit window) |
 | `delete_post` | `<account ID or @handle>/<post ID>` | Deletes one post owned by the selected account (`DELETE /2/tweets/{id}`) |
-| `draft_article` | `<account ID or @handle> {"title":"…","markdown":"…","coverImage":"…","images":{"key":"…"}}` | Compiles Markdown (with optional cover/inline Channel images) into an X Article draft (`POST /2/articles/draft`, requires X Premium) |
-| `publish_article` | `<account ID or @handle> {"title":"…","markdown":"…"}` or `<account ID or @handle>/<draft ID>` | Publishes an X Article from Markdown (uploading optional images, creating a draft, and publishing) or publishes an existing draft ID (`POST /2/articles/{id}/publish`) |
+| `draft_article` | `<account ID or @handle> {"title":"…","markdown":"…","coverImage":"…","coverMedia":"…","images":{"key":"…"},"media":{"key":"…"}}` | Compiles Markdown (including code blocks, tables, dividers, display LaTeX `$$…$$`, embedded posts, and optional cover/inline images, GIFs, or MP4/MOV videos via Channel attachments or upload receipts) into an X Article draft (`POST /2/articles/draft`, requires X Premium) |
+| `publish_article` | `<account ID or @handle> {"title":"…","markdown":"…",…}` or `<account ID or @handle>/<draft ID>` | Publishes an X Article from Markdown (uploading/verifying optional cover and inline media, creating a draft, and publishing) or publishes an existing draft ID (`POST /2/articles/{id}/publish`) |
 | `quote` | `<account ID or @handle>/<post ID> <text>` | Quotes the selected post with exact text; requires X Enterprise API access |
 
 All endpoints above (`/2/users/me`, `/2/tweets`, `/2/media/upload`, and
 `/2/articles`) support OAuth 1.0a User Context.
+
+### X Articles Markdown and media
+
+`draft_article` and `publish_article` compile Markdown into X's live Articles
+API v2 `content_state` schema (`POST /2/articles/draft`):
+
+- **Text & formatting:** `#` (`header-one`), `##`–`######` (`header-two`),
+  paragraphs, unordered/ordered lists, blockquotes, `**bold**`, `*italic*`,
+  `~~strikethrough~~`, `[links](https://…)`, horizontal dividers (`---`),
+  fenced code blocks, GFM pipe tables (up to X's 10,000-character markdown
+  entity limit), and display LaTeX (`$$E = mc^2$$` or multi-line `$$\n…\n$$`).
+- **Embedded posts:** `![label](post:<postId>)` emits an immutable `post`
+  entity.
+- **Cover & inline media:** `coverImage` (PNG/JPEG/WebP), `coverMedia` (any
+  supported media), `images` (PNG/JPEG/WebP), and `media` (PNG/JPEG/WebP, GIF,
+  or MP4/MOV) each accept either a current-Channel attachment
+  (`<messageId>/<attachmentId>`, frozen at approval time and uploaded/polled
+  until ready on execute) or a verified `upload_media`/`upload_video` receipt
+  (`xm1.…`). Reference inline media in Markdown as `![caption](image:<key>)`,
+  `![caption](gif:<key>)`, `![caption](video:<key>)`, or
+  `![caption](media:<key>)` (up to 8 inline items per article; external URLs
+  and raw numeric media IDs are rejected).
+- **X API v2 schema note:** X's Articles OpenAPI schema (`v2.175`) defines a
+  single media entity type (`"image"`) whose `data.media_items` entries carry
+  `{ media_category, media_id }`, and does not define a separate `"video"` or
+  `"gif"` entity type. xMatrix populates `media_category` with the uploaded
+  asset's exact category (`tweet_image`, `tweet_gif`, or `tweet_video`). If X's
+  backend enforces image-only inline media for an account, publish the video as
+  a post first and embed it via `![caption](post:<postId>)`.
 
 The X connection defaults to **ask** for every write. A Human Space admin
 chooses one read/ask/write permission for the connection, shared by every

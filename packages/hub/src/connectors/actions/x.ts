@@ -2,7 +2,7 @@ import { utf8ByteLength } from "@xmatrix/protocol";
 import { ConnectorRemedy, ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext, ConnectorActionStatement } from "../provider";
 import type { RetiredXAccountView } from "../x-accounts";
-import { validateXMediaCombination, type XMediaCategory } from "../x-media";
+import { isValidXMediaReceipt, validateXMediaCombination, type XMediaCategory } from "../x-media";
 import { quoteRetrievedText } from "./common";
 import { createXArticleActions } from "./x-article";
 import { createXMediaActions } from "./x-media";
@@ -11,7 +11,6 @@ const ID = /^\d{1,20}$/u;
 const USERNAME = /^[A-Za-z0-9_]{1,15}$/u;
 const ACCOUNT = /^(?:\d{1,20}|@[A-Za-z0-9_]{1,15})$/u;
 const ACCOUNT_POST = /^(\d{1,20}|@[A-Za-z0-9_]{1,15})\/(\d{1,20})$/u;
-const MEDIA_RECEIPT = /^xm1\.[A-Za-z0-9_-]+\.[a-f0-9]{64}$/u;
 const MAX_POST_CHARS = 25_000;
 const MAX_POST_UTF8_BYTES = 28_000;
 const MAX_POST_JSON_BYTES = 30_000;
@@ -115,9 +114,7 @@ function postText(value: unknown): value is string {
     value.length <= MAX_POST_CHARS && utf8ByteLength(value) <= MAX_POST_UTF8_BYTES;
 }
 
-function validReceipt(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 4096 && MEDIA_RECEIPT.test(value);
-}
+const validReceipt = isValidXMediaReceipt;
 
 function parsePost(statement: ConnectorActionStatement, quote: boolean): Record<string, string> | string {
   const target = selector(statement, quote);
