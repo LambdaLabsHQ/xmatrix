@@ -4,6 +4,7 @@ import { runCliMain } from "./cli-entrypoint.mjs";
 import { parseReleaseTag, releaseChannel, releaseCore } from "./release-version-order.mjs";
 
 export const IOS_RELEASE_TYPES = Object.freeze(["AFTER_APPROVAL", "MANUAL"]);
+export const DEFAULT_TESTFLIGHT_BETA_GROUP = "LambdaLabs";
 
 const query = (values) => new URLSearchParams(values).toString();
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -81,18 +82,77 @@ export async function waitForValidBuild(api, { appId, version, buildNumber, wait
 }
 
 /**
- * CI only uploads and verifies that Apple processed the exact build as VALID.
- * Beta builds remain TestFlight-only; stable builds wait for pre-submission
- * review and App Store Connect connector submission in xMatrix.
+ * Enforces strict TestFlight channel isolation:
+ * - No internal beta group may enable `hasAccessToAllBuilds` (which would
+ *   automatically distribute stable App Store builds to beta testers).
+ * - Beta builds (`X.Y.Z-beta.N`) are explicitly attached to the manual internal
+ *   beta group so testers always receive beta builds.
+ * - Stable builds (`X.Y.Z`) are never attached to any TestFlight beta group.
  */
-export async function releaseToApple(api, { release, appId, buildNumber, releaseType = "AFTER_APPROVAL", waitFor = wait, attempts = 60 }) {
+export async function syncTestFlightBetaDistribution(
+  api,
+  { release, appId, build, betaGroupName = DEFAULT_TESTFLIGHT_BETA_GROUP },
+) {
+  const groups = await api.list(`/v1/apps/${appId}/betaGroups?${query({ limit: "200" })}`);
+  const autoAllGroups = groups.filter(
+    (group) => group?.attributes?.isInternalGroup === true && group?.attributes?.hasAccessToAllBuilds === true,
+  );
+  if (autoAllGroups.length > 0) {
+    const names = autoAllGroups.map((group) => group.attributes?.name || group.id).join(", ");
+    throw new Error(
+      `Internal TestFlight group (${names}) has hasAccessToAllBuilds enabled, which leaks stable App Store builds to beta testers. Replace it with a manual internal group (hasAccessToAllBuilds=false).`,
+    );
+  }
+  if (releaseChannel(release) !== "beta") {
+    return null;
+  }
+  const manualInternalGroups = groups.filter(
+    (group) => group?.attributes?.isInternalGroup === true && group?.attributes?.hasAccessToAllBuilds === false,
+  );
+  const matched = betaGroupName
+    ? manualInternalGroups.filter((group) => group.attributes?.name === betaGroupName)
+    : manualInternalGroups;
+  if (matched.length !== 1) {
+    throw new Error(
+      matched.length === 0
+        ? `Unable to find manual internal TestFlight beta group "${betaGroupName}".`
+        : `Ambiguous manual internal TestFlight beta group "${betaGroupName}".`,
+    );
+  }
+  const targetGroup = matched[0];
+  await api.request(
+    `/v1/betaGroups/${targetGroup.id}/relationships/builds`,
+    "POST",
+    [{ type: "builds", id: build.id }],
+  );
+  return targetGroup.attributes?.name || targetGroup.id;
+}
+
+/**
+ * CI uploads and verifies that Apple processed the exact build as VALID, then
+ * attaches only beta builds to the manual TestFlight beta group. Stable builds
+ * stay out of TestFlight and wait for App Store Connect connector submission in xMatrix.
+ */
+export async function releaseToApple(
+  api,
+  {
+    release,
+    appId,
+    buildNumber,
+    releaseType = "AFTER_APPROVAL",
+    betaGroupName = DEFAULT_TESTFLIGHT_BETA_GROUP,
+    waitFor = wait,
+    attempts = 60,
+  },
+) {
   if (!IOS_RELEASE_TYPES.includes(releaseType)) {
     throw new Error(`Invalid App Store releaseType '${releaseType}'. Expected ${IOS_RELEASE_TYPES.join(" or ")}.`);
   }
   const version = releaseCore(release);
-  await waitForValidBuild(api, { appId, version, buildNumber, waitFor, attempts });
+  const build = await waitForValidBuild(api, { appId, version, buildNumber, waitFor, attempts });
+  const betaGroup = await syncTestFlightBetaDistribution(api, { release, appId, build, betaGroupName });
   if (releaseChannel(release) === "beta") {
-    return { outcome: "testflight-only", version, buildNumber };
+    return { outcome: "testflight-only", version, buildNumber, betaGroup };
   }
   return { outcome: "awaiting-xmatrix-review", version, buildNumber, releaseType };
 }
@@ -127,12 +187,13 @@ await runCliMain(import.meta.url, async () => {
     console.log(build ? "Exact release build already exists; upload will be reused." : "Exact release build requires upload.");
     return;
   }
-  const result = await releaseToApple(api, { release, appId, buildNumber: env.IOS_BUILD_NUMBER, releaseType });
+  const betaGroupName = env.IOS_TESTFLIGHT_BETA_GROUP?.trim() || DEFAULT_TESTFLIGHT_BETA_GROUP;
+  const result = await releaseToApple(api, { release, appId, buildNumber: env.IOS_BUILD_NUMBER, releaseType, betaGroupName });
   console.log(JSON.stringify(result));
   if (env.GITHUB_STEP_SUMMARY) {
     const note = result.outcome === "awaiting-xmatrix-review"
-      ? ` Build is VALID at Apple (requested releaseType: \`${releaseType}\`). Review App Store metadata and submit in xMatrix via the App Store Connect connector.`
-      : "";
+      ? ` Build is VALID at Apple (requested releaseType: \`${releaseType}\`, excluded from TestFlight beta groups). Review App Store metadata and submit in xMatrix via the App Store Connect connector.`
+      : ` Distributed to TestFlight beta group \`${result.betaGroup}\`.`;
     appendFileSync(env.GITHUB_STEP_SUMMARY, `### iOS App Store Connect\n\n- Version: \`${version}\` (build \`${env.IOS_BUILD_NUMBER}\`)\n- Outcome: \`${result.outcome}\`${note}\n`);
   }
 });

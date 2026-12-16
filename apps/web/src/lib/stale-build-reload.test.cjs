@@ -296,3 +296,59 @@ test("an update found before the desktop window is shown waits for a full hidden
   assert.equal(reloads, 1);
   stop();
 });
+
+test("startWebBuildMonitor reloads on resume when OS suspended background timers for at least the quiet delay", async () => {
+  const timers = fakeTimers();
+  const storage = memoryStorage();
+  let clock = 100_000;
+  let hidden = false;
+  let safeToReload = true;
+  let notify;
+  const events = [];
+
+  const stop = startWebBuildMonitor({
+    currentBuildId: "build-1",
+    fetchBuildId: async () => "build-2",
+    canReloadOnStart: () => false,
+    canReloadQuietly: () => safeToReload,
+    onBeforeReload: () => events.push("flush"),
+    reload: () => events.push("reload"),
+    now: () => clock,
+    isHidden: () => hidden,
+    isOnline: () => true,
+    subscribeVisibility: (listener) => { notify = listener; return () => {}; },
+    storage,
+    ...timers,
+  });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
+
+  // Brief backgrounding (< 15s) does not reload on resume.
+  hidden = true;
+  notify();
+  clock += WEB_BUILD_HIDDEN_RELOAD_DELAY_MS - 1_000;
+  hidden = false;
+  notify();
+  assert.deepEqual(events, []);
+
+  // Suspended in background >= 15s while unsafe does not reload on resume.
+  safeToReload = false;
+  hidden = true;
+  notify();
+  clock += WEB_BUILD_HIDDEN_RELOAD_DELAY_MS + 30_000;
+  hidden = false;
+  notify();
+  assert.deepEqual(events, []);
+
+  // Suspended in background >= 15s (timer never fires while frozen by iOS) reloads cleanly on resume.
+  safeToReload = true;
+  hidden = true;
+  notify();
+  clock += WEB_BUILD_HIDDEN_RELOAD_DELAY_MS + 60_000;
+  hidden = false;
+  notify();
+  assert.deepEqual(events, ["flush", "reload"]);
+
+  stop();
+});

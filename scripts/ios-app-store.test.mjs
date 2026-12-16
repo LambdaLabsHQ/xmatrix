@@ -12,6 +12,12 @@ const credentials = { keyId: "TESTKEY", issuerId: "test-issuer", privateKey: key
 function fixture(options = {}) {
   const writes = [];
   const build = { id: "exact-build", attributes: { version: "12345", processingState: "VALID", expired: false, ...options.build } };
+  const betaGroups = options.betaGroups ?? [
+    {
+      id: "group-beta",
+      attributes: { name: "LambdaLabs", isInternalGroup: true, hasAccessToAllBuilds: false },
+    },
+  ];
   const api = {
     async list(path) {
       const url = new URL(path, "https://api.appstoreconnect.apple.com");
@@ -22,10 +28,18 @@ function fixture(options = {}) {
         assert.equal(url.searchParams.get("filter[preReleaseVersion.platform]"), "IOS");
         return options.builds ?? [build];
       }
+      if (url.pathname === "/v1/apps/app/betaGroups") {
+        return betaGroups;
+      }
       throw new Error(`Unexpected list ${path}`);
     },
     async request(path, method = "GET", data) {
-      if (method !== "GET") writes.push({ path, method, data });
+      if (method !== "GET") {
+        writes.push({ path, method, data });
+        if (method === "POST" && /^\/v1\/betaGroups\/[^/]+\/relationships\/builds$/.test(path)) {
+          return null;
+        }
+      }
       throw new Error(`Unexpected request ${method} ${path}`);
     },
   };
@@ -108,11 +122,18 @@ test("response and pagination sizes are bounded", async () => {
   assert.equal(calls, 10);
 });
 
-test("a beta ships only a build Apple processed as VALID, and never touches App Review", async () => {
+test("a beta ships only a build Apple processed as VALID, attaches it to the manual internal TestFlight group, and never touches App Review", async () => {
   const beta = { release: "1.0.200-beta.3", appId: "app", buildNumber: "12345", waitFor: async () => {}, attempts: 2 };
   const valid = fixture();
-  assert.deepEqual(await releaseToApple(valid.api, beta), { outcome: "testflight-only", version: "1.0.200", buildNumber: "12345" });
-  assert.deepEqual(valid.writes, []);
+  assert.deepEqual(await releaseToApple(valid.api, beta), {
+    outcome: "testflight-only",
+    version: "1.0.200",
+    buildNumber: "12345",
+    betaGroup: "LambdaLabs",
+  });
+  assert.deepEqual(valid.writes, [
+    { path: "/v1/betaGroups/group-beta/relationships/builds", method: "POST", data: [{ type: "builds", id: "exact-build" }] },
+  ]);
   for (const [build, failure] of [
     [{ processingState: "INVALID" }, /expired or invalid/u],
     [{ processingState: "FAILED" }, /expired or invalid/u],
@@ -125,9 +146,19 @@ test("a beta ships only a build Apple processed as VALID, and never touches App 
   }
   const missing = fixture({ builds: [] });
   await assert.rejects(releaseToApple(missing.api, beta), /processing timed out/u);
+
+  const missingGroup = fixture({ betaGroups: [] });
+  await assert.rejects(releaseToApple(missingGroup.api, beta), /Unable to find manual internal TestFlight beta group/u);
+  assert.deepEqual(missingGroup.writes, []);
+
+  const leakingGroup = fixture({
+    betaGroups: [{ id: "group-all", attributes: { name: "LambdaLabs", isInternalGroup: true, hasAccessToAllBuilds: true } }],
+  });
+  await assert.rejects(releaseToApple(leakingGroup.api, beta), /hasAccessToAllBuilds/u);
+  assert.deepEqual(leakingGroup.writes, []);
 });
 
-test("a stable verifies the exact VALID build and hands off App Store review and submission to xMatrix without CI writes", async () => {
+test("a stable verifies the exact VALID build, blocks leaking TestFlight auto-distribution groups, and hands off App Store review to xMatrix without CI writes", async () => {
   const valid = fixture();
   assert.deepEqual(
     await releaseToApple(valid.api, { release: "1.0.200", appId: "app", buildNumber: "12345", waitFor: async () => {}, attempts: 2 }),
@@ -141,6 +172,15 @@ test("a stable verifies the exact VALID build and hands off App Store review and
     { outcome: "awaiting-xmatrix-review", version: "1.0.200", buildNumber: "12345", releaseType: "MANUAL" },
   );
   assert.deepEqual(manual.writes, []);
+
+  const leakingStable = fixture({
+    betaGroups: [{ id: "group-all", attributes: { name: "LambdaLabs", isInternalGroup: true, hasAccessToAllBuilds: true } }],
+  });
+  await assert.rejects(
+    releaseToApple(leakingStable.api, { release: "1.0.200", appId: "app", buildNumber: "12345", waitFor: async () => {}, attempts: 2 }),
+    /hasAccessToAllBuilds/u,
+  );
+  assert.deepEqual(leakingStable.writes, []);
 
   await assert.rejects(
     releaseToApple(valid.api, { release: "1.0.200", appId: "app", buildNumber: "12345", releaseType: "SCHEDULED", waitFor: async () => {}, attempts: 2 }),
