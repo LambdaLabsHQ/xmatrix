@@ -76,7 +76,7 @@ async function conversationDiagnostics(tx: DatabaseTransaction, spaceId: string,
 export class PostgresSupportHandoffRepository extends PostgresCrossSpaceReadRepository {
   /** The support Space's owner, who opens its conversations; unavailable when it does not exist. */
   private async supportOwner(requestId: string, supportSpaceId: string): Promise<{ userId: string; mention?: string }> {
-    const row = await this.inSpace(requestId, "support-handoff.space", supportSpaceId, async (tx) =>
+    const row = await this.inSpaceRead(requestId, "support-handoff.space", supportSpaceId, async (tx) =>
       (await tx.query<QueryResultRow>({ name: "support_handoff_space_owner_v2", text: `SELECT s.owner_user_id,
           h.handle AS owner_handle,h.name AS owner_name,m.display_name AS member_name
         FROM data.spaces s
@@ -113,13 +113,13 @@ export class PostgresSupportHandoffRepository extends PostgresCrossSpaceReadRepo
       await this.proveRun(requestId, reader.proof);
       return true;
     }
-    return this.inSpace(requestId, "support-handoff.reader", handoff.supportSpaceId, async (tx) => Boolean((await tx.query({
+    return this.inSpaceRead(requestId, "support-handoff.reader", handoff.supportSpaceId, async (tx) => Boolean((await tx.query({
       name: "support_handoff_reader_v1", text: `SELECT 1 FROM data.space_members WHERE space_id=$1 AND user_id=$2
         AND role IN ('owner','admin','member') LIMIT 1`, values: [handoff.supportSpaceId, reader.id], maxRows: 1 }))[0]));
   }
 
   private async load(requestId: string, spaceId: string, grantId: string): Promise<SupportHandoff> {
-    return this.inSpace(requestId, "support-handoff.load", spaceId, async (tx) => {
+    return this.inSpaceRead(requestId, "support-handoff.load", spaceId, async (tx) => {
       const row = (await tx.query<QueryResultRow>({ name: "support_handoff_get_v1", text: `SELECT ${SUPPORT_COLUMNS}
         FROM data.cross_space_read_grants WHERE space_id=$1 AND grant_id=$2 AND grantee='space' LIMIT 1`,
       values: [spaceId, grantId], maxRows: 1 }))[0];
@@ -205,7 +205,7 @@ export class PostgresSupportHandoffRepository extends PostgresCrossSpaceReadRepo
     const handoff = await this.load(requestId, spaceId, text(input.grantId, "grantId"));
     const viewer = input.viewer;
     if (viewer.kind === "user" && viewer.id === handoff.ownerUserId) return { ...handoff, viewerRole: "owner" };
-    if (viewer.kind === "user" && await this.inSpace(requestId, "support-handoff.admin", spaceId,
+    if (viewer.kind === "user" && await this.inSpaceRead(requestId, "support-handoff.admin", spaceId,
       (tx) => this.isSpaceAdmin(tx, spaceId, viewer.id))) return { ...handoff, viewerRole: "admin" };
     if (await this.isSupportReader(requestId, handoff, viewer)) return { ...handoff, viewerRole: "support" };
     throw notFound();
