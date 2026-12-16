@@ -1,0 +1,3 @@
+- On phones and narrow screens, local editing and comment cursors no longer display floating name pills over text. Live collaborator drafts, comment cursors and multi-device editing cursors all appear along the right-edge avatar rail.
+- Tapping a collaborator’s avatar on mobile opens the details card in Flows and Memory pages, highlights their cursor while dimming others, and links to their profile in Flows.
+- When the mobile app returns to the foreground after resting in the background, xMatrix saves active drafts and reloads onto the latest web build instead of staying on an earlier version.
