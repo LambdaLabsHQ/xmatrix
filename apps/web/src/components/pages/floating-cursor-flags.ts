@@ -254,9 +254,11 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       }
       const rect = caret.getBoundingClientRect();
       if (!rect.height) continue;
+      const flagRect = flag.getBoundingClientRect();
+      if (!flagRect.width && !flagRect.height) continue;
       const { dx, dy } = readActiveGlideOffset(caret);
       const y = rect.top - dy;
-      const entry = { flag, x: rect.left - dx, y, width: flag.getBoundingClientRect().width };
+      const entry = { flag, x: rect.left - dx, y, width: flagRect.width };
       const resolved = resolveCaretBounds(caret, scope, left, right);
       for (const container of resolved.containers) activeContainers.add(container);
       const row = rows.find(line => line.clip === resolved.clip && Math.abs(line.flags[0]!.y - y) < 4);

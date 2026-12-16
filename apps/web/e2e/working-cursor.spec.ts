@@ -562,27 +562,25 @@ test.describe("mobile narrow live work row", () => {
       },
     });
 
-    // Live work is unified into a single pure solid-color cursor pill on the host block (zero .app-work-fold, zero inline Trace/Stop clutter).
+    // On mobile 390px, live work renders ONLY the pure caret in prose (floating pill hidden)
+    // and places the collaborator's flat avatar in the fixed-X right column aligned to the caret.
     await expect(page.locator(".app-work-fold")).toHaveCount(0);
     await expect(page.locator('button[data-action="trace"], button[data-action="stop"]')).toHaveCount(0);
     const hostRow = page.locator('[id="message:pre-2"]');
     const flag = hostRow.locator('[data-working-cursor-flag="true"]');
-    await expect(flag).toBeVisible();
-    await expect(flag.locator(".identity-avatar")).toHaveCount(1);
-    await expect(flag).toContainText(inst.label);
-    await expect(flag).toContainText("1m 02s");
+    await expect(hostRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+    await expect(flag).toBeHidden();
     await expect(hostRow).not.toContainText(/edited\s+\d/i);
     await expect(hostRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
-    const flagStyle = await flag.evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return { bg: cs.backgroundColor, color: cs.color, overflowX: document.documentElement.scrollWidth > window.innerWidth };
-    });
-    expect(flagStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
-    expect(flagStyle.color).toBe("rgb(255, 255, 255)");
-    expect(flagStyle.overflowX).toBe(false);
+    const railAvatar = page.getByTestId("mobile-cursor-rail").locator(`[data-mobile-cursor-rail-actor="agent:${inst.id}"]`);
+    await expect(railAvatar).toBeVisible();
+    await expect(railAvatar.locator(".identity-avatar")).toHaveCount(1);
+    const overflowX = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(overflowX).toBe(false);
 
-    // Tapping the solid-color cursor pill opens CursorInstancePopover with live steps, Trace, and Stop.
+    // Tapping the right-rail avatar unfolds the existing warm-paper CursorInstancePopover with paper ear,
+    // live steps, Trace, and Stop.
     send({
       type: "instance_live",
       instanceId: inst.id,
@@ -592,10 +590,10 @@ test.describe("mobile narrow live work row", () => {
       state: "thinking",
       workMessageId,
     });
-    await expect(flag).toContainText("Thinking 1m 02s");
-    await flag.tap();
+    await railAvatar.tap();
     const popover = page.getByTestId("cursor-instance-popover");
     await expect(popover).toBeVisible();
+    await expect(page.getByTestId("cursor-popover-paper-ear")).toBeVisible();
     await expect(popover.getByTestId("cursor-popover-work-steps")).toBeVisible();
     await expect(popover.getByRole("button", { name: "Trace" })).toBeVisible();
     await expect(popover.getByRole("button", { name: "Stop" })).toBeVisible();
@@ -1287,12 +1285,16 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, pure of
     });
   }
 
-  // 4. Switch to 390x844 mobile viewport: zero MobileRunStatusBar, unified solid-color top rail (live cursors only), zero horizontal overflow.
+  // 4. Switch to 390x844 mobile viewport: zero MobileRunStatusBar, fixed-X right-edge avatar rail
+  //    (live cursors only, no top/bottom pill bars), zero horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
-  await expect(aboveEdge).toBeVisible();
+  await expect(aboveEdge).toHaveCount(0);
+  const mobileRail = page.getByTestId("mobile-cursor-rail");
+  await expect(mobileRail).toBeVisible();
+  await expect(mobileRail.locator('[data-mobile-cursor-rail-direction="above"]')).toHaveCount(1);
   await expect(page.getByTestId("timeline-human-above")).toHaveCount(0);
-  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(mobileRail.locator('[data-mobile-cursor-rail-direction="above"] .identity-avatar-face')).toHaveCount(1);
   await expect(page.locator(".app-work-fold")).toHaveCount(0);
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(mobileOverflow).toBe(false);
