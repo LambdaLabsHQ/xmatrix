@@ -91,6 +91,8 @@ function measureInputCaretBox(
     top: inputRect.top + clampedTop,
     bottom: inputRect.top + clampedTop + markerHeight,
     lineHeight,
+    clearLineEnd: caretIndex === value.length && input.selectionStart === caretIndex
+      && markerRect.top - mirrorRect.top - parseFloat(style.paddingTop) < lineHeight,
   };
 }
 

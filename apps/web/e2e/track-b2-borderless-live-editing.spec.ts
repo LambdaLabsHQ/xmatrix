@@ -627,7 +627,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const localFlag = localCursor.locator('[data-local-human-cursor-flag="true"]');
     await expect(localCursor).toBeVisible();
     await expect(localBar).toBeVisible();
-    await expect(localFlag).toBeVisible();
+    await expect(localFlag).toBeHidden();
     await expect(firstRow.locator('[data-live-block-editor="edit"][data-local-human-caret="true"]')).toHaveCount(1);
 
     // Measure after the caret has reached the actual end of the text, not mid-glide.
@@ -642,6 +642,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
       await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "above");
     };
     await moveTo("End");
+    await expect(localFlag).toBeVisible();
     const localGeom = await localCursor.evaluate((root) => {
       const bar = root.querySelector<HTMLElement>('[data-local-human-cursor-bar="true"]')!;
       const flag = root.querySelector<HTMLElement>('[data-local-human-cursor-flag="true"]')!;
@@ -672,8 +673,9 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(localGeom.dx).toBeLessThanOrEqual(0.75);
     expect(localGeom.dy).toBeLessThanOrEqual(0.75);
 
-    await expectCursorHover(localFlag, () => moveTo("Home"));
-    await page.mouse.move(0, 0);
+    await expectCursorHover(localFlag, () => page.mouse.move(0, 0));
+    await moveTo("Home");
+    await expect(localFlag).toBeHidden();
 
     // 2. Typing ```ts + Enter opens a real code block inside LiveBlockEditor.
     await moveTo("End");
