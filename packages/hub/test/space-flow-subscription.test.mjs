@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PostgresSpaceControlRepository } from "@xmatrix/db";
+import {
+  isReplayedSpaceControlResult,
+  markReplayedSpaceControlResult,
+  PostgresSpaceControlRepository,
+} from "@xmatrix/db";
 
 import {
   SPACE_CONNECTOR,
@@ -378,6 +382,95 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
   assert.equal(catalogPublishes.length, 3, "human WebSocket UI must still receive catalog update");
   assert.equal(spaceFlowEvents.length, 2);
   assert.equal(spaceFlowEvents[1].sourceChannelId, "overview-1");
+});
+
+test("createChannel and configureChannel skip Space Flow fanout on idempotent replay and preserve createdAt", async (t) => {
+  const catalogPublishes = [];
+  const spaceFlowEvents = [];
+  let createCalls = 0;
+  let mutateCalls = 0;
+
+  t.mock.method(PostgresSpaceControlRepository.prototype, "createChannel", async ({ channelId, spaceId, name, mode }) => {
+    createCalls += 1;
+    const result = {
+      id: channelId,
+      createdAt: "2026-12-16T09:19:44.000Z",
+      channel: { id: channelId, spaceId, name, mode },
+    };
+    return createCalls > 1 ? markReplayedSpaceControlResult(result) : result;
+  });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "channelCatalogChangeAudiences", async ({ spaceIds }) =>
+    spaceIds.map((spaceId) => ({ spaceId, revision: 10, recipientUserIds: ["human-1"] })));
+  t.mock.method(PostgresSpaceControlRepository.prototype, "resolveChannelSpaceId", async () => "space-1");
+  t.mock.method(PostgresSpaceControlRepository.prototype, "mutateChannel", async ({ channelId }) => {
+    mutateCalls += 1;
+    const result = { entityId: channelId, entityVersion: 2 };
+    return mutateCalls > 1 ? markReplayedSpaceControlResult(result) : result;
+  });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "getChannel", async () => ({
+    channel: {
+      id: "work-1",
+      spaceId: "space-1",
+      name: "Work Flow",
+      mode: "open",
+      summary: "Updated summary",
+    },
+  }));
+
+  const deps = {
+    database: { cacheMode: "disabled" },
+    publishCatalogChanges: async (changes) => { catalogPublishes.push(changes); },
+    fanoutSpaceFlowEvent: async (event) => { spaceFlowEvents.push(event); },
+  };
+
+  // Fresh open Flow emits a created Space Flow event with the committed createdAt.
+  const firstCreate = await createChannel(postgresEnv, {
+    commandId: "conversation:work-1",
+    channelId: "work-1",
+    spaceId: "space-1",
+    name: "Work Flow",
+    mode: "open",
+    principal: { kind: "user", id: "human-1" },
+  }, deps);
+  assert.equal(isReplayedSpaceControlResult(firstCreate), false);
+  assert.equal(spaceFlowEvents.length, 1);
+  assert.equal(spaceFlowEvents[0].kind, "created");
+  assert.equal(spaceFlowEvents[0].at, "2026-12-16T09:19:44.000Z");
+
+  // Idempotent replay (e.g. openConversation) must NOT re-emit Space Flow fanout
+  // or reuse the commandId with a new timestamp (which causes 409 idempotency_conflict).
+  const replayedCreate = await createChannel(postgresEnv, {
+    commandId: "conversation:work-1",
+    channelId: "work-1",
+    spaceId: "space-1",
+    name: "Work Flow",
+    mode: "open",
+    principal: { kind: "user", id: "human-1" },
+  }, deps);
+  assert.equal(isReplayedSpaceControlResult(replayedCreate), true);
+  assert.deepEqual(Object.keys(replayedCreate).sort(), ["channel", "createdAt", "id"],
+    "replay marker must stay non-enumerable so JSON serialization is unchanged");
+  assert.equal(catalogPublishes.length, 2);
+  assert.equal(spaceFlowEvents.length, 1);
+
+  // Fresh configureChannel emits summary fanout; idempotent replay skips it.
+  await configureChannel(postgresEnv, {
+    commandId: "channel-about:work-1:1",
+    actorUserId: "human-1",
+    channelId: "work-1",
+    summary: "Updated summary",
+    at: "2026-12-16T09:20:00.000Z",
+  }, deps);
+  assert.equal(spaceFlowEvents.length, 2);
+
+  await configureChannel(postgresEnv, {
+    commandId: "channel-about:work-1:1",
+    actorUserId: "human-1",
+    channelId: "work-1",
+    summary: "Updated summary",
+    at: "2026-12-16T09:21:00.000Z",
+  }, deps);
+  assert.equal(spaceFlowEvents.length, 2);
 });
 
 test("Agent Run HTTP route allowlist admits POST and DELETE /api/channels/:channelId/space-flows", () => {
