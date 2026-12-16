@@ -586,7 +586,7 @@ export function useLocalHumanCursorController(params: {
         data-local-human-cursor-flag="true"
         className={cn(
           CURSOR_FLAG_FADE,
-          "absolute left-0 top-0 inline-flex h-[24px] max-w-[min(18rem,100%)] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white",
+          "max-md:hidden! absolute left-0 top-0 inline-flex h-[24px] max-w-[min(18rem,100%)] items-center gap-1.5 whitespace-nowrap rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none not-italic text-white",
           (!visible || !showFlag || hideFlag || !label) && "hidden",
         )}
         style={{ backgroundColor: color, color: "#ffffff" }}

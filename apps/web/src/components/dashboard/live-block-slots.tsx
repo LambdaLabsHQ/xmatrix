@@ -40,6 +40,8 @@ export const RemoteLiveInsertBlock = memo(function RemoteLiveInsertBlock({
         <RichMessageContent
           body={draft.body}
           collaborativeCursor={{
+            actorKey: `user:${draft.actor.id}`,
+            blockId: draft.draftId,
             color,
             actorKind: "user",
             label,
