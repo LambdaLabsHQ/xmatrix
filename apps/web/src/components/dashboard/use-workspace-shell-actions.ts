@@ -877,6 +877,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // a heading jump intent instead of scrolling to the bottom of the channel.
       return;
     }
+    // A plain URL has no armed sidebar intent. Give an off-window edit the
+    // same history seek, while explicit links and reader gestures keep control.
+    const editId = s.openingJumpTarget?.messageId;
+    const editSequence = s.openingJumpTarget?.sequence;
+    if (pendingChannelScroll?.channelId === s.selectedChannelId && !liveDocAddress
+      && s.openingJumpTarget?.editedAt && editId && editSequence && s.hasOlderMessages
+      && pendingJumpForChannel?.messageId !== editId && !timeline.some(row => row.messageId === editId)) {
+      queueMessageJump(s.selectedChannelId, editId, editSequence, undefined, undefined, "preview");
+      return;
+    }
     const jumpHash = pendingJumpForChannel
       ? formatChannelDocumentHash(
           pendingJumpForChannel.target.kind === "heading"
@@ -923,7 +933,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       pendingJumpForChannel?.source === "preview"
       && pendingChannelScroll?.channelId === s.selectedChannelId
       && (
-        isTimelineTailMessage(pendingJumpForChannel.messageId)
+        // The opening surface already centers the changed line. A second
+        // message-level jump would recenter the entire (possibly tall) row.
+        s.timelineScrollRef.current?.hasAttribute("data-opening-edit")
+        || isTimelineTailMessage(pendingJumpForChannel.messageId)
         || isSupersededPreviewTarget(previewTargetRow, timeline[timeline.length - 1])
       )
     ) {
@@ -985,7 +998,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         const canSeekBySequence =
           typeof evidenceSequence === "number" &&
           evidenceSequence > 0 &&
-          (earliestLoaded === undefined || evidenceSequence < earliestLoaded);
+          (pendingJumpForChannel.source === "preview" || earliestLoaded === undefined || evidenceSequence < earliestLoaded);
         const seekInFlight = pendingJumpForChannel.seekState === "in_flight";
         const seekAlreadyTried = pendingJumpForChannel.seekState === "attempted";
         if (canSeekBySequence && !seekAlreadyTried && !seekInFlight) {
@@ -1086,6 +1099,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }, [
     armMessageJumpHighlight,
+    queueMessageJump,
+    s.openingJumpTarget?.editedAt,
+    s.openingJumpTarget?.messageId,
+    s.openingJumpTarget?.sequence,
     s.browserHash,
     cancelMessageJump,
     handleTimelineLoadOlder,
@@ -2880,12 +2897,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         true, undefined, seekPage.contentRevision,
       );
       setHistoryError(null);
-      // Force the jump layout effect to re-run after the seek page lands.
-      bumpMessageJumpRevision();
     } catch {
       // Leave the jump armed (unless aborted by leaving channel); layout effect may page older or wait.
     } finally {
       finishMessageJumpSeek(requestId);
+      // An empty or interrupted seek must wake the position-page fallback.
+      if (s.pendingMessageJumpRef.current?.requestId === requestId) bumpMessageJumpRevision();
     }
   }
 

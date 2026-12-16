@@ -1,5 +1,6 @@
 "use client";
 
+import { previewTime } from "./flow-preview";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import {
   withChannelFreshInkReadState,
@@ -1010,7 +1011,7 @@ export function mergeChannelListHydratedFields(
     // is the conversation's last one whichever payload carried it.
     lastMessage: !channel.lastMessage ||
       (prior.lastMessage &&
-        timestampMs(prior.lastMessage.sentAt) > timestampMs(channel.lastMessage.sentAt))
+        previewTime(prior.lastMessage) > previewTime(channel.lastMessage))
       ? prior.lastMessage ?? channel.lastMessage
       : channel.lastMessage,
     // channel_updated can briefly re-serialize token-only usage; keep

@@ -127,6 +127,7 @@ holdMessageAttachmentMediaStore,
 letGoMessageAttachmentMediaStore,
 messageAttachmentMediaStoreFor
 } from "./message-attachment-media-store";
+import type { FlowOpeningTarget } from "./flow-preview";
 import { collectOpenRedexes,resolveDocumentOpeningAnchor } from "./live-redex-index";
 import {
 EmptyConversation,MessageTimelineSkeleton,OlderMessagesSkeleton,TimelineHeightProbe
@@ -501,7 +502,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     target?: TimelineJumpTarget,
   ) => void;
   onMessageExposed: (channelId: string, sequence: number) => void;
-  openingJumpTarget?: { readonly messageId: string; readonly source: "explicit" | "preview" };
+  openingJumpTarget?: FlowOpeningTarget;
   highlightMessageId?: string;
   threadRootMessage?: TimelineItem;
   threadRootChannel?: ChannelSnapshot;
@@ -1291,13 +1292,18 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const openingAnchor = useMemo(
     () => resolveDocumentOpeningAnchor({
+      edit: openingJumpTarget?.editedAt ? {
+        body: rows[openingTargetRowIndex]?.body ?? "",
+        start: rows[openingTargetRowIndex]?.messageId === openingJumpTarget.messageId
+          ? openingJumpTarget.editStart : undefined,
+      } : undefined,
       rows,
       openRedexes,
       activeCursorBlockIds,
       targetRowIndex: openingTargetRowIndex >= 0 ? openingTargetRowIndex : null,
       targetSource: openingJumpTarget?.source,
     }),
-    [rows, openRedexes, activeCursorBlockIds, openingTargetRowIndex, openingJumpTarget?.source],
+    [rows, openRedexes, activeCursorBlockIds, openingTargetRowIndex, openingJumpTarget?.source, openingJumpTarget?.editedAt, openingJumpTarget?.editStart, openingJumpTarget?.messageId],
   );
   const redexJumpCursorRef = useRef(0);
   const jumpToNextOpenRedex = useCallback(() => {
@@ -1371,11 +1377,18 @@ export const MessageTimeline = memo(function MessageTimeline({
     && hasOlderMessages
     && !olderLoadFailed
     && !inPageMargin;
+  // A position-ordered tail may not contain the previewed block. Keep both
+  // surfaces hidden through the seek and its position-page fallback. A
+  // failed page or an exhausted history releases a stale preview target.
+  const waitingForPreview = !inPageMargin && openingJumpTarget?.source === "preview"
+    && openingTargetRowIndex < 0 && hasOlderMessages && !olderLoadFailed
+    && openingJumpTarget.sequence !== undefined
+    && !timeline.some(item => item.messageId === openingJumpTarget.messageId);
   const openingDecisionRef = useRef<{ listKey: string; anchor: typeof openingAnchor } | null>(null);
   if (rows.length === 0 && openingDecisionRef.current?.listKey === timelineListKey) {
     openingDecisionRef.current = null;
   } else if (
-    rows.length > 0
+    rows.length > 0 && !waitingForPreview
     && (openingDecisionRef.current?.listKey !== timelineListKey || openingFillHoldActive)
   ) {
     openingDecisionRef.current = { listKey: timelineListKey, anchor: openingAnchor };
@@ -1649,8 +1662,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     refetchEdits: refetchPageEdits,
     refreshHistory: openingFrameVersion?.refreshHistory,
   });
+  const seekingPreview = opening && !openingAlreadyRevealed && waitingForPreview;
   const holdOpeningList =
-    holdingForViewportFill
+    seekingPreview || holdingForViewportFill
     || openingNeedsLocalExpansion
     || holdingOpeningLayout
     || awaitingCapTailSpacer
@@ -1663,8 +1677,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingHoldActive =
     opening
     && !inPageMargin
-    && openingFrameDecision !== "publish"
-    && openingFrameDecision !== "keep";
+    && (seekingPreview || (openingFrameDecision !== "publish" && openingFrameDecision !== "keep"));
   // Messages can be in memory while the reading surface is still hidden
   // for measurement. Count the first presented frame of the main timeline.
   const visibleTimeline = !inPageMargin && !settling && !openingHoldActive && !holdOpeningList && hasTimelineContent;
@@ -4551,6 +4564,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 data-document-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
                 data-editor-above-replies={editorAboveReplies ? "" : undefined}
                 data-opening-focus={opening && focusIndex !== null ? focusIndex : undefined}
+                data-opening-edit={opening && !initialOpeningAnchor.useTailOpening && initialOpeningAnchor.edit ? "" : undefined}
                 onClick={handleTimelineCanvasClick}
                 onPointerDown={handleTimelinePointerDown}
                 onKeyDown={handleTimelineKeyDown}
@@ -4656,6 +4670,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <TimelineOpeningTail
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} includesHeader={openingIncludesHeader}
                     focusIndex={focusIndex}
+                    edit={initialOpeningAnchor.useTailOpening ? undefined : initialOpeningAnchor.edit}
                     hidden={openingHoldActive}
                     holdSettle={openingHoldActive}
                     deferCapGesture={capTailSpacerActive}

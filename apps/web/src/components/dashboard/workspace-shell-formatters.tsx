@@ -720,6 +720,8 @@ export function optimisticDesktopUpdateInstallStatus(status: DesktopUpdateStatus
   return status;
 }
 
+import { textEditAt } from "./flow-preview";
+
 /* Uses the same protocol compactor as the Hub so live local updates match stored previews. */
 export function channelLastMessagePreviewFromEntry(
   entry: ChannelMessage
@@ -741,6 +743,7 @@ export function channelLastMessagePreviewFromEntry(
     from: entry.from,
     bodyPreview,
     sentAt: entry.sentAt,
+    ...(textEditAt(entry) ? { editedAt: entry.editedAt } : {}),
     recalledAt: entry.recalledAt,
   };
 }

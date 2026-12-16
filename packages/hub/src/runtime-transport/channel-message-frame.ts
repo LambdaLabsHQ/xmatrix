@@ -495,6 +495,7 @@ export type ChannelMessageFrameInput = {
   thread?: unknown;
   editedAt?: unknown;
   editedBy?: unknown;
+  editStart?: unknown;
   previousBody?: unknown;
   movedAt?: unknown;
   movedBy?: unknown;
@@ -623,6 +624,9 @@ export function channelMessage(
     ...(editedAt && plainRecord(input.editedBy)
       ? { editedBy: input.editedBy as ChannelMessage["editedBy"] }
       : {}),
+    ...(typeof input.editStart === "number" && Number.isSafeInteger(input.editStart)
+      && input.editStart >= 0 && input.editStart <= body.length && input.editedAt && !input.recalledAt && !input.deletedAt
+      ? { editStart: input.editStart } : {}),
     ...(previousBody !== undefined ? { previousBody } : {}),
     ...(movedAt ? { movedAt } : {}),
     ...(movedAt && plainRecord(input.movedBy)

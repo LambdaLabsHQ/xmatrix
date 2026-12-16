@@ -227,7 +227,7 @@ test.describe("desktop", () => {
     expect(paintedRowMoves(frames).filter((move) => move.row === rowId)).toEqual([]);
   });
 
-  async function openFlowPreview(page: Page, target: "middle" | "tail") {
+  async function openFlowPreview(page: Page, target: "middle" | "tail" | "edit" | "distant" | "fallback") {
     const history = channelHistoryFixture(60, "preview-jump");
     const anchoredChange = {
       messageId: "preview-jump-anchored",
@@ -240,6 +240,18 @@ test.describe("desktop", () => {
       sentAt: new Date(Date.parse(E2E_NOW) + 61 * 60_000).toISOString(),
       from: E2E_USER_SENDER,
     };
+    const distant = target === "distant" || target === "fallback";
+    const editIndex = distant ? 4 : 40;
+    const before = distant ? "A preceding paragraph.\n\n".repeat(70) : "";
+    const edited = {
+      ...history[editIndex]!,
+      body: before + "Changed passage" + "\n\nA long unchanged paragraph.".repeat(80),
+      editedAt: new Date(Date.parse(anchoredChange.sentAt) + 60_000).toISOString(),
+      editStart: before.length,
+    };
+    const editing = target === "edit" || distant;
+    // The catalog may still name the last append when a warm history has a newer edit.
+    const preview = distant ? edited : anchoredChange;
     const channels = [
       {
         ...E2E_CHANNEL,
@@ -249,11 +261,12 @@ test.describe("desktop", () => {
         historyHeadSequence: 61,
         contentAuthority: { protocolVersion: 1, contentRevision: 1 },
         lastMessage: {
-          messageId: anchoredChange.messageId,
-          sequence: anchoredChange.sequence,
-          from: anchoredChange.from,
-          bodyPreview: anchoredChange.body,
-          sentAt: anchoredChange.sentAt,
+          messageId: preview.messageId,
+          sequence: preview.sequence,
+          from: preview.from,
+          bodyPreview: preview.body.split("\n")[0]!,
+          sentAt: preview.sentAt,
+          ...(preview === edited ? { editedAt: edited.editedAt } : {}),
         },
       },
       { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet", updatedAt: E2E_NOW },
@@ -270,6 +283,7 @@ test.describe("desktop", () => {
       responder: { kind: "channelCatalog", channels, held: true },
     });
     const ordered = [...history];
+    if (editing) ordered[editIndex] = edited;
     ordered.splice(target === "middle" ? 44 : history.length, 0, anchoredChange);
     const coverage = {
       historyHeadSequence: history.length + 1,
@@ -278,6 +292,11 @@ test.describe("desktop", () => {
     await fixtureJson(page, "preview-jump-history", "**/api/xmatrix/channels/channel-general/history**", {
       ...coverage, messages: ordered, hasMore: false,
     });
+    if (distant) {
+      await fixtureJson(page, "preview-jump-seek", "**/api/xmatrix/channels/channel-general/history**beforeSequence=6**", {
+        ...coverage, messages: target === "fallback" ? [] : ordered.slice(0, 5), hasMore: false,
+      });
+    }
     await fixtureJson(page, "preview-jump-older", "**/api/xmatrix/channels/channel-general/history**beforePosition=**", {
       ...coverage, messages: ordered.slice(0, -25), hasMore: false,
     });
@@ -295,14 +314,14 @@ test.describe("desktop", () => {
     await releaseFixture(page, "preview-catalog");
     await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
     const generalRow = page.locator('[data-channel-row-id="channel-general"]');
-    await expect(generalRow.locator(".app-channel-row-preview")).toContainText(anchoredChange.body);
+    await expect(generalRow.locator(".app-channel-row-preview")).toContainText(preview.body.split("\n")[0]!);
     await expect.poll(() => fixtureRequestBodies(page, "preview-jump-tail")).toEqual([
       expect.objectContaining({ channelIds: [E2E_CHANNEL.id], limit: 25 }),
     ]);
 
     await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
     await clickConversationRow(page, "channel-general");
-    const targetRowId = `message:${anchoredChange.messageId}`;
+    const targetRowId = `message:${editing ? edited.messageId : anchoredChange.messageId}`;
     await expect(page.locator(`[id="${targetRowId}"]`)).toBeInViewport();
     await expect(page).not.toHaveURL(/#doc:/u);
     await conversationOpened(page);
@@ -310,8 +329,14 @@ test.describe("desktop", () => {
     await paintedTimelineFrames(page);
     const frames = (await paintedTimelineFrames(page)).filter((frame) => frame.open);
     expect(frames.some((frame) => !frame.opening)).toBe(true);
-    expect(frames.filter((frame) => frame.tops[targetRowId] === undefined)).toEqual([]);
+    // A distant edit may need one network read. No readable frame may show
+    // the tail first or move the changed line when the virtual list takes over.
+    const readable = distant ? frames.filter(frame => Object.keys(frame.tops).length > 0) : frames;
+    expect(readable.filter((frame) => frame.tops[targetRowId] === undefined)).toEqual([]);
     expect(paintedRowMoves(frames).filter((move) => move.row === targetRowId)).toEqual([]);
+    if (editing) {
+      await expect(page.locator(`[id="${targetRowId}"]`).getByText("Changed passage", { exact: true })).toBeInViewport();
+    }
     if (target === "middle") {
       expect(frames[0]!.tops[targetRowId]).toBeGreaterThan(frames[0]!.tops["message:preview-jump-44"]!);
       expect(frames[0]!.tops[targetRowId]).toBeLessThan(frames[0]!.tops["message:preview-jump-45"]!);
@@ -321,6 +346,12 @@ test.describe("desktop", () => {
   test("clicking a Flow row opens directly on the mid-document change shown in its second line", async ({ page }) => {
     await openFlowPreview(page, "middle");
   });
+
+  for (const kind of ["edit", "distant", "fallback"] as const) {
+    test(`opening a Flow reveals the latest changed passage on the first frame (${kind})`, async ({ page }) => {
+      await openFlowPreview(page, kind);
+    });
+  }
 
   test("a prewarmed tail just taller than the viewport stays still after handover", async ({ page }) => {
     await openFlowPreview(page, "tail");

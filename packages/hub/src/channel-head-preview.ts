@@ -43,6 +43,7 @@ export function channelHeadPreview(head: ChannelHeadMessage): ChannelReplyContex
     from,
     bodyPreview: head.recalledAt ? "Message recalled" : bodyPreview ?? "",
     sentAt: head.sentAt,
+    ...(head.editedAt ? { editedAt: head.editedAt } : {}),
     ...(head.recalledAt ? { recalledAt: head.recalledAt } : {}),
   };
 }
