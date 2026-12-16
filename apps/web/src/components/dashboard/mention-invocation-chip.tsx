@@ -1069,7 +1069,7 @@ export function MentionSummonPending({
       {starting && (
         <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
           <span aria-hidden="true">·</span>
-          <span className="app-intent-reading-label font-semibold text-[var(--invocation-color)]">Starting</span>
+          <span className="app-intent-reading-label text-[var(--invocation-color)]">Starting</span>
         </span>
       )}
     </span>

@@ -21,6 +21,7 @@ import {
   faceIdentityKey,
   MENTION_CHIP_AVATAR_CLASS,
   MENTION_CHIP_AVATAR_FACE_CLASS,
+  MENTION_CHIP_BASE_CLASS,
   MENTION_CHIP_CLASS,
   MENTION_CHIP_SELF_CLASS,
   MentionChipFace,
@@ -674,7 +675,8 @@ export function buildMentionSpanDecorations(
         : span.interrupt
           ? { kind: "system", name: "all" }
           : undefined);
-    const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
+    const base = span.kind === "summon" ? MENTION_CHIP_BASE_CLASS : MENTION_CHIP_CLASS;
+    const chip = span.self ? `${base} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${base} ${invalidClass}`;
     const editingIndex = editingIndexOf(span.start, span.end);
     if (editingIndex >= 0) {
       if (covered.has(editingIndex)) continue;
