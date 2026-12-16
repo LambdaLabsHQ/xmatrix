@@ -877,6 +877,20 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      # Listing edits use the developer dashboard. Keep its download separate
+      # so an artifact outage here cannot block an extension submission.
+      - name: Export Chrome Web Store dashboard materials
+        uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: chrome-listing-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            apps/chrome-extension/store/listing.md
+            apps/chrome-extension/store/description.txt
+            apps/chrome-extension/store/promo-*.png
+            apps/chrome-extension/store/screenshot-*.png
+          if-no-files-found: error
+          retention-days: 30
 
   chrome-store:
     needs: [preflight, chrome-package, deployment-receipt]
