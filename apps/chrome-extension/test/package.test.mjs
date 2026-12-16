@@ -53,6 +53,9 @@ test("the package is an extension Chrome loads, with the app built into it", asy
   const manifest = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));
   assert.equal(manifest.version, "9.8.7");
   assert.equal(manifest.key, undefined);
+  assert.ok(manifest.name.trim() && manifest.name.length <= 75);
+  assert.ok(manifest.description.trim() && manifest.description.length <= 132);
+  assert.ok(!shipped.some((file) => file.startsWith("store/")), "dashboard materials stay outside the install");
   assert.deepEqual(manifest.externally_connectable?.matches, [
     "https://xmatrix.sh/*",
     "https://beta.xmatrix.sh/*",

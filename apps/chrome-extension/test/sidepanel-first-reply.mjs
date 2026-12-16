@@ -293,8 +293,8 @@ test("the selection picker and live document share one paper margin, even in a n
   await expect(app.getByTestId("document-tail-slot")).toHaveAttribute("data-staged-quote-hidden", "true");
   const card = frame.locator(".ask-thread-card");
   await expect(choices.getByText("Ask in", { exact: true })).toHaveCSS("padding-left", "20px");
-  await page.keyboard.type("Follow up");
-  await expect(field).toContainText("Follow up");
+  // The first autosave binds the tab and dismisses the destination picker.
+  // Finish measuring and choosing a destination before starting that save.
   for (const width of [1440, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(card).toBeVisible();
@@ -310,6 +310,9 @@ test("the selection picker and live document share one paper margin, even in a n
   await page.mouse.move(1, 1);
   await expect(existing).toHaveAttribute("aria-selected", "true");
   await expect(existing).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Follow up");
+  await expect(field).toContainText("Follow up");
 });
 
 test("selecting on a bound-Flow page opens the inline live document with zero-leak staged quote, rich copy, IME cancel, and unified commit", async (t) => {
