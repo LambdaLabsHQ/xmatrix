@@ -1003,7 +1003,7 @@ function PagesView({
       if (seen.has(actorKey)) continue;
       seen.add(actorKey);
       const measured = mobilePageCaretPositions.get(actorKey);
-      if (!measured) continue;
+      if (!measured || measured.inlined) continue;
       const active = !entry.state.idle;
       items.push({
         clientId: entry.clientId,
@@ -1995,7 +1995,7 @@ function PagesView({
               onClose={() => setRecentDiffOpen({ open: false, auto: false })}
             />
           )}
-          <article ref={measureArticle} className={phone
+          <article ref={measureArticle} data-mobile-cursor-rail={mobilePageRailEnabled ? "true" : undefined} className={phone
             ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y pl-6 pr-[2.625rem] pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>

@@ -83,15 +83,16 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
 
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
 
-  // Waiting blocks never stack a left vertical bar or typing state; prose shows only the
-  // pure caret while the waiting avatar sits in the fixed-X right column.
+  // Waiting blocks never stack a left vertical bar or typing state; when trailing space on
+  // the last line is clear, mobile shows the inline nameplate directly without duplicating
+  // an in-view avatar in MobileCursorRail (which still anchors the off-viewport agent above).
   await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
   await expect(bottomRow.locator('[data-working-cursor-typing="true"]')).toHaveCount(0);
   await expect(bottomRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
-  await expect(bottomRow.locator('[data-working-cursor-flag="true"]')).toBeHidden();
+  await expect(bottomRow.locator('[data-working-cursor-flag="true"]')).toBeVisible();
 
-  // Separate top/bottom edge pill rails are retired on mobile; off-viewport and in-view
-  // avatars share the single fixed-X right column with flat paper styling (zero shadow).
+  // Separate top/bottom edge pill rails are retired on mobile; off-viewport avatars pin in
+  // the fixed-X right column with flat paper styling (zero shadow).
   await expect(page.getByTestId("working-cursor-edge-above")).toHaveCount(0);
   const mobileRail = page.getByTestId("mobile-cursor-rail");
   await expect(mobileRail).toBeVisible();
@@ -99,13 +100,12 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const waitingAvatar = mobileRail.locator(`[data-mobile-cursor-rail-actor="agent:${waiterInstanceId}"]`);
   await expect(aboveAvatar).toBeVisible();
   await expect(aboveAvatar).toHaveAttribute("data-mobile-cursor-rail-direction", "above");
-  await expect(waitingAvatar).toBeVisible();
-  await expect(waitingAvatar).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
-  await expect(waitingAvatar).toHaveAttribute("data-waiting-on-viewer", "true");
+  await expect(waitingAvatar).toHaveCount(0);
   expectNoShadow(await aboveAvatar.evaluate((el) => getComputedStyle(el).boxShadow));
   await page.screenshot({ path: testInfo.outputPath("mobile-02-active-waiting.png") });
 
-  // 3. Tapping the off-viewport right-rail avatar jumps directly to the edited block.
+  // 3. Tapping the off-viewport right-rail avatar jumps directly to the edited block;
+  //    once the waiting agent scrolls off-screen below, it surfaces on MobileCursorRail.
   await aboveAvatar.tap();
   const topOldRow = page.locator(`[id="message:${topOldId}"]`);
   await expect(topOldRow).toBeVisible();

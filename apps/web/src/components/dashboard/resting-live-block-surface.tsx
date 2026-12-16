@@ -460,6 +460,10 @@ export function RestingLiveBlockSurface({
     void hljsReadyTick;
     return renderRestingBlockHtml(doc);
   }, [doc, hljsReadyTick]);
+  // Keep a stable object identity for `dangerouslySetInnerHTML` so React 19
+  // does not re-assign `innerHTML` and wipe mounted cursor portal hosts on
+  // unrelated parent re-renders when `html` itself has not changed.
+  const dangerousHtml = useMemo(() => ({ __html: html }), [html]);
 
   const trailingCursorSpecs = useMemo(
     () => collectRestingTrailingCursorSpecs(collaborativeCursor, initialBody.length, blockId),
@@ -772,7 +776,7 @@ export function RestingLiveBlockSurface({
           onFocus={handleFocus}
           onBlur={clearNonPrimaryPointer}
           onKeyDown={handleKeyDown}
-          dangerouslySetInnerHTML={{ __html: html }}
+          dangerouslySetInnerHTML={dangerousHtml}
         />
         <LiveBlockCollaborativeCursorPortals registry={collabCursorRegistry} />
       </div>

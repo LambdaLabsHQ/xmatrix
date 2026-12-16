@@ -224,12 +224,9 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   const mobileLiveCaret = liveRow.locator(
     `[data-working-cursor-caret="true"][data-cursor-actor-key="agent:${inst0.id}"]`,
   );
-  const mobileRailActor = page
-    .getByTestId("mobile-cursor-rail")
-    .locator(`[data-mobile-cursor-rail-actor="agent:${inst0.id}"]`);
   if (viewport.isMobile) {
     await expect(mobileLiveCaret).toBeVisible();
-    await expect(mobileRailActor).toBeVisible();
+    await expect(liveRow.locator('[data-working-cursor-flag="true"]')).toBeVisible();
   } else {
     await expect(liveRow.getByRole("status", { name: "Writing" })).toBeVisible();
   }

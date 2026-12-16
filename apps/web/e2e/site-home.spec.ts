@@ -78,9 +78,17 @@ for (const width of [393, 1440]) {
       ),
     ).toBe(true);
     if (width < 768) {
+      // Mobile Memory shows overlap-free inline nameplates on clear line ends and
+      // degrades only crowded/full lines to the opaque right-edge MobileCursorRail.
+      await expect.poll(() =>
+        document.locator("[data-working-cursor-flag]").evaluateAll((els) =>
+          els.some((el) => getComputedStyle(el).display !== "none"),
+        ),
+      ).toBe(true);
       await expect(document.getByTestId("mobile-cursor-rail")).toBeVisible();
     }
-    // A desktop has the iPhone beside the document, using the real mobile TopWorkspaceBar + MobileCursorRail.
+    // A desktop has the iPhone beside the document, using the real mobile TopWorkspaceBar +
+    // overlap-free inline nameplates (falling back to MobileCursorRail only when crowded).
     await expect(page.locator("#live-page .site-phone")).toHaveCount(width >= 1024 ? 1 : 0);
     if (width >= 1024) {
       const phone = page.locator("#live-page .site-phone");
@@ -90,15 +98,9 @@ for (const width of [393, 1440]) {
       await expect.poll(() =>
         backSign.evaluate((el) => getComputedStyle(el).backgroundImage),
       ).toContain("wood.");
-      await expect(phone.getByTestId("mobile-cursor-rail")).toBeVisible();
-      await expect.poll(() =>
-        phone.locator('[data-testid="mobile-cursor-rail"] button').evaluateAll((els) =>
-          els.length >= 3 && els.every((el) => getComputedStyle(el).opacity === "1"),
-        ),
-      ).toBe(true);
       await expect.poll(() =>
         phone.locator("[data-working-cursor-flag]").evaluateAll((els) =>
-          els.length > 0 && els.every((el) => getComputedStyle(el).display === "none"),
+          els.length >= 3 && els.every((el) => getComputedStyle(el).display !== "none"),
         ),
       ).toBe(true);
     }
