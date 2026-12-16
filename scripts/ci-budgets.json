@@ -16,17 +16,17 @@
   "hubShardSkewSec": 25,
   "queueP90NoticeSec": 180,
   "fastTier": {
-    "withoutHubActiveP50Sec": 80,
-    "withHubActiveP50Sec": 105,
+    "withoutHubActiveP50Sec": 70,
+    "withHubActiveP50Sec": 95,
     "jobsP50Sec": {
       "node-tests": 60,
       "node-tests (static)": 65,
       "web-unit": 55,
       "web-build": 55,
-      "web-check": 65,
+      "web-check": 55,
       "rust-clippy": 105,
       "hub (static)": 60,
-      "hub (packages)": 90,
+      "hub (packages)": 75,
       "hub (tests)": 85
     }
   },
