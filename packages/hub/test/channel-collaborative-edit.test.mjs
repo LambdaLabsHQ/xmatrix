@@ -182,6 +182,7 @@ function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } =
 
 test("Human member collaboratively edits an Agent prose block, preserves original author, stamps editedBy, and forces block_revisions", async () => {
   const row = await makeStoredBlock({
+    body: "Updated text",
     appMetadata: { [WORK_TARGET_INSTANCE_KEY]: "inst-1" },
   });
   const { db, getRow, blockRevisionQueries } = makeEditDb(row, { isAdmin: false });
@@ -230,6 +231,8 @@ test("Human member collaboratively edits an Agent prose block, preserves origina
   });
   assert.equal(projected.from.kind, "agent");
   assert.deepEqual(projected.editedBy, editorSnapshot);
+  assert.equal(projected.editStart, 8);
+  assert.equal(channelMessage(result.editedMessage)?.editStart, 8);
 
   // Collaborative edit ALWAYS writes block_revisions even when BLOCK_REVISIONS_ENABLED is unset.
   assert.ok(blockRevisionQueries.length > 0, "collaborative edit writes block_revisions history");

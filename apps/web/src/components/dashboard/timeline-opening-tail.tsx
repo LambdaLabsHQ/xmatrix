@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 
+import { mapRawRangeToRendered } from "./working-cursor-state";
 import { cn } from "@/lib/utils";
 
 /* A conversation opens on its last screen of messages or around a pending
@@ -236,12 +237,35 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hidden = false, holdSettle = false, deferCapGesture = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+// Resting blocks have rendered prose but no EditorView. Measure the line
+// without activating an editor or disturbing the reader's selection.
+function changedLine(target: HTMLElement, edit: { body: string; start?: number }): DOMRect | undefined {
+  const prose = target.querySelector<HTMLElement>("[data-message-body] [data-live-block-editor], [data-message-body] .rich-message");
+  if (!prose || edit.start === undefined) return;
+  const text = prose.textContent ?? "";
+  const offset = mapRawRangeToRendered(edit.body, text, edit.start, edit.body.length).start;
+  const doc = target.ownerDocument;
+  const walker = doc.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+  let base = 0;
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const end = base + node.length;
+    if (offset < end || end === text.length) {
+      const range = doc.createRange();
+      range.setStart(node, offset - base);
+      range.collapse(true);
+      return range.getClientRects()[0];
+    }
+    base = end;
+  }
+}
+
+export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, edit, hidden = false, holdSettle = false, deferCapGesture = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** The preview includes the first row and needs the real header above it. */
   includesHeader: boolean;
   /** Zero-based row to center, or null for an ordinary tail opening. */
   focusIndex: number | null;
+  edit?: { body: string; start?: number };
   /** Keeps the preview invisible while measuring or awaiting full-viewport history fill. */
   hidden?: boolean;
   /** Prevents premature handover to the virtual list while filling the opening viewport. */
@@ -284,7 +308,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
     const center = (root: HTMLElement, target: HTMLElement | null) => {
       if (!target) return;
       const box = target.getBoundingClientRect();
-      const delta = box.top - root.getBoundingClientRect().top + (box.height - root.clientHeight) / 2;
+      const line = edit && box.height > root.clientHeight ? changedLine(target, edit) : undefined;
+      const focus = line && line.height > 0 ? line : box;
+      const delta = focus.top - root.getBoundingClientRect().top + (focus.height - root.clientHeight) / 2;
       if (Math.abs(delta) >= 1) root.scrollTop += delta;
     };
     const centerPreview = () => {
@@ -402,7 +428,16 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       // Transfer the preview's current position before exposing those rows.
       alignTail();
       if (!userInteracted && focusIndex !== null) {
-        center(scrollRoot, list.querySelector(`[data-index="${focusIndex}"]`));
+        const slot = list.querySelector<HTMLElement>(`[data-index="${focusIndex}"]`);
+        const preview = edit && content.querySelector<HTMLElement>(`[data-opening-index="${focusIndex}"]`);
+        if (slot && preview) {
+          // The virtual row is still an empty spacer. Match the actual
+          // preview position, including any clamping near the document edge.
+          const delta = slot.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+          if (Math.abs(delta) >= 1) scrollRoot.scrollTop += delta;
+        } else {
+          center(scrollRoot, slot);
+        }
       }
       settled = true;
       pendingFinish = false;
@@ -567,7 +602,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, hi
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [deferCapGesture, focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [deferCapGesture, edit, focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
 
   useLayoutEffect(() => {
     measureNowRef.current?.();

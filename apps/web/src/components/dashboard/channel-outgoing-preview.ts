@@ -1,3 +1,4 @@
+import { previewTime } from "./flow-preview";
 import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
 import { currentHumanDisplayName } from "./human-profile-summary";
 import { channelLastMessagePreviewFromEntry } from "./workspace-shell-formatters";
@@ -16,7 +17,7 @@ export function channelWithOutgoing(
   const newest = outgoing.reduce<OutgoingMessage | null>((found, message) => message.channelId === channel.id
     && message.status !== "failed" && (!found || Date.parse(message.sentAt) > Date.parse(found.sentAt)) ? message : found, null);
   if (!newest) return channel;
-  if (channel.lastMessage && Date.parse(channel.lastMessage.sentAt) >= Date.parse(newest.sentAt)) return channel;
+  if (channel.lastMessage && previewTime(channel.lastMessage) >= Date.parse(newest.sentAt)) return channel;
   const entry: ChannelMessage = {
     messageId: `pending:${newest.clientMessageId}`, channelId: channel.id, body: newest.body, sentAt: newest.sentAt,
     ...(newest.attachments.length > 0 ? { attachments: newest.attachments } : {}),

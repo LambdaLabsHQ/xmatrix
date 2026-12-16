@@ -1190,10 +1190,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v25");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v25");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v25");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v25");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v26");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v26");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v26");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v26");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1274,6 +1274,34 @@ integration("context-backed catalog_read matches channelCapabilityPredicate for 
       const fromContext = (await client.query(contextSql, ["space-catalog", id, kind])).rows.map((r) => r.channel_id);
       assert.deepEqual(fromContext, direct, `catalog_read mismatch for ${kind}:${id}`);
     }
+  });
+});
+
+integration("a later edit previews the edited message while the append head and read cursor stay put", async () => {
+  await withRecordedCatalog(async ({ client, repository }) => {
+    await client.query(`INSERT INTO data.messages
+      (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+       message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,
+       legacy_body,created_at)
+      VALUES ('space-catalog','child','tail',2,1,'user','owner','message','hash-2',
+        'inline','inline',$1::timestamptz + interval '5 hours',$1::timestamptz + interval '5 hours',
+        'message-rank-2','tail',$1)`, [now]);
+    const editedAt = "2026-09-01T06:00:00.000Z";
+    await client.query(`UPDATE data.messages SET edited_at=$1, updated_at=$1, entity_version=2
+      WHERE message_id='message-1'`, [editedAt]);
+    await client.query(`INSERT INTO data.message_mutations VALUES
+      ('space-catalog','child','message-1',2,'edit','{}','user','owner',$1)`, [editedAt]);
+    const page = await repository.page({
+      requestId: "preview-edit", spaceId: "space-catalog",
+      principal: { kind: "user", id: "user-1" },
+      view: "flat", filter: "all", limit: 10, includeCounts: false,
+    });
+    const child = page.rows.find((row) => row.channel.id === "child").channel;
+    assert.equal(child.historyHeadSequence, 2);
+    assert.equal(child.readSequence, 0);
+    assert.equal(child.headMessage.messageId, "message-1");
+    assert.equal(child.headMessage.sequence, 1);
+    assert.equal(child.headMessage.editedAt, editedAt);
   });
 });
 
@@ -1392,8 +1420,8 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
     });
 
     const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
-    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v25");
-    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v24");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v26");
+    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v25");
     for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
       assert.ok(stmt, "expected recorded catalog statement");
       for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {

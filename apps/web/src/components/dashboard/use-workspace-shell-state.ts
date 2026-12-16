@@ -142,7 +142,8 @@ import { humanPushConnected, invalidateWorkspaceResources, type WorkspaceResourc
 import { useSelectedChannelHeadCatchUp } from "./use-selected-channel-head-catch-up";
 import { clearProductMessageAttachmentMediaCache } from "@/lib/relay-v2/product-message-attachment-media";
 import { releaseMessageAttachmentMediaStores } from "./message-attachment-media-store";
-import { type LiveChannel, isAgentInstruction, isNornAskProgramMessage } from "@xmatrix/protocol";
+import { flowOpeningTarget, latestHistoryEntry, previewTime } from "./flow-preview";
+import { type LiveChannel } from "@xmatrix/protocol";
 import type {
   ChannelAttachment,
   ChannelMessage,
@@ -188,8 +189,6 @@ import {
   isLlmTraceEvent,
   isThreadChannel,
   metadataString,
-  latestHistoryEntry,
-  latestHistorySentAt,
   latestSequence,
   loginPathWithNext,
   persistWorkingSpace,
@@ -1030,11 +1029,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const syncChannelSummaryFromHistory = useCallback((channelId: string, messages: ChannelMessage[]) => {
     const messageCount = historyMessageCountEstimate(messages);
-    const updatedAt = latestHistorySentAt(messages);
     const latestEntry = latestHistoryEntry(messages);
     const lastMessage = latestEntry
       ? channelLastMessagePreviewFromEntry(latestEntry)
       : undefined;
+    const updatedAt = lastMessage?.editedAt ?? lastMessage?.sentAt;
     if (!messageCount && !updatedAt && !lastMessage) return;
 
     setChannels((current) => {
@@ -1049,7 +1048,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           : channel.updatedAt;
         const nextLastMessage = lastMessage && (
           !channel.lastMessage ||
-          timestampMs(lastMessage.sentAt) >= timestampMs(channel.lastMessage.sentAt)
+          previewTime(lastMessage) >= previewTime(channel.lastMessage)
         )
           ? lastMessage
           : channel.lastMessage;
@@ -2062,9 +2061,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // The open conversation's list row previews the timeline's newest message
   // (presented-channel-tail.ts). Published before paint, so the row and the
   // timeline change in the same frame.
-  const presentedEntry = selectedChannelId && history.at(-1)?.channelId === selectedChannelId
-    ? latestHistoryEntry(history.filter((message) => !isAgentInstruction(message.metadata) && !isNornAskProgramMessage(message.messageId)))
-    : undefined;
+  const presentedEntry = useMemo(() => selectedChannelId && history.at(-1)?.channelId === selectedChannelId
+    ? latestHistoryEntry(history)
+    : undefined, [history, selectedChannelId]);
+  const openingTarget = useMemo(() => flowOpeningTarget(openingJumpTarget, selectedChannel, presentedEntry),
+    [openingJumpTarget, selectedChannel, presentedEntry]);
   useLayoutEffect(() => {
     const preview = presentedEntry ? channelLastMessagePreviewFromEntry(presentedEntry) : undefined;
     presentedChannelTail.set(presentedEntry && preview
@@ -2451,7 +2452,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     lastTimelineScrollTargetRef,
     pendingChannelScrollRef,
     pendingMessageJumpRef,
-    openingJumpTarget,
+    openingJumpTarget: openingTarget,
     messageJumpRevision,
     bumpMessageJumpRevision,
     beginMessageJumpSeek,
