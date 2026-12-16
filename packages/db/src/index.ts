@@ -185,6 +185,8 @@ export {
   type PublicShareRoute,
 } from "./public-share-routes.js";
 export {
+  isReplayedSpaceControlResult,
+  markReplayedSpaceControlResult,
   PostgresSpaceControlRepository,
   SpaceControlError,
   type ChannelCatalogChangeAudience,
