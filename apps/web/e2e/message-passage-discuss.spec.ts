@@ -327,7 +327,7 @@ test("inline comment Resolve sends crystallization to the original channel after
   await expect.poll(async () => (await fixtureRequestBodies(page, "comment-patch")).length).toBe(1);
   const [firstPatch] = await fixtureRequestBodies(page, "comment-patch");
   expect(String(firstPatch?.body)).toContain("status: resolving");
-  expect(firstPatch?.notifyAgents).not.toBe(true);
+  expect(firstPatch).not.toHaveProperty("notifyAgents");
 
   await page.locator(`[data-channel-row-id="${otherChannel.id}"]`).click();
   await expect(page.locator("[data-message-body='m-other']")).toContainText("A different channel");

@@ -1987,7 +1987,6 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       messageId: parsed.blockId,
       channelId: parsed.channelId,
       actorSnapshot: senderSnapshot,
-      ...(parsed.notifyAgents === true ? { notifyAgents: true } : {}),
       principal,
     };
     this.cancelPendingDisconnectStreamAbort(session.run.instanceId);

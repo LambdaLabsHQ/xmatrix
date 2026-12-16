@@ -2,8 +2,6 @@ import {
   MessageAuthorityError,
   PostgresNornProgramRepository,
   XMATRIX_SYSTEM_AUTHOR_ID,
-  recordEditMutationNotifyFallback,
-  setEditMutationNotify,
   type MessageLiveRouting,
   type ResolvedMessageWorkTarget,
 } from "@xmatrix/db";
@@ -32,7 +30,6 @@ import {
 } from "./registration-launch-dispatch";
 import { wakeRestingAgentsForBlockChange } from "./unified-block-wake";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
-import { evaluateEditWakeGate } from "./edit-wake-gate";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   addedSummonTexts,
@@ -288,19 +285,8 @@ function instanceMatchesEditScope(
   });
 }
 
-function editWakesAllLiveAgents(
-  edited: Record<string, unknown>,
-  options?: { hasNewInstanceSummon?: boolean; previousBody?: string },
-): boolean {
-  const scope = effectiveEditMentionScope(edited, options?.previousBody);
-  if (scope.hasBroadcast) return true;
-  if (scope.hasExact) return false;
-  return !options?.hasNewInstanceSummon;
-}
-
 /**
- * Selects which live Agent Instances (if any) should wake on a Human's explicit
- * pause-to-commit edit (`notifyAgents: true`):
+ * Selects which live Agent Instances (if any) should wake on a committed edit:
  * 1. Operational `@all` broadcast wakes every live Instance;
  * 2. Any live Instance explicitly addressed via operational `@mention` in the edited body
  *    (if an offline or unknown `@name:N` is explicitly addressed instead, return `[]` rather than waking another peer);
@@ -367,7 +353,7 @@ export function committedEditCursorSpan(
 
 /**
  * Decides which resting (sleeping/interrupted) Agent Instances should wake on a
- * Human's explicit pause-to-commit edit (`notifyAgents: true`), mirroring the
+ * Human's committed edit, mirroring the
  * `send-message` resting-wake rules:
  * 1. Operational `@all` broadcast wakes all resting Instances;
  * 2. Explicit `@name:N` addressing resting Instance(s) wakes those exact targets;
@@ -606,18 +592,14 @@ export async function channelMessageCommand(
       reanchoredCommentMessages,
       fanoutSpaceId,
       previousBody,
+      editRouting,
       liveRouting,
-      editNotifyDeferredToJev,
       ...receipt
     } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
-      // Every edit reaches both the people reading the Channel and its live
-      // Agent Instances as a non-interrupting block diff by default. When a
-      // Human explicitly commits with `notifyAgents: true` (pause-to-handoff),
-      // wake explicitly @mentioned live Instances, launch newly summoned
-      // Instances (`@harness` / `@auto` / launch conditions), or wake the
-      // edited Agent block's live author / idlest live Instance.
+      // Fanout and reconnect replay use the same decision made at commit.
+      const editMentionScope = editRouting as ReturnType<typeof effectiveEditMentionScope> | undefined;
       const edited = editedMessage as Record<string, unknown>;
       const principal = input.principal && typeof input.principal === "object" && !Array.isArray(input.principal)
         ? input.principal as { kind?: unknown; id?: unknown }
@@ -632,65 +614,17 @@ export async function channelMessageCommand(
           : undefined;
       const editedBody = typeof edited.body === "string" ? edited.body : "";
       const storedPrevBody = typeof previousBody === "string" ? previousBody : "";
-      // Preserve the caller's last-notified body when a notify-only flush follows
-      // an earlier silent save so the waking Agent still receives the true diff.
-      const prevBody = storedPrevBody === editedBody && typeof input.diffPreviousBody === "string"
-        ? input.diffPreviousBody
-        : storedPrevBody;
-      const editedBroadcastMessage =
-        prevBody.length > 0 && prevBody !== editedBody
-          ? { ...edited, previousBody: prevBody }
-          : edited;
-      const newSummons = input.notifyAgents === true && actorUserId
+      const prevBody = typeof edited.previousBody === "string" ? edited.previousBody : storedPrevBody;
+      const newSummons = editMentionScope && actorUserId
         ? addedSummonTexts(prevBody, editedBody)
         : [];
-      const hasNewInstanceSummon = newSummons.length > 0 || Boolean(input.notifyAgents === true && actorUserId && input.invocationSelections !== undefined);
-      const editMentionScope = input.notifyAgents === true
-        ? effectiveEditMentionScope(edited, prevBody)
-        : undefined;
-      const hasExplicitEditAddress =
-        hasNewInstanceSummon || Boolean(editMentionScope?.hasBroadcast || editMentionScope?.hasExact);
-      const editWakeDecision = input.notifyAgents === true && actorUserId && prevBody.length > 0 && prevBody !== editedBody
-        ? await evaluateEditWakeGate({
-            env,
-            ...(typeof fanoutSpaceId === "string" ? { spaceId: fanoutSpaceId } : {}),
-            ownerUserId: actorUserId,
-            previousBody: prevBody,
-            editedBody,
-            hasExplicitMentionOrSummon: hasExplicitEditAddress,
-          })
-        : { wake: input.notifyAgents === true, reason: "explicit_or_summon" as const };
-      const effectiveNotifyAgents = input.notifyAgents === true && editWakeDecision.wake;
-      if (
-        editNotifyDeferredToJev === true &&
-        effectiveNotifyAgents &&
-        typeof fanoutSpaceId === "string" &&
-        typeof edited.messageId === "string" &&
-        typeof edited.entityVersion === "number"
-      ) {
-        // Persist `notifyAgents: true` BEFORE live broadcast so any Agent that
-        // joins right after Jev approves wakes via catch-up (with live/catch-up
-        // dedup guaranteeing at most one turn), while any Agent that joined
-        // before Jev approved is already connected and receives the live broadcast.
-        await promoteDeferredEditMutationNotify({
-          env,
-          spaceId: fanoutSpaceId,
-          channelId,
-          messageId: edited.messageId,
-          entityVersion: edited.entityVersion,
-          database: scope.database,
-        });
-      }
-      // Both Human and Agent unmentioned edits with `notifyAgents: true` use
-      // `wakeAllLiveAgents: true` directly without an extra presence DB round-trip;
-      // `agent-instance-port.ts` always excludes the editing Agent itself.
-      const wakeAllOnEdit =
-        effectiveNotifyAgents &&
-        editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
-      let presence = effectiveNotifyAgents && !wakeAllOnEdit
+      const hasNewInstanceSummon = newSummons.length > 0 || Boolean(editMentionScope && actorUserId && input.invocationSelections !== undefined);
+      const wakeAllOnEdit = Boolean(editMentionScope &&
+        (editMentionScope.hasBroadcast || (!editMentionScope.hasExact && !hasNewInstanceSummon)));
+      let presence = editMentionScope && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
         : undefined;
-      const wakeTargetIds = effectiveNotifyAgents && !wakeAllOnEdit && presence
+      const wakeTargetIds = editMentionScope && !wakeAllOnEdit && presence
         ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, {
             hasNewInstanceSummon,
             previousBody: prevBody,
@@ -700,7 +634,7 @@ export async function channelMessageCommand(
       // Pull attention cursor ONLY for operational `@` targets resolved for this edit
       // (`@all` broadcast keeps default recipient matching; unmentioned edits emit `[]`
       // so stale pre-existing `@peer:N` mentions inside edited prose never yank cursors).
-      const attentionTargetInstanceIds = !effectiveNotifyAgents
+      const attentionTargetInstanceIds = !editMentionScope
         ? undefined
         : editMentionScope?.hasBroadcast
           ? undefined
@@ -709,7 +643,7 @@ export async function channelMessageCommand(
             : [];
       const editPrecomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
-        env, channelId, [editedBroadcastMessage], "Message edit", scope, wakeTargetIds,
+        env, channelId, [edited], "Message edit", scope, wakeTargetIds,
         {
           wakeAllLiveAgents: wakeAllOnEdit,
           ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),
@@ -744,7 +678,7 @@ export async function channelMessageCommand(
         return presencePromise;
       };
       const postWakeTasks: Promise<unknown>[] = [];
-      if (effectiveNotifyAgents && actorUserId && typeof edited.messageId === "string") {
+      if (editMentionScope && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
         postWakeTasks.push((async () => {
@@ -864,12 +798,12 @@ export async function channelMessageCommand(
       }
       if (input.skipYjsSync !== true) {
         postWakeTasks.push(
-          syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId, input.notifyAgents === true),
+          syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId),
         );
       }
       if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
       const editCursorSpan = computeEditCursorSpan(prevBody, editedBody);
-      if (input.notifyAgents === true) {
+      if (editMentionScope) {
         const editReceipt = { ...receipt, body: editedBody, wokenInstanceIds };
         committedEditCursorSpans.set(editReceipt, editCursorSpan);
         if (actorUserId && typeof edited.messageId === "string") {
@@ -938,7 +872,6 @@ function syncEditedChannelBlockToYjs(
   channelId: string,
   edited: Record<string, unknown>,
   actorUserId?: string,
-  notifyAgents?: boolean,
 ): Promise<void> {
   if (
     typeof edited.messageId !== "string" ||
@@ -970,7 +903,6 @@ function syncEditedChannelBlockToYjs(
     body: edited.body,
     authorLabel,
     ...(authorId ? { authorId } : {}),
-    ...(typeof notifyAgents === "boolean" ? { notifyAgents } : {}),
     ...(Array.isArray(edited.attachments) ? { hasAttachments: edited.attachments.length > 0 } : {}),
   });
 }
@@ -998,29 +930,32 @@ export async function applyChannelDocumentPatchBatch(
     const reanchoredComments = Array.isArray(reanchoredCommentMessages)
       ? reanchoredCommentMessages as Record<string, unknown>[]
       : [];
-    const updateFrames: Record<string, unknown>[] = [
-      ...edits.map(({ message, previousBody }) => {
-        const body = typeof message.body === "string" ? message.body : "";
-        return previousBody.length > 0 && previousBody !== body
-          ? { ...message, previousBody }
-          : message;
-      }),
-      ...tombstones,
-      ...reanchoredComments,
-    ];
+    // A multi-block patch can mix directed edits, broadcast edits and
+    // context-only updates. Only the final frame advances the content cursor.
     const precomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
-    await broadcastMessageUpdateFrames(
-      env,
-      channelId,
-      updateFrames,
-      "Document patch",
-      scope,
-      undefined,
-      {
-        contentAuthority: contentAuthorityFromReceipt(receipt),
+    const updates = [
+      ...edits.map(({ message, previousBody }) => {
+        const changed = typeof message.body === "string" && message.body !== previousBody;
+        return {
+          message: changed ? { ...message, previousBody } : message,
+          routing: changed ? effectiveEditMentionScope(message, previousBody) : undefined,
+        };
+      }),
+      ...[...tombstones, ...reanchoredComments].map((message) => ({ message, routing: undefined })),
+    ];
+    const presence = updates.some(({ routing }) => routing?.hasExact && !routing.hasBroadcast)
+      ? await resolveEditPresence(env, channelId, scope) : undefined;
+    for (const [idx, { message, routing }] of updates.entries()) {
+      const targets = routing?.hasExact && !routing.hasBroadcast && presence
+        ? selectEditNotifyInstanceIds(message, presence.instanceRecords, { previousBody: String(message.previousBody) })
+        : [];
+      await broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
+        wakeAllLiveAgents: Boolean(routing && (routing.hasBroadcast || !routing.hasExact)),
+        ...(routing?.hasBroadcast ? {} : { attentionTargetInstanceIds: targets }),
+        ...(idx === updates.length - 1 ? { contentAuthority: contentAuthorityFromReceipt(receipt) } : {}),
         ...(precomputedRouting ? { precomputedRouting } : {}),
-      },
-    );
+      });
+    }
     const actorUserId = input.principal.kind === "user" ? input.principal.id : undefined;
     const postTasks: Promise<unknown>[] = [];
     let substantivePatchEdit: "first_message_edit" | "edit" | undefined;
@@ -1123,7 +1058,7 @@ export async function channelBlockUndo(
           { contentAuthority: contentAuthorityFromReceipt(receipt) },
         ),
         maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored),
-        syncEditedChannelBlockToYjs(env, channelId, restored, undefined, true),
+        syncEditedChannelBlockToYjs(env, channelId, restored, undefined),
       ]);
     }
     return {
@@ -2035,74 +1970,6 @@ export async function channelMessageHistory(
   },
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageHistory(env, input, scope));
-}
-
-const PROMOTE_EDIT_NOTIFY_BACKOFF_MS = [100, 300] as const;
-
-export async function promoteDeferredEditMutationNotify(input: {
-  env: Env;
-  spaceId: string;
-  channelId: string;
-  messageId: string;
-  entityVersion: number;
-  database?: Parameters<typeof setEditMutationNotify>[0];
-  write?: typeof setEditMutationNotify;
-  writeFallback?: typeof recordEditMutationNotifyFallback;
-  sleep?: (ms: number) => Promise<void>;
-  reportDiagnostic?: typeof captureServerErrorDiagnostic;
-}): Promise<boolean> {
-  const write = input.write ?? setEditMutationNotify;
-  const writeFallback = input.writeFallback ?? recordEditMutationNotifyFallback;
-  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const report = input.reportDiagnostic ?? captureServerErrorDiagnostic;
-  const maxAttempts = PROMOTE_EDIT_NOTIFY_BACKOFF_MS.length + 1;
-  const resolveDb = () => input.database ?? createPostgresAuthorityDatabase(input.env, {
-    applicationName: "xmatrix-edit-promote-notify",
-    statementTimeoutMs: 5_000,
-    transactionTimeoutMs: 10_000,
-    lockTimeoutMs: 2_000,
-  });
-  let lastError: unknown;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    try {
-      await write(resolveDb(), {
-        requestId: `edit-promote-notify:${input.messageId}:${input.entityVersion}:a${attempt}`.slice(0, 200),
-        spaceId: input.spaceId,
-        channelId: input.channelId,
-        messageId: input.messageId,
-        entityVersion: input.entityVersion,
-        notifyAgents: true,
-      });
-      return true;
-    } catch (error) {
-      lastError = error;
-      if (attempt < PROMOTE_EDIT_NOTIFY_BACKOFF_MS.length) {
-        await sleep(PROMOTE_EDIT_NOTIFY_BACKOFF_MS[attempt]!);
-      }
-    }
-  }
-  // Inline `UPDATE data.message_mutations` exhausted retries (e.g. row-lock contention).
-  // Persist a lock-free durable promotion record in `data.outbox` so `readChannelEditedMessagesSince`
-  // still recovers the wake for joining Agents without losing the notification.
-  try {
-    await writeFallback(resolveDb(), {
-      requestId: `edit-promote-fallback:${input.messageId}:${input.entityVersion}`.slice(0, 200),
-      spaceId: input.spaceId,
-      channelId: input.channelId,
-      messageId: input.messageId,
-      entityVersion: input.entityVersion,
-    });
-    return true;
-  } catch (fallbackError) {
-    report("edit_message.promote_notify_failed", fallbackError, {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      entityVersion: input.entityVersion,
-      attempts: maxAttempts,
-      primaryError: lastError instanceof Error ? lastError.message : String(lastError),
-    });
-    return false;
-  }
 }
 
 export async function channelEditedMessagesSince(

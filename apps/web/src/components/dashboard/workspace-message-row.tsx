@@ -1826,7 +1826,7 @@ export const MessageRow = memo(function MessageRow({
     const seed = resolveEditSeed();
     if (!seed || seed.seedPlan === "seed_from_remote_draft" || seed.baseBody !== edit.baseBody) return;
     if (blockStreamStore?.entry(message.messageId) !== blockStreamEntry) return;
-    void submitHttpEdit(edit.body, { notifyAgents: true, baseBody: edit.baseBody })?.catch(() => undefined);
+    void submitHttpEdit(edit.body, { baseBody: edit.baseBody })?.catch(() => undefined);
   };
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -2512,15 +2512,13 @@ export const MessageRow = memo(function MessageRow({
                 } else if (
                   (trimmed || hasEditAttachments || clearsCaption) && (
                     trimmed !== committedDisplayBody
-                    || meta.notifyAgents === true
+                    || meta.reason === "shortcut"
                     || hasEditAttachments
                     || hasRecoveryOpIds
                   )
                 ) {
                   pending = submitHttpEdit(effectiveBody, {
-                    notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
-                    ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });

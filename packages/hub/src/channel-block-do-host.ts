@@ -41,7 +41,7 @@ import type { Env } from "./types";
 const CHANNEL_BLOCK_TICKET_TTL_MS = 60_000;
 const CHANNEL_BLOCK_MAX_CONNECTIONS = 64;
 export const CHANNEL_BLOCK_IDLE_COMMIT_MS = 2_500;
-/** Safety-net settle alarm for a silent (`notifyAgents: false`) commit whose client stops before the 3.5s settle flush. */
+/** Drain outstanding saves from pre-upgrade sessions. */
 export const CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS = 6_000;
 export const CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS = 6;
 const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
@@ -172,7 +172,7 @@ export class ChannelBlockDoHost {
       channelId,
       blockId,
       loadBlock: (principal) => this.loadAuthoritativeHead(channelId, blockId, principal),
-      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, notifyAgents, invocationSelections, recoveryOpIds }) => {
+      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, invocationSelections, recoveryOpIds }) => {
         const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
           commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`,
           messageId: blockId,
@@ -181,8 +181,7 @@ export class ChannelBlockDoHost {
           ...(baseBody !== undefined ? { baseBody } : {}),
           ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
           ...(principal.actorSnapshot ? { actorSnapshot: principal.actorSnapshot } : {}),
-          ...(notifyAgents ? { notifyAgents: true } : {}),
-          ...(notifyAgents && invocationSelections !== undefined ? { invocationSelections } : {}),
+          ...(invocationSelections !== undefined ? { invocationSelections } : {}),
           ...(recoveryOpIds !== undefined && recoveryOpIds.length > 0 ? { recoveryOpIds } : {}),
           skipYjsSync: true,
           principal: { kind: "user", id: principal.id },
@@ -567,7 +566,6 @@ export class ChannelBlockDoHost {
         body?: string;
         authorLabel?: string;
         authorId?: string;
-        notifyAgents?: boolean;
         hasAttachments?: boolean;
       }>().catch(() => null);
       if (
@@ -593,7 +591,6 @@ export class ChannelBlockDoHost {
         body: body.body!,
         authorLabel: body.authorLabel || "external",
         ...(typeof body.authorId === "string" && body.authorId ? { authorId: body.authorId } : {}),
-        ...(typeof body.notifyAgents === "boolean" ? { notifyAgents: body.notifyAgents } : {}),
         ...(typeof body.hasAttachments === "boolean" ? { hasAttachments: body.hasAttachments } : {}),
       });
       await this.settleIdleAlarmAfterMutation(session, true);
@@ -632,7 +629,6 @@ export class ChannelBlockDoHost {
           ...(typeof command.baseBody === "string" ? { baseBody: command.baseBody } : {}),
           authorLabel: payload.authorLabel || "external",
           ...(typeof payload.authorId === "string" && payload.authorId ? { authorId: payload.authorId } : {}),
-          ...(typeof command.notifyAgents === "boolean" ? { notifyAgents: command.notifyAgents } : {}),
           commitExternal: async (convergedBody, foldedRecoveryOpIds) => {
             const { baseBody: _ignoredBase, ...restCommand } = command;
             const mergedRecoveryOpIds = [
@@ -1030,7 +1026,8 @@ export class ChannelBlockDoHost {
     if (session.hasPendingEdits) {
       await this.scheduleIdleCommit({ reset: session.currentEditEpoch !== editEpochBefore });
     } else if (session.hasUnnotifiedCommit && !session.hasIncompleteDeclaration()) {
-      await this.scheduleIdleCommit({ reset: true, delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
+      // Cursor and sync traffic must not postpone a pending legacy wake.
+      await this.scheduleIdleCommit({ delayMs: CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS });
     } else {
       await this.clearIdleCommit();
     }
@@ -1075,24 +1072,10 @@ export class ChannelBlockDoHost {
     }
     const editEpochBefore = session.currentEditEpoch;
     let threwTransient = false;
-    if (action === "flush_dirty_keep_active" || action === "flush_dirty_and_hibernate") {
-      try {
-        await session.flush({
-          notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
-          reason: activeClients === 0 ? "disconnect" : "idle",
-        });
-      } catch {
-        threwTransient = true;
-      }
-    } else if (action === "flush_unnotified_keep_active" || action === "flush_unnotified_and_hibernate") {
-      try {
-        await session.flush({
-          notifyAgents: true,
-          reason: activeClients === 0 ? "disconnect" : "idle",
-        });
-      } catch {
-        threwTransient = true;
-      }
+    try {
+      await session.flush({ reason: activeClients === 0 ? "disconnect" : "idle" });
+    } catch {
+      threwTransient = true;
     }
     const outcome = threwTransient ? "transient_error" : session.lastFlushOutcome;
     if (outcome === "transient_error" && (session.hasPendingEdits || session.hasUnnotifiedCommit)) {

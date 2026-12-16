@@ -112,7 +112,6 @@ export function syncLiveChannelBlockEdit(
     body: string;
     authorLabel: string;
     authorId?: string;
-    notifyAgents?: boolean;
     hasAttachments?: boolean;
   },
 ): Promise<void> {

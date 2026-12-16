@@ -426,9 +426,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   type EditMessageOptions = {
     readonly afterMerge?: Promise<boolean>;
-    notifyAgents?: boolean;
     baseBody?: string;
-    diffPreviousBody?: string;
     attachments?: readonly ChannelAttachment[];
     attachmentsOnly?: boolean;
     recoveryOpIds?: readonly string[];
@@ -463,8 +461,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         void recallMessage(message, { commandId: change.commandId, expectedEntityVersion: change.expectedEntityVersion });
       } else {
         void editMessage(message, message.body, {
-          notifyAgents: change.notifyAgents, baseBody: change.baseBody,
-          diffPreviousBody: change.diffPreviousBody, recoveryOpIds: change.recoveryOpIds,
+          baseBody: change.baseBody,
+          recoveryOpIds: change.recoveryOpIds,
         }).catch(() => undefined);
       }
       return;
@@ -4034,14 +4032,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           : { body };
         const attachmentsOnly = options?.attachmentsOnly === true;
         const repeat = prior?.status === "failed" && prior.failure === "temporary"
-          && prior.body === normalized.body && prior.baseBody === baseBody && prior.notifyAgents === options?.notifyAgents
-          && prior.diffPreviousBody === options?.diffPreviousBody && prior.recoveryOpIds === options?.recoveryOpIds;
+          && prior.body === normalized.body && prior.baseBody === baseBody
+          && prior.recoveryOpIds === options?.recoveryOpIds;
         const commandId = (repeat && prior.commandId) || crypto.randomUUID();
         const current = !attachmentsOnly && !previousHeld?.recalledAt && !previousHeld?.deletedAt
           ? await publish({
               channelId, messageId, commandId, body: normalized.body, baseBody: baseBody ?? message.body,
-              notifyAgents: options?.notifyAgents,
-              diffPreviousBody: options?.diffPreviousBody, recoveryOpIds: options?.recoveryOpIds,
+              recoveryOpIds: options?.recoveryOpIds,
               ...(newAttachments.length ? { addedFiles: newAttachments } : {}),
             })
           : undefined;
@@ -4105,9 +4102,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         }
         const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
           commandId, current,
-          notifyAgents: options?.notifyAgents,
           ...(baseBody !== undefined ? { baseBody } : {}),
-          ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
           ...(options?.recoveryOpIds?.length ? { recoveryOpIds: options.recoveryOpIds } : {}),
           ...(options?.fold !== undefined ? { fold: options.fold } : {}),
         });

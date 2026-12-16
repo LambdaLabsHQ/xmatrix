@@ -249,10 +249,10 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.gh_workflow_group_state(2, 0, 1, 1), 2)
   assert_eq(@core.gh_workflow_is_terminal(2, true), false)
 
-  assert_eq(@core.block_session_flush_action(true, false, false, false, true, false, true, false, false), 1)
-  assert_eq(@core.block_session_flush_action(false, true, false, false, true, true, true, false, false), 2)
-  assert_eq(@core.block_session_flush_action(false, false, false, false, true, true, true, true, false), 4)
-  assert_eq(@core.block_session_flush_action(false, false, false, false, true, true, true, false, true), 0)
+  assert_eq(@core.block_session_flush_action(true, false, false, true, false, true, false, false), 1)
+  assert_eq(@core.block_session_flush_action(false, false, false, true, true, true, false, false), 2)
+  assert_eq(@core.block_session_flush_action(false, false, false, true, true, true, true, false), 4)
+  assert_eq(@core.block_session_flush_action(false, false, false, true, true, true, false, true), 0)
   assert_eq(@core.block_session_post_commit_reconcile_action(true, false, false, false), 0)
   assert_eq(@core.block_session_post_commit_reconcile_action(false, true, false, false), 1)
   assert_eq(@core.block_session_post_commit_reconcile_action(false, false, false, false), 2)
@@ -284,8 +284,6 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.block_session_idle_settle_action(false, 0, false, false, true), 3)
   assert_eq(@core.block_session_idle_settle_action(false, 0, true, false, true), 0)
   assert_eq(@core.block_session_idle_settle_action(false, 0, false, true, true), 1)
-  assert_eq(@core.block_session_external_unnotified_after(true, false), true)
-  assert_eq(@core.block_session_external_unnotified_after(true, true), false)
   assert_eq(@core.block_session_dormant_reload_action(true, true, false), 1)
   assert_eq(@core.block_session_dormant_reload_action(true, false, false), 0)
   assert_eq(@core.block_session_dormant_reload_action(false, true, false), 2)
@@ -804,12 +802,10 @@ test "collaborator_reconcile: birthplace loop-freedom and zero double-launch" {
   // 1) Birthplace sync plan: loop-freedom (doc_edit -> 0), non-recursion (!notify && !post_commit), transient purity (interrupt -> 0).
   let p_reconfig = @core.collaborator_birthplace_sync_plan(0, 2, true, true)
   assert_eq(p_reconfig.rewrite_mode, 1)
-  assert_eq(p_reconfig.notify_agents, false)
   assert_eq(p_reconfig.run_post_commit, false)
 
   let p_stop = @core.collaborator_birthplace_sync_plan(0, 4, true, true)
   assert_eq(p_stop.rewrite_mode, 2)
-  assert_eq(p_stop.notify_agents, false)
   assert_eq(p_stop.run_post_commit, false)
 
   let p_reborn = @core.collaborator_birthplace_sync_plan(0, 6, true, true)
@@ -817,7 +813,6 @@ test "collaborator_reconcile: birthplace loop-freedom and zero double-launch" {
 
   let p_bind = @core.collaborator_birthplace_sync_plan(0, 7, true, true)
   assert_eq(p_bind.rewrite_mode, 3)
-  assert_eq(p_bind.notify_agents, false)
   assert_eq(p_bind.run_post_commit, false)
 
   assert_eq(@core.collaborator_birthplace_sync_plan(1, 2, true, true).rewrite_mode, 0)
@@ -2408,8 +2403,10 @@ test "formal_witness_remaining_public_core_functions" {
   assert_eq(@core.attention_is_presence_alive(false, 2000L, 500L, 600L), true)
 
   // block_session.mbt remaining public functions
-  assert_eq(@core.block_session_should_refill_after_wait(true, false, false, false), true)
-  assert_eq(@core.block_session_should_refill_after_wait(false, false, false, false), false)
+  assert_eq(@core.block_session_should_refill_after_wait(true, false, false), true)
+  assert_eq(@core.block_session_should_refill_after_wait(false, false, false), false)
+  assert_eq(@core.block_session_should_refill_after_wait(false, true, false), true)
+  assert_eq(@core.block_session_flush_action(true, true, false, true, false, true, false, false), 3)
   assert_eq(@core.block_session_post_commit_dirty(true, true, true, true), false)
   assert_eq(@core.block_session_post_commit_dirty(false, false, true, true), true)
   assert_eq(@core.block_session_post_commit_dirty(true, true, false, true), true)

@@ -139,9 +139,6 @@ export function block_session_dormant_reload_action(has_persisted: MoonBit.Bool,
                                                     is_stale_version: MoonBit.Bool,
                                                     is_clean_body_drift: MoonBit.Bool): MoonBit.Int;
 
-export function block_session_external_unnotified_after(prior_unnotified: MoonBit.Bool,
-                                                        incoming_notifies_agents: MoonBit.Bool): MoonBit.Bool;
-
 export function block_session_idle_settle_action(has_active_agent_stream: MoonBit.Bool,
                                                  active_clients: MoonBit.Int,
                                                  has_pending_edits: MoonBit.Bool,
@@ -198,7 +195,6 @@ export function block_session_post_commit_dirty(persisted_eq_body: MoonBit.Bool,
                                                 prior_dirty: MoonBit.Bool): MoonBit.Bool;
 
 export function block_session_flush_action(body_eq_committed: MoonBit.Bool,
-                                           notify_agents: MoonBit.Bool,
                                            unnotified_commit: MoonBit.Bool,
                                            has_selections: MoonBit.Bool,
                                            has_editor: MoonBit.Bool,
@@ -208,7 +204,6 @@ export function block_session_flush_action(body_eq_committed: MoonBit.Bool,
                                            defer_empty_while_editing: MoonBit.Bool): MoonBit.Int;
 
 export function block_session_should_refill_after_wait(dirty: MoonBit.Bool,
-                                                       notify_agents: MoonBit.Bool,
                                                        unnotified_commit: MoonBit.Bool,
                                                        has_selections: MoonBit.Bool): MoonBit.Bool;
 

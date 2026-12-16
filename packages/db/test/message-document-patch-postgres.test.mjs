@@ -188,6 +188,7 @@ integration("applyDocumentPatchBatch commits cross-chunk merge atomically and ro
           recordBlockRevision: true,
           previousBody: "Alpha chunk.",
           nextBody: "Merged Alpha + Beta + Gamma.",
+          wakeMentionScope: "",
         },
         {
           kind: "recall",
@@ -211,6 +212,12 @@ integration("applyDocumentPatchBatch commits cross-chunk merge atomically and ro
     assert.equal(committed.operations.length, 3);
     assert.equal(committed.contentRevision, initialCounter + 1);
 
+    const edits = await client.query(
+      "SELECT mutation_json FROM data.message_mutations WHERE space_id=$1 AND channel_id=$2 AND mutation_kind='edit'",
+      [ctx.space, ctx.channel],
+    );
+    assert.deepEqual(edits.rows.map(({ mutation_json: edit }) => [edit.wakeMentionScope, edit.wakeBody]),
+      [["", "Merged Alpha + Beta + Gamma."]]);
     const rowsAfterCommit = await client.query(
       "SELECT message_id, entity_version::int AS entity_version, edited_at IS NOT NULL AS edited, recalled_at IS NOT NULL AS recalled FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id IN ('m-1','m-2','m-3') ORDER BY message_id",
       [ctx.space, ctx.channel],

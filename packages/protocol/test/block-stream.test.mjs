@@ -154,7 +154,7 @@ test("parseAgentBlockStream* validates open, delta, close, and abort envelopes",
   });
   assert.ok(close);
   assert.equal(close.requestId, "req-2");
-  assert.equal(close.notifyAgents, true);
+  assert.equal(Object.hasOwn(close, "notifyAgents"), false);
 
   const abort = parseAgentBlockStreamAbort({
     type: "block_stream_abort",

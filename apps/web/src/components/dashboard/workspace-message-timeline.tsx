@@ -3138,7 +3138,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   // publish together. Only proof that the destination holds the moved text
   // allows its source to be removed on the server.
   const saveMergedText = useStableCallback((target: TimelineItem, body: string, baseBody: string) =>
-    Promise.resolve(stableOnEdit(target, body, { notifyAgents: true, baseBody }))
+    Promise.resolve(stableOnEdit(target, body, { baseBody }))
       .then(receipt => Boolean(receipt && receipt.blockId === target.messageId && receipt.body === body), () => false));
 
   const removeMergedSource = useStableCallback((source: TimelineItem, afterMerge?: Promise<boolean>) => {
@@ -3535,7 +3535,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   if (currentBody.trim().length > 0) {
                     const { merged, joinOffset } = computeMergedBlockBody(target.body, currentBody);
                     if (channelId) crdtSessionPool.evict(channelId, target.messageId);
-                    void stableOnEdit(target, merged, { notifyAgents: true, baseBody: target.body });
+                    void stableOnEdit(target, merged, { baseBody: target.body });
                     focusSubmittedEdit(target.messageId, joinOffset, merged);
                   } else {
                     openLiveEditBlock(target.messageId, { kind: "end" });
@@ -4234,7 +4234,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         }
         const { merged, joinOffset } = computeMergedBlockBody(last.body, tailBody);
         if (channel?.id) crdtSessionPool.evict(channel.id, last.messageId);
-        void stableOnEdit(last, merged, { notifyAgents: true, baseBody: last.body });
+        void stableOnEdit(last, merged, { baseBody: last.body });
         focusSubmittedEdit(last.messageId, joinOffset, merged);
         return true;
       },

@@ -2,7 +2,6 @@ import {
   blockSessionDisconnectPlan,
   blockSessionExternalEditPlan,
   blockSessionExternalSubmitPrefer,
-  blockSessionExternalUnnotifiedAfter,
   blockSessionFlushAction,
   blockSessionPostCommitDirty,
   blockSessionPostCommitReconcileAction,
@@ -100,7 +99,6 @@ export interface ChannelBlockCommitResult {
 interface ChannelBlockFlushOptions {
   principal?: ChannelBlockSessionPrincipal;
   initiatorConnectionId?: string;
-  notifyAgents?: boolean;
   reason?: BlockFlushReason;
   invocationSelections?: unknown;
   commandId?: string;
@@ -246,8 +244,6 @@ export interface ChannelBlockExternalEditInput {
   readonly body: string;
   readonly authorLabel: string;
   readonly authorId?: string;
-  /** True when the external edit already notified Agents; false for silent server backfills so pending Human wakes stay armed. */
-  readonly notifyAgents?: boolean;
   readonly hasAttachments?: boolean;
 }
 
@@ -357,7 +353,6 @@ export interface ChannelBlockSessionPorts {
     body: string;
     baseBody?: string;
     diffPreviousBody?: string;
-    notifyAgents: boolean;
     reason?: ChannelBlockYjsFlushReason;
     invocationSelections?: unknown;
     recoveryOpIds?: readonly string[];
@@ -2784,6 +2779,8 @@ export class ChannelBlockSession {
   private activeAgentStream: ActiveAgentBlockStream | null = null;
   private crdtEpoch = "";
   private dirty = false;
+  // Read pre-upgrade snapshots with an outstanding silent save. Current
+  // sessions commit the notification atomically and never create new debt.
   private unnotifiedCommit = false;
   private lastFlushOutcomeState: ChannelBlockFlushOutcome = "none";
   private editEpoch = 0;
@@ -3702,7 +3699,6 @@ export class ChannelBlockSession {
       return this.flush({
         principal: client.principal,
         initiatorConnectionId: connectionId,
-        notifyAgents: payload.notifyAgents,
         reason: payload.reason,
         ...(payload.invocationSelections !== undefined
           ? { invocationSelections: payload.invocationSelections }
@@ -4161,7 +4157,7 @@ export class ChannelBlockSession {
     if (this.flushing) {
       await this.flushing;
       if (!blockSessionShouldRefillAfterWait(
-        this.dirty, options.notifyAgents === true, this.unnotifiedCommit, options.invocationSelections !== undefined,
+        this.dirty, this.unnotifiedCommit, options.invocationSelections !== undefined,
       )) {
         return null;
       }
@@ -4182,7 +4178,6 @@ export class ChannelBlockSession {
       return null;
     }
     const editor = options.principal ?? this.lastEditor;
-    const notifyAgents = options.notifyAgents === true;
     const epochBefore = this.editEpoch;
     const live = readShardFragment(this.fragment);
     if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) {
@@ -4216,7 +4211,6 @@ export class ChannelBlockSession {
 
     const action = blockSessionFlushAction({
       bodyEqCommitted: body === this.committedBody,
-      notifyAgents,
       unnotifiedCommit: this.unnotifiedCommit,
       hasSelections: options.invocationSelections !== undefined,
       hasEditor: Boolean(editor),
@@ -4313,7 +4307,7 @@ export class ChannelBlockSession {
     const effectiveRecoveryOpIds = this.collectLiveRecoveryOpIds(body, options.recoveryOpIds);
 
     try {
-      const diffPreviousBody = notifyAgents && this.unnotifiedCommit && this.lastNotifiedBody !== body
+      const diffPreviousBody = this.unnotifiedCommit && this.lastNotifiedBody !== body
         ? this.lastNotifiedBody
         : undefined;
       const committed = await this.ports.commitBlock({
@@ -4321,7 +4315,6 @@ export class ChannelBlockSession {
         body,
         baseBody: this.committedBody,
         ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
-        notifyAgents,
         ...(commitReason ? { reason: commitReason } : {}),
         ...(options.invocationSelections !== undefined
           ? { invocationSelections: options.invocationSelections }
@@ -4379,9 +4372,9 @@ export class ChannelBlockSession {
         liveDivergedFromPersisted,
       ) || liveDivergedFromPersisted || body !== live;
       this.committedBody = persistedBody;
-      if (notifyAgents) this.lastNotifiedBody = persistedBody;
+      this.lastNotifiedBody = persistedBody;
       this.advanceEntityVersion(committed.entityVersion);
-      this.unnotifiedCommit = !notifyAgents;
+      this.unnotifiedCommit = false;
       this.ports.broadcast(
         encodeChannelBlockNotice({
           type: "committed",
@@ -4506,16 +4499,14 @@ export class ChannelBlockSession {
     if (nextBody !== rawLocalBody) {
       writeShardFragment(this.fragment!, nextBody, ORIGIN_EXTERNAL);
     }
-    const incomingNotifies = input.notifyAgents !== false;
     this.committedBody = incomingBody;
-    if (incomingNotifies) {
+    if (!this.unnotifiedCommit) {
       this.lastNotifiedBody = incomingBody;
     }
     this.advanceEntityVersion(input.entityVersion);
     if (input.hasAttachments !== undefined) {
       this.hasAttachments = input.hasAttachments;
     }
-    this.unnotifiedCommit = blockSessionExternalUnnotifiedAfter(this.unnotifiedCommit, incomingNotifies);
     this.dirty = nextBody !== incomingBody;
     await this.persistSnapshot();
     this.ports.broadcast(
@@ -4552,7 +4543,6 @@ export class ChannelBlockSession {
     readonly baseBody?: string;
     readonly authorLabel: string;
     readonly authorId?: string;
-    readonly notifyAgents?: boolean;
     readonly commitExternal: (convergedBody: string, recoveryOpIds?: readonly string[]) => Promise<T>;
   }): Promise<T> {
     return this.runSerializedCommit(async (): Promise<T> => {
@@ -4628,13 +4618,11 @@ export class ChannelBlockSession {
       const nextVersion = typeof receipt.entityVersion === "number" && receipt.entityVersion > this.entityVersion
         ? receipt.entityVersion
         : this.entityVersion;
-      const incomingNotifies = input.notifyAgents !== false;
       this.committedBody = persistedBody;
-      if (incomingNotifies) {
+      if (!this.unnotifiedCommit) {
         this.lastNotifiedBody = persistedBody;
       }
       this.advanceEntityVersion(nextVersion);
-      this.unnotifiedCommit = blockSessionExternalUnnotifiedAfter(this.unnotifiedCommit, incomingNotifies);
       this.dirty = reconciled !== persistedBody;
       await this.persistSnapshot();
       this.emitExternalSyncNotice(nextVersion, input.authorLabel);
@@ -4704,7 +4692,6 @@ export class ChannelBlockSession {
       await this.flush({
         principal: input.leavingPrincipal ?? this.lastEditor,
         ...(input.leavingConnectionId ? { initiatorConnectionId: input.leavingConnectionId } : {}),
-        notifyAgents: !this.hasIncompleteDeclaration(),
         reason: "disconnect",
       });
       if (!this.doc) return;

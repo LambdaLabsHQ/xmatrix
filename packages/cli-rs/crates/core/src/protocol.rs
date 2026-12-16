@@ -1918,8 +1918,6 @@ pub enum AgentInstanceClientMessage {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         wait: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
-        notify_agents: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
         read_through_sequence: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         attachments: Option<serde_json::Value>,
@@ -3187,7 +3185,6 @@ mod tests {
             final_reply_execution_id: Some("exec-1".into()),
             launch: Some(true),
             wait: None,
-            notify_agents: None,
             read_through_sequence: None,
             attachments: None,
             metadata: None,

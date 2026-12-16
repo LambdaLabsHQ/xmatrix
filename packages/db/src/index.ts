@@ -143,9 +143,7 @@ export { readChannelDocumentWindows } from "./message-document-window.js";
 export {
   readChannelEditedMessagesSince,
   readRunLaunchContextWatermark,
-  recordEditMutationNotifyFallback,
   recordRunLaunchContextWatermark,
-  setEditMutationNotify,
   type ChannelEditedMessageRecord,
   type ChannelEditedMessagesCursor,
   type ChannelEditedMessagesSinceInput,
