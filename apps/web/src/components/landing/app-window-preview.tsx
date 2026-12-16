@@ -328,7 +328,17 @@ export function AppWindowPreview({
     <div
       className={cn(
         "xmatrix-app xmatrix-desktop-macos site-app-window-app flex h-full min-h-0 w-full bg-background text-foreground",
-        isPhone && "xmatrix-app-shell site-phone-app",
+        isPhone && [
+          "xmatrix-app-shell site-phone-app",
+          "[&_.app-topbar.app-mobile-channel-detail-bar]:grid! [&_.app-topbar.app-mobile-channel-detail-bar]:grid-cols-[minmax(0,1fr)_auto]! [&_.app-topbar.app-mobile-channel-detail-bar]:items-center! [&_.app-topbar.app-mobile-channel-detail-bar]:gap-1! [&_.app-topbar.app-mobile-channel-detail-bar]:h-[3.75rem]! [&_.app-topbar.app-mobile-channel-detail-bar]:px-4! [&_.app-topbar.app-mobile-channel-detail-bar]:bg-background! [&_.app-topbar.app-mobile-channel-detail-bar]:border-0!",
+          "[&_.app-mobile-back-sign]:flex [&_.app-mobile-back-sign]:w-fit [&_.app-mobile-back-sign]:min-w-[3.25rem] [&_.app-mobile-back-sign]:max-w-full [&_.app-mobile-back-sign]:min-h-[3.25rem] [&_.app-mobile-back-sign]:items-center [&_.app-mobile-back-sign]:pl-1 [&_.app-mobile-back-sign]:pr-5 [&_.app-mobile-back-sign]:rounded-[0.875rem]",
+          "[&_.app-mobile-back-sign>.app-mobile-topbar-back]:size-11! [&_.app-mobile-back-sign>.app-mobile-topbar-back]:text-[oklch(0.24_0.05_55)]! [&_.app-mobile-back-sign>.app-mobile-topbar-back]:[filter:drop-shadow(0_1px_0_oklch(0.97_0.03_85/0.55))]",
+          "[&_.app-mobile-channel-heading_.app-mobile-bar-title]:text-[1.0625rem] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:font-extrabold [&_.app-mobile-channel-heading_.app-mobile-bar-title]:leading-[1.2] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:tracking-[-0.01em] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:text-[oklch(0.24_0.05_55)] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:[text-shadow:0_1px_0_oklch(0.97_0.03_85/0.55)]",
+          "[&_.app-mobile-channel-detail-bar>div:last-child]:flex [&_.app-mobile-channel-detail-bar>div:last-child]:items-center [&_.app-mobile-channel-detail-bar>div:last-child]:justify-end [&_.app-mobile-channel-detail-bar>div:last-child]:gap-0.5",
+          "[&_[data-mobile-cursor-rail=true]_[data-working-cursor-flag]]:hidden! [&_[data-mobile-cursor-rail=true]_.ProseMirror-yjs-cursor-label]:hidden!",
+          "[&_[data-mobile-cursor-rail=true]_.app-message-row]:pl-[1.75rem]! [&_[data-mobile-cursor-rail=true]_.app-message-row]:pr-[2.375rem]!",
+          "[&_.app-material-liquid-pill]:[backdrop-filter:none]! [&_.app-material-liquid-pill]:[-webkit-backdrop-filter:none]!",
+        ],
       )}
     >
       <WorkspaceRail

@@ -47,10 +47,10 @@ function penStatus(person: PresentPerson): string {
 const PAGE_WRITER_DOTS_CLASS =
   "page-writer-dots inline-flex gap-[2px] [&>i]:size-1 [&>i]:rounded-full [&>i]:bg-current [&>i]:animate-[page-writer-dot_1.2s_ease-in-out_infinite] [&>i:nth-child(2)]:[animation-delay:0.15s] [&>i:nth-child(3)]:[animation-delay:0.3s] motion-reduce:[&>i]:animate-none motion-reduce:[&>i]:opacity-70";
 
-export const NAMED_PAGE_PEN_CLASS =
+const NAMED_PAGE_PEN_CLASS =
   "flex items-center gap-[6px] w-max max-w-full h-[32px] -mt-[5px] pl-[3px] pr-[12px] rounded-full bg-[var(--page-pen-color)] text-white text-[14px] font-semibold leading-none whitespace-nowrap shadow-[0_6px_16px_-8px_color-mix(in_oklab,var(--page-pen-color)_80%,black)]";
 
-export function PenContent({ person, named, from = true }: { person: PresentPerson; named: boolean; from?: boolean }) {
+function PenContent({ person, named, from = true }: { person: PresentPerson; named: boolean; from?: boolean }) {
   const unifiedAction = person.doing && person.doing !== "writing"
     ? person.doing
     : person.editing && !person.idle

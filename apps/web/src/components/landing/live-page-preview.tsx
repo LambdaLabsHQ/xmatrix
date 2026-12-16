@@ -367,7 +367,7 @@ export function LivePagePreview({ width, padding }: { width?: string; padding?: 
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <article
             ref={setArticleEl}
-            className="site-live-page-article app-page-article min-h-0 min-w-0 flex-1 overflow-hidden"
+            className="app-page-article min-h-0 min-w-0 flex-1 overflow-hidden p-[var(--site-live-page-padding,1.75rem_3rem_3rem)]"
             style={padding ? { "--site-live-page-padding": padding } as CSSProperties : undefined}
           >
             <div className="site-live-page-column relative" style={width ? { maxWidth: width } : undefined}>
