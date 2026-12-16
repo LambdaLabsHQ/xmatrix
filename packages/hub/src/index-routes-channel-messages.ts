@@ -18,7 +18,11 @@ import { ChannelActivityInvalid } from "@xmatrix/protocol";
 import type { ChannelAppMention, ChannelAttachment, InstanceRecord } from "@xmatrix/protocol";
 import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-launch-context";
 import { configureChannel, getChannel } from "./spaces";
-import { buildSpaceFlowSubscriptionValue, notifySubscribedSpaceFlowSnapshot } from "./space-flow-subscription";
+import {
+  buildSpaceFlowSubscriptionValue,
+  deleteLegacySpaceFlowFeedBlock,
+  notifySubscribedSpaceFlowSnapshot,
+} from "./space-flow-subscription";
 import { subscribeRunToPullRequest } from "./github-pull-request-subscription";
 import { subscribeRunToWorkflowRun, WorkflowRunUrlInvalid } from "./github-workflow-run-subscription";
 import type { Env } from "./types";
@@ -745,6 +749,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       : undefined;
     const spaceId = actor.run?.spaceId
       ?? (typeof configuredChannel?.spaceId === "string" ? configuredChannel.spaceId : undefined);
+    await deleteLegacySpaceFlowFeedBlock(c.env, {
+      commandId,
+      channelId,
+      actorUserId: ownerUserId,
+    });
     let wokenInstanceIds: string[] = [];
     if (enabled && spaceId) {
       const notified = await notifySubscribedSpaceFlowSnapshot(c.env, {
