@@ -159,7 +159,12 @@ export function buildLiveBlockInvocationDecorations(
           const { segment } = span;
           if (segment.presentationRef === "launch.v1" && segment.boundOrdinal === undefined
             && !segment.launch && !segment.rejection && !segment.reused) {
-            element.dataset.liveStartup = "true";
+            // Reserve the stage width and defer only the auto-filled choices until blur.
+            element.classList.add(
+              "[[data-live-block-focused]_&_.app-mention-invocation-status]:min-w-[8.75em]",
+              "[[data-live-block-focused]_&_.app-mention-invocation-status]:justify-center",
+              "[[data-live-block-focused]_&_.app-summon-fill]:hidden",
+            );
           }
           // Opening/clicking the invocation popover leaves the editor's selection
           // outside the raw mention span so ProseMirror does not collapse the chip.
