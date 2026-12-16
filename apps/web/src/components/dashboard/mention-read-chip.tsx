@@ -546,7 +546,9 @@ function SummonExpression({ mention, filled, fillKey }: {
     cursor = condition.end;
   }
   parts.push(<Fragment key="tail">{slice(cursor, mention.end)}</Fragment>);
-  if (filled.length) parts.push(<JevFilledTagSpans key="jev-filled" tags={filled} fillKey={fillKey} />);
+  if (filled.length) parts.push(
+    <span key="jev-filled" className="app-summon-fill"><JevFilledTagSpans tags={filled} fillKey={fillKey} /></span>,
+  );
   return <>{parts}</>;
 }
 

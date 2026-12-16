@@ -9,6 +9,7 @@ import {
   channelActivityOf,
   lowercaseHex,
   parseAgentStopInvocation,
+  writtenBlockCommands,
   type AgentInvocationQueryPage,
   type ChannelReaction,
   type ChannelSnapshot,
@@ -19,14 +20,33 @@ import { normalizeMessageBodyForDisplay } from "./message-text";
 import { sameValue } from "../../lib/same-value";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
-const bodyHashes = new WeakMap<TimelineItem, string>();
-function bodyHashOf(message: TimelineItem): string {
-  let hash = bodyHashes.get(message);
-  if (hash === undefined) {
-    hash = lowercaseHex(sha256(new TextEncoder().encode(message.body)));
-    bodyHashes.set(message, hash);
-  }
-  return hash;
+interface InvocationRevision {
+  readonly bodyHash: string;
+  readonly editedAt?: string;
+  readonly recalledAt?: string;
+  readonly summonsHash?: string;
+}
+
+const invocationRevisions = new WeakMap<TimelineItem, InvocationRevision>();
+const digest = (text: string) => lowercaseHex(sha256(new TextEncoder().encode(text)));
+
+export function invocationRevisionOf(message: TimelineItem): InvocationRevision {
+  const cached = invocationRevisions.get(message);
+  if (cached) return cached;
+  // Use the same operational ranges as the editor. Include positions, order and
+  // exact spelling so moving, duplicating or editing a summon invalidates it.
+  const commands = !message.recalledAt && /[@＠]/u.test(message.body) ? writtenBlockCommands(message.body) : [];
+  const summons = commands.filter(command => command.kind === "summon");
+  const revision: InvocationRevision = {
+    bodyHash: digest(message.body),
+    editedAt: message.editedAt,
+    recalledAt: message.recalledAt,
+    summonsHash: summons.length
+      ? digest(JSON.stringify(summons.map(({ start, end }) => [start, message.body.slice(start, end)])))
+      : undefined,
+  };
+  invocationRevisions.set(message, revision);
+  return revision;
 }
 
 const stopCommands = new WeakMap<TimelineItem, boolean>();
@@ -67,14 +87,26 @@ export function shareMapValues<K, V>(previous: ReadonlyMap<K, V>, next: Map<K, V
   return unchanged ? (previous as Map<K, V>) : next;
 }
 
-/** Retains every invocation record whose message stayed unchanged while a wider scope loads. */
+/** Preserve confirmed launches during prose autosaves. All version-specific
+ * evidence and actions require an unchanged message while the query loads. */
 export function selectInvocationPlaceholderData(
   previous: AgentInvocationQueryPage | undefined,
-  selected: ReadonlySet<string>,
+  prior: ReadonlyMap<string, InvocationRevision>,
+  current: ReadonlyMap<string, InvocationRevision>,
 ): AgentInvocationQueryPage | undefined {
-  if (!previous || !selected.size) return undefined;
+  if (!previous) return undefined;
+  const selected = new Set<string>();
+  const sameSummons = new Set<string>();
+  for (const [id, after] of current) {
+    const before = prior.get(id);
+    if (!before) continue;
+    if (sameValue(before, after)) selected.add(id);
+    else if (after.summonsHash && before.summonsHash === after.summonsHash) sameSummons.add(id);
+  }
+  const launches = previous.launches.filter((l) => selected.has(l.sourceMessageId) || sameSummons.has(l.sourceMessageId));
+  if (!selected.size && !launches.length) return undefined;
   return {
-    launches: previous.launches.filter((l) => selected.has(l.sourceMessageId)),
+    launches,
     rejections: previous.rejections?.filter((r) => selected.has(r.sourceMessageId)),
     continuations: previous.continuations?.filter((c) => selected.has(c.sourceMessageId)),
     executions: previous.executions?.filter((e) => selected.has(e.sourceMessageId)),
@@ -549,16 +581,16 @@ export function useChannelAgentLaunches(
   const launchSourceMessages = useMemo(() => invocationSourceMessages(timeline, visibleMessageIds), [timeline, visibleMessageIds]);
   const shownMessageIds = useMemo(() => launchSourceMessages.map((m) => m.messageId || m.id), [launchSourceMessages]);
   const shownRevisionKey = useMemo(
-    () => launchSourceMessages.map((m) => [bodyHashOf(m), m.editedAt, m.recalledAt]),
+    () => launchSourceMessages.map(invocationRevisionOf),
     [launchSourceMessages],
   );
-  const askedRef = useRef<{ channelId?: string; ids: string[]; revisions: unknown[][] } | null>(null);
+  const askedRef = useRef<{ channelId?: string; ids: string[]; revisions: InvocationRevision[] } | null>(null);
   const channelId = channel?.id;
   const { ids: sourceMessageIds, revisions: sourceRevisionKey } = useMemo(() => {
     const asked = askedRef.current;
     if (asked && asked.channelId === channelId && shownMessageIds.length > 0) {
-      const askedRevision = new Map(asked.ids.map((id, i) => [id, JSON.stringify(asked.revisions[i])]));
-      if (shownMessageIds.every((id, i) => askedRevision.get(id) === JSON.stringify(shownRevisionKey[i]))) return asked;
+      const askedRevision = new Map(asked.ids.map((id, i) => [id, asked.revisions[i]]));
+      if (shownMessageIds.every((id, i) => sameValue(askedRevision.get(id), shownRevisionKey[i]))) return asked;
     }
     return (askedRef.current = { channelId, ids: shownMessageIds, revisions: shownRevisionKey });
   }, [channelId, shownMessageIds, shownRevisionKey]);
@@ -577,10 +609,13 @@ export function useChannelAgentLaunches(
         return undefined;
       }
       const priorIds = previousQuery.queryKey[3] as readonly string[] | undefined;
-      const priorRevisions = previousQuery.queryKey[4] as readonly unknown[] | undefined;
-      const priorVersions = new Map(priorIds?.map((id, i) => [id, JSON.stringify(priorRevisions?.[i])]));
-      const selected = new Set(sourceMessageIds.filter((id, i) => priorVersions.get(id) === JSON.stringify(sourceRevisionKey[i])));
-      return selectInvocationPlaceholderData(previous, selected);
+      const priorRevisions = previousQuery.queryKey[4] as readonly InvocationRevision[] | undefined;
+      if (!priorIds || !priorRevisions) return undefined;
+      return selectInvocationPlaceholderData(
+        previous,
+        new Map(priorIds.map((id, i) => [id, priorRevisions[i]!])),
+        new Map(sourceMessageIds.map((id, i) => [id, sourceRevisionKey[i]!])),
+      );
     },
     queryFn: ({ signal }) => {
       const freshBundled = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
