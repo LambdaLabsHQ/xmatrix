@@ -841,7 +841,25 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     }));
   };
 
+  // Directly after a chip, provisional pinyin (e.g. "@codexni") can look like
+  // a new address. Map the existing decorations until the IME commits the word.
+  const composingMentions = new Plugin<DecorationSet | null>({
+    state: {
+      init: () => null,
+      apply(tr, mapped, before) {
+        if (!imeGuard.isBusy()) return null;
+        if (decoCache?.doc === before.doc) {
+          const caret = before.selection;
+          mapped = caret.empty && decoCache.invocationSpans.some(span => span.to === caret.from)
+            ? decoCache.set : null;
+        }
+        return mapped?.map(tr.mapping, tr.doc) ?? null;
+      },
+    },
+  });
+
   const buildBasePlugins = (): Plugin[] => [
+    composingMentions,
     createTcbInputGuardPlugin({
       isBusy: isImeBusy,
       onKeyDown: (_view, event) => {
@@ -1285,7 +1303,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       { getBlockFoldStore: () => propsRef.current.blockFoldStore },
     ),
     decorations(state) {
-      const mentions = mentionDecorations(state);
+      const composing = imeGuard.isBusy() && composingMentions.getState(state);
+      const mentions = composing || mentionDecorations(state);
       const comments = commentDecorationsRef.current(state.doc);
       return comments.length > 0 ? mentions.add(state.doc, comments) : mentions;
     },
@@ -1631,7 +1650,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         session.lastUserInputAt = Date.now();
         // The IME owns this DOM range until settlement. Persisting each
         // pre-edit in the parent draft can reset the selection mid-word.
-        if (session.deferComposingDraft(this)) return;
+        if (session.deferComposingDraft(this, composingMentions.getState(nextState) ? before : undefined)) return;
         if (!transaction.getMeta("liveBlockExternal") && !transaction.getMeta("liveBlockSync")) {
           propsRef.current.onUserInputEngaged?.();
         }

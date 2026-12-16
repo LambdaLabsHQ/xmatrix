@@ -1,7 +1,7 @@
 import { test, expect } from "./fixtures";
 import { devices, type Page } from "@playwright/test";
 import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
-  fixtureJson, fixtureRequestBodies, fixtureRequests, installWorkspaceStubs, routeInvocationPush } from "./workspace-fixtures";
+  fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs, releaseFixture, routeInvocationPush } from "./workspace-fixtures";
 
 const messageId = "message-invocations";
 const source = "@codex repo:LambdaLabsHQ/xmatrix review this; @claude repo:LambdaLabsHQ/xmatrix check tests. @auto model:reviewer check coverage.";
@@ -1257,12 +1257,7 @@ test("multi-paragraph split blocks preserve summon highlights and document-absol
   ]);
 });
 
-test("typing @agent in LiveBlockEditor and pressing Enter shows unified live startup/connection status in place", async ({ page }) => {
-  const client = await page.context().newCDPSession(page);
-  await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
-  const softBackspace = () => client.send("Input.dispatchKeyEvent", {
-    type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229, commands: ["DeleteBackward"],
-  });
+async function typeLiveSummon(page: Page, body: string) {
   const push = await routeInvocationPush(page);
   const committedId = "message-live-enter-summon";
   const nowIso = new Date().toISOString();
@@ -1279,7 +1274,7 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
     channelId: E2E_CHANNEL.id,
     sequence: 2,
     entityVersion: 1,
-    body: "修一下状态同步 @codex",
+    body,
     sentAt: nowIso,
     from: E2E_USER_SENDER,
   };
@@ -1295,9 +1290,11 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   await fixtureJson(page, "live-enter-post", "**/api/xmatrix/channels/channel-general/messages", {
     message: committedMessage,
   }, { method: "POST", status: 201 });
-  await fixtureJson(page, "live-enter-patch", `**/api/xmatrix/channels/channel-general/messages/${committedId}`, {
-    message: { ...committedMessage, entityVersion: 2, editedAt: nowIso },
-  }, { method: "PATCH", status: 200 });
+  await fixtureRule(page, {
+    id: "live-enter-patch", method: "PATCH",
+    pattern: `**/api/xmatrix/channels/channel-general/messages/${committedId}`,
+    responder: { kind: "messageEdit", message: { ...committedMessage, entityVersion: 2 } },
+  });
   await fixtureJson(page, "live-enter-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
     launches: [],
     rejections: [],
@@ -1310,7 +1307,81 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   const tailEditor = tailWrap.locator("[data-live-block-editor]");
   await expect(tailEditor).toBeVisible();
   await tailEditor.click();
-  await page.keyboard.type("修一下状态同步 @codex");
+  await page.keyboard.type(body);
+
+  return { push, committedId, nowIso, tailWrap, tailEditor };
+}
+
+for (const spaced of [false, true]) test(`typing after a summon ${spaced ? "with" : "without"} a space keeps IME text still through startup and autosave`, async ({ page }) => {
+  const body = spaced ? "@antigravity model:gemini-4-neon" : "@antigravity";
+  const { push, committedId, nowIso, tailEditor } = await typeLiveSummon(page, body);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  const chip = tailEditor.locator(".app-mention-invocation");
+  await expect(chip).toContainText("Starting");
+  await expect(tailEditor).toHaveAttribute("data-live-block-id", committedId);
+  await page.evaluate(() => document.fonts.ready);
+  const pending = await chip.elementHandle();
+  const client = await page.context().newCDPSession(page);
+  if (spaced) await page.keyboard.press("Space");
+  const compose = (text: string) =>
+    client.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  await compose("ni");
+  const proseStart = () => tailEditor.evaluate(editor => {
+    const node = document.getSelection()!.anchorNode!;
+    const range = document.createRange();
+    range.setStart(node, node.textContent!.indexOf("ni"));
+    range.collapse(true);
+    const rect = range.getBoundingClientRect();
+    const block = editor.getBoundingClientRect();
+    return [rect.left - block.left, rect.top - block.top];
+  });
+  const origin = await proseStart();
+  expect(await pending!.evaluate(node => node.isConnected)).toBe(true);
+
+  const pattern = "**/api/xmatrix/channels/channel-general/agent-launches/query";
+  const started = {
+    ...boundAntigravityLaunch("launch:typing", committedId, nowIso), sourceMention: body,
+    routingDecision: { source: "jev", machine: { id: "m-idle", name: "build-idle" }, rows: [] },
+  };
+  await fixtureJson(page, "connecting", pattern, {
+    launches: [{ ...started, firstReplyAt: undefined, activity: codex.activity }],
+  });
+  await push();
+  await expect(chip).toContainText("Connecting");
+  await expect(chip).toHaveAccessibleName(/machine:build-idle/);
+  await compose("nihao");
+  expect(await proseStart()).toEqual(origin);
+  await fixtureJson(page, "started", pattern, { launches: [started] });
+  await push();
+  await expect(chip).toContainText("Started");
+  expect(await proseStart()).toEqual(origin);
+
+  // Keep the refresh open so even a one-frame regression to Starting is observable.
+  await fixtureRule(page, { id: "saving-prose", pattern, responder: { kind: "deferred", json: { launches: [started] } } });
+  const settled = await chip.elementHandle();
+  await client.send("Input.insertText", { text: "你好" });
+  await page.keyboard.type("后续文字");
+  await expect.poll(async () => (await fixtureRequests(page, "saving-prose")).length).toBeGreaterThan(0);
+  await expect(chip).toContainText("Started");
+  expect(await settled!.evaluate(node => node.isConnected)).toBe(true);
+  await releaseFixture(page, "saving-prose");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "live-enter-patch")).at(-1))
+    .toMatchObject({ body: `${body}${spaced ? " " : ""}你好后续文字` });
+  await expect(tailEditor).toBeFocused();
+  if (spaced) await expect(chip.getByText("model:gemini-4-neon")).toBeVisible();
+  await expect(chip.getByText("machine:build-idle")).toBeHidden();
+  await tailEditor.blur();
+  await expect(page.getByText("machine:build-idle").first()).toBeVisible();
+});
+
+test("typing @agent in LiveBlockEditor and pressing Enter shows unified live startup/connection status in place", async ({ page }) => {
+  const client = await page.context().newCDPSession(page);
+  await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
+  const softBackspace = () => client.send("Input.dispatchKeyEvent", {
+    type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229, commands: ["DeleteBackward"],
+  });
+  const { push, committedId, nowIso, tailWrap, tailEditor } = await typeLiveSummon(page, "修一下状态同步 @codex");
 
   // Dismiss autocomplete menu if open so Enter lands the typed @codex command.
   await page.keyboard.press("Escape");

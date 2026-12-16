@@ -11,6 +11,7 @@ const {
   groupBySourceMessageId,
   hasNonTailRowStructureChange,
   heldScope,
+  invocationRevisionOf,
   MAX_VISIBLE_INVOCATION_SCOPE_IDS,
   reactionReactorsSummary,
   resolveNextFirstItemIndex,
@@ -145,13 +146,35 @@ test("Law 7: selectInvocationPlaceholderData preserves launchChoices, asks, and 
     asks: [...kept.asks, { messageId: "m2", canAsk: true }],
     nextCursor: "cursor-1",
   };
-  assert.equal(selectInvocationPlaceholderData(previous, new Set()), undefined);
-  assert.equal(selectInvocationPlaceholderData(undefined, new Set(["m1"])), undefined);
+  const selected = new Map([["m1", invocationRevisionOf({ body: "@codex" })]]);
+  assert.equal(selectInvocationPlaceholderData(previous, selected, new Map()), undefined);
+  assert.equal(selectInvocationPlaceholderData(undefined, selected, selected), undefined);
 
-  assert.deepEqual(selectInvocationPlaceholderData(previous, new Set(["m1"])), {
+  assert.deepEqual(selectInvocationPlaceholderData(previous, selected, selected), {
     ...kept,
     nextCursor: null,
   });
+});
+
+test("prose autosaves preserve launches only while the exact operational summons are unchanged", () => {
+  const revision = (body, recalledAt) => new Map([["m1", invocationRevisionOf({ body, recalledAt })]]);
+  const address = "@antigravity model:Demo";
+  const prior = revision(address);
+  const launch = { launchId: "l1", sourceMessageId: "m1", sourceMention: address };
+  const previous = {
+    launches: [launch],
+    executions: [{ id: "old-turn", sourceMessageId: "m1" }],
+    asks: [{ messageId: "m1", canAsk: true }],
+  };
+  const edit = (body, recalledAt) => selectInvocationPlaceholderData(previous, prior, revision(body, recalledAt));
+  const pending = edit(address + " 你好");
+  assert.deepEqual(pending.launches, [launch]);
+  assert.deepEqual(pending.executions, []);
+  assert.deepEqual(pending.asks, []);
+  assert.equal(edit(address, "2026-12-16T00:00:00Z"), undefined);
+  for (const body of ["@antigravity model:demo", "@codex", "hello", "`" + address + "`", address + " " + address]) {
+    assert.equal(edit(body), undefined, body);
+  }
 });
 
 test("Law 8: shareMapValues preserves identical map and per-key references across refreshes", () => {

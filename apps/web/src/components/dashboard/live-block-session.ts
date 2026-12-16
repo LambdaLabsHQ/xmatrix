@@ -3,7 +3,7 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { liveInsertAcceptsDraftChange, liveInsertCommitResolvedAction, liveInsertPostCommitAction, liveInsertUnmountFlushAction, liveMediaShouldClearEditorBuffer } from "@xmatrix/core-mbt";
 import { channelPresenceInstances, isAutoSummonCandidateBody, landedCommandProjection, resolveBlockFlushPlan, shouldBufferCollaborationDeclarationEdit, type LiveBlockDraftInput, type ChannelAttachment } from "@xmatrix/protocol";
-import { Selection, TextSelection } from "prosemirror-state";
+import { Selection, TextSelection, type EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
 import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
@@ -457,8 +457,14 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   }
 
   let composingDraft = false;
-  const deferComposingDraft = (activeView: EditorView) => {
-    if (!propsRef.current.stagedLeadMarkdown || !isImeBusy(activeView)) return false;
+  const deferComposingDraft = (activeView: EditorView, beforeMentionInput?: EditorState) => {
+    if ((!propsRef.current.stagedLeadMarkdown && !beforeMentionInput) || !isImeBusy(activeView)) return false;
+    // The portal and its mapped widget must read the same pre-composition
+    // declaration. Keep one undo point for the whole local word.
+    if (beforeMentionInput && !composingDraft && !crdtAttached) {
+      const { doc, selection } = beforeMentionInput;
+      history.record({ doc, from: selection.from, to: selection.to });
+    }
     composingDraft = true;
     return true;
   };
@@ -470,6 +476,8 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     if (isImeBusy(activeView)) return;
     if (composingDraft) {
       composingDraft = false;
+      // Reparse even when a cancelled composition left the same React inputs.
+      activeView.setProps({});
       const confirmed = currentMarkdown(activeView);
       if (confirmed.trim()) propsRef.current.onUserInputEngaged?.();
       setDraftText(confirmed);

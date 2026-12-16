@@ -564,6 +564,15 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 :is(.page-document, .app-live-block-editor) .page-reference-source,
 :is(.page-document, .app-live-block-editor) code:has(> .page-reference-source:only-child) { display: none; }
 
+/* While typing after a new summon, reserve room for the startup stages.
+   Automatic choices remain in the inspector and expand inline on blur.
+   Written conditions always stay in the line. */
+[data-live-block-focused] [data-live-startup] .app-mention-invocation-status {
+  min-inline-size: 8.75em;
+  justify-content: center;
+}
+[data-live-block-focused] [data-live-startup] .app-summon-fill { display: none; }
+
 /* An `@` that called a live Instance: one chip, its face with whether it is free, its name, and the conversation it
    was called in, quieter than the name. */
 .xmatrix-app .app-mention-chip-status {
