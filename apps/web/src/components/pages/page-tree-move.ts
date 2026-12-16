@@ -1,3 +1,4 @@
+import { pagePath, visibleParent } from "@/lib/pages/page-path";
 import { pagePositionBetween } from "@xmatrix/protocol";
 
 /** A page the tree can place. `parentPageId` is the stored parent; a parent the reader cannot open is treated as none. */
@@ -20,27 +21,12 @@ export interface PageDrop {
 
 export type PageDropEdge = "above" | "below";
 
-function visibleParent(page: PagePlaceInput, known: ReadonlySet<string>): string | null {
-  return page.parentPageId && known.has(page.parentPageId) ? page.parentPageId : null;
-}
-
 function byPosition(a: PagePlaceInput, b: PagePlaceInput): number {
   return a.position < b.position ? -1 : a.position > b.position ? 1 : a.pageId.localeCompare(b.pageId);
 }
 
-function siblingsOf(pages: readonly PagePlaceInput[], parent: string | null, known: ReadonlySet<string>): PagePlaceInput[] {
+function siblingsOf(pages: readonly PagePlaceInput[], parent: string | null, known: { has(id: string): boolean }): PagePlaceInput[] {
   return pages.filter((page) => visibleParent(page, known) === parent).sort(byPosition);
-}
-
-/** Whether `pageId` is `ancestorId` or sits under it, as far as this reader can see. */
-function isWithin(byId: ReadonlyMap<string, PagePlaceInput>, known: ReadonlySet<string>, ancestorId: string, pageId: string): boolean {
-  let current: string | null = pageId;
-  for (let depth = 0; current && depth < 64; depth++) {
-    if (current === ancestorId) return true;
-    const parent: string | null = byId.get(current)?.parentPageId ?? null;
-    current = parent && known.has(parent) ? parent : null;
-  }
-  return false;
 }
 
 /**
@@ -55,12 +41,10 @@ export function pageDropAt(pages: readonly PagePlaceInput[], draggedId: string, 
   const dragged = byId.get(draggedId);
   const target = byId.get(targetId);
   if (!dragged?.canEdit || !target) return null;
-  const known = new Set(byId.keys());
-  if (isWithin(byId, known, draggedId, targetId)) return null;
-  const parent = visibleParent(target, known);
+  if (pagePath(byId, targetId).some(page => page.pageId === draggedId)) return null;
+  const parent = visibleParent(target, byId);
   if (parent && !byId.get(parent)?.canEdit) return null;
-  if (parent && isWithin(byId, known, draggedId, parent)) return null;
-  const siblings = siblingsOf(pages, parent, known);
+  const siblings = siblingsOf(pages, parent, byId);
   const targetIndex = siblings.findIndex((page) => page.pageId === targetId);
   const draggedIndex = siblings.findIndex((page) => page.pageId === draggedId);
   if (targetIndex < 0) return null;

@@ -1106,6 +1106,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     openPage(pageId);
     receiver?.deliver(target);
   });
+  const [treeReveal, setTreeReveal] = useState<{ spaceId: string | null; pageId: string } | null>(null);
+  const showInTree = useStableCallback((pageId: string) => {
+    setTreeReveal({ spaceId: currentSpaceId, pageId });
+    if (isMobileViewport) closePage();
+  });
+  useEffect(() => {
+    if (treeReveal && (view !== "pages" || treeReveal.spaceId !== currentSpaceId
+      || (selectedPageId && selectedPageId !== treeReveal.pageId))) setTreeReveal(null);
+  }, [currentSpaceId, selectedPageId, treeReveal, view]);
   const openPageFromMemoryList = useStableCallback(
     (pageId: string, options?: { readonly fromRecent?: boolean; readonly headRevision?: number }) => {
       if (isVirtualPageId(pageId)) {
@@ -4043,7 +4052,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // first visit, not at startup, so its document prefetch runs only for someone
   // who opens Pages.
   const pagesDockPane = dockTabMounted("pages") ? (
-    <PageTreePanel spaceId={currentSpaceId} token={token ?? ""} selectedPageId={null}
+    <PageTreePanel spaceId={currentSpaceId} token={token ?? ""} selectedPageId={treeReveal?.pageId ?? null}
+      reveal={treeReveal}
       onSelectPage={openPageFromMemoryList} channels={spaceChannels}
       selectedChannelId={view === "messages" ? selectedChannelId : null}
       onOpenDreamFlow={() => void openSpaceDreamFlow()}
@@ -4056,6 +4066,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pagesViewSurface = (
     <LiveWorkControlsContext.Provider value={liveWorkControls}>
     <LazyPagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId}
+      onShowInTree={showInTree}
       onOpenDreamFlow={() => void openSpaceDreamFlow()}
       onStartFlow={canCreateChannel ? startNewConversation : undefined}
       overview={{ channels: spaceChannels, systemStatus: overviewSystem, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
@@ -4304,6 +4315,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                       embedded
                       hideOverview
                       active={view === "pages"}
+                      reveal={treeReveal}
                       spaceId={currentSpaceId}
                       token={token ?? ""}
                       selectedPageId={selectedPageId}

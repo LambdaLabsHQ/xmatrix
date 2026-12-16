@@ -41,3 +41,9 @@ test("buildPageBreadcrumbs walks ancestors from root to parent and guards agains
     ["b"],
   );
 });
+
+test("a deep page's breadcrumbs start at its visible root, even with an unreadable parent above it", () => {
+  const deep = Array.from({ length: 17 }, (_, i) => page(String(i), i ? String(i - 1) : "hidden", "Notes"));
+  assert.deepEqual(buildPageBreadcrumbs("16", deep).map(item => item.pageId),
+    deep.slice(0, -1).map(item => item.pageId));
+});
