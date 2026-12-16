@@ -76,6 +76,8 @@ export interface LocalHumanCursorMeasuredCaret {
   readonly top: number;
   readonly bottom: number;
   readonly lineHeight: number;
+  /** A collapsed caret at the end of an unshared, single-line paragraph. */
+  readonly clearLineEnd: boolean;
   readonly horizontalClip?: LocalHumanCursorHorizontalClip | null;
 }
 
@@ -388,6 +390,11 @@ export function useLocalHumanCursorController(params: {
       }
       const pillEl = pillRef.current;
       if (pillEl) {
+        // Keep measuring the actual name while hidden. A display:none flag
+        // would oscillate between its fallback and measured widths near the edge.
+        const fits = useCustomBar && caretBox.clearLineEnd && layout.placement === "above"
+          && layout.pillLeft >= caretLeft + 2 && measuredPillWidth > 0;
+        pillEl.style.visibility = fits ? "visible" : "hidden";
         if (lastPillTransition !== transitionValue) {
           if (transitionValue === "none") pillEl.style.removeProperty("--cursor-glide");
           else pillEl.style.setProperty("--cursor-glide", transitionValue);
@@ -704,11 +711,17 @@ export function LocalHumanEditorCursor({
             : null;
           const { node } = view.domAtPos(view.state.selection.head);
           const line = node instanceof Element ? node : node.parentElement ?? view.dom;
+          const lineHeight = parseFloat(getComputedStyle(line).lineHeight);
+          const { empty, $head } = view.state.selection;
+          const block = line.closest("p, h1, h2, h3, h4, h5, h6");
           return {
             left: caretBox.left,
             top: caretBox.top,
             bottom: caretBox.bottom,
-            lineHeight: parseFloat(getComputedStyle(line).lineHeight),
+            lineHeight,
+            clearLineEnd: empty && $head.parentOffset === $head.parent.content.size
+              && !!block && block.getBoundingClientRect().height <= lineHeight * scale + 1
+              && !block.querySelector("[data-working-cursor-caret]"),
             horizontalClip,
           };
         },

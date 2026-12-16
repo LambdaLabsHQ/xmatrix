@@ -238,7 +238,9 @@ function measureBlockCursorAnchorX(
       ?? caretEl.closest<HTMLElement>(".app-message-row")
       ?? blockEl;
   if (!hostRow) return undefined;
-  const flagEl = caretEl.querySelector<HTMLElement>('[data-working-cursor-flag="true"]') ?? caretEl;
+  // A margin avatar shares a fixed X with unrelated rows. Use its actual
+  // insertion point when packing the full-size labels at the viewport edge.
+  const flagEl = caretEl.querySelector<HTMLElement>('[data-working-cursor-flag="true"]:not([data-margin-avatar])') ?? caretEl;
   const flagRect = flagEl === caretEl && caretRect ? caretRect : flagEl.getBoundingClientRect();
   if (flagRect.width === 0 && flagRect.height === 0) return undefined;
   let contentLeft = contentLeftByRow.get(hostRow);

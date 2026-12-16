@@ -125,7 +125,7 @@ for (const width of [390, 1360]) {
       const space = workingAgentsSpace(2, "crowded-bounds", { focusedInstances: 2 });
       const first = space.agents[0]!.instances[0]!;
       const second = space.agents[1]!.instances[0]!;
-      const hostBody = "保留沿河的步道，在桥下集合，沿着河往东走，下一站是旧书店。";
+      const hostBody = "保留沿河的步道，在桥下集合。";
       const quote = "沿河的步道";
       const quoteStart = hostBody.indexOf(quote);
       const quoteEnd = quoteStart + quote.length;
@@ -274,3 +274,70 @@ for (const width of [390, 1360]) {
     });
   });
 }
+
+test.describe("Desktop editing with a collaborator", () => {
+  test.use({ viewport: { width: 1150, height: 780 }, isMobile: false, hasTouch: false });
+
+  test("wrapped text stays clickable and editable underneath a long tool status", async ({ page }) => {
+    const space = workingAgentsSpace(2, "wrapped", { focusedInstances: 2 });
+    const actor = space.agents[0]!.instances[0]!;
+    const body = "镜头缩放和双手分开，靠近时会改变取景。".repeat(4);
+    const history = channelHistory(3, "wrap", row => row === 2 ? body : `段落${row}`);
+    const send = await openWorkingAgentsSpace(page, space, history, "段落3");
+    await conversationOpened(page);
+    const row = page.locator('[id="message:wrap-2"]');
+    const flags = row.locator("[data-working-cursor-flag]");
+    const flag = flags.filter({ hasText: actor.label });
+    await expect(page.locator("[data-working-cursor-flag]").first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const detail = "正在核对镜头缩放位置和双手间距的详细变化";
+    send({
+      type: "working_presence", channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: actor.id, name: actor.label },
+        blockId: "wrap-2", verb: "tool", object: detail.repeat(3), since: Date.now(),
+      },
+    });
+    await expect(flag).toContainText(detail);
+    await expect(row.locator("[data-working-cursor-caret]")).toHaveCSS("transform", "none");
+    const paragraph = row.locator("p").first();
+    const point = await paragraph.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el.firstChild!);
+      const lines = range.getClientRects();
+      const last = lines[lines.length - 1]!;
+      return { lines: lines.length, x: last.right - 48, y: last.top + 2 };
+    });
+    expect(point.lines).toBeGreaterThan(1);
+    const clearOfText = () => flag.evaluate(el => {
+      const prose = el.closest("p")!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return box.left >= prose.right && box.right <= window.innerWidth;
+    });
+    await expect.poll(clearOfText).toBe(true);
+    await page.mouse.click(point.x, point.y);
+    await expect(row.locator('[data-live-block-editor="edit"]')).toBeFocused();
+    await expect(page.getByTestId("cursor-instance-popover")).toHaveCount(0);
+    await expect(row.locator("[data-local-human-cursor-bar]")).toBeVisible();
+    await expect(row.locator("[data-local-human-cursor-flag]")).toBeHidden();
+    await page.keyboard.insertText("调整");
+    await expect(paragraph).toContainText("调整");
+    await expect.poll(clearOfText).toBe(true);
+
+    const peer = space.agents[1]!.instances[0]!;
+    send({
+      type: "working_presence", channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: peer.id, name: peer.label },
+        blockId: "wrap-2", verb: "thinking", since: Date.now(),
+      },
+    });
+    await expect(flags).toHaveCount(2);
+    await expect.poll(() => flags.evaluateAll(els => {
+      const [a, b] = els.map(el => el.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      return !!a && !!b && Math.abs(a.left - b.left) < 1 && b.top >= a.bottom;
+    })).toBe(true);
+    await flag.click();
+    await expect(page.getByTestId("cursor-instance-popover")).toBeVisible();
+  });
+});
