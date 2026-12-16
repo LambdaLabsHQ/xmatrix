@@ -12,7 +12,12 @@ import type {
 } from "@xmatrix/protocol";
 import type { Env } from "./types";
 import { postgresMessageSearch } from "./postgres-message-authority";
-import { getRelayRuntime, requestErrorResponse, requireAuth } from "./index-shared";
+import {
+  getRelayRuntime,
+  requestErrorResponse,
+  requireAuth,
+  requireSignedAuthWithRevocation,
+} from "./index-shared";
 import { channelCatalogPage, resolveChannelCatalog } from "./spaces";
 import { readAttentionSnapshotForUser } from "./channel-catalog-read";
 import {
@@ -31,6 +36,7 @@ import type {
  */
 export interface ChannelCatalogPagingBoundary {
   requireAuth: typeof requireAuth;
+  requireSignedAuthWithRevocation?: typeof requireSignedAuthWithRevocation;
   getRelayRuntime: typeof getRelayRuntime;
   requestErrorResponse: typeof requestErrorResponse;
   channelCatalogPage: typeof channelCatalogPage;
@@ -40,6 +46,7 @@ export interface ChannelCatalogPagingBoundary {
 
 const hubBoundary: ChannelCatalogPagingBoundary = {
   requireAuth,
+  requireSignedAuthWithRevocation,
   getRelayRuntime,
   requestErrorResponse,
   channelCatalogPage,
@@ -63,18 +70,21 @@ interface BoundChannelCatalogCursor {
 
 type PagingRouteContext = Context<{ Bindings: Env }>;
 type PagingAuthorization =
-  | { ok: true; userId: string }
+  | { ok: true; userId: string; assertNotRevoked: () => Promise<void> }
   | { ok: false; response: Response };
 
 async function authorizePagingRequest(
   c: PagingRouteContext,
   boundary: ChannelCatalogPagingBoundary,
 ): Promise<PagingAuthorization> {
-  const authUser = await boundary.requireAuth(c.req.raw, c.env);
-  if (authUser.agentRun) {
+  const auth = boundary.requireSignedAuthWithRevocation
+    ? await boundary.requireSignedAuthWithRevocation(c.req.raw, c.env)
+    : { user: await boundary.requireAuth(c.req.raw, c.env), assertNotRevoked: async () => {} };
+  if (auth.user.agentRun) {
+    await auth.assertNotRevoked();
     return { ok: false, response: c.json({ error: "Human session required" }, 403) };
   }
-  return { ok: true, userId: authUser.id };
+  return { ok: true, userId: auth.user.id, assertNotRevoked: auth.assertNotRevoked };
 }
 
 function encodeChannelCatalogCursor(value: BoundChannelCatalogCursor): string {
@@ -197,7 +207,16 @@ export function registerChannelCatalogPagingRoutes(
   const authorized = async (c: PagingRouteContext, work: (userId: string) => Promise<Response>) => {
     try {
       const authorization = await authorizePagingRequest(c, boundary);
-      return authorization.ok ? await work(authorization.userId) : authorization.response;
+      if (!authorization.ok) return authorization.response;
+      let response: Response;
+      try {
+        response = await work(authorization.userId);
+      } catch (workError) {
+        await authorization.assertNotRevoked();
+        throw workError;
+      }
+      await authorization.assertNotRevoked();
+      return response;
     } catch (error) {
       return boundary.requestErrorResponse(c, error);
     }
