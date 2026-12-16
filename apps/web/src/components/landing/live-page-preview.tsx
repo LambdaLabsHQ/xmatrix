@@ -16,6 +16,7 @@ import { PageEditor, type PageEditorSession } from "@/components/pages/page-edit
 import { PageHeader } from "@/components/pages/page-header";
 import { editPageMarkdown } from "@/lib/pages/page-markdown-edit";
 import { pageMentions, type PageReferenceTargets } from "@/components/pages/page-reference-chips";
+import { caretAfterInFragment } from "./live-page-preview-caret";
 
 /* The real Memory Page surface (DocumentSurface + PageHeader + PageEditor +
    MobileCursorRail), bound to a local Yjs document: a person and three Agents
@@ -130,36 +131,8 @@ function createStage() {
   };
   let slots = { ...START };
 
-  const caretAfter = (text: string, sectionHeading?: string): unknown => {
-    const walk = (type: Y.XmlFragment | Y.XmlElement): Y.XmlText | null => {
-      for (const child of type.toArray()) {
-        if (child instanceof Y.XmlText && child.toString().includes(text)) return child;
-        if (child instanceof Y.XmlElement) { const found = walk(child); if (found) return found; }
-      }
-      return null;
-    };
-    const root = writing.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
-    let node: Y.XmlText | null = null;
-    if (sectionHeading) {
-      let inSection = false;
-      for (const child of root.toArray()) {
-        if (child instanceof Y.XmlElement && child.nodeName === "heading") {
-          const headingText = child.toString().replace(/<[^>]+>/gu, "");
-          if (inSection) break;
-          if (headingText.includes(sectionHeading)) inSection = true;
-          continue;
-        }
-        if (inSection && child instanceof Y.XmlElement) {
-          const found = walk(child);
-          if (found) { node = found; break; }
-        }
-      }
-    }
-    node ??= walk(root);
-    if (!node) return null;
-    const at = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(node, node.toString().lastIndexOf(text) + text.length));
-    return { anchor: at, head: at };
-  };
+  const caretAfter = (text: string, sectionHeading?: string): unknown =>
+    caretAfterInFragment(writing.getXmlFragment(PAGE_DOCUMENT_FRAGMENT), text, sectionHeading);
   const say = (writer: Writer, activity: string, caret: string, block = writer.block) => {
     const own = presence.get(writer.id)!;
     own.setLocalState({
