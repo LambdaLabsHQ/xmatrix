@@ -824,3 +824,95 @@ jobs:
           APPLE_SUBSCRIPTIONS_CONFIG: ${{ secrets.APPLE_SUBSCRIPTIONS_CONFIG }}
           APPLE_SMOKE_TRANSACTION_ID: ${{ vars.APPLE_SANDBOX_SMOKE_TRANSACTION_ID }}
         run: pnpm --dir packages/hub run apple:smoke
+
+  # Build on the validated stable Web source. Only the separate submission
+  # job can request a Google identity, after the deployment receipt exists.
+  chrome-package:
+    needs: [preflight]
+    if: >-
+      needs.preflight.outputs.channel == 'stable' &&
+      contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
+      vars.CHROME_STORE_PUBLISHER_ID != ''
+    runs-on: *release_runner
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.archive.outputs.artifact }}
+      sha256: ${{ steps.archive.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.deploy_sha }}
+          persist-credentials: false
+      - *restore_release_checkout
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/chrome-extension... @xmatrix/web..."
+      - name: Build the store package with the stamped release version
+        run: |
+          pnpm --filter @xmatrix/protocol build
+          pnpm --filter @xmatrix/chrome-extension package
+      - name: Archive the extension with manifest.json at the root
+        id: archive
+        working-directory: dist/chrome-extension
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+          with ZipFile('../chrome-store.zip', 'w') as archive:
+              for file in sorted(Path('.').rglob('*')):
+                  if file.is_symlink():
+                      raise ValueError('Unexpected symlink in Chrome package')
+                  if file.is_file():
+                      archive.writestr(ZipInfo(file.as_posix()), file.read_bytes(), ZIP_DEFLATED)
+          PY
+          echo "sha256=$(sha256sum ../chrome-store.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "artifact=chrome-store-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.archive.outputs.artifact }}
+          path: dist/chrome-store.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  chrome-store:
+    needs: [preflight, chrome-package, deployment-receipt]
+    if: >-
+      !cancelled() && needs.preflight.outputs.channel == 'stable' &&
+      needs.chrome-package.result == 'success' && needs.deployment-receipt.result == 'success'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.deploy_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.chrome-package.outputs.artifact }}
+          path: ${{ runner.temp }}/chrome-store
+      - name: Obtain a short-lived Chrome Web Store token
+        id: store
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.CHROME_STORE_PROVIDER }}
+          service_account: ${{ vars.CHROME_STORE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 600s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Submit for review and verify the exact Chrome version
+        env:
+          CHROME_STORE_TOKEN: ${{ steps.store.outputs.access_token }}
+          CHROME_STORE_PUBLISHER_ID: ${{ vars.CHROME_STORE_PUBLISHER_ID }}
+          CHROME_STORE_SHA256: ${{ needs.chrome-package.outputs.sha256 }}
+        run: node scripts/chrome-store.mjs "$RUNNER_TEMP/chrome-store/chrome-store.zip"
