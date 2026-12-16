@@ -323,3 +323,61 @@ test("catalog page registers timed-out and authority-failed presence reads with 
   rejectFetch(new Error("Network connection lost."));
   await Promise.all(waited);
 });
+
+test("catalog page and resolve overlap account revocation with DB work and still fail closed when revoked", async () => {
+  reset({});
+  const order = [];
+  let releaseRevocation;
+  let revokeError = null;
+  const overlapApp = new Hono();
+  registerChannelCatalogPagingRoutes(overlapApp, {
+    ...boundary,
+    requireSignedAuthWithRevocation: async () => ({
+      user: { id: "viewer" },
+      assertNotRevoked: () => new Promise((resolve, reject) => {
+        order.push("await-revocation");
+        releaseRevocation = () => (revokeError ? reject(revokeError) : resolve());
+      }),
+    }),
+    channelCatalogPage: async () => {
+      order.push("catalog-db-started");
+      return {
+        protocolVersion: 1,
+        catalogRevision: 1,
+        nextCursor: null,
+        counts: null,
+        openChannelHumanMemberIdsBySpace: {},
+        rows: [{ channel: OPEN_CHANNEL, ownActivityAt: "2026-12-16T00:00:00.000Z" }],
+      };
+    },
+    requestErrorResponse: (c, error) => c.json({ error: error.message }, error.status || 401),
+  });
+
+  const pending = overlapApp.request(
+    "https://hub.test/api/channels/page?spaceId=space-1&view=flat&filter=all&includeCounts=false",
+    {},
+    {},
+  );
+  // Wait a microtask turn so the DB read and revocation await both enter.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(
+    order,
+    ["catalog-db-started", "await-revocation"],
+    "catalog DB read must start before revocation settles (parallel overlap)",
+  );
+  releaseRevocation();
+  assert.equal((await pending).status, 200);
+
+  // Revoked token must still fail closed with 401 before returning any catalog rows.
+  order.length = 0;
+  revokeError = Object.assign(new Error("Revoked"), { status: 401 });
+  const revokedPending = overlapApp.request(
+    "https://hub.test/api/channels/page?spaceId=space-1&view=flat&filter=all&includeCounts=false",
+    {},
+    {},
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  releaseRevocation();
+  const revokedResponse = await revokedPending;
+  assert.equal(revokedResponse.status, 401);
+});

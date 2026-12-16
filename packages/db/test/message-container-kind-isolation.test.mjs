@@ -43,6 +43,7 @@ const channelScopedMessageAuthorities = [
   "message-control.ts",
   "message-document-patch.ts",
   "message-edited-since.ts",
+  "message-history-query.ts",
   "message-invocation-selections.ts",
   "message-move.ts",
   "message-work-target.ts",

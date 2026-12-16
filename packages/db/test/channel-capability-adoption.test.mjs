@@ -6,6 +6,9 @@ const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url)
 
 const migratedAuthorities = [
   "message-control.ts",
+  // Single-channel history query builder extracted from message-control.ts;
+  // enforces `channelCapabilityCte("message_content_read")` and `channelCapabilityPredicate`.
+  "message-history-query.ts",
   // Batch tail prefetcher enforces shared `catalogReadChannelPredicateFromContext`
   // (= identical policy to `message_content_read`) per Channel fail-closed.
   "message-batch-tails.ts",

@@ -290,6 +290,7 @@ async function encodeSqlMessageRow({ channelId, messageId, seq, body, metadata }
     sender_snapshot_digest: prepared.senderSnapshotDigest,
     record_digest: prepared.recordDigest,
     record_encoded_bytes: prepared.recordEncodedBytes,
+    preview_json: { bodyPreview: body.slice(0, 200), senderSnapshot: { label: "Assistant" } },
     history_authorized: true,
     acknowledged_sequence: 0,
     content_revision: 1,
@@ -322,33 +323,86 @@ function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map(), emptyMemo
         plan_class: "standard", fencing_token: "fence-1", target_shard_id: null, updated_at: "2026-12-14T14:00:00.000Z",
       }];
     }
-    if (q.name === "message_history_position_tail_v3" || q.name === "message_history_position_before_pair_v3") {
+    if (
+      q.name === "message_history_position_tail_v3"
+      || q.name === "message_history_position_before_pair_v3"
+      || q.name === "message_history_position_tail_v3_fold_v4"
+      || q.name === "message_history_position_before_pair_v3_fold_v4"
+    ) {
       const channelId = q.values[1];
+      const baseLimit = q.values[4];
       const limitPlusOne = q.values[5];
-      historyQueries.push({ name: q.name, channelId, limit: limitPlusOne - 1 });
+      const isFoldQuery = q.name.endsWith("_fold_v4");
+      const expandCap = isFoldQuery ? q.values[q.values.length - 2] : baseLimit;
+      historyQueries.push({ name: q.name, channelId, limit: baseLimit, ...(isFoldQuery ? { expandCap } : {}) });
       const all = rowsByChannel.get(channelId) ?? [];
-      const filtered = q.name === "message_history_position_before_pair_v3"
+      const filtered = q.name.startsWith("message_history_position_before_pair")
         ? all.filter((r) => r.position < q.values[7] || (r.position === q.values[7] && r.message_id < q.values[8]))
         : all;
       const headSeq = all.at(-1)?.timeline_sequence ?? 0;
-      const desc = filtered.slice().reverse().slice(0, limitPlusOne);
-      return desc.map((r) => ({ ...r, history_head_sequence: headSeq }));
+      const baseDesc = filtered.slice().reverse().slice(0, limitPlusOne);
+      const foldableRow = (r) => {
+        const preview = r.preview_json?.bodyPreview ?? "";
+        return !["xmatrix.message.text", "text", "message"].includes(r.message_kind)
+          || r.author_kind === "app"
+          || r.preview_json === undefined
+          || r.preview_json === null
+          || /^@[a-zA-Z][a-zA-Z0-9_-]*:[a-zA-Z]/u.test(String(preview).trimStart());
+      };
+      const shouldExpand = isFoldQuery && baseDesc.length > baseLimit && baseDesc.some(foldableRow);
+      const desc = shouldExpand ? filtered.slice().reverse().slice(0, expandCap + 1) : baseDesc;
+      return desc.map((r) => ({ ...r, history_head_sequence: headSeq, fold_expanded: shouldExpand }));
     }
-    if (q.name === "message_history_batch_tails_v2") {
+    if (q.name === "message_history_batch_tails_v3") {
       const requestedIds = q.values[3];
       const perChannelLimit = q.values[4];
-      batchQueries.push({ channelIds: [...requestedIds], limit: perChannelLimit });
+      const expandLimit = q.values[5];
+      const perChannelMaxBytes = q.values[6];
+      batchQueries.push({
+        channelIds: [...requestedIds],
+        limit: perChannelLimit,
+        expandLimit,
+        perChannelMaxBytes,
+        totalMaxBytes: q.values[7],
+      });
       return [{
         principal_authorized: true,
         tails: requestedIds.map((cid) => {
           const all = rowsByChannel.get(cid) ?? [];
+          const base = all.slice(-(perChannelLimit + 1));
+          const baseBytes = base.reduce((sum, r) => sum + Number(r.record_encoded_bytes || 1024), 0);
+          const hasFoldable = base.some((r) => {
+            const preview = r.preview_json?.bodyPreview ?? "";
+            return !["xmatrix.message.text", "text", "message"].includes(r.message_kind)
+              || r.author_kind === "app"
+              || r.preview_json === undefined
+              || r.preview_json === null
+              || /^@[a-zA-Z][a-zA-Z0-9_-]*:[a-zA-Z]/u.test(String(preview).trimStart());
+          });
+          const shouldExpand = expandLimit > perChannelLimit && base.length > perChannelLimit
+            && baseBytes < perChannelMaxBytes && hasFoldable;
+          const effLimit = shouldExpand ? expandLimit : perChannelLimit;
+          const fetched = shouldExpand ? all.slice(-(expandLimit + 1)) : base;
+          const newestFirst = fetched.slice().reverse().slice(0, effLimit);
+          const kept = [];
+          let chBytes = 0;
+          for (const row of newestFirst) {
+            const rowBytes = Math.max(Number(row.record_encoded_bytes || 1024), 512);
+            if (kept.length > 0 && chBytes + rowBytes > perChannelMaxBytes) break;
+            kept.push(row);
+            chBytes += rowBytes;
+          }
+          kept.reverse();
           return {
             channel_id: cid,
             content_revision: 1,
             history_head_sequence: all.at(-1)?.timeline_sequence ?? 0,
             has_page_edits: pageEditsByChannel.get(cid),
             empty_memory_context: emptyMemory.get(cid),
-            raw_rows: all.slice(-(perChannelLimit + 1)),
+            fold_expanded: shouldExpand,
+            has_more: fetched.length > kept.length,
+            byte_trimmed: kept.length < Math.min(fetched.length, effLimit),
+            raw_rows: kept,
           };
         }),
       }];
@@ -414,7 +468,8 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   const env = { RELAY_POSTGRES_SHARD_ID: "shard-0" };
   const principal = { kind: "user", id: "u1" };
 
-  // 1. Single-channel read on 25 prose + 37 trailing connector calls -> 9 prose + 37 calls = 46 rows.
+  // 1. Single-channel read on 25 prose + 37 trailing connector calls -> 9 prose + 37 calls = 46 rows in 1 SQL query.
+  const queriesBeforeHealth = historyQueries.length;
   const health = await postgresMessageHistory(env, {
     channelId: "ch-health", principal, limit: 10, order: "position", expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   }, { database });
@@ -422,6 +477,7 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(health.messages[0].messageId, "prose-17");
   assert.equal(health.messages.at(-1).messageId, "call-37");
   assert.equal(health.hasMore, true);
+  assert.equal(historyQueries.length - queriesBeforeHealth, 1, "folded open expands in 1 single SQL query");
 
   // 1b. Short folded channel (13 prose + 37 calls = 50 rows, reached start in Phase 2) ->
   //     returns all 50 rows with hasMore=false in one response so Frame 0 renders top-aligned.
@@ -453,7 +509,7 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(historyQueries.length - queriesBeforeProse, 1);
 
   // 4. Batch warmup tails -> expands ch-health (46 rows) and ch-short-fold (all 50 rows, hasMore=false),
-  //    never re-queries ch-prose (stays 10 rows).
+  //    never re-queries ch-prose (stays 10 rows), all in ONE single batch SQL query.
   const batch = await postgresBatchChannelHistoryTails(env, {
     spaceId: "sp-1", channelIds: ["ch-health", "ch-short-fold", "ch-prose"], limit: 10, principal,
   }, { database });
@@ -469,9 +525,12 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(shortFoldTail?.hasMore, false);
   assert.equal(proseTail?.messages.length, 10);
   assert.equal(proseTail?.messages[0].messageId, "plain-11");
-  assert.equal(batchQueries.length, 2);
-  assert.deepEqual(batchQueries[0], { channelIds: ["ch-health", "ch-short-fold", "ch-prose"], limit: 10 });
-  assert.deepEqual(batchQueries[1], { channelIds: ["ch-health", "ch-short-fold"], limit: 100 });
+  assert.equal(batchQueries.length, 1, "folded batch warmup completes in 1 single SQL query");
+  assert.deepEqual(batchQueries[0].channelIds, ["ch-health", "ch-short-fold", "ch-prose"]);
+  assert.equal(batchQueries[0].limit, 10);
+  assert.equal(batchQueries[0].expandLimit, 100);
+  assert.equal(batchQueries[0].perChannelMaxBytes, 256 * 1024);
+  assert.equal(batchQueries[0].totalMaxBytes, 2 * 1024 * 1024);
 
   // 4b. Omitting `limit` in batch warmup uses the DB default (25 visible blocks), matching explicit `limit: 25`.
   const defaultBatch = await postgresBatchChannelHistoryTails(env, {
@@ -489,18 +548,21 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   );
   assert.equal(defaultBatch.tails[0]?.hasMore, explicit25Batch.tails[0]?.hasMore);
 
-  // 5. Concurrent move + append between Phase 1 and Phase 2 -> Phase 2 re-reads one atomic snapshot
-  //    from the original boundary with zero duplicate IDs and matching historyHeadSequence.
-  const liveRows = healthRows.map((row) => ({ ...row }));
-  const appendedRow = await encodeSqlMessageRow({
-    channelId: "ch-live", messageId: "call-38", seq: 63,
-    body: "@cloudflare:query_database:acct-123/demo-db SELECT 38",
-  });
+  // 5. Fallback Phase-2 atomic re-read when a channel folds without matching SQL probe:
+  //    concurrent move + append between Phase 1 and Phase 2 yields zero duplicate IDs and matching head.
+  const liveRows = healthRows.map((row) => ({ ...row, preview_json: { bodyPreview: "neutral preview", senderSnapshot: { label: "Assistant" } } }));
+  const appendedRow = {
+    ...(await encodeSqlMessageRow({
+      channelId: "ch-live", messageId: "call-38", seq: 63,
+      body: "@cloudflare:query_database:acct-123/demo-db SELECT 38",
+    })),
+    preview_json: { bodyPreview: "neutral preview", senderSnapshot: { label: "Assistant" } },
+  };
   let liveReadCount = 0;
   const liveMock = makeFoldMockDb(new Map([["ch-live", liveRows]]));
   const origQuery = liveMock.database.query;
   const wrappedQuery = async (q) => {
-    if (q.name === "message_history_position_tail_v3") {
+    if (q.name === "message_history_position_tail_v3_fold_v4" || q.name === "message_history_position_tail_v3") {
       liveReadCount += 1;
       if (liveReadCount === 2) {
         // Simulate moving a tail call earlier AND appending seq 63 between Phase 1 and Phase 2.
@@ -626,6 +688,56 @@ test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves
   assert.equal(hasEditsTail?.pageEdits, undefined);
   assert.equal(hasEditsTail?.emptyMemoryContext, undefined);
   assert.equal(noEditsTail?.emptyMemoryContext, true);
+});
+
+test("postgresBatchChannelHistoryTails enforces per-channel byte caps so large channels never starve remaining channels", async () => {
+  const env = { RELAY_POSTGRES_SHARD_ID: "shard-1" };
+  const principal = { kind: "user", id: "u1" };
+  const rowsByChannel = new Map();
+  const largeBody = "X".repeat(60_000);
+  const fatRows = [];
+  for (let i = 1; i <= 12; i += 1) {
+    fatRows.push(await encodeSqlMessageRow({
+      channelId: "ch-fat",
+      messageId: `fat-${i}`,
+      seq: i,
+      body: `${i}:${largeBody}`,
+    }));
+  }
+  rowsByChannel.set("ch-fat", fatRows);
+  const channelIds = ["ch-fat"];
+  for (let c = 1; c <= 12; c += 1) {
+    const cid = `ch-small-${c}`;
+    channelIds.push(cid);
+    const rows = [];
+    for (let i = 1; i <= 5; i += 1) {
+      rows.push(await encodeSqlMessageRow({
+        channelId: cid,
+        messageId: `${cid}-m${i}`,
+        seq: i,
+        body: `Normal update ${i} for ${cid}`,
+      }));
+    }
+    rowsByChannel.set(cid, rows);
+  }
+  const { database: mockDb, batchQueries } = makeFoldMockDb(rowsByChannel);
+  const batch = await postgresBatchChannelHistoryTails(env, {
+    spaceId: "sp-1",
+    channelIds,
+    limit: 25,
+    principal,
+  }, { database: mockDb });
+
+  assert.equal(batchQueries.length, 1, "byte-trimmed fat channel must not trigger Phase-2 re-query");
+  assert.equal(batch.tails.length, 13, "all 13 channels must be returned without starvation");
+  const fatTail = batch.tails.find((t) => t.channelId === "ch-fat");
+  assert.ok(fatTail && fatTail.messages.length >= 1 && fatTail.messages.length < 12, "fat channel bounded to newest rows");
+  assert.equal(fatTail.messages.at(-1).messageId, "fat-12");
+  assert.equal(fatTail.hasMore, true);
+  for (let c = 1; c <= 12; c += 1) {
+    const tail = batch.tails.find((t) => t.channelId === `ch-small-${c}`);
+    assert.equal(tail?.messages.length, 5, `small channel ${c} must receive its full tail`);
+  }
 });
 
 test("readBatchTailPageSummaries skips DB entirely when no tail message contains a page reference", async () => {
