@@ -335,7 +335,6 @@ export function AppWindowPreview({
           "[&_.app-mobile-back-sign>.app-mobile-topbar-back]:size-11! [&_.app-mobile-back-sign>.app-mobile-topbar-back]:text-[oklch(0.24_0.05_55)]! [&_.app-mobile-back-sign>.app-mobile-topbar-back]:[filter:drop-shadow(0_1px_0_oklch(0.97_0.03_85/0.55))]",
           "[&_.app-mobile-channel-heading_.app-mobile-bar-title]:text-[1.0625rem] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:font-extrabold [&_.app-mobile-channel-heading_.app-mobile-bar-title]:leading-[1.2] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:tracking-[-0.01em] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:text-[oklch(0.24_0.05_55)] [&_.app-mobile-channel-heading_.app-mobile-bar-title]:[text-shadow:0_1px_0_oklch(0.97_0.03_85/0.55)]",
           "[&_.app-mobile-channel-detail-bar>div:last-child]:flex [&_.app-mobile-channel-detail-bar>div:last-child]:items-center [&_.app-mobile-channel-detail-bar>div:last-child]:justify-end [&_.app-mobile-channel-detail-bar>div:last-child]:gap-0.5",
-          "[&_[data-mobile-cursor-rail=true]_[data-working-cursor-flag]]:hidden! [&_[data-mobile-cursor-rail=true]_.ProseMirror-yjs-cursor-label]:hidden!",
           "[&_[data-mobile-cursor-rail=true]_.app-message-row]:pl-[1.75rem]! [&_[data-mobile-cursor-rail=true]_.app-message-row]:pr-[2.625rem]!",
           "[&_.app-material-liquid-pill]:[backdrop-filter:none]! [&_.app-material-liquid-pill]:[-webkit-backdrop-filter:none]!",
         ],

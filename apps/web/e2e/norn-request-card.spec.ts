@@ -433,10 +433,11 @@ test("live agent thinking cursor renders below an open Norn card on mobile witho
   const row = page.locator(`[id="message:${richMessage.messageId}"]`);
   const caret = row.locator('[data-working-cursor-caret][data-cursor-actor-key="agent:inst-antigravity-2"]');
   await expect(caret).toBeVisible();
-  await expect(row.locator('[data-working-cursor-flag="true"]')).toBeHidden();
-  const avatar = page.getByTestId("mobile-cursor-rail").getByRole("button", { name: /^antigravity:2 /u });
-  await expect(avatar).toBeVisible();
-  await expect(avatar).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
+  const flag = row.locator('[data-working-cursor-flag="true"]');
+  await expect(flag).toBeVisible();
+  await expect(
+    page.getByTestId("mobile-cursor-rail").getByRole("button", { name: /^antigravity:2 /u }),
+  ).toHaveCount(0);
 
   const duringThinking = await measureLayout();
   const cursorBox = await caret.boundingBox();
