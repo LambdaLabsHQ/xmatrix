@@ -1,6 +1,6 @@
 import { channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
   type ChannelSummarySource, type InstanceRecord, type PageDocument } from "@xmatrix/protocol";
-import { browserPageLine, isDocumentEdit, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
+import { browserPageLine, needsDocumentWindow, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
 
 /**
  * What a newly launched Agent reads before its first turn: the conversation it
@@ -416,7 +416,7 @@ export async function readLaunchContext(input: {
     beforeSequence = oldest;
   }
   const source = messages.find(message => message.messageId === input.startedForId);
-  const document = input.startedForId && ((!complete && !source) || (source && isDocumentEdit(source)))
+  const document = input.startedForId && ((!complete && !source) || (source && needsDocumentWindow(source)))
     ? await input.documentWindow?.(input.startedForId).catch(() => undefined) : undefined;
   const render = (about?: { summary?: string; summarySource?: ChannelSummarySource } | null) => {
     const { cut, ...context } = renderLaunchContext({ channelId: input.channelId, messages, complete,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { renderAgentTurnMessage } from "../src/agent-turn-message.ts";
+import { loadDocumentWindows, needsDocumentWindow, renderAgentTurnMessage } from "../src/agent-turn-message.ts";
 
 const AT = "2026-10-25T22:00:00.000Z";
 const base = { messageId: "m1", channelId: "c1", sentAt: AT, body: "  hello  ", from: { kind: "user", label: "Ann" } };
@@ -98,4 +98,103 @@ test("new follow-up messages instruct replying at the current frontier without b
   const text = renderAgentTurnMessage(followUp, {}, AT);
   assert.match(text, /under:m4/u);
   assert.match(text, /do not back-patch new progress into an older block above newer turns/u);
+});
+
+test("inline comment roots and comment replies guide AI to judge main-body placement and crystallization instead of blindly replying inside the comment", () => {
+  const target = {
+    ...base,
+    messageId: "b10",
+    sequence: 10,
+    position: "0010",
+    body: "3. 借金标放大评论区与热点分发\n- 金标 + 矩阵号在目标行业大 V 下给高信息量回复。",
+  };
+  const commentRoot = {
+    ...base,
+    messageId: "c11",
+    sequence: 11,
+    position: "0011",
+    parentMessageId: "b10",
+    entityVersion: 1,
+    body: "```comment\ntarget: b10\nquote: 金标 + 矩阵号在目标行业大 V 下给高信息量回复。\n```\n这个方向值得细化",
+  };
+  const firstReply = {
+    ...base,
+    messageId: "r12",
+    sequence: 12,
+    position: "0012",
+    parentMessageId: "b10",
+    afterMessageId: "c11",
+    entityVersion: 1,
+    body: "好，我先记一下要点",
+  };
+  const secondReply = {
+    ...base,
+    messageId: "r13",
+    sequence: 13,
+    position: "0013",
+    parentMessageId: "b10",
+    afterMessageId: "r12",
+    entityVersion: 1,
+    body: "给我找几个例子？",
+  };
+
+  // Comment root (even without a document window)
+  const rootPrompt = renderAgentTurnMessage(commentRoot, {}, AT);
+  assert.match(rootPrompt, /inline comment #11 \(c11\) on block b10/u);
+  assert.match(rootPrompt, /Do NOT blindly reply inside the comment thread or default to `after:c11`/u);
+  assert.match(rootPrompt, /⟦doc patch:b10⟧/u);
+  assert.match(rootPrompt, /⟦doc under:b10⟧/u);
+  assert.match(rootPrompt, /⟦doc comment reply:c11⟧/u);
+  assert.match(rootPrompt, /⟦doc comment resolve:c11⟧/u);
+  assert.doesNotMatch(rootPrompt, /For new material here use `⟦doc after:c11⟧`/u);
+
+  // Chained reply inside the inline comment thread (with document window)
+  const replyPrompt = renderAgentTurnMessage(secondReply, { document: [target, commentRoot, firstReply, secondReply] }, AT);
+  assert.match(replyPrompt, /a reply in inline comment #11 \(c11\) on block #10 \(b10\)/u);
+  assert.match(replyPrompt, /金标 \+ 矩阵号在目标行业大 V 下给高信息量回复。/u);
+  assert.match(replyPrompt, /Do NOT blindly reply inside the comment thread or default to `after:r13`/u);
+  assert.match(replyPrompt, /⟦doc patch:b10⟧/u);
+  assert.match(replyPrompt, /⟦doc under:b10⟧/u);
+  assert.match(replyPrompt, /⟦doc comment reply:c11⟧/u);
+  assert.match(replyPrompt, /⟦doc comment resolve:c11⟧/u);
+  assert.doesNotMatch(replyPrompt, /For new material here use `⟦doc after:r13⟧`/u);
+});
+
+test("inline comment on a child target block suggests after:<target> for main-body insertion and preserves edited context", () => {
+  const parent = { ...base, messageId: "p1", sequence: 1, position: "0001", body: "Parent section" };
+  const childTarget = { ...base, messageId: "b2", sequence: 2, position: "0002", parentMessageId: "p1", body: "Child bullet" };
+  const commentRoot = {
+    ...base,
+    messageId: "c3",
+    sequence: 3,
+    position: "0003",
+    parentMessageId: "p1",
+    afterMessageId: "b2",
+    entityVersion: 2,
+    body: "```comment\ntarget: b2\nquote: Child bullet\n```\n请补 3 个案例",
+  };
+  const prompt = renderAgentTurnMessage(commentRoot, { document: [parent, childTarget, commentRoot] }, AT);
+  assert.match(prompt, /\[xMatrix document excerpts in position order/u);
+  assert.match(prompt, /\(edited v2\)/u);
+  assert.match(prompt, /⟦doc after:b2⟧/u);
+  assert.doesNotMatch(prompt, /⟦doc under:b2⟧/u);
+});
+
+test("needsDocumentWindow and loadDocumentWindows cover new inline comments and preserve afterMessageId chains", async () => {
+  assert.equal(needsDocumentWindow({ body: "plain tail message", entityVersion: 1 }), false);
+  assert.equal(needsDocumentWindow({ body: "edited tail", entityVersion: 2 }), true);
+  assert.equal(needsDocumentWindow({ body: "reply in comment", parentMessageId: "b10", afterMessageId: "c11", entityVersion: 1 }), true);
+  assert.equal(needsDocumentWindow({ body: "```comment\ntarget: b10\nquote: hi\n```\nquestion" }), true);
+  assert.equal(needsDocumentWindow({ body: "deleted", parentMessageId: "b10", deletedAt: AT }), false);
+
+  const windows = await loadDocumentWindows(
+    async () => new Map([["r13", [
+      { ...base, messageId: "c11", parentMessageId: "b10", body: "```comment\ntarget: b10\nquote: hi\n```\nq" },
+      { ...base, messageId: "r13", parentMessageId: "b10", afterMessageId: "c11", body: "给我找几个例子？" },
+    ]]]),
+    "c1",
+    "agent-1",
+    ["r13"],
+  );
+  assert.equal(windows.get("r13")?.[1]?.afterMessageId, "c11");
 });

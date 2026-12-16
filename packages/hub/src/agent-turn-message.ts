@@ -1,5 +1,14 @@
 import { isVisibleDocumentChunk } from "./channel-document-adapter";
-import { compareBlockOrder, browserPageOf, crossChannelReplyRelay, type ChannelAttachment, type ChannelMessage } from "@xmatrix/protocol";
+import { resolveInlineCommentThread } from "./channel-inline-comments";
+import {
+  browserPageOf,
+  compareBlockOrder,
+  crossChannelReplyRelay,
+  parseInlineCommentBlock,
+  type ChannelAttachment,
+  type ChannelMessage,
+  type InlineCommentStatus,
+} from "@xmatrix/protocol";
 
 /**
  * A Channel message as an Agent Instance reads it in a turn: the header naming its Channel, id,
@@ -94,6 +103,22 @@ export function isDocumentEdit(message: Pick<ChannelMessage, "entityVersion" | "
   return !message.deletedAt && !message.recalledAt && (Boolean(message.editedAt) || (message.entityVersion ?? 1) > 1);
 }
 
+/**
+ * Whether a message needs a bounded positional document window before rendering
+ * its turn prompt: edits need downstream context, while inline comments and
+ * anchored replies/children need the surrounding group to resolve whether they
+ * belong to an inline comment thread and locate the anchored target passage.
+ */
+export function needsDocumentWindow(
+  message: Pick<ChannelMessage, "entityVersion" | "editedAt" | "deletedAt" | "recalledAt" | "parentMessageId" | "afterMessageId" | "body">,
+): boolean {
+  if (message.deletedAt || message.recalledAt) return false;
+  return isDocumentEdit(message)
+    || Boolean(message.parentMessageId?.trim())
+    || Boolean(message.afterMessageId?.trim())
+    || Boolean(parseInlineCommentBlock(message.body));
+}
+
 const MAX_WINDOW_BLOCK_CHARS = 4_000;
 const MAX_DOWNSTREAM_BLOCK_CHARS = 3_000;
 const MAX_DOWNSTREAM_TOTAL_CHARS = 24_000;
@@ -113,8 +138,9 @@ export async function loadDocumentWindows(
         // complete passages from the edited block to the end of the document.
         windows.set(id, blocks.filter(isVisibleDocumentChunk).map(block => ({
           messageId: block.messageId, channelId: block.channelId, sequence: block.sequence,
-          position: block.position, parentMessageId: block.parentMessageId, from: block.from,
-          sentAt: block.sentAt, body: boundedBody(block.body, MAX_WINDOW_BLOCK_CHARS),
+          position: block.position, parentMessageId: block.parentMessageId,
+          ...(block.afterMessageId ? { afterMessageId: block.afterMessageId } : {}),
+          from: block.from, sentAt: block.sentAt, body: boundedBody(block.body, MAX_WINDOW_BLOCK_CHARS),
         })));
       }
     } catch {
@@ -125,14 +151,95 @@ export async function loadDocumentWindows(
   return windows;
 }
 
+interface ResolvedTurnInlineComment {
+  readonly commentId: string;
+  readonly commentSequence?: number;
+  readonly targetMessageId: string;
+  readonly targetBlock?: ChannelMessage;
+  readonly quote: string;
+  readonly status: InlineCommentStatus;
+  readonly isRoot: boolean;
+}
+
+function formatBlockHandle(messageId: string, sequence?: number): string {
+  return typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0
+    ? `#${sequence} (${messageId})`
+    : messageId;
+}
+
+function resolveTurnInlineComment(
+  message: ChannelMessage,
+  window: readonly ChannelMessage[],
+): ResolvedTurnInlineComment | null {
+  const candidates = window.some(block => block.messageId === message.messageId)
+    ? window
+    : [...window, message];
+  const thread = resolveInlineCommentThread(candidates, message.messageId);
+  if (thread.ok) {
+    return {
+      commentId: thread.root.messageId,
+      ...(typeof thread.root.sequence === "number" ? { commentSequence: thread.root.sequence } : {}),
+      targetMessageId: thread.parsed.targetMessageId,
+      targetBlock: candidates.find(block => block.messageId === thread.parsed.targetMessageId),
+      quote: thread.parsed.quote,
+      status: thread.parsed.status,
+      isRoot: thread.root.messageId === message.messageId,
+    };
+  }
+  const direct = parseInlineCommentBlock(message.body);
+  if (!direct) return null;
+  return {
+    commentId: message.messageId,
+    ...(typeof message.sequence === "number" ? { commentSequence: message.sequence } : {}),
+    targetMessageId: direct.targetMessageId,
+    targetBlock: candidates.find(block => block.messageId === direct.targetMessageId),
+    quote: direct.quote,
+    status: direct.status,
+    isRoot: true,
+  };
+}
+
+function formatInlineCommentPlacement(
+  message: ChannelMessage,
+  comment: ResolvedTurnInlineComment,
+  allBlocks: readonly ChannelMessage[],
+  edited: boolean,
+): string {
+  const commentHandle = formatBlockHandle(comment.commentId, comment.commentSequence);
+  const targetHandle = formatBlockHandle(comment.targetMessageId, comment.targetBlock?.sequence);
+  const targetSummon = !comment.targetBlock?.parentMessageId
+    ? allBlocks.find(block => block.messageId === `xmatrix-summon:${comment.targetMessageId}`)
+    : undefined;
+  const mainAnchor = comment.targetBlock?.parentMessageId ? "after" : "under";
+  const mainAnchorTarget = targetSummon ? targetSummon.messageId : comment.targetMessageId;
+  const quotePart = comment.quote ? ` (quote: ${JSON.stringify(excerpt(comment.quote))}, status: ${comment.status})` : ` (status: ${comment.status})`;
+  const version = edited && message.entityVersion ? ` (edited v${message.entityVersion})` : "";
+  const kind = comment.isRoot
+    ? `inline comment ${commentHandle}`
+    : `a reply in inline comment ${commentHandle}`;
+  const historyHint = comment.targetBlock
+    ? ""
+    : ` Check \`xmatrix channel history ${message.channelId} --order position\` if you need surrounding context.`;
+  return `[xMatrix document placement] This message${version} is ${kind} on block ${targetHandle}${quotePart}. ` +
+    `Do NOT blindly reply inside the comment thread or default to \`after:${message.messageId}\` (which lands inside the comment). ` +
+    "Judge where your response belongs and whether to crystallize/resolve the comment along the way:\n" +
+    `- Main body (when asked to expand, give examples, fix, revise, or answer substantively): update the anchored block (\`⟦doc patch:${comment.targetMessageId}⟧\` / \`⟦doc edit:${comment.targetMessageId}⟧\`), insert in the main body (\`⟦doc ${mainAnchor}:${mainAnchorTarget}⟧\`), or \`⟦doc append⟧\` at the frontier if newer turns follow.\n` +
+    `- Comment thread (\`⟦doc comment reply:${comment.commentId}⟧\`): only when brief side-thread clarification or review back-and-forth genuinely belongs in the comment.\n` +
+    `- Crystallize/resolve: if your main-body update (and any relevant Memory Page update) fulfills this comment, mark it resolved (\`⟦doc comment resolve:${comment.commentId}⟧\`); leave it open if discussion is still ongoing.${historyHint}`;
+}
+
 function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): string {
   if (message.recalledAt || message.deletedAt || message.from.kind === "system") return "";
   const edited = isDocumentEdit(message);
-  if (!edited && !message.parentMessageId && !message.afterMessageId && !message.entityVersion) return "";
   const allBlocks = (reader.document ?? []).filter(block =>
     block.channelId === message.channelId && isVisibleDocumentChunk(block));
   const summonBlock = allBlocks.find(block => block.messageId === `xmatrix-summon:${message.messageId}`);
   const window = allBlocks.filter(block => !block.messageId.startsWith("xmatrix-summon:"));
+  const inlineComment = resolveTurnInlineComment(message, window);
+  if (!edited && !inlineComment && !message.parentMessageId && !message.afterMessageId && !message.entityVersion) return "";
+  if (inlineComment && !edited) {
+    return `\n\n${formatInlineCommentPlacement(message, inlineComment, allBlocks, false)}`;
+  }
   const source = window.find(block => block.messageId === message.messageId);
   const anchor = (source ?? message).parentMessageId ? "after" : "under";
   const anchorTarget = !(source ?? message).parentMessageId && summonBlock
@@ -191,6 +298,10 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
           : "[xMatrix document from edited block in position order (full downstream text)]")
       : "[xMatrix document excerpts in position order, selected passages only]";
     lines.push(header, ...itemLines);
+  }
+  if (inlineComment) {
+    lines.push(formatInlineCommentPlacement(message, inlineComment, allBlocks, true));
+    return "\n\n" + lines.join("\n");
   }
   const check = source && !downstreamTruncated
     ? "Check current placement if uncertain."
