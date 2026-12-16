@@ -75,7 +75,7 @@ export const blockPlacementsApi = {
     containerId: string,
     blockId: string,
     token: string,
-    input: { readonly body: string; readonly expectedVersion?: number; readonly notifyAgents?: boolean },
+    input: { readonly body: string; readonly expectedVersion?: number },
   ): Promise<EditPlacedBlockResponse> {
     return xmatrixApiRequest<EditPlacedBlockResponse>({
       url: WEB_PROXY_ROUTES.container_block(spaceId, containerId, blockId),

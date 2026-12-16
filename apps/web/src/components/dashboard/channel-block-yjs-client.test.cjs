@@ -116,15 +116,14 @@ function flushMicrotasks() {
 }
 
 test("encodeChannelBlockFlush and decodeChannelBlockNotice round-trip protocol wire frames", () => {
-  const bytes = encodeChannelBlockFlush({ notifyAgents: true, reason: "pause" });
+  const bytes = encodeChannelBlockFlush({ reason: "pause" });
   const dec = decoding.createDecoder(bytes);
   assert.equal(decoding.readVarUint(dec), CHANNEL_BLOCK_YJS_MSG_FLUSH);
   const parsed = parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
-  assert.deepEqual(parsed, { notifyAgents: true, reason: "pause" });
+  assert.deepEqual(parsed, { reason: "pause" });
 
   const selections = { version: 1, spaceId: "sp-1", selections: [] };
   const selectionBytes = encodeChannelBlockFlush({
-    notifyAgents: true,
     reason: "blur",
     invocationSelections: selections,
   });
@@ -132,7 +131,7 @@ test("encodeChannelBlockFlush and decodeChannelBlockNotice round-trip protocol w
   assert.equal(decoding.readVarUint(selDec), CHANNEL_BLOCK_YJS_MSG_FLUSH);
   assert.deepEqual(
     parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(selDec))),
-    { notifyAgents: true, reason: "blur", invocationSelections: selections },
+    { reason: "blur", invocationSelections: selections },
   );
 
   const noticeBytes = encodeNotice({
@@ -187,7 +186,7 @@ test("ChannelBlockYjsSession falls back gracefully on 503/409 ticket failures an
     assert.equal(socketCalls, 0);
     assert.equal(session.fallback, true);
     assert.equal(session.synced, false);
-    assert.equal(session.flush({ notifyAgents: true, reason: "pause" }), false);
+    assert.equal(session.flush({ reason: "pause" }), false);
     assert.deepEqual(events, [{ type: "fallback", reason: `http_${status}` }]);
     session.destroy();
   }
@@ -277,12 +276,12 @@ test("ChannelBlockYjsSession syncs Y.Doc, sends FLUSH, handles external_sync/com
     assert.equal(syncedMd, "Initial shared block");
     assert.ok(events.some((e) => e.type === "synced"));
 
-    // Flush sends binary FLUSH frame with notifyAgents + reason.
-    assert.equal(session.flush({ notifyAgents: true, reason: "blur" }), true);
+    // Flush sends binary FLUSH frame with the flush reason.
+    assert.equal(session.flush({ reason: "blur" }), true);
     const flushFrame = socket.sent[socket.sent.length - 1];
     const flushDec = decoding.createDecoder(flushFrame);
     assert.equal(decoding.readVarUint(flushDec), CHANNEL_BLOCK_YJS_MSG_FLUSH);
-    assert.deepEqual(JSON.parse(decoding.readVarString(flushDec)), { notifyAgents: true, reason: "blur" });
+    assert.deepEqual(JSON.parse(decoding.readVarString(flushDec)), { reason: "blur" });
 
     // External sync notice updates entityVersion cleanly.
     socket.receiveBinary(encodeNotice({
@@ -460,7 +459,7 @@ test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends on
       text.insert(text.length, "hi");
     }, ySyncPluginKey);
     assert.equal(socket.sent.length, sentBeforeFirst, "must not transmit pre-edit pinyin frames");
-    assert.equal(session.flush({ notifyAgents: true, reason: "pause" }), false, "must refuse FLUSH mid-IME");
+    assert.equal(session.flush({ reason: "pause" }), false, "must refuse FLUSH mid-IME");
 
     // User selects candidate "式", replacing "shi".
     session.doc.transact(() => {
@@ -498,7 +497,7 @@ test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends on
     assert.equal(socket.sent.length, sentBeforeSecond + 1);
     applyClientSyncToServer(socket.sent[sentBeforeSecond]);
     assert.equal(fragmentToMarkdown(serverFrag), "不是命令式吗");
-    assert.equal(session.flush({ notifyAgents: true, reason: "pause" }), true);
+    assert.equal(session.flush({ reason: "pause" }), true);
   } finally {
     session.destroy();
     serverDoc.destroy();
@@ -815,7 +814,7 @@ test("ChannelBlockYjsSession persistent listeners survive park() and deliver Hub
       if (event.type === "committed") persistentCommits.push(event);
     });
     session.on((event) => ephemeralEvents.push(event.type));
-    assert.equal(session.flush({ notifyAgents: false, reason: "blur" }), true);
+    assert.equal(session.flush({ reason: "blur" }), true);
     session.park();
 
     // Ephemeral editor listener is cleared on park(), but persistent pool/channel listener stays attached.
@@ -835,12 +834,12 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
   const decoding = require("lib0/decoding");
 
   // 1) encodeChannelBlockFlush preserves recoveryOpIds (including explicit empty [])
-  const encodedNonEmpty = encodeChannelBlockFlush({ notifyAgents: true, reason: "blur", recoveryOpIds: ["op-1"] });
+  const encodedNonEmpty = encodeChannelBlockFlush({ reason: "blur", recoveryOpIds: ["op-1"] });
   const dec1 = decoding.createDecoder(encodedNonEmpty);
   decoding.readVarUint(dec1);
   assert.deepEqual(parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(dec1)))?.recoveryOpIds, ["op-1"]);
 
-  const encodedEmpty = encodeChannelBlockFlush({ notifyAgents: true, reason: "blur", recoveryOpIds: [] });
+  const encodedEmpty = encodeChannelBlockFlush({ reason: "blur", recoveryOpIds: [] });
   const dec2 = decoding.createDecoder(encodedEmpty);
   decoding.readVarUint(dec2);
   assert.deepEqual(parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(dec2)))?.recoveryOpIds, []);
@@ -915,7 +914,7 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
     channelId: "ch-409",
     blockId: "blk-409",
     initialText: "ab字ef",
-    flushPayload: { notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1"] },
+    flushPayload: { reason: "blur", recoveryOpIds: ["orph-1"] },
     drainAfterPark: true,
     errorNotice: {
       code: "recovery_op_already_settled",
@@ -937,7 +936,7 @@ test("ChannelBlockYjsPool forwards late CRDT 409 error notices during park/drain
     channelId: "ch-err",
     blockId: "blk-err",
     initialText: "video notes",
-    flushPayload: { notifyAgents: true, reason: "blur" },
+    flushPayload: { reason: "blur" },
     drainAfterPark: false,
     errorNotice: {
       code: "block_streaming",

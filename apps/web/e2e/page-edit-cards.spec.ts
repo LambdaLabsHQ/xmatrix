@@ -258,7 +258,6 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
       sectionId: "itinerary",
       body: "## Itinerary\n\nLeave on 4 November on GA 859.\n",
       conversationIds: [E2E_CHANNEL.id],
-      notifyAgents: true,
     }),
   ]);
 
@@ -415,7 +414,6 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
       sectionId: "itinerary",
       body: "## Itinerary\n\nUpdated via direct WYSIWYG click in Flow.\n",
       conversationIds: [E2E_CHANNEL.id],
-      notifyAgents: true,
     }),
   ]);
 
@@ -506,7 +504,6 @@ test("Long edited Memory section renders only the focused changed range and pres
       baseRevision: 4,
       sectionId: "checklist",
       conversationIds: [E2E_CHANNEL.id],
-      notifyAgents: true,
       body: expect.stringMatching(/^## Checklist[\s\S]*- Step 1: baseline detail 1\.[\s\S]*Step 9: canary rolled to 100%\.[\s\S]*- Step 12: baseline detail 12\.[\s\S]*### Post-launch[\s\S]*Monitor latency for 48 hours\./u),
     }),
   ]);
@@ -710,7 +707,7 @@ test("Placed external Memory blocks render live in Flow, honor read-only permiss
   await readonlyWindow.getByTestId("memory-live-window-body").click();
   await expect(readonlyWindow.getByTestId("memory-live-window-editor")).toHaveCount(0);
 
-  // Editable placed block enters WYSIWYG directly on click, writes through via PATCH with notifyAgents, and unplaces via DELETE.
+  // Editable placed block enters WYSIWYG directly on click, writes through via PATCH once, and unplaces via DELETE.
   const editableWindow = windows.nth(0);
   await expect(editableWindow.getByTestId("memory-live-window-edit")).toHaveCount(0);
   await editableWindow.getByTestId("memory-live-window-body").click();
@@ -722,7 +719,7 @@ test("Placed external Memory blocks render live in Flow, honor read-only permiss
   await wysiwyg.pressSequentially("Canary 50% traffic.");
   await wysiwyg.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "patch-placed")).at(-1)).toEqual(
-    expect.objectContaining({ body: "## Rollout Plan\n\nCanary 50% traffic.", notifyAgents: true }),
+    expect.objectContaining({ body: "## Rollout Plan\n\nCanary 50% traffic." }),
   );
 
   await editableWindow.getByTestId("memory-live-window-unplace").click();
@@ -1330,7 +1327,6 @@ test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing dire
       baseRevision: 197,
       sectionId: "已知流失点",
       conversationIds: [E2E_CHANNEL.id],
-      notifyAgents: true,
       body: expect.stringMatching(/^## 已知流失点[\s\S]*早期流失点 1[\s\S]*（人工补充）[\s\S]*后续观察 3/u),
     }),
   ]);

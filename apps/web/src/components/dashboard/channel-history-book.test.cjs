@@ -579,7 +579,7 @@ test("an old tab's failure and discard cannot replace or erase a new tab's pendi
   const open = openSharedOutbox();
   const a = open(), b = open(), base = row("a", 1);
   const older = a.publish(edit(base, "older"));
-  const latest = b.publish(edit(base, "new words", { commandId: "cmd", diffPreviousBody: "before", recoveryOpIds: ["recovery"] }));
+  const latest = b.publish(edit(base, "new words", { commandId: "cmd", recoveryOpIds: ["recovery"] }));
   b.fail(latest);
   a.fail(older, "denied");
   a.forget("a", base.messageId);
@@ -588,7 +588,6 @@ test("an old tab's failure and discard cannot replace or erase a new tab's pendi
   const recovered = reopened.get("a", base.messageId);
   assert.equal(recovered?.body, "new words");
   assert.equal(recovered.commandId, "cmd");
-  assert.equal(recovered.diffPreviousBody, "before");
   assert.deepEqual(recovered.recoveryOpIds, ["recovery"]);
 });
 

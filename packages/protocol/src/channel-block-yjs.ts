@@ -36,7 +36,6 @@ const VALID_FLUSH_REASONS = new Set<ChannelBlockYjsFlushReason>([
 ]);
 
 export interface ChannelBlockYjsFlushPayload {
-  readonly notifyAgents: boolean;
   readonly reason?: ChannelBlockYjsFlushReason;
   readonly invocationSelections?: unknown;
   readonly commandId?: string;
@@ -100,7 +99,6 @@ export function channelBlockYjsSocketPath(channelId: string, blockId: string): s
 export function parseChannelBlockYjsFlushPayload(value: unknown): ChannelBlockYjsFlushPayload | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  if (raw.notifyAgents !== undefined && typeof raw.notifyAgents !== "boolean") return undefined;
   let reason: ChannelBlockYjsFlushReason | undefined;
   if (raw.reason !== undefined) {
     if (typeof raw.reason !== "string" || !VALID_FLUSH_REASONS.has(raw.reason as ChannelBlockYjsFlushReason)) {
@@ -153,7 +151,6 @@ export function parseChannelBlockYjsFlushPayload(value: unknown): ChannelBlockYj
     recoveryOpIds = normalized;
   }
   return {
-    notifyAgents: raw.notifyAgents === true,
     ...(reason ? { reason } : {}),
     ...(raw.invocationSelections !== undefined ? { invocationSelections: raw.invocationSelections } : {}),
     ...(commandId !== undefined ? { commandId } : {}),

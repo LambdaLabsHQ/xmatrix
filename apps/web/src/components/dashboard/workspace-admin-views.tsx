@@ -867,9 +867,7 @@ export async function updateChannelMessage(
   options?: {
     commandId?: string;
     current?: () => boolean;
-    notifyAgents?: boolean;
     baseBody?: string;
-    diffPreviousBody?: string;
     invocationSelections?: unknown;
     recoveryOpIds?: readonly string[];
     fold?: import("@xmatrix/protocol").BlockFold | null;
@@ -888,8 +886,6 @@ export async function updateChannelMessage(
       body: {
         body,
         ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
-        ...(options?.diffPreviousBody !== undefined ? { diffPreviousBody: options.diffPreviousBody } : {}),
-        ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
         ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
         ...(options?.recoveryOpIds && options.recoveryOpIds.length > 0 ? { recoveryOpIds: options.recoveryOpIds } : {}),
         ...(options?.fold !== undefined ? { fold: options.fold } : {}),

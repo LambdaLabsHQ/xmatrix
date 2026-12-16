@@ -16,6 +16,20 @@ import { checkedStoredIso } from "./stored-values.js";
 const DEFAULT_EDITED_SINCE_LIMIT = 20;
 const MAX_EDITED_SINCE_LIMIT = 50;
 
+/** Serialize the replay evidence consumed below for single and multi-block edits. */
+export function editMutationPayload(
+  recordDigest: string, bodyHash: string,
+  input: { wakeMentionScope?: string | null; nextBody?: string | null },
+) {
+  return {
+    recordDigest,
+    wakeMentionScope: input.wakeMentionScope ?? null,
+    ...(typeof input.wakeMentionScope === "string" && typeof input.nextBody === "string"
+      ? { wakeBody: input.nextBody, wakeBodyHash: bodyHash }
+      : {}),
+  };
+}
+
 export interface ChannelEditedMessagesSinceInput {
   requestId: string;
   spaceId: string;
@@ -62,7 +76,7 @@ export interface ChannelEditedMessageNotifyVersion {
 
 export interface ChannelEditedMessageRecord {
   message: Record<string, unknown>;
-  /** Highest `entity_version` edited since `editedAfter` whose mutation requested Agent notification (`notifyAgents !== false`). `null` if only silent edits occurred. */
+  /** Highest `entity_version` edited since `editedAfter` with a wake for existing peers. `null` for context-only mutations. */
   notifyAgentsMaxVersion: number | null;
   /** Delta mention scope recorded on the highest waking edit (`wakeMentionScope`), or `null` when unscoped. */
   notifyMentionScope: string | null;
@@ -216,6 +230,8 @@ export async function readChannelEditedMessagesSince(
             ) THEN TRUE
             WHEN mm.mutation_json ? 'notifyAgents'
               THEN COALESCE((mm.mutation_json->>'notifyAgents')::boolean, FALSE)
+            WHEN mm.mutation_json ? 'wakeMentionScope'
+              THEN (mm.mutation_json->>'wakeMentionScope') IS NOT NULL
             ELSE mm.actor_kind = 'user'
           END AS should_notify
         FROM data.message_mutations mm
@@ -339,7 +355,6 @@ export async function readChannelEditedMessagesSince(
   };
 }
 
-const EDIT_NOTIFY_PROMOTE_TOPIC = "message.edit_notify_promote";
 const RUN_LAUNCH_WATERMARK_TOPIC = "runtime.run_launch_watermark";
 
 function hashedOutboxId(prefix: string, parts: readonly (string | number)[]): string {
@@ -347,36 +362,8 @@ function hashedOutboxId(prefix: string, parts: readonly (string | number)[]): st
   return `${prefix}:${digest}`;
 }
 
-function editNotifyOutboxId(spaceId: string, messageId: string, entityVersion: number): string {
-  return hashedOutboxId("edit-notify", [spaceId, messageId, entityVersion]);
-}
-
 function runLaunchWatermarkOutboxId(spaceId: string, runId: string): string {
   return hashedOutboxId("run-launch-wm", [spaceId, runId]);
-}
-
-async function resolveEditMutationTarget(
-  database: AuthorityDatabase,
-  operation: string,
-  input: {
-    requestId: string;
-    spaceId: string;
-    channelId: string;
-    messageId: string;
-    entityVersion: number;
-  },
-) {
-  const requestId = requireId(input.requestId, "requestId");
-  const spaceId = requireId(input.spaceId, "spaceId");
-  const channelId = requireId(input.channelId, "channelId");
-  const messageId = requireId(input.messageId, "messageId");
-  const entityVersion = Number(input.entityVersion);
-  if (!Number.isSafeInteger(entityVersion) || entityVersion < 2) return null;
-  const placement = await new PostgresSpacePlacementDirectory(database).resolve(
-    { requestId, operation: `${operation}.placement` },
-    spaceId,
-  );
-  return { requestId, spaceId, channelId, messageId, entityVersion, placement };
 }
 
 async function writeDeliveredOutboxRecord(
@@ -423,79 +410,6 @@ async function writeDeliveredOutboxRecord(
     ],
     maxRows: 0,
   }));
-}
-
-/**
- * Updates the persisted `notifyAgents` intent on an exact edit mutation row
- * (for example promoting a `defer_to_jev` edit from `false` to `true` once Jev
- * approves waking, before live broadcast).
- */
-export async function setEditMutationNotify(
-  database: AuthorityDatabase,
-  input: {
-    requestId: string;
-    spaceId: string;
-    channelId: string;
-    messageId: string;
-    entityVersion: number;
-    notifyAgents: boolean;
-  },
-): Promise<void> {
-  const target = await resolveEditMutationTarget(database, "message.edit_set_notify", input);
-  if (!target) return;
-  await database.transaction({
-    requestId: target.requestId,
-    operation: "message.edit_set_notify",
-    placement: {
-      spaceId: target.spaceId,
-      shardId: target.placement.shardId,
-      placementEpoch: target.placement.placementEpoch,
-    },
-  }, (transaction) => transaction.query({
-    name: "message_mutation_set_notify_v1",
-    text: `UPDATE data.message_mutations
-      SET mutation_json = mutation_json || jsonb_build_object('notifyAgents', $5::boolean)
-      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-        AND entity_version = $4 AND mutation_kind = 'edit'`,
-    values: [target.spaceId, target.channelId, target.messageId, target.entityVersion, input.notifyAgents === true],
-    maxRows: 0,
-  }));
-}
-
-/**
- * Persists a lock-free durable edit-notify promotion fallback in `data.outbox`
- * when `UPDATE data.message_mutations` exhausts retries (e.g. row lock timeout).
- * `readChannelEditedMessagesSince` checks this PK alongside `mutation_json`.
- */
-export async function recordEditMutationNotifyFallback(
-  database: AuthorityDatabase,
-  input: {
-    requestId: string;
-    spaceId: string;
-    channelId: string;
-    messageId: string;
-    entityVersion: number;
-  },
-): Promise<void> {
-  const target = await resolveEditMutationTarget(database, "message.edit_notify_fallback", input);
-  if (!target) return;
-  await writeDeliveredOutboxRecord(database, {
-    requestId: target.requestId,
-    operation: "message.edit_notify_fallback",
-    spaceId: target.spaceId,
-    outboxId: editNotifyOutboxId(target.spaceId, target.messageId, target.entityVersion),
-    topic: EDIT_NOTIFY_PROMOTE_TOPIC,
-    aggregateKind: "message_edit_notify",
-    aggregateId: target.messageId,
-    aggregateSequence: target.entityVersion,
-    payload: {
-      channelId: target.channelId,
-      messageId: target.messageId,
-      entityVersion: target.entityVersion,
-      notifyAgents: true,
-    },
-    placement: target.placement,
-  });
 }
 
 /**

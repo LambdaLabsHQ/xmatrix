@@ -20,7 +20,7 @@ import type {
  *   no open Channel is created and no title, transcript, or model-generated task
  *   body is written to an open Channel.
  * - Persists spoken dialogue into one living transcript block via `launch: false`
- *   and silent `PATCH` (no `notifyAgents`) so chitchat never wakes the Agent.
+ *   and versioned transcript checkpoints. Only delegated tasks start work.
  * - Routes natural-language Space tasks verbatim into the Voice Channel to a
  *   real xMatrix Agent Run: first task launches with `@agent` (`start`), and
  *   follow-up tasks send plain messages (`steer`) so active runs merge instead

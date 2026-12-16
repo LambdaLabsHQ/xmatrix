@@ -322,7 +322,6 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
         // Single authoritative write boundary for Channel-home blocks: route through
         // `channelMessageCommand("edit-message")` so `payload_bundle_base64`,
         // `ChannelBlockSession` DO, non-home fanout, and live Channel broadcasts stay exact.
-        const notifyAgents = body.notifyAgents !== false;
         const receipt = await channelMessageCommand(c.env, existing.homeContainerId, "edit-message", {
           commandId: `block-placement-edit:${crypto.randomUUID()}`,
           messageId: blockId,
@@ -330,9 +329,11 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
           body: nextBody,
           ...(expectedVersion !== undefined ? { expectedEntityVersion: expectedVersion } : {}),
           ...(sourceExecutionId ? { sourceExecutionId } : {}),
-          ...(notifyAgents && (principal.kind === "user" || principal.kind === "agent")
-            ? { notifyAgents: true }
-            : {}),
+          actorSnapshot: {
+            kind: principal.kind,
+            label: principal.label ?? principal.id,
+            ...(agentRun ? { instanceId: agentRun.instanceId, agentId: principal.id } : { userId: principal.id }),
+          },
           principal,
         });
         if (agentRun) {
@@ -391,7 +392,6 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       }
       if (result.kind === "edit") {
         const tasks: Promise<unknown>[] = [];
-        const notifyAgents = body.notifyAgents !== false;
         if (result.homeContainerKind === "page") {
           tasks.push(
             syncHomePageSessionBlockShard(c.env, {
@@ -407,7 +407,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
                   : "external",
             }),
           );
-          if (notifyAgents && (principal.kind === "user" || principal.kind === "agent")) {
+          if (principal.kind === "user" || principal.kind === "agent") {
             tasks.push((async () => {
               const pagesRepo = new PostgresPageRepository(
                 createPostgresAuthorityDatabase(c.env, pageDatabaseOptions),

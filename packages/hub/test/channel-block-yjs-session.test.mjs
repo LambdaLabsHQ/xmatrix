@@ -156,7 +156,7 @@ function createHarness({ initialBody = "Hello world", initialVersion = 1, onComm
         entityVersion: version,
         editedAt: "2026-12-02T21:55:00.000Z",
         editedBy: { kind: "user", userId: input.principal.id, label: input.principal.label },
-        ...(input.notifyAgents ? { wokenInstanceIds: ["chan-crdt:1"] } : {}),
+        wokenInstanceIds: ["chan-crdt:1"],
       };
     },
     ...(onTombstone
@@ -274,11 +274,10 @@ test("two humans concurrently edit the same block via Yjs CRDT with zero charact
   assert.equal(readClientMarkdown(alice.doc), expected);
   assert.equal(readClientMarkdown(bob.doc), expected);
 
-  // 1.5s pause flush commits once with notifyAgents: true and broadcasts committed notice.
-  await h.session.receive(bob.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+  // Pause flush commits once and broadcasts committed notice.
+  await h.session.receive(bob.id, encodeFlushFrame({ reason: "pause" }));
   assert.equal(h.commits.length, 1);
   assert.equal(h.commits[0].body, expected);
-  assert.equal(h.commits[0].notifyAgents, true);
   assert.equal(h.commits[0].reason, "pause");
   assert.equal(h.session.hasPendingEdits, false);
   assert.equal(h.session.currentEntityVersion, 3);
@@ -286,8 +285,8 @@ test("two humans concurrently edit the same block via Yjs CRDT with zero charact
   assert.equal(committedNotice?.entityVersion, 3);
   assert.deepEqual(committedNotice?.wokenInstanceIds, ["chan-crdt:1"]);
 
-  // Redundant flush with no new changes and notifyAgents=false is a zero-DB-write no-op.
-  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+  // Redundant flush with no new changes is a zero-DB-write no-op.
+  await h.session.receive(alice.id, encodeFlushFrame({ reason: "pause" }));
   assert.equal(h.commits.length, 1);
 
   // Alice disconnects -> Bob's awareness drops Alice immediately, session remains alive for Bob.
@@ -366,7 +365,6 @@ test("external Agent PATCH merges live into active Y.Doc without overwriting unc
     h.commits[0].body,
     "Paragraph one edited by Alice.\n\nParagraph two finalized by Agent.",
   );
-  assert.equal(h.commits[0].notifyAgents, true);
   assert.equal(h.session.loaded, false);
   assert.equal(h.clearCount, 0, "ordinary disconnect preserves persisted CRDT ancestry across hibernation");
   assert.equal(h.persisted?.committedBody, "Paragraph one edited by Alice.\n\nParagraph two finalized by Agent.");
@@ -399,7 +397,7 @@ test("read-only sockets cannot mutate Y.Doc or flush, and external recall closes
   assert.equal(viewer.notices.at(-1)?.type, "error");
   assert.equal(viewer.notices.at(-1)?.code, "channel_write_forbidden");
 
-  await h.session.receive(viewer.id, encodeFlushFrame({ notifyAgents: true }));
+  await h.session.receive(viewer.id, encodeFlushFrame({}));
   assert.equal(h.commits.length, 0);
   assert.equal(viewer.notices.at(-1)?.code, "channel_write_forbidden");
 
@@ -574,13 +572,13 @@ test("postgresReadCollaborativeChannelBlock enforces channel_get_v5 canWrite and
   );
 });
 
-test("no-op flush with notifyAgents: true skips spurious commit and double-wake on unchanged block, while still waking once after a silent flush", async () => {
+test("a real edit wakes on its first flush and repeated blur commits nothing", async () => {
   const h = createHarness({ initialBody: "测试", initialVersion: 1 });
   const alice = makeYjsPeer("c-alice", { id: "u-alice", label: "Alice" });
   await h.join(alice);
 
-  // 1) Freshly opened/promoted unchanged block flushed with notifyAgents: true -> ZERO commits / ZERO double-wake.
-  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+  // 1) Freshly opened/promoted unchanged block flushed -> ZERO commits / ZERO double-wake.
+  await h.session.receive(alice.id, encodeFlushFrame({ reason: "blur" }));
   assert.equal(h.commits.length, 0, "unchanged block must not emit a spurious edit or double-wake");
 
   // 2) Typing then reverting back to committedBody before flush -> still ZERO commits.
@@ -594,33 +592,24 @@ test("no-op flush with notifyAgents: true skips spurious commit and double-wake 
   });
   await h.session.receive(alice.id, typed);
   await h.session.receive(alice.id, reverted);
-  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+  await h.session.receive(alice.id, encodeFlushFrame({ reason: "pause" }));
   assert.equal(h.commits.length, 0, "reverted block identical to committedBody must not commit or wake");
   assert.equal(h.session.hasPendingEdits, false);
 
-  // 3) Real edit flushed silently (notifyAgents: false) followed by handoff flush (notifyAgents: true) wakes ONCE,
-  //    and a subsequent redundant notifyAgents: true flush with no further change produces ZERO extra commits.
+  // One commit even if an older client follows the pause with a second flush.
   const edited = alice.mutate((_doc, frag) => {
     const text = frag.get(0).get(0);
     text.insert(text.length, " 新内容");
   });
   await h.session.receive(alice.id, edited);
-  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+  await h.session.receive(alice.id, encodeFlushFrame({ reason: "pause" }));
   assert.equal(h.commits.length, 1);
-  assert.equal(h.commits[0].notifyAgents, false);
-
-  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
-  assert.equal(h.commits.length, 2, "unnotified silent commit still hands off once when notifyAgents: true arrives");
-  assert.equal(h.commits[1].notifyAgents, true);
-
-  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
-  assert.equal(h.commits.length, 2, "redundant notifyAgents: true flush after handoff must not double-wake");
-
+  assert.equal(Object.hasOwn(h.commits[0], "notifyAgents"), false);
+  assert.equal(h.session.hasUnnotifiedCommit, false);
+  await h.session.receive(alice.id, encodeFlushFrame({ reason: "blur" }));
+  assert.equal(h.commits.length, 1, "blur after a pause must not double-wake");
   await h.session.disconnect(alice.id);
-  h.peers.delete(alice.id);
   alice.destroy();
-  assert.equal(h.commits.length, 2, "disconnecting cleanly after handoff must not emit another commit");
-  assert.equal(h.session.loaded, false);
 });
 
 test("flush forwards baseBody and invocationSelections and reconciles server-merged body into live Y.Doc", async () => {
@@ -647,7 +636,7 @@ test("flush forwards baseBody and invocationSelections and reconciles server-mer
     const selections = { version: 1, spaceId: "sp-1", selections: [] };
     await h.session.receive(
       alice.id,
-      encodeFlushFrame({ notifyAgents: true, reason: "blur", invocationSelections: selections }),
+      encodeFlushFrame({ reason: "blur", invocationSelections: selections }),
     );
 
     assert.equal(h.commits.length, 1);
@@ -699,7 +688,7 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
     await h.session.receive(daniel.id, typed);
 
     // 1) An earlier HTTP PATCH external sync (v2) arriving while flush (v3) is in flight waits and is dropped as stale.
-    const flushPromise = h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    const flushPromise = h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
     await commitStarted;
     const staleSyncPromise = h.session.applyExternalEdit({
       entityVersion: 2,
@@ -739,7 +728,7 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
     assert.equal(h2.session.currentMarkdown(), full);
     assert.equal(readClientMarkdown(daniel2.doc), full);
 
-    await h2.session.receive(daniel2.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    await h2.session.receive(daniel2.id, encodeFlushFrame({ reason: "pause" }));
     assert.equal(h2.commits.length, 1);
     assert.equal(h2.commits[0].baseBody, "当前 web/hub");
     // A pause lands the prose; the new summon stays held in place in the live document until it lands.
@@ -829,7 +818,7 @@ function createSeededDoHostPeer({ channelId, blockId, initialBody, lastNotifiedB
     persistedState: {
       update: initialUpdate,
       committedBody: initialBody,
-      ...(lastNotifiedBody !== undefined ? { lastNotifiedBody } : {}),
+      ...(lastNotifiedBody !== undefined ? { lastNotifiedBody, lastEditor: { id: "u-daniel", label: "Daniel" } } : {}),
       entityVersion: 1,
       dirty: false,
     },
@@ -965,7 +954,7 @@ test("ChannelBlockDoHost closes stale pre-upgrade hibernated sockets if persiste
   );
 });
 
-test("ChannelBlockSession preserves diffPreviousBody across silent-then-notify flush and broadcasts committed before persist settles", async () => {
+test("ChannelBlockSession broadcasts committed before persist settles", async () => {
   const order = [];
   let releasePersist;
   const h = createHarness({ initialBody: "Initial spec", initialVersion: 1 });
@@ -985,19 +974,11 @@ test("ChannelBlockSession preserves diffPreviousBody across silent-then-notify f
     });
     await h.session.receive(daniel.id, editFrame);
 
-    // 1) Silent flush persists new body without waking Agents.
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
-    assert.equal(h.commits.length, 1);
-    assert.equal(h.commits[0].notifyAgents, false);
-    assert.equal(h.commits[0].diffPreviousBody, undefined);
-
-    // 2) Subsequent notify flush must carry diffPreviousBody = "Initial spec" so Agents get the real diff,
-    //    and broadcast `committed` before waiting on persist().
     order.length = 0;
     let resolvePersist;
     releasePersist = new Promise((resolve) => { resolvePersist = resolve; });
     const noticesBefore = daniel.notices.length;
-    const flushPromise = h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    const flushPromise = h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(
       daniel.notices.length,
@@ -1007,11 +988,10 @@ test("ChannelBlockSession preserves diffPreviousBody across silent-then-notify f
     assert.equal(daniel.notices.at(-1)?.type, "committed");
     resolvePersist();
     await flushPromise;
-
-    assert.equal(h.commits.length, 2);
-    assert.equal(h.commits[1].notifyAgents, true);
-    assert.equal(h.commits[1].body, "Initial spec + fast diff");
-    assert.equal(h.commits[1].diffPreviousBody, "Initial spec");
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].body, "Initial spec + fast diff");
+    assert.equal(h.commits[0].baseBody, "Initial spec");
+    assert.equal(h.session.hasUnnotifiedCommit, false);
   } finally {
     await h.session.disconnect(daniel.id);
     daniel.destroy();
@@ -1036,14 +1016,14 @@ test("ChannelBlockSession pause flush lands prose live and holds the summon bein
     // The prose changed, so an idle flush has something to land.
     assert.equal(h.session.shouldDeferIdleFlush(), false);
 
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
     assert.equal(h.commits.at(-1).body, "@antigravity machine:srv-demo model:opus fix the login bug");
     // The edited summon is still held in the live document, waiting to land.
     assert.equal(h.session.hasPendingEdits, true);
     assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv-demo model:sonnet fix the login bug");
     assert.equal(h.session.shouldDeferIdleFlush(), true);
 
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "shortcut" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "shortcut" }));
     assert.equal(h.commits.at(-1).body, "@antigravity machine:srv-demo model:sonnet fix the login bug");
     assert.equal(h.session.hasPendingEdits, false);
   } finally {
@@ -1082,15 +1062,14 @@ test("ChannelBlockSession defers idle auto-flush while editing an agent collabor
     assert.equal(h.session.hasIncompleteDeclaration(), false);
 
     // Non-explicit blur flush holds unlanded declarative commands in draft (only explicit `shortcut` lands them).
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "blur" }));
     assert.equal(h.commits.length, 0);
     assert.equal(h.session.shouldDeferIdleFlush(), true);
 
-    // Explicit shortcut flush (`Enter` / `⌘↵`) commits atomically with notifyAgents: true.
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "shortcut" }));
+    // Explicit shortcut flush (`Enter` / `⌘↵`) commits atomically.
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "shortcut" }));
     assert.equal(h.commits.length, 1);
     assert.equal(h.commits[0].body, "@antigravity machine:srv-demo model:gemini-4-neon");
-    assert.equal(h.commits[0].notifyAgents, true);
     assert.equal(h.session.shouldDeferIdleFlush(), false);
 
     // Editing into an incomplete declaration alongside prose and disconnecting persists ONLY the prose while holding the unlanded command.
@@ -1108,7 +1087,6 @@ test("ChannelBlockSession defers idle auto-flush while editing an agent collabor
   }
   assert.equal(h.commits.length, 2);
   assert.equal(h.commits[1].body, "@antigravity machine:srv-demo model:gemini-4-neon 补充说明");
-  assert.equal(h.commits[1].notifyAgents, false);
 });
 
 test("ChannelBlockSession non-shortcut flush preserves unlanded live edits even when commitBlock returns a normalized persistedBody", async () => {
@@ -1131,7 +1109,7 @@ test("ChannelBlockSession non-shortcut flush preserves unlanded live edits even 
       node.insert(0, next);
     });
     await h.session.receive(peer.id, update);
-    await h.session.flush({ notifyAgents: true, reason: "pause" });
+    await h.session.flush({ reason: "pause" });
     assert.match(h.session.currentMarkdown(), /model:sonnet/);
     assert.match(h.session.currentMarkdown(), /\+ new prose/);
     assert.match(h.session.currentMarkdown(), /\(server note\)/);
@@ -1203,7 +1181,7 @@ test("ChannelBlockSession never flushes unresolved client attachment UUIDs and r
     );
 
     // Explicit flush while unresolved UUID is present must also skip instead of writing raw UUID to Postgres.
-    const skippedFlush = await h.session.flush({ notifyAgents: true, reason: "pause" });
+    const skippedFlush = await h.session.flush({ reason: "pause" });
     assert.equal(skippedFlush, null);
     assert.equal(h.commits.length, 0);
 
@@ -1231,7 +1209,7 @@ test("ChannelBlockSession never flushes unresolved client attachment UUIDs and r
 
     // 3) Now that the UUID was reconciled to `attachment:1`, the trailing prose flushes cleanly.
     assert.equal(h.session.shouldDeferIdleFlush(), false);
-    await h.session.flush({ notifyAgents: true, reason: "pause" });
+    await h.session.flush({ reason: "pause" });
     assert.equal(h.commits.length, 1);
     assert.equal(h.commits[0].body, expectedMerged);
   } finally {
@@ -1268,7 +1246,7 @@ test("ChannelBlockSession never flushes unresolved client attachment UUIDs and r
     });
     await h3.session.receive(docsPeer.id, codeUpdate);
     assert.equal(h3.session.shouldDeferIdleFlush(), false);
-    await h3.session.flush({ notifyAgents: true, reason: "pause" });
+    await h3.session.flush({ reason: "pause" });
     assert.equal(h3.commits.length, 1);
     assert.equal(h3.commits[0].body, withCodeExample);
   } finally {
@@ -1468,14 +1446,13 @@ test("ChannelBlockSession emptying a block stays quiet on pause/idle and tombsto
     // 2. While still editing, pause & idle defer silently without error notices or premature deletion.
     assert.equal(h.session.shouldDeferIdleFlush(), true);
     assert.equal(h.session.shouldDeferIdleFlush({ allowTombstoneEmpty: true }), false);
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
     assert.equal(h.tombstones.length, 0);
     assert.equal(h.commits.length, 0);
     assert.equal(daniel.notices.filter((n) => n.type === "error").length, 0);
 
     // 3. Explicit blur flushes empty Y.Doc with shared commandId + expectedEntityVersion -> single-writer DO tombstones in PG, broadcasts `closed`, clears DO storage.
     await h.session.receive(daniel.id, encodeFlushFrame({
-      notifyAgents: false,
       reason: "blur",
       commandId: "op-cursor-del-1",
       expectedEntityVersion: 1,
@@ -1522,7 +1499,6 @@ test("ChannelBlockSession rejects stale expectedEntityVersion empty-block delete
     });
     await h.session.receive(alice.id, clearUpdate);
     await h.session.receive(alice.id, encodeFlushFrame({
-      notifyAgents: false,
       reason: "blur",
       commandId: "op-stale-v1",
       expectedEntityVersion: 1,
@@ -1548,7 +1524,7 @@ async function joinClearAndBlurEmptyBlock(h, peer) {
     frag.insert(0, [new Y.XmlElement("paragraph")]);
   });
   await h.session.receive(peer.id, clearUpdate);
-  await h.session.receive(peer.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+  await h.session.receive(peer.id, encodeFlushFrame({ reason: "blur" }));
 }
 
 test("ChannelBlockSession rolls back empty Y.Doc to committedBody when tombstoneBlock is rejected (zero split-brain)", async () => {
@@ -1613,7 +1589,7 @@ test("ChannelBlockSession preserves emptied Y.Doc across transient 503 tombstone
     h.session.hibernate();
     await h.session.ensureLoaded(user.principal, persistedDuringOutage);
     h.session.connect({ id: user.id, principal: user.principal, canEdit: true }, { resumed: true });
-    await h.session.flush({ notifyAgents: false, reason: "disconnect" });
+    await h.session.flush({ reason: "disconnect" });
 
     assert.equal(tombstoneAttempts, 2, "retry after hibernation must invoke tombstoneBlock again");
     assert.equal(h.session.lastFlushOutcome, "committed");
@@ -1625,61 +1601,50 @@ test("ChannelBlockSession preserves emptied Y.Doc across transient 503 tombstone
   }
 });
 
-test("ChannelBlockSession preserves unnotifiedCommit across DO hibernation and flushes notifyAgents on settle or disconnect", async () => {
+test("ChannelBlockSession recovers pre-upgrade pending diffs on resume or disconnect", async () => {
   const h = createHarness({ initialBody: "Initial spec", initialVersion: 1 });
   const daniel = makeYjsPeer("c-daniel-hib", { id: "u-daniel", label: "Daniel" });
   await h.join(daniel);
 
   try {
-    // 1) User appends a question and Stage 1 (450ms pause) commits silently (`notifyAgents: false`).
     const editFrame = daniel.mutate((_doc, frag) => {
       const text = frag.get(0).get(0);
       text.insert(text.length, "\n\n我想知道有没有一些例子可以验收？");
     });
     await h.session.receive(daniel.id, editFrame);
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
     assert.equal(h.commits.length, 1);
-    assert.equal(h.commits[0].notifyAgents, false);
     assert.equal(h.session.hasPendingEdits, false);
-    assert.equal(h.session.hasUnnotifiedCommit, true);
-    assert.equal(h.persisted?.unnotifiedCommit, true);
-    assert.equal(h.persisted?.lastNotifiedBody, "Initial spec");
-
-    // 2) Simulate Cloudflare DO hibernation between the 450ms silent save and the 3.5s settle flush.
-    const persistedBeforeHibernate = h.persisted;
+    assert.equal(h.session.hasUnnotifiedCommit, false);
+    assert.equal(h.persisted?.lastNotifiedBody, h.commits[0].body);
+    const persistedBeforeHibernate = { ...h.persisted, unnotifiedCommit: true, lastNotifiedBody: "Initial spec" };
     h.session.hibernate();
     await h.session.ensureLoaded(daniel.principal, persistedBeforeHibernate);
     h.session.connect({ id: daniel.id, principal: daniel.principal, canEdit: true }, { resumed: true });
     assert.equal(h.session.hasUnnotifiedCommit, true, "rehydrated DO must retain unnotifiedCommit across hibernation");
 
-    // 3) Stage 2 settle flush (`notifyAgents: true`) must commit and carry diffPreviousBody = "Initial spec".
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
     assert.equal(h.commits.length, 2, "settle flush after hibernation must NOT be skipped");
-    assert.equal(h.commits[1].notifyAgents, true);
     assert.equal(h.commits[1].diffPreviousBody, "Initial spec");
     assert.equal(h.session.hasUnnotifiedCommit, false);
     assert.equal(h.persisted?.unnotifiedCommit, false);
 
-    // 4) Backwards-compat: a pre-upgrade persisted snapshot without `unnotifiedCommit` boolean
-    //    still recovers unnotified state from `lastNotifiedBody !== committedBody`, and
-    //    disconnecting before the settle flush still delivers `notifyAgents: true`.
+    // Older snapshots have only the baseline, without a separate pending bit.
     const edit2 = daniel.mutate((_doc, frag) => {
       const text = frag.get(0).get(0);
       text.insert(text.length, " 补充一个问题");
     });
     await h.session.receive(daniel.id, edit2);
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
     assert.equal(h.commits.length, 3);
-    assert.equal(h.commits[2].notifyAgents, false);
     const { unnotifiedCommit: _legacyOmitted, ...legacyPersisted } = h.persisted;
     h.session.hibernate();
-    await h.session.ensureLoaded(daniel.principal, legacyPersisted);
+    await h.session.ensureLoaded(daniel.principal, { ...legacyPersisted, lastNotifiedBody: h.commits[1].body });
     h.session.connect({ id: daniel.id, principal: daniel.principal, canEdit: true }, { resumed: true });
     assert.equal(h.session.hasUnnotifiedCommit, true, "lastNotifiedBody !== committedBody must recover unnotifiedCommit");
 
     await h.session.disconnect(daniel.id);
     assert.equal(h.commits.length, 4, "last-client disconnect after silent save must still wake Agents");
-    assert.equal(h.commits[3].notifyAgents, true);
     assert.equal(h.commits[3].diffPreviousBody, "Initial spec\n\n我想知道有没有一些例子可以验收？");
     assert.equal(h.persisted?.unnotifiedCommit, false);
   } finally {
@@ -1688,18 +1653,17 @@ test("ChannelBlockSession preserves unnotifiedCommit across DO hibernation and f
   }
 });
 
-test("ChannelBlockDoHost arms safety-net unnotified settle alarm after silent flush and wakes Agents on alarm", async (t) => {
+test("ChannelBlockDoHost recovers a legacy pending diff on a fixed deadline despite cursor traffic", async (t) => {
   const { fixture, peer } = createSeededDoHostPeer({
     channelId: "chan-unnotified-alarm",
     blockId: "blk-unnotified-alarm",
-    initialBody: "Initial note",
+    initialBody: "Initial note 后续提问",
     lastNotifiedBody: "Initial note",
   });
   const { host, attachment, fakeSocket } = fixture;
 
   const commits = [];
   let version = 1;
-  // Stub commitBlock on the DO session so we observe the exact silent -> alarm-notify transition.
   const readySession = await host["ready"](attachment.principal);
   assert.ok(readySession);
   readySession["ports"].commitBlock = async (input) => {
@@ -1711,26 +1675,22 @@ test("ChannelBlockDoHost arms safety-net unnotified settle alarm after silent fl
   let fakeNow = 1_700_000_000_000;
   t.mock.method(Date, "now", () => fakeNow);
   try {
-    const edit = peer.mutate((_doc, frag) => {
-      const text = frag.get(0).get(0);
-      text.insert(text.length, "\n\n后续提问");
-    });
-    await host.onSocketMessage(fakeSocket, edit.buffer.slice(edit.byteOffset, edit.byteOffset + edit.byteLength));
-    assert.equal(fixture.scheduledAlarm, fakeNow + CHANNEL_BLOCK_IDLE_COMMIT_MS);
-
-    // Stage 1 silent flush persists body and re-arms the longer safety-net unnotified alarm.
-    fakeNow += 450;
-    const silentFlush = encodeFlushFrame({ notifyAgents: false, reason: "pause" });
-    await host.onSocketMessage(fakeSocket, silentFlush.buffer.slice(silentFlush.byteOffset, silentFlush.byteOffset + silentFlush.byteLength));
-    assert.equal(commits.length, 1);
-    assert.equal(commits[0].notifyAgents, false);
+    const initial = peer.setAwareness({ cursor: { anchor: 1, head: 1 } });
+    await host.onSocketMessage(fakeSocket, initial.buffer.slice(initial.byteOffset, initial.byteOffset + initial.byteLength));
+    assert.equal(commits.length, 0);
     assert.equal(fixture.scheduledAlarm, fakeNow + CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS);
 
-    // If the browser tab freezes before sending Stage 2, the DO alarm wakes Agents with diffPreviousBody.
+    // Cursor traffic from another viewer must not keep postponing the final wake.
+    const deadline = fixture.scheduledAlarm;
+    fakeNow += 2_000;
+    const awareness = peer.setAwareness({ cursor: { anchor: 2, head: 2 } });
+    await host.onSocketMessage(fakeSocket, awareness.buffer.slice(awareness.byteOffset, awareness.byteOffset + awareness.byteLength));
+    assert.equal(fixture.scheduledAlarm, deadline);
+
+    fakeNow = deadline;
     await host.onAlarm();
-    assert.equal(commits.length, 2, "DO safety-net alarm must wake Agents for unnotified silent commit");
-    assert.equal(commits[1].notifyAgents, true);
-    assert.equal(commits[1].diffPreviousBody, "Initial note");
+    assert.equal(commits.length, 1);
+    assert.equal(commits[0].diffPreviousBody, "Initial note");
   } finally {
     peer.destroy();
   }
@@ -1752,7 +1712,7 @@ test("Phase 2 ChannelBlockSession forwards recoveryOpIds on FLUSH and broadcasts
     await h.session.receive(daniel.id, replacePeerMarkdown(daniel, "ab字ef"));
     await h.session.receive(
       daniel.id,
-      encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1", "orph-2"] }),
+      encodeFlushFrame({ reason: "blur", recoveryOpIds: ["orph-1", "orph-2"] }),
     );
     assert.equal(h.commits.length, 1);
     assert.deepEqual(h.commits[0].recoveryOpIds, ["orph-1", "orph-2"]);
@@ -1766,21 +1726,22 @@ test("Phase 2 ChannelBlockSession forwards recoveryOpIds on FLUSH and broadcasts
   }
 });
 
-test("Phase 2 silent external edit (notifyAgents: false) preserves pending human unnotifiedCommit", async () => {
+test("external edits preserve pending human diffs from older snapshots", async () => {
   const h = createHarness({ initialBody: "@antigravity 修一下", initialVersion: 1 });
   const daniel = makeYjsPeer("c-silent-ext", { id: "u-daniel", label: "Daniel" });
   await h.join(daniel);
   try {
     await h.session.receive(daniel.id, replacePeerMarkdown(daniel, "@antigravity 修一下 补充说明"));
-    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    await h.session.receive(daniel.id, encodeFlushFrame({ reason: "pause" }));
+    const legacy = { ...h.persisted, unnotifiedCommit: true, lastNotifiedBody: "@antigravity 修一下" };
+    h.session.hibernate();
+    await h.session.ensureLoaded(daniel.principal, legacy);
+    h.session.connect({ id: daniel.id, principal: daniel.principal, canEdit: true }, { resumed: true });
     assert.equal(h.session.hasUnnotifiedCommit, true);
-
-    // Silent birthplace backfill arrives with notifyAgents: false — MUST NOT clear human's pending wake!
     await h.session.applyExternalEdit({
       entityVersion: 3,
       body: "@antigravity:2 machine:srv1 修一下 补充说明",
       authorLabel: "system",
-      notifyAgents: false,
     });
     assert.equal(h.session.hasUnnotifiedCommit, true, "silent backfill must keep human unnotifiedCommit armed");
   } finally {
@@ -1882,7 +1843,7 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
   await h.session.receive(peer.id, replacePeerMarkdown(peer, "a字字bc"));
   await h.session.receive(
     peer.id,
-    encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-1"] }),
+    encodeFlushFrame({ reason: "blur", recoveryOpIds: ["orph-1"] }),
   );
   // Immediately disconnect last client after 409!
   await h.session.disconnect(peer.id);
@@ -1921,7 +1882,7 @@ test("Phase 2 (#117): CRDT 409 recovery_op_already_settled + immediate disconnec
   await hRetry.session.receive(peer2.id, replacePeerMarkdown(peer2, "a字字bc"));
   await hRetry.session.receive(
     peer2.id,
-    encodeFlushFrame({ notifyAgents: true, reason: "pause", recoveryOpIds: ["orph-1"] }),
+    encodeFlushFrame({ reason: "pause", recoveryOpIds: ["orph-1"] }),
   );
   assert.deepEqual(hRetry.persisted?.pendingFlushRecoveryOps, {
     body: "a字字bc",
@@ -2066,10 +2027,10 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   const peer2 = makeYjsPeer("c-503-undo", { id: "u-daniel", label: "Daniel" });
   await h2.join(peer2);
   await h2.session.receive(peer2.id, replacePeerMarkdown(peer2, "a字bc"));
-  await h2.session.receive(peer2.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-2"] }));
+  await h2.session.receive(peer2.id, encodeFlushFrame({ reason: "blur", recoveryOpIds: ["orph-2"] }));
   // Undo "字" and type "." -> flush "abc." with explicit recoveryOpIds: []
   await h2.session.receive(peer2.id, replacePeerMarkdown(peer2, "abc."));
-  await h2.session.receive(peer2.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: [] }));
+  await h2.session.receive(peer2.id, encodeFlushFrame({ reason: "blur", recoveryOpIds: [] }));
   await h2.session.disconnect(peer2.id);
   peer2.destroy();
   assert.equal(commits2.length, 2);
@@ -2103,7 +2064,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   });
   await h3.session.receive(peer3.id, partialDel);
   // #123-2: even a LATE FLUSH still carrying the invalidated "orph-part" MUST NOT resurrect it!
-  await h3.session.receive(peer3.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-part"] }));
+  await h3.session.receive(peer3.id, encodeFlushFrame({ reason: "blur", recoveryOpIds: ["orph-part"] }));
   await h3.session.disconnect(peer3.id);
   peer3.destroy();
   assert.equal(commits3.length, 1);
@@ -2128,12 +2089,12 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   await h4.join(winA);
   await h4.join(winB);
   await h4.session.receive(winA.id, replacePeerMarkdown(winA, "winA edit"));
-  await h4.session.receive(winA.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+  await h4.session.receive(winA.id, encodeFlushFrame({ reason: "blur" }));
   assert.equal(winA.notices.filter((n) => n.type === "error").length, 1, "initiating Window A must receive 409 notice");
   assert.equal(winB.notices.filter((n) => n.type === "error").length, 0, "sibling Window B must NOT receive Window A's 409 notice");
   // Automatic idle flush without explicit initiatorConnectionId still unicasts to lastEditorConnectionId (Window A):
   await h4.session.receive(winA.id, replacePeerMarkdown(winA, "winA edit 2"));
-  await h4.session.flush({ notifyAgents: true, reason: "idle" });
+  await h4.session.flush({ reason: "idle" });
   assert.equal(winA.notices.filter((n) => n.type === "error").length, 2, "automatic flush 409 must unicast to lastEditorConnectionId");
   assert.equal(winB.notices.filter((n) => n.type === "error").length, 0, "automatic flush 409 must NEVER broadcast to sibling Window B");
   await h4.session.disconnect(winA.id);
@@ -2189,7 +2150,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   });
   await h6.session.receive(peer6.id, partialAndDelete);
   // Late FLUSH carrying revoked "orph-rev-del" MUST NOT resurrect it:
-  await h6.session.receive(peer6.id, encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-rev-del"] }));
+  await h6.session.receive(peer6.id, encodeFlushFrame({ reason: "blur", recoveryOpIds: ["orph-rev-del"] }));
   assert.equal(commits6.length, 1);
   assert.equal(commits6[0].body, "a你好b");
   assert.equal(commits6[0].recoveryOpIds, undefined, "late FLUSH after Y.Map.delete must NOT resurrect revoked opId");
@@ -2216,7 +2177,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   await h6b.session.receive(peer6b.id, reRecover);
   await h6b.session.receive(
     peer6b.id,
-    encodeFlushFrame({ notifyAgents: true, reason: "blur", recoveryOpIds: ["orph-rev-del", "orph-rev-retry2"] }),
+    encodeFlushFrame({ reason: "blur", recoveryOpIds: ["orph-rev-del", "orph-rev-retry2"] }),
   );
   await h6b.session.disconnect(peer6b.id);
   peer6b.destroy();
@@ -2265,7 +2226,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
   await h7Restarted.session.ensureLoaded({ id: "u-daniel", label: "Daniel" }, snap7);
   assert.equal(h7Restarted.session.currentMarkdown(), "abc", "restarted DO must NOT resurrect undone a字bc");
   assert.equal(h7Restarted.session.hasPendingEdits, false);
-  await h7Restarted.session.flush({ notifyAgents: true, reason: "idle" });
+  await h7Restarted.session.flush({ reason: "idle" });
   assert.equal(commits7.length, 0, "idle flush after undo+restart must NOT commit undone text");
 
   // 8) #131-2 + #134-1: Sibling Window B's late Yjs update carrying already-revoked opId MUST excise
@@ -2295,7 +2256,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     await h8.session.receive(win8B.id, lateUpdateFromB);
     assert.equal(h8.session.currentMarkdown(), "abc", "revoked op text from stale Window B must be excised back to 'abc' (#134-1)");
     assert.equal(h8.session.hasPendingEdits, false, "pure revoked late update must leave session clean");
-    await h8.session.flush({ notifyAgents: true, reason: "idle" });
+    await h8.session.flush({ reason: "idle" });
     assert.equal(commits8.length, 0, "idle flush must NOT commit excised revoked text");
     // Also verify: if Window B sends a second stale update containing BOTH a revoked op ("字") AND legitimate typing ("!"),
     // ONLY the revoked text is excised and "abc!" commits cleanly with recoveryOpIds: undefined!
@@ -2307,7 +2268,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     });
     await h8.session.receive(win8B.id, mixedLateFromB);
     assert.equal(h8.session.currentMarkdown(), "abc!", "excising revoked op must preserve concurrent legitimate edit '!'");
-    await h8.session.flush({ notifyAgents: true, reason: "idle" });
+    await h8.session.flush({ reason: "idle" });
     await h8.session.disconnect(win8A.id);
     await h8.session.disconnect(win8B.id);
     assert.equal(commits8.length, 1);
@@ -2351,7 +2312,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     await h9.session.receive(peer9.id, peer9.mutate((_doc, frag) => {
       frag.get(0).get(0).insert(1, "字");
     }));
-    const firstFlushPromise = h9.session.flush({ notifyAgents: true, reason: "pause" });
+    const firstFlushPromise = h9.session.flush({ reason: "pause" });
     await firstCommitStarted;
     // While first commit ("a字bc") is STILL in flight, user undoes back to "abc":
     await h9.session.receive(peer9.id, peer9.mutate((_doc, frag) => {
@@ -2431,7 +2392,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       "abc!",
       "initiating Window B must also receive the compensating excision update and converge to 'abc!' (#143)",
     );
-    await h10.session.flush({ notifyAgents: true, reason: "idle" });
+    await h10.session.flush({ reason: "idle" });
     await h10.session.disconnect(win10A.id);
     await h10.session.disconnect(win10B.id);
     assert.equal(commits10.length, 1);
@@ -2532,7 +2493,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     );
     assert.equal(win12AFrames[win12AFrames.length - 1], "a!bc");
     assert.equal(win12B.fragment.get(0).get(0).toString(), "a!bc", "initiating Window B must also converge to 'a!bc'");
-    await h12.session.flush({ notifyAgents: true, reason: "idle" });
+    await h12.session.flush({ reason: "idle" });
     await h12.session.disconnect(win12A.id);
     await h12.session.disconnect(win12B.id);
     assert.equal(commits12.length, 1);
@@ -2578,7 +2539,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       );
       assert.equal(win13B.fragment.get(0).get(0).toString(), expectedBody, `${label}: initiating Window B must converge to '${expectedBody}'`);
       // Blur flush MUST NEVER trigger tombstoneBlock!
-      await h13.session.receive(win13B.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+      await h13.session.receive(win13B.id, encodeFlushFrame({ reason: "blur" }));
       await h13.session.disconnect(win13A.id);
       await h13.session.disconnect(win13B.id);
       assert.equal(tombstones13, 0, `${label}: revoked whole-doc replace must NEVER tombstone the block (#149)`);
@@ -3389,7 +3350,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       await h.join(winB);
       const mergedFrameB = encodeLocalTransactionFrame(winB, (doc, frag) => cfg.mutateB(doc, frag, cfg.opId));
       await h.session.receive(winA.id, winA.mutate((doc, frag) => cfg.mutateA(doc, frag)));
-      await h.session.flush({ notifyAgents: true, reason: "blur" });
+      await h.session.flush({ reason: "blur" });
       await h.session.receive(winA.id, winA.mutate((doc) => {
         doc.getMap("xmatrix_recovery_ops").set(cfg.opId, { revoked: true });
       }));
@@ -3559,7 +3520,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       // A inserts `X` at `ab|c` -> synced to C -> C appends `W` right after `X` -> Hub saves `abXWc`!
       await h187.session.receive(peerA.id, peerA.mutate((_doc, frag) => frag.get(0).get(0).insert(2, "X")));
       await h187.session.receive(peerC.id, peerC.mutate((_doc, frag) => frag.get(0).get(0).insert(3, "W")));
-      await h187.session.flush({ notifyAgents: true, reason: "blur" });
+      await h187.session.flush({ reason: "blur" });
       await h187.session.receive(peerA.id, peerA.mutate((doc) => {
         doc.getMap("xmatrix_recovery_ops").set(opId, { revoked: true });
       }));
@@ -3759,7 +3720,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
         `Window A must never see empty or revoked frame while Frame 2 is deferred, saw: ${JSON.stringify(winAFrames)}`,
       );
       // Window A blurs -> MUST NOT invoke tombstoneBlock or commit blank!
-      await h195.session.flush({ notifyAgents: true, reason: "blur", principal: winA.principal, initiatorConnectionId: winA.id });
+      await h195.session.flush({ reason: "blur", principal: winA.principal, initiatorConnectionId: winA.id });
       assert.equal(tombstones195.length, 0, "blur flush during deferred out-of-order replacement MUST NOT tombstone block (#195)");
       assert.equal(commits195.length, 0);
       assert.ok(h195.persisted?.pendingOutOfOrderUpdates?.length === 1, "deferred out-of-order update must be persisted (#195)");
@@ -3878,7 +3839,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
     assert.equal(updatesC.length, 2);
     await h199.session.receive(win199C.id, encodeUpdateFrame(updatesC[1]));
     assert.equal(h199.persisted?.pendingOutOfOrderUpdates?.length, 2, "both B and C out-of-order frames must be queued (#210)");
-    await h199.session.flush({ notifyAgents: true, reason: "blur", principal: win199A.principal, initiatorConnectionId: win199A.id });
+    await h199.session.flush({ reason: "blur", principal: win199A.principal, initiatorConnectionId: win199A.id });
     assert.equal(tombstones199.length, 0, "blur flush during Y.Skip-gapped deferral MUST NOT tombstone block (#199)");
     assert.equal(commits199.length, 0);
     // Now delayed middle Frame 2 (`?`) arrives from B -> MUST unlock ONLY B (`abc!?`) while C stays queued!
@@ -3891,7 +3852,7 @@ test("Phase 2 (#118-1, #118-2, #121-1, #121-2): atomic Yjs recovery ops survive 
       win199AFrames.every((t) => t !== "" && !t.includes("xyz")),
       `Window A must NEVER observe empty or 'xyz', saw: ${JSON.stringify(win199AFrames)}`,
     );
-    await h199.session.flush({ notifyAgents: true, reason: "blur", principal: win199A.principal, initiatorConnectionId: win199A.id });
+    await h199.session.flush({ reason: "blur", principal: win199A.principal, initiatorConnectionId: win199A.id });
     assert.equal(commits199.length, 1, "blur flush after B unlocks MUST commit 'abc!?' even while C waits (#210)");
     assert.equal(commits199[0].body, "abc!?");
     // Now C's missing Frame 1 (`C`) arrives -> C unlocks cleanly too (`abc!?\n\nCZ`)!
@@ -4117,7 +4078,7 @@ test("ChannelBlockSession reconciles 2 simultaneously uploaded video UUIDs even 
     assert.equal(h.session.currentMarkdown().includes("请把前十秒裁掉并加字幕"), true);
     assert.equal(h.session.shouldDeferIdleFlush(), false);
 
-    await h.session.flush({ notifyAgents: true, reason: "pause" });
+    await h.session.flush({ reason: "pause" });
     assert.equal(h.commits.length, 1);
     assert.equal(h.commits[0].body.includes("请把前十秒裁掉并加字幕"), true);
   } finally {
@@ -4141,7 +4102,7 @@ test("ChannelBlockSession never tombstones an attachment-bearing block when its 
     });
     await h.session.receive(user.id, clearUpdate);
     assert.equal(h.session.shouldDeferIdleFlush({ allowTombstoneEmpty: true }), true);
-    await h.session.receive(user.id, encodeFlushFrame({ notifyAgents: false, reason: "blur" }));
+    await h.session.receive(user.id, encodeFlushFrame({ reason: "blur" }));
     assert.equal(h.tombstones.length, 0, "attachment-bearing block must not tombstone on blur");
     await h.session.disconnect(user.id);
     assert.equal(h.tombstones.length, 0, "attachment-bearing block must not tombstone on disconnect");
@@ -4231,7 +4192,7 @@ test("ChannelBlockSession pins Agent stream entityVersion across mid-stream Huma
       updateYFragment(doc, frag, markdownToPageDoc("Human edited v3 body"), { mapping: new Map(), isOMark: new Map() });
     });
     await h.session.receive(humanPeer.id, editUpdate);
-    await h.session.receive(humanPeer.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+    await h.session.receive(humanPeer.id, encodeFlushFrame({ reason: "blur" }));
     assert.equal(h.session.currentEntityVersion, 3);
 
     // Next Agent stream delta must remain pinned to its opening entityVersion (2), NEVER emitting (3, liveRev).
