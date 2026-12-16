@@ -221,7 +221,18 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   });
   const liveRow = page.locator('[data-timeline-row-id="message:vr-live-reply"]');
   await expect(liveRow).toContainText("in-place Markdown growth");
-  await expect(liveRow.getByRole("status", { name: "Writing" })).toBeVisible();
+  const mobileLiveCaret = liveRow.locator(
+    `[data-working-cursor-caret="true"][data-cursor-actor-key="agent:${inst0.id}"]`,
+  );
+  const mobileRailActor = page
+    .getByTestId("mobile-cursor-rail")
+    .locator(`[data-mobile-cursor-rail-actor="agent:${inst0.id}"]`);
+  if (viewport.isMobile) {
+    await expect(mobileLiveCaret).toBeVisible();
+    await expect(mobileRailActor).toBeVisible();
+  } else {
+    await expect(liveRow.getByRole("status", { name: "Writing" })).toBeVisible();
+  }
   await capture("streaming-caret", "流式插入符");
 
   // Commit the streamed reply cleanly before moving to the work-row scenario.
@@ -249,16 +260,23 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
       },
     },
   });
+  await expect(liveRow).toContainText("caret clarity.");
   await expect(liveRow.getByRole("status", { name: "Writing" })).toHaveCount(0);
 
   // 2. Live work folded into pure solid-color cursor + steps popover (`work-row`)
   emitLive({ segmentId: "vr-work", state: "tool", toolName: "Bash", toolDetail: "pnpm --filter @xmatrix/web test:e2e:visual-review" });
   emitLive({ segmentId: "vr-work", state: "tool", toolName: "Read", toolDetail: "apps/web/src/components/dashboard/workspace-message-timeline.tsx" });
   emitLive({ segmentId: "vr-work", state: "thinking" });
-  const liveCursorFlag = timeline.locator('[data-working-cursor-flag="true"]').first();
-  await expect(liveCursorFlag).toBeVisible();
-  await expect(liveCursorFlag).toContainText(/Thinking/u);
-  await liveCursorFlag.click();
+  if (viewport.isMobile) {
+    await expect(timeline.locator('[data-working-cursor-caret="true"]').first()).toBeVisible();
+    await expect(mobileRailActor).toBeVisible();
+    await mobileRailActor.tap();
+  } else {
+    const liveCursorFlag = timeline.locator('[data-working-cursor-flag="true"]').first();
+    await expect(liveCursorFlag).toBeVisible();
+    await expect(liveCursorFlag).toContainText(/Thinking/u);
+    await liveCursorFlag.click();
+  }
   const cursorPopover = page.getByTestId("cursor-instance-popover");
   await expect(cursorPopover.locator(".app-work-fold-tool").first()).toBeVisible();
   await capture("work-row", "工作行");
@@ -303,11 +321,16 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     object: "Section 3",
     since: Date.now() - 16_000,
   });
-  const aboveCounter = page.getByTestId("working-cursor-edge-above");
-  await expect(aboveCounter).toBeVisible();
   if (viewport.isMobile) {
-    await aboveCounter.tap();
+    const aboveRailAvatar = page
+      .getByTestId("mobile-cursor-rail")
+      .locator('[data-mobile-cursor-rail-direction="above"]')
+      .first();
+    await expect(aboveRailAvatar).toBeVisible();
+    await aboveRailAvatar.tap();
   } else {
+    const aboveCounter = page.getByTestId("working-cursor-edge-above");
+    await expect(aboveCounter).toBeVisible();
     await aboveCounter.click();
   }
   const oldRow = page.locator(`[id="message:${oldBlockId}"]`);
