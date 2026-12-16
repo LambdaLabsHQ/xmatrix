@@ -211,7 +211,7 @@ export function useMobileInspectedCaretHighlight(
 }
 
 const WAITING_AMBER = "#b45309";
-const BUTTON_HIT_SIZE = 28;
+const BUTTON_HIT_SIZE = 32;
 
 /**
  * Fixed-X right-edge vertical avatar column for mobile Flow Channels and Memory Pages.
@@ -282,7 +282,7 @@ export const MobileCursorRail = memo(function MobileCursorRail({
       data-testid="mobile-cursor-rail"
       aria-label="Active collaborators"
       className={cn(
-        "app-mobile-cursor-rail pointer-events-none absolute inset-y-0 right-[6px] z-20 w-[28px] overflow-visible select-none",
+        "app-mobile-cursor-rail pointer-events-none absolute inset-y-0 right-[4px] z-20 w-[32px] overflow-visible select-none",
         className,
       )}
     >
@@ -325,9 +325,9 @@ export const MobileCursorRail = memo(function MobileCursorRail({
               onInspect(item, event);
             }}
             className={cn(
-              "pointer-events-auto absolute left-0 top-0 grid size-[28px] place-items-center rounded-full p-0 [box-shadow:none] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary [-webkit-tap-highlight-color:transparent]",
+              "pointer-events-auto absolute left-0 top-0 grid size-[32px] place-items-center rounded-full p-0 [box-shadow:none] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary [-webkit-tap-highlight-color:transparent]",
               "transition-[transform,opacity] duration-150 ease-out motion-reduce:transition-none",
-              isDimmed ? "opacity-30" : item.active ? "opacity-100" : "opacity-55",
+              isDimmed ? "opacity-30" : "opacity-100",
             )}
           >
             {item.direction === "above" && (
@@ -343,7 +343,7 @@ export const MobileCursorRail = memo(function MobileCursorRail({
                 width: MOBILE_CURSOR_AVATAR_SIZE_PX,
                 height: MOBILE_CURSOR_AVATAR_SIZE_PX,
                 borderColor: ringColor,
-                borderWidth: item.active ? 2 : 1.5,
+                borderWidth: 2,
               }}
               className="relative inline-flex items-center justify-center rounded-full bg-white shadow-none"
             >
@@ -353,13 +353,13 @@ export const MobileCursorRail = memo(function MobileCursorRail({
                 shape="circle"
                 showKindBadge={false}
                 glass={false}
-                className="size-[18px]! shrink-0 rounded-full shadow-none [&_.identity-avatar-face]:!size-[18px]"
+                className="size-[22px]! shrink-0 rounded-full shadow-none [&_.identity-avatar-face]:!size-[22px]"
               />
               {item.active && (
                 <span
                   aria-hidden="true"
                   style={{ backgroundColor: ringColor }}
-                  className="pointer-events-none absolute -bottom-[2px] -right-[2px] size-[7px] rounded-full border-[1.5px] border-[var(--app-panel-paper,#f8f6f2)]"
+                  className="pointer-events-none absolute -bottom-[2px] -right-[2px] size-[8px] rounded-full border-[1.5px] border-[var(--app-panel-paper,#f8f6f2)]"
                 />
               )}
             </span>
