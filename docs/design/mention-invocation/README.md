@@ -2,6 +2,10 @@
 
 The invoking `@` owns its status. Each Agent in a message updates independently, with a compact status and a hover/click progress view. While startup is in progress the chip names that stage with one -ing word — Dispatching (Queuing when the machine is offline), Spawning, Connecting (Joining after relay registration), Initializing, Stopping, Creating, and Handing off when one word cannot say it — instead of the step's done label or a second "Starting" beside it. A settled chip says Started, Failed, or Stopped — whether the Agent started reasoning, not what the Run did afterwards. The popover keeps that overall answer, and its step ladder keeps the past-tense labels. The chip shows the whole `@` expression as the author wrote it, lifecycle and workspace included, wrapping rather than truncating; the address is repeated in details and message copy/export retains its original source.
 
+The Agent name, written and inferred parameters, and status all inherit the
+surrounding text's font, size and weight. The avatar, tints and status icon
+distinguish the parts of the invocation.
+
 When a Flow author lands a new summon and keeps typing, the editor reserves
 space for the changing stage. Written conditions stay visible. Automatic
 choices are available in invocation details and expand inline on blur.

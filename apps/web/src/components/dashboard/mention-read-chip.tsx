@@ -20,6 +20,7 @@ import { createContext, Fragment, memo, use, useContext, useEffect, useMemo, use
 
 import type { ConnectorInvocation, FaceOf, SerializedAgentInvocationRejection } from "@xmatrix/protocol";
 import {
+  MENTION_CHIP_BASE_CLASS,
   MENTION_CHIP_CLASS,
   MENTION_CHIP_LABEL_CLASS,
   MENTION_CHIP_SELF_CLASS,
@@ -454,7 +455,7 @@ function renderInteractionSegment(
             : `Reused ${targetLabel}`;
           return (
             <span
-              className={MENTION_CHIP_CLASS}
+              className={MENTION_CHIP_BASE_CLASS}
               data-reused-instance={segment.reused.instanceId}
               data-reuse-mode={segment.reused.mode}
               title={`${segment.text} · ${statusTitle}`}
@@ -462,7 +463,7 @@ function renderInteractionSegment(
               <MentionChipAvatar of={reusedFace} />
               <span className={MENTION_CHIP_LABEL_CLASS}>
                 {expression}
-                <span className="ml-1 text-[0.82em] opacity-70">→ {targetLabel}</span>
+                <span className="ml-1 opacity-70">→ {targetLabel}</span>
               </span>
             </span>
           );

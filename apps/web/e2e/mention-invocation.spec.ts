@@ -626,26 +626,34 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
   for (const measured of offsets) expect(measured).toMatchObject({ offset: 0 });
 });
 
-test("the invocation chip renders cleanly in its pill with a leading avatar circle", async ({ page }) => {
-  await installInvocationFixture(page, [],
-    `${reborn.sourceMention} restart; ${handoff.sourceMention} continue.`, [reborn, handoff]);
+test("invocations keep the paragraph's typography alongside their avatars and highlights", async ({ page }) => {
+  await installInvocationFixture(page, [claude],
+    `${claude.sourceMention} check; ${reborn.sourceMention} restart; ${handoff.sourceMention} continue.`, [reborn, handoff]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.locator(".app-mention-invocation")).toHaveCount(3);
-  await expect(page.locator(".rich-message .app-mention-invocation .app-mention-chip-avatar-face")).toHaveCount(3);
-  const styles = await page.locator(".rich-message .app-mention-invocation").evaluateAll((els) =>
-    els.map((el) => {
+  const chips = page.locator(".rich-message .app-mention-invocation");
+  await expect(chips).toHaveCount(4);
+  await expect(chips.locator(".app-mention-chip-avatar-face")).toHaveCount(4);
+  await expect(chips.first().locator(".app-summon-condition")).toHaveText("repo:LambdaLabsHQ/xmatrix");
+  await expect(chips.first()).toContainText("Started");
+  const styles = await chips.evaluateAll((els) => {
+    const font = (node: Element) => {
+      const { fontFamily, fontSize, fontWeight } = getComputedStyle(node);
+      return { fontFamily, fontSize, fontWeight };
+    };
+    return els.map((el) => {
       const cs = getComputedStyle(el);
       return {
         inHandoff: Boolean(el.closest(".app-mention-handoff")),
         display: cs.display,
-        fontWeight: Number(cs.fontWeight),
+        paragraph: font(el.closest("p")!),
+        runs: Array.from(el.querySelectorAll(".app-mention-chip-label, .app-summon-condition, .app-mention-invocation-status span"), font),
         borderTopLeftRadius: cs.borderTopLeftRadius,
       };
-    }),
-  );
+    });
+  });
   for (const style of styles) {
     if (!style.inHandoff) expect(style.display).toBe("inline");
-    expect(style.fontWeight).toBeGreaterThanOrEqual(600);
+    for (const run of style.runs) expect(run).toEqual(style.paragraph);
     expect(style.borderTopLeftRadius).toBe("5px");
   }
 });
