@@ -12,6 +12,7 @@ import { createContext, Fragment, memo, useContext, useEffect, useMemo, useState
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardList, FileText, Hash, Lock } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import { usePageReferenceSummary } from "./use-page-reference-summary";
@@ -116,7 +117,7 @@ export function MessageReferenceChip({
 }
 
 export const PAGE_REFERENCE_CHIP_CLASS =
-  "app-page-reference-chip inline py-0 pr-[0.35em] pl-[0.15em] border-0 rounded-full align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal cursor-pointer box-decoration-clone hover:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:outline-none";
+  "app-page-reference-chip inline py-0 px-[0.3em] border-0 rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal cursor-pointer box-decoration-clone transition-colors duration-120 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:outline-none";
 export const PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS =
   `${PAGE_REFERENCE_CHIP_CLASS} app-page-reference-chip-unavailable bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)] text-muted-foreground cursor-default hover:bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)]`;
 export const PAGE_REFERENCE_CHIP_ICON_CLASS =
@@ -206,21 +207,22 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
           className="app-page-reference-positioner z-[80]"
         >
           <Popover.Popup
-            className={`app-page-reference-popup app-reference-popup-recipe flex flex-col gap-1.5 px-4 py-3.5 cursor-pointer origin-[var(--transform-origin)] transition-[opacity,transform] duration-120 hover:border-[color-mix(in_oklab,var(--primary)_35%,var(--border))] data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97] ${requestPreview ? "w-[min(460px,calc(100vw-24px))]" : "w-[min(320px,calc(100vw-24px))]"} ${popupClassName}`.trim()}
+            render={<PaperPopover />}
+            className={`app-page-reference-popup flex flex-col gap-1.5 border-0 px-3.5 py-3 text-[13px] leading-[1.55] [box-shadow:none] backdrop-blur-none cursor-pointer origin-[var(--transform-origin)] transition-[opacity,transform,background-color] duration-120 motion-reduce:transition-none hover:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_43%,var(--app-panel-paper,oklch(0.976_0.005_85)))] data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97] ${requestPreview ? "w-[min(460px,calc(100vw-24px))]" : "w-[min(320px,calc(100vw-24px))]"} ${popupClassName}`.trim()}
             data-testid={`${testId}-preview`}
             onClick={(event) => {
               event.stopPropagation();
               onOpen();
             }}
           >
-            <div className="app-page-reference-popup-title flex min-w-0 items-center gap-2 [&>svg]:size-4 [&>svg]:flex-none [&>svg]:text-muted-foreground">
+            <div className="app-page-reference-popup-title flex min-w-0 items-center gap-1.5 [&>svg]:size-3.5 [&>svg]:flex-none [&>svg]:text-[var(--app-panel-ink-muted,var(--muted-foreground))]">
               {icon}
-              <Popover.Title className="m-0 min-w-0 truncate text-[14px] font-[650]">{title}</Popover.Title>
-              {badge && <span className="app-page-reference-popup-rev ml-auto flex-none text-[12px] text-muted-foreground tabular-nums">{badge}</span>}
+              <Popover.Title className="m-0 min-w-0 truncate text-[13.5px] font-semibold leading-[1.35] text-[var(--app-panel-ink,var(--foreground))]">{title}</Popover.Title>
+              {badge && <span className="app-page-reference-popup-rev ml-auto flex-none text-[11.5px] font-medium text-[var(--app-panel-ink-muted,var(--muted-foreground))] tabular-nums">{badge}</span>}
             </div>
-            <Popover.Description className={`app-page-reference-popup-body m-0 [overflow-wrap:anywhere] ${requestPreview ? "block max-h-[min(52vh,420px)] overflow-y-auto overscroll-contain text-[13px] leading-[1.6] text-foreground whitespace-pre-wrap" : "line-clamp-3 text-muted-foreground"}`}>{preview}</Popover.Description>
+            <Popover.Description className={`app-page-reference-popup-body m-0 [overflow-wrap:anywhere] ${requestPreview ? "block max-h-[min(52vh,420px)] overflow-y-auto overscroll-contain text-[13px] leading-[1.6] text-[var(--app-panel-ink,var(--foreground))] whitespace-pre-wrap" : "line-clamp-3 text-[12.5px] leading-[1.55] text-[var(--app-panel-ink-muted,var(--muted-foreground))] [&_strong]:font-semibold [&_strong]:text-[var(--app-panel-ink,var(--foreground))]"}`}>{preview}</Popover.Description>
             {action && (
-              <div className="app-page-reference-popup-action mt-2 flex justify-end" onClick={(event) => event.stopPropagation()}>{action}</div>
+              <div className="app-page-reference-popup-action mt-1.5 flex justify-end" onClick={(event) => event.stopPropagation()}>{action}</div>
             )}
           </Popover.Popup>
         </Popover.Positioner>
@@ -346,7 +348,7 @@ export const RequestReferenceBlock = memo(function RequestReferenceBlock({ reque
       data-testid="request-reference-block"
       data-request-state={found?.state}
     >
-      <p className="app-request-block-head flex items-center gap-1.5 text-[12px] leading-[18px] text-muted-foreground [&>strong]:font-[650] [&>strong]:text-foreground [&>svg]:size-[13px] [&>svg]:flex-none">
+      <p className="app-request-block-head flex items-center gap-1.5 text-[12px] leading-[18px] text-muted-foreground [&>strong]:font-semibold [&>strong]:text-foreground [&>svg]:size-[13px] [&>svg]:flex-none">
         <ClipboardList aria-hidden="true" />
         <strong>Request</strong>
         {found && <span>{REQUEST_STATES[found.state]} {found.holder}</span>}

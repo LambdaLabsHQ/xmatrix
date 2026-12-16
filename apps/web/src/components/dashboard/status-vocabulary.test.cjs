@@ -573,3 +573,29 @@ test("block-level errors use flat borderless ErrorSlip below 52px headers withou
       offenders.join("\n"),
   );
 });
+
+test("inline reference chips and hover previews use flat paper rectangles and borderless PaperPopover without legacy popup borders or shadows", () => {
+  /* Product owner ruling (2026-12-16): inline page/channel/request reference
+     chips sit as flat 5px ink-tinted paper rectangles (aligned with @mention
+     chips), and their hover preview popover composes the flat borderless
+     warm-paper `PaperPopover` — never the legacy bordered/shadowed 16px
+     `app-reference-popup-recipe`, `hover:border-*`, drop shadows, backdrop
+     blur, or synthetic `font-[650]`. */
+  const chipFiles = tree.files(/page-reference-chip\.tsx$/);
+  assert.equal(chipFiles.length, 1, "expected components/dashboard/page-reference-chip.tsx");
+  const chipSrc = strippedOfComments(tree.read(chipFiles[0]));
+  assert.match(chipSrc, /render=\{<PaperPopover\s*\/>\}/u, "ReferenceChip popover must compose PaperPopover");
+  assert.match(chipSrc, /PAGE_REFERENCE_CHIP_CLASS\s*=\s*"[^"]*\brounded-\[5px\]/u, "PAGE_REFERENCE_CHIP_CLASS must use 5px paper rectangle corners");
+  assert.doesNotMatch(chipSrc, /PAGE_REFERENCE_CHIP_CLASS\s*=\s*"[^"]*\brounded-full\b/u, "PAGE_REFERENCE_CHIP_CLASS must not revert to rounded-full capsule");
+  assert.doesNotMatch(chipSrc, /\bapp-reference-popup-recipe\b/u, "ReferenceChip must not use legacy bordered/shadowed app-reference-popup-recipe");
+  assert.doesNotMatch(chipSrc, /\bhover:border-/u, "ReferenceChip hover preview must not highlight a perimeter border");
+  assert.doesNotMatch(chipSrc, /\bfont-\[650\]/u, "ReferenceChip must use native font-semibold instead of synthetic font-[650]");
+
+  const liquidGlassCss = tree.files(/liquid-glass\.css$/);
+  assert.equal(liquidGlassCss.length, 1, "expected app/liquid-glass.css");
+  assert.doesNotMatch(
+    strippedOfComments(tree.read(liquidGlassCss[0])),
+    /\bapp-reference-popup-recipe\b/u,
+    "legacy app-reference-popup-recipe utility must remain removed from liquid-glass.css",
+  );
+});

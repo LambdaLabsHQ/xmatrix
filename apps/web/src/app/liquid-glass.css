@@ -29,16 +29,6 @@
   background-blend-mode: normal !important;
 }
 
-@utility app-reference-popup-recipe {
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--background);
-  color: var(--foreground);
-  box-shadow: 0 12px 40px color-mix(in oklab, var(--foreground) 14%, transparent);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
 /* Chromium snaps a backdrop-filter's region to whole pixels but paints the
    fill at the true edge, so glass of fractional height shows a 1px strip of
    unveiled, saturated backdrop along its bottom: an orange line on wood. 11px
