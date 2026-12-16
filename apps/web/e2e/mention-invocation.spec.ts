@@ -1571,7 +1571,7 @@ test.describe("mobile touch command confirmation separation", () => {
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   }
 
-  async function openPendingCommand(page: Page) {
+  async function openPendingCommand(page: Page, { waitForAutosave = false } = {}) {
     await openMobileFlow(page);
     await page.getByRole("button", { name: "Write in document" }).tap();
     const tailWrap = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor-wrap]');
@@ -1583,9 +1583,16 @@ test.describe("mobile touch command confirmation separation", () => {
       return wrap.getBoundingClientRect().bottom - editor.getBoundingClientRect().bottom;
     });
     await page.keyboard.type("修一下同步问题 ");
+    if (waitForAutosave) {
+      await expect(tailEditor).toHaveAttribute("data-live-block-editor", "edit");
+      expect(await fixtureRequestBodies(page, "mobile-confirm-post")).toEqual([
+        expect.objectContaining({ body: "修一下同步问题" }),
+      ]);
+    }
     const before = await footerSize();
+    // Escape cancels a pending command once the draft has bound to its saved
+    // block. Leave it pending for Return and the command bar to exercise.
     await page.keyboard.type("@codex");
-    await page.keyboard.press("Escape");
 
     await expect(page.getByTestId("live-block-command-confirm")).toBeVisible();
     // The attachment row must not grow and displace the caret when Confirm appears.
@@ -1596,7 +1603,7 @@ test.describe("mobile touch command confirmation separation", () => {
   test("a touch Return without beforeinput finishes before the next character", async ({ page }) => {
     const client = await page.context().newCDPSession(page);
     await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
-    const { tailEditor } = await openPendingCommand(page);
+    const { tailEditor } = await openPendingCommand(page, { waitForAutosave: true });
     // A key pair without beforeinput still inserts one break before the
     // next text, even next to a decorated command (observed on WebKit).
     for (const type of ["rawKeyDown", "keyUp"] as const) {
