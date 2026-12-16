@@ -14,13 +14,22 @@ async function runAsync(cmd,args,env={}) {
   if (stdout) process.stdout.write(stdout);
   if (stderr) process.stderr.write(stderr);
 }
+const runDb=process.env.XMATRIX_DINGTALK_CROSSDB_RUN_DB!=='0';
+const runHub=process.env.XMATRIX_DINGTALK_CROSSDB_RUN_HUB!=='0';
+if (!runDb&&!runHub) {
+  process.exit(0);
+}
 const rawSeededDir=process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR||'';
 const seededDir=rawSeededDir.startsWith('~/')?join(homedir(),rawSeededDir.slice(2)):rawSeededDir;
 const hasSeededCluster=Boolean(seededDir)&&existsSync(join(seededDir,'PG_VERSION'));
+const requestedPairs=Number.parseInt(process.env.XMATRIX_DINGTALK_CROSSDB_PAIRS||'',10);
 // On 4-vCPU hosted runners, hub-packages already runs parallel DB lanes beside
-// this runner, so keep 1 physical pair to avoid CPU thrashing; use 3 parallel
-// pairs on larger persistent runners (>=8 vCPUs) when a seed cluster is present.
-const pairCount=hasSeededCluster&&availableParallelism()>=8?3:1;
+// this runner, so default to 1 physical pair to avoid CPU thrashing; callers
+// with idle cores (small partial hub-packages runs or >=8 vCPUs) can scale up
+// to 2-3 pairs when a seed cluster is present. Hub-only runs need only 1 pair.
+const pairCount=!runDb||!hasSeededCluster
+  ?1
+  :(Number.isInteger(requestedPairs)&&requestedPairs>=1?Math.min(3,requestedPairs):(availableParallelism()>=8?3:1));
 
 async function bootClusterPair(pairIndex) {
   const basePort=25541+pairIndex*2;
@@ -67,8 +76,10 @@ try {
       XMATRIX_DINGTALK_CROSSDB_SERVERS:serversPath,
       XMATRIX_DINGTALK_CROSSDB_PART:`${pairIndex}/${pairCount}`,
     };
-    await runAsync('node',['--test','--test-reporter=tap','packages/db/test/dingtalk-crossdb-postgres.test.mjs'],env);
-    if (pairIndex===pairCount-1) {
+    if (runDb) {
+      await runAsync('node',['--test','--test-reporter=tap','packages/db/test/dingtalk-crossdb-postgres.test.mjs'],env);
+    }
+    if (runHub&&pairIndex===pairCount-1) {
       await runAsync('node',['--import','./packages/hub/node_modules/tsx/dist/loader.mjs','--import','./packages/hub/test/support/platform-preload.mjs','--test','--test-reporter=tap','packages/hub/test/connector-dingtalk-crossdb.test.mjs'],env);
     }
   }));

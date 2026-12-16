@@ -5,16 +5,15 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { cp, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { applyMigration, loadMigrationManifest } from "../scripts/migrate.mjs";
+import { loadMigrationManifest } from "../scripts/migrate.mjs";
 
 const execute = promisify(execFile);
 
 integration("release expand migrations refuse unowned indexes and resume once on the same ledger", async () => {
-  const isolated = await isolatedPostgres("release_migration", { migrate: false });
-  const { client, role, url } = isolated;
   // Keep the CLI's real package layout and module resolution, but make this
   // interruption scenario independent of whichever migration was last shipped.
   const fixtureRoot = await realpath(await mkdtemp(new URL("../node_modules/.release-migration-", import.meta.url)));
+  let isolated = null;
   try {
     await cp(new URL("../scripts", import.meta.url), join(fixtureRoot, "scripts"), { recursive: true });
     await cp(new URL("../migrations", import.meta.url), join(fixtureRoot, "migrations"), { recursive: true });
@@ -26,25 +25,35 @@ integration("release expand migrations refuse unowned indexes and resume once on
     await writeFile(join(fixtureRoot, "migrations", `${following}_expand_release_following_fixture.sql`),
       "CREATE TABLE data.release_following_fixture (id TEXT PRIMARY KEY);\n");
     const revision = "b".repeat(40);
-    const invoke = (shard = "shard-0") => execute(process.execPath,
+    const invokeOn = (targetUrl, targetRole, shard = "shard-0") => execute(process.execPath,
       [join(fixtureRoot, "scripts", "migrate.mjs"),
         "apply", "--existing-expand-only", `--revision=${revision}`], {
         timeout: 35_000,
-        env: { ...process.env, DATABASE_URL: url.toString(),
-          POSTGRES_RUNTIME_ROLE: role, POSTGRES_SHARD_ID: shard },
+        env: { ...process.env, DATABASE_URL: targetUrl.toString(),
+          POSTGRES_RUNTIME_ROLE: targetRole, POSTGRES_SHARD_ID: shard },
       });
-    await assert.rejects(invoke(), /empty ledger/u);
-    assert.equal((await client.query("SELECT to_regclass('control.schema_migrations') AS ledger"))
-      .rows[0].ledger, null, "release does not bootstrap an empty database");
+
+    const empty = await isolatedPostgres("release_migration_empty", { migrate: false });
+    try {
+      await assert.rejects(invokeOn(empty.url, empty.role), /empty ledger/u);
+      assert.equal((await empty.client.query("SELECT to_regclass('control.schema_migrations') AS ledger"))
+        .rows[0].ledger, null, "release does not bootstrap an empty database");
+    } finally {
+      await empty.close();
+    }
+
+    // Clone the pre-migrated baseline template instead of replaying every
+    // historical migration one by one; migrate.mjs still validates every
+    // baseline checksum and applies the two new release migrations live.
+    isolated = await isolatedPostgres("release_migration");
+    const { client, role, url } = isolated;
+    const invoke = (shard = "shard-0") => invokeOn(url, role, shard);
 
     const manifest = await loadMigrationManifest(join(fixtureRoot, "migrations"));
     const last = manifest[baseline.length];
     const [index] = last.onlineIndexes;
     const indexName = `${index.schema}.${index.name}`;
     const pending = manifest.slice(manifest.indexOf(last));
-    for (const migration of manifest.slice(0, manifest.indexOf(last))) {
-      await applyMigration(client, migration, "fixture", role);
-    }
     await client.query(`INSERT INTO control.postgres_shards
       (shard_id,state,capacity_class,created_at,updated_at)
       VALUES ('shard-0','active','fixture',now(),now())`);
@@ -68,10 +77,10 @@ integration("release expand migrations refuse unowned indexes and resume once on
       .rows[0].index);
     assert.deepEqual(JSON.parse((await invoke()).stdout).applied, []);
   } finally {
-    if (client) {
-      await client.query("ROLLBACK").catch(() => undefined);
+    if (isolated?.client) {
+      await isolated.client.query("ROLLBACK").catch(() => undefined);
     }
-    await isolated.close();
+    await isolated?.close();
     await rm(fixtureRoot, { recursive: true, force: true });
   }
 });

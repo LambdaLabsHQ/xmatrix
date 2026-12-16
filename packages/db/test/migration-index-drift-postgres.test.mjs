@@ -34,8 +34,17 @@ integration("an index leaves the schema only through a migration that names it",
   const isolated = await isolatedPostgres("index_drift", { migrate: false });
   const { client, role } = isolated;
   try {
-    const indexes = async () => new Map((await client.query(`SELECT indexname,schemaname||'.'||tablename AS relation
-      FROM pg_indexes WHERE schemaname IN ('control','data')`)).rows.map(row => [row.indexname, row.relation]));
+    // Query pg_index/pg_class directly rather than the pg_indexes view so we
+    // check every migration without calling pg_get_indexdef() on every index.
+    const indexes = async () => new Map((await client.query(`SELECT i.relname AS indexname,
+        n.nspname || '.' || c.relname AS relation
+      FROM pg_index x
+      JOIN pg_class c ON c.oid = x.indrelid
+      JOIN pg_class i ON i.oid = x.indexrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname IN ('control', 'data')
+        AND c.relkind IN ('r', 'm', 'p')
+        AND i.relkind IN ('i', 'I')`)).rows.map(row => [row.indexname, row.relation]));
     const lost = new Map();
     let before = new Map();
     for (const migration of await loadMigrationManifest()) {
