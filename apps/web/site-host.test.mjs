@@ -66,6 +66,31 @@ test("legacy origins keep install/API/site paths local and redirect app routes t
   assert.equal(siteOriginRedirect(new URL("https://xmatrix.page/app"), cutoverEnv), null);
 });
 
+test("siteOriginRedirect keeps protocol-relative and multi-slash paths pinned to the app origin", () => {
+  const cutoverEnv = {
+    XMATRIX_APP_ORIGIN: "https://xmatrix.page",
+    XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
+  };
+  for (const [rawPath, expectedLocation] of [
+    ["//other.example/path?next=%2Fapp", "https://xmatrix.page/other.example/path?next=%2Fapp"],
+    ["///other.example/path", "https://xmatrix.page/other.example/path"],
+    ["/\\other.example/path", "https://xmatrix.page/other.example/path"],
+    ["//other.example:8443/path", "https://xmatrix.page/other.example:8443/path"],
+    ["//", "https://xmatrix.page/"],
+    ["//app?x=1", "https://xmatrix.page/app?x=1&xmatrix_legacy_host=xmatrix.sh"],
+  ]) {
+    const response = siteOriginRedirect(new URL(`https://xmatrix.sh${rawPath}`), cutoverEnv);
+    assert.equal(response?.status, 302, rawPath);
+    const location = response.headers.get("location");
+    assert.equal(location, expectedLocation, rawPath);
+    assert.equal(new URL(location).origin, "https://xmatrix.page", rawPath);
+  }
+  const siteResponse = siteOriginRedirect(new URL("https://site.example//other.example/path?q=1"), env);
+  assert.equal(siteResponse?.status, 302);
+  assert.equal(siteResponse.headers.get("location"), "https://app.example/other.example/path?q=1");
+  assert.equal(new URL(siteResponse.headers.get("location")).origin, "https://app.example");
+});
+
 test("legacyPushServiceWorkerCleanup serves a 200 self-unregistering worker on retired origins only", async () => {
   const cutoverEnv = {
     XMATRIX_APP_ORIGIN: "https://xmatrix.page",
