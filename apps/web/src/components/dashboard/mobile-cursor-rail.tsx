@@ -113,6 +113,8 @@ export function useMobileCaretPositions(
       frame = 0;
       const rootRect = scrollRoot.getBoundingClientRect();
       if (rootRect.height <= 0) return;
+      const layoutHeight = scrollRoot.clientHeight || rootRect.height;
+      const scaleY = layoutHeight > 0 ? rootRect.height / layoutHeight : 1;
       const next = new Map<string, MeasuredMobileCaretPosition>();
       for (const el of scrollRoot.querySelectorAll<HTMLElement>("[data-working-cursor-caret][data-cursor-actor-key]")) {
         const key = el.dataset.cursorActorKey;
@@ -120,9 +122,9 @@ export function useMobileCaretPositions(
         const rect = el.getBoundingClientRect();
         if (rect.height <= 0) continue;
         const { dy } = readActiveGlideOffset(el);
-        const centerY = Math.round(rect.top - dy + rect.height / 2 - rootRect.top);
+        const centerY = Math.round((rect.top - rootRect.top) / scaleY - dy + rect.height / (2 * scaleY));
         const direction: MobileCursorRailDirection =
-          centerY < 0 ? "above" : centerY > rootRect.height ? "below" : "in";
+          centerY < 0 ? "above" : centerY > layoutHeight ? "below" : "in";
         next.set(key, { direction, targetY: centerY });
       }
       setPositions((prev) => (caretPositionsEqual(prev, next) ? prev : next));

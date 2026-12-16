@@ -431,6 +431,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   threadRootMessage,
   threadRootChannel,
   inPageMargin = false,
+  forceMobileCursorRail = false,
   compactLayout = false,
   mobileHeaderSlot,
   documentHeaderSlot,
@@ -507,6 +508,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   threadRootMessage?: TimelineItem;
   threadRootChannel?: ChannelSnapshot;
   inPageMargin?: boolean;
+  /** Forces the mobile right-edge avatar rail even inside a wider viewport (e.g. homepage phone frame). */
+  forceMobileCursorRail?: boolean;
   compactLayout?: boolean;
   mobileHeaderSlot?: ReactNode;
   documentHeaderSlot?: ReactNode;
@@ -974,7 +977,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   // advancing `channel.readSequence` does not collapse unread PR lifecycle rows under the reader.
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
   const isMobileCursorViewport = useIsMobileCursorViewport();
-  const mobileCursorRailEnabled = isMobileCursorViewport && !inPageMargin;
+  const mobileCursorRailEnabled = (forceMobileCursorRail || isMobileCursorViewport) && !inPageMargin;
   const [openCursorPopover, setOpenCursorPopover] = useState<{
     point: { x: number; y: number };
     mobileAnchor?: { centerX: number; centerY: number; actorKey?: string };
@@ -4521,6 +4524,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             <CursorMotionScopeProvider scopeKey={channel?.id ?? null} scrollContainer={timelineScrollRoot}>
             <div
               data-timeline-frame
+              data-mobile-cursor-rail={mobileCursorRailEnabled ? "true" : undefined}
               data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
               style={bottomDockReserveStyle}
               className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col"

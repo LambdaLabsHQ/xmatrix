@@ -1,3 +1,5 @@
+@reference "../liquid-glass.css";
+
 /* Public site layout. Material fill comes from the app primitives
    (WoodPanel, LiquidGlassCard, LiquidGlassPill) so homepage glass/wood
    matches the product app instead of a second blur/paper recipe. */
@@ -401,22 +403,16 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   padding-inline: 0 !important;
 }
 
-/* The liquid-glass lens (a backdrop SVG filter) does not survive the
-   screen's scale and paints the composer grey; in the phone it is a plain
-   card. The app's own glass rules are stacked high, hence the !important. */
-.site-phone .app-composer-shell,
-.site-phone .app-composer-box {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-.site-phone .app-composer {
-  padding-bottom: 30px;
-}
-
-.site-phone .app-composer-box {
-  background: var(--card) !important;
-  box-shadow: 0 0 0 1px oklch(0 0 0 / 0.08), 0 4px 14px oklch(0 0 0 / 0.06) !important;
+/* The phone's back-sign plaque reuses the exact walnut wood recipe inside
+   the scaled 390px preview screen where `@media (max-width: 767px)` does not fire. */
+.site-phone .app-mobile-back-sign {
+  @apply app-wood-panel-recipe;
+  box-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 0.45),
+    inset 1px 0 0 oklch(1 0 0 / 0.18),
+    inset 0 -1px 0 oklch(0 0 0 / 0.3),
+    inset -1px 0 0 oklch(0 0 0 / 0.18),
+    0 12px 22px -12px oklch(0 0 0 / 0.5) !important;
 }
 
 .site-phone .xmatrix-app .app-workspace-panel.app-workspace-panel {
@@ -465,16 +461,13 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
     0 6px 16px oklch(0.25 0.03 60 / 0.1);
 }
 
-/* The live page is drawn by the app's own page (`.xmatrix-app`, for its chips and
-   pens), on the site's warm paper rather than the app's white. */
+/* The live page is drawn by the app's own DocumentSurface + PageHeader +
+   PageEditor (`.xmatrix-app`), on the site's warm paper. */
 .site-live-page-window > .site-live-page.xmatrix-app.xmatrix-app {
   background: transparent;
 }
 
-/* Where an Agent is its face alone at the sheet's edge (a phone, a tablet),
-   the sheet names a narrower padding that keeps a margin for the faces. */
 .site-live-page {
-  padding: var(--site-live-page-padding, 3rem 3.5rem 3.5rem);
   pointer-events: none;
   user-select: none;
 }
