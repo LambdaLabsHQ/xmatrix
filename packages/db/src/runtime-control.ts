@@ -1,5 +1,5 @@
 import { fenceChannelRunsForStop } from "./channel-stop-fence.js";
-import { cleanRepositoryBaseline, localLlmUsage } from "@xmatrix/protocol";
+import { cleanRepositoryBaseline, hasControlCharacter, localLlmUsage, parseNaturalInstanceId } from "@xmatrix/protocol";
 import { modelQuotaScopes } from "./agent-registration-quota-probe.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { firstMessageLaunchChoicesSelectSql, serializeFirstMessageLaunchChoice } from "./first-message-launch-choice.js";
@@ -276,10 +276,14 @@ function serializeAgentContinuation(row: QueryResultRow): SerializedAgentContinu
     handoff.sourceMessageId === source.sourceMessageId && handoff.successorInstanceId === source.targetInstanceId
     ? safeAt(handoff.transferredAt) : undefined;
   const harness = invocationTargetHarness(row);
+  const resumed = metadata(row, "run_metadata_json");
+  const model = resumed.modelResource ?? resumed.preferredRuntimeModel;
   // Only a known reborn failure code is public; any other is `reborn_failed`.
   const errorCode = rebornFailureReason(publicRuntimeErrorCode(row.reborn_error_code)).code;
   return [{ ...source, runId: String(row.run_id), channelId: String(row.channel_id),
     targetName: String(row.target_name),
+    ...(source.kind === "reborn" && typeof model === "string" && model.trim() && model.length <= 160 &&
+      !hasControlCharacter(model) ? { targetModel: model } : {}),
     ...(harness ? { targetHarness: harness } : {}), createdAt: iso(row.created_at)!,
     ...(activity && row.run_created_at ? { runCreatedAt: iso(row.run_created_at) } : {}),
     ...(rebornState ? { reborn: { state: rebornState, stopRequired: row.reborn_stop_required === true,
@@ -304,6 +308,7 @@ function serializeAgentLaunch(row: QueryResultRow): SerializedAgentLaunch {
   const sourceMention = typeof runMetadata.sourceMention === "string"
     ? runMetadata.sourceMention : undefined;
   const routingDecision = routingDecisionView(runMetadata.routingDecision);
+  const predecessor = runMetadata.handoffSourceInstanceId;
   return {
     launchId: String(row.launch_id),
     channelId: String(row.channel_id),
@@ -311,6 +316,8 @@ function serializeAgentLaunch(row: QueryResultRow): SerializedAgentLaunch {
     ...(row.target_name ? { targetName: String(row.target_name) } : {}),
     ...(targetHarness ? { targetHarness } : {}),
     launchKind: String(row.launch_kind),
+    ...(typeof predecessor === "string" && predecessor !== row.instance_id &&
+      parseNaturalInstanceId(predecessor)?.channelId === row.channel_id ? { handoffSourceInstanceId: predecessor } : {}),
     ...(sourceMention ? { sourceMention } : {}),
     ...(routingDecision ? { routingDecision } : {}),
     ...(activity ? { activity } : {}),
@@ -2197,6 +2204,9 @@ function slimRunMetadataSql(alias: string): string {
     'hostName', ${alias}.metadata_json->'hostName',
     'hostId', ${alias}.metadata_json->'hostId',
     'sourceMention', ${alias}.metadata_json->'sourceMention',
+    'handoffSourceInstanceId', ${alias}.metadata_json->'handoffSourceInstanceId',
+    'modelResource', ${alias}.metadata_json->'modelResource',
+    'preferredRuntimeModel', ${alias}.metadata_json->'preferredRuntimeModel',
     'routingDecision', ${alias}.metadata_json->'routingDecision',
     'machineReconnect', ${alias}.metadata_json->'machineReconnect'
   ))`;

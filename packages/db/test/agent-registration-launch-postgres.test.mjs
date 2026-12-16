@@ -932,7 +932,7 @@ integration("launch survives a hostname change with stale Workspace metadata and
     assert.deepEqual(await switchedRun(defaultReborn.intentId), { model: 'provider/other', original: '' },
       "the switched Run keeps the model it was moved off (the runtime default)");
     // Its next resume goes back to that model only once a reading shows it has quota.
-    const resumeAgain = async (sourceMessageId, scopedUsed) => {
+    const resumeAgain = async (requestId, scopedUsed) => {
       await sql(`UPDATE data.agent_reborn_intents SET state='spawned' WHERE source_instance_id=$1 AND state='prepared'`,
         [cold.instanceId]);
       await sql(`UPDATE data.runs SET status='failed' WHERE run_id=(SELECT run_id FROM data.instances WHERE instance_id=$1)`,
@@ -946,8 +946,11 @@ integration("launch survives a hostname change with stale Workspace metadata and
         FROM control.agent_registration_environments WHERE harness='codex'`,
       [JSON.stringify([{ label: '1w', usedPercent: 55, resetAt: week }]),
         JSON.stringify([{ label: '1w', usedPercent: scopedUsed, resetAt: week, scope: 'Model' }]), week]);
-      const prepared = await reborn.prepare({ commandId: `resume-${sourceMessageId}`, actorUserId: 'caller', channelId: 'channel',
-        sourceMessageId, sourceInstanceId: cold.instanceId, prompt: 'continue' });
+      // Repeated clicks share a declaration. Only a retry of the same click reuses its intent.
+      const request = { commandId: `resume-${requestId}`, actorUserId: 'caller', channelId: 'channel',
+        sourceMessageId: 'message', sourceInstanceId: cold.instanceId, prompt: 'continue', declarationRequestId: requestId };
+      const prepared = await reborn.prepare(request);
+      assert.equal((await reborn.prepare(request)).intentId, prepared.intentId);
       const advanced = await reborn.advance({ intentId: prepared.intentId, actorUserId: 'caller', channelId: 'channel' });
       return { context: advanced.spawnPayload.context, run: await switchedRun(prepared.intentId) };
     };

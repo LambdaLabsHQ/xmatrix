@@ -14,6 +14,7 @@ import {
   type SerializedAgentMessageExecution,
   type SerializedAgentStop,
 } from "@xmatrix/protocol";
+import { isDeclarationReborn } from "./declaration-invocations";
 import type { CommandNotice } from "./command-notices";
 import type { InteractionRecords } from "./mention-invocation-state";
 import type { NornInstanceDelivery } from "./norn-instance-invocation-chip";
@@ -121,7 +122,9 @@ export function buildMentionReadMessageScope(input: BuildMentionReadMessageScope
     ...(!contextOnly && input.commandNotices ? { notices: input.commandNotices } : {}),
     ...(!contextOnly && !edited && input.interruptedInstances?.length ? { interrupts: input.interruptedInstances } : {}),
     ...(!contextOnly && input.reusedInstances?.length ? { reusedInstances: input.reusedInstances } : {}),
-    continuations: contextOnly || edited ? [] : (input.continuations ?? []),
+    // The Hub already fences declarative restarts by invocation input version.
+    // Prose edits may advance the block version without changing the summon.
+    continuations: contextOnly ? [] : edited ? input.continuations?.filter(isDeclarationReborn) ?? [] : input.continuations ?? [],
     ...(contextOnly || !input.executions ? {} : { executions: input.executions }),
     sourceBody: displayBody,
     ...(literalMentionStarts ? { literalMentionSource: { body: rawBody, offsets: literalMentionStarts } } : {}),

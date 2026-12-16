@@ -1242,6 +1242,7 @@ export function createChannelCollaboratorReconcilePort(input: {
           return { kind: "spawn", target, status: "error", detail: `Could not resolve instance id for @${target}` };
         }
         await mentionPort.prepareRegisteredReborn({
+          declarationRequestId: requestId,
           channelId,
           sourceInstanceId: resolvedId,
           sourceMessageId: rebornSourceMessageId,

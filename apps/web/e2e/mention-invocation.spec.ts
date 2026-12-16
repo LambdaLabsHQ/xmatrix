@@ -1849,3 +1849,30 @@ test.describe("mobile touch command confirmation separation", () => {
     await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-live-block-editor]") !== null)).toBe(false);
   });
 });
+
+test("the original declaration follows a handoff and then a reborn on invocation pushes", async ({ page }) => {
+  const body = "@codex machine:workstation model:original";
+  const original = { ...codex, instanceId: `${E2E_CHANNEL.id}:1`, sourceMention: body, firstReplyAt: E2E_NOW };
+  const push = await installInvocationFixture(page, [original], body);
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const chip = page.locator(".app-mention-invocation");
+  const label = chip.locator(".app-mention-chip-label");
+  await expect(label).toHaveText(body);
+  const successor = { ...launch("antigravity", "registration"), instanceId: `${E2E_CHANNEL.id}:2`,
+    handoffSourceInstanceId: original.instanceId, firstReplyAt: E2E_NOW, targetHarness: "antigravity",
+    routingDecision: { source: "deterministic", rows: [], machine: { id: "machine-2", name: "Laptop" } } };
+  const replace = async (continuations: unknown[]) => {
+    await fixtureJson(page, "invocation-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query",
+      { launches: [original, successor], continuations });
+    await push();
+  };
+  await replace([]);
+  await expect(label).toHaveText("@antigravity:2 machine:Laptop");
+  await replace([{ ...reborn, sourceMention: "@antigravity:2", sourceName: "antigravity", sourceOrdinal: 2,
+    sourceInstanceId: successor.instanceId, sourceRunId: successor.runId, targetInstanceId: successor.instanceId,
+    targetName: "antigravity", targetModel: "resumed", createdAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString() }]);
+  await expect(label).toHaveText("@antigravity:2 machine:Laptop model:resumed");
+  await expect(chip).toContainText("Spawning");
+  await openChip(chip);
+  await expect(inspectorPanel(page)).toContainText("Reborn requested");
+});

@@ -20,6 +20,8 @@ export interface SerializedAgentLaunch {
   targetName?: string;
   /** The harness of the Agent it starts, which gives its face (faces.ts). */
   targetHarness?: string;
+  /** Instance that handed this declaration to the new launch, for display only. */
+  handoffSourceInstanceId?: string;
   launchKind: string;
   /** Original invocation address, presentation only; never execution authority. */
   sourceMention?: string;

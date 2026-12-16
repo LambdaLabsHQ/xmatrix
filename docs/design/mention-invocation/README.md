@@ -2,6 +2,15 @@
 
 The invoking `@` owns its status. Each Agent in a message updates independently, with a compact status and a hover/click progress view. While startup is in progress the chip names that stage with one -ing word — Dispatching (Queuing when the machine is offline), Spawning, Connecting (Joining after relay registration), Initializing, Stopping, Creating, and Handing off when one word cannot say it — instead of the step's done label or a second "Starting" beside it. A settled chip says Started, Failed, or Stopped — whether the Agent started reasoning, not what the Run did afterwards. The popover keeps that overall answer, and its step ladder keeps the past-tense labels. The chip shows the whole `@` expression as the author wrote it, lifecycle and workspace included, wrapping rather than truncating; the address is repeated in details and message copy/export retains its original source.
 
+A restart or handoff from the collaborator controls updates the original
+declaration chip in place. The Hub links a handoff launch to its predecessor
+Instance. Reborn keeps the same Instance and gives each request its own Run
+reservation, including when the declaration is unchanged. The chip follows
+these links within its source message and shows the successor's name, slot,
+recorded parameters and startup progress. Entering the text for editing,
+copying it or removing the declaration still uses the original Markdown span.
+Explicit historical lifecycle commands keep their own chips.
+
 The Agent name, written and inferred parameters, and status all inherit the
 surrounding text's font, size and weight. The avatar, tints and status icon
 distinguish the parts of the invocation.
