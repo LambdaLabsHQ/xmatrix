@@ -55,7 +55,7 @@ test("bare Agent mention bypasses via dedicated ANY query without querying Human
 
   // Quoted/code mentions do not trigger any mention query; candidate tokens cap at 16; CJK suffix extracts ASCII prefix.
   const txQuoted = mockTx({
-    message_work_target_live_candidate_v3: (values) => {
+    message_work_target_peer_v1: (values) => {
       assert.deepEqual(values, ["c-1", null]);
       return [{ instance_id: "inst-a" }];
     },
@@ -66,7 +66,7 @@ test("bare Agent mention bypasses via dedicated ANY query without querying Human
     }),
     { mode: "all_live", targetInstanceId: null },
   );
-  assert.deepEqual(txQuoted.queries, ["message_work_target_live_candidate_v3"]);
+  assert.deepEqual(txQuoted.queries, ["message_work_target_peer_v1"]);
 
   const txCjk = mockTx({
     message_work_target_agent_mentions_v2: (values) => {
@@ -88,159 +88,26 @@ test("bare Agent mention bypasses via dedicated ANY query without querying Human
       return [];
     },
     message_work_target_human_mentions_v2: () => [],
-    message_work_target_live_candidate_v3: () => [],
-    message_work_target_resting_candidate_v1: () => [],
+    message_work_target_peer_v1: () => [],
   });
   await resolveMessageWorkTarget(txCap, {
     spaceId: "s-1", channelId: "c-1", body: manyMentions, senderKind: "user",
   });
 });
 
-test("reply without @ wakes all live peers when replied Agent is live, targets resting Agent, and falls back equally for live peers when terminal", async () => {
-  const replyRow = [{ author_kind: "agent", author_instance_id: "inst-a", origin_channel_id: null }];
-
-  // 1. Replied Agent A is live (even if busy) -> Human and Agent senders equally wake all_live.
-  const txLive = mockTx({
-    message_work_target_reply_author_v2: () => replyRow,
-    message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: true, is_resting_eligible: false }],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txLive, {
-      spaceId: "s-1", channelId: "c-1", body: "sounds good", senderKind: "user", replyToMessageId: "m-a",
-    }),
-    { mode: "all_live", targetInstanceId: null },
-  );
-
-  // 2. Replied Agent A is resting -> targeted resting wake of A (never diverted to live peers).
-  const txResting = mockTx({
-    message_work_target_reply_author_v2: () => replyRow,
-    message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: true }],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txResting, {
-      spaceId: "s-1", channelId: "c-1", body: "continue please", senderKind: "user", replyToMessageId: "m-a",
-    }),
-    { mode: "resting", targetInstanceId: "inst-a" },
-  );
-
-  // 3a. Replied Agent A is terminal, Human sender -> falls back to waking all live Instances.
-  const txTerminalHuman = mockTx({
-    message_work_target_reply_author_v2: () => replyRow,
-    message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: false }],
-    message_work_target_live_candidate_v3: () => [{ instance_id: "inst-b" }],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txTerminalHuman, {
-      spaceId: "s-1", channelId: "c-1", body: "follow up", senderKind: "user", replyToMessageId: "m-a",
-    }),
-    { mode: "all_live", targetInstanceId: null },
-  );
-
-  // 3b. Replied Agent A is terminal, Agent sender -> falls back to waking live peers excluding self (or none when solo).
-  const txTerminalAgentLivePeer = mockTx({
-    message_work_target_reply_author_v2: () => replyRow,
-    message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: false }],
-    message_work_target_live_candidate_v3: (values) => {
-      assert.deepEqual(values, ["c-1", "inst-sender"]);
+test("an unaddressed post or reply reaches every peer regardless of process state and excludes the author", async () => {
+  for (const senderKind of ["user", "agent"]) {
+    const input = { spaceId: "s-1", channelId: "c-1", body: "next step", senderKind, senderInstanceId: "inst-a" };
+    const tx = mockTx({ message_work_target_peer_v1: ([channel, excluded]) => {
+      assert.equal(channel, "c-1");
+      assert.equal(excluded, senderKind === "agent" ? "inst-a" : null);
       return [{ instance_id: "inst-b" }];
-    },
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txTerminalAgentLivePeer, {
-      spaceId: "s-1", channelId: "c-1", body: "follow up", senderKind: "agent",
-      senderInstanceId: "inst-sender", replyToMessageId: "m-a",
-    }),
-    { mode: "all_live", targetInstanceId: null },
-  );
-
-  const txTerminalAgentSolo = mockTx({
-    message_work_target_reply_author_v2: () => replyRow,
-    message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: false }],
-    message_work_target_live_candidate_v3: () => [],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txTerminalAgentSolo, {
-      spaceId: "s-1", channelId: "c-1", body: "follow up", senderKind: "agent",
-      senderInstanceId: "inst-sender", replyToMessageId: "m-a",
-    }),
-    { mode: "none", targetInstanceId: null },
-  );
-});
-
-test("unmentioned Agent messages wake all live peers excluding self, and return none when solo", async () => {
-  const txPeerPresent = mockTx({
-    message_work_target_live_candidate_v3: (values) => {
-      assert.deepEqual(values, ["c-1", "inst-self"]);
-      return [{ instance_id: "inst-peer" }];
-    },
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txPeerPresent, {
-      spaceId: "s-1", channelId: "c-1", body: "progress update", senderKind: "agent", senderInstanceId: "inst-self",
-    }),
-    { mode: "all_live", targetInstanceId: null },
-  );
-  assert.deepEqual(txPeerPresent.queries, ["message_work_target_live_candidate_v3"]);
-
-  // Solo Agent with no live peer does not wake sleeping/resting peers.
-  const txSolo = mockTx({
-    message_work_target_live_candidate_v3: () => [],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txSolo, {
-      spaceId: "s-1", channelId: "c-1", body: "progress update", senderKind: "agent", senderInstanceId: "inst-self",
-    }),
-    { mode: "none", targetInstanceId: null },
-  );
-  assert.deepEqual(txSolo.queries, ["message_work_target_live_candidate_v3"]);
-
-  // Replying to own block when solo wakes no one; when a live peer exists it wakes peers.
-  const txSelfReply = mockTx({
-    message_work_target_reply_author_v2: () => [{ author_kind: "agent", author_instance_id: "inst-self", origin_channel_id: null }],
-    message_work_target_live_candidate_v3: () => [],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txSelfReply, {
-      spaceId: "s-1", channelId: "c-1", body: "adding detail", senderKind: "agent",
-      senderInstanceId: "inst-self", replyToMessageId: "m-self",
-    }),
-    { mode: "none", targetInstanceId: null },
-  );
-
-  // Replying to another live Agent wakes all live peers equally.
-  const txPeerReply = mockTx({
-    message_work_target_reply_author_v2: () => [{ author_kind: "agent", author_instance_id: "inst-peer", origin_channel_id: null }],
-    message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-peer", is_live_eligible: true, is_resting_eligible: false }],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txPeerReply, {
-      spaceId: "s-1", channelId: "c-1", body: "checked your diff", senderKind: "agent",
-      senderInstanceId: "inst-self", replyToMessageId: "m-peer",
-    }),
-    { mode: "all_live", targetInstanceId: null },
-  );
-});
-
-test("Human unmentioned message falls back to one resting Instance when no live candidates exist, or none when empty", async () => {
-  const txResting = mockTx({
-    message_work_target_live_candidate_v3: () => [],
-    message_work_target_resting_candidate_v1: () => [{ instance_id: "inst-sleep-newest" }],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txResting, {
-      spaceId: "s-1", channelId: "c-1", body: "wake one", senderKind: "user",
-    }),
-    { mode: "resting", targetInstanceId: "inst-sleep-newest" },
-  );
-
-  const txEmpty = mockTx({
-    message_work_target_live_candidate_v3: () => [],
-    message_work_target_resting_candidate_v1: () => [],
-  });
-  assert.deepEqual(
-    await resolveMessageWorkTarget(txEmpty, {
-      spaceId: "s-1", channelId: "c-1", body: "anyone here", senderKind: "user",
-    }),
-    { mode: "none", targetInstanceId: null },
-  );
+    } });
+    for (const replyToMessageId of [undefined, "peer-block"]) {
+      assert.deepEqual(await resolveMessageWorkTarget(tx, { ...input, replyToMessageId }),
+        { mode: "all_live", targetInstanceId: null });
+    }
+    assert.deepEqual(await resolveMessageWorkTarget(mockTx({ message_work_target_peer_v1: () => [] }), input),
+      { mode: "none", targetInstanceId: null });
+  }
 });

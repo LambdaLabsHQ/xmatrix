@@ -644,7 +644,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * as `kind`. A reborn names its asking message as its continuation source, so
    * its status and failure answer that message; a wake answers no message.
    */
-  private async recordResume(raw: ContinuationInput, kind: "reborn" | "wake") {
+  private async recordResume(raw: ContinuationInput, kind: "reborn" | "wake", wakeVersion = 1) {
     const spaceId = this.placement.spaceId;
     const located = await this.locate(raw, "reborn");
     // A Run moved off its model for quota goes back to it on its next resume
@@ -661,7 +661,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const at = new Date().toISOString();
     return this.database.transaction({ requestId: input.commandId, operation: `registration.${kind}.prepare`,
       placement: this.placement }, async tx => {
-      const { source, successor } = await this.resumeSuccessor(tx, input, located, physical, at, returning || chosen !== undefined);
+      const { source, successor } = await this.resumeSuccessor(tx, input, located, physical, at, returning || chosen !== undefined, wakeVersion);
       const sourceMessageVersion = kind === "reborn"
         ? await readSourceMessageVersion(tx, spaceId, input.channelId, input.sourceMessageId)
         : 1;
@@ -687,7 +687,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * under its own registration, re-admitted against current grants. */
   private async resumeSuccessor(tx: DatabaseTransaction, input: ContinuationInput,
     located: Awaited<ReturnType<PostgresRegistrationRebornRepository["locate"]>>,
-    physical: Awaited<ReturnType<PostgresRegistrationRebornRepository["physical"]>>, at: string, returning: boolean) {
+    physical: Awaited<ReturnType<PostgresRegistrationRebornRepository["physical"]>>, at: string, returning: boolean, wakeVersion: number) {
     const spaceId = this.placement.spaceId;
     const key = located.key;
     const { source, displayName } = await this.lockedSource(tx, input, key, located.key, "reborn");
@@ -710,7 +710,11 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     }
     const requested = parseRegistrationResourceLimits({ workspaces: workspaceReferences(source, physical),
       models: modelResource ? [modelResource] : [], capabilities: [] });
-    const suffix = (await digestCanonicalCloneCborV1(["reborn", input.sourceMessageId, input.sourceInstanceId])).slice(0, 64);
+    // An in-place edit is new work even after an earlier version woke this
+    // Instance. Keep the original reservation for appends and explicit reborns.
+    const suffix = await digestCanonicalCloneCborV1(wakeVersion > 1
+      ? ["wake", input.sourceMessageId, input.sourceInstanceId, wakeVersion]
+      : ["reborn", input.sourceMessageId, input.sourceInstanceId]);
     // The successor is the next Run of the predecessor's Instance, reserved
     // under the resume key so a replay receives the same Run.
     const runId = (await reserveNaturalKey(tx, { creationKey: `run:reborn:${suffix}`, channelId: input.channelId,
@@ -778,14 +782,13 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * one whose wake can never succeed is left `wake_failed` with its reason, so
    * its Channel sees why and later messages do not keep retrying it.
    */
-  async wakeResting(raw: { commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; wakeKey?: string }) {
+  async wakeResting(raw: { commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; sourceEntityVersion?: number }) {
     const channelId = text(raw.channelId), sourceMessageId = text(raw.sourceMessageId);
     const prompt = typeof raw.prompt === "string" ? raw.prompt : "";
     const commandId = text(raw.commandId);
     const targetInstanceId = raw.targetInstanceId === undefined ? null : text(raw.targetInstanceId);
-    const wakeScope = typeof raw.wakeKey === "string" && raw.wakeKey.trim()
-      ? raw.wakeKey.trim()
-      : sourceMessageId;
+    const version = raw.sourceEntityVersion ?? 1;
+    if (!Number.isSafeInteger(version) || version < 1) throw new RegistrationAccessError("invalid_registration_reborn", 400);
     const candidates = await this.database.transaction({ requestId: commandId, operation: "registration.wake.candidates",
       placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v7", text: `SELECT
         i.instance_id,i.channel_instance_id,i.run_id,r.owner_user_id,b.space_id AS binding_space_id,b.machine_id,b.harness,
@@ -850,9 +853,10 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       }
       try {
         const value = await this.recordResume(continuationInput({
-          commandId: `instance-wake:${wakeScope}:${instanceId}`.slice(0, 200),
+          commandId: `instance-wake:${version}:${sourceMessageId}:${instanceId}`.slice(0, 200),
           actorUserId: String(candidate.owner_user_id), channelId, sourceMessageId, sourceInstanceId: instanceId,
-          prompt }), "wake");
+          prompt }), "wake", version);
+        if (value.reused === true && value.state === "spawned") continue;
         woken.push({ instanceId, intentId: String(value.intentId), state: String(value.state) });
       } catch (error) {
         const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"

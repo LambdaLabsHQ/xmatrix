@@ -143,7 +143,6 @@ export async function fanoutSpaceFlowCatalogEvent(
         xmatrixAuthor: true,
         includeActivityProvenance: false,
         scheduleAbout: false,
-        wakeResting: true,
         restingWakePrompt: `${item.name}${item.summary ? ` — ${item.summary}` : "（新建 Flow）"}\n\n${SPACE_FLOW_EVALUATION_PROMPT_NOTE}`,
         principal: { kind: "user", id: actorUserId },
         merge: (existing) => mergeSpaceFlowFeedFact(existing, {
@@ -223,7 +222,6 @@ export async function notifySubscribedSpaceFlowSnapshot(
     xmatrixAuthor: true,
     includeActivityProvenance: false,
     scheduleAbout: false,
-    wakeResting: true,
     principal: { kind: "user", id: input.actorUserId },
     merge: (existing) => mergeSpaceFlowFeedFact(existing, {
       spaceId: input.spaceId,
