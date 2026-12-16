@@ -1986,7 +1986,7 @@ function PagesView({
             />
           )}
           <article ref={measureArticle} className={phone
-            ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y pl-6 pr-[2.375rem] pt-3 pb-6"
+            ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-contain touch-pan-y pl-6 pr-[2.625rem] pt-3 pb-6"
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>
               {notice && <p className={noticeClass("attention", "mb-3 rounded-md px-3 py-2 text-sm")}>{notice}</p>}

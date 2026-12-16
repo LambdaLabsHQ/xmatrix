@@ -109,7 +109,7 @@ html[data-highlight-inherit] .site-page::selection {
 }
 
 .site-page .app-material-liquid-card,
-.site-page .app-material-liquid-pill,
+.site-page .app-material-liquid-pill:not(.identity-avatar-face),
 .site-nav-sheet .app-material-liquid-pill {
   color: var(--site-wood-ink, var(--site-ink));
   font-weight: 700;
@@ -404,8 +404,10 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
 }
 
 /* The phone's back-sign plaque reuses the exact walnut wood recipe inside
-   the scaled 390px preview screen where `@media (max-width: 767px)` does not fire. */
-.site-phone .app-mobile-back-sign {
+   the scaled 390px preview screen where `@media (max-width: 767px)` does not
+   fire; match the shell specificity so globals.css's universal background-image
+   reset never strips the wood grain. */
+html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar .app-mobile-back-sign {
   @apply app-wood-panel-recipe;
   box-shadow:
     inset 0 1px 0 oklch(1 0 0 / 0.45),

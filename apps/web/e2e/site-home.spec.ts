@@ -73,8 +73,17 @@ for (const width of [393, 1440]) {
     if (width >= 1024) {
       const phone = page.locator("#live-page .site-phone");
       await expect(phone).toContainText("Space Dream");
-      await expect(phone.locator(".app-mobile-channel-detail-bar .app-mobile-back-sign")).toBeVisible();
+      const backSign = phone.locator(".app-mobile-channel-detail-bar .app-mobile-back-sign");
+      await expect(backSign).toBeVisible();
+      await expect.poll(() =>
+        backSign.evaluate((el) => getComputedStyle(el).backgroundImage),
+      ).toContain("wood.");
       await expect(phone.getByTestId("mobile-cursor-rail")).toBeVisible();
+      await expect.poll(() =>
+        phone.locator('[data-testid="mobile-cursor-rail"] button').evaluateAll((els) =>
+          els.length >= 3 && els.every((el) => getComputedStyle(el).opacity === "1"),
+        ),
+      ).toBe(true);
       await expect.poll(() =>
         phone.locator("[data-working-cursor-flag]").evaluateAll((els) =>
           els.length > 0 && els.every((el) => getComputedStyle(el).display === "none"),

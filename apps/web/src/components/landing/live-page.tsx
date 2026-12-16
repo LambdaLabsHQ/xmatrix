@@ -41,7 +41,7 @@ export function LivePage({ locale = "en" }: { locale?: Locale }) {
             {near && (
               <LivePagePreview
                 width={wide ? "min(44rem, calc(100% - 7rem))" : undefined}
-                padding={wide ? undefined : tablet ? "1.75rem 2.5rem 2.5rem" : "1rem 2.375rem 1.75rem 1.5rem"}
+                padding={wide ? undefined : tablet ? "1.75rem 2.5rem 2.5rem" : "1rem 2.625rem 1.75rem 1.5rem"}
               />
             )}
           </div>
