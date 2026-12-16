@@ -201,8 +201,8 @@ export interface LiveBlockEditorProps {
    * share a single renderer with zero drift.
    */
   readonly renderExistingAttachment?: (refId: string) => React.ReactNode;
-  /** Show the quiet inline media attach icon below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
-  readonly showAttachButton?: boolean;
+  /** Unbound inserts offer a touch picker. The document tail can retain it after binding. */
+  readonly showAttachButton?: boolean | "touch";
   /** Suppresses channel-level live draft and working-cursor broadcasts (used when editing embedded Memory slices). */
   readonly suppressChannelPresence?: boolean;
   /** Optional guard called on unmount: return false (e.g. during channel switch) to preserve an unfinished draft instead of sending it. */
@@ -1114,7 +1114,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     referenceTargetsRef, removeInlineImageBySrcRef, imageViewsRef, attachmentPortals,
     attachmentPortalEntries, invocationPortals, mentionFacePortals, mentionFacePortalEntries,
     readerLocale, armedDelete, armedDeleteRef, setArmedDeleteState, commandActionsRef, invocationSpanActionsRef,
-    setBoundBlockIdState, setLocalLandedAt, localLandedAtRef, refreshImageViews,
+    boundBlockIdState, setBoundBlockIdState, setLocalLandedAt, localLandedAtRef, refreshImageViews,
     cancelPendingUpload, pickNativeAttachment, handleAttachButtonClick, handleAttachButtonClickRef,
     syncCaretRectRef, caretPopoverPos, fallbackMentionPopoverPos, mentionOpenRef, mentionQueryRef,
     mentionIndexRef, attachedFilesRef, knownUploadedImagesRef, committedAttachmentsByPlaceRef,
@@ -1321,8 +1321,10 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     ? pendingCommandActionCopy(pendingCommandAction, readerLocale,
       typeof navigator !== "undefined" && /Mac/u.test(navigator.platform) ? "⌘" : "Ctrl")
     : null;
+  // Keep an open native picker menu usable if a reply arrives during selection.
+  const unboundInsert = props.mode === "insert" && !bindings.boundBlockIdState;
   const showAttachButton = Boolean(
-    (props.showAttachButton ?? props.mode === "insert")
+    (attachMenuOpen || (props.showAttachButton ?? unboundInsert))
     && (props.onUploadFile || props.onUploadImage),
   );
   const touch = useTouchCommands(Boolean(pendingCommandCopy));

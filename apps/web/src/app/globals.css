@@ -2670,7 +2670,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding-inline: var(--mobile-horizontal-padding) !important;
   }
 
-  .xmatrix-app.xmatrix-app-shell .rich-message {
+  .xmatrix-app.xmatrix-app-shell :is(.rich-message, .app-document-placeholder) {
     overflow-wrap: anywhere;
     font-size: 0.96875rem;
     line-height: 1.75;

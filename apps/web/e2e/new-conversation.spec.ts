@@ -213,12 +213,15 @@ test("text typed during first pause commit auto-commits and survives channel swi
       expect.objectContaining({ body: "明明已经打进去字了，不能只剩前面几个字，切换频道也要保留" }),
     ]));
 });
+});
 
-for (const { label, disableMoveBefore } of [
-  { label: "with moveBefore (Chromium)", disableMoveBefore: false },
-  { label: "without moveBefore (WebKit/Safari)", disableMoveBefore: true },
-]) {
-  test(`auto-summon arrival and Agent reply never interrupt typing, blur, or reorder the first block in a new channel (${label})`, async ({ page }) => {
+for (const { label, context, disableMoveBefore } of [
+  { label: "desktop with moveBefore", context: E2E_DESKTOP_CONTEXT, disableMoveBefore: false },
+  { label: "desktop without moveBefore", context: E2E_DESKTOP_CONTEXT, disableMoveBefore: true },
+  { label: "phone with a live summary", context: E2E_MOBILE_CONTEXT, disableMoveBefore: true },
+]) test.describe(label, () => {
+  test.use(context);
+  test("auto-summon arrival and Agent reply preserve focus and document spacing in a new channel", async ({ page }) => {
     if (disableMoveBefore) {
       await page.addInitScript(() => {
         Object.defineProperty(Element.prototype, "moveBefore", {
@@ -236,8 +239,9 @@ for (const { label, disableMoveBefore } of [
       delayMs: 120,
     });
 
-    const composer = await startNewConversation(page);
+    const composer = await (context.isMobile ? startMobileNewConversation(page) : startNewConversation(page));
     const draftEditor = composer.getByLabel("What should happen");
+    if (context.isMobile) await draftEditor.tap();
     await expect(draftEditor).toBeFocused();
     const originalEditor = await draftEditor.elementHandle();
     await draftEditor.evaluate((node) => {
@@ -281,6 +285,7 @@ for (const { label, disableMoveBefore } of [
         ...E2E_CHANNEL,
         id: createdChannelId,
         name: "排查登录偶发超时",
+        summary: "Investigating login latency",
         messageCount: 2,
         historyHeadSequence: 2,
         memberPresence: {
@@ -320,12 +325,24 @@ for (const { label, disableMoveBefore } of [
     expect(await liveEdit.evaluate((node, original) => node === original, originalEditor)).toBe(true);
     expect(await liveEdit.evaluate((node) => (node as HTMLElement & { __e2eBlurCount?: number }).__e2eBlurCount)).toBe(0);
 
-    // Document order: user's live first block stays ABOVE auto-summon and Agent reply.
-    const editorBox = (await liveEdit.boundingBox())!;
-    const summonBox = (await summonRow.boundingBox())!;
-    const replyBox = (await replyRow.boundingBox())!;
-    expect(summonBox.y).toBeGreaterThan(editorBox.y);
-    expect(replyBox.y).toBeGreaterThan(summonBox.y);
+    // Measure prose edges, including a wrapped declaration. Row order alone
+    // misses extra space introduced by controls or the editor's outer host.
+    const summary = page.getByRole("button", { name: "Open channel Summary" });
+    if (context.isMobile) await expect(summary).toBeVisible();
+    const [first, summon, reply] = await Promise.all([
+      liveEdit.boundingBox(),
+      summonRow.locator(".rich-message").boundingBox(),
+      replyRow.locator(".rich-message").boundingBox(),
+    ]);
+    expect(summon!.y - (first!.y + first!.height)).toBeCloseTo(8, 0);
+    expect(reply!.y - (summon!.y + summon!.height)).toBeCloseTo(8, 0);
+    if (context.isMobile) {
+      const header = (await summary.boundingBox())!;
+      expect(header.y + header.height).toBeLessThanOrEqual(first!.y);
+      await expect(page.getByTestId("document-tail-attach")).toBeVisible();
+      const prompt = page.getByTestId("document-tail-trigger").getByText("Write, or @agent…");
+      await expect(prompt).toHaveCSS("line-height", await liveEdit.evaluate((el) => getComputedStyle(el).lineHeight));
+    }
 
     // Continued typing without clicking lands seamlessly in the exact same first block.
     await page.keyboard.type("，特别是高并发场景");
@@ -333,8 +350,10 @@ for (const { label, disableMoveBefore } of [
     await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-first-message-edit")).at(-1), { timeout: 5_000 })
       .toEqual(expect.objectContaining({ body: "帮我排查登录偶发超时，特别是高并发场景" }));
   });
-}
+});
 
+test.describe("desktop flow actions", () => {
+test.use(E2E_DESKTOP_CONTEXT);
 test("+ and Ctrl+N open an empty conversation, and its first message creates it, named from what it asks", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const created = { ...E2E_CHANNEL, name: "fix the flaky login test" };
