@@ -441,7 +441,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   draftChannelMode = false,
   channelCreating = false,
   suppressedClientMessageIds,
-  tailSlot,
+  renderTailSlot,
   onOpenTailDraft,
   onInlineDraftOpenChange,
   onInlineDraftStateChange,
@@ -520,7 +520,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   draftChannelMode?: boolean;
   channelCreating?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
-  tailSlot?: ReactNode;
+  renderTailSlot?: (atDocumentEnd: boolean) => ReactNode;
   onOpenTailDraft?: (files?: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
   onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
@@ -1336,7 +1336,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const isThread = Boolean(channel && isThreadChannel(channel));
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
 
-  const effectiveTailSlot = activeLiveInsert ? undefined : tailSlot;
+  // The editor can remain mounted above new rows. Only the actual end of
+  // the document owns the attachment control and bottom clearance.
+  const rowsFollowEditor = editorIndex >= 0 && editorIndex < rows.length;
+  const effectiveTailSlot = useMemo(
+    () => activeLiveInsert ? undefined : renderTailSlot?.(!rowsFollowEditor),
+    [activeLiveInsert, rowsFollowEditor, renderTailSlot],
+  );
   const hasSuppressedTailBlock = Boolean(suppressedClientMessageIds && suppressedClientMessageIds.size > 0);
   const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
   const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && (channel || draftChannelMode));
@@ -1348,7 +1354,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingTailSlotRef = useRef<HTMLDivElement | null>(null);
   const virtuosoTailSlotRef = useRef<HTMLDivElement | null>(null);
   const leadingSuppressedTail = Boolean(tailDraftHost && editorIndex === 0);
-  const editorAboveReplies = Boolean(tailDraftHost && editorIndex >= 0 && editorIndex < rows.length);
+  const editorAboveReplies = Boolean(tailDraftHost && rowsFollowEditor);
   // Reparenting a focused contenteditable cancels native IME composition, even
   // with moveBefore. Leave the editor where typing began. For a follow-up,
   // render only the new suffix after it until the editor releases its row.
@@ -2758,10 +2764,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
   ]);
-  const timelineHeader = useMemo(() => (
-    <div data-timeline-rise-row="">
+  const documentHeader = useMemo(() => (
+    <section data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
-      <div className={cn(!leadingSuppressedTail && !compactLayout && !inPageMargin && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+      <div className={cn(!compactLayout && !inPageMargin && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
       {error && (
         <ErrorSlip
           className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 md:mx-[var(--app-doc-inset,1.25rem)]"
@@ -2806,8 +2812,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           style={{ height: `${storedCapTailSpacerPx}px` }}
         />
       )}
-    </div>
-  ), [mobileHeaderSlot, leadingSuppressedTail, compactLayout, inPageMargin, error, onDismissError, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined, capTailSpacerActive, storedCapTailSpacerPx]);
+    </section>
+  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, onDismissError, olderLoadFailed, hasOlderMessages, showOlderSkeleton, handleOlderSkeletonLayoutCommit, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, documentHeaderSlot, channel, linkedMemoryAssignment.headerEntries, isJoined, capTailSpacerActive, storedCapTailSpacerPx]);
+  const timelineHeader = leadingSuppressedTail ? null : documentHeader;
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -3469,9 +3476,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           <div
             data-live-insert-slot={message.messageId}
             data-document-placement={activeLiveInsert.placement}
-            className={cn(
-              compactLayout ? cn("px-4", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
-            )}
+            className={cn(compactLayout ? "px-5" : MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME)}
           >
             <div data-cursor-bounds="prose" className={MESSAGE_COLUMN_CLASS_NAME}>
               {activeLiveInsert.showPlacementToggle && (
@@ -4648,6 +4653,9 @@ export const MessageTimeline = memo(function MessageTimeline({
                     )}
                   </div>
                 )}
+                {/* The header precedes the first block even when its editor
+                    is pinned outside the list to preserve focus and IME. */}
+                {leadingSuppressedTail && documentHeader}
                 {tailDraftHost && (
                   <section
                     ref={emptyTailSlotRef}
@@ -4655,6 +4663,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     data-pending-inline-host={loading || tailInList ? "" : undefined}
                     className={cn(
                       (draftChannelMode || hasSuppressedTailBlock)
+                        && !leadingSuppressedTail
                         && !tailInList
                         && !compactLayout
                         && !inPageMargin
