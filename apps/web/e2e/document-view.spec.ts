@@ -270,6 +270,10 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
     { method: "POST" },
   );
   await resultRow.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
+  const menuItems = page.getByTestId("block-context-menu").getByRole("menuitem");
+  await expect(menuItems.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menuItems.nth(1)).toBeFocused();
   await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
   const inlineSlot = resultRow.locator('[data-live-insert-slot="m-result-4"]');
   await expect(inlineSlot).toBeVisible();

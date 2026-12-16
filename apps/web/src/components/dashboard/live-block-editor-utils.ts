@@ -211,6 +211,9 @@ export function buildInitialDoc(initialBody: string, cache?: LiveBlockDocCache |
 
 export function isInsideCompletionSurface(node: Node | null): boolean {
   if (!(node instanceof Element)) return false;
+  // The row menu owns its own actions. Treating its role="menu" as an
+  // editor completion would leave the previous draft open behind Write here.
+  if (node.closest(".app-block-context-menu")) return false;
   return Boolean(
     node.closest(
       ".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [data-live-block-completion-popover], [data-testid='live-block-mention-menu'], [data-testid='message-selection-menu'], [data-details-drawer], [data-rail-agent-popover], [aria-label='Channel details'], [role='listbox'], [role='menu']",

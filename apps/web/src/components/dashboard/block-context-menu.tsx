@@ -60,8 +60,13 @@ export const BlockContextMenu = memo(function BlockContextMenu({
     const left = Math.max(EDGE, Math.min(point.x, window.innerWidth - MENU_WIDTH - EDGE));
     const below = point.y + height + EDGE <= window.innerHeight;
     setPosition({ left, top: below ? point.y : Math.max(EDGE, point.y - height) });
-    ref.current?.querySelector<HTMLElement>("[role='menuitem']")?.focus({ preventScroll: true });
   }, [point.x, point.y]);
+
+  // A visibility:hidden item cannot take focus. Let the menu receive focus
+  // once positioned so the previous editor can settle before a menu action.
+  useLayoutEffect(() => {
+    if (position) ref.current?.querySelector<HTMLElement>("[role='menuitem']")?.focus({ preventScroll: true });
+  }, [position]);
 
   useLayoutEffect(() => {
     const stop = listenForOverlayDismissal((event) => {
