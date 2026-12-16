@@ -58,7 +58,7 @@ export function CommentThreadFoldToggle({
         event.stopPropagation();
         onToggle();
       }}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/6 hover:text-foreground"
+      className="-ml-1 inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/6 hover:text-foreground"
     >
       {expanded ? (
         <>
@@ -118,17 +118,17 @@ export function CollapsibleCommentBody({
         <div
           ref={contentRef}
           data-comment-body-clamped={clamped ? "true" : "false"}
-          className={expanded ? undefined : "max-h-[6.4em] overflow-hidden"}
+          className={
+            expanded
+              ? undefined
+              : clamped
+                ? "max-h-[6.4em] overflow-hidden [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent_100%)] [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent_100%)]"
+                : "max-h-[6.4em] overflow-hidden"
+          }
         >
           {children}
         </div>
         {!clamped && cursors}
-        {clamped && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-card via-card/75 to-transparent"
-          />
-        )}
       </div>
       {(overflows || expanded) && (
         <button
@@ -206,7 +206,7 @@ export function CommentAuthorMeta({
 }) {
   const resolvedFace = face ?? commentAuthorFace({ authorLabel: author });
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-1.5">
       <Face of={resolvedFace} size="xs" shape="circle" className="shrink-0" />
       <span className={`truncate font-semibold text-foreground ${authorClassName}`}>{author}</span>
       <span className="shrink-0 text-[11px] text-muted-foreground">

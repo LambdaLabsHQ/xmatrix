@@ -646,21 +646,23 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   expect(Math.abs(confirmedReplyNextBox!.y - pendingReplyNextBox!.y)).toBeLessThanOrEqual(2);
 });
 
+const E2E_ANTIGRAVITY_SENDER = {
+  kind: "agent" as const,
+  identityId: "agent:antigravity",
+  instanceId: "inst-agy-1",
+  label: "antigravity:1",
+  agentName: "antigravity",
+  userId: E2E_USER_SENDER.userId,
+  email: "",
+};
+
 test("child-block inline comment replies stay in chronological order across inverted DB positions and pending-to-persisted send", async ({ page }) => {
   const quote = "触发了 ACP 1800s 单轮超时直接中断";
   const agentBody = `之前在准备推分支前${quote}，导致没开出 PR。`;
   const quoteStart = agentBody.indexOf(quote);
   const quoteEnd = quoteStart + quote.length;
   const t0 = Date.parse(E2E_NOW);
-  const agentSender = {
-    kind: "agent" as const,
-    identityId: "agent:antigravity",
-    instanceId: "inst-agy-1",
-    label: "antigravity:1",
-    agentName: "antigravity",
-    userId: E2E_USER_SENDER.userId,
-    email: "",
-  };
+  const agentSender = E2E_ANTIGRAVITY_SENDER;
 
   // Reproduces channel f4fdacbb (#3/#4/#5/#6/#7): #7 arrived after #6 with shared afterMessageId=#5,
   // giving it an earlier fractional position key (`00000000000000000051` < `00000000000000000052`).
@@ -1324,4 +1326,108 @@ test("inline comment stays anchored on newly edited text instead of falling to t
     editor.getByText("底部说明段落：这条文字必须在评论下面。").boundingBox(),
   ]);
   expect(afterEditCardBox && afterEditBottomBox && afterEditCardBox.y < afterEditBottomBox.y).toBe(true);
+});
+
+test("inline comment bodies span full card width without right-column action squeeze or avatar hanging indent on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const t0 = Date.parse(E2E_NOW);
+  const hostBody = "编辑封面图/插图和嵌入帧，暂不支持正文内嵌 MP4。另一段需要单条评论验证的正文内容。";
+  const quoteFolded = "暂不支持正文内嵌 MP4";
+  const startFolded = hostBody.indexOf(quoteFolded);
+  const quoteSingle = "单条评论验证";
+  const startSingle = hostBody.indexOf(quoteSingle);
+  const agentSender = E2E_ANTIGRAVITY_SENDER;
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-layout-host",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: new Date(t0).toISOString(),
+      from: E2E_USER_SENDER,
+      body: hostBody,
+    },
+    {
+      messageId: "c-folded-root",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      parentMessageId: "m-layout-host",
+      sentAt: new Date(t0 + 1000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: `\`\`\`comment\ntarget: m-layout-host\nquote: ${quoteFolded}\nrange: ${startFolded}:${startFolded + quoteFolded.length}\n\`\`\`\n最早的一条被折叠评论。`,
+    },
+    {
+      messageId: "c-folded-r1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 3,
+      parentMessageId: "c-folded-root",
+      sentAt: new Date(t0 + 2000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: "现在的功能支持了吗？可以通过这个 Connector 把完整正文还有嵌入的各种媒体资源全部发出去吗？",
+    },
+    {
+      messageId: "c-folded-r2",
+      channelId: E2E_CHANNEL.id,
+      sequence: 4,
+      parentMessageId: "c-folded-root",
+      sentAt: new Date(t0 + 3000).toISOString(),
+      from: agentSender,
+      body: [
+        "分两点直接答复：",
+        "",
+        "1. **现在线上 Hub 生效了吗？** —— 还没部署到生产 Hub。",
+        "   - 代码（`LambdaLabsHQ/xmatrix#3546`）已合入 `beta`，等待发布列车。",
+        "2. **正文 + 多图能否一次发出去？** —— 没问题。",
+      ].join("\n"),
+    },
+    {
+      messageId: "c-single-root",
+      channelId: E2E_CHANNEL.id,
+      sequence: 5,
+      parentMessageId: "m-layout-host",
+      sentAt: new Date(t0 + 4000).toISOString(),
+      from: E2E_USER_SENDER,
+      body: `\`\`\`comment\ntarget: m-layout-host\nquote: ${quoteSingle}\nrange: ${startSingle}:${startSingle + quoteSingle.length}\n\`\`\`\n单条评论正文也应该横向占满卡片全部内容宽度，不被右上角操作按钮挤窄。`,
+    },
+  ]);
+
+  // 1) Folded multi-entry thread: top header bar holds fold toggle + actions, entries sit below at full inner width.
+  const foldedCard = page.locator("[data-comment-card-id='c-folded-root']");
+  await expect(foldedCard).toBeVisible();
+  const headerBar = foldedCard.locator("[data-comment-header-bar='true']");
+  await expect(headerBar).toBeVisible();
+  await expect(headerBar.locator("[data-action='expand-comment-thread']")).toBeVisible();
+  await expect(headerBar.locator("[data-action='initiate-reduction-resolve']")).toBeVisible();
+
+  const firstVisibleEntry = foldedCard.locator("[data-comment-entry-id='c-folded-r1']");
+  const firstEntryBody = firstVisibleEntry.locator("[data-comment-body-clamped]");
+  const [foldedCardBox, headerBarBox, firstEntryBox, firstBodyBox] = await Promise.all([
+    foldedCard.boundingBox(),
+    headerBar.boundingBox(),
+    firstVisibleEntry.boundingBox(),
+    firstEntryBody.boundingBox(),
+  ]);
+  expect(foldedCardBox && headerBarBox && firstEntryBox && firstBodyBox).toBeTruthy();
+  expect(firstEntryBox!.y).toBeGreaterThanOrEqual(headerBarBox!.y + headerBarBox!.height - 1);
+  // Card horizontal padding is px-3.5 (28px total); body must span full inner width with zero right-column or avatar-gutter loss.
+  expect(firstBodyBox!.width).toBeGreaterThanOrEqual(foldedCardBox!.width - 34);
+  expect(Math.abs(firstBodyBox!.x - firstEntryBox!.x)).toBeLessThanOrEqual(2);
+
+  // 2) Single-entry thread (no fold bar): actions share entry 0 header row, and entry body spans full width beneath them.
+  const singleCard = page.locator("[data-comment-card-id='c-single-root']");
+  await expect(singleCard).toBeVisible();
+  await expect(singleCard.locator("[data-comment-header-bar='true']")).toHaveCount(0);
+  const singleResolve = singleCard.locator("[data-action='initiate-reduction-resolve']");
+  const singleEntry = singleCard.locator("[data-comment-entry-id='c-single-root']");
+  const singleBody = singleEntry.locator("[data-comment-body-clamped]");
+  const [singleCardBox, singleResolveBox, singleEntryBox, singleBodyBox] = await Promise.all([
+    singleCard.boundingBox(),
+    singleResolve.boundingBox(),
+    singleEntry.boundingBox(),
+    singleBody.boundingBox(),
+  ]);
+  expect(singleCardBox && singleResolveBox && singleEntryBox && singleBodyBox).toBeTruthy();
+  expect(singleBodyBox!.y).toBeGreaterThanOrEqual(singleResolveBox!.y + singleResolveBox!.height - 2);
+  expect(singleBodyBox!.width).toBeGreaterThanOrEqual(singleCardBox!.width - 34);
+  expect(Math.abs(singleBodyBox!.x - singleEntryBox!.x)).toBeLessThanOrEqual(2);
 });
