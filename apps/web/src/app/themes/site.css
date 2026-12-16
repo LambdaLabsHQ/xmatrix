@@ -42,6 +42,13 @@ html[data-highlight-inherit] .site-page::selection {
   text-wrap: pretty;
 }
 
+/* Embedded live-app previews must match the product app's default line wrapping:
+   Chromium's `text-wrap: pretty` drops trailing `position: absolute` collaborator
+   carets onto a phantom line below wrapped paragraphs. */
+.site-page .xmatrix-app :is(h1, h2, h3, p, li) {
+  text-wrap: wrap;
+}
+
 /* Quiet warm grid: alignment aid rather than a sci-fi motif. */
 .site-page .matrix-grid {
   background-image:

@@ -111,6 +111,26 @@ for (const width of [393, 1440]) {
     const flowFrame = conversations.locator(width >= 768 ? ".site-app-window" : ".site-phone");
     await expect(flowFrame).toContainText("Looks great. Ship it.");
     await expect(flowFrame).toContainText("xMatrix 5.0 rollout");
+    const claudeCaret = flowFrame.locator('[data-cursor-actor-key="agent:preview-claude-1"]');
+    await expect(claudeCaret).toBeVisible();
+    await expect.poll(async () => claudeCaret.evaluate((caret) => {
+      const p = caret.closest("p");
+      const flag = caret.querySelector<HTMLElement>('[data-working-cursor-flag="true"]');
+      const cr = caret.getBoundingClientRect();
+      const pr = p?.getBoundingClientRect();
+      const fr = flag?.getBoundingClientRect();
+      return {
+        textWrap: p ? getComputedStyle(p).textWrap : null,
+        caretBelowParagraph: pr ? cr.top >= pr.bottom - 2 : true,
+        flagVisible: flag ? getComputedStyle(flag).display !== "none" : false,
+        flagFitsParagraph: Boolean(pr && fr && fr.bottom <= pr.bottom + 4),
+      };
+    })).toEqual({
+      textWrap: "wrap",
+      caretBelowParagraph: false,
+      flagVisible: true,
+      flagFitsParagraph: true,
+    });
     if (width >= 768) {
       await expect(flowFrame.getByTestId("page-overview-entry")).toBeVisible();
       await expect(flowFrame.getByTestId("memory-section-header")).toBeVisible();
