@@ -38,8 +38,10 @@ export interface SocketTransport {
 }
 
 export interface ReconnectingSocketOptions<S extends SocketTransport = WebSocket> {
-  /** Opens one socket (after any ticket request it needs). Rejecting schedules a retry. */
+  /** Opens one socket (after any ticket request it needs). Rejecting schedules a retry unless `onOpenError` returns `"stop"`. */
   open: () => Promise<S>;
+  /** Decides whether a rejected `open()` backs off or pauses idle until `replace()`. */
+  onOpenError?: (error: unknown) => CloseDecision;
   onOpen?: (socket: S) => void;
   onMessage?: (socket: S, event: MessageEvent) => void;
   /** A transport packet is delivered once; the owner applies and flushes it once. */
@@ -138,6 +140,11 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
     this.end?.("backoff", 4000);
   }
 
+  /** Drop the current socket and wait idle until `replace()` wakes a fresh dial. */
+  pause(code = 4000): void {
+    this.end?.("idle", code);
+  }
+
   /** Send a heartbeat now; a dead socket is replaced when it stays silent. */
   probe(): void {
     const socket = this.socket;
@@ -179,8 +186,8 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
       let socket: S;
       try {
         socket = await this.options.open();
-      } catch {
-        next = "backoff";
+      } catch (error) {
+        next = this.options.onOpenError?.(error) === "stop" ? "idle" : "backoff";
         continue;
       }
       if (session.aborted) {

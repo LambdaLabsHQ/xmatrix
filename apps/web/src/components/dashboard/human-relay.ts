@@ -19,6 +19,8 @@ import type { AppView } from "./workspace-shell-navigation";
 import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isLiveAgentStatus, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
+import { renewLiveSessionToken, resolveLiveSessionToken } from "@/lib/auth-events";
+import { createHumanSocketTokenGuard, RefusedHumanTokenError } from "./human-relay-token-guard";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
 import { agentPresenceEndsWaits, createChannelPresenceBatch, sameChannelCatalogState, isLlmTraceEvent, mergeObservabilityEvents, TRACE_EVENT_LIMIT, conversationViewOpen, attentionSummaryFromEvent, channelFreshInkReadStateFromEvent, channelReadSequenceFromEvent, updateChannelReadState, channelsWithAgentPresence, channelsAfterAgentInstanceOffline, mergeChannelListSnapshot, sortChannels, replaceSpace, replaceChannel, isThreadChannel, pushBrowserPath, isValidChannelMessage, isOwnChannelMessage, claimOutgoingClientIdForEntry, historyMessageCountEstimate, patchChannelAgentPresenceFromMessage, placeChannel, appRouteInfo, currentBrowserLocation, browserDevicePresence, RELAY_PUSH_PING_INTERVAL_MS, RELAY_PUSH_PONG_TIMEOUT_MS, HUMAN_HEARTBEAT_PING } from "./workspace-shell-modules";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -219,14 +221,29 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       return admittedHumanSocketUrl(hubUrl, userId);
     }
 
+    const tokenGuard = createHumanSocketTokenGuard({
+      getCurrentToken: () => tokenRef.current,
+      resolveLiveToken: resolveLiveSessionToken,
+      renewToken: async (rejectedToken) => {
+        const renewed = await renewLiveSessionToken(rejectedToken, { forceRefresh: true });
+        if (!renewed && typeof window !== "undefined") {
+          window.dispatchEvent(new Event(AUTH_TOKEN_REJECTED_EVENT));
+        }
+        return renewed;
+      },
+    });
+
     /**
-     * The Hub refused this token. It holds the socket open before closing it, to
-     * slow clients that only redial on close; this one renews the token now.
+     * The Hub refused this token. Pause idle instead of redialling with the
+     * same credential; reconnect only if renewal yields a distinct token (or
+     * later when `AuthProvider` delivers a fresh session token).
      */
     function refuseSocket() {
       if (!connection.current) return;
-      window.dispatchEvent(new Event(AUTH_TOKEN_REJECTED_EVENT));
-      connection.backOff();
+      connection.pause(4000);
+      void tokenGuard.handleRefusal().then((decision) => {
+        if (decision === "reconnect") connection.replace();
+      });
     }
 
     const refreshEndedWaits = (held: LiveChannel | undefined, presence: ChannelPresence | undefined) => {
@@ -487,6 +504,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               setAgentTraceHistoryBootstrapRevision((current) => current + 1);
             }
           }
+          tokenGuard.markAccepted();
           relayPushConnectedRef.current = true;
           setHumanPushConnected(true);
           setConnectedSocket(tailContiguity.connection());
@@ -1241,13 +1259,17 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       clientRole: isExtensionInlinePopover() ? "inline" : isExtensionCompanion() ? "panel" : "app",
     });
     const connection = new ReconnectingSocket<HumanSocketTransport>({
-      open: async () => openHumanSocket(relayUrl()),
+      open: async () => {
+        await tokenGuard.prepareDialToken();
+        return openHumanSocket(relayUrl());
+      },
+      onOpenError: (error) => error instanceof RefusedHumanTokenError ? "stop" : "reconnect",
       onOpen: (live) => {
         relaySocketRef.current = live;
         relayPushConnectedRef.current = false;
         live.send(JSON.stringify({
           type: "human_connect",
-          token: tokenRef.current,
+          token: tokenGuard.consumeDialToken(),
           requestId: "web-subscribe",
           // Presence for conversations not on screen may come as a once-a-second
           // digest, and a Channel snapshot may speak for its Agents alone.
@@ -1303,9 +1325,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         setHumanPushConnected(false);
         tailContiguity.drop();
       },
-      onClose: (event) => {
-        // The renewed token reaches the next dial; the Hub decides when it is needed.
-        if (event.code === HUMAN_AUTH_REQUIRED_CLOSE_CODE) window.dispatchEvent(new Event(AUTH_TOKEN_REJECTED_EVENT));
+      onClose: async (event) => {
+        // The renewed token reaches the next dial; never redial with a refused token.
+        if (event.code === HUMAN_AUTH_REQUIRED_CLOSE_CODE) {
+          return tokenGuard.handleRefusal();
+        }
         return humanSocketCloseDecision(event.code);
       },
       onRetry: markHumanPushRetrying,
