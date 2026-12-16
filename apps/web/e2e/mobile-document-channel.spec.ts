@@ -52,10 +52,11 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const editorInstanceId = space.agents[0]!.instances[0]!.id;
   const waiterInstanceId = space.agents[1]!.instances[0]!.id;
 
-  const history = channelHistory(24, "block", (row) => (
-    `Section ${row}: Warm-paper document block verifying generous mobile margins, working cursors, and block placement.`
-  ));
+  const history = channelHistory(24, "block", (row) => row === 24
+    ? "Section 24: Ready."
+    : `Section ${row}: Warm-paper document block verifying generous mobile margins, working cursors, and block placement.`);
   const topOldId = history[2]!.messageId;
+  const crowdedId = history[history.length - 2]!.messageId;
   const bottomId = history[history.length - 1]!.messageId;
 
   const send = await openWorkingAgentsSpace(page, space, history, "Section 24:", {
@@ -79,6 +80,16 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   // 2. Active working agent off-viewport above + another agent waiting on viewer at bottom:
   //    duplicate MobileRunStatusBar stays absent (0px); off-viewport pure solid-color cursor flags surface the active agent cleanly.
   emitMobileCursor(send, space.agents[0]!.instances[0]!, topOldId, "editing", "工作光标", 18_000);
+  // A crowded last line moves the waiting label to the rail instead of covering prose.
+  const mobileRail = page.getByTestId("mobile-cursor-rail");
+  const waitingAvatar = mobileRail.locator(`[data-mobile-cursor-rail-actor="agent:${waiterInstanceId}"]`);
+  const crowdedFlag = page.locator(`[id="message:${crowdedId}"] [data-working-cursor-flag="true"]`);
+  emitMobileCursor(send, space.agents[1]!.instances[0]!, crowdedId, "waiting", "批准发布", 45_000, true);
+  await expect(crowdedFlag).toHaveAttribute("data-mobile-rail-fallback", "");
+  await expect(crowdedFlag).toBeHidden();
+  await expect(waitingAvatar).toBeVisible();
+  await expect(waitingAvatar).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
+  await expect(waitingAvatar).toHaveAttribute("data-block-id", crowdedId);
   emitMobileCursor(send, space.agents[1]!.instances[0]!, bottomId, "waiting", "批准发布", 45_000, true);
 
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
@@ -94,10 +105,8 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   // Separate top/bottom edge pill rails are retired on mobile; off-viewport avatars pin in
   // the fixed-X right column with flat paper styling (zero shadow).
   await expect(page.getByTestId("working-cursor-edge-above")).toHaveCount(0);
-  const mobileRail = page.getByTestId("mobile-cursor-rail");
   await expect(mobileRail).toBeVisible();
   const aboveAvatar = mobileRail.locator(`[data-mobile-cursor-rail-actor="agent:${editorInstanceId}"]`);
-  const waitingAvatar = mobileRail.locator(`[data-mobile-cursor-rail-actor="agent:${waiterInstanceId}"]`);
   await expect(aboveAvatar).toBeVisible();
   await expect(aboveAvatar).toHaveAttribute("data-mobile-cursor-rail-direction", "above");
   await expect(waitingAvatar).toHaveCount(0);
