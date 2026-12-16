@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — Open a Flow at its latest text change
+
+The Flow list and the opening viewport now follow a later edit to an earlier
+block. The append head and read cursor keep their existing meaning. Newly
+committed edits carry the first changed text offset so long blocks open at
+the changed line. Older edits without an offset or a previous body open at
+the block. Explicit links and mentions retain their targets. Verify with
+the PostgreSQL catalog, collaborative edit and Flow first-frame tests.
+The new fields are optional. Roll back with a verified Hub and Web beta.
+
 ## Unreleased — Deliver every committed edit to Agents
 
 Flow edits now save and route the diff together on a 450 ms pause, blur or

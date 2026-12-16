@@ -509,7 +509,8 @@ export function useMessageJump({
 
   const activePendingJump = pendingMessageJumpRef.current;
   const openingJumpTarget = activePendingJump && selectedChannelId && activePendingJump.channelId === selectedChannelId
-    ? { messageId: activePendingJump.messageId, source: activePendingJump.source }
+    ? { messageId: activePendingJump.messageId, source: activePendingJump.source,
+        sequence: activePendingJump.sequence }
     : null;
 
   const isTimelineTailMessage = useCallback((messageId: string): boolean => {

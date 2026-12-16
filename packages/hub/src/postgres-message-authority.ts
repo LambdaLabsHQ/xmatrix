@@ -43,7 +43,7 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
+import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
   questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -1484,6 +1484,9 @@ export function postgresProductMessage(message: Record<string, unknown>): Record
       body: message.recalledAt ? "" : payload?.body ?? "",
       sentAt: message.sentAt,
       ...(message.editedAt && !message.recalledAt ? { editedAt: message.editedAt } : {}),
+      ...(message.editedAt && !message.recalledAt && typeof payload?.residual?.editStart === "number"
+        && Number.isSafeInteger(payload.residual.editStart) && payload.residual.editStart >= 0
+        && payload.residual.editStart <= payload.body.length ? { editStart: payload.residual.editStart } : {}),
       ...(message.editedAt && !message.recalledAt && editedByFromMetadata(rich.appMetadata)
         ? { editedBy: editedByFromMetadata(rich.appMetadata) } : {}),
       ...(message.movedAt && !message.recalledAt ? { movedAt: message.movedAt } : {}),
@@ -2140,10 +2143,11 @@ async function prepareEditedCandidate(
         ...(nextAppMetadata === undefined ? {} : { appMetadata: nextAppMetadata }),
       }
     : (() => {
-        if (editAppMetadata === existingAppMetadata) return bundle.residual;
-        const nextResidual: Record<string, unknown> = {
-          ...bundle.residual,
-        };
+        // Keep only a coordinate with the committed body. A cold history read
+        // can then locate a change without loading or disclosing an old revision.
+        const nextResidual: Record<string, unknown> = { ...bundle.residual };
+        if (bundle.body !== body) nextResidual.editStart = commonAffixLengths(bundle.body, body).prefix;
+        else delete nextResidual.editStart;
         if (editAppMetadata) nextResidual.appMetadata = editAppMetadata;
         else delete nextResidual.appMetadata;
         return Object.keys(nextResidual).length > 0 ? nextResidual : undefined;

@@ -77,6 +77,8 @@ export interface ChannelMessage {
   /** Present on parent history reads when this message already owns a Thread. */
   thread?: ChannelMessageThreadSummary;
   editedAt?: string;
+  /** First changed UTF-16 offset in this revision, including a deletion boundary. */
+  editStart?: number;
   editedBy?: MessageSender;
   /**
    * Body immediately prior to the latest edit, attached on live
