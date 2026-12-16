@@ -1845,7 +1845,10 @@ fn final_reply_instruction_is_bound_to_the_captured_input_and_execution() {
         .final_reply_instruction_for(Some("channel"), true)
         .unwrap();
     assert!(marked_instruction.contains(&first.execution_id));
-    assert!(marked_instruction.contains("Channel document"));
+    assert!(marked_instruction.contains("invisible in the Channel"));
+    assert!(marked_instruction.contains("your active block current"));
+    assert!(marked_instruction.contains("update affected `#seq` passages in place"));
+    assert!(marked_instruction.contains("move forward for newer follow-ups"));
     assert!(marked_instruction.contains("⟦status⟧"));
     assert!(marked_instruction.contains("patch:self"));
     assert!(marked_instruction.contains("edit:self"));
