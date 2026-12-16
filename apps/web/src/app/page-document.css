@@ -376,11 +376,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   overflow: hidden;
   pointer-events: auto;
 }
-[data-working-cursor-caret] > [data-working-cursor-flag][data-margin-avatar] {
-  width: 24px;
-  padding-inline: 2px;
-  box-shadow: none;
-}
 /* Pages' Yjs caret separates the 2.5px breathing vertical bar (::before) from the solid 24px pill (> div)
    so only the bar breathes and the entire cursor glides via WAAPI FLIP. */
 .ProseMirror-yjs-cursor[data-working-cursor-caret]::before {
