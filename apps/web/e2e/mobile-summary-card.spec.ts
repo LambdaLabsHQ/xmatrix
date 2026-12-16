@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { conversationOpened, E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
 /* The mobile channel Summary sits on paper below the fixed-height wood bar:
    edge to edge, square, without a shadow. Its clamp
@@ -33,6 +33,10 @@ test("mobile Summary stays on paper below the bar and ellipsizes at two lines", 
   }];
 
   await openGeneralChannelWithHistory(page, channel, history);
+  // The opening tail and the virtual list each mount the Summary. Measure
+  // the settled header so the handover cannot detach it during a layout read.
+  await expect(page.locator(".app-message-row").filter({ hasText: history[0]!.body }).first()).toBeVisible();
+  await conversationOpened(page);
 
   const card = page.locator(".app-mobile-channel-about");
   await expect(card).toBeVisible();

@@ -3127,7 +3127,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       buildBoundEditOptions(meta),
     );
   });
-  const renderMemoizedTailSlot = useCallback((inPageMargin: boolean) => {
+  const renderTailSlot = useCallback((atDocumentEnd: boolean) => {
     if (!showTailSlot || mainSurfaceTarget.kind === "empty") return undefined;
     // Exhaustive binding split: in `draft_new_flow` no previous channel id exists
     // in the callback closure, making cross-channel writes/draft-leaks unrepresentable
@@ -3151,14 +3151,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       && (!inlineEngaged || (stagedLeadMarkdown !== null && tailActiveBoundBlockIdRef.current === null)),
     );
     return (
-      <div className="pb-3">
+      <div className={companion ? undefined : DOCUMENT_COLUMN_CLASS_NAME}>
         <div
           data-testid="document-tail-slot"
           data-staged-quote-hidden={activeStagedQuote?.position === "before" ? "true" : undefined}
-          className={cn(
-            !companion && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            companion ? cn("px-5", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME) : cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME),
-          )}
+          className={cn(companion ? "px-5" : MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME)}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
             {isDraftTarget && newConversationError && (
@@ -3173,6 +3170,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               key={tailDraftKey}
               draftId={tailDraftKey}
               mode="insert"
+              showAttachButton={atDocumentEnd ? "touch" : false}
               startsConversation={isDraftTarget}
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}
               placeholder={isDraftTarget && !inlinePopover ? undefined : "Write, or @agent…"}
@@ -3488,7 +3486,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     user?.id,
     user?.name,
   ]);
-  const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
   const mobileOverviewSection = useMemo(
     () => (isMobileViewport ? (
       <MobileFlowOverviewEntry
@@ -3946,7 +3943,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         channelCreating={!isDraftSurface && selectedChannelCreating}
         timelineEditBridgeRef={timelineEditBridgeRef}
         suppressedClientMessageIds={suppressedTailClientIds}
-        tailSlot={mainTailSlot}
+        renderTailSlot={renderTailSlot}
         onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleOpenSelectedTailDraft : undefined}
         onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
         onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
