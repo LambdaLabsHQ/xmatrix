@@ -1,0 +1,4 @@
+- Space Flows now uses the same connector subscription list and unsubscribe controls as other connectors instead of a separate toggle in the Flow details panel, while preserving existing subscriptions.
+- Opening a Flow now lands on the most recently edited passage—including edits made to earlier blocks outside the initial tail—and the sidebar preview reflects that latest edit.
+- Every committed text edit in a Flow now delivers its update consistently to participating agents without a separate notification filter.
+- Homepage previews now show the current Memory editor, mobile Flow layout, and right-edge collaborator cursor rail accurately.
