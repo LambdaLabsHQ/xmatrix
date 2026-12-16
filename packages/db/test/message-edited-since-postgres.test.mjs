@@ -4,9 +4,7 @@ import {
   PostgresMessageRepository,
   readChannelEditedMessagesSince,
   readRunLaunchContextWatermark,
-  recordEditMutationNotifyFallback,
   recordRunLaunchContextWatermark,
-  setEditMutationNotify,
 } from "../dist/index.js";
 import {
   TEST_MESSAGE_HASH,
@@ -16,7 +14,20 @@ import {
 } from "./message-postgres-channel.fixture.mjs";
 import { connectedAuthority, integration } from "./postgres-database.fixture.mjs";
 
-integration("readChannelEditedMessagesSince tracks updatePrepared notifyAgents intent and enforces maxSequence and authorization", async () => {
+// Pre-upgrade rows could be promoted by an outbox entry after their commit.
+async function seedLegacyPromotion(client, { spaceId, messageId, entityVersion }) {
+  await client.query(`UPDATE data.message_mutations SET mutation_json = mutation_json ||
+    '{"notifyAgents":false,"wakeMentionScope":""}'::jsonb
+    WHERE space_id=$1 AND message_id=$2 AND entity_version=$3`, [spaceId, messageId, entityVersion]);
+  await client.query(`INSERT INTO data.outbox
+    (outbox_id, space_id, topic, aggregate_kind, aggregate_id, aggregate_sequence,
+     payload_json, status, attempts, available_at, created_at, updated_at)
+    VALUES ('edit-notify:' || encode(sha256(convert_to($1 || chr(31) || $2 || chr(31) || $3::bigint::text, 'UTF8')), 'hex'),
+            $1, 'message.edit_notify_promote', 'message', $2, $3, '{}', 'delivered', 0, now(), now(), now())`,
+    [spaceId, messageId, entityVersion]);
+}
+
+integration("readChannelEditedMessagesSince tracks committed wake scope and enforces maxSequence and authorization", async () => {
   const id = crypto.randomUUID().slice(0, 8);
   const { client: admin, session: database, close } = await connectedAuthority();
   const repo = new PostgresMessageRepository(database);
@@ -41,7 +52,7 @@ integration("readChannelEditedMessagesSince tracks updatePrepared notifyAgents i
       [closedCh, space],
     );
 
-    const editBlock = (messageId, expectedEntityVersion, body, editedAt, notifyAgents, wakeMentionScope) =>
+    const editBlock = (messageId, expectedEntityVersion, body, editedAt, wake, wakeMentionScope = "") =>
       repo.updatePrepared({
         requestId: `edit:${messageId}:v${expectedEntityVersion + 1}`,
         commandId: `cmd:edit:${messageId}:v${expectedEntityVersion + 1}`,
@@ -54,8 +65,7 @@ integration("readChannelEditedMessagesSince tracks updatePrepared notifyAgents i
         prepared: preparedTestMessage(body),
         editedAt,
         nextBody: body,
-        notifyAgents,
-        ...(wakeMentionScope !== undefined ? { wakeMentionScope } : {}),
+        wakeMentionScope: wake ? wakeMentionScope : null,
       });
 
     // #1: waking edit after launch snapshot (with delta wakeMentionScope).
@@ -71,29 +81,14 @@ integration("readChannelEditedMessagesSince tracks updatePrepared notifyAgents i
     await editBlock("m3-mixed", 1, "v2 waking", "2026-12-14T15:00:35.500Z", true);
     await editBlock("m3-mixed", 2, "v3 silent", "2026-12-14T15:00:37.000Z", false);
 
-    // #4: defer_to_jev edit commits notifyAgents=false, then Jev approves -> promoted to true.
-    await appendTestBlock(repo, { ...seeded, messageId: "m4-promoted", body: "typo" });
-    await editBlock("m4-promoted", 1, "typo fixed?", "2026-12-14T15:00:37.200Z", false);
-    await setEditMutationNotify(database, {
-      requestId: `promote-${id}`,
-      spaceId: space,
-      channelId: seeded.channel,
-      messageId: "m4-promoted",
-      entityVersion: 2,
-      notifyAgents: true,
-    });
-
-    // #5: waking edit later suppressed -> notifyAgentsMaxVersion cleared to null.
-    await appendTestBlock(repo, { ...seeded, messageId: "m5-suppressed", body: "typo2" });
-    await editBlock("m5-suppressed", 1, "typo2 fixed", "2026-12-14T15:00:37.400Z", true);
-    await setEditMutationNotify(database, {
-      requestId: `suppress-${id}`,
-      spaceId: space,
-      channelId: seeded.channel,
-      messageId: "m5-suppressed",
-      entityVersion: 2,
-      notifyAgents: false,
-    });
+    // #4–5: legacy true/false takes precedence over the recorded scope.
+    for (const [messageId, wake, ms] of [["m4-promoted", true, 200], ["m5-suppressed", false, 400]]) {
+      await appendTestBlock(repo, { ...seeded, messageId, body: "typo" });
+      await editBlock(messageId, 1, "typo fixed?", `2026-12-14T15:00:37.${ms}Z`, !wake);
+      await admin.query(`UPDATE data.message_mutations SET mutation_json = mutation_json ||
+        jsonb_build_object('notifyAgents', $3::boolean)
+        WHERE space_id=$1 AND message_id=$2 AND entity_version=2`, [space, messageId, wake]);
+    }
 
     // #6: edited BEFORE cutoff -> excluded.
     await appendTestBlock(repo, { ...seeded, messageId: "m6-old", body: "old" });
@@ -122,7 +117,7 @@ integration("readChannelEditedMessagesSince tracks updatePrepared notifyAgents i
       [
         ["m1-waking", 2, 2, "@codex:2"],
         ["m2-silent", 2, null, null],
-        ["m3-mixed", 3, 2, null],
+        ["m3-mixed", 3, 2, ""],
         ["m4-promoted", 2, 2, null],
         ["m5-suppressed", 2, null, null],
       ],
@@ -188,7 +183,7 @@ integration("readChannelEditedMessagesSince tracks updatePrepared notifyAgents i
     // Lock-free outbox fallback recovers Jev promotion even when mutation_json still has notifyAgents=false.
     await appendTestBlock(repo, { ...seeded, messageId: "m-outbox-promote", body: "draft outbox" });
     await editBlock("m-outbox-promote", 1, "typo fixed?", "2026-12-14T15:03:05.000Z", false, "");
-    await recordEditMutationNotifyFallback(database, {
+    await seedLegacyPromotion(admin, {
       requestId: `fallback-${id}`,
       spaceId: space,
       channelId: seeded.channel,
@@ -295,9 +290,9 @@ integration("outbox notification recovery preserves independent edits with equal
         ...scope, messageId: sharedMessageId, expectedEntityVersion: 1, requestId: crypto.randomUUID(),
         commandId: crypto.randomUUID(), requestDigest: TEST_MESSAGE_HASH,
         prepared: preparedTestMessage("complete"), editedAt, nextBody: "complete",
-        notifyAgents: false, wakeMentionScope: "",
+        wakeMentionScope: null,
       });
-      await recordEditMutationNotifyFallback(database, {
+      await seedLegacyPromotion(client, {
         requestId: crypto.randomUUID(), spaceId: seeded.space, channelId: seeded.channel,
         messageId: sharedMessageId, entityVersion: 2,
       });
@@ -324,11 +319,11 @@ integration("outbox notification recovery preserves independent edits with equal
       await repo.updatePrepared({
         ...longScope, messageId: longMessageId, expectedEntityVersion,
         requestId: crypto.randomUUID(), commandId: crypto.randomUUID(), requestDigest: TEST_MESSAGE_HASH,
-        prepared: preparedTestMessage(body), nextBody: body, notifyAgents: false,
-        editedAt: `2026-12-14T15:00:3${expectedEntityVersion}.000Z`, wakeMentionScope: "",
+        prepared: preparedTestMessage(body), nextBody: body,
+        editedAt: `2026-12-14T15:00:3${expectedEntityVersion}.000Z`, wakeMentionScope: null,
       });
       if (expectedEntityVersion === 1) {
-        await recordEditMutationNotifyFallback(database, {
+        await seedLegacyPromotion(client, {
           requestId: crypto.randomUUID(), spaceId: longSeeded.space, channelId: longSeeded.channel,
           messageId: longMessageId, entityVersion: 2,
         });

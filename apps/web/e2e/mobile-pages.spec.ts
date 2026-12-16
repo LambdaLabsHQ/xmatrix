@@ -281,7 +281,7 @@ test("phone Flow renders placed Memory live window with zero overflow and writes
   await page.keyboard.type("## Mobile Checklist\nVerified on 390px.");
   await editor.press("ControlOrMeta+Enter");
   await expect.poll(async () => fixtureRequestBodies(page, "patch-mobile-block")).toEqual([
-    expect.objectContaining({ body: "## Mobile Checklist\n\nVerified on 390px.", expectedVersion: 2, notifyAgents: true }),
+    expect.objectContaining({ body: "## Mobile Checklist\n\nVerified on 390px.", expectedVersion: 2 }),
   ]);
 });
 

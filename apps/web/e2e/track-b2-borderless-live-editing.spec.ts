@@ -28,7 +28,7 @@ type TrackB2Frame = HumanSocketFrame & {
 test.describe("Track B2 desktop borderless live editing", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1280 } });
 
-  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after pause with notifyAgents, keeps Enter as normal newline (no double-Enter split), auto-commits inline insert without Send button, and renders remote live drafts", async ({ page }) => {
+  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after pause once, keeps Enter as normal newline (no double-Enter split), auto-commits inline insert without Send button, and renders remote live drafts", async ({ page }) => {
     const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
     const agent = space.agents[0]!.instances[0]!;
     const sent: TrackB2Frame[] = [];
@@ -124,7 +124,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const editorBox = (await liveEditor.boundingBox())!;
     expect(Math.abs(editorBox.height - proseBoxBefore.height)).toBeLessThanOrEqual(4);
 
-    // 3. Type into the Agent block -> streams `user_live_block_draft` with valid offsets, then auto-commits after 1.5s pause with `notifyAgents: true`.
+    // 3. Type into the Agent block -> streams `user_live_block_draft` with valid offsets, then auto-commits after a pause.
     await expect(liveEditor).toBeFocused();
     await page.keyboard.type("（人已直接补充）");
     await expect.poll(() => sent.some((frame) => (
@@ -135,16 +135,16 @@ test.describe("Track B2 desktop borderless live editing", () => {
       && frame.draft?.body?.includes("（人已直接补充）")
     ))).toBe(true);
 
-    // Pause persists silently first (450ms), then settles with `notifyAgents: true` after the calm edit window (no Save button clicked!).
+    // The first pause commits the edit without a second handoff request.
     await expect.poll(async () => {
       const patches = await fixtureRequestBodies(page, "track-b2-patch-agent-block") as Array<Record<string, unknown>>;
-      return patches.some((p) => p.notifyAgents === true && String(p.body).includes("（人已直接补充）"));
+      return patches.some((p) => String(p.body).includes("（人已直接补充）"));
     }, {
       timeout: 8_000,
     }).toBe(true);
     const patchBody = (await fixtureRequestBodies(page, "track-b2-patch-agent-block") as Array<Record<string, unknown>>)
-      .find((p) => p.notifyAgents === true)!;
-    expect(patchBody.notifyAgents).toBe(true);
+      .find((p) => String(p.body).includes("（人已直接补充）"))!;
+    expect(patchBody).not.toHaveProperty("notifyAgents");
     expect(String(patchBody.body)).toContain("（人已直接补充）");
 
     // 4. Remote collaborator Bob live-edits `secondBlockId` (with selection highlight) AND live-inserts a new block after `secondBlockId`.
@@ -351,14 +351,14 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await page.keyboard.type(" 首块不僵尸");
     await expect.poll(async () => {
       const patches = await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>;
-      return patches.some((p) => p.notifyAgents === true && String(p.body).includes("首块不僵尸"));
+      return patches.some((p) => String(p.body).includes("首块不僵尸"));
     }, {
       timeout: 8_000,
     }).toBe(true);
     const firstPatch = (await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>)
-      .find((p) => p.notifyAgents === true && String(p.body).includes("首块不僵尸"))!;
+      .find((p) => String(p.body).includes("首块不僵尸"))!;
     expect(String(firstPatch.body)).toContain("首块不僵尸");
-    expect(firstPatch.notifyAgents).toBe(true);
+    expect(firstPatch).not.toHaveProperty("notifyAgents");
 
     // 3. Last block boundary ArrowDown must NOT zombie; start-of-block Backspace on own block merges cleanly into first block,
     //    recalls second block, and keeps merged text live in first block's editor (no stale prev.body overwrite).

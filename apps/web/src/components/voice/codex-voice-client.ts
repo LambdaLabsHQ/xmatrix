@@ -296,7 +296,7 @@ export async function patchVoiceChannelMessage(input: {
   expectedEntityVersion?: number;
   token: string;
 }): Promise<{ entityVersion?: number }> {
-  const payload: Record<string, unknown> = { body: input.body };
+  const payload: Record<string, unknown> = { voiceTranscript: input.body };
   if (typeof input.baseBody === "string") payload.baseBody = input.baseBody;
   if (
     typeof input.expectedEntityVersion === "number"

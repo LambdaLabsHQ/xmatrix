@@ -322,16 +322,12 @@ export function resolveBoundTimelineItem(
 
 /** Projects `LiveBlockCommitMeta` into `onEdit` options for an in-place bound block editor. */
 export function buildBoundEditOptions(meta: {
-  readonly notifyAgents: boolean;
   readonly baseBody?: string;
-  readonly diffPreviousBody?: string;
   readonly attachments?: readonly ChannelAttachment[];
   readonly recoveryOpIds?: readonly string[];
 }) {
   return {
-    notifyAgents: meta.notifyAgents,
     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
-    ...(meta.diffPreviousBody !== undefined ? { diffPreviousBody: meta.diffPreviousBody } : {}),
     ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
     ...(meta.recoveryOpIds?.length ? { recoveryOpIds: meta.recoveryOpIds } : {}),
   };

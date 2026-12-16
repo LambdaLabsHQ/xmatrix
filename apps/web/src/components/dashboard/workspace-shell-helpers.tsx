@@ -743,9 +743,7 @@ export type MessageRowProps = {
     body: string,
     options?: {
       readonly afterMerge?: Promise<boolean>;
-      notifyAgents?: boolean;
       baseBody?: string;
-      diffPreviousBody?: string;
       attachments?: readonly ChannelAttachment[];
       attachmentsOnly?: boolean;
       recoveryOpIds?: readonly string[];

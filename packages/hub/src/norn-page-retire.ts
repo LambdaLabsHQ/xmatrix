@@ -32,7 +32,7 @@ function elapsedMsSince(updatedAt: string, nowMs: number): number {
 /**
  * Deterministic hourly retirement of completed one-shot page Norn fences.
  * Uses Z3 `memory_norn_auto_retire_decision`; strips via `removePageNornRunBlocks`
- * through PageSession `/internal/edit` with `notifyAgents: false`.
+ * through PageSession `/internal/edit` as a system principal.
  */
 export async function retireCompletedPageNornPrograms(env: Env): Promise<void> {
   const errors: unknown[] = [];
@@ -150,7 +150,6 @@ async function retirePageGroup(
         baseRevision: page.headRevision,
         body: nextBody,
         conversationIds: [...new Set(conversationIds)],
-        notifyAgents: false,
       });
       if (!resp.ok && resp.status !== 409) {
         throw new Error(`Norn auto-retire edit failed (${resp.status}) on page:${first.pageId}`);

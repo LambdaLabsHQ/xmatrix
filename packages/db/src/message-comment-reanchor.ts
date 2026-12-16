@@ -211,7 +211,7 @@ export async function updateInlineCommentAnchorMessage(
         input.channelId,
         input.messageId,
         entityVersion,
-        JSON.stringify({ recordDigest: input.prepared.recordDigest, notifyAgents: false, commentReanchor: true }),
+        JSON.stringify({ recordDigest: input.prepared.recordDigest, wakeMentionScope: null, commentReanchor: true }),
         input.editedAt,
       ],
       maxRows: 0,

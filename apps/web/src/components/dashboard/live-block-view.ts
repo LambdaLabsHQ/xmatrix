@@ -1230,7 +1230,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         const frameZeroMd = editableMarkdownOf(mountDoc);
         session.baselineMarkdown = frameZeroMd;
         session.lastConfirmedServerBody = frameZeroMd;
-        session.lastNotifiedServerBody = frameZeroMd;
         session.preHttpCommitServerBody = frameZeroMd;
         setDraftText(frameZeroMd);
         setLandedDraft(frameZeroMd);
@@ -2064,7 +2063,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       const resolvedBase = baselineBody !== undefined ? editableMarkdownOf(buildInitialDoc(baselineBody)) : nextMd;
       landBaseline(resolvedBase);
       session.lastConfirmedServerBody = resolvedBase;
-      session.lastNotifiedServerBody = resolvedBase;
       session.preHttpCommitServerBody = resolvedBase;
       session.hasUserDocChange = nextMd.trim() !== resolvedBase.trim();
       setDraftText(nextMd);
@@ -2094,7 +2092,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     }
     landBaseline(nextMd);
     session.lastConfirmedServerBody = nextMd;
-    session.lastNotifiedServerBody = nextMd;
     session.preHttpCommitServerBody = nextMd;
     setDraftText(nextMd);
     setIsEmptyDoc(nextMd.trim().length === 0);

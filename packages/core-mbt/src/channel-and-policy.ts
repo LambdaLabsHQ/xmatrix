@@ -648,12 +648,11 @@ export const blockSessionCrdtReconnectAction = (
   CRDT_RECONNECT_ACTIONS[mbt.block_session_crdt_reconnect_action(hasSyncedOnce, hasServerEpoch, epochMatches)] ?? "reset_epoch";
 
 export const blockSessionShouldRefillAfterWait = (
-  dirty: boolean, notifyAgents: boolean, unnotifiedCommit: boolean, hasSelections: boolean,
-): boolean => mbt.block_session_should_refill_after_wait(dirty, notifyAgents, unnotifiedCommit, hasSelections);
+  dirty: boolean, unnotifiedCommit: boolean, hasSelections: boolean,
+): boolean => mbt.block_session_should_refill_after_wait(dirty, unnotifiedCommit, hasSelections);
 
 export const blockSessionFlushAction = (i: {
   readonly bodyEqCommitted: boolean;
-  readonly notifyAgents: boolean;
   readonly unnotifiedCommit: boolean;
   readonly hasSelections: boolean;
   readonly hasEditor: boolean;
@@ -664,7 +663,6 @@ export const blockSessionFlushAction = (i: {
 }): (typeof FLUSH_ACTIONS)[number] =>
   FLUSH_ACTIONS[mbt.block_session_flush_action(
     i.bodyEqCommitted,
-    i.notifyAgents,
     i.unnotifiedCommit,
     i.hasSelections,
     i.hasEditor,
@@ -784,11 +782,6 @@ export const blockSessionIdleSettleAction = (i: {
     i.hasUnnotifiedCommit,
     i.hibernateIfIdle,
   )] ?? "clear_alarm_keep_active";
-
-export const blockSessionExternalUnnotifiedAfter = (
-  priorUnnotified: boolean,
-  incomingNotifiesAgents: boolean,
-): boolean => mbt.block_session_external_unnotified_after(priorUnnotified, incomingNotifiesAgents);
 
 export const blockSessionDormantReloadAction = (i: {
   readonly hasPersisted: boolean;
@@ -1252,7 +1245,7 @@ export type BirthplaceSyncOrigin = (typeof BIRTHPLACE_ORIGINS)[number];
 export type BirthplaceActionKind = (typeof BIRTHPLACE_ACTION_KINDS)[number];
 export type BirthplaceSyncRewriteMode = (typeof BIRTHPLACE_REWRITE_MODES)[number];
 
-/** Z3-proved birthplace sync & loop-freedom planner (`notifyAgents` and `runPostCommit` are always false). */
+/** Z3-proved birthplace sync & loop-freedom planner (system rewrites never run post-commit). */
 export function collaboratorBirthplaceSyncPlan(i: {
   readonly origin: BirthplaceSyncOrigin;
   readonly actionKind: BirthplaceActionKind;
@@ -1260,7 +1253,6 @@ export function collaboratorBirthplaceSyncPlan(i: {
   readonly hasBirthplace: boolean;
 }): {
   readonly rewriteMode: BirthplaceSyncRewriteMode;
-  readonly notifyAgents: boolean;
   readonly runPostCommit: boolean;
 } {
   const raw = mbt.collaborator_birthplace_sync_plan(
@@ -1268,10 +1260,9 @@ export function collaboratorBirthplaceSyncPlan(i: {
     BIRTHPLACE_ACTION_KINDS.indexOf(i.actionKind),
     i.actionSucceeded,
     i.hasBirthplace,
-  ) as { rewrite_mode: number; notify_agents: boolean; run_post_commit: boolean };
+  ) as { rewrite_mode: number; run_post_commit: boolean };
   return {
     rewriteMode: BIRTHPLACE_REWRITE_MODES[raw.rewrite_mode] ?? "none",
-    notifyAgents: raw.notify_agents,
     runPostCommit: raw.run_post_commit,
   };
 }

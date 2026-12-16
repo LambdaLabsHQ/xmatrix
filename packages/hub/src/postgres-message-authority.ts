@@ -1,5 +1,4 @@
 import type { ChunkMutationOp } from "./channel-document-adapter";
-import { classifyDeterministicEditWake } from "./edit-wake-gate";
 import {
   addedSummonTexts,
   canonicalEditWakeMentionScope,
@@ -2236,7 +2235,7 @@ export async function postgresMessageMutation(
             : undefined;
         const preparedEdit = await prepareEditedCandidate(env, {
           spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family,
-          incomingBody: input.body,
+          incomingBody: input.body ?? input.voiceTranscript,
           ...(effectiveBaseBody !== undefined ? { baseBody: effectiveBaseBody } : {}),
           ...(input.fold !== undefined ? { fold: input.fold } : {}),
           ...(actorSnapshot ? { actorSnapshot } : {}),
@@ -2245,49 +2244,40 @@ export async function postgresMessageMutation(
         });
         if (attempt === 0) initialCandidateBody = preparedEdit.bundle.body;
         const { bundle, body, incomingBody, editedAt, stored, recordBlockRevision, mergeDroppedIncoming } = preparedEdit;
+        // The voice recorder checkpoints its own versioned transcript. Never
+        // execute quoted speech as commands. Manual edits always use body.
+        if (input.voiceTranscript !== undefined && (
+          actor.kind !== "user" || candidate.senderKind !== "user" || candidate.senderId !== actor.id ||
+          !explicitExpectedVersion || input.baseBody !== bundle.body || input.body !== undefined ||
+          !bundle.body.startsWith("**Voice transcript**") || !body.startsWith("**Voice transcript**")
+        )) {
+          throw new MessageAuthorityError("message_edit_conflict", 409, "Voice transcript has changed");
+        }
         const sourceExecutionId = typeof input.sourceExecutionId === "string" && input.sourceExecutionId.trim()
           ? input.sourceExecutionId.trim().slice(0, 300)
           : undefined;
-        const launchOnEdit = family === "edit-message" && actor.kind === "user" && input.notifyAgents === true;
-        const prevForWakeGate = bundle.body === body && typeof input.diffPreviousBody === "string"
+        // Only a pre-upgrade DO may supply an earlier, still undelivered baseline.
+        const diffBase = typeof input.diffPreviousBody === "string" && input.baseBody === bundle.body
           ? input.diffPreviousBody
           : bundle.body;
-        const editScope = family === "edit-message" && input.notifyAgents === true
-          ? effectiveEditMentionScope({ body, from: { kind: candidate.senderKind } }, prevForWakeGate)
+        const editScope = family === "edit-message" && typeof input.body === "string" &&
+          (actor.kind === "user" || actor.kind === "agent") &&
+          (body !== diffBase || input.invocationSelections !== undefined)
+          ? effectiveEditMentionScope({ body, from: { kind: candidate.senderKind } }, diffBase)
           : undefined;
+        const launchOnEdit = !!editScope && actor.kind === "user";
         const hasNewSummonOnly = Boolean(
           launchOnEdit &&
           editScope &&
           !editScope.hasBroadcast &&
           !editScope.hasExact &&
-          (addedSummonTexts(prevForWakeGate, body).length > 0 || input.invocationSelections !== undefined),
+          (addedSummonTexts(diffBase, body).length > 0 || input.invocationSelections !== undefined),
         );
-        const shouldCheckEditWakeGate =
-          launchOnEdit &&
-          !hasNewSummonOnly &&
-          !editScope?.hasBroadcast &&
-          !editScope?.hasExact &&
-          prevForWakeGate.length > 0 &&
-          prevForWakeGate !== body;
-        const deterministicWake = shouldCheckEditWakeGate
-          ? classifyDeterministicEditWake(prevForWakeGate, body)
-          : undefined;
-        const editWakeSuppressed = deterministicWake?.wake === false;
-        // When Jev must arbitrate an ambiguous human edit, commit `notifyAgents: false`
-        // so joining Agents never wake before Jev finishes; channel-messages.ts promotes
-        // the mutation row to `true` before live broadcast only if Jev approves waking.
-        const editNotifyDeferredToJev = Boolean(
-          shouldCheckEditWakeGate && deterministicWake === null && env.JEV_AI_GATEWAY_API_KEY,
-        );
-        const persistNotifyAgents = family === "edit-message"
-          ? input.notifyAgents === true && !editWakeSuppressed && !hasNewSummonOnly && !editNotifyDeferredToJev
-          : undefined;
-        const persistWakeMentionScope =
-          family === "edit-message" &&
-          (persistNotifyAgents === true || editNotifyDeferredToJev) &&
-          editScope
-            ? canonicalEditWakeMentionScope(editScope)
-            : undefined;
+        // Record the final wake with the edit so a reconnect cannot miss it.
+        // A summon alone launches a new Instance instead of waking existing peers.
+        const wakeMentionScope = editScope && !hasNewSummonOnly
+          ? canonicalEditWakeMentionScope(editScope)
+          : null;
         const selectionMatchesBody = body === incomingBody;
         const recoveryOpIds = family === "edit-message" && input.recoveryOpIds !== undefined
           ? normalizeDocumentRecoveryOpIds(input.recoveryOpIds)
@@ -2304,8 +2294,7 @@ export async function postgresMessageMutation(
             previousBody: bundle.body,
             nextBody: body,
             includeLiveRouting: family === "edit-message",
-            ...(persistNotifyAgents !== undefined ? { notifyAgents: persistNotifyAgents } : {}),
-            ...(persistWakeMentionScope !== undefined ? { wakeMentionScope: persistWakeMentionScope } : {}),
+            wakeMentionScope,
             ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
             ...(launchOnEdit ? { launch: true } : {}),
             ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
@@ -2338,6 +2327,7 @@ export async function postgresMessageMutation(
             editedAt: editResult.editedAt,
           }),
           entityVersion: editResult.entityVersion,
+          ...(diffBase !== body ? { previousBody: diffBase } : {}),
         };
         const reanchoredCommentMessages = bundle.body !== body
           ? await reanchorTargetInlineComments(authorityDatabase, {
@@ -2362,7 +2352,7 @@ export async function postgresMessageMutation(
           ...(Array.isArray(editedMessage.attachments) ? { attachments: editedMessage.attachments } : {}),
           fanoutSpaceId: spaceId,
           previousBody: bundle.body,
-          ...(editNotifyDeferredToJev ? { editNotifyDeferredToJev: true } : {}),
+          editRouting: editScope,
           ...(liveRouting !== undefined ? { liveRouting } : {}),
           ...(reanchoredCommentMessages.length > 0 ? { reanchoredCommentMessages } : {}),
           editedMessage,
@@ -2500,6 +2490,9 @@ export async function postgresApplyDocumentPatchBatch(
           recordBlockRevision: preparedEdit.recordBlockRevision,
           previousBody: preparedEdit.bundle.body,
           nextBody: preparedEdit.body,
+          wakeMentionScope: preparedEdit.body === preparedEdit.bundle.body ? null : canonicalEditWakeMentionScope(
+            effectiveEditMentionScope({ body: preparedEdit.body, from: { kind: candidate.senderKind } }, preparedEdit.bundle.body),
+          ),
         });
         candidateByMessageId.set(messageId, {
           candidate,

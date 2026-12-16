@@ -412,7 +412,7 @@ test("join_channel skips edit catch-up DB read when contentRevision has not adva
   assert.deepEqual(batch.map((frame) => frame.type), ["channel_joined"]);
 });
 
-test("join_channel edit catch-up is immune to Worker clock skew via snapshot editedVersions and respects notifyAgents + mentions", async () => {
+test("join_channel edit catch-up is immune to Worker clock skew via snapshot editedVersions and respects committed delivery scopes", async () => {
   const entries = [
     // Edited AFTER snapshot, even though editedAt is 5ms earlier than snapshotAt (Worker clock skew).
     { message: humanEditedBlock("m1", 1, "OpenNext 是什么？", "2026-12-14T15:00:35.195Z"), notifyAgentsMaxVersion: 2 },

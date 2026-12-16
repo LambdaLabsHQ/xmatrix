@@ -95,7 +95,6 @@ export interface AgentInstanceBlockStreamCloseMessage {
   readonly finalReplyExecutionId?: string;
   readonly launch?: boolean;
   readonly wait?: boolean;
-  readonly notifyAgents?: boolean;
   readonly readThroughSequence?: number;
   readonly attachments?: unknown;
   readonly metadata?: Record<string, unknown>;
@@ -308,7 +307,6 @@ export function parseAgentBlockStreamClose(
   if (raw.finalReplyExecutionId !== undefined && !boundedId(raw.finalReplyExecutionId, 200)) return undefined;
   if (raw.launch !== undefined && typeof raw.launch !== "boolean") return undefined;
   if (raw.wait !== undefined && typeof raw.wait !== "boolean") return undefined;
-  if (raw.notifyAgents !== undefined && typeof raw.notifyAgents !== "boolean") return undefined;
   if (raw.readThroughSequence !== undefined && !nonNegativeSafeInt(raw.readThroughSequence)) return undefined;
   if (raw.metadata !== undefined && !isPlainRecord(raw.metadata)) return undefined;
   return {
@@ -322,7 +320,6 @@ export function parseAgentBlockStreamClose(
       : {}),
     ...(raw.launch !== undefined ? { launch: raw.launch } : {}),
     ...(raw.wait !== undefined ? { wait: raw.wait } : {}),
-    ...(raw.notifyAgents !== undefined ? { notifyAgents: raw.notifyAgents } : {}),
     ...(raw.readThroughSequence !== undefined ? { readThroughSequence: raw.readThroughSequence } : {}),
     ...(raw.attachments !== undefined ? { attachments: raw.attachments } : {}),
     ...(isPlainRecord(raw.metadata) ? { metadata: raw.metadata } : {}),

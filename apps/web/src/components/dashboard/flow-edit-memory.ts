@@ -8,8 +8,6 @@ export type FlowChange = Readonly<{
   messageId: string;
   baseBody: string;
   body: string;
-  notifyAgents?: boolean;
-  diffPreviousBody?: string;
   recoveryOpIds?: readonly string[];
   crdt?: boolean;
   addedFiles?: readonly ChannelAttachment[];
@@ -47,9 +45,9 @@ export function clearFlowChanges(account?: string | null) {
 }
 
 function checkpoint(change: LocalFlowChange) {
-  const { op, channelId, messageId, body, baseBody, notifyAgents, recalledAt, commandId, expectedEntityVersion } = change;
-  return { op, channelId, messageId, body, baseBody, notifyAgents, recalledAt, commandId, expectedEntityVersion,
-    diffPreviousBody: change.diffPreviousBody, recoveryOpIds: change.recoveryOpIds,
+  const { op, channelId, messageId, body, baseBody, recalledAt, commandId, expectedEntityVersion } = change;
+  return { op, channelId, messageId, body, baseBody, recalledAt, commandId, expectedEntityVersion,
+    recoveryOpIds: change.recoveryOpIds,
     failure: change.waitsForMerge && change.status === "saving" ? "merge"
       : change.addedFiles?.length ? "files" : change.failure };
 }
@@ -59,7 +57,7 @@ function checkpoint(change: LocalFlowChange) {
 function resume(value: unknown): LocalFlowChange | undefined {
   if (!value || typeof value !== "object") return;
   const { op, channelId, messageId, body, baseBody, recalledAt, commandId, expectedEntityVersion,
-    notifyAgents, failure, diffPreviousBody, recoveryOpIds } = value as Partial<LocalFlowChange>;
+    failure, recoveryOpIds } = value as Partial<LocalFlowChange>;
   if (!op || typeof op !== "string" || !channelId || !messageId || typeof channelId !== "string"
     || typeof messageId !== "string" || typeof body !== "string" || typeof baseBody !== "string") return;
   return Object.freeze({ op, channelId, messageId, body, baseBody, status: "failed" as const,
@@ -69,9 +67,7 @@ function resume(value: unknown): LocalFlowChange | undefined {
     ...(typeof commandId === "string" ? { commandId } : {}),
     ...(typeof expectedEntityVersion === "number" && Number.isSafeInteger(expectedEntityVersion)
       && expectedEntityVersion >= 1 ? { expectedEntityVersion } : {}),
-    ...(typeof diffPreviousBody === "string" ? { diffPreviousBody } : {}),
     ...(Array.isArray(recoveryOpIds) && recoveryOpIds.every(id => typeof id === "string") ? { recoveryOpIds } : {}),
-    ...(typeof notifyAgents === "boolean" ? { notifyAgents } : {}),
   });
 }
 

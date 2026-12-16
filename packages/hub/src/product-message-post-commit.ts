@@ -659,7 +659,7 @@ export interface ProductMessageEditPostCommitInput {
 
 /**
  * Reuses the `send-message` post-commit side-effect pipeline for newly added
- * directives in a Human's explicit pause-to-commit edit (`notifyAgents: true`):
+ * directives in a Human's committed edit:
  * launch refusal notices, connector commands, `norn run`, `/stop`, `/interrupt`,
  * control commands (`/model`, `/effort`, `/kill`), and `/reborn`/`/handoff`.
  * Only fires when the directive was introduced by this edit (delta against

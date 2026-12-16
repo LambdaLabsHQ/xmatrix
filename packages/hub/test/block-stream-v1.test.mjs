@@ -531,7 +531,6 @@ test("Phase 2 (#110-1): Human blur flush during open Agent append stream NEVER p
   // Human did NOT edit and triggers blur flush -> 0 commits, ZERO AI draft written!
   const noopFlush = await h.session.flush({
     principal: { id: "user-1", label: "Daniel" },
-    notifyAgents: true,
     reason: "blur",
   });
   assert.equal(noopFlush, null);
@@ -541,7 +540,6 @@ test("Phase 2 (#110-1): Human blur flush during open Agent append stream NEVER p
   await syncReplicaInsert(h, 9, " + human edit");
   await h.session.flush({
     principal: { id: "user-1", label: "Daniel" },
-    notifyAgents: true,
     reason: "blur",
   });
   assert.deepEqual(committedBodies, ["User body + human edit"]);
@@ -565,7 +563,7 @@ test("Phase 2 (#115-1): Human saves first (dirty=false), Agent closes append/rep
     initialText: "Agent paragraph.",
   });
   await syncReplicaInsert(h1, 0, "Human changed: ");
-  await h1.session.flush({ principal: { id: "user-1", label: "Daniel" }, notifyAgents: true, reason: "blur" });
+  await h1.session.flush({ principal: { id: "user-1", label: "Daniel" }, reason: "blur" });
   assert.equal(h1.session.hasPendingEdits, false);
   assert.equal(h1.session.currentMarkdown(), "Human changed: First paragraph.");
 
@@ -595,7 +593,7 @@ test("Phase 2 (#115-1): Human saves first (dirty=false), Agent closes append/rep
     initialText: "Agent rewrote first paragraph.",
   });
   await syncReplicaInsert(h2, 0, "Human changed: ");
-  await h2.session.flush({ principal: { id: "user-1", label: "Daniel" }, notifyAgents: true, reason: "blur" });
+  await h2.session.flush({ principal: { id: "user-1", label: "Daniel" }, reason: "blur" });
   assert.equal(h2.session.hasPendingEdits, false);
 
   let replaceCommitCalls = 0;

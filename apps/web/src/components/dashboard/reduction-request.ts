@@ -201,7 +201,6 @@ export async function initiateChannelCommentResolve<T extends CommentTimelineLik
   readonly editRoot: (
     root: T,
     nextBody: string,
-    notifyAgents: boolean,
     baseBody?: string,
   ) => Promise<void> | void;
   readonly postReply?: (
@@ -218,7 +217,7 @@ export async function initiateChannelCommentResolve<T extends CommentTimelineLik
       threadMessages: [input.thread.root, ...input.thread.replies],
       targetMessage: input.targetMessage,
     });
-    await input.editRoot(input.thread.root, nextBody, false, previousBody);
+    await input.editRoot(input.thread.root, nextBody, previousBody);
     try {
       const sentId = await input.postReply(
         replyPlacement,
@@ -233,12 +232,12 @@ export async function initiateChannelCommentResolve<T extends CommentTimelineLik
         throw new Error("Couldn't send the resolve request to the conversation.");
       }
     } catch (error) {
-      await Promise.resolve(input.editRoot(input.thread.root, previousBody, false, nextBody)).catch(() => undefined);
+      await Promise.resolve(input.editRoot(input.thread.root, previousBody, nextBody)).catch(() => undefined);
       throw error;
     }
     return;
   }
-  await input.editRoot(input.thread.root, nextBody, true, previousBody);
+  await input.editRoot(input.thread.root, nextBody, previousBody);
 }
 
 /**

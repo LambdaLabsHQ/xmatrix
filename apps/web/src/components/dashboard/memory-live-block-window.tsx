@@ -490,7 +490,6 @@ export function MemoryLiveBlockWindow({
         const result = await blockPlacementsApi.edit(spaceId, hostContainerId, placedBlock.blockId, token, {
           body: fullDraft,
           expectedVersion,
-          notifyAgents: true,
         });
         if (typeof result.entityVersion === "number") {
           placedVersionRef.current = result.entityVersion;
@@ -516,7 +515,6 @@ export function MemoryLiveBlockWindow({
         body: payload.body,
         ...(payload.sectionId ? { sectionId: payload.sectionId } : {}),
         conversationIds: [hostContainerId],
-        notifyAgents: true,
       });
 
       const nextRevision = result.page?.headRevision ?? result.headRevision ?? result.revision ?? (activeSession.headRevision + 1);

@@ -72,7 +72,6 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
   encoding.writeVarString(
     encoder,
     JSON.stringify({
-      notifyAgents: payload.notifyAgents,
       ...(payload.reason ? { reason: payload.reason } : {}),
       ...(payload.invocationSelections !== undefined
         ? { invocationSelections: payload.invocationSelections }
@@ -984,7 +983,6 @@ export class ChannelBlockYjsSession {
         : undefined;
     if (
       !this.flush({
-        notifyAgents: false,
         reason,
         commandId,
         ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),

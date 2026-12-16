@@ -102,8 +102,6 @@ export interface PageCommitInput {
   blockIds: string[];
   /** True only when `norn 1 facts` blocks changed between base and committed body; prose-only edits omit this. */
   factsChanged?: boolean;
-  /** False suppresses waking Flow/linked agents (defaults to true). */
-  notifyAgents?: boolean;
   /** True when the commit originated from a live Yjs WebSocket turn (not an HTTP submitEdit). */
   fromLiveSocket?: boolean;
   /** Commit-time Channel cursor anchor for an Agent's page edit, when captured. */
@@ -1567,7 +1565,7 @@ export class PageSession {
    * becomes a suggestion and never touches the live text.
    */
   submitEdit(principal: PageSessionPrincipal, input: {
-    baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean;
+    baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[];
     cursorAnchor?: PageEditCursorAnchor | null;
   }): Promise<PageEditResult> {
     return this.serial(async () => {
@@ -1672,7 +1670,6 @@ export class PageSession {
         blockIds: pageChangedBlocks(current, target).filter((id) => id),
         fromLiveSocket: false,
         ...(input.cursorAnchor !== undefined ? { cursorAnchor: input.cursorAnchor } : {}),
-        ...(input.notifyAgents !== undefined ? { notifyAgents: input.notifyAgents } : {}),
         ...(pageFactsKey(current) !== pageFactsKey(target) ? { factsChanged: true } : {}) });
       // The repository decides what the edit became. A suggestion (the page turned suggest-only
       // meanwhile, or the Agent co-writes it with a person) waits for a person and never reaches the

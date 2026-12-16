@@ -36,8 +36,6 @@ export function isLiveBlockCodeSelection(state: EditorState): boolean {
 
 export const LIVE_BLOCK_AUTOCOMMIT_MS = 450;
 export const LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS = 1_500;
-/** Calm settle window while focused inside an edited existing block before waking Agents (`blur`/`shortcut` wakes immediately). */
-export const LIVE_BLOCK_EDIT_NOTIFY_SETTLE_MS = 3_500;
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 16;
 /** Coalesce selection-only (arrow-key navigation) live draft broadcasts without delaying typing. */
 export const LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS = 100;

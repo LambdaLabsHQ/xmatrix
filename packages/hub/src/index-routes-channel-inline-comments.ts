@@ -427,7 +427,6 @@ async function editCommentRootBody(
     readonly commandId: string;
     readonly body: string;
     readonly baseBody: string;
-    readonly notifyAgents?: boolean;
   },
 ) {
   const actorSnapshot = {
@@ -442,7 +441,6 @@ async function editCommentRootBody(
       body: input.body,
       baseBody: input.baseBody,
       actorSnapshot,
-      ...(input.notifyAgents ? { notifyAgents: true } : {}),
       principal: input.actor.principal,
     }),
   );
@@ -604,7 +602,6 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       commandId: productCommandId(c.req.raw, "inline-comment-status", thread.root.messageId),
       body: nextBody,
       baseBody: thread.root.body,
-      notifyAgents: input.status === "resolving",
     });
     if (!editResult.ok) return editResult.response;
 

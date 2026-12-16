@@ -668,8 +668,8 @@ test("initiateChannelCommentResolve rolls back root status to open with updated 
       initiateChannelCommentResolve({
         thread,
         instances: [{ id: "inst-1", label: "antigravity:1", agentName: "antigravity", status: "idle" }],
-        editRoot: async (_root, nextBody, notifyAgents, baseBody) => {
-          nullEdits.push({ nextBody, notifyAgents, baseBody });
+        editRoot: async (_root, nextBody, baseBody) => {
+          nullEdits.push({ nextBody, baseBody });
         },
         postReply: async () => null,
       }),
@@ -679,7 +679,6 @@ test("initiateChannelCommentResolve rolls back root status to open with updated 
   assert.equal(parseReductionRequestBlock(nullEdits[0].nextBody)?.status, "resolving");
   assert.equal(nullEdits[0].baseBody, initialBody);
   assert.equal(nullEdits[1].nextBody, initialBody);
-  assert.equal(nullEdits[1].notifyAgents, false);
   assert.equal(nullEdits[1].baseBody, nullEdits[0].nextBody);
 
   // Case 2: postReply throws synchronously/asynchronously.
@@ -689,8 +688,8 @@ test("initiateChannelCommentResolve rolls back root status to open with updated 
       initiateChannelCommentResolve({
         thread,
         instances: [],
-        editRoot: async (_root, nextBody, notifyAgents, baseBody) => {
-          throwEdits.push({ nextBody, notifyAgents, baseBody });
+        editRoot: async (_root, nextBody, baseBody) => {
+          throwEdits.push({ nextBody, baseBody });
         },
         postReply: async () => {
           throw new Error("network down");

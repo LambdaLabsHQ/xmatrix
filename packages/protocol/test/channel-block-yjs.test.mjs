@@ -42,26 +42,26 @@ test("channel block Yjs protocol aligns with PageSession fragment and exposes Hu
   );
 });
 
-test("parseChannelBlockYjsFlushPayload validates notifyAgents and bounded reasons", () => {
-  assert.deepEqual(parseChannelBlockYjsFlushPayload({}), { notifyAgents: false });
+test("parseChannelBlockYjsFlushPayload ignores legacy notification flags and validates bounded reasons", () => {
+  assert.deepEqual(parseChannelBlockYjsFlushPayload({}), {});
   assert.deepEqual(
     parseChannelBlockYjsFlushPayload({ notifyAgents: true, reason: "pause" }),
-    { notifyAgents: true, reason: "pause" },
+    { reason: "pause" },
   );
   assert.deepEqual(
     parseChannelBlockYjsFlushPayload({ notifyAgents: false, reason: "blur" }),
-    { notifyAgents: false, reason: "blur" },
+    { reason: "blur" },
   );
   const selections = { version: 1, spaceId: "sp-1", selections: [] };
   assert.deepEqual(
     parseChannelBlockYjsFlushPayload({ notifyAgents: true, reason: "blur", invocationSelections: selections }),
-    { notifyAgents: true, reason: "blur", invocationSelections: selections },
+    { reason: "blur", invocationSelections: selections },
   );
   assert.equal(parseChannelBlockYjsFlushPayload({ invocationSelections: null }), undefined);
   assert.equal(parseChannelBlockYjsFlushPayload({ invocationSelections: [] }), undefined);
   assert.equal(parseChannelBlockYjsFlushPayload({ invocationSelections: "bad" }), undefined);
   assert.equal(parseChannelBlockYjsFlushPayload(null), undefined);
   assert.equal(parseChannelBlockYjsFlushPayload([]), undefined);
-  assert.equal(parseChannelBlockYjsFlushPayload({ notifyAgents: "yes" }), undefined);
+
   assert.equal(parseChannelBlockYjsFlushPayload({ reason: "arbitrary" }), undefined);
 });

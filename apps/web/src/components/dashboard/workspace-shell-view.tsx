@@ -3244,7 +3244,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     const quoteBody = discussionHead(sq.text, { label: sq.label, href: sq.href }).trimEnd();
                     handleStagedQuoteConsumed();
                     if (boundChannelId === null) {
-                      void commitDraftChannelFirstBlock(quoteBody, { reason: "shortcut", notifyAgents: false, launch: false });
+                      void commitDraftChannelFirstBlock(quoteBody, { reason: "shortcut", launch: false });
                       return true;
                     }
                     void runTailInsertCommit(

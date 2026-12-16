@@ -80,6 +80,7 @@ import {
   type MovedChildTransition,
 } from "./message-move.js";
 
+import { editMutationPayload } from "./message-edited-since.js";
 import {
   runMessageEditRowUpdate,
   runMessageTombstoneRowUpdate,
@@ -2887,8 +2888,8 @@ export class PostgresMessageRepository {
     settleRecoveryOpIds?: boolean;
     bumpContentRevision?: boolean;
     includeLiveRouting?: boolean;
-    notifyAgents?: boolean;
-    wakeMentionScope?: string;
+    /** Empty for all peers, directed for mentions, null for context-only mutations. */
+    wakeMentionScope?: string | null;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
@@ -2964,15 +2965,7 @@ export class PostgresMessageRepository {
       const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-edit", requestDigest,
         entityVersion, mutationKind: "edit",
-        mutation: {
-          recordDigest,
-          ...(typeof input.notifyAgents === "boolean" ? { notifyAgents: input.notifyAgents } : {}),
-          ...(typeof input.wakeMentionScope === "string" ? { wakeMentionScope: input.wakeMentionScope } : {}),
-          ...((input.notifyAgents === true || typeof input.wakeMentionScope === "string") &&
-            typeof input.nextBody === "string"
-            ? { wakeBody: input.nextBody, wakeBodyHash: bodyHash }
-            : {}),
-        },
+        mutation: editMutationPayload(recordDigest, bodyHash, input),
         principal, result, now,
         ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
       });
@@ -3438,7 +3431,7 @@ export class PostgresMessageRepository {
           nextBody = op.nextBody ?? null;
           nextPayloadBundleBase64 = op.prepared.payloadBundleBase64;
           nextContentHash = bodyHash;
-          mutationPayload = { recordDigest, notifyAgents: false };
+          mutationPayload = editMutationPayload(recordDigest, bodyHash, op);
           result = {
             kind: "edit",
             messageId: op.messageId,

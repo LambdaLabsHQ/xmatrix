@@ -1681,15 +1681,15 @@ test.describe("mobile touch command confirmation separation", () => {
     await client.send("Input.insertText", { text: "你好" });
     await expect(editor).toContainText("你好");
     const commands = async () => {
-      const writes = await fixtureRequestBodies(page, "mobile-confirm-existing") as Array<{ body?: string; notifyAgents?: boolean }>;
-      return writes.filter((write) => write.notifyAgents || write.body?.includes("@codex"));
+      const writes = await fixtureRequestBodies(page, "mobile-confirm-existing") as Array<{ body?: string }>;
+      return writes.filter((write) => write.body?.includes("@codex"));
     };
     // Allow the normal prose autosave to finish before checking deferred effects.
     await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-existing")).length).toBeGreaterThan(0);
     expect(await commands()).toEqual([]);
     await expect(editor).toBeFocused();
     await confirm.tap();
-    await expect.poll(commands).toEqual([expect.objectContaining({ body: "之前有一条记录。 @codex 你好", notifyAgents: true })]);
+    await expect.poll(commands).toEqual([expect.objectContaining({ body: "之前有一条记录。 @codex 你好" })]);
     await expect(confirm).toHaveCount(0);
   });
 

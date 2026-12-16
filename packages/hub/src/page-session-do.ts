@@ -328,7 +328,7 @@ export class RelayPageSession extends DurableObject<Env> {
       },
       commit: async (principal, input) => {
         try {
-          const { previousBody, notifyAgents, fromLiveSocket, ...editInput } = input;
+          const { previousBody, fromLiveSocket, ...editInput } = input;
           const result = await pages(this.env).edit({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
             pageId: this.need("page"), principal: pagePrincipalFromSession(principal), ...editInput });
           if (result.revision.kind !== "suggestion") {
@@ -351,7 +351,7 @@ export class RelayPageSession extends DurableObject<Env> {
                 }),
               );
             }
-            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string" && notifyAgents !== false) {
+            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string" && !principal.system) {
               const deliveryPromise = deliverPageEditToLinkedAgents(this.env, {
                 spaceId: this.need("space"),
                 pageId: this.need("page"),
@@ -640,7 +640,7 @@ export class RelayPageSession extends DurableObject<Env> {
       if (url.pathname === "/ws") return await this.accept(request);
       if (request.method === "POST" && url.pathname === "/internal/edit") {
         const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal;
-          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; notifyAgents?: boolean;
+          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[];
           cursorAnchor?: PageEditCursorAnchor | null };
         this.bind(body.spaceId, body.pageId);
         await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });

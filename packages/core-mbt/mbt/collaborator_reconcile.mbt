@@ -97,7 +97,6 @@ pub fn connector_edit_should_replay(
 ///|
 pub(all) struct BirthplaceSyncPlan {
   rewrite_mode : Int
-  notify_agents : Bool
   run_post_commit : Bool
 }
 
@@ -110,8 +109,8 @@ pub fn collaborator_birthplace_sync_plan(
   has_birthplace : Bool,
 ) -> BirthplaceSyncPlan where {
   proof_ensure: out => out.rewrite_mode >= 0 && out.rewrite_mode <= 3,
-  // Theorem BP-1 (Non-Recursion): birthplace rewrite NEVER wakes agents and NEVER re-runs edit post-commit.
-  proof_ensure: out => !out.notify_agents && !out.run_post_commit,
+  // Theorem BP-1 (Non-Recursion): birthplace rewrite NEVER re-runs edit post-commit.
+  proof_ensure: out => !out.run_post_commit,
   // Theorem BP-2 (Loop-Freedom): edits originating from doc_edit or non-reconcile origins NEVER rewrite birthplace back.
   proof_ensure: out => origin == 0 || out.rewrite_mode == 0,
   // Theorem BP-3 (Fail-Closed): failed actions or instances without a birthplace never mutate the document.
@@ -138,7 +137,7 @@ pub fn collaborator_birthplace_sync_plan(
   } else {
     0
   }
-  { rewrite_mode, notify_agents: false, run_post_commit: false }
+  { rewrite_mode, run_post_commit: false }
 }
 
 // --- Birthplace Document Edit Dispatch (Zero Double-Launch Invariant) ---

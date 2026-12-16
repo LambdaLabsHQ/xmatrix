@@ -278,14 +278,14 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     );
     expect(sameDomNode, "external_sync must update in-place without remounting EditorView").toBe(true);
 
-    // 6. Pause flush in an active-agent Channel persists and notifies Agents (`notifyAgents: true`),
+    // 6. Pause flush in an active-agent Channel persists and notifies Agents,
     //    with ZERO duplicate HTTP PATCH.
     await expect.poll(
-      () => flushPayloads.some((p) => p.reason === "pause" && p.notifyAgents === true),
+      () => flushPayloads.some((p) => p.reason === "pause"),
       { timeout: 8_000 },
     ).toBe(true);
-    expect(flushPayloads.find((p) => p.reason === "pause" && p.notifyAgents === true))
-      .toMatchObject({ notifyAgents: true, reason: "pause" });
+    expect(flushPayloads.find((p) => p.reason === "pause"))
+      .not.toHaveProperty("notifyAgents");
     const patchRecords = await fixtureRequestRecords(page, "d2-block-1-patch-spy");
     expect(patchRecords.length, "active CRDT flush must never issue a duplicate HTTP PATCH").toBe(0);
 
@@ -379,10 +379,9 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     await expect.poll(async () => (await fixtureRequestBodies(page, "d2-fallback-patch")).length).toBe(1);
     const patchBody = (await fixtureRequestBodies(page, "d2-fallback-patch"))[0] as {
       body?: string;
-      notifyAgents?: boolean;
     };
     expect(patchBody.body).toContain("（已回退）");
-    expect(patchBody.notifyAgents).toBe(true);
+    expect(patchBody).not.toHaveProperty("notifyAgents");
 
     serverDoc.destroy();
   });

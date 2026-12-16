@@ -16,6 +16,7 @@ export type PostgresDocumentPatchOperation =
       sourceExecutionId?: string | null;
       previousBody?: string | null;
       nextBody?: string | null;
+      wakeMentionScope?: string | null;
     }
   | {
       kind: "recall";

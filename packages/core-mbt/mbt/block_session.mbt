@@ -38,22 +38,18 @@
 #export_name("block_session_should_refill_after_wait")
 pub fn block_session_should_refill_after_wait(
   dirty : Bool,
-  notify_agents : Bool,
   unnotified_commit : Bool,
   has_selections : Bool,
 ) -> Bool where {
-    proof_ensure: result => !(!dirty && !(notify_agents && unnotified_commit) && !has_selections) || !result,
-    proof_ensure: result => !dirty || result,
-    proof_ensure: result => !has_selections || result,
+    proof_ensure: result => result == (dirty || unnotified_commit || has_selections),
 } {
-  dirty || (notify_agents && unnotified_commit) || has_selections
+  dirty || unnotified_commit || has_selections
 }
 
 ///|
 #export_name("block_session_flush_action")
 pub fn block_session_flush_action(
   body_eq_committed : Bool,
-  notify_agents : Bool,
   unnotified_commit : Bool,
   has_selections : Bool,
   has_editor : Bool,
@@ -63,15 +59,14 @@ pub fn block_session_flush_action(
   defer_empty_while_editing : Bool,
 ) -> Int where {
     proof_ensure: result => result >= 0 && result <= 4,
-    proof_ensure: result => !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) || (result != 3 && result != 4),
+    proof_ensure: result => !(body_eq_committed && !unnotified_commit && !has_selections) || (result != 3 && result != 4),
     proof_ensure: result => !(!has_editor) || (result != 3 && result != 4),
     proof_ensure: result => !body_blank || result != 3,
-    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) && allow_tombstone_empty) || result == 4,
-    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) && !allow_tombstone_empty && defer_empty_while_editing) || result == 0,
-    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !(notify_agents && unnotified_commit) && !has_selections) && !allow_tombstone_empty && !defer_empty_while_editing) || result == 2,
+    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !unnotified_commit && !has_selections) && allow_tombstone_empty) || result == 4,
+    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !unnotified_commit && !has_selections) && !allow_tombstone_empty && defer_empty_while_editing) || result == 0,
+    proof_ensure: result => !(body_blank && has_editor && !(body_eq_committed && !unnotified_commit && !has_selections) && !allow_tombstone_empty && !defer_empty_while_editing) || result == 2,
 } {
-  let needs_notify = notify_agents && unnotified_commit
-  if body_eq_committed && !needs_notify && !has_selections {
+  if body_eq_committed && !unnotified_commit && !has_selections {
     if epoch_unchanged {
       1
     } else {
@@ -400,24 +395,6 @@ pub fn block_session_idle_settle_action(
     3
   } else {
     2
-  }
-}
-
-///|
-/// Preserves pending silent-edit Agent wake across silent external edits (such as
-/// birthplace metadata backfills or non-notifying REST writes).
-#export_name("block_session_external_unnotified_after")
-pub fn block_session_external_unnotified_after(
-  prior_unnotified : Bool,
-  incoming_notifies_agents : Bool,
-) -> Bool where {
-    proof_ensure: result => !(prior_unnotified && !incoming_notifies_agents) || result,
-    proof_ensure: result => !incoming_notifies_agents || !result,
-} {
-  if incoming_notifies_agents {
-    false
-  } else {
-    prior_unnotified
   }
 }
 

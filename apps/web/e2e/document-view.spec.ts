@@ -373,7 +373,7 @@ test("Write here keeps the pending mention focused when autosave binds the row b
   expect(await fixtureRequestBodies(page, "inline-confirm")).toHaveLength(0);
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(() => fixtureRequestBodies(page, "inline-confirm")).toEqual([
-    expect.objectContaining({ baseBody: saved.body, body: confirmed.body, notifyAgents: true }),
+    expect.objectContaining({ baseBody: saved.body, body: confirmed.body }),
   ]);
   expect(await fixtureRequestBodies(page, "inline-autosave")).toHaveLength(1);
 });

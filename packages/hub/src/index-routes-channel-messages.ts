@@ -769,17 +769,13 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     const body = (await c.req.json().catch(() => ({}))) as {
       body?: string;
       baseBody?: unknown;
-      diffPreviousBody?: unknown;
+      voiceTranscript?: unknown;
       fold?: unknown;
       expectedEntityVersion?: unknown;
       sourceExecutionId?: string;
-      notifyAgents?: unknown;
       invocationSelections?: unknown;
       recoveryOpIds?: unknown;
     };
-    if (body.notifyAgents !== undefined && typeof body.notifyAgents !== "boolean") {
-      return c.json({ error: "notifyAgents must be a boolean" }, 400);
-    }
     if (body.fold !== undefined && body.fold !== null && (typeof body.fold !== "object" || Array.isArray(body.fold))) {
       return c.json({ error: "fold must be an object or null" }, 400);
     }
@@ -801,6 +797,12 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         return c.json({ error: message }, 400);
       }
     }
+    if (body.voiceTranscript !== undefined && (
+      principal.kind !== "user" || typeof body.voiceTranscript !== "string" || body.body !== undefined ||
+      body.fold !== undefined || body.invocationSelections !== undefined || expectedEntityVersion === undefined
+    )) {
+      return c.json({ error: "Invalid voice transcript checkpoint" }, 400);
+    }
     if (principal.kind === "agent" && containsRawSayMarker(body.body)) {
       return c.json(
         {
@@ -817,16 +819,14 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       commandId: productCommandId(c.req.raw, "edit-message"),
       messageId,
       channelId,
+      ...(body.voiceTranscript !== undefined ? { voiceTranscript: body.voiceTranscript } : {}),
       ...(body.body !== undefined ? { body: body.body } : {}),
       ...(body.fold !== undefined ? { fold: body.fold } : {}),
       ...(typeof body.baseBody === "string" ? { baseBody: body.baseBody } : {}),
-      ...(typeof body.diffPreviousBody === "string" ? { diffPreviousBody: body.diffPreviousBody } : {}),
       ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
       actorSnapshot: moveActorSnapshot(mutation),
       ...(sourceExecutionId ? { sourceExecutionId } : {}),
-      ...(body.notifyAgents === true && (principal.kind === "user" || principal.kind === "agent")
-        ? { notifyAgents: true } : {}),
-      ...(body.notifyAgents === true && principal.kind === "user" && body.invocationSelections !== undefined
+      ...(principal.kind === "user" && body.invocationSelections !== undefined
         ? { invocationSelections: body.invocationSelections } : {}),
       ...(recoveryOpIds.length > 0 ? { recoveryOpIds } : {}),
       principal,

@@ -105,10 +105,7 @@ export type LiveBlockCaretTarget =
 
 export interface LiveBlockCommitMeta {
   readonly reason: "pause" | "keepup" | "blur" | "shortcut" | "navigate";
-  readonly notifyAgents: boolean;
   readonly baseBody?: string;
-  /** Pre-edit baseline from the last notifying commit, preserved across silent saves. */
-  readonly diffPreviousBody?: string;
   readonly attachments?: readonly ChannelAttachment[];
   /** Pre-trim, pre-normalization editor markdown published to `onBodyChange` so draft conservation clears exact sent text (including `attachment:<uuid>` refs). */
   readonly rawText?: string;
