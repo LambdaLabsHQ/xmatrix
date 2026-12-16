@@ -110,6 +110,8 @@ export {
   type UserSpaceMembershipRouteMutation,
 } from "./membership-directory.js";
 export {
+  DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES,
+  DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES,
   readBatchChannelHistoryTails,
   type BatchChannelHistoryTail,
   type BatchChannelHistoryTailsInput,

@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  assessLoadingReport,
+  formatLoadingBudgetReport,
+  loadingBudgetReport,
+} from "./channel-loading-budget-report.mjs";
+
+test("startup and DB measurements inside every budget pass with zero failures", () => {
+  const result = assessLoadingReport({
+    startup: [
+      {
+        cache: "warm",
+        samples: 24,
+        list_p50: 420,
+        list_p95: 1_200,
+        messages_p50: 680,
+        messages_p95: 1_900,
+        visible_p50: 760,
+        visible_p95: 2_100,
+        with_messages: 24,
+        missing_visible: 1,
+      },
+    ],
+    operations: [
+      { operation: "message.batch-tails", sessions: 50, avg_ms: 190, over_1s: 1, round_trips: 1.0 },
+      { operation: "message.history", sessions: 120, avg_ms: 110, over_1s: 2, round_trips: 1.0 },
+      { operation: "channel-catalog.page", sessions: 40, avg_ms: 180, over_1s: 1, round_trips: 2.0 },
+    ],
+  });
+  assert.deepEqual(result.failures, []);
+});
+
+test("catches warm startup stalls, unrecorded visible timeline, and slow batch-tails regressions", () => {
+  const result = assessLoadingReport({
+    startup: [
+      {
+        cache: "warm",
+        samples: 10,
+        list_p50: 3_000,
+        list_p95: 9_270,
+        messages_p50: 4_000,
+        messages_p95: 11_490,
+        visible_p50: 4_500,
+        visible_p95: 12_000,
+        with_messages: 10,
+        missing_visible: 4,
+      },
+    ],
+    operations: [
+      { operation: "message.batch-tails", sessions: 20, avg_ms: 2_400, over_1s: 12, round_trips: 2.0 },
+    ],
+  });
+  assert.equal(result.failures.length, 6);
+  assert.match(result.failures[0], /warm startup list p95 is 9270 ms/);
+  assert.match(result.failures[1], /warm startup messages p95 is 11490 ms/);
+  assert.match(result.failures[2], /warm startup visible p95 is 12000 ms/);
+  assert.match(result.failures[3], /warm startup missing-visible share is 40\.0%/);
+  assert.match(result.failures[4], /message\.batch-tails avg duration is 2400 ms/);
+  assert.match(result.failures[5], /message\.batch-tails >=1s share is 60\.0%/);
+});
+
+test("skips noisy buckets below minSamples", () => {
+  const result = assessLoadingReport({
+    startup: [
+      { cache: "warm", samples: 2, list_p95: 9_999, messages_p95: 9_999, visible_p95: 9_999, with_messages: 2, missing_visible: 2 },
+    ],
+    operations: [
+      { operation: "message.batch-tails", sessions: 2, avg_ms: 5_820, over_1s: 2, round_trips: 2.0 },
+    ],
+  });
+  assert.deepEqual(result.failures, []);
+});
+
+test("loadingBudgetReport queries both Analytics Engine datasets and formats OVER BUDGET summary", async () => {
+  const queries = [];
+  const fetchImpl = async (url, init) => {
+    queries.push({ url: String(url), sql: String(init.body) });
+    if (String(init.body).includes("startup_timing")) {
+      return Response.json({
+        data: [
+          {
+            cache: "warm",
+            samples: 12,
+            list_p50: 800,
+            list_p95: 3_200,
+            messages_p50: 1_100,
+            messages_p95: 2_400,
+            visible_p50: 1_200,
+            visible_p95: 2_600,
+            with_messages: 12,
+            missing_visible: 0,
+          },
+        ],
+      });
+    }
+    return Response.json({
+      data: [{ operation: "message.batch-tails", sessions: 20, avg_ms: 210, over_1s: 0, round_trips: 1.0 }],
+    });
+  };
+  const report = await loadingBudgetReport({ account: "a".repeat(32), token: "t", hours: 24 }, fetchImpl);
+  assert.equal(queries.length, 2);
+  assert.equal(report.failures.length, 1);
+  const text = formatLoadingBudgetReport(report);
+  assert.match(text, /Channel loading performance baseline, last 24 h/);
+  assert.match(text, /OVER BUDGET:\n- warm startup list p95 is 3200 ms/);
+});

@@ -20,6 +20,8 @@ import {
   listTargetInlineCommentCandidates,
   reanchorDocumentCommentAnnotations,
   updateInlineCommentAnchorMessage,
+  DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES,
+  DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES,
   readBatchChannelHistoryTails,
   readChannelDocumentWindows,
   readChannelEditedMessagesSince,
@@ -1066,10 +1068,30 @@ export async function postgresMessageHistory(
         afterPosition: input.afterPosition,
         afterMessageId: input.afterMessageId,
         limit: input.limit,
+        ...(expandCap > requestedLimit ? { expandFoldedTo: expandCap } : {}),
         authorKind: input.senderKind,
       });
       const initialDecoded = initial.messages.map(postgresProductMessage);
-      if (expandCap <= requestedLimit || !initial.hasMore || initialDecoded.length === 0) {
+      if (expandCap <= requestedLimit || initialDecoded.length === 0) {
+        return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
+      }
+      if (initial.foldExpanded) {
+        const expanded = selectFoldAwareHistoryWindow(
+          initialDecoded as readonly FoldableHistoryMessageLike[],
+          {
+            targetVisibleBlocks: requestedLimit,
+            minRawRows: requestedLimit,
+            maxRawRows: expandCap,
+            absorbSmallHeadToStart: !initial.hasMore,
+          },
+        );
+        return {
+          result: initial,
+          candidates: expanded.messages as Record<string, unknown>[],
+          hasMore: initial.hasMore || expanded.hasMoreFromScan,
+        };
+      }
+      if (!initial.hasMore) {
         return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
       }
       const initialFold = selectFoldAwareHistoryWindow(
@@ -1079,10 +1101,9 @@ export async function postgresMessageHistory(
       if (initialFold.visibleBlocks >= requestedLimit) {
         return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
       }
-      // Re-read from the original request boundary so the entire expanded page
-      // and its version metadata (historyHeadSequence, contentRevision, read
-      // cursors) come from one atomic PostgreSQL snapshot — never splicing two
-      // reads across concurrent appends or moves.
+      // Fallback when a row folded without matching the SQL fold probe:
+      // re-read from the original request boundary so the expanded page and its
+      // version metadata come from one atomic PostgreSQL snapshot.
       const expandedPage = await repository.history({
         requestId: `${requestId}:fold`,
         spaceId: route.spaceId,
@@ -1213,12 +1234,14 @@ export async function postgresMessageEditedSince(
   };
 }
 
-const BATCH_TAILS_TOTAL_BYTE_BUDGET = 3 * 1024 * 1024;
+const BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET = DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES;
+const BATCH_TAILS_TOTAL_BYTE_BUDGET = DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES;
 
 /**
  * Batch-reads the newest tail window for up to 32 Channels in one Space in a
- * single PostgreSQL `single_read` round trip. Enforces a bounded total response
- * byte budget so one oversized Channel never blocks warming the rest.
+ * single PostgreSQL `single_read` round trip. Enforces per-Channel and
+ * batch-wide wire-byte budgets inside SQL before JSONB aggregation so large
+ * Channels neither pull megabytes over Hyperdrive nor starve later Channels.
  */
 export interface PostgresBatchChannelHistoryTail {
   channelId: string;
@@ -1252,6 +1275,9 @@ export async function postgresBatchChannelHistoryTails(
     spaceId: input.spaceId,
     channelIds: input.channelIds,
     limit: input.limit,
+    ...(expandCap > requestedLimit ? { expandFoldedTo: expandCap } : {}),
+    perChannelMaxBytes: BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET,
+    totalMaxBytes: BATCH_TAILS_TOTAL_BYTE_BUDGET,
     principal: actor,
   });
   const decodedByChannel = new Map<string, {
@@ -1262,18 +1288,48 @@ export async function postgresBatchChannelHistoryTails(
     hasPageEdits?: boolean;
     emptyMemoryContext?: true;
   }>();
-  const underfilledChannelIds: string[] = [];
-  for (const tail of result.tails) {
-    const decoded = tail.messages.map(postgresProductMessage);
+  const setDecodedTail = (
+    tail: (typeof result.tails)[number],
+    messages: Record<string, unknown>[],
+    hasMore: boolean,
+  ) => {
     decodedByChannel.set(tail.channelId, {
-      messages: decoded,
-      hasMore: tail.hasMore,
+      messages,
+      hasMore,
       historyHeadSequence: tail.historyHeadSequence,
       contentRevision: tail.contentRevision,
       ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
       ...(tail.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
     });
-    if (expandCap > requestedLimit && tail.hasMore && decoded.length > 0) {
+  };
+  const storeFoldSelectedTail = (
+    tail: (typeof result.tails)[number],
+    decoded: Record<string, unknown>[],
+  ) => {
+    const selection = selectFoldAwareHistoryWindow(
+      decoded as readonly FoldableHistoryMessageLike[],
+      {
+        targetVisibleBlocks: requestedLimit,
+        minRawRows: requestedLimit,
+        maxRawRows: expandCap,
+        absorbSmallHeadToStart: !tail.hasMore && !tail.byteTrimmed,
+      },
+    );
+    setDecodedTail(tail, selection.messages as Record<string, unknown>[], tail.hasMore || selection.hasMoreFromScan);
+  };
+  const underfilledChannelIds: string[] = [];
+  let phase1EstimatedBytes = 0;
+  for (const tail of result.tails) {
+    const decoded = tail.messages.map(postgresProductMessage);
+    for (const entry of decoded) {
+      phase1EstimatedBytes += utf8ByteLength(JSON.stringify(entry)) + 256;
+    }
+    if (tail.foldExpanded && expandCap > requestedLimit && decoded.length > 0) {
+      storeFoldSelectedTail(tail, decoded);
+      continue;
+    }
+    setDecodedTail(tail, decoded, tail.hasMore);
+    if (!tail.foldExpanded && !tail.byteTrimmed && expandCap > requestedLimit && tail.hasMore && decoded.length > 0) {
       const fold = selectFoldAwareHistoryWindow(
         decoded as readonly FoldableHistoryMessageLike[],
         { targetVisibleBlocks: requestedLimit, minRawRows: requestedLimit, maxRawRows: expandCap },
@@ -1283,33 +1339,19 @@ export async function postgresBatchChannelHistoryTails(
       }
     }
   }
-  if (underfilledChannelIds.length > 0) {
+  const remainingByteBudget = Math.max(0, BATCH_TAILS_TOTAL_BYTE_BUDGET - phase1EstimatedBytes);
+  if (underfilledChannelIds.length > 0 && remainingByteBudget >= 32 * 1024) {
     const expanded = await readBatchChannelHistoryTails(authorityDatabase, {
       requestId: `${requestId}:fold`,
       spaceId: input.spaceId,
       channelIds: underfilledChannelIds,
       limit: expandCap,
+      perChannelMaxBytes: BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET,
+      totalMaxBytes: Math.min(BATCH_TAILS_TOTAL_BYTE_BUDGET, remainingByteBudget),
       principal: actor,
     });
     for (const tail of expanded.tails) {
-      const decoded = tail.messages.map(postgresProductMessage);
-      const selection = selectFoldAwareHistoryWindow(
-        decoded as readonly FoldableHistoryMessageLike[],
-        {
-          targetVisibleBlocks: requestedLimit,
-          minRawRows: requestedLimit,
-          maxRawRows: expandCap,
-          absorbSmallHeadToStart: !tail.hasMore,
-        },
-      );
-      decodedByChannel.set(tail.channelId, {
-        messages: selection.messages as Record<string, unknown>[],
-        hasMore: tail.hasMore || selection.hasMoreFromScan,
-        historyHeadSequence: tail.historyHeadSequence,
-        contentRevision: tail.contentRevision,
-        ...(tail.hasPageEdits !== undefined ? { hasPageEdits: tail.hasPageEdits } : {}),
-        ...(tail.emptyMemoryContext ? { emptyMemoryContext: true } : {}),
-      });
+      storeFoldSelectedTail(tail, tail.messages.map(postgresProductMessage));
     }
   }
   const tails: PostgresBatchChannelHistoryTail[] = [];
@@ -1319,16 +1361,24 @@ export async function postgresBatchChannelHistoryTails(
     if (!resolved) continue;
     const decoded = resolved.messages;
     const kept: Record<string, unknown>[] = [];
-    // Walk newest-first so if budget truncates a large Channel, we keep its newest tail.
+    let channelBytes = 0;
+    // Walk newest-first so if budget truncates a large Channel, we keep its newest tail
+    // and never let one large Channel drop all remaining Channels in the batch.
     for (let i = decoded.length - 1; i >= 0; i -= 1) {
       const entry = decoded[i]!;
       const bytes = utf8ByteLength(JSON.stringify(entry)) + 256;
-      if (totalBytes + bytes > BATCH_TAILS_TOTAL_BYTE_BUDGET) break;
+      const isNewestRow = kept.length === 0;
+      if (!isNewestRow && (
+        channelBytes + bytes > BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET
+        || totalBytes + bytes > BATCH_TAILS_TOTAL_BYTE_BUDGET
+      )) {
+        break;
+      }
       kept.push(entry);
+      channelBytes += bytes;
       totalBytes += bytes;
     }
     kept.reverse();
-    if (decoded.length > 0 && kept.length === 0) break;
     const agentMessageIds = resolved.hasPageEdits === false
       ? kept
         .filter((entry) => {
