@@ -54,13 +54,33 @@ for (const width of [393, 1440]) {
     await page.waitForLoadState("networkidle");
     await expect(page.locator("#agents .site-matrix")).toHaveCount(0);
 
-    // The live Memory document is the app's own editor, written by its Agents.
+    // The live Memory document is the app's own DocumentSurface + PageHeader + PageEditor (never legacy PagePens).
     const document = page.locator("#live-page .site-live-page");
     await document.scrollIntoViewIfNeeded();
     await expect(document.getByRole("heading", { name: "Launch: xMatrix 5.0" })).toBeVisible();
-    // A desktop has the iPhone beside the document, in the Flow about the same launch.
+    await expect(document.getByTestId("page-controls")).toBeVisible();
+    await expect(document.getByTestId("page-pens")).toHaveCount(0);
+    await expect.poll(() =>
+      document.locator(".ProseMirror-yjs-cursor-avatar img").evaluateAll((imgs) =>
+        imgs.some((img) => (img as HTMLImageElement).naturalWidth > 0),
+      ),
+    ).toBe(true);
+    if (width < 768) {
+      await expect(document.getByTestId("mobile-cursor-rail")).toBeVisible();
+    }
+    // A desktop has the iPhone beside the document, using the real mobile TopWorkspaceBar + MobileCursorRail.
     await expect(page.locator("#live-page .site-phone")).toHaveCount(width >= 1024 ? 1 : 0);
-    if (width >= 1024) await expect(page.locator("#live-page .site-phone")).toContainText("Space Dream");
+    if (width >= 1024) {
+      const phone = page.locator("#live-page .site-phone");
+      await expect(phone).toContainText("Space Dream");
+      await expect(phone.locator(".app-mobile-channel-detail-bar .app-mobile-back-sign")).toBeVisible();
+      await expect(phone.getByTestId("mobile-cursor-rail")).toBeVisible();
+      await expect.poll(() =>
+        phone.locator("[data-working-cursor-flag]").evaluateAll((els) =>
+          els.length > 0 && els.every((el) => getComputedStyle(el).display === "none"),
+        ),
+      ).toBe(true);
+    }
 
     // The borderless 5.0 Flow workspace: a Mac window on a desktop, an iPhone on a phone (no bottom chat composer).
     const conversations = page.locator("#conversations");
@@ -68,6 +88,10 @@ for (const width of [393, 1440]) {
     const flowFrame = conversations.locator(width >= 768 ? ".site-app-window" : ".site-phone");
     await expect(flowFrame).toContainText("Looks great. Ship it.");
     await expect(flowFrame).toContainText("xMatrix 5.0 rollout");
+    if (width >= 768) {
+      await expect(flowFrame.getByTestId("page-overview-entry")).toBeVisible();
+      await expect(flowFrame.getByTestId("memory-section-header")).toBeVisible();
+    }
 
     // The Agents matrix, and under it every agent the registry holds, each with its mark.
     const agents = page.locator("#agents");

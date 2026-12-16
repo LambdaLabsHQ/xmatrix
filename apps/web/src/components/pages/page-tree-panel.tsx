@@ -479,7 +479,7 @@ function useTreeOverviewSummary(
   return { childrenOf, roots, overview, waitingRequests, left };
 }
 
-function OverviewRowBody({
+export function OverviewRowBody({
   left,
   selected,
   onOpen,

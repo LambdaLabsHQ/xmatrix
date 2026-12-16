@@ -609,6 +609,7 @@ export function TopWorkspaceBar({
   searching = false,
   ghost,
   companion,
+  forceMobile = false,
 }: {
   /**
    * The extension's side panel, the companion of the page beside it: the bar
@@ -656,6 +657,8 @@ export function TopWorkspaceBar({
   onOpenChannelDetails?: () => void;
   onSelectSpace: (spaceId: string) => void;
   searching?: boolean;
+  /** Renders mobile-only topbar controls even when hosted inside a desktop viewport (e.g. homepage phone frame). */
+  forceMobile?: boolean;
 }) {
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
@@ -728,7 +731,10 @@ export function TopWorkspaceBar({
     <button
       title={conversationOverPage || pageOpen ? pageBack : showBack ? "Back to channels" : "Back to More"}
       aria-label={conversationOverPage || pageOpen ? pageBack : showBack ? "Back to channels" : "Back to More"}
-      className="app-mobile-topbar-back flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 md:hidden"
+      className={cn(
+        "app-mobile-topbar-back flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10",
+        !forceMobile && "md:hidden",
+      )}
       onClick={composingOpen ? onCloseComposing : conversationOverPage ? onClosePageConversation
         : pageOpen ? onClosePage : showBack ? onBack : onOpenMore}
     >
@@ -752,7 +758,7 @@ export function TopWorkspaceBar({
     >
       {/* The side panel's bar has no back chevron: its sign takes the back's column and the title's, as a
           conversation's title does, so a Space sign is not squeezed into the back's narrow one. */}
-      <div className="relative min-w-0 flex-1 md:hidden" style={companion ? { gridColumn: "1 / 3" } : undefined}>
+      <div className={cn("relative min-w-0 flex-1", !forceMobile && "md:hidden")} style={companion ? { gridColumn: "1 / 3" } : undefined}>
         <SignWithBack back={backButton}>
         {spaces.length > 1 && (!showBack || companion) ? (
           <>
@@ -992,7 +998,10 @@ export function TopWorkspaceBar({
                 }
               })();
             }}
-            className="app-mobile-share-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+            className={cn(
+              "app-mobile-share-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground",
+              !forceMobile && "md:hidden",
+            )}
           >
             {shareCopied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
           </button>
@@ -1008,7 +1017,10 @@ export function TopWorkspaceBar({
               event.stopPropagation();
               onOpenChannelCollaborators();
             }}
-            className="app-mobile-collaborators-button pointer-events-auto relative z-10 inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1.5 text-muted-foreground shadow-none touch-manipulation hover:bg-card/10 hover:text-foreground md:hidden"
+            className={cn(
+              "app-mobile-collaborators-button pointer-events-auto relative z-10 inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1.5 text-muted-foreground shadow-none touch-manipulation hover:bg-card/10 hover:text-foreground",
+              !forceMobile && "md:hidden",
+            )}
           >
             {mobileCollaborators.faces.length > 0 ? (
               <>
