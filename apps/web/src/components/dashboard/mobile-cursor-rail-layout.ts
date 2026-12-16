@@ -15,11 +15,11 @@
  */
 
 export const MOBILE_CURSOR_RAIL_MEDIA_QUERY = "(max-width: 767px)";
-export const MOBILE_CURSOR_AVATAR_SIZE_PX = 24;
+export const MOBILE_CURSOR_AVATAR_SIZE_PX = 28;
 export const MOBILE_CURSOR_AVATAR_GAP_PX = 6;
 export const MOBILE_CURSOR_RAIL_TOP_INSET_PX = 22;
 export const MOBILE_CURSOR_RAIL_BOTTOM_INSET_PX = 22;
-export const MOBILE_CURSOR_EAR_WIDTH_PX = 34;
+export const MOBILE_CURSOR_EAR_WIDTH_PX = 38;
 
 export type MobileCursorRailDirection = "above" | "in" | "below";
 

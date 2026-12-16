@@ -29,7 +29,7 @@ export const DESKTOP_DETAILS_DRAWER_CLASS_NAME =
 export const LIST_SKELETON_ICON_MARK_CLASS_NAME =
   "app-list-skeleton-mark size-4 shrink-0 rounded-[4px]!";
 export const MESSAGE_ROW_CLASS_NAME =
-  "app-message-row group/row relative block [contain:layout_style] pl-[var(--mobile-content-inset,1.75rem)] pr-[max(var(--mobile-content-inset,1.75rem),2.375rem)] md:px-[var(--app-doc-inset,1.25rem)] hover:z-10 focus-within:z-10";
+  "app-message-row group/row relative block [contain:layout_style] pl-[var(--mobile-content-inset,1.75rem)] pr-[max(var(--mobile-content-inset,1.75rem),2.625rem)] md:px-[var(--app-doc-inset,1.25rem)] hover:z-10 focus-within:z-10";
 /** Single uniform document-rhythm row padding aligned with `.page-document` (`8px` paragraph rhythm).
     Re-exported from `document-layout-contract.ts`; takes no author/continuation/focus input so every
     Channel block and live slot shares one continuous document pitch. */
