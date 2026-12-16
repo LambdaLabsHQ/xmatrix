@@ -369,7 +369,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
 [data-working-cursor-caret] > [data-working-cursor-flag] {
   position: absolute;
   left: var(--cursor-flag-left, 6.5px);
-  top: 0;
+  top: var(--cursor-flag-top, 0);
   transform: translateY(-50%);
   width: max-content;
   max-width: min(32rem, var(--cursor-flag-limit, calc(100vw - 3rem)));
