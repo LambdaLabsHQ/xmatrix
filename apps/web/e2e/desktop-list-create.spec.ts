@@ -9,7 +9,7 @@ import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, installPageTreeStubs, open
 test.use(E2E_DESKTOP_CONTEXT);
 
 for (const platform of ["win32", "darwin"]) {
-  test(`New Window keeps the native accelerator while writing a Flow on ${platform}`, async ({ page }) => {
+  test(`Ctrl/⌘+N opens New flow inside the Electron desktop shell on ${platform}`, async ({ page }) => {
     await page.addInitScript(platform => {
       const desktop = { client: "desktop", platform, version: "5.1.7" };
       Object.assign(window, { xmatrixDesktop: {
@@ -21,17 +21,13 @@ for (const platform of ["win32", "darwin"]) {
     }, platform);
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     const create = page.locator(".app-sidebar .app-list-create");
-    await create.click();
-    const editor = page.getByTestId("new-conversation").getByLabel("What should happen");
-    await expect(editor).toBeFocused();
-    await page.keyboard.type("Keep this draft");
-    // Electron can run the menu action only if the renderer leaves the key unconsumed.
-    const available = await editor.evaluate((target, mac) => target.dispatchEvent(new KeyboardEvent("keydown", {
+    await expect(create).toHaveAttribute("title", /^New flow \((⌘N|Ctrl\+N)\)$/u);
+    const unconsumed = await page.evaluate(mac => window.dispatchEvent(new KeyboardEvent("keydown", {
       key: "n", ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true,
     })), platform === "darwin");
-    expect(available).toBe(true);
-    await expect(editor).toHaveText("Keep this draft");
-    await expect(create).toHaveAttribute("title", "New flow");
+    expect(unconsumed).toBe(false);
+    await expect(page.getByTestId("new-conversation")).toBeVisible();
+    await expect(page.getByTestId("new-conversation").getByLabel("What should happen")).toBeFocused();
   });
 }
 
