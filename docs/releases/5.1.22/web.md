@@ -1,0 +1,1 @@
+- Desktop collaborator cursor labels now stay off editable prose: labels fit in open space after single lines or fold into clickable avatars in the right margin on wrapped or crowded paragraphs, keeping text clickable and preserving native IME and touch editing.
