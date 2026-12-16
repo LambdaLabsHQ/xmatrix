@@ -723,6 +723,10 @@ export function RestingLiveBlockSurface({
 
   const handleFocus = (event: ReactFocusEvent<HTMLDivElement>) => {
     if (event.target !== rootRef.current) return;
+    if (rootRef.current.dataset.liveBlockFocusReturn === "true") {
+      delete rootRef.current.dataset.liveBlockFocusReturn;
+      return;
+    }
     if (nonPrimaryPointerDownRef.current) {
       nonPrimaryPointerDownRef.current = false;
       return;

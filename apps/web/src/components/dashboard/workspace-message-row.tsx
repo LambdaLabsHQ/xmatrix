@@ -849,7 +849,24 @@ export const MessageRow = memo(function MessageRow({
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(null);
-  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+  const contextMenuReturnFocusRef = useRef<HTMLElement | null>(null);
+  const closeContextMenu = useCallback((reason?: "escape") => {
+    const returnTarget = contextMenuReturnFocusRef.current;
+    contextMenuReturnFocusRef.current = null;
+    setContextMenu(null);
+    if (reason === "escape" && returnTarget?.isConnected) {
+      if (returnTarget.dataset.liveBlockResting === "true") {
+        returnTarget.dataset.liveBlockFocusReturn = "true";
+        try {
+          returnTarget.focus({ preventScroll: true });
+        } finally {
+          delete returnTarget.dataset.liveBlockFocusReturn;
+        }
+      } else {
+        returnTarget.focus({ preventScroll: true });
+      }
+    }
+  }, []);
   const [openAttachment, setOpenAttachment] = useState<ChannelAttachment | null>(null);
   const [, setAttachmentMediaRevision] = useState(0);
   const [rebornControlVisible, setRebornControlVisible] = useState(false);
@@ -1281,6 +1298,16 @@ export const MessageRow = memo(function MessageRow({
   function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
     if (!canOpenRowMenu(event)) return;
     event.preventDefault();
+    const targetElement = event.target instanceof Element ? event.target : null;
+    const restingBlock =
+      targetElement?.closest<HTMLElement>("[data-live-block-resting='true']")
+      ?? actionsRef.current?.querySelector<HTMLElement>("[data-live-block-resting='true']")
+      ?? null;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    contextMenuReturnFocusRef.current =
+      restingBlock
+      ?? (active && actionsRef.current?.contains(active) ? active : null)
+      ?? (active && active !== document.body ? active : null);
     const fromKeyboard = event.clientX === 0 && event.clientY === 0;
     const rect = event.currentTarget.getBoundingClientRect();
     setContextMenu(fromKeyboard ? { x: rect.left + 20, y: rect.top + 8 } : { x: event.clientX, y: event.clientY });
