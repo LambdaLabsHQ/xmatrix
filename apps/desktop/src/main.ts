@@ -586,8 +586,9 @@ function buildMenu() {
         ...updateMenuItem,
         { type: "separator" },
         {
+          // Leave Ctrl/⌘+N to the Web workspace's New flow shortcut; native
+          // macOS menu accelerators run before renderer keydown.
           label: "New Window",
-          accelerator: "CommandOrControl+N",
           click: () => {
             // A bare /app window lands in the working Space; switching Space in
             // it is what gives the user two Spaces side by side.

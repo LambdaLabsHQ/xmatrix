@@ -1776,14 +1776,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     onOpenInApp: () => openEmbedInTab(selectedChannel && !composingConversation
       ? new URL(channelAppPath(selectedChannel, spaces), appAddressOrigin()).toString() : appAddressHref()),
   } : undefined, [companion, companionPage, startNewConversation, selectedChannel, composingConversation, spaces]);
-  // Electron's New Window accelerator needs the renderer to leave Ctrl/⌘+N
-  // unconsumed. The New flow tooltip and key handler must agree on this.
-  const newFlowShortcut = canCreateChannel && desktopBridge?.client !== "desktop";
   const createActionForView = useCallback((targetView: AppView): CreateAction | null => (
     (targetView === "messages" || targetView === "pages") && canCreateChannel
-      ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: newFlowShortcut }
+      ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
       : null
-  ), [canCreateChannel, composingConversation, newFlowShortcut, startNewConversation]);
+  ), [canCreateChannel, composingConversation, startNewConversation]);
   // One object while what it offers is the same: the list column that shows it is memoized.
   const listCreate = useMemo<CreateAction | null>(() => createActionForView(view), [createActionForView, view]);
   const listTransitionCreate = useMemo<CreateAction | null>(
@@ -1801,8 +1798,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const tabRootBar = { spaces, currentSpaceId, onOpenSearch: openWorkspaceSearch, onSelectSpace: selectSpace,
     onBack: backToChannelList, onOpenMore: backToMore };
   useEffect(() => {
-    if (!newFlowShortcut) return;
+    if (!canCreateChannel) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
         startNewConversation();
@@ -1810,7 +1808,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [newFlowShortcut, startNewConversation]);
+  }, [canCreateChannel, startNewConversation]);
 
   useEffect(() => {
     if (!isIOSNativeShell || !desktopBridge?.setMobileTabState) return;
