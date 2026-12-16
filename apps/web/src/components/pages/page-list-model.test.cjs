@@ -10,11 +10,11 @@ const {
   duplicatePageTitleSet,
   orderRecentPages,
   pageActivityAt,
-  pageBreadcrumbPath,
-  pageParentTitleMap,
   readMemoryListMode,
   writeMemoryListMode,
 } = require("./page-list-model.ts");
+
+const { pagePath, pathLabel } = require("../../lib/pages/page-path.ts");
 
 const NOW = Date.parse("2026-12-10T12:00:00.000Z");
 const minutesAgo = (mins) => new Date(NOW - mins * 60_000).toISOString();
@@ -171,7 +171,7 @@ test("describePageRowMeta prioritizes unread/fresh discussion and free-form AI s
   );
 });
 
-test("parent title map, breadcrumb path, and duplicate title detection support flat Recent disambiguation", () => {
+test("parent title, breadcrumb path, and duplicate title detection support flat Recent disambiguation", () => {
   const pages = [
     makePage({ pageId: "root", parentPageId: null, title: "Lambda Labs" }),
     makePage({ pageId: "growth", parentPageId: "root", title: "增长与市场" }),
@@ -179,10 +179,11 @@ test("parent title map, breadcrumb path, and duplicate title detection support f
     makePage({ pageId: "eng", parentPageId: "root", title: "工程" }),
     makePage({ pageId: "s2", parentPageId: "eng", title: "现状" }),
   ];
-  const parents = pageParentTitleMap(pages);
-  assert.equal(parents.get("root"), null);
-  assert.equal(parents.get("s1"), "增长与市场");
-  assert.equal(pageBreadcrumbPath(pages, "s1"), "Lambda Labs › 增长与市场 › 现状");
+  const byId = new Map(pages.map(entry => [entry.pageId, entry]));
+  assert.equal(pagePath(byId, "root").at(-2), undefined);
+  const path = pagePath(byId, "s1");
+  assert.equal(path.at(-2).title, "增长与市场");
+  assert.equal(pathLabel(path), "Lambda Labs › 增长与市场 › 现状");
   const dupes = duplicatePageTitleSet(pages);
   assert.equal(dupes.has("现状"), true);
   assert.equal(dupes.has("增长与市场"), false);
