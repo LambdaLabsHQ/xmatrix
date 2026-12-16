@@ -1,0 +1,5 @@
+- Live Flow spacing stays consistent when auto-summons and replies arrive, while preserving editor focus across typing and refreshes.
+- Inline summon chips stay steady while typing and composing, match surrounding prose typography, and follow agent reborns and handoffs on the original summon declaration, alongside restyled flat inline reference chips and hover previews.
+- Collaborator cursor nameplates now expand into open desktop right-margin space and render inline without overlap on mobile, falling back to the right-edge avatar rail only when a line is full or offscreen.
+- Memory pages now reveal their current location in the sidebar tree and can be moved by path.
+- Web clients now stop redialling the realtime socket with a refused session token until the session is renewed.
