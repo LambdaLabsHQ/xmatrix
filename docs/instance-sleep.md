@@ -117,7 +117,16 @@ Committed Connector App messages enter the same wake authority directly, without
 interpreting their external bodies. Native events reach existing Channel
 Instances; action receipts restrict the wake to the authenticated calling
 Instance, recorded in Hub-only metadata. Human receipts and other system facts
-remain context. Live and catch-up App work queues behind any active turn:
+remain context. Live and catch-up App work queues behind any active turn.
+
+Ordinary messages and unaddressed edits reach all eligible Channel peers.
+A live recipient never suppresses a sleeping peer. The existing `all_live`
+work stamp includes delivery after resume. An explicit address or subscription
+limits work to its own audience. A quiet source block suppresses Human
+notifications and leaves the active turn uninterrupted. The same audience
+receives its committed work on append and on subsequent in-place edits.
+
+For each delivery:
 
 1. Messages that are themselves lifecycle controls (`/kill all`, `:stop`,
    `:reborn`, `:handoff:`) and Auto/harness launch requests (`@auto`, `@claude`,
@@ -142,7 +151,10 @@ remain context. Live and catch-up App work queues behind any active turn:
    | where a failure is reported | a `Reborn failed [code]` notice replying to the asking message, and the status chip on it | `rest_state = 'wake_failed'` with `rest_reason` on the Instance, or `rest_reason = 'machine_offline'` while its machine is away (step 6); no Channel message |
 
    The owner's current Channel access and registration admission are checked
-   exactly as for `@name:N:reborn`.
+   exactly as for `@name:N:reborn`. The reservation for an edit includes the
+   committed entity version alongside the block and Instance identifiers.
+   Replaying that version cannot start another Run. A later edit can resume the
+   same Instance after it sleeps again. Appends keep their prior reservation.
 4. The successor joins with history limit 0. Catch-up starts after the
    Instance's acknowledged floor (`authorized-projection-history.ts`), so
    anything posted while it slept arrives as ordinary deliveries; the catch-up
@@ -164,8 +176,10 @@ remain context. Live and catch-up App work queues behind any active turn:
    show it cannot read them yet. When that machine's daemon is online again
    (its connect, or for a recovering daemon its activation fence), the Hub
    wakes each such Instance (`wakeInstancesAwaitingMachine`, beside
-   `wakeMachineChannels`), with the newest message anyone else wrote in its
-   Channel as the waking message; what came before it arrives by catch-up.
+   `wakeMachineChannels`). It looks up the refused message by ID with the
+   owner's current access, including the current version of an older source
+   block. If that message is gone, it falls back to the latest recent message
+   from another participant. Earlier messages arrive by catch-up.
 7. An Instance whose registration's quota pool reads empty (a usage limit an
    Instance of it reported, held until the reset, or a provider reading of no
    headroom) is not woken (`registration_quota_exhausted`, not permanent): it

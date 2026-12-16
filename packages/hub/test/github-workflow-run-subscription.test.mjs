@@ -23,18 +23,17 @@ const runRoute = { relationId: "run-relation", installationId: "42", sourceRef: 
   connectionId: "connection-1", authorityRootUserId: "user-1", features: ["status"] };
 
 function harness(routes) {
-  const { blocks, upserted, upsertFact } = createInMemoryGitHubFactStore();
-  const h = { appended: [], upserted, blocks, woken: [], commands: [] };
+  const { blocks, upserted, upsertFact, appended, woken, append } = createInMemoryGitHubFactStore();
+  const h = { appended, upserted, blocks, woken, commands: [] };
   h.dependencies = {
     delegated: async () => true,
     exposure: { channel: async () => ({ id: "channel-1", spaceId: "space-1", mode: "closed" }),
       openParticipation: async () => false },
     resolveRoutes: async (_env, installationId, sourceRefs, feature) => routes.filter((route) =>
       installationId === "42" && sourceRefs.includes(route.sourceRef) && route.features.includes(feature)),
-    append: async (_env, channelId, input) => (h.appended.push({ channelId, ...input }), { ok: true }),
+    append,
     upsertFact,
     checkVerdict: async () => assert.fail("a workflow run reads no check verdict"),
-    wake: async (_env, input) => void h.woken.push(input),
     command: async (_env, kind, input) => void h.commands.push({ kind, input }),
     successor: async () => assert.fail("only a cancelled run looks for the run that replaced it"),
   };

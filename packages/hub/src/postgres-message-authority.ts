@@ -2810,7 +2810,8 @@ async function updateEditableRelayMessage<TPlan extends {
   });
   return {
     plan,
-    unchanged: false,
+    // Replaying a mutation can return an older receipt after other edits.
+    unchanged: Number(receipt.entityVersion) <= expectedEntityVersion,
     receipt,
     editedMessage: {
       ...postgresProductMessage({

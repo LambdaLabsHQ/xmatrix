@@ -1,3 +1,4 @@
+import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EVENT_CARD_METADATA_KEY } from "@xmatrix/protocol";
@@ -80,8 +81,7 @@ test("stateful connector events emit stable factKey and route via upsertFact ont
 });
 
 test("GitHub repository release webhooks emit unified EventCard + factKey/factRank in-place upsert", async () => {
-  const appended = [];
-  const wakes = [];
+  const { appended, woken: wakes, append } = createInMemoryGitHubFactStore();
   const route = {
     relationId: "r-rel",
     installationId: "42",
@@ -109,11 +109,7 @@ test("GitHub repository release webhooks emit unified EventCard + factKey/factRa
       exposure: { channel: async () => ({ id: "ch-rel-1", spaceId: "space-1", mode: "open" }), openParticipation: async () => true },
       resolveRoutes: async () => [route],
       delegated: async () => true,
-      wake: async (_env, input) => { wakes.push(input); },
-      append: async (_env, _channelId, command) => {
-        appended.push(command);
-        return Response.json({ ok: true, mode: action === "created" ? "unchanged" : "edited" });
-      },
+      append,
     });
 
   await sendRelease("d-pub", "published", "https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.18", "xmatrix-v5.0.5-beta.18");
@@ -133,8 +129,7 @@ test("GitHub repository release webhooks emit unified EventCard + factKey/factRa
   assert.equal(appended[0].residual.appMetadata[EVENT_CARD_METADATA_KEY].provider, "github");
   assert.equal(appended[0].residual.appMetadata[EVENT_CARD_METADATA_KEY].link.url,
     "https://github.com/LambdaLabsHQ/xmatrix/releases/tag/xmatrix-v5.0.5-beta.18");
-  // Stale `unchanged` upserts do not wake resting instances.
-  assert.equal(wakes.length, 2);
+  assert.deepEqual(wakes.map(call => call.sourceMessageId), [expectedId], "neither lower-rank delivery wakes a second time");
 
   // Code scanning EventCards never copy untrusted SARIF text or attacker URLs.
   const alertEvent = githubRepositoryWebhookEvent("code_scanning_alert", {

@@ -104,8 +104,7 @@ integration("Phase 3a PostgreSQL container_kind isolation: page blocks never lea
     (error) => error instanceof MessageAuthorityError && error.code === "channel_not_found" && error.status === 404,
   );
 
-  // 3. resolveMessageWorkTarget ignores `container_kind = 'page'` rows when resolving reply targets
-  // (an unmentioned Agent message replying to a page block authored by a resting Agent must NOT wake it).
+  // 3. A page block ID cannot change the default Channel audience or select its author.
   const workTarget = await db.transaction(
     { requestId: "wt-page", operation: "test.work-target" },
     (tx) =>
@@ -118,7 +117,7 @@ integration("Phase 3a PostgreSQL container_kind isolation: page blocks never lea
         replyToMessageId: roguePageBlockInChannelId,
       }),
   );
-  assert.deepEqual(workTarget, { mode: "none", targetInstanceId: null });
+  assert.deepEqual(workTarget, { mode: "all_live", targetInstanceId: null });
 
   // 4. queryMessageAgentTargets ignores `container_kind = 'page'` rows.
   const pageTargetJson = JSON.stringify({

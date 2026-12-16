@@ -6,7 +6,7 @@ import type { AuthorityPrincipal } from "./product-message-command";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import type { Env } from "./types";
 import { connectorMessageWakeTarget } from "./connector-message-delivery";
-import { wakeRestingInstances } from "./registration-launch-dispatch";
+import { wakeRestingAgentsForBlockChange } from "./unified-block-wake";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -134,6 +134,7 @@ export async function dispatchProductMessageAppend(
   }
   const result = await channelMessageResult(() => appendChannelMessage(env, channelId, appendCommand));
   if (!result.ok) return result.response;
+  if (result.payload.reused === true) return Response.json(result.payload, { headers: { "cache-control": "no-store" } });
   await deliverCommittedProductMessage(env, channelId, command, result.payload);
   const aboutEvent = productMessageAppendAboutEvent(appendCommand, result.payload);
   if (aboutEvent) {
@@ -148,8 +149,14 @@ export async function dispatchProductMessageAppend(
   const snapshot = record(result.payload.senderSnapshot);
   const target = connectorMessageWakeTarget({ from: snapshot ?? {},
     metadata: record(command.residual)?.appMetadata });
-  if (target) await wakeRestingInstances(env, { commandId: `connector-wake:${command.messageId}`.slice(0, 200),
-    channelId, sourceMessageId: String(command.messageId), prompt: String(command.body ?? ""),
-    ...(target.instanceId ? { targetInstanceId: target.instanceId } : {}) });
+  if (target) {
+    const instanceIds = target.instanceId ? [target.instanceId] : Array.isArray(command.wakeSubscriberInstanceIds)
+      ? command.wakeSubscriberInstanceIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+      : undefined;
+    await wakeRestingAgentsForBlockChange(env, {
+      channelId, messageId: String(command.messageId), entityVersion: Number(result.payload.entityVersion ?? 1),
+      body: String(command.body ?? ""), plan: instanceIds ? { mode: "targets", instanceIds } : { mode: "all" },
+    });
+  }
   return Response.json(result.payload, { headers: { "cache-control": "no-store" } });
 }

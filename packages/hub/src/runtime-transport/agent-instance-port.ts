@@ -652,12 +652,12 @@ export class AgentInstanceRuntimeTransport {
         agentId: session.principal.agentId,
         channelInstanceId: session.run.channelInstanceId,
       };
-      const targetedWork = wakeSubscribers !== null && wakeSubscribers.has(session.run.instanceId);
-      const deliveryIntent = wakeSubscribers !== null
+      const targetedWork = input.wakeAllLiveAgents === true || wakeSubscribers?.has(session.run.instanceId) === true;
+      const deliveryIntent = input.wakeAllLiveAgents || wakeSubscribers !== null
         ? (targetedWork ? "work" : "context")
         : answerIsAnothers ? "context" : agentChannelMessageDeliveryIntent(message, recipient);
       const interruptRequested = deliveryIntent !== "context" && !answerIsAnothers &&
-        (targetedWork ? message.from.kind !== "app" : agentChannelMessageRequestsInterrupt(message, recipient));
+        (targetedWork ? message.from.kind !== "app" && !isQuietMessage(message.metadata) : agentChannelMessageRequestsInterrupt(message, recipient));
       const steerAllowed = interruptRequested &&
         (targetedWork ? !messageAddressesRecipient(message.body, recipient) : agentChannelMessageMaySteer(message, recipient));
       const cancelsActiveTurn = interruptRequested && !steerAllowed &&
@@ -693,7 +693,7 @@ export class AgentInstanceRuntimeTransport {
             });
           }
         }
-        if (wakeSubscribers?.has(session.run.instanceId)) {
+        if (targetedWork) {
           wokenInstanceIds.push(session.run.instanceId);
         }
         if (interruptRequested) interrupted += 1;

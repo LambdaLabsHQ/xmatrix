@@ -107,6 +107,9 @@ test("a returning Machine wakes an Instance with the message its absence refused
   const request = await row("norn:req-1", 3, "system", "xmatrix", "@claude:1 please review the release notes");
   const ownReply = await row("m2", 2, "agent", "c1:1", "done");
   const page = [ownReply, request];
+  const fact = await row("fact", 1, "system", "xmatrix", "updated", { entityVersion: 8 });
+  assert.deepEqual(machineWakePrompt([...page, fact], { instanceId: "c1:1", awaitingMessageId: "fact" }),
+    { messageId: "fact", body: "updated", entityVersion: 8 });
 
   assert.deepEqual(machineWakePrompt(page, { instanceId: "c1:1", awaitingMessageId: "norn:req-1" }),
     { messageId: "norn:req-1", body: "@claude:1 please review the release notes" });

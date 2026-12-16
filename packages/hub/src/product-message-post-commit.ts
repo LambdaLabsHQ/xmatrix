@@ -607,7 +607,7 @@ export async function dispatchProductMessagePostCommit(
     );
   }
   if (productMessageWakesRestingInstances(input.body)) {
-    if (!input.workTarget) {
+    if (!input.workTarget || input.workTarget.mode === "all_live") {
       tasks.push(dispatchRestingInstanceWake(input).catch((error) => {
         logPostCommitFailure("post_commit.resting_wake", input, error);
       }));
