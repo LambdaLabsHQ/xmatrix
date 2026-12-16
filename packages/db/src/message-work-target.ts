@@ -11,22 +11,10 @@ import {
 import type { DatabaseTransaction } from "./contracts.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 
-/**
- * Authoritative work target decided at message append time for a normal Human
- * or Agent message with no explicit Agent `@` address and no broadcast (`@all`).
- *
- * - `bypass`: the message operationally mentions a Channel/Space Agent by its
- *   bare name (e.g. `@claude`), so existing mention/launch behavior stays intact.
- * - `all_live`: deliver `work` to every live Agent Instance in the Channel
- *   (excluding the sending Instance itself, used equally for unmentioned Human
- *   and Agent messages whenever at least one other live Instance exists),
- *   without waking resting instances.
- * - `live`: deliver `work` only to `targetInstanceId`; peers receive `context`.
- * - `resting`: no live target was chosen (or a reply targets a resting Agent);
- *   wake only `targetInstanceId` and keep live peers as `context`.
- * - `none`: wake no Agent at all (`@person`-only, solo Agent with no other live
- *   peer, or no eligible candidates).
- */
+/** Presence can decide whether a new conversation needs its first Agent.
+ * It must never elect a single recipient from a Channel's existing peers.
+ * The historical all_live stamp still means work to every receiving socket,
+ * including catch-up on resume. */
 export type ResolvedMessageWorkTarget =
   | { mode: "bypass" }
   | { mode: "all_live"; targetInstanceId: null }
@@ -69,65 +57,9 @@ const RESTING_ELIGIBLE_SQL = `i.status = 'offline'
     WHERE intent.source_instance_id = i.instance_id AND intent.state IN ('waiting','prepared')
   )`;
 
-/**
- * Ranks live-eligible Instances in one Channel using a single `LEFT JOIN LATERAL`
- * keyed by `e.run_id = i.run_id` so PostgreSQL uses the existing
- * `UNIQUE (run_id, execution_id, source_message_id)` index on
- * `data.agent_message_executions` without scanning unrelated Channel history.
- */
-const LIVE_WORK_TARGET_CANDIDATE_SQL = `WITH live_candidates AS (
-  SELECT i.instance_id,
-    i.updated_at,
-    i.channel_instance_id,
-    (i.status IN ('online','idle')
-      AND NOT COALESCE(exec_stats.has_active_exec, FALSE)) AS is_idle,
-    exec_stats.last_completed_ms,
-    exec_stats.last_exec_updated_ms
-  FROM data.instances i
-  JOIN data.runs r ON r.run_id = i.run_id AND r.channel_id = i.channel_id
-  LEFT JOIN LATERAL (
-    SELECT
-      BOOL_OR(e.state IN ('accepted','running')) AS has_active_exec,
-      MAX(e.finished_at_millis) FILTER (WHERE e.state = 'completed') AS last_completed_ms,
-      MAX(e.updated_at_millis) AS last_exec_updated_ms
-    FROM data.agent_message_executions e
-    WHERE e.run_id = i.run_id
-  ) exec_stats ON TRUE
- WHERE i.channel_id = $1
-   AND ($2::text IS NULL OR i.instance_id <> $2)
-   AND (${LIVE_ELIGIBLE_SQL})
-)
-SELECT instance_id
-  FROM live_candidates
- ORDER BY
-   CASE
-     WHEN is_idle AND last_completed_ms IS NOT NULL THEN 0
-     WHEN is_idle THEN 1
-     ELSE 2
-   END ASC,
-   CASE
-     WHEN is_idle AND last_completed_ms IS NOT NULL THEN last_completed_ms
-     ELSE COALESCE(last_exec_updated_ms, floor(extract(epoch from updated_at) * 1000)::bigint)
-   END DESC,
-   updated_at DESC,
-   channel_instance_id DESC
- LIMIT 1`;
-
 interface MentionNameRow extends QueryResultRow {
   name: string | null;
   handle: string | null;
-}
-
-interface ReplyTargetRow extends QueryResultRow {
-  author_kind: string;
-  author_instance_id: string | null;
-  origin_channel_id: string | null;
-}
-
-interface TargetEligibilityRow extends QueryResultRow {
-  instance_id: string;
-  is_live_eligible: boolean;
-  is_resting_eligible: boolean;
 }
 
 interface CandidateRow extends QueryResultRow {
@@ -251,12 +183,9 @@ async function classifyBareMentions(
   return hasOperationalBareMatch(input.body, humanRows) ? "human" : "none";
 }
 
-/**
- * Resolves the single authoritative Agent Instance (or none) that should take
- * an unaddressed Channel message as `work`. Runs inside the append preflight
- * transaction so live delivery across every owner cell and reconnect catch-up
- * read the exact same immutable decision.
- */
+/** Bare summons have their own launch path and a Human-only address is
+ * context. Otherwise every eligible peer receives work, including a peer
+ * whose process exited to save resources. Reply placement does not narrow it. */
 export async function resolveMessageWorkTarget(
   transaction: DatabaseTransaction,
   input: MessageWorkTargetInput,
@@ -265,89 +194,15 @@ export async function resolveMessageWorkTarget(
   if (bareMention === "agent") return { mode: "bypass" };
   if (bareMention === "human") return { mode: "none", targetInstanceId: null };
 
-  // Priority 1: explicit reply to an Agent's block in this Channel targets
-  // that author Instance directly (whether live+busy or resting), for both
-  // Human and Agent senders, except when replying to oneself.
-  if (input.replyToMessageId) {
-    const replied = (await transaction.query<ReplyTargetRow>({
-      name: "message_work_target_reply_author_v2",
-      text: `SELECT m.author_kind,
-          COALESCE(NULLIF(m.preview_json->'senderSnapshot'->>'instanceId', ''), m.author_id) AS author_instance_id,
-          m.origin_channel_id
-        FROM data.messages m
-       WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3
-         AND m.container_kind = 'channel'
-         AND m.deleted_at IS NULL
-       LIMIT 1`,
-      values: [input.spaceId, input.channelId, input.replyToMessageId],
-      maxRows: 1,
-    }))[0];
-    const repliedInstanceId = replied?.author_kind === "agent" &&
-      (!replied.origin_channel_id || replied.origin_channel_id === input.channelId)
-      ? String(replied.author_instance_id ?? "").trim()
-      : "";
-    if (repliedInstanceId && repliedInstanceId !== input.senderInstanceId) {
-      const target = (await transaction.query<TargetEligibilityRow>({
-        name: "message_work_target_reply_eligibility_v1",
-        text: `SELECT i.instance_id,
-            (${LIVE_ELIGIBLE_SQL}) AS is_live_eligible,
-            (${RESTING_ELIGIBLE_SQL}) AS is_resting_eligible
-          FROM data.instances i
-          JOIN data.runs r ON r.run_id = i.run_id AND r.channel_id = i.channel_id
-         WHERE i.channel_id = $1 AND i.instance_id = $2
-         LIMIT 1`,
-        values: [input.channelId, repliedInstanceId],
-        maxRows: 1,
-      }))[0];
-      if (target?.is_live_eligible === true) {
-        return { mode: "all_live", targetInstanceId: null };
-      }
-      if (target?.is_resting_eligible === true) {
-        return { mode: "resting", targetInstanceId: String(target.instance_id) };
-      }
-    }
-  }
-
-  // Priority 2 (Human and Agent senders equally): if any live peer Instance
-  // exists in this Channel (excluding self for Agent senders), wake every live
-  // peer (`all_live`) rather than gating by sender kind.
-  const excludedInstanceId = input.senderKind === "agent"
-    ? (typeof input.senderInstanceId === "string" && input.senderInstanceId.trim()
-      ? input.senderInstanceId.trim()
-      : null)
-    : null;
-  const live = (await transaction.query<CandidateRow>({
-    name: "message_work_target_live_candidate_v3",
-    text: LIVE_WORK_TARGET_CANDIDATE_SQL,
-    values: [input.channelId, excludedInstanceId],
+  const peers = await transaction.query<CandidateRow>({
+    name: "message_work_target_peer_v1",
+    text: `SELECT i.instance_id FROM data.instances i
+      JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+      WHERE i.channel_id=$1 AND ($2::text IS NULL OR i.instance_id<>$2)
+        AND ( (${LIVE_ELIGIBLE_SQL}) OR (${RESTING_ELIGIBLE_SQL}) )
+      LIMIT 1`,
+    values: [input.channelId, input.senderKind === "agent" ? input.senderInstanceId ?? null : null],
     maxRows: 1,
-  }))[0];
-  if (live?.instance_id) {
-    return { mode: "all_live", targetInstanceId: null };
-  }
-
-  // Solo Agent posts with no live peer do not wake sleeping/resting Instances
-  // unless Priority 1 explicitly replied to a resting peer.
-  if (input.senderKind === "agent") {
-    return { mode: "none", targetInstanceId: null };
-  }
-
-  // Priority 4 (Human sender, no live Instance): pick at most one resting Instance.
-  const resting = (await transaction.query<CandidateRow>({
-    name: "message_work_target_resting_candidate_v1",
-    text: `SELECT i.instance_id
-      FROM data.instances i
-      JOIN data.runs r ON r.run_id = i.run_id AND r.channel_id = i.channel_id
-     WHERE i.channel_id = $1
-       AND (${RESTING_ELIGIBLE_SQL})
-     ORDER BY i.updated_at DESC, i.channel_instance_id DESC
-     LIMIT 1`,
-    values: [input.channelId],
-    maxRows: 1,
-  }))[0];
-  if (resting?.instance_id) {
-    return { mode: "resting", targetInstanceId: String(resting.instance_id) };
-  }
-
-  return { mode: "none", targetInstanceId: null };
+  });
+  return { mode: peers.length ? "all_live" : "none", targetInstanceId: null };
 }

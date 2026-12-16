@@ -1,3 +1,4 @@
+import { wakeRestingAgentsForBlockChange } from "./unified-block-wake";
 import { PostgresPageRepository, type PagePrincipal } from "@xmatrix/db";
 import {
   addressesInstance,
@@ -10,7 +11,6 @@ import {
   addedSummonTexts,
   deliverChannelMessage,
   selectRestingWakePlanFromScope,
-  wakeEditRestingInstances,
   type EditNotifyInstanceCandidate,
   type EditRestingWakePlan,
 } from "./channel-messages";
@@ -417,7 +417,6 @@ export async function deliverPageEditToLinkedAgents(
       );
 
       let convNotified = false;
-      const convWokenIds: string[] = [];
 
       if (liveInstances.length > 0 && audience && audience.instanceOwnerUserIds.length > 0) {
         const wakeIds: string[] = [];
@@ -487,7 +486,6 @@ export async function deliverPageEditToLinkedAgents(
           if (delivery) {
             convNotified = true;
             for (const id of delivery.wokenInstanceIds) {
-              convWokenIds.push(id);
               wokenInstanceIds.add(id);
             }
           }
@@ -497,13 +495,10 @@ export async function deliverPageEditToLinkedAgents(
       // Mirror Channel edit wake semantics strictly within the allowed wake scope:
       // only wake resting (sleeping/interrupted) Agent Instance(s) for the originating Flow
       // (or on explicit `@mention`/`@all`), never waking unrelated historical linked Flows.
-      if (
-        wakePolicy.allowRestingWake &&
-        (convWokenIds.length === 0 || analysis.addedBroadcastMention || analysis.addedExactMentions.length > 0)
-      ) {
+      if (wakePolicy.allowRestingWake) {
         const restingPlan = selectPageEditRestingWakePlan(analysis, presence.instanceRecords);
         if (restingPlan.mode !== "none") {
-          const restingWokenIds = await wakeEditRestingInstances(env, {
+          const restingWokenIds = await wakeRestingAgentsForBlockChange(env, {
             channelId: conversationId,
             messageId: `page-update:${input.pageId}`,
             entityVersion: Math.max(2, input.revision),

@@ -36,7 +36,6 @@ import {
   WORKFLOW_RUN_SUBSCRIPTION_FEATURES,
   workflowRunVerdictWord,
 } from "./github-workflow-run-subscription";
-import { wakeRestingInstances } from "./registration-launch-dispatch";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import type { Env } from "./types";
 import { appCommand, findAppConnection } from "./apps";
@@ -101,55 +100,12 @@ async function readSettledCheckVerdict(read: () => Promise<GitHubCommitCheckVerd
     "GitHub could not be read; the delivery will be retried");
 }
 
-async function wakeRestingSubscribers(input: {
-  env: Env;
-  wake: typeof wakeRestingInstances;
-  channelId: string;
-  sourceMessageId: string;
-  prompt: string;
-  subscriberInstanceIds: readonly string[];
-  wokenLiveInstanceIds: readonly string[];
-  terminal: boolean;
-  alertedFailure: boolean;
-}): Promise<void> {
-  if (!input.terminal && !input.alertedFailure) return;
-  const logFailure = (error: unknown) => {
-    console.error("Resting Instance wake failed", {
-      channelId: input.channelId,
-      messageId: input.sourceMessageId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  };
-  if (input.subscriberInstanceIds.length > 0) {
-    const live = new Set(input.wokenLiveInstanceIds);
-    for (const instanceId of input.subscriberInstanceIds) {
-      if (live.has(instanceId)) continue;
-      await input.wake(input.env, {
-        commandId: `resting-wake:${input.sourceMessageId}:${instanceId}`.slice(0, 200),
-        channelId: input.channelId,
-        sourceMessageId: input.sourceMessageId,
-        targetInstanceId: instanceId,
-        prompt: input.prompt,
-      }).catch(logFailure);
-    }
-    return;
-  }
-  // Legacy relations created before subscriber instance tracking keep waking on terminal/failure events.
-  await input.wake(input.env, {
-    commandId: `resting-wake:${input.sourceMessageId}`.slice(0, 200),
-    channelId: input.channelId,
-    sourceMessageId: input.sourceMessageId,
-    prompt: input.prompt,
-  }).catch(logFailure);
-}
-
 export interface ProductGitHubWebhookDependencies {
   resolveRoutes: typeof resolveGitHubSubscriptionRoutes;
   append: typeof dispatchProductMessageAppend;
   upsertFact: typeof upsertChannelGitHubFact;
   exposure: ChannelExposureReader;
   checkVerdict: typeof githubCommitCheckVerdict;
-  wake: typeof wakeRestingInstances;
   command: typeof appCommand;
   delegated: typeof githubSpaceRepositoryDelegated;
   successor: typeof readGitHubWorkflowRunSuccessor;
@@ -176,10 +132,9 @@ async function isInvalidReplyTargetResponse(response: Response): Promise<boolean
   return payload?.code === "invalid_reply_target";
 }
 
-async function appendGitHubMessageAndWake(input: {
+async function appendGitHubMessage(input: {
   env: Env;
   append: ProductGitHubWebhookDependencies["append"];
-  wake: ProductGitHubWebhookDependencies["wake"];
   channelId: string;
   messageId: string;
   commandId: string;
@@ -211,30 +166,12 @@ async function appendGitHubMessageAndWake(input: {
       ...(Object.keys(restResidual).length > 0 ? { residual: restResidual } : {}),
     });
   }
-  if (!response.ok) return 0;
-  const payload = typeof response.clone === "function"
-    ? await response.clone().json().catch(() => undefined) as { mode?: unknown } | undefined
-    : undefined;
-  if (payload?.mode === "unchanged") return 1;
-  await input.wake(input.env, {
-    commandId: `resting-wake:${input.messageId}`.slice(0, 200),
-    channelId: input.channelId,
-    sourceMessageId: input.messageId,
-    prompt: input.body,
-  }).catch((error: unknown) => {
-    console.error("Resting Instance wake failed", {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
-  return 1;
+  return response.ok ? 1 : 0;
 }
 
-async function notifyFailureAlertAndWakeSubscribers(input: {
+async function notifyFailureAlert(input: {
   env: Env;
   append: ProductGitHubWebhookDependencies["append"];
-  wake: ProductGitHubWebhookDependencies["wake"];
   channelId: string;
   principal: { kind: "user"; id: string };
   blockMessageId: string;
@@ -242,15 +179,12 @@ async function notifyFailureAlertAndWakeSubscribers(input: {
   subscribers: string[];
   outcome: {
     body: string;
-    terminal?: boolean;
     shouldAlertFailure?: boolean;
     failureAlertBody?: string;
   };
-  wokenLiveInstanceIds: string[];
 }): Promise<void> {
-  let alertMessageId: string | undefined;
   if (input.outcome.shouldAlertFailure && input.outcome.failureAlertBody) {
-    alertMessageId = `app:github:alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
+    const alertMessageId = `app:github:alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
     const alertCard = legacyConnectorEventCard("app:github", input.outcome.failureAlertBody)
       ?? genericConnectorEventCard({
         providerId: "github",
@@ -287,17 +221,6 @@ async function notifyFailureAlertAndWakeSubscribers(input: {
       });
     }
   }
-  await wakeRestingSubscribers({
-    env: input.env,
-    wake: input.wake,
-    channelId: input.channelId,
-    sourceMessageId: alertMessageId ?? input.blockMessageId,
-    prompt: input.outcome.failureAlertBody ?? input.outcome.body,
-    subscriberInstanceIds: input.subscribers,
-    wokenLiveInstanceIds: input.wokenLiveInstanceIds,
-    terminal: Boolean(input.outcome.terminal),
-    alertedFailure: Boolean(alertMessageId),
-  });
 }
 
 function upsertPullRequestStatusBlock(input: {
@@ -353,7 +276,6 @@ export async function dispatchProductGitHubWebhook(input: {
   const upsertFact = dependencies.upsertFact ?? upsertChannelGitHubFact;
   const exposure = dependencies.exposure ?? channelExposureReader(input.env);
   const checkVerdict = dependencies.checkVerdict ?? githubCommitCheckVerdict;
-  const wake = dependencies.wake ?? wakeRestingInstances;
   const command = dependencies.command ?? appCommand;
   const delegatedTo = dependencies.delegated ?? githubSpaceRepositoryDelegated;
   const successorOf = dependencies.successor ?? readGitHubWorkflowRunSuccessor;
@@ -491,17 +413,15 @@ export async function dispatchProductGitHubWebhook(input: {
               };
             },
           });
-          await notifyFailureAlertAndWakeSubscribers({
+          await notifyFailureAlert({
             env: input.env,
             append,
-            wake,
             channelId: route.channelId,
             principal,
             blockMessageId,
             alertKey: `run:${ctx.runId}:a${ctx.attempt}`,
             subscribers,
             outcome: upsertResult.outcome,
-            wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
           });
           return 1;
         } finally {
@@ -524,10 +444,9 @@ export async function dispatchProductGitHubWebhook(input: {
           githubDeliveryExcepted(input.payload, githubSubscriptionExceptions(route.features))) return 0;
 
       const appendDelivery = (body: string, residual?: Record<string, unknown>) =>
-        appendGitHubMessageAndWake({
+        appendGitHubMessage({
           env: input.env,
           append,
-          wake,
           channelId: route.channelId,
           messageId: `app:github:${input.delivery}:${route.channelId}`.slice(0, 200),
           commandId: `product:github-webhook:${input.delivery}:${route.channelId}`.slice(0, 200),
@@ -549,10 +468,9 @@ export async function dispatchProductGitHubWebhook(input: {
           } : {}),
         };
         if (repositoryEvent.factKey) {
-          return appendGitHubMessageAndWake({
+          return appendGitHubMessage({
             env: input.env,
             append,
-            wake,
             channelId: route.channelId,
             messageId: connectorFactMessageId("github", repositoryEvent.factKey, route.channelId),
             commandId: `product:github-webhook:${input.delivery}:${route.channelId}`.slice(0, 200),
@@ -595,18 +513,6 @@ export async function dispatchProductGitHubWebhook(input: {
         update,
         ...options,
       });
-      const wakePrBlockSubscribers = (upsertResult: Awaited<ReturnType<typeof upsertPr>>) =>
-        wakeRestingSubscribers({
-          env: input.env,
-          wake,
-          channelId: route.channelId,
-          sourceMessageId: blockMessageId,
-          prompt: upsertResult.outcome.body,
-          subscriberInstanceIds: subscribers,
-          wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
-          terminal: true,
-          alertedFailure: false,
-        });
       /* A closed pull request ends its subscription, said or not. */
       const end = closed
         ? () => command(input.env, "remove-relation", {
@@ -654,17 +560,15 @@ export async function dispatchProductGitHubWebhook(input: {
             },
             { subscriberInstanceIds: subscribers },
           );
-          await notifyFailureAlertAndWakeSubscribers({
+          await notifyFailureAlert({
             env: input.env,
             append,
-            wake,
             channelId: route.channelId,
             principal,
             blockMessageId,
             alertKey: `ci:${sha7}:${number!}`,
             subscribers,
             outcome: upsertResult.outcome,
-            wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
           });
           return 1;
         }
@@ -675,7 +579,7 @@ export async function dispatchProductGitHubWebhook(input: {
           const actorRaw = text(record(input.payload.sender).login);
           const actor = actorRaw && !actorRaw.endsWith("[bot]") ? actorRaw : undefined;
           const mergeCommitSha = text(subject.merge_commit_sha) || undefined;
-          const upsertResult = await upsertPr(
+          await upsertPr(
             `product:github-pr:closed:${number!}:${input.delivery}:${route.channelId}`,
             {
               ...prBase,
@@ -686,23 +590,17 @@ export async function dispatchProductGitHubWebhook(input: {
             },
             { subscriberInstanceIds: own ? [] : subscribers, allowTerminal: !own },
           );
-          if (!own) {
-            await wakePrBlockSubscribers(upsertResult);
-          }
           return 1;
         }
 
         // 4. Reviews, inline comments & thread resolution: maintain structured pending reviews
         // directly on the PR fact block in place, waking only explicit subscribers on blocking/approval transitions.
         if (pendingReviewUpdate) {
-          const upsertResult = await upsertPr(
+          await upsertPr(
             `product:github-pr:review:${number!}:${input.delivery}:${route.channelId}`,
             { ...prBase, ...pendingReviewUpdate },
             { subscriberInstanceIds: subscribers },
           );
-          if (upsertResult.outcome.terminal) {
-            await wakePrBlockSubscribers(upsertResult);
-          }
         }
         const said = githubPullRequestEventMessage({
           event: input.event, payload: input.payload, repository, number: number!,

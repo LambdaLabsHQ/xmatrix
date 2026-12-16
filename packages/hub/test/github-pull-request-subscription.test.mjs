@@ -128,9 +128,7 @@ test("every said event carries its fact; a review or comment keeps its words", (
 function harness({ routes, verdict = { state: "passed", failed: [], settledAt: "2026-10-08T22:00:00Z" },
   features = ["pulls", "comments", "reviews", "checks"], repositoryFeatures = ["commits"],
   delegatedSpaces = ["space-1"] } = {}) {
-  const appended = [];
-  const { blocks, upserted, upsertFact } = createInMemoryGitHubFactStore();
-  const woken = [];
+  const { blocks, upserted, upsertFact, appended, woken, append } = createInMemoryGitHubFactStore();
   const commands = [];
   const verdicts = [];
   const delegations = [];
@@ -145,16 +143,12 @@ function harness({ routes, verdict = { state: "passed", failed: [], settledAt: "
       resolveRoutes: async (_env, installationId, sourceRefs, feature) => routes.filter((route) =>
         installationId === "42" && sourceRefs.includes(route.sourceRef) &&
         (route.sourceKind === "issue" ? features : repositoryFeatures).includes(feature)),
-      append: async (_env, channelId, input) => {
-        appended.push({ channelId, ...input });
-        return { ok: true };
-      },
+      append,
       upsertFact,
       checkVerdict: async (...args) => {
         verdicts.push(args.slice(1));
         return verdict;
       },
-      wake: async (_env, input) => { woken.push(input); },
       command: async (_env, kind, input) => { commands.push({ kind, input }); },
     },
   };

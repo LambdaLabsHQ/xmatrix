@@ -469,7 +469,7 @@ export function addressedRestingWakeRejections(
 /** Prepares the wake of every resting Instance in a Channel; the Channel's
  * coordinator carries the prepared wakes from there. */
 export async function wakeRestingInstances(env: Env, input: {
-  commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt: string; wakeKey?: string;
+  commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt: string; sourceEntityVersion?: number;
   actorUserId?: string;
 }) {
   const placement = runtimePlacement(env);
@@ -550,7 +550,8 @@ export async function wakeInstancesAwaitingMachine(env: Env, scope: { ownerUserI
     const prompt = await newest(env, item);
     if (!prompt) return;
     await wake(env, { commandId: `machine-wake:${prompt.messageId}:${item.instanceId}`.slice(0, 200),
-      channelId: item.channelId, sourceMessageId: prompt.messageId, targetInstanceId: item.instanceId, prompt: prompt.body });
+      channelId: item.channelId, sourceMessageId: prompt.messageId, targetInstanceId: item.instanceId,
+      ...(prompt.entityVersion ? { sourceEntityVersion: prompt.entityVersion } : {}), prompt: prompt.body });
   }));
   const failed = woken.find((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failed) throw failed.reason;
@@ -563,8 +564,17 @@ async function newestMessageFor(env: Env, input: { channelId: string; instanceId
   const { database, directory } = runtimePlacement(env);
   const commandId = `machine-wake-prompt:${input.instanceId}`.slice(0, 200);
   const { placement } = await channelLaunchRepository({ database, directory, commandId, channelId: input.channelId });
-  const page = await new PostgresMessageRepository(database).history({ requestId: commandId, spaceId: placement.spaceId,
-    principal: { kind: "user", id: input.ownerUserId }, channelId: input.channelId, limit: 20 });
+  const repository = new PostgresMessageRepository(database);
+  const scope = { requestId: commandId, spaceId: placement.spaceId,
+    principal: { kind: "user" as const, id: input.ownerUserId }, channelId: input.channelId };
+  // An edited subscription block keeps its original sequence, potentially
+  // far behind the most recent conversation.
+  if (input.awaitingMessageId) {
+    const awaited = await repository.history({ ...scope, messageId: input.awaitingMessageId, limit: 1 });
+    const prompt = machineWakePrompt(awaited.messages, input);
+    if (prompt) return prompt;
+  }
+  const page = await repository.history({ ...scope, limit: 20 });
   return machineWakePrompt(page.messages, input);
 }
 
@@ -577,11 +587,14 @@ async function newestMessageFor(env: Env, input: { channelId: string; instanceId
  * the Instance wrote; xMatrix's own notices under a person's name wake nobody.
  */
 export function machineWakePrompt(rows: readonly Record<string, unknown>[],
-  input: { instanceId: string; awaitingMessageId?: string }): { messageId: string; body: string } | undefined {
-  const prompt = (candidates: readonly Record<string, unknown>[]) => candidates.map(postgresProductMessage)
+  input: { instanceId: string; awaitingMessageId?: string }): { messageId: string; body: string; entityVersion?: number } | undefined {
+  const prompt = (candidates: readonly Record<string, unknown>[]) => candidates
+    .map(row => ({ messageId: row.messageId, sequence: row.sequence, entityVersion: row.entityVersion,
+      body: postgresProductMessage(row).body }))
     .filter(message => typeof message.messageId === "string" && typeof message.body === "string" && message.body)
     .sort((a, b) => Number(b.sequence) - Number(a.sequence))
-    .map(message => ({ messageId: message.messageId as string, body: message.body as string }))[0];
+    .map(message => ({ messageId: message.messageId as string, body: message.body as string,
+      ...(Number(message.entityVersion) > 1 ? { entityVersion: Number(message.entityVersion) } : {}) }))[0];
   const live = rows.filter(row => !row.recalledAt && !row.deletedAt);
   const awaited = input.awaitingMessageId
     ? prompt(live.filter(row => row.messageId === input.awaitingMessageId)) : undefined;
@@ -849,7 +862,7 @@ export async function executeRegistrationRebornPrepare(input: {
  * message through its own reborn (docs/instance-sleep.md §3). */
 export async function executeRestingInstanceWake(input: {
   env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase; commandId: string;
-  channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; wakeKey?: string;
+  channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; sourceEntityVersion?: number;
 }) {
   return (await placedRebornRepository(input, "reborn")).wakeResting(input);
 }

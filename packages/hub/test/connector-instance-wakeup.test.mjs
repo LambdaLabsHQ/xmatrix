@@ -11,12 +11,14 @@ import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 test("committed Connector messages wake their recipients, without interpreting provider commands", async () => {
   const wakes = [], deliveries = [], aboutSchedules = [];
   let rejected = false;
+  const blockWake = await loadCommonJsSourceModule(new URL("../src/unified-block-wake.ts", import.meta.url),
+    () => ({ wakeRestingInstances: async (_env, input) => { wakes.push(input); } }));
   const append = await loadCommonJsSourceModule(new URL("../src/product-message-append.ts", import.meta.url), name => ({
     "@xmatrix/protocol": protocol,
     "./channel-about-schedule": { scheduleChannelAbout: async (_env, input) => { aboutSchedules.push(input); } },
     "./connector-message-delivery": connectorDelivery,
     "./message-sender-presentation": { productMessageSenderPresentation: snapshot => snapshot },
-    "./registration-launch-dispatch": { wakeRestingInstances: async (_env, input) => { wakes.push(input); } },
+    "./unified-block-wake": blockWake,
     "./channel-messages": {
       appendChannelMessage: async (_env, _channel, command) => ({ sequence: 7,
         senderSnapshot: { kind: command.appAuthorId ? "app" : "system", identityId: command.appAuthorId } }),
@@ -29,7 +31,7 @@ test("committed Connector messages wake their recipients, without interpreting p
   const command = { commandId: "receipt", messageId: "receipt", appAuthorId: "github", body: "@auto /stop all",
     residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixConnectorRequesterInstanceId: "instance" } } };
   await append.dispatchProductMessageAppend({}, "channel", command);
-  assert.deepEqual(wakes, [{ commandId: "connector-wake:receipt", channelId: "channel", sourceMessageId: "receipt",
+  assert.deepEqual(wakes, [{ commandId: "block-wake:v1:receipt:instance", sourceEntityVersion: 1, channelId: "channel", sourceMessageId: "receipt",
     prompt: command.body, targetInstanceId: "instance" }]);
   await append.dispatchProductMessageAppend({}, "channel", { ...command, messageId: "event", residual: {} });
   assert.equal(wakes[1].targetInstanceId, undefined, "subscribed events wake existing Channel Instances");
@@ -90,4 +92,23 @@ test("post-commit returns retired control refusal notices to the sender without 
   assert.deepEqual((await send("@deepseek:45789d7f:3:reborn")).refusals, [protocol.RETIRED_AGENT_CONTROL_NOTICE]);
   assert.equal(notices.length, 2);
   assert.deepEqual((await send("plain text")).refusals, []);
+});
+
+test("the all_live work stamp reaches sleeping peers even when a live peer exists", async () => {
+  const wakes = [];
+  const postCommit = await loadPostCommitModule(name => {
+    if (name === "./registration-launch-dispatch") return {
+      wakeRestingInstances: async (_env, input) => { wakes.push(input); },
+      dispatchRegistrationLaunchesAfterMessage: async () => false,
+    };
+    if (name === "./connectors/registry") return { connectorForCommand: () => undefined };
+    if (name === "./postgres-observability") return { recordAgentLaunchStage: () => {} };
+    return {};
+  });
+  for (const mode of ["all_live", "none"]) {
+    await postCommit.dispatchProductMessagePostCommit({ env: {}, channelId: "channel",
+      messageId: mode, body: "review this change", senderKind: "agent", senderId: "registration",
+      actorUserId: "owner", workTarget: { mode, targetInstanceId: null } });
+  }
+  assert.deepEqual(wakes.map(wake => [wake.sourceMessageId, wake.targetInstanceId]), [["all_live", undefined]]);
 });

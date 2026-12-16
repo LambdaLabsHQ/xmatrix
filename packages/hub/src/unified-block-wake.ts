@@ -1,82 +1,55 @@
-/**
- * Unified resting-Agent wake helper for persisted block updates (`upsertChannelAppFact`,
- * live source blocks, and app fact transitions).
- *
- * Single evaluation rule: live Agents are woken via `deliverChannelMessage` first;
- * any target that was not awake online (either explicit subscribers or, when no
- * subscriber list is scoped, the Channel's resting resident Agents whenever zero
- * live instances woke) is automatically resumed through `wakeRestingInstances`.
- */
 import { wakeRestingInstances } from "./registration-launch-dispatch";
 import type { Env } from "./types";
 
-export interface UnifiedBlockRestingWakeInput {
-  readonly channelId: string;
-  readonly messageId: string;
-  readonly commandId: string;
-  readonly wakeKey: string;
-  readonly prompt: string;
-  readonly subscriberInstanceIds?: readonly string[];
-  readonly wokenLiveInstanceIds: readonly string[];
+/** One work audience for a committed block, independent of process state.
+ * The runtime delivers the row itself to all connected readers. */
+export type BlockWorkAudience =
+  | { mode: "none" }
+  | { mode: "all" }
+  | { mode: "targets"; instanceIds: readonly string[] };
+
+export function blockWorkFields(audience: BlockWorkAudience) {
+  if (audience.mode === "all") return { wakeAllLiveAgents: true };
+  return { wakeSubscriberInstanceIds: audience.mode === "targets" ? audience.instanceIds : [] };
 }
 
+/** PostgreSQL selects only eligible sleeping/interrupted Instances. A live
+ * receipt from one peer says nothing about the others in the same Channel. */
 export async function wakeRestingAgentsForBlockChange(
   env: Env,
-  input: UnifiedBlockRestingWakeInput,
-  wakeResting: typeof wakeRestingInstances = wakeRestingInstances,
+  input: {
+    channelId: string;
+    messageId: string;
+    entityVersion: number;
+    body: string;
+    actorUserId?: string;
+    plan: BlockWorkAudience;
+    wokenLiveInstanceIds?: readonly string[];
+  },
 ): Promise<string[]> {
-  const wokenLive = new Set(input.wokenLiveInstanceIds);
-  const subscribers = (input.subscriberInstanceIds ?? [])
-    .map((id) => id.trim())
-    .filter((id) => id.length > 0);
-  const wokenResting: string[] = [];
-
-  if (subscribers.length > 0) {
-    const missing = [...new Set(subscribers)].filter((id) => !wokenLive.has(id));
-    for (const targetInstanceId of missing) {
-      const resumed = await wakeResting(env, {
-        commandId: `block-wake:${input.commandId}:${targetInstanceId}`.slice(0, 200),
-        channelId: input.channelId,
-        sourceMessageId: input.messageId,
-        targetInstanceId,
-        wakeKey: `${input.wakeKey}:${targetInstanceId}`.slice(0, 160),
-        prompt: input.prompt,
-      }).catch((error: unknown) => {
-        console.warn("Unified block resting wake failed for subscriber", {
-          channelId: input.channelId,
-          messageId: input.messageId,
-          targetInstanceId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return undefined;
+  if (input.plan.mode === "none") return [];
+  const { channelId, messageId, entityVersion, actorUserId } = input;
+  const live = new Set(input.wokenLiveInstanceIds);
+  const targets = input.plan.mode === "all" ? [undefined]
+    : [...new Set(input.plan.instanceIds)].filter(id => id.trim() && !live.has(id));
+  const woken = new Set<string>();
+  for (const targetInstanceId of targets) {
+    const resumed = await wakeRestingInstances(env, {
+      commandId: `block-wake:v${entityVersion}:${messageId}:${targetInstanceId ?? "all"}`.slice(0, 200),
+      channelId,
+      sourceMessageId: messageId,
+      sourceEntityVersion: entityVersion,
+      ...(targetInstanceId ? { targetInstanceId } : {}),
+      ...(actorUserId ? { actorUserId } : {}),
+      prompt: input.body,
+    }).catch((error: unknown) => {
+      console.warn("Block delivery to resting Instances failed", {
+        channelId, messageId, entityVersion, targetInstanceId,
+        error: error instanceof Error ? error.name : "unknown",
       });
-      for (const entry of resumed?.woken ?? []) {
-        if (!wokenResting.includes(entry.instanceId)) wokenResting.push(entry.instanceId);
-      }
-    }
-    return wokenResting;
-  }
-
-  if (wokenLive.size > 0) {
-    return wokenResting;
-  }
-
-  const resumed = await wakeResting(env, {
-    commandId: `block-wake:${input.commandId}`.slice(0, 200),
-    channelId: input.channelId,
-    sourceMessageId: input.messageId,
-    wakeKey: input.wakeKey.slice(0, 160),
-    prompt: input.prompt,
-  }).catch((error: unknown) => {
-    console.warn("Unified block resting wake failed", {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      error: error instanceof Error ? error.message : String(error),
+      return undefined;
     });
-    return undefined;
-  });
-  for (const entry of resumed?.woken ?? []) {
-    if (!wokenResting.includes(entry.instanceId)) wokenResting.push(entry.instanceId);
+    for (const { instanceId } of resumed?.woken ?? []) woken.add(instanceId);
   }
-  return wokenResting;
+  return [...woken];
 }

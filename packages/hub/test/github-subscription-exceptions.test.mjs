@@ -58,7 +58,6 @@ test("a repository subscription with an exception skips that account's pull requ
       exposure: { channel: async () => ({ id: "channel-1", spaceId: "space-1", mode: "open" }), openParticipation: async () => true },
       resolveRoutes: async () => [route],
       delegated: async () => true,
-      wake: async () => {},
       append: async (_env, channelId, message) => { appended.push({ channelId, body: message.body }); return { ok: true }; },
     });
     assert.equal(result.delivered, expected, author);

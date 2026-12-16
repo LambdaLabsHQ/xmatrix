@@ -836,15 +836,15 @@ test("selectEditRestingWakePlan mirrors send-message resting wake rules on Human
       { body: "Please check the latest build", from: { kind: "agent", instanceId: "inst-new" } },
       restingOnly,
     ),
-    { mode: "targets", instanceIds: ["inst-new", "inst-old"], wakeAllTargets: false },
-    "unmentioned edit in a fully resting channel orders eligible resting candidates newest-first and wakes at most one",
+    { mode: "all" },
+    "unmentioned edits reach all resting peers",
   );
   assert.deepEqual(
     selectEditRestingWakePlan(
       { body: "Please check @claude:1", from: { kind: "agent", instanceId: "inst-new" } },
       restingOnly,
     ),
-    { mode: "targets", instanceIds: ["inst-old"], wakeAllTargets: true },
+    { mode: "targets", instanceIds: ["inst-old"] },
     "explicit @name:N wakes that exact resting instance",
   );
   assert.deepEqual(
@@ -865,15 +865,15 @@ test("selectEditRestingWakePlan mirrors send-message resting wake rules on Human
       { body: "Unmentioned follow-up", from: { kind: "agent", instanceId: "inst-live" } },
       mixed,
     ),
-    { mode: "none" },
-    "when a live instance exists, unmentioned edits do not wake resting peers",
+    { mode: "all" },
+    "a live instance does not suppress sleeping peers",
   );
   assert.deepEqual(
     selectEditRestingWakePlan(
       { body: "Hey @claude:1 wake up", from: { kind: "user", userId: "user-daniel" } },
       mixed,
     ),
-    { mode: "targets", instanceIds: ["inst-old"], wakeAllTargets: true },
+    { mode: "targets", instanceIds: ["inst-old"] },
     "explicit @name:N still wakes that resting instance even when another peer is live",
   );
   assert.deepEqual(
@@ -899,7 +899,7 @@ test("selectEditRestingWakePlan mirrors send-message resting wake rules on Human
       restingOnly,
       { hasNewInstanceSummon: true },
     ),
-    { mode: "targets", instanceIds: ["inst-old"], wakeAllTargets: true },
+    { mode: "targets", instanceIds: ["inst-old"] },
     "explicit resting @name:N still wakes alongside a newly introduced summon",
   );
   assert.deepEqual(
@@ -927,8 +927,8 @@ test("selectEditRestingWakePlan mirrors send-message resting wake rules on Human
       restingOnly,
       { previousBody: "Earlier note mentioned @claude:1." },
     ),
-    { mode: "targets", instanceIds: ["inst-new", "inst-old"], wakeAllTargets: false },
-    "prose edit on an Agent block containing a stale @peer:N wakes the newest resting candidate rather than being hijacked by the old mention",
+    { mode: "all" },
+    "prose edit on an Agent block containing a stale @peer:N reaches all peers",
   );
 });
 

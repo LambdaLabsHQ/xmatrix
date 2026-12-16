@@ -1,3 +1,4 @@
+import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getAppConnectorProvider, githubRepositoryDelegated } from "../src/app-connectors.ts";
@@ -124,7 +125,7 @@ test("code scanning remains restricted content even when the repository is publi
     const harness = webhookHarness(exposure);
     const payload = { ...pushPayload({ private: false, visibility: "public" }), action: "created", alert: { number: 97 } };
     const result = await dispatchProductGitHubWebhook({ env: {}, event: "code_scanning_alert", delivery: "alert-97",
-      payload }, { ...harness.dependencies, wake: async () => {} });
+      payload }, harness.dependencies);
     assert.equal(result.delivered, expected);
     assert.equal(harness.appended.length, expected);
   }
@@ -156,13 +157,13 @@ test("code scanning delivery requires its own installation's current read grant,
     });
     try {
       const harness = webhookHarness(reader({ mode: "closed" }));
-      const wakes = [];
+      const store = createInMemoryGitHubFactStore();
       const result = await dispatchProductGitHubWebhook({ env, event,
         delivery: `grant-${index}`, payload }, { ...harness.dependencies, delegated: githubSpaceRepositoryDelegated,
-        wake: async (_env, input) => { wakes.push(input); } });
+        append: store.append });
       assert.equal(result.delivered, expected, `${event}, permission=${permission}`);
-      assert.equal(harness.appended.length, expected);
-      assert.equal(wakes.length, expected);
+      assert.equal(store.appended.length, expected);
+      assert.equal(store.woken.length, expected);
     } finally { github.restore(); }
   }
 });

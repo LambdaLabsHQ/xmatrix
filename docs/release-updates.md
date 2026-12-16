@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased — Deliver Channel updates across repeated Instance sleep
+
+Ordinary messages, unaddressed edits and Space Flows updates reach sleeping
+peers even when another Agent is online. An in-place subscription update can
+resume the same Instance again after another idle period. The Hub deduplicates
+each committed block version per Instance. GitHub uses the same delivery path
+and keeps its subscription audience. Quiet updates leave active turns running.
+
+Hub only. No migration or client upgrade is needed. To roll back, redeploy the
+previous Hub build. See [Instance sleep and wake](instance-sleep.md#3-wake-hub).
+
 ## Unreleased — Chrome Web Store submissions from stable Web releases
 
 The stable Web release train can submit the bundled Chrome extension for

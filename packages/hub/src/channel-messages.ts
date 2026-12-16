@@ -25,10 +25,9 @@ import {
 } from "@xmatrix/protocol";
 import {
   dispatchRegistrationLaunchesAfterMessage,
-  wakeRestingInstances,
   type MessageLaunchRejection,
 } from "./registration-launch-dispatch";
-import { wakeRestingAgentsForBlockChange } from "./unified-block-wake";
+import { blockWorkFields, wakeRestingAgentsForBlockChange, type BlockWorkAudience } from "./unified-block-wake";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
@@ -239,12 +238,6 @@ function editNotifyTimestampMs(value?: string): number {
   return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
 
-function editNotifyTimestampMsDesc(value?: string): number {
-  if (typeof value !== "string" || !value) return Number.NEGATIVE_INFINITY;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-}
-
 function compareEditNotifyInstanceId(a: string, b: string): number {
   const numA = Number(a);
   const numB = Number(b);
@@ -320,10 +313,7 @@ export function selectEditNotifyInstanceIds(
   return Array.from(new Set(live.map((record) => record.id)));
 }
 
-export type EditRestingWakePlan =
-  | { mode: "none" }
-  | { mode: "all" }
-  | { mode: "targets"; instanceIds: string[]; wakeAllTargets: boolean };
+export type EditRestingWakePlan = BlockWorkAudience;
 
 export interface CommittedEditPostCommit {
   channelId: string;
@@ -351,21 +341,8 @@ export function committedEditCursorSpan(
   return committedEditCursorSpans.get(receipt);
 }
 
-/**
- * Decides which resting (sleeping/interrupted) Agent Instances should wake on a
- * Human's committed edit, mirroring the
- * `send-message` resting-wake rules:
- * 1. Operational `@all` broadcast wakes all resting Instances;
- * 2. Explicit `@name:N` addressing resting Instance(s) wakes those exact targets;
- * 3. Explicit `@name:N` addressing a live or unknown Instance wakes no resting peer;
- * 4. Newly introduced `@harness`/`@auto` summons launch instead of waking resting peers;
- * 5. When any live Instance is already in the Channel, unmentioned edits wake live peers only;
- * 6. Otherwise (no live Instances in the Channel), return resting candidates ordered newest-first
- *    so at most one available resting Instance wakes (falling through only on quota exhaustion).
- */
-/**
- * Shared resting-instance wake planner for both Channel edits and Page/Memory edits.
- */
+/** Channel and embedded Page edits share the same addressing rules.
+ * A live peer never suppresses delivery to a sleeping peer. */
 export function selectRestingWakePlanFromScope(
   instanceRecords: readonly EditNotifyInstanceCandidate[],
   scope: {
@@ -375,39 +352,10 @@ export function selectRestingWakePlanFromScope(
     readonly matchesRecord: (record: EditNotifyInstanceCandidate) => boolean;
   },
 ): EditRestingWakePlan {
-  const live = instanceRecords.filter(
-    (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
-  );
-  const resting = instanceRecords.filter(
-    (record) => record.status === "offline" && (record.rest === "sleeping" || record.rest === "interrupted"),
-  );
-  if (scope.hasBroadcast) {
-    return resting.length > 0 || instanceRecords.length === 0 ? { mode: "all" } : { mode: "none" };
-  }
-  const mentionedResting = Array.from(
-    new Set(resting.filter((record) => scope.matchesRecord(record)).map((record) => record.id)),
-  );
-  if (mentionedResting.length > 0) {
-    return { mode: "targets", instanceIds: mentionedResting, wakeAllTargets: true };
-  }
-  if (scope.hasExact || live.some((record) => scope.matchesRecord(record))) {
-    return { mode: "none" };
-  }
-  if (scope.hasNewInstanceSummon || live.length > 0 || resting.length === 0) {
-    return { mode: "none" };
-  }
-  const orderedResting = [...resting].sort((a, b) => {
-    const seenDiff = editNotifyTimestampMsDesc(b.lastSeenAt) - editNotifyTimestampMsDesc(a.lastSeenAt);
-    if (seenDiff !== 0) return seenDiff;
-    const ordinalDiff = compareEditNotifyInstanceId(b.channelInstanceId ?? "", a.channelInstanceId ?? "");
-    if (ordinalDiff !== 0) return ordinalDiff;
-    return a.id.localeCompare(b.id);
-  });
-  return {
-    mode: "targets",
-    instanceIds: Array.from(new Set(orderedResting.map((record) => record.id))),
-    wakeAllTargets: false,
-  };
+  if (scope.hasBroadcast || (!scope.hasExact && !scope.hasNewInstanceSummon)) return { mode: "all" };
+  const instanceIds = instanceRecords.filter(record => record.status === "offline" &&
+    (record.rest === "sleeping" || record.rest === "interrupted") && scope.matchesRecord(record)).map(record => record.id);
+  return instanceIds.length ? { mode: "targets", instanceIds } : { mode: "none" };
 }
 
 export function selectEditRestingWakePlan(
@@ -436,57 +384,6 @@ export function selectEditRestingWakePlan(
     hasNewInstanceSummon: Boolean(options?.hasNewInstanceSummon),
     matchesRecord: (record) => instanceMatchesEditScope(scope.body, record),
   });
-}
-
-export async function wakeEditRestingInstances(
-  env: Env,
-  input: {
-    channelId: string;
-    messageId: string;
-    entityVersion: number;
-    body: string;
-    actorUserId?: string;
-    plan: EditRestingWakePlan;
-  },
-): Promise<string[]> {
-  if (input.plan.mode === "none") return [];
-  const wakeKey = `${input.messageId}:v${input.entityVersion}`;
-  const woken: string[] = [];
-  const runWake = async (targetInstanceId?: string) => {
-    const res = await wakeRestingInstances(env, {
-      commandId: (targetInstanceId ? `edit-resting-wake:${wakeKey}:${targetInstanceId}` : `edit-resting-wake:${wakeKey}`).slice(0, 200),
-      channelId: input.channelId,
-      sourceMessageId: input.messageId,
-      ...(targetInstanceId ? { targetInstanceId } : {}),
-      ...(input.actorUserId ? { actorUserId: input.actorUserId } : {}),
-      prompt: input.body,
-      wakeKey,
-    }).catch((error: unknown) => {
-      console.warn("Edit message resting wake failed", {
-        channelId: input.channelId,
-        messageId: input.messageId,
-        ...(targetInstanceId ? { targetInstanceId } : {}),
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return undefined;
-    });
-    for (const entry of res?.woken ?? []) woken.push(entry.instanceId);
-    return res;
-  };
-  if (input.plan.mode === "all") {
-    await runWake();
-    return woken;
-  }
-  for (const targetInstanceId of input.plan.instanceIds) {
-    const res = await runWake(targetInstanceId);
-    if (!input.plan.wakeAllTargets) {
-      if ((res?.woken?.length ?? 0) > 0) break;
-      const onlyQuotaExhausted = (res?.refused?.length ?? 0) > 0
-        && res!.refused.every((item) => item.code === "registration_quota_exhausted");
-      if (!onlyQuotaExhausted) break;
-    }
-  }
-  return woken;
 }
 
 async function resolveEditPresence(
@@ -678,28 +575,17 @@ export async function channelMessageCommand(
         return presencePromise;
       };
       const postWakeTasks: Promise<unknown>[] = [];
-      if (editMentionScope && actorUserId && typeof edited.messageId === "string") {
-        const editedMessageId = edited.messageId;
-        const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
-        postWakeTasks.push((async () => {
-          const resolvedPresence = wokenInstanceIds.length === 0 || Boolean(editMentionScope?.hasBroadcast)
-            ? await ensurePresence()
-            : presence;
-          const restingPlan = resolvedPresence
-            ? selectEditRestingWakePlan(edited, resolvedPresence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
-            : { mode: "none" as const };
-          const restingWokenIds = await wakeEditRestingInstances(env, {
-            channelId,
-            messageId: editedMessageId,
-            entityVersion,
-            body: editedBody,
-            actorUserId,
-            plan: restingPlan,
-          });
-          for (const id of restingWokenIds) {
-            if (!wokenInstanceIds.includes(id)) wokenInstanceIds.push(id);
-          }
-        })());
+      if (editMentionScope && typeof edited.messageId === "string") {
+        const plan = selectEditRestingWakePlan(edited, presence?.instanceRecords ?? [], { hasNewInstanceSummon, previousBody: prevBody });
+        postWakeTasks.push(wakeRestingAgentsForBlockChange(env, {
+          channelId,
+          messageId: edited.messageId,
+          entityVersion: Number(edited.entityVersion),
+          body: editedBody,
+          actorUserId,
+          plan,
+          wokenLiveInstanceIds: wokenInstanceIds,
+        }).then(ids => { wokenInstanceIds.push(...ids); }));
       }
       // Only newly added summon texts may stage a launch. `invocationSelections`
       // alone still wakes peers via hasNewInstanceSummon, but re-dispatching every
@@ -949,12 +835,19 @@ export async function applyChannelDocumentPatchBatch(
       const targets = routing?.hasExact && !routing.hasBroadcast && presence
         ? selectEditNotifyInstanceIds(message, presence.instanceRecords, { previousBody: String(message.previousBody) })
         : [];
-      await broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
+      const delivered = await broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
         wakeAllLiveAgents: Boolean(routing && (routing.hasBroadcast || !routing.hasExact)),
         ...(routing?.hasBroadcast ? {} : { attentionTargetInstanceIds: targets }),
         ...(idx === updates.length - 1 ? { contentAuthority: contentAuthorityFromReceipt(receipt) } : {}),
         ...(precomputedRouting ? { precomputedRouting } : {}),
       });
+      if (routing && typeof message.messageId === "string" && typeof message.body === "string") {
+        await wakeRestingAgentsForBlockChange(env, {
+          channelId, messageId: message.messageId, entityVersion: Number(message.entityVersion), body: message.body,
+          plan: selectEditRestingWakePlan(message, presence?.instanceRecords ?? [], { previousBody: String(message.previousBody) }),
+          wokenLiveInstanceIds: delivered,
+        });
+      }
     }
     const actorUserId = input.principal.kind === "user" ? input.principal.id : undefined;
     const postTasks: Promise<unknown>[] = [];
@@ -1254,9 +1147,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     subscriberInstanceIds?: readonly string[];
     includeActivityProvenance?: boolean;
     scheduleAbout?: boolean;
-    /** Wake resting Agents automatically when `outcome.terminal` fires (default: `true`). */
-    wakeResting?: boolean;
-    /** Optional prompt text used when resuming resting Agents (defaults to `outcome.body`). */
+    /** Concise evaluation prompt for a resumed Instance. */
     restingWakePrompt?: string;
     underMessageId?: string;
     afterMessageId?: string;
@@ -1278,10 +1169,19 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     principal,
     includeActivityProvenance = true,
     scheduleAbout = true,
-    wakeResting = true,
   } = input;
   const authorLogId = xmatrixAuthor ? XMATRIX_SYSTEM_AUTHOR_ID : (appAuthorId ?? "github");
-  const subscribers = input.subscriberInstanceIds?.filter((id) => id.trim().length > 0) ?? [];
+  const subscribers = [...new Set(input.subscriberInstanceIds?.map(id => id.trim()).filter(Boolean))];
+  const workFor = (outcome: TMerge): BlockWorkAudience =>
+    !outcome.terminal || outcome.shouldAlertFailure ? { mode: "none" }
+      : subscribers.length ? { mode: "targets", instanceIds: subscribers } : { mode: "all" };
+  const deliver = async (outcome: TMerge, receipt: Record<string, unknown>, plan: BlockWorkAudience, wokenLiveInstanceIds: string[]) => {
+    const resting = await wakeRestingAgentsForBlockChange(env, {
+      channelId, messageId, entityVersion: Number(receipt.entityVersion ?? 1),
+      body: input.restingWakePrompt ?? outcome.body, plan, wokenLiveInstanceIds,
+    });
+    return [...new Set([...wokenLiveInstanceIds, ...resting])];
+  };
   return withPostgresMessageRequestScope(env, async (scope) => {
     for (let attempt = 0; attempt < MAX_GITHUB_FACT_UPSERT_ATTEMPTS; attempt += 1) {
       const attemptCommandId = githubFactAttemptCommandId(input.commandId, attempt);
@@ -1307,9 +1207,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
         if (updated.unchanged) {
           return { ok: true, mode: "unchanged", messageId, outcome: updated.outcome, wokenLiveInstanceIds: [], wokenInstanceIds: [] };
         }
-        const shouldWakeHere = Boolean(updated.outcome.terminal) && !updated.outcome.shouldAlertFailure;
-        const wakeSubscribers = shouldWakeHere ? subscribers : [];
-        const wakeAllLiveAgents = shouldWakeHere && subscribers.length === 0;
+        const plan = workFor(updated.outcome);
         let wokenLiveInstanceIds: string[] = [];
         if (updated.editedMessage && typeof updated.editedMessage === "object" && !Array.isArray(updated.editedMessage)) {
           try {
@@ -1321,8 +1219,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
               ...message,
               deliveryKind: "update",
               ...(contentAuthority ? { contentAuthority } : {}),
-              ...(wakeSubscribers.length > 0 ? { wakeSubscriberInstanceIds: wakeSubscribers } : {}),
-              ...(wakeAllLiveAgents ? { wakeAllLiveAgents: true } : {}),
+              ...blockWorkFields(plan),
             }, {
               recipientUserIds: audience.recipientUserIds,
               recipientNotifications: [],
@@ -1335,18 +1232,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             });
           }
         }
-        const wokenRestingIds = shouldWakeHere && wakeResting
-          ? await wakeRestingAgentsForBlockChange(env, {
-              channelId,
-              messageId,
-              commandId: attemptCommandId,
-              wakeKey: `${messageId}:${attemptCommandId}`,
-              prompt: input.restingWakePrompt ?? updated.outcome.body,
-              subscriberInstanceIds: subscribers,
-              wokenLiveInstanceIds,
-            })
-          : [];
-        const wokenInstanceIds = [...new Set([...wokenLiveInstanceIds, ...wokenRestingIds])];
+        const wokenInstanceIds = await deliver(updated.outcome, updated.receipt, plan, wokenLiveInstanceIds);
         if (scheduleAbout && (!includeActivityProvenance || Boolean(updated.outcome.terminal))) {
           await scheduleChannelAbout(env, { channelId, event: { kind: "edit" } }).catch(() => undefined);
         }
@@ -1404,12 +1290,10 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           throw error;
         }
       }
-      const shouldWakeInitial = Boolean(outcome.terminal) && !outcome.shouldAlertFailure;
-      const wakeTargetFields = !shouldWakeInitial
-        ? { wakeSubscriberInstanceIds: [] as string[] }
-        : subscribers.length > 0
-          ? { wakeSubscriberInstanceIds: subscribers }
-          : {};
+      if (committed.reused === true) {
+        return { ok: true, mode: "unchanged", messageId, outcome, wokenLiveInstanceIds: [], wokenInstanceIds: [] };
+      }
+      const plan = workFor(outcome);
       let wokenLiveInstanceIds: string[] = [];
       const snapshot = committed.senderSnapshot && typeof committed.senderSnapshot === "object" &&
         !Array.isArray(committed.senderSnapshot)
@@ -1435,7 +1319,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
             ...(typeof committed.position === "string" ? { position: committed.position } : {}),
             ...(typeof committed.afterMessageId === "string" ? { afterMessageId: committed.afterMessageId } : {}),
             metadata: appMetadata,
-            ...wakeTargetFields,
+            ...blockWorkFields(plan),
           }, {
             recipientUserIds: audience.recipientUserIds,
             recipientNotifications: [],
@@ -1448,19 +1332,8 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
           });
         }
       }
-      const wokenRestingIds = shouldWakeInitial && wakeResting
-        ? await wakeRestingAgentsForBlockChange(env, {
-            channelId,
-            messageId,
-            commandId: attemptCommandId,
-            wakeKey: `${messageId}:${attemptCommandId}`,
-            prompt: input.restingWakePrompt ?? outcome.body,
-            subscriberInstanceIds: subscribers,
-            wokenLiveInstanceIds,
-          })
-        : [];
-      const wokenInstanceIds = [...new Set([...wokenLiveInstanceIds, ...wokenRestingIds])];
-      if (scheduleAbout && committed.reused !== true && (!includeActivityProvenance || Boolean(outcome.terminal)) &&
+      const wokenInstanceIds = await deliver(outcome, committed, plan, wokenLiveInstanceIds);
+      if (scheduleAbout && (!includeActivityProvenance || Boolean(outcome.terminal)) &&
           Number.isSafeInteger(sequence) && sequence >= 1) {
         await scheduleChannelAbout(env, {
           channelId,
@@ -1482,7 +1355,6 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
     messageId: string;
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
-    wakeResting?: boolean;
     underMessageId?: string;
     afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
@@ -1492,7 +1364,6 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
     ...input,
     appAuthorId: "github",
     includeActivityProvenance: true,
-    wakeResting: input.wakeResting ?? false,
   });
 }
 

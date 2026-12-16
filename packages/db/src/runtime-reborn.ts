@@ -87,12 +87,15 @@ function sameSourceExecution(previous: QueryResultRow, successor: { sourceRunId:
 
 /** A replay of the same continuation receives its recorded intent. */
 async function existingIntent(tx: DatabaseTransaction, runId: string, actorUserId: string, sourceRunId: string,
-  sourceInstanceId: string, instanceId: string): Promise<Record<string, unknown> | undefined> {
-  const prior = (await tx.query<QueryResultRow>({ name: "continuation_intent_existing_v1", text: `SELECT
-    actor_user_id,source_run_id,source_instance_id,state FROM data.agent_reborn_intents WHERE intent_id=$1`,
+  sourceInstanceId: string, instanceId: string, kind: ContinuationKind): Promise<Record<string, unknown> | undefined> {
+  const prior = (await tx.query<QueryResultRow>({ name: "continuation_intent_existing_v2", text: `SELECT
+    actor_user_id,source_run_id,source_instance_id,state,kind FROM data.agent_reborn_intents WHERE intent_id=$1`,
     values: [runId], maxRows: 1 }))[0];
   if (!prior) return undefined;
-  if (prior.actor_user_id !== actorUserId || prior.source_run_id !== sourceRunId ||
+  // A delivered version stays delivered when the Instance sleeps again on
+  // a later Run. Only a completed automatic wake can outlive its predecessor.
+  const delivered = kind === "wake" && prior.kind === "wake" && prior.state === "spawned";
+  if (prior.actor_user_id !== actorUserId || (!delivered && prior.source_run_id !== sourceRunId) ||
       prior.source_instance_id !== sourceInstanceId) throw new RuntimeControlError(
     "conflict", 409, "Continuation intent identity changed");
   return { entityId: instanceId, intentId: runId, state: prior.state, reused: true };
@@ -171,7 +174,7 @@ export async function prepareReborn(tx: DatabaseTransaction, input: Record<strin
       throw new RuntimeControlError("invalid_runtime_request", 400, "Reborn continuation source is invalid");
     }
   }
-  const reused = await existingIntent(tx, runId, actorUserId, sourceRunId, instanceId, instanceId);
+  const reused = await existingIntent(tx, runId, actorUserId, sourceRunId, instanceId, instanceId, kind);
   if (reused) return reused;
   const returningHandoff = kind === "reborn" && metadata.resumeAfterHandoff === true;
   const previous = await source(tx, instanceId, returningHandoff);
@@ -217,7 +220,7 @@ export async function prepareHandoff(tx: DatabaseTransaction, input: Record<stri
       throw new RuntimeControlError("invalid_runtime_request", 400, "Handoff continuation source is invalid");
     }
   }
-  const reused = await existingIntent(tx, runId, actorUserId, sourceRunId, sourceInstanceId, instanceId);
+  const reused = await existingIntent(tx, runId, actorUserId, sourceRunId, sourceInstanceId, instanceId, "handoff");
   if (reused) return reused;
   const previous = await source(tx, sourceInstanceId);
   const { before, machineId, hostId } = sourceMachineScope(previous);
