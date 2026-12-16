@@ -46,7 +46,6 @@ const channelScopedMessageAuthorities = [
   "message-history-query.ts",
   "message-invocation-selections.ts",
   "message-move.ts",
-  "message-work-target.ts",
   "norn-programs.ts",
   "page-control.ts",
   "page-conversations.ts",
