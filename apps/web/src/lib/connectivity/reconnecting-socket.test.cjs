@@ -287,3 +287,46 @@ test("inbound traffic skips redundant radio heartbeat pings until the socket is 
   t.mock.timers.tick(25_000);
   assert.deepEqual(sockets[0].sent, ["ping"], "a full silent heartbeat interval still probes");
 });
+
+test("pause and onOpenError stop keep the socket idle until replace wakes a fresh dial", async (t) => {
+  let blockOpen = false;
+  let openAttempts = 0;
+  const { connection, sockets } = harness(t, {
+    open: async () => {
+      openAttempts += 1;
+      if (blockOpen) throw new Error("refused-token");
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    onOpenError: (error) => (error instanceof Error && error.message === "refused-token" ? "stop" : "reconnect"),
+  });
+  connection.start();
+  await flush();
+  sockets[0].open();
+  assert.equal(sockets.length, 1);
+
+  blockOpen = true;
+  connection.pause(4000);
+  await flush();
+  assert.equal(sockets[0].closedWith, 4000);
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(openAttempts, 1, "pause must not schedule backoff retries");
+
+  // A resume wakes once, hits onOpenError("stop"), and returns to idle without retrying on timer.
+  win.dispatchEvent(new Event("online"));
+  await flush();
+  assert.equal(openAttempts, 2);
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(openAttempts, 2, "onOpenError stop must stay idle instead of backing off");
+  assert.equal(sockets.length, 1);
+
+  // Once a fresh credential is ready, replace() dials immediately.
+  blockOpen = false;
+  connection.replace();
+  await flush();
+  assert.equal(openAttempts, 3);
+  assert.equal(sockets.length, 2);
+});
