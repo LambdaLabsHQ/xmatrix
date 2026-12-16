@@ -5,7 +5,7 @@ import type {
   CommandCompletionArgumentSchema,
   CommandCompletionDelimiter,
 } from "./authority.js";
-import { EVENT_CONNECTOR_MANIFESTS } from "./app-connector-event-manifests.js";
+import { EVENT_CONNECTOR_MANIFESTS, SPACE_CONNECTOR } from "./app-connector-event-manifests.js";
 
 // Public Integration Issue Read & Write includes both event scopes in Sentry's native UI.
 // This exact set is shared by provider exchange/refresh and durable installation admission.
@@ -54,6 +54,8 @@ export type ConnectorResultPreview = "title" | "lines" | "excerpt" | "status";
 
 export interface AppConnectorProviderManifest {
   id: AppConnectorProviderId;
+  /** Provided by the workspace itself, without external credentials or installation. */
+  builtIn?: true;
   name: string;
   kind: AppConnectorProviderKind;
   status: AppConnectorProviderStatus;
@@ -170,6 +172,8 @@ export interface AppConnectorProviderManifest {
   events?: {
     /** False when the Hub produces the events itself, so there is no ingress URL to paste into the provider. */
     ingress?: false;
+    /** For a single source, * and its explicit name identify the same relation. */
+    singleSource?: string;
     source: { label: string; description: string; pattern: string; placeholder: string };
     features: Array<{ id: string; label: string; description: string }>;
     defaultFeatures: string[];
@@ -525,6 +529,12 @@ export const APP_CONNECTOR_PROVIDER_MANIFESTS: AppConnectorProviderManifest[] = 
   },
   ...EVENT_CONNECTOR_MANIFESTS,
 ];
+
+/** Includes native sources for Channel commands and subscription display. */
+export const CONNECTOR_MANIFESTS = [...APP_CONNECTOR_PROVIDER_MANIFESTS, SPACE_CONNECTOR];
+export const CONNECTOR_MANIFESTS_BY_ID: ReadonlyMap<string, AppConnectorProviderManifest> = new Map(
+  CONNECTOR_MANIFESTS.map((manifest) => [manifest.id, manifest]),
+);
 
 /**
  * The preview a result of `providerId`'s `actionId` gets: the action's own, else its provider's,

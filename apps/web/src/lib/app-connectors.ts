@@ -8,6 +8,7 @@ export type AppConnectorManifest = AppConnectorProviderManifest & {
 };
 
 const AGENT_USE_CASES: Record<AppConnectorProviderManifest["id"], string[]> = {
+  space: ["Follow open Flow activity in this Space."],
   x: [
     "Connect company and personal accounts through separate authorizations.",
     "Read posts and timelines with results visible in the calling Channel.",

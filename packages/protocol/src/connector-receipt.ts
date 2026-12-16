@@ -1,4 +1,4 @@
-import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "./app-connector-manifests.js";
+import { CONNECTOR_MANIFESTS } from "./app-connector-manifests.js";
 
 /** Both modes record the invocation; private originals stay outside shared history. */
 export type ConnectorResultVisibility = "public" | "private";
@@ -37,7 +37,7 @@ export interface ConnectorReceiptEntry {
  * each `<subject>: <status>; <detail>`. Agents read it as text. */
 /** Days a provider's terms let what it returned stay stored, when they bound it (`resultRetentionDays`). */
 export function appResultRetentionDays(appId: string): number | undefined {
-  return APP_CONNECTOR_PROVIDER_MANIFESTS.find((manifest) => manifest.id === appId)?.resultRetentionDays;
+  return CONNECTOR_MANIFESTS.find((manifest) => manifest.id === appId)?.resultRetentionDays;
 }
 
 const retentionNotice = (days: number | string) => `The original result is deleted after ${days} days, ` +
@@ -73,7 +73,7 @@ const RECEIPT_LINE = new RegExp(`^(.+?):? (${RECEIPT_STATUSES.join("|")})(?:[;.]
 /** An item that ends a result's list: a statement naming a connector, not an item that merely ends in a status word. */
 function namesStatement(line: string): boolean {
   const subject = RECEIPT_LINE.exec(line)?.[1];
-  return subject !== undefined && APP_CONNECTOR_PROVIDER_MANIFESTS.some((manifest) =>
+  return subject !== undefined && CONNECTOR_MANIFESTS.some((manifest) =>
     subject === manifest.name || subject.startsWith(`${manifest.name} `));
 }
 
@@ -107,7 +107,7 @@ export function parseConnectorReceipt(body: string): ConnectorReceiptEntry[] | u
 
 /** `Google Search Console inspect_url` reads as the action's label, `Inspect URL`. */
 function receiptSubject(subject: string): string {
-  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find((candidate) => subject.startsWith(`${candidate.name} `));
+  const manifest = CONNECTOR_MANIFESTS.find((candidate) => subject.startsWith(`${candidate.name} `));
   const action = manifest?.actions.find((candidate) => candidate.id === subject.slice(manifest.name.length + 1));
   return action?.label ?? subject;
 }
@@ -163,7 +163,7 @@ export function connectorReceiptFixesOf(metadata: Record<string, unknown> | unde
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const fix = item as Record<string, unknown>;
     const remedy = fix.remedy && typeof fix.remedy === "object" ? fix.remedy as Record<string, unknown> : undefined;
-    const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find((candidate) => candidate.id === fix.providerId);
+    const manifest = CONNECTOR_MANIFESTS.find((candidate) => candidate.id === fix.providerId);
     if (!manifest || typeof fix.actionId !== "string" || !FIX_ID.test(fix.actionId) || !remedy ||
       (fix.executionId !== undefined && (typeof fix.executionId !== "string" || !FIX_ID.test(fix.executionId)))) return [];
     const base = { providerId: manifest.id, actionId: fix.actionId,

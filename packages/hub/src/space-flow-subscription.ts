@@ -1,4 +1,4 @@
-import { PostgresSpaceControlRepository } from "@xmatrix/db";
+import { PostgresSpaceControlRepository, type PostgresAppRepository } from "@xmatrix/db";
 import {
   allowsSpaceFlowFanoutEdge,
   legacySpaceFlowFeedMessageId,
@@ -8,19 +8,20 @@ import {
   spaceFlowFeedMessageId,
   type SpaceFlowFeedEventKind,
   type SpaceFlowFeedItem,
-  type SpaceFlowSubscription,
+  SPACE_CONNECTOR,
+  SPACE_FLOW_SOURCE,
 } from "@xmatrix/protocol";
 import { channelMessageCommand, upsertChannelAppFact } from "./channel-messages";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS, postgresAuthorityShardId } from "./postgres-authority-http";
 import type { Env } from "./types";
+import type { ConnectorSubscriptionSync } from "./connectors/provider";
 
 export interface SpaceFlowCatalogEvent {
   spaceId: string;
   sourceChannelId: string;
   sourceChannelName: string;
   sourceChannelMode: "open" | "closed";
-  sourceIsSubscriber: boolean;
   kind: SpaceFlowFeedEventKind;
   summary?: string;
   at: string;
@@ -74,7 +75,7 @@ const SPACE_FLOW_EVALUATION_PROMPT_NOTE =
  */
 export async function fanoutSpaceFlowCatalogEvent(
   env: Env,
-  repository: Pick<PostgresSpaceControlRepository, "listSpaceFlowSubscribers">,
+  repository: Pick<PostgresAppRepository, "connectorEventRoutes">,
   input: {
     requestId: string;
     event: SpaceFlowCatalogEvent;
@@ -85,18 +86,21 @@ export async function fanoutSpaceFlowCatalogEvent(
   } = {},
 ): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
   const { event } = input;
-  if (event.sourceChannelMode !== "open" || event.sourceIsSubscriber) {
+  if (event.sourceChannelMode !== "open") {
     return { notifiedChannelIds: [], wokenInstanceIds: [] };
   }
-  const subscribers = await repository.listSpaceFlowSubscribers({
+  const routes = await repository.connectorEventRoutes({
     requestId: input.requestId,
-    spaceId: event.spaceId,
-    excludeChannelId: event.sourceChannelId,
+    connectionId: `${event.spaceId}:${SPACE_CONNECTOR.id}`,
+    sourceRef: SPACE_FLOW_SOURCE,
+    originChannelId: event.sourceChannelId,
     limit: SPACE_FLOW_MAX_SUBSCRIBERS,
   });
+  const subscribers = routes.filter(route => route.spaceId === event.spaceId && route.features.includes("updates"));
   if (subscribers.length === 0) {
     return { notifiedChannelIds: [], wokenInstanceIds: [] };
   }
+  const sourceIsSubscriber = subscribers.some(route => route.channelId === event.sourceChannelId);
   const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
   const cleanupLegacy = dependencies.cleanupLegacyBlock ?? deleteLegacySpaceFlowFeedBlock;
   const useIsolateCleanupCache = !dependencies.cleanupLegacyBlock;
@@ -114,12 +118,12 @@ export async function fanoutSpaceFlowCatalogEvent(
       if (!allowsSpaceFlowFanoutEdge({
         sourceChannelId: event.sourceChannelId,
         sourceChannelMode: event.sourceChannelMode,
-        sourceIsSubscriber: event.sourceIsSubscriber,
+        sourceIsSubscriber,
         targetChannelId: subscriber.channelId,
       })) {
         return;
       }
-      const actorUserId = subscriber.subscribedByUserId ?? subscriber.createdByUserId;
+      const actorUserId = subscriber.authorityRootUserId;
       if (!actorUserId) return;
       if (!useIsolateCleanupCache || !cleanedLegacyFeedChannels.has(subscriber.channelId)) {
         if (useIsolateCleanupCache) {
@@ -230,16 +234,9 @@ export async function notifySubscribedSpaceFlowSnapshot(
   return { wokenInstanceIds: result.wokenInstanceIds ?? result.wokenLiveInstanceIds };
 }
 
-export function buildSpaceFlowSubscriptionValue(
-  enabled: boolean,
-  actorUserId: string,
-  at: string,
-): SpaceFlowSubscription | null {
-  if (!enabled) return null;
-  return {
-    enabled: true,
-    scope: "open",
-    subscribedAt: at,
-    subscribedByUserId: actorUserId,
-  };
-}
+export const SPACE_SUBSCRIPTIONS: ConnectorSubscriptionSync = {
+  async seed(env, input) {
+    await deleteLegacySpaceFlowFeedBlock(env, input);
+    return notifySubscribedSpaceFlowSnapshot(env, input);
+  },
+};

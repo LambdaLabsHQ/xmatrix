@@ -3,11 +3,15 @@ import test from "node:test";
 import { PostgresSpaceControlRepository } from "@xmatrix/db";
 
 import {
+  SPACE_CONNECTOR,
+  parseConnectorInvocation,
   blockFoldOf,
   isQuietMessage,
   mergeSpaceFlowFeedFact,
   spaceFlowFeedFactOf,
 } from "@xmatrix/protocol";
+import { connectorForCommand } from "../src/connectors/registry.ts";
+import { parseConnectorSubscription, nextSubscriptionFeatures } from "../src/connectors/subscription-parse.ts";
 import { agentRunHttpRouteAllowed } from "../src/index-shared.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { parseAgentChannelLiveDelivery } from "../src/runtime-transport/channel-live-delivery.ts";
@@ -23,18 +27,32 @@ const postgresEnv = {
   RELAY_POSTGRES_SHARD_ID: "shard-0",
 };
 
+test("Space uses ordinary subscribe and unsubscribe commands with one canonical source", () => {
+  const command = "@space:subscribe:flows";
+  assert.equal(parseConnectorInvocation(command)?.provider, "space");
+  assert.equal(connectorForCommand(command)?.id, "space");
+  const statement = parseConnectorSubscription(SPACE_CONNECTOR, command);
+  assert.equal(statement.sourceRef, "space:flows");
+  assert.deepEqual(parseConnectorSubscription(SPACE_CONNECTOR, "@space:subscribe:*"), statement);
+  const subscribed = nextSubscriptionFeatures(SPACE_CONNECTOR, [], statement);
+  assert.deepEqual(subscribed, ["updates"]);
+  const stop = "@space:unsubscribe:flows";
+  assert.equal(connectorForCommand(stop)?.id, "space");
+  assert.deepEqual(nextSubscriptionFeatures(SPACE_CONNECTOR, subscribed, parseConnectorSubscription(SPACE_CONNECTOR, stop)), []);
+  assert.equal(parseConnectorSubscription(SPACE_CONNECTOR, "@space:subscribe:private").ok, false);
+});
+
 test("fanoutSpaceFlowCatalogEvent persists a folded quiet live source block and blocks cycles/closed Flows", async () => {
   const upserts = [];
   const cleanups = [];
   let subscriberQueries = 0;
   const repo = {
-    async listSpaceFlowSubscribers({ excludeChannelId }) {
+    async connectorEventRoutes({ originChannelId, sourceRef, connectionId }) {
       subscriberQueries += 1;
-      return [
-        { channelId: "overview-1", mode: "open", subscribedByUserId: "user-1" },
-        // Even if a buggy query returned the source itself, edge check rejects it
-        { channelId: excludeChannelId, mode: "open", subscribedByUserId: "user-1" },
-      ];
+      assert.equal(connectionId, "sp-1:space");
+      assert.equal(sourceRef, "space:flows");
+      const route = { spaceId: "sp-1", channelId: "overview-1", features: ["updates"], authorityRootUserId: "user-1" };
+      return originChannelId === "overview-2" ? [] : [route, { ...route, features: [] }, { ...route, spaceId: "elsewhere" }];
     },
   };
   const upsertFact = async (_env, input) => {
@@ -62,7 +80,6 @@ test("fanoutSpaceFlowCatalogEvent persists a folded quiet live source block and 
       sourceChannelId: "secret-flow",
       sourceChannelName: "Secret",
       sourceChannelMode: "closed",
-      sourceIsSubscriber: false,
       kind: "summary",
       summary: "Top secret",
       at: "2026-12-15T21:00:00.000Z",
@@ -71,7 +88,7 @@ test("fanoutSpaceFlowCatalogEvent persists a folded quiet live source block and 
   assert.deepEqual(closedResult, { notifiedChannelIds: [], wokenInstanceIds: [] });
   assert.equal(subscriberQueries, 0);
 
-  // Subscribed source Flow is rejected by cycle guard before any DB query
+  // The route authority suppresses a source that is itself subscribed.
   const cyclicResult = await fanoutSpaceFlowCatalogEvent(postgresEnv, repo, {
     requestId: "req-cycle",
     event: {
@@ -79,14 +96,13 @@ test("fanoutSpaceFlowCatalogEvent persists a folded quiet live source block and 
       sourceChannelId: "overview-2",
       sourceChannelName: "Overview 2",
       sourceChannelMode: "open",
-      sourceIsSubscriber: true,
       kind: "summary",
       summary: "Refreshed overview",
       at: "2026-12-15T21:01:00.000Z",
     },
   }, { upsertFact });
   assert.deepEqual(cyclicResult, { notifiedChannelIds: [], wokenInstanceIds: [] });
-  assert.equal(subscriberQueries, 0);
+  assert.equal(subscriberQueries, 1);
 
   // Open non-subscriber Flow persists a folded quiet live source block and wakes via unified path
   const openResult = await fanoutSpaceFlowCatalogEvent(postgresEnv, repo, {
@@ -96,13 +112,12 @@ test("fanoutSpaceFlowCatalogEvent persists a folded quiet live source block and 
       sourceChannelId: "work-1",
       sourceChannelName: "Release Train",
       sourceChannelMode: "open",
-      sourceIsSubscriber: false,
       kind: "summary",
       summary: "Merged PR #3504",
       at: "2026-12-15T21:02:00.000Z",
     },
   }, { upsertFact, cleanupLegacyBlock });
-  assert.equal(subscriberQueries, 1);
+  assert.equal(subscriberQueries, 2);
   assert.deepEqual(openResult.notifiedChannelIds, ["overview-1"]);
   assert.deepEqual(openResult.wokenInstanceIds, ["overview-1:1"]);
   assert.equal(cleanups.length, 1);
@@ -352,7 +367,6 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
     name: "Live Overview",
     mode: "open",
     summary: "All systems green",
-    spaceFlowSubscription: { enabled: true, scope: "open", subscribedAt: "2026-12-15T21:00:00.000Z" },
   };
   await configureChannel(postgresEnv, {
     commandId: "summary-overview",
@@ -363,7 +377,7 @@ test("createChannel and configureChannel piggyback Space Flow fanout on publishC
   }, deps);
   assert.equal(catalogPublishes.length, 3, "human WebSocket UI must still receive catalog update");
   assert.equal(spaceFlowEvents.length, 2);
-  assert.equal(spaceFlowEvents[1].sourceIsSubscriber, true);
+  assert.equal(spaceFlowEvents[1].sourceChannelId, "overview-1");
 });
 
 test("Agent Run HTTP route allowlist admits POST and DELETE /api/channels/:channelId/space-flows", () => {

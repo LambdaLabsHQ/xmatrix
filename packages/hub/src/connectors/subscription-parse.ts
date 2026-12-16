@@ -25,7 +25,8 @@ export function parseConnectorSubscription(
   const parsed = parseConnectorActionCommand(manifest.id, line);
   if (!parsed || !manifest.events || (parsed.actionId !== "subscribe" && parsed.actionId !== "unsubscribe")) return undefined;
   const action = parsed.actionId;
-  const source = parsed.statement.target.trim().toLowerCase();
+  const target = parsed.statement.target.trim().toLowerCase();
+  const source = target === "*" ? manifest.events.singleSource ?? target : target;
   /* `*` subscribes every source the connection delivers. */
   if (!source || (source !== "*" && !new RegExp(manifest.events.source.pattern, "u").test(source))) {
     return { ok: false, action, reason: `missing_or_invalid_${manifest.events.source.label.toLowerCase().replace(/\s+/gu, "_")}` };
