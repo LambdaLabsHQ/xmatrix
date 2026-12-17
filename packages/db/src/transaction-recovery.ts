@@ -26,6 +26,7 @@ export async function retryBeforeCommit<T>(run: () => Promise<T>,
 export function retryTransactionBeforeCommit<T>(database: AuthorityDatabase, context: DatabaseRequestContext,
   callback: (transaction: DatabaseTransaction) => Promise<T>): Promise<T> {
   return retryBeforeCommit(async () => {
+    if (typeof database.openSession !== "function") return database.transaction(context, callback);
     const session = database.openSession();
     try { return await session.transaction(context, callback); }
     finally { await session.close(); }

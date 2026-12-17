@@ -3,6 +3,7 @@ import { digestCanonicalCloneCborV1, parseAgentEnvironmentCommand, parseStoredAg
   parseAgentRegistrationKey, type AgentEnvironmentCommand, type AgentRegistrationKey } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 async function owner(tx: DatabaseTransaction, actorUserId: string, key: AgentRegistrationKey) {
   if (actorUserId !== key.ownerUserId) throw new RegistrationAccessError("registration_not_found", 404);
@@ -26,7 +27,8 @@ export class PostgresAgentEnvironmentRepository {
     // A machine's owner reads their own environment before the harness is
     // first added there (it is what they confirm access against): none is held yet.
     if (input.actorUserId !== key.ownerUserId) throw new RegistrationAccessError("registration_not_found", 404);
-    return this.database.transaction({ requestId: input.requestId, operation: "registration.environment.get" }, async tx => {
+    return this.database.transaction({ requestId: input.requestId, operation: "registration.environment.get",
+      statement: "single_read" }, async tx => {
       const rows = await tx.query({ name: "registration_environment_read_v1", text: `SELECT declaration_json,version
         FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
       values: [key.ownerUserId, key.machineId, key.harness], maxRows: 1 });
@@ -41,7 +43,8 @@ export class PostgresAgentEnvironmentRepository {
   async disabled(input: { keys: readonly AgentRegistrationKey[]; requestId: string }): Promise<AgentRegistrationKey[]> {
     if (!input.keys.length) return [];
     const keys = input.keys.slice(0, 50).map(parseAgentRegistrationKey);
-    const rows = await this.database.transaction({ requestId: input.requestId, operation: "registration.environment.disabled" },
+    const rows = await this.database.transaction({ requestId: input.requestId, operation: "registration.environment.disabled",
+      statement: "single_read" },
       tx => tx.query({ name: "registration_environment_disabled_v2", text: `SELECT k.owner AS owner_user_id,
         k.machine AS machine_id,k.harness
         FROM jsonb_to_recordset($1::jsonb) AS k(owner text,machine text,harness text)
@@ -59,7 +62,7 @@ export class PostgresAgentEnvironmentRepository {
     const { actorUserId, ...command } = raw;
     const input = parseAgentEnvironmentCommand(command), { key } = input;
     const digest = await digestCanonicalCloneCborV1(input);
-    return this.database.transaction({ requestId: input.commandId, operation: "registration.environment.change" }, async tx => {
+    return retryTransactionBeforeCommit(this.database, { requestId: input.commandId, operation: "registration.environment.change" }, async tx => {
       await owner(tx, actorUserId, key);
       await tx.query({ name: "registration_environment_replay_lock_v1", text: `SELECT pg_advisory_xact_lock(
         hashtextextended(jsonb_build_array('registration-environment-command',$1::text,$2::text)::text,0))`,
