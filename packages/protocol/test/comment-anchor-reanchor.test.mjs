@@ -202,3 +202,97 @@ test("withInlineCommentAnchor rewrites only quote and range while preserving tar
   assert.equal(parsedCleared.quote, "夜调 1 次 claude-fable-5-2（Key deepseek-v4.1-flash）");
   assert.equal(parsedCleared.content, "到底是哪个模型？");
 });
+
+test("reanchorCommentSpan preserves anchor and quote when inserting or deleting preceding lines/tokens sharing leading characters", () => {
+  // 1. Inserting a paragraph sharing leading characters ("In") directly before an anchored paragraph under a heading
+  const paraBefore = "# Heading\n\nInitial anchor passage for re-anchoring test.\n\nFooter";
+  const paraAfter = "# Heading\n\nInserted paragraph before the anchored quote.\n\nInitial anchor passage for re-anchoring test.\n\nFooter";
+  const paraQuote = "Initial anchor passage for re-anchoring test.";
+  const paraStart = paraBefore.indexOf(paraQuote);
+  const paraRes = reanchorCommentSpan({
+    previousBody: paraBefore,
+    nextBody: paraAfter,
+    range: { start: paraStart, end: paraStart + paraQuote.length },
+    quote: paraQuote,
+  });
+  assert.equal(paraRes.status, "preserved");
+  assert.equal(paraRes.changed, true);
+  assert.equal(paraRes.quote, paraQuote);
+  assert.ok(paraRes.range);
+  assert.equal(paraAfter.slice(paraRes.range.start, paraRes.range.end), paraQuote);
+
+  // 2. Inserting a bullet item directly before an anchored bullet item (shared "- " prefix)
+  const listBefore = "Section A\n- Existing item\n- Tail";
+  const listAfter = "Section A\n- New item\n- Existing item\n- Tail";
+  const listQuote = "- Existing item";
+  const listStart = listBefore.indexOf(listQuote);
+  const listRes = reanchorCommentSpan({
+    previousBody: listBefore,
+    nextBody: listAfter,
+    range: { start: listStart, end: listStart + listQuote.length },
+    quote: listQuote,
+  });
+  assert.equal(listRes.status, "preserved");
+  assert.equal(listRes.changed, true);
+  assert.equal(listRes.quote, listQuote);
+  assert.ok(listRes.range);
+  assert.equal(listAfter.slice(listRes.range.start, listRes.range.end), listQuote);
+
+  // 3. Deleting a preceding bullet item sharing "- " prefix with the anchored bullet item
+  const delBefore = "- First item\n- Second item";
+  const delAfter = "- Second item";
+  const delQuote = "- Second item";
+  const delStart = delBefore.indexOf(delQuote);
+  const delRes = reanchorCommentSpan({
+    previousBody: delBefore,
+    nextBody: delAfter,
+    range: { start: delStart, end: delStart + delQuote.length },
+    quote: delQuote,
+  });
+  assert.equal(delRes.status, "preserved");
+  assert.equal(delRes.changed, true);
+  assert.equal(delRes.quote, delQuote);
+  assert.deepEqual(delRes.range, { start: 0, end: delQuote.length });
+
+  // 4. Prepending a line sharing leading characters before a single-line anchored document
+  const singleBefore = "Alpha.";
+  const singleAfter = "All new.\nAlpha.";
+  const singleRes = reanchorCommentSpan({
+    previousBody: singleBefore,
+    nextBody: singleAfter,
+    range: { start: 0, end: singleBefore.length },
+    quote: singleBefore,
+  });
+  assert.equal(singleRes.status, "preserved");
+  assert.equal(singleRes.changed, true);
+  assert.equal(singleRes.quote, singleBefore);
+  assert.ok(singleRes.range);
+  assert.equal(singleAfter.slice(singleRes.range.start, singleRes.range.end), singleBefore);
+
+  // 5. Appending a line right after an anchored final line without a trailing newline
+  const appendAfter = "Alpha.\nBeta.";
+  const appendRes = reanchorCommentSpan({
+    previousBody: singleBefore,
+    nextBody: appendAfter,
+    range: { start: 0, end: singleBefore.length },
+    quote: singleBefore,
+  });
+  assert.equal(appendRes.status, "preserved");
+  assert.equal(appendRes.quote, singleBefore);
+  assert.deepEqual(appendRes.range, { start: 0, end: singleBefore.length });
+
+  // 6. Prepending a word sharing leading characters on the same line before an anchored word
+  const tokBefore = "Initial text";
+  const tokAfter = "Inserted Initial text";
+  const tokRes = reanchorCommentSpan({
+    previousBody: tokBefore,
+    nextBody: tokAfter,
+    range: { start: 0, end: 7 },
+    quote: "Initial",
+  });
+  assert.equal(tokRes.status, "preserved");
+  assert.equal(tokRes.changed, true);
+  assert.equal(tokRes.quote, "Initial");
+  assert.ok(tokRes.range);
+  assert.equal(tokAfter.slice(tokRes.range.start, tokRes.range.end), "Initial");
+});
