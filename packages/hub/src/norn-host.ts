@@ -719,7 +719,7 @@ function delegationLines(request: Pick<LedgerRequest, "holder" | "delegatedBy">,
   const words = delegation?.reason ? ["Their words:", fence(delegation.reason)] : [];
   if (request.delegatedBy && delegation?.kind === "delegated" && delegation.to === request.holder) {
     return ["", `${named(request.delegatedBy)} delegated this request to you: you answer it for them.`, ...words,
-      reader === "agent" ? `If you will not or cannot answer it, \`xmatrix refuse\` or \`xmatrix broke\` gives it back to ${named(request.delegatedBy)}; it does not end the request.`
+      reader === "agent" ? `Declining or reporting a failure gives it back to ${named(request.delegatedBy)} without ending the request.`
         : `Declining gives it back to ${named(request.delegatedBy)}.`];
   }
   if (!request.delegatedBy && delegation?.kind === "returned" && delegation.to === request.holder) {
@@ -766,16 +766,17 @@ export function nornDelivery(request: LedgerRequest, requestRef: string, to: {
     ...(to.kept ? [
       "When writing Memory pages: rewrite the current-status section in place. Do not append dated inspection chronologies, successive PR/Build lists, or intermediate release states (in review, TestFlight, pending).",
     ] : []),
-    "What is left for a person to do or decide goes to them as a card before you answer: `xmatrix ask @name …`, `xmatrix confirm @name …` or `xmatrix choose @name …`. Words in your answer alone ask nobody; the card's answer comes back to you here.",
+    'If a person must decide or act, send them a card first. Use `⟦doc ask @name⟧Question⟦/doc⟧`, `⟦doc confirm @name⟧Question⟦/doc⟧` or `⟦doc choose @name option:"A" option:"B"⟧Question⟦/doc⟧`. Their answer comes back here.',
+    "Write each control directly in your response, outside code. Replace the placeholders and keep the request reference unchanged.",
     to.atWork ? "Answer it with exactly one of these. It does not end your Run: you were at work here before it came, and you go on:"
       : to.kept ? "End this turn with exactly one of these. You stay in this conversation afterwards: the program may ask you again here, and a person who writes here reaches you:"
       : "End this turn with exactly one of these. It ends your Run, so do it last:", "",
-    `- \`xmatrix reply ${requestRef} '<answer>'\` when it is done. The answer must be ${answer}`,
+    `- \`⟦doc request reply:${requestRef}⟧<answer>⟦/doc⟧\` when it is done. The answer must be ${answer}`,
     ...(types.length ? ["", fence(types.join("\n")), ""] : []),
-    `- \`xmatrix refuse ${requestRef} '<why>'\` when you will not do it.`,
-    `- \`xmatrix broke ${requestRef} '<why>'\` when you tried and could not.`,
+    `- \`⟦doc request refuse:${requestRef}⟧<why>⟦/doc⟧\` when you will not do it.`,
+    `- \`⟦doc request broke:${requestRef}⟧<why>⟦/doc⟧\` when you tried and could not.`,
     // A delegate answers or gives the request back; only the holder the program asked passes it on.
-    ...(request.delegatedBy ? [] : [`- \`xmatrix delegate ${requestRef} @name '<why>'\` when the whole request is someone else's to answer: a person here, or an Agent. They answer it for you.`]),
+    ...(request.delegatedBy ? [] : [`- \`⟦doc request delegate:${requestRef} @name⟧<why>⟦/doc⟧\` when another person or Agent here should answer the whole request.`]),
     "", `A turn that ends without one of these is recorded as failed.${request.by === null ? "" : ` The request closes at ${new Date(request.by).toISOString()}.`}`,
   ].join("\n");
   return { body: asked + answering, answerFrom: asked.length };
