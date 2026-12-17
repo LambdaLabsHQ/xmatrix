@@ -426,7 +426,7 @@ pub(crate) fn is_managed_codex_launcher(launcher: &Path) -> bool {
 fn refresh_unix_codex_symlink(root: &Path, binary: &Path) {
     #[cfg(unix)]
     {
-        let Some(home) = dirs::home_dir() else {
+        let Some(home) = xmatrix_cli_agent::user_home_dir() else {
             return;
         };
         let local_bin = home.join(".local").join("bin");
@@ -455,7 +455,7 @@ fn refresh_unix_codex_symlink(root: &Path, binary: &Path) {
 fn remove_unix_codex_symlink_if_managed(root: &Path) {
     #[cfg(unix)]
     {
-        let Some(home) = dirs::home_dir() else {
+        let Some(home) = xmatrix_cli_agent::user_home_dir() else {
             return;
         };
         let link = home.join(".local").join("bin").join("codex");
@@ -563,6 +563,53 @@ async fn install_or_update_codex_native_inner() -> std::result::Result<String, S
     })();
     let _ = std::fs::remove_dir_all(&staging);
     outcome
+}
+
+/// Removes a standalone Unix user-local Codex launcher at `~/.local/bin/codex`
+/// (and its sibling `codex-code-mode-host` binary, if present) when it matches
+/// the resolved launcher. Returns `Ok(Some(path))` if removed, `Ok(None)` if
+/// the launcher lives elsewhere or is a directory.
+pub(crate) fn uninstall_unix_user_local_codex(
+    launcher: &Path,
+) -> std::result::Result<Option<PathBuf>, String> {
+    #[cfg(unix)]
+    {
+        let Some(home) = xmatrix_cli_agent::user_home_dir() else {
+            return Ok(None);
+        };
+        let local_bin = home.join(".local").join("bin");
+        let expected = local_bin.join("codex");
+        let matches_expected = launcher == expected
+            || (launcher.file_name() == Some(std::ffi::OsStr::new("codex"))
+                && launcher
+                    .parent()
+                    .and_then(|parent| std::fs::canonicalize(parent).ok())
+                    .zip(std::fs::canonicalize(&local_bin).ok())
+                    .is_some_and(|(left, right)| left == right));
+        if !matches_expected {
+            return Ok(None);
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&expected) else {
+            return Ok(None);
+        };
+        if meta.file_type().is_dir() {
+            return Ok(None);
+        }
+        std::fs::remove_file(&expected)
+            .map_err(|error| format!("Could not remove {}: {error}", expected.display()))?;
+        let sibling = local_bin.join("codex-code-mode-host");
+        if let Ok(sibling_meta) = std::fs::symlink_metadata(&sibling)
+            && !sibling_meta.file_type().is_dir()
+        {
+            let _ = std::fs::remove_file(&sibling);
+        }
+        Ok(Some(expected))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = launcher;
+        Ok(None)
+    }
 }
 
 /// Removes xMatrix's managed native Codex installation, if present.
