@@ -53,7 +53,6 @@ import { INITIAL_HISTORY_LIMIT, TIMELINE_BOTTOM_STICK_MS } from "./workspace-she
 
 import { createMobileChannelHistoryNavigation } from "./mobile-channel-history-navigation";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
-import { pointerActivationAlreadyHandled } from "./pointer-activation-guard";
 import { agentHarnessSelectionId } from "./agent-list-groups";
 
 import {
@@ -1813,7 +1812,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const hasDocumentTarget = Boolean(resolvedAddress);
     const includeUrlHash = options?.includeUrlHash ?? true;
     setComposingConversation(false);
-    if ((!hasDocumentTarget || !includeUrlHash) && pointerActivationAlreadyHandled(channelId)) return;
+    // Row events are deduplicated when the navigation is requested. A
+    // pending request resuming after catalog resolution is the original
+    // press, even if the Hub answered within the double-click interval.
     // Focus stamps the incoming history refs before send(), while the route
     // still shows the old screen. Decide whether to push before that stamp.
     const changingChannel = s.selectedChannelIdRef.current !== channelId;
