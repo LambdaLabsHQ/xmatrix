@@ -1,5 +1,20 @@
 # Release Updates
 
+## Unreleased — Keep inline comment anchors on their original line when preceding lines share leading characters
+
+Inserting or deleting a paragraph, list item, or token directly before an
+anchored line no longer drifts the comment onto the newly inserted line when
+both lines share leading characters (such as `- ` or a shared word prefix).
+`diffTextEditHunks` now aligns multi-line prefix/suffix trimming on line
+boundaries and intra-line prefix/suffix trimming on token boundaries before
+character-level fallback.
+
+Verify with `packages/protocol/test/comment-anchor-reanchor.test.mjs` and
+`packages/db/test/message-comment-reanchor.test.mjs`, and live by inserting a
+paragraph sharing leading characters directly above an anchored Memory Page
+comment. Hub and Web, no schema change. Roll back by reverting the change in a
+verified beta.
+
 ## Unreleased — Open a Flow while the first list or read-ahead is pending
 
 A cached sidebar row can open once the Hub confirms that Flow, even while
