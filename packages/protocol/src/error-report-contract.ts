@@ -132,7 +132,7 @@ const operationTarget: ExtraShape = { kind: "either", of: [identifier, { kind: "
 
 const databaseFailureItem = record({
   operation: identifier, shardId: identifier, statement: code, phase: code, queryName: identifier, code: identifier,
-  durationMs, driverReason: code, lockWait, queryWait: lockWait,
+  durationMs, retryAfterMs: durationMs, driverReason: code, lockWait, queryWait: lockWait,
   session: record(Object.fromEntries(["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs", "commitMs",
     "roundTrips", "queries"].map((key) => [key, durationMs]))),
 });

@@ -29,8 +29,8 @@ const MAX_RETRY_AFTER_SECONDS = 30;
  */
 export function postgresRetryAfterSeconds(error: unknown): number {
   if (postgresTransactionConflict(error)) return 1;
-  const retryAfterMs = error && typeof error === "object" && "retryAfterMs" in error
-    ? Number((error as { retryAfterMs: unknown }).retryAfterMs) : NaN;
+  const retryAfterMs = databaseFailureEvidence(error).at(-1)?.retryAfterMs ??
+    (error && typeof error === "object" && "retryAfterMs" in error ? Number(error.retryAfterMs) : NaN);
   if (!Number.isFinite(retryAfterMs) || retryAfterMs <= 0) return DEFAULT_RETRY_AFTER_SECONDS;
   return Math.min(Math.max(Math.ceil(retryAfterMs / 1_000), 1), MAX_RETRY_AFTER_SECONDS);
 }
@@ -69,8 +69,13 @@ export function retryablePostgresFailure(error: unknown): boolean {
   // The db client recognizes exact pg/Hyperdrive termination messages, even
   // when Hyperdrive supplies generic 58000. Trust its captured failure, not
   // arbitrary text with no database provenance or an explicit SQL rejection.
-  if ((!code || code === "58000") &&
-      ["CONNECTION_TERMINATED", "CONNECT_TIMEOUT"].includes(databaseFailureEvidence(error).at(-1)?.code ?? "")) return true;
+  if (!code || code === "58000") {
+    // A refused retry rethrows the original transport error (HUB-FS). The
+    // last attempt still records the breaker that refused the fresh checkout.
+    const last = databaseFailureEvidence(error).at(-1);
+    if (last?.code === "DATABASE_CIRCUIT_OPEN" || last?.code === "CONNECTION_TERMINATED" ||
+        last?.code === "CONNECT_TIMEOUT") return true;
+  }
   // pg emits these exact transport failures as plain Error objects, without a
   // SQLSTATE. Never let message matching override an explicit database code.
   // pg-pool wraps a checkout that hit connectionTimeoutMillis as
