@@ -18,7 +18,7 @@ The code is `packages/hub/src/usage-cost-metering.ts`.
 | `jev` | Attaching a new conversation to a Page | `page_attachment` | `none` / model |
 | `jev` | `POST /api/ai/jev/evaluate` | `evaluate` | `none` / model |
 | `composio` | Gmail actions, Connect, check, mailbox removal, disconnect | `gmail` | Hub action (`search`, `read`, `send`, `reply`, `connect`, `verify`, `mailbox_remove`, `disconnect`) / `proxy`, `connect_link`, `connected_accounts`, `account_delete` |
-| `x` | X actions, Connect, check, token refresh inside them | `x` | Hub action (`post`, `edit_post`, `delete_post`, `quote`, `read_post`, `timeline`, `accounts`, `upload_media`, `publish_media`, `thread`, `draft_article`, `publish_article`, `upload_video`, `publish_video`, `media_status`, `connect`, `verify`) / `posts_create`, `posts_delete`, `posts_read`, `user_posts_read`, `users_me`, `media_*`, `articles_draft`, `articles_publish`, `oauth_token` |
+| `x` | X actions, Connect, check, token refresh inside them | `x` | Hub action (`post`, `edit_post`, `delete_post`, `quote`, `read_post`, `timeline`, `accounts`, `ads_accounts`, `ads_campaigns`, `ads_stats`, `ads_funding`, `upload_media`, `publish_media`, `thread`, `draft_article`, `publish_article`, `upload_video`, `publish_video`, `media_status`, `connect`, `verify`) / `posts_create`, `posts_delete`, `posts_read`, `user_posts_read`, `users_me`, `ads_accounts_read`, `ads_campaigns_read`, `ads_line_items_read`, `ads_funding_read`, `ads_stats_read`, `media_*`, `articles_draft`, `articles_publish`, `oauth_token` |
 
 Every Jev call is a point, including the one retry `evaluateRoutingChoices`
 may make and calls that failed or timed out: a failed call may still be

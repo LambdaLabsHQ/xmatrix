@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { GMAIL_ACTIONS } from "../src/connectors/actions/gmail.ts";
-import { xProviderJson } from "../src/connectors/x-oauth1.ts";
+import { xAdsProviderJson, xProviderJson } from "../src/connectors/x-oauth1.ts";
 import { createJevClient } from "@xmatrix/decision-model";
 import { meterJev, USAGE_COST_LAYOUT, upstreamMeter } from "../src/usage-cost-metering.ts";
 import { withProviderResponses } from "./support/fetch-responses.mjs";
@@ -102,17 +102,23 @@ test("X calls are metered by API operation, never by an id, handle or token", as
   const { env, written } = sink();
   const meter = upstreamMeter(env, { spaceId: SPACE, connector: "x", action: "read_post" });
   const creds = { apiKey: "x-api-key", apiSecret: "x-api-secret", accessToken: "x-access-token", accessTokenSecret: "x-access-secret" };
-  await withProviderResponses([{ body: { data: { id: "1846000000000000001" } } }, { status: 402, body: {} }], async () => {
-    await xProviderJson("/2/tweets/1846000000000000001?tweet.fields=author_id,created_at", creds, {}, meter);
-    await assert.rejects(xProviderJson("/2/users/2244994945/tweets?max_results=10&tweet.fields=author_id,created_at",
+  await withProviderResponses([
+    { body: { data: { id: "1846000000000000001" } } },
+    { status: 402, body: {} },
+    { body: { data: [] } },
+  ], async () => {
+    await xProviderJson("/2/tweets/1846000000000000001?tweet.fields=author_id,created_at,public_metrics", creds, {}, meter);
+    await assert.rejects(xProviderJson("/2/users/2244994945/tweets?max_results=10&tweet.fields=author_id,created_at,public_metrics",
       creds, {}, meter), /402/u);
+    await xAdsProviderJson("/12/stats/accounts/18ce55xxmpl?entity=CAMPAIGN", creds, {}, meter);
   });
   assert.deepEqual(written.map(point => point.blobs.slice(1, 8)), [
     ["x", "space", "x", "read_post", "posts_read", "ok", "none"],
     ["x", "space", "x", "read_post", "user_posts_read", "error", "http_402"],
+    ["x", "space", "x", "read_post", "ads_stats_read", "ok", "none"],
   ]);
   const serialized = JSON.stringify(written);
-  for (const text of ["1846000000000000001", "2244994945", "x-api-key", "x-api-secret", "x-access-token", "x-access-secret"]) {
+  for (const text of ["1846000000000000001", "2244994945", "18ce55xxmpl", "x-api-key", "x-api-secret", "x-access-token", "x-access-secret"]) {
     assert.ok(!serialized.includes(text), text);
   }
 });
