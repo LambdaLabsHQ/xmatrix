@@ -2,21 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  ConnectivityBreaker,
-  createAuthorityDatabase,
   DatabaseCommitUnknownError,
   PostgresAgentEnvironmentRepository,
   PostgresRegistrationExecutionRepository,
   PostgresRuntimeRepository,
 } from "../dist/index.js";
-import { registeredRunRows } from "./registered-run.fixture.mjs";
-
-const FENCE = {
-  __xmatrix_fence_shard_id: "shard-0",
-  __xmatrix_fence_placement_epoch: 1,
-  __xmatrix_fence_state: "active",
-  __xmatrix_fence_target_shard_id: null,
-};
+import {
+  answerLockFreeRegisteredRun,
+  createRecoveryHarness,
+  lockTimeoutError,
+  originLostError,
+  placedRows,
+} from "./recovery-harness.fixture.mjs";
 
 const PHYSICAL_KEY = { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" };
 const SPACE_KEY = { spaceId: "space-1", ...PHYSICAL_KEY };
@@ -29,20 +26,6 @@ const ENVIRONMENT_DECLARATION = {
   models: ["model-a"],
   capabilities: [],
 };
-
-function originLostError() {
-  return Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-}
-
-function lockTimeoutError() {
-  return Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
-}
-
-function placedRows(rows) {
-  return rows.length
-    ? rows.map((row) => ({ ...FENCE, __xmatrix_read_row: true, ...row }))
-    : [FENCE];
-}
 
 function makeAllocationRow(overrides = {}) {
   return {
@@ -69,81 +52,10 @@ function makeAllocationRow(overrides = {}) {
 }
 
 function createHarness(answer) {
-  const executed = [];
-  const checkouts = [];
-  const database = createAuthorityDatabase({
-    connectionString: "postgres://fixture.local/xmatrix",
-    shardId: "shard-0",
+  return createRecoveryHarness(answer, {
     applicationName: "xmatrix-registration-execution-recovery-test",
-    connectivityBreaker: new ConnectivityBreaker({ failureThreshold: 100 }),
-    poolFactory: () => {
-      let current = null;
-      return {
-        async connect() {
-          if (current) return current;
-          const checkout = { id: checkouts.length + 1, queries: [], destroyed: false };
-          checkouts.push(checkout);
-          const client = {
-            async query(input) {
-              const text = typeof input === "string" ? input : input.text;
-              const values = typeof input === "string" ? [] : (input.values ?? []);
-              assert.equal(checkout.destroyed, false, "a destroyed checkout was reused");
-              checkout.queries.push(text);
-              executed.push({ checkoutId: checkout.id, text, values });
-              const result = await answer({ checkoutId: checkout.id, text, values });
-              if (result !== undefined) return result;
-              if (text.startsWith("BEGIN;") || text === "BEGIN") {
-                return { rows: [{ shard_id: "shard-0", placement_epoch: 1, state: "active", target_shard_id: null }], rowCount: 1 };
-              }
-              if (text === "COMMIT" || text === "ROLLBACK") return { rows: [], rowCount: 0 };
-              if (text.includes("pg_advisory_xact_lock")) return { rows: [{}], rowCount: 1 };
-              if (text.includes("clock_timestamp() AS authority_now")) {
-                return { rows: [{ authority_now: new Date().toISOString() }], rowCount: 1 };
-              }
-              if (text.includes("FROM control.entity_space_routes")) {
-                return {
-                  rows: [{
-                    entity_kind: values[0],
-                    entity_id: values[1],
-                    space_id: SPACE_KEY.spaceId,
-                    shard_id: "shard-0",
-                    placement_epoch: 1,
-                    entity_version: 1,
-                    route_version: 1,
-                  }],
-                  rowCount: 1,
-                };
-              }
-              if (text.includes("FROM control.space_placement WHERE space_id = $1")) {
-                return {
-                  rows: [{
-                    space_id: values[0],
-                    shard_id: "shard-0",
-                    placement_epoch: 1,
-                    state: "active",
-                    target_shard_id: null,
-                    plan_class: "test",
-                  }],
-                  rowCount: 1,
-                };
-              }
-              throw new Error(`unexpected query in fixture: ${text.slice(0, 140)}`);
-            },
-            release(destroy) {
-              if (destroy) {
-                checkout.destroyed = true;
-                if (current === client) current = null;
-              }
-            },
-          };
-          current = client;
-          return client;
-        },
-        async end() {},
-      };
-    },
+    defaultSpaceId: SPACE_KEY.spaceId,
   });
-  return { database, executed, checkouts };
 }
 
 function isAllocationExactQuery(text) {
@@ -167,6 +79,14 @@ function answerContinuation({ text }) {
     return { rows: [], rowCount: 0 };
   }
   return undefined;
+}
+
+function answerReservedUpdate(updateFragment, fallback) {
+  return (call) => {
+    if (isAllocationExactQuery(call.text)) return { rows: [makeAllocationRow({ state: "reserved" })], rowCount: 1 };
+    if (call.text.includes(updateFragment)) return { rows: [], rowCount: 1 };
+    return fallback ? fallback(call) : undefined;
+  };
 }
 
 test("requireContinuation replays once on pre-COMMIT 08006/55P03 and never replays COMMIT uncertainty (XMATRIX-HUB-GE)", async () => {
@@ -268,13 +188,7 @@ test("reserve, abortPreparation, admit and cancel replay once on pre-COMMIT 0800
         hostId: "host-1",
         connectionEpoch: 1,
       }),
-      answer: ({ text }) => {
-        if (isAllocationExactQuery(text)) {
-          return { rows: [makeAllocationRow({ state: "reserved" })], rowCount: 1 };
-        }
-        if (text.includes("SET state='admitted'")) return { rows: [], rowCount: 1 };
-        return answerContinuation({ text });
-      },
+      answer: answerReservedUpdate("SET state='admitted'", answerContinuation),
     },
     {
       name: "cancel",
@@ -286,13 +200,7 @@ test("reserve, abortPreparation, admit and cancel replay once on pre-COMMIT 0800
         runId: "run-1",
         reason: "cancelled_before_start",
       }),
-      answer: ({ text }) => {
-        if (isAllocationExactQuery(text)) {
-          return { rows: [makeAllocationRow({ state: "reserved" })], rowCount: 1 };
-        }
-        if (text.includes("SET state='released',release_reason=$2")) return { rows: [], rowCount: 1 };
-        return undefined;
-      },
+      answer: answerReservedUpdate("SET state='released',release_reason=$2"),
     },
   ];
 
@@ -358,7 +266,7 @@ test("shared session recovery opens a fresh session on retry and notifies onRetr
   }
 });
 
-test("runtime getRun, getInstance and runSignedOut run lock-free single_read and recover from 08006", async () => {
+test("runtime getRun, getInstance and signedOutRunHarness run lock-free single_read and recover from 08006", async () => {
   const now = new Date().toISOString();
   let runAttempts = 0;
   let instanceAttempts = 0;
@@ -397,25 +305,13 @@ test("runtime getRun, getInstance and runSignedOut run lock-free single_read and
         rowCount: 1,
       };
     }
-    for (const [match, name] of [
-      ["FROM data.run_agent_registrations b", "run_registration_access_binding_check_v1"],
-      ["FROM data.channels c", "channel_capability_runtime_check_v3"],
-      ["FROM data.space_members", "registration_admission_members_check_v1"],
-      ["FROM data.space_agent_registration_access", "registration_admission_access_check_v1"],
-    ]) {
-      if (text.includes(match)) {
-        assert.equal(/\bFOR\s+(?:UPDATE|SHARE)\s+OF\b/u.test(text), false, `${name} must be lock-free`);
-        return {
-          rows: placedRows(registeredRunRows({ name }, {
-            runId: "run-1",
-            spaceId: SPACE_KEY.spaceId,
-            channelId: "channel-1",
-            ownerUserId: SPACE_KEY.ownerUserId,
-          })),
-          rowCount: 1,
-        };
-      }
-    }
+    const access = answerLockFreeRegisteredRun(text, {
+      runId: "run-1",
+      spaceId: SPACE_KEY.spaceId,
+      channelId: "channel-1",
+      ownerUserId: SPACE_KEY.ownerUserId,
+    });
+    if (access) return access;
     if (text.includes("FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id")) {
       instanceAttempts += 1;
       if (instanceAttempts === 1) throw originLostError();
@@ -470,7 +366,7 @@ test("runtime getRun, getInstance and runSignedOut run lock-free single_read and
   assert.equal(
     executed.some((entry) => entry.text.startsWith("BEGIN") || entry.text === "COMMIT"),
     false,
-    "getRun, getInstance and runSignedOut must skip BEGIN/COMMIT",
+    "getRun, getInstance and signedOutRunHarness must skip BEGIN/COMMIT",
   );
 });
 

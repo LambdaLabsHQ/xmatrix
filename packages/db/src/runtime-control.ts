@@ -1933,9 +1933,9 @@ export class PostgresRuntimeRepository {
       { requestId, operation: "runtime.get-run.locate" }, "run", runId,
     );
     const placement = route ? await this.spaces.resolve(requestId, "runtime.get-run.placement", route.spaceId) : null;
-    const session = this.database.openSession();
+    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
     try {
-      const tx = singleReadStatements(session, placement ? { requestId, operation: "runtime.get-run",
+      const tx = singleReadStatements(session ?? this.database, placement ? { requestId, operation: "runtime.get-run",
         placement: { spaceId: placement.spaceId, shardId: placement.shardId,
           placementEpoch: placement.placementEpoch } } : { requestId, operation: "runtime.get-run-legacy" });
       const rows = await tx.query<QueryResultRow>({ name: "runtime_get_run_v1", text: `SELECT r.*,
@@ -1955,7 +1955,7 @@ export class PostgresRuntimeRepository {
       }
       return { run: serializePostgresRun(rows[0]), ...(registrationAdmission ? { registrationAdmission } : {}) };
     } finally {
-      await session.close();
+      await session?.close();
     }
   }
 
