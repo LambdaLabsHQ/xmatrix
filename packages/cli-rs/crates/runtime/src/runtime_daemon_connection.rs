@@ -2059,6 +2059,8 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "registration_native_model_v1",
     // An `ask` launch's permission requests are shown in its Channel.
     "registration_access_ask_v1",
+    // A Codex (`codex-app`) `ask` launch's approval requests are shown in its Channel.
+    "registration_access_ask_codex_v1",
     // A registered launch may run in a private managed directory.
     "registration_managed_v1",
     // A Run checks out a repository worktree itself (`xmatrix repo checkout`),
@@ -3706,6 +3708,7 @@ mod daemon_capability_tests {
             "registration_default_effort_v1",
             "registration_native_model_v1",
             "registration_access_ask_v1",
+            "registration_access_ask_codex_v1",
             "registration_managed_v1",
             "run_repo_checkout_v1",
             "managed_repo_launch_v1",

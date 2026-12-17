@@ -70,9 +70,9 @@ struct CodexAppSession {
     graceful_interrupt: Arc<Mutex<Option<CodexGracefulInterrupt>>>,
     /// `turn/steer` requests awaiting their response, by request id.
     pending_steers: CodexPendingSteers,
-    /// requestUserInput requests parked until their card is answered: the
-    /// JSON-RPC id to answer, by item id.
-    questions: crate::runtime_harness_questions::PendingQuestions<Value>,
+    /// `requestUserInput` and approval requests parked until their card is
+    /// answered, keyed by item/approval id.
+    questions: crate::runtime_harness_questions::PendingQuestions<CodexParkedRequest>,
     /// Pull requests already reported outlive a turn, so the reporter does too.
     activity: ChannelActivityReporter,
 }
@@ -1197,13 +1197,32 @@ struct CodexGracefulInterruptWaiter {
     active_turn: Arc<Mutex<Option<CodexActiveTurn>>>,
 }
 
+#[derive(Clone, Debug)]
+enum CodexParkedRequest {
+    UserInput {
+        request_id: Value,
+    },
+    Approval {
+        request_id: Value,
+        kind: crate::runtime_harness_questions::CodexApprovalKind,
+    },
+}
+
+impl CodexParkedRequest {
+    fn request_id(&self) -> &Value {
+        match self {
+            Self::UserInput { request_id } | Self::Approval { request_id, .. } => request_id,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CodexAppInterrupter {
     write: AppServerWrite,
     active_turn: Arc<Mutex<Option<CodexActiveTurn>>>,
     graceful_interrupt: Arc<Mutex<Option<CodexGracefulInterrupt>>>,
     pending_steers: CodexPendingSteers,
-    questions: crate::runtime_harness_questions::PendingQuestions<Value>,
+    questions: crate::runtime_harness_questions::PendingQuestions<CodexParkedRequest>,
 }
 
 impl CodexAppSession {
@@ -1502,29 +1521,30 @@ fn apply_codex_app_agent_env(
 }
 
 impl CodexAppInterrupter {
-    /// Answer the requestUserInput `reply` is for. False when none is parked
-    /// (the card outlived its turn): the reply is then an ordinary message.
+    /// Answer the requestUserInput or approval `reply` is for. False when none
+    /// is parked (the card outlived its turn): the reply is then an ordinary message.
     pub(crate) async fn answer_question(
         &self,
         reply: &crate::runtime_harness_questions::QuestionnaireReply,
     ) -> bool {
-        let Some(request_id) = self.questions.take(&reply.request_key) else {
+        let Some(parked) = self.questions.take(&reply.request_key) else {
             return false;
         };
-        write_codex_question_answer(&self.write, request_id, &reply.answers)
+        write_codex_parked_answer(&self.write, parked, Some(&reply.answers))
             .await
             .is_ok()
     }
 
-    /// Answer every parked question with nothing: the person typed a message
-    /// instead, and Codex must not wait on a card any longer.
+    /// Answer every parked question or approval with cancel/empty: the person
+    /// typed a message instead or the turn ended, so Codex must not wait on a
+    /// card any longer.
     pub(crate) async fn cancel_questions(&self) {
         self.cancel_questions_with_reason(None).await;
     }
 
     pub(crate) async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
-        for request_id in self.questions.drain_with_reason(reason) {
-            let _ = write_codex_question_answer(&self.write, request_id, &Default::default()).await;
+        for parked in self.questions.drain_with_reason(reason) {
+            let _ = write_codex_parked_answer(&self.write, parked, None).await;
         }
     }
 
@@ -1659,20 +1679,55 @@ async fn write_codex_app_message(write: &AppServerWrite, value: &Value) -> error
         .await
 }
 
-async fn write_codex_question_answer(
+async fn write_codex_rpc_result(
     write: &AppServerWrite,
     request_id: Value,
-    answers: &crate::runtime_harness_questions::HarnessAnswers,
+    result: Value,
 ) -> error::Result<()> {
     write_codex_app_message(
         write,
         &serde_json::json!({
             "jsonrpc": "2.0",
             "id": request_id,
-            "result": crate::runtime_harness_questions::codex_answer_result(answers),
+            "result": result,
         }),
     )
     .await
+}
+
+async fn write_codex_question_answer(
+    write: &AppServerWrite,
+    request_id: Value,
+    answers: &crate::runtime_harness_questions::HarnessAnswers,
+) -> error::Result<()> {
+    write_codex_rpc_result(
+        write,
+        request_id,
+        crate::runtime_harness_questions::codex_answer_result(answers),
+    )
+    .await
+}
+
+async fn write_codex_parked_answer(
+    write: &AppServerWrite,
+    parked: CodexParkedRequest,
+    answers: Option<&crate::runtime_harness_questions::HarnessAnswers>,
+) -> error::Result<()> {
+    match parked {
+        CodexParkedRequest::UserInput { request_id } => {
+            let empty = crate::runtime_harness_questions::HarnessAnswers::default();
+            write_codex_question_answer(write, request_id, answers.unwrap_or(&empty)).await
+        }
+        CodexParkedRequest::Approval { request_id, kind } => {
+            let result = match answers {
+                Some(answers) => {
+                    crate::runtime_harness_questions::codex_approval_answer_result(&kind, answers)
+                }
+                None => crate::runtime_harness_questions::codex_approval_cancel_result(&kind),
+            };
+            write_codex_rpc_result(write, request_id, result).await
+        }
+    }
 }
 
 async fn write_codex_turn_interrupt(
@@ -1873,7 +1928,9 @@ impl CodexAppSession {
                     if self.observe_parameter_notification(&message) {
                         continue;
                     }
-                    if message.get("id").and_then(Value::as_u64) != Some(id) {
+                    if message.get("method").is_some()
+                        || message.get("id").and_then(Value::as_u64) != Some(id)
+                    {
                         self.inbox.defer(message)?;
                         continue;
                     }
@@ -1970,13 +2027,87 @@ impl CodexAppSession {
                         "codex", "Codex", &key, &questions,
                     ),
                 );
-                self.questions.park(key, request_id, card);
+                self.questions
+                    .park(key, CodexParkedRequest::UserInput { request_id }, card);
             }
             _ => {
                 let _ =
                     write_codex_question_answer(&self.write, request_id, &Default::default()).await;
             }
         }
+    }
+
+    /// Handle a Codex app-server approval ServerRequest (`item/*/requestApproval`
+    /// or legacy `execCommandApproval` / `applyPatchApproval`). In `full` mode or
+    /// for a plain `xmatrix` command, approves immediately; in `ask` mode, shows
+    /// a permission card in the Channel and parks the request until answered.
+    async fn handle_codex_approval_request(
+        &mut self,
+        message: &Value,
+        relay: Option<&Arc<agent_instance_connection::AgentInstanceConnectionClient>>,
+        channel_id: Option<&str>,
+    ) -> bool {
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(request_id) = message.get("id").cloned() else {
+            return false;
+        };
+        if message.get("result").is_some() || message.get("error").is_some() {
+            return false;
+        }
+        let params = message.get("params").unwrap_or(&Value::Null);
+        let Some(spec) =
+            crate::runtime_harness_questions::codex_approval_request(method, &request_id, params)
+        else {
+            return false;
+        };
+        if launch_access().approves_requests
+            || spec
+                .command
+                .as_deref()
+                .is_some_and(crate::runtime_harness_questions::is_plain_xmatrix_command)
+        {
+            let _ = write_codex_rpc_result(
+                &self.write,
+                request_id,
+                crate::runtime_harness_questions::codex_approval_allow_result(&spec.kind),
+            )
+            .await;
+            return true;
+        }
+        match (relay, channel_id) {
+            (Some(relay), Some(channel_id)) => {
+                let question = crate::runtime_harness_questions::codex_approval_question(&spec.what);
+                let card = crate::runtime_harness_questions::publish_questionnaire(
+                    relay,
+                    channel_id,
+                    crate::runtime_harness_questions::questionnaire_message(
+                        "codex",
+                        "Codex",
+                        &spec.key,
+                        &[question],
+                    ),
+                );
+                self.questions.park(
+                    spec.key,
+                    CodexParkedRequest::Approval {
+                        request_id,
+                        kind: spec.kind,
+                    },
+                    card,
+                );
+            }
+            _ => {
+                let _ = write_codex_rpc_result(
+                    &self.write,
+                    request_id,
+                    crate::runtime_harness_questions::codex_approval_cancel_result(&spec.kind),
+                )
+                .await;
+            }
+        }
+        true
     }
 
     async fn handle_goal_dynamic_tool_call(
@@ -2927,6 +3058,19 @@ impl CodexAppSession {
                     .await;
                 continue;
             }
+            if method == Some("serverRequest/resolved") {
+                if let Some(resolved_id) = params.get("requestId") {
+                    self.questions
+                        .forget(|parked| parked.request_id() == resolved_id);
+                }
+                continue;
+            }
+            if self
+                .handle_codex_approval_request(&message, trace_relay, trace_channel_id)
+                .await
+            {
+                continue;
+            }
             if method == Some("item/tool/call")
                 && let Some(outcome) = self.handle_goal_dynamic_tool_call(&message).await
             {
@@ -3198,6 +3342,7 @@ impl CodexAppSession {
                                         }),
                             });
                         }
+                        self.interrupter().cancel_questions().await;
                         if capacity_retry_offer.is_some() {
                             self.clear_active_turn(&thread_id, turn_id.as_deref());
                         } else {
@@ -3234,6 +3379,7 @@ impl CodexAppSession {
                             }),
                         )
                         .await;
+                    self.interrupter().cancel_questions().await;
                     self.clear_active_turn(&thread_id, turn_id.as_deref());
                     completed_result = Some(CodexTurnResult {
                         failure_reported_by_hub: false,
