@@ -12,7 +12,7 @@ import { cleanLifecycleData, launchRequestDigest } from "../scripts/agent-lifecy
 import { RegistrationAccessError } from "../dist/agent-registration-errors.js";
 import { DatabaseCommitUnknownError } from "../dist/errors.js";
 import { PostgresRegistrationRebornRepository } from "../dist/registration-reborn.js";
-import { loadChannelAgentPresence } from "../dist/channel-agent-presence.js";
+import { readChannelInstances } from "../dist/channel-agent-presence.js";
 
 
 integration("launch survives a hostname change with stale Workspace metadata and recovers unknown commits exactly", async () => {
@@ -135,7 +135,7 @@ integration("launch survives a hostname change with stale Workspace metadata and
     // catalog read taken now must not omit what the live socket adds next.
     await sql("ALTER TABLE data.space_members ADD COLUMN IF NOT EXISTS email text");
     const presenceReader = { query: async ({ text, values }) => (await sql(text, values)).rows };
-    const launching = Object.values((await loadChannelAgentPresence(presenceReader, "space", ["channel"])).get("channel") ?? {})
+    const launching = Object.values((await readChannelInstances(presenceReader, "space", ["channel"])).memberPresence.get("channel") ?? {})
       .flatMap((member) => member.instances ?? []);
     assert.deepEqual(launching.map(({ id, status, rest }) => ({ id, status, rest })),
       [{ id: replay.instanceId, status: "offline", rest: "waking" }]);
@@ -1546,7 +1546,7 @@ integration("launch survives a hostname change with stale Workspace metadata and
     // even when xMatrix wrote it (a Norn request) and no person spoke since.
     assert.equal((await sql(`SELECT metadata_json->>'wakeAwaitingMessageId' AS awaiting FROM data.runs WHERE run_id=$1`,
       [away.runId])).rows[0].awaiting, "offline-message");
-    const awaiting = Object.values((await loadChannelAgentPresence(presenceReader, "space", ["channel"])).get("channel") ?? {})
+    const awaiting = Object.values((await readChannelInstances(presenceReader, "space", ["channel"])).memberPresence.get("channel") ?? {})
       .flatMap((member) => member.instances ?? []).find(instance => instance.id === away.instanceId);
     assert.deepEqual({ rest: awaiting.rest, offlineReason: awaiting.offlineReason },
       { rest: "interrupted", offlineReason: "machine_offline" });

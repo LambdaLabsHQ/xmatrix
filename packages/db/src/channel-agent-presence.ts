@@ -500,19 +500,6 @@ export function channelMemberPresence(
   return byChannel;
 }
 
-/**
- * The Agent Instance Presence of the exact Channels selected by an
- * authoritative PostgreSQL catalog transaction, in the legacy member-keyed
- * shape: the window `loadChannelInstanceRecords` reads.
- */
-export async function loadChannelAgentPresence(
-  transaction: DatabaseTransaction,
-  spaceId: string,
-  channelIds: readonly string[],
-): Promise<Map<string, Record<string, ChannelMemberPresence>>> {
-  return channelMemberPresence(await loadChannelInstanceRecords(transaction, spaceId, channelIds));
-}
-
 /** Visibility and both windows must share a snapshot, including on a fresh checkout. */
 export async function loadVisibleLiveAgentPresence(
   transaction: DatabaseTransaction,

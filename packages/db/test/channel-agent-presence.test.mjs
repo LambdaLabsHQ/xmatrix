@@ -3,10 +3,14 @@ import test from "node:test";
 
 import { DatabaseContractError } from "../dist/errors.js";
 import {
-  loadChannelAgentPresence,
+  readChannelInstances,
   loadChannelInstanceRecords,
   loadVisibleLiveAgentPresence,
 } from "../dist/channel-agent-presence.js";
+
+async function loadChannelAgentPresence(transaction, spaceId, channelIds) {
+  return (await readChannelInstances(transaction, spaceId, channelIds)).memberPresence;
+}
 
 function row(overrides = {}) {
   return {
