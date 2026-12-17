@@ -14,6 +14,7 @@ import {
   pageEditsQueryKey,
   pageEditsScopeKey,
   readMessagePageEdits,
+  retryPageEdits,
   type VersionedPageEditsResult,
 } from "./page-message-edits-hold";
 import { expandPageEditsScope } from "./timeline-view-model";
@@ -55,15 +56,22 @@ export function prefetchVerifiedOpeningPageEdits(input: {
   if (!ids.length || !userId || !channelId || !token) return;
   const queryKey = pageEditsQueryKey(userId, channelId, revision, ids);
   if (client.getQueryState(queryKey)) return;
+  // A click can attach the opening observer to this same in-flight query.
+  // Keep idle speculation single-shot, but honor the reader's retry policy.
+  const { queryHash } = client.defaultQueryOptions({ queryKey });
+  const opening = () => client.getQueryCache().get(queryHash)?.isActive() === true;
   void client.prefetchQuery<VersionedPageEditsResult>({
     ...flowLayoutRetention,
     queryKey,
-    retry: false,
+    retry: (count, error) => opening() && retryPageEdits(count, error),
     queryFn: async ({ signal }) => {
       const response = await readMessagePageEdits(channelId, ids, token, signal);
       signal.throwIfAborted();
       const contentRevision = parseChannelContentRevision(response.contentAuthority);
       if (contentRevision !== revision || !Array.isArray(response.edits)) {
+        // Let the frame gate repair the lagging side without publishing
+        // mismatched cards or marking this scope as verified.
+        if (opening() && contentRevision !== revision) return { contentRevision: contentRevision ?? null };
         throw new Error("Unconfirmed edit window");
       }
       client.setQueryData(pageEditsScopeKey(userId, channelId), { revision, messageIds: [...ids] });

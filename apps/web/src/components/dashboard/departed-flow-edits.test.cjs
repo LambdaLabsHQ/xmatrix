@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { QueryClient } = require("@tanstack/react-query");
+const { QueryClient, QueryObserver } = require("@tanstack/react-query");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { rebuild } = require("./history-input-fixtures.cjs");
 const edits = require("./page-message-edits-hold.ts");
@@ -82,6 +82,24 @@ test("a departed Flow only warms previously verified reads, coalesces pushes, an
   stop();
   t.mock.timers.tick(60_000);
   assert.equal(requests.length, 3);
+});
+
+test("joining a running prefetch sees newer revision evidence without accepting its cards", async (t) => {
+  const { client, key, answerWith, watch, write } = setup(t);
+  client.setQueryData(key(1), { contentRevision: 1, edits: [] });
+  const stop = watch();
+  write(2);
+  answerWith(3);
+  t.mock.timers.tick(150);
+  const observer = new QueryObserver(client, { queryKey: key(2) });
+  const unsubscribe = observer.subscribe(() => {});
+  await new Promise(setImmediate);
+  const result = observer.getCurrentResult();
+  unsubscribe();
+  stop();
+  assert.deepEqual(result.data, { contentRevision: 3 });
+  assert.equal(hasVerifiedOpeningPageEdits(client, "u", "c", 2, ["a"]), false);
+  assert.equal(client.getQueryData(edits.pageEditsScopeKey("u", "c")), undefined);
 });
 
 test("a late background response cannot replace the edit scope of a newer push", async (t) => {
