@@ -224,7 +224,11 @@ run(@codex, "Ask @grok launch:force \`\`\` to help", ~about="PR 12")->wait`);
   // Whoever reads the conversation is shown the request by its reference; the task in full and how to answer are the holder's.
   assert.equal(body.slice(0, answerFrom), `@codex\n\n**Request** \`request:${request.requestRef}\``);
   assert.match(body, /\n````text\nAsk @grok launch:force ``` to help\n````\n/u);
-  assert.ok(body.includes(`xmatrix reply ${request.requestRef} '<answer>'`));
+  for (const action of ["reply", "refuse", "broke"]) {
+    const payload = action === "reply" ? "<answer>" : "<why>";
+    assert.ok(body.includes(`⟦doc request ${action}:${request.requestRef}⟧${payload}⟦/doc⟧`));
+  }
+  assert.doesNotMatch(body.slice(answerFrom), /xmatrix (?:reply|refuse|broke|delegate|ask|choose|confirm)\b/u);
   // Agents working for one another keep the conversation to their answers; where a person takes part, the holder says what it does.
   assert.match(body, /posts your answer in this conversation under your name[^\n]*\nSay nothing else in the conversation\./u);
   assert.match(body, /It ends your Run, so do it last:/u);
@@ -234,7 +238,10 @@ run(@codex, "Ask @grok launch:force \`\`\` to help", ~about="PR 12")->wait`);
   assert.match(followed, /An earlier attempt at this request broke off[^\n]*xmatrix channel history/u);
   assert.match(followed, /`--private`[^\n]*\[hidden — private call\][^\n]*re-run those read-only queries/u);
   // What is left for a person is asked of them on a card, never only said in the answer.
-  assert.match(followed, /goes to them as a card before you answer: `xmatrix ask @name …`/u);
+  assert.match(followed, /⟦doc ask @name⟧Question⟦\/doc⟧/u);
+  assert.match(followed, /⟦doc confirm @name⟧Question⟦\/doc⟧/u);
+  assert.match(followed, /⟦doc choose @name option:"A" option:"B"⟧Question⟦\/doc⟧/u);
+  assert.match(followed, /outside code/u);
   assert.deepEqual(readNornAnswer({ verb: "confirm", form: null }, "Yes").value, { type: "variant", name: "Yes", args: [] });
   assert.deepEqual(readNornAnswer({ verb: "ask", form: null }, "it's fine").value, { type: "string", value: "it's fine" });
   assert.match(readNornAnswer({ verb: "confirm", form: null }, "it's fine").refusal, /not a Norn value/u);
@@ -405,8 +412,8 @@ test("a person who cannot judge a request delegates it to an Agent here, and the
   const request = state.ledger.requests[asked.requestId];
   const delivery = nornDelivery(request, asked.requestRef, { there: "@claude:2", delegation: state.ledger.delegations.at(-1) }).body;
   assert.match(delivery, /Daniel delegated this request to you: you answer it for them\.\nTheir words:\n```text\nI cannot judge this\n```/u);
-  assert.match(delivery, /gives it back to Daniel; it does not end the request/u);
-  assert.doesNotMatch(delivery, /xmatrix delegate/u);
+  assert.match(delivery, /gives it back to Daniel without ending the request/u);
+  assert.doesNotMatch(delivery, /request delegate:|xmatrix (?:delegate|refuse|broke)/u);
   // An Instance that was at work here before it was delegated the request is not told that answering ends its Run.
   const atWork = nornDelivery(request, asked.requestRef, { there: "@claude:2", atWork: true, delegation: state.ledger.delegations.at(-1) }).body;
   assert.match(atWork, /It does not end your Run: you were at work here before it came, and you go on:/u);
@@ -440,7 +447,7 @@ test("a delegate who will not answer gives the request back to whoever delegated
   const agent = program(`run(@codex, "Review")->wait`);
   const [run] = agent.step().open;
   assert.match(nornDelivery(agent.state.ledger.requests[run.requestId], run.requestRef).body,
-    new RegExp(`xmatrix delegate ${run.requestRef} @name '<why>'`, "u"));
+    new RegExp(`⟦doc request delegate:${run.requestRef} @name⟧<why>⟦/doc⟧`, "u"));
 });
 
 test("a request is delegated only where this host can deliver it, once, and the delegator can take it back", () => {
