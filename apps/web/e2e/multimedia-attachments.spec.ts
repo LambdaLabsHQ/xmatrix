@@ -1,6 +1,7 @@
-import { expect, test } from "./fixtures";
+import { expect, test, type Page } from "./fixtures";
 import { videoFixture } from "./recorded-video";
-import { E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER, conversationOpened, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { fixtureJson, fixtureRule } from "./in-page-api-fixtures";
+import { installWorkspaceStubs, E2E_SPACE, E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER, conversationOpened, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
 function silentWavFixture(seconds: number): Buffer {
   const sampleRate = 8000;
@@ -209,4 +210,83 @@ test("audio attachment controls stay painted and clickable after opening-tail ha
   expect(box).not.toBeNull();
   await page.mouse.click(box!.x + 28, box!.y + box!.height / 2);
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => !element.paused)).toBe(true);
+});
+
+async function openTicketVideo(page: Page) {
+  const bytes = videoFixture();
+  const attachment = {
+    id: "clip", kind: "video", name: "clip.webm", mimeType: "video/webm",
+    size: bytes.length, contentHash: "b".repeat(64), version: 1,
+  };
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1 }],
+  });
+  await fixtureJson(page, "history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{
+      messageId: "signed-video", channelId: E2E_CHANNEL.id, sequence: 1,
+      body: "Review", sentAt: E2E_NOW, from: E2E_USER_SENDER, attachments: [attachment],
+    }], hasMore: false,
+  });
+  await fixtureRule(page, {
+    id: "tickets", pattern: "**/product-media/stream-ticket",
+    responder: { kind: "sequence", responses: ["first", "second", "third"].map((ticket, index) => ({
+      json: { ticket, attachment, expiresAt: new Date(now + (index + 1) * 900_000).toISOString() },
+    })) },
+  });
+  await page.route("**/product-media/stream?**", async (route) => {
+    const url = new URL(route.request().url());
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
+    const start = Number(range?.[1] ?? 0);
+    const end = Math.min(Number(range?.[2] || bytes.length - 1), bytes.length - 1);
+    await route.fulfill({
+      status: range ? 206 : 200, contentType: attachment.mimeType, body: bytes.subarray(start, end + 1),
+      headers: {
+        "Accept-Ranges": "bytes",
+        ...(range ? { "Content-Range": `bytes ${start}-${end}/${bytes.length}` } : {}),
+        ...(url.searchParams.get("download") === "1" ? { "Content-Disposition": "attachment; filename=clip.webm" } : {}),
+      },
+    });
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await conversationOpened(page);
+  const video = page.locator("video").first();
+  await expect(video).toHaveAttribute("src", /ticket=first$/);
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(32);
+  return { video, now };
+}
+
+test("a failed stream replaces the decoder and restores the seek position", async ({ page }) => {
+  const { video } = await openTicketVideo(page);
+  const position = await video.evaluate((v: HTMLVideoElement) => {
+    v.currentTime = v.duration / 2;
+    return v.currentTime;
+  });
+  expect(position).toBeGreaterThan(0);
+  await video.dispatchEvent("error");
+  await expect(video).toHaveAttribute("src", /ticket=second$/);
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(32);
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(position, 2);
+});
+
+test("download from an idle lightbox renews the ticket and keeps the inline video available", async ({ page }) => {
+  const { now } = await openTicketVideo(page);
+  await page.getByRole("button", { name: "Open clip.webm" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("video")).toBeVisible();
+  await page.clock.setFixedTime(now + 960_000);
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 10_000 }),
+    dialog.getByLabel("Download clip.webm").click(),
+  ]);
+  expect(new URL(download.url()).searchParams.get("ticket")).toBe("second");
+  expect(download.suggestedFilename()).toBe("clip.webm");
+  await page.keyboard.press("Escape");
+  const [inline] = await Promise.all([
+    page.waitForEvent("download", { timeout: 10_000 }),
+    page.getByRole("button", { name: "Download clip.webm" }).click(),
+  ]);
+  expect(new URL(inline.url()).searchParams.get("ticket")).not.toBe("first");
+  expect(inline.suggestedFilename()).toBe("clip.webm");
 });

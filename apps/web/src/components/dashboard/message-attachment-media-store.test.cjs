@@ -245,8 +245,9 @@ test("stream URLs track expiry margin, invalidate cleanly, and do not revoke HTT
     assert.equal(commitMessageAttachmentStreamUrl(store, "vid-id", { id: "v1", url }, now + 120_000), true);
     assert.equal(store.bytes, 0);
     assert.equal(resolvedMessageAttachmentMedia(store, "vid-id", now)?.url, url);
-    // Within 60s of expiry -> dropped so caller mints a fresh ticket.
+    // Inside the refresh margin new opens mint a fresh ticket, but a re-render keeps the current decoder.
     assert.equal(resolvedMessageAttachmentMedia(store, "vid-id", now + 70_000), undefined);
+    assert.equal(store.resolved.get("vid-id")?.url, url);
     // Recommit and test explicit invalidation & release.
     commitMessageAttachmentStreamUrl(store, "vid-id", { id: "v1", url }, now + 900_000);
     invalidateMessageAttachmentStreamUrl(store, "vid-id");
@@ -309,8 +310,17 @@ test("video/audio resolve via signed stream URL without full-blob download, gene
   assert.equal(streamCalls, 2);
   assert.match(recovered.url, /stream\?ticket=t-2$/u);
 
+  // The inline decoder can fail on the same expired URL after the lightbox has already recovered.
+  assert.equal((await recoverChannelAttachmentStreamMedia(ctx, resolved)).url, recovered.url);
+  assert.equal(streamCalls, 2);
+
   // Download for a generic file mints a ?download=1 stream URL without downloading the blob.
   const download = await resolveChannelAttachmentDownload(ctx, archive);
   assert.equal(blobCalls, 0);
   assert.match(download.href, /stream\?ticket=t-3&download=1$/u);
+
+  // Switching viewers while a fresh URL is being issued must not trigger the download.
+  const pending = resolveChannelAttachmentDownload(ctx, archive);
+  store.active = false;
+  assert.equal(await pending, null);
 });
