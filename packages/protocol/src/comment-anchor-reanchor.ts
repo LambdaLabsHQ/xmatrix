@@ -92,6 +92,35 @@ function forEachDiffSlice(
   }
 }
 
+function commonElementPrefixSuffixLengths(
+  a: readonly string[],
+  b: readonly string[],
+): { readonly prefix: number; readonly suffix: number } {
+  const minLen = Math.min(a.length, b.length);
+  let prefix = 0;
+  while (prefix < minLen && a[prefix] === b[prefix]) {
+    prefix += 1;
+  }
+  const maxSuffix = minLen - prefix;
+  let suffix = 0;
+  while (
+    suffix < maxSuffix
+    && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  return { prefix, suffix };
+}
+
+function isInlineWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) // 0-9
+    || (code >= 65 && code <= 90) // A-Z
+    || (code >= 97 && code <= 122) // a-z
+    || code === 95 // _
+  );
+}
+
 function diffInlineRegion(
   baseOffset: number,
   oldSlice: string,
@@ -100,31 +129,93 @@ function diffInlineRegion(
   refineTokens = true,
 ): void {
   if (oldSlice === newSlice) return;
-  const { prefix, suffix } = commonPrefixSuffixLengths(oldSlice, newSlice);
-  const midOld = oldSlice.slice(prefix, oldSlice.length - suffix);
-  const midNew = newSlice.slice(prefix, newSlice.length - suffix);
-  const midBase = baseOffset + prefix;
-  if (
-    !refineTokens
-    || midOld.length === 0
-    || midNew.length === 0
-    || midOld.length > MAX_INLINE_TOKEN_CHARS
-    || midNew.length > MAX_INLINE_TOKEN_CHARS
-  ) {
-    if (midOld.length > 0 || midNew.length > 0) {
-      out.push({ start: midBase, delLen: midOld.length, insLen: midNew.length });
+  if (oldSlice.length === 0 || newSlice.length === 0) {
+    out.push({ start: baseOffset, delLen: oldSlice.length, insLen: newSlice.length });
+    return;
+  }
+
+  let workBase = baseOffset;
+  let workOld = oldSlice;
+  let workNew = newSlice;
+
+  if (refineTokens && (workOld.length > MAX_INLINE_TOKEN_CHARS || workNew.length > MAX_INLINE_TOKEN_CHARS)) {
+    const { prefix: rawPrefix } = commonPrefixSuffixLengths(workOld, workNew);
+    let prefix = rawPrefix;
+    while (prefix > 0 && isInlineWordCharCode(workOld.charCodeAt(prefix - 1))) {
+      prefix -= 1;
     }
-    return;
+    const maxSuffix = Math.min(workOld.length, workNew.length) - prefix;
+    let suffix = 0;
+    while (
+      suffix < maxSuffix
+      && workOld.charCodeAt(workOld.length - 1 - suffix) === workNew.charCodeAt(workNew.length - 1 - suffix)
+    ) {
+      suffix += 1;
+    }
+    while (suffix > 0 && isInlineWordCharCode(workOld.charCodeAt(workOld.length - suffix))) {
+      suffix -= 1;
+    }
+    workBase += prefix;
+    workOld = workOld.slice(prefix, workOld.length - suffix);
+    workNew = workNew.slice(prefix, workNew.length - suffix);
+    if (workOld.length === 0 || workNew.length === 0) {
+      if (workOld.length > 0 || workNew.length > 0) {
+        out.push({ start: workBase, delLen: workOld.length, insLen: workNew.length });
+      }
+      return;
+    }
   }
-  const oldTok = splitInlineTokens(midOld);
-  const newTok = splitInlineTokens(midNew);
-  if (oldTok.parts.length > MAX_DIFF_TOKENS || newTok.parts.length > MAX_DIFF_TOKENS) {
-    out.push({ start: midBase, delLen: midOld.length, insLen: midNew.length });
-    return;
+
+  if (
+    refineTokens
+    && workOld.length <= MAX_INLINE_TOKEN_CHARS
+    && workNew.length <= MAX_INLINE_TOKEN_CHARS
+  ) {
+    const oldTok = splitInlineTokens(workOld);
+    const newTok = splitInlineTokens(workNew);
+    const { prefix: tokPrefix, suffix: tokSuffix } = commonElementPrefixSuffixLengths(
+      oldTok.parts,
+      newTok.parts,
+    );
+    const oldTrimmed = oldTok.parts.slice(tokPrefix, oldTok.parts.length - tokSuffix);
+    const newTrimmed = newTok.parts.slice(tokPrefix, newTok.parts.length - tokSuffix);
+    if (oldTrimmed.length === 0 && newTrimmed.length === 0) return;
+    const oldStart = oldTok.offsets[tokPrefix] ?? workOld.length;
+    const oldEnd = oldTok.offsets[oldTok.parts.length - tokSuffix] ?? workOld.length;
+    const newStart = newTok.offsets[tokPrefix] ?? workNew.length;
+    const newEnd = newTok.offsets[newTok.parts.length - tokSuffix] ?? workNew.length;
+    const midOld = workOld.slice(oldStart, oldEnd);
+    const midNew = workNew.slice(newStart, newEnd);
+    if (oldTrimmed.length === 0 || newTrimmed.length === 0) {
+      out.push({ start: workBase + oldStart, delLen: midOld.length, insLen: midNew.length });
+      return;
+    }
+    if (oldTrimmed.length <= MAX_DIFF_TOKENS && newTrimmed.length <= MAX_DIFF_TOKENS) {
+      const subOldTok = {
+        parts: oldTrimmed,
+        offsets: oldTok.offsets.slice(tokPrefix, oldTok.parts.length - tokSuffix + 1).map((o) => o - oldStart),
+      };
+      const subNewTok = {
+        parts: newTrimmed,
+        offsets: newTok.offsets.slice(tokPrefix, newTok.parts.length - tokSuffix + 1).map((o) => o - newStart),
+      };
+      forEachDiffSlice(subOldTok, subNewTok, midOld, midNew, (oStart, subOld, subNew) => {
+        if (subOld.length === 0 || subNew.length === 0) {
+          out.push({ start: workBase + oldStart + oStart, delLen: subOld.length, insLen: subNew.length });
+          return;
+        }
+        diffInlineRegion(workBase + oldStart + oStart, subOld, subNew, out, false);
+      });
+      return;
+    }
   }
-  forEachDiffSlice(oldTok, newTok, midOld, midNew, (oStart, subOld, subNew) => {
-    diffInlineRegion(midBase + oStart, subOld, subNew, out, false);
-  });
+
+  const { prefix, suffix } = commonPrefixSuffixLengths(workOld, workNew);
+  const midOld = workOld.slice(prefix, workOld.length - suffix);
+  const midNew = workNew.slice(prefix, workNew.length - suffix);
+  if (midOld.length > 0 || midNew.length > 0) {
+    out.push({ start: workBase + prefix, delLen: midOld.length, insLen: midNew.length });
+  }
 }
 
 /**
@@ -134,25 +225,54 @@ function diffInlineRegion(
  */
 export function diffTextEditHunks(previousBody: string, nextBody: string): TextEditHunk[] {
   if (previousBody === nextBody) return [];
-  const { prefix, suffix } = commonPrefixSuffixLengths(previousBody, nextBody);
-  const midOld = previousBody.slice(prefix, previousBody.length - suffix);
-  const midNew = nextBody.slice(prefix, nextBody.length - suffix);
-  if (midOld.length === 0 && midNew.length === 0) return [];
 
   const out: TextEditHunk[] = [];
-  if (!midOld.includes("\n") && !midNew.includes("\n")) {
-    diffInlineRegion(prefix, midOld, midNew, out);
+  if (!previousBody.includes("\n") && !nextBody.includes("\n")) {
+    diffInlineRegion(0, previousBody, nextBody, out, true);
     return out;
   }
 
-  const oldLines = splitLinesKeepingNewline(midOld);
-  const newLines = splitLinesKeepingNewline(midNew);
-  if (oldLines.parts.length > MAX_DIFF_LINES || newLines.parts.length > MAX_DIFF_LINES) {
-    return [{ start: prefix, delLen: midOld.length, insLen: midNew.length }];
+  const oldLines = splitLinesKeepingNewline(previousBody);
+  const newLines = splitLinesKeepingNewline(nextBody);
+  const { prefix: linePrefix, suffix: lineSuffix } = commonElementPrefixSuffixLengths(
+    oldLines.parts,
+    newLines.parts,
+  );
+  const oldTrimmedParts = oldLines.parts.slice(linePrefix, oldLines.parts.length - lineSuffix);
+  const newTrimmedParts = newLines.parts.slice(linePrefix, newLines.parts.length - lineSuffix);
+  if (oldTrimmedParts.length === 0 && newTrimmedParts.length === 0) return [];
+
+  const oldBaseOffset = oldLines.offsets[linePrefix] ?? previousBody.length;
+  const oldEndOffset = oldLines.offsets[oldLines.parts.length - lineSuffix] ?? previousBody.length;
+  const newBaseOffset = newLines.offsets[linePrefix] ?? nextBody.length;
+  const newEndOffset = newLines.offsets[newLines.parts.length - lineSuffix] ?? nextBody.length;
+  const midOld = previousBody.slice(oldBaseOffset, oldEndOffset);
+  const midNew = nextBody.slice(newBaseOffset, newEndOffset);
+
+  if (oldTrimmedParts.length === 0 || newTrimmedParts.length === 0) {
+    out.push({ start: oldBaseOffset, delLen: midOld.length, insLen: midNew.length });
+    return out;
   }
 
-  forEachDiffSlice(oldLines, newLines, midOld, midNew, (oStart, subOld, subNew) => {
-    diffInlineRegion(prefix + oStart, subOld, subNew, out, true);
+  if (oldTrimmedParts.length > MAX_DIFF_LINES || newTrimmedParts.length > MAX_DIFF_LINES) {
+    return [{ start: oldBaseOffset, delLen: midOld.length, insLen: midNew.length }];
+  }
+
+  const subOldSeq = {
+    parts: oldTrimmedParts,
+    offsets: oldLines.offsets.slice(linePrefix, oldLines.parts.length - lineSuffix + 1).map((o) => o - oldBaseOffset),
+  };
+  const subNewSeq = {
+    parts: newTrimmedParts,
+    offsets: newLines.offsets.slice(linePrefix, newLines.parts.length - lineSuffix + 1).map((o) => o - newBaseOffset),
+  };
+
+  forEachDiffSlice(subOldSeq, subNewSeq, midOld, midNew, (oStart, subOld, subNew) => {
+    if (subOld.length === 0 || subNew.length === 0) {
+      out.push({ start: oldBaseOffset + oStart, delLen: subOld.length, insLen: subNew.length });
+      return;
+    }
+    diffInlineRegion(oldBaseOffset + oStart, subOld, subNew, out, true);
   });
   return out;
 }
