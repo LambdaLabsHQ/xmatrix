@@ -1,3 +1,4 @@
+import { CONNECTIVITY_MAX_COOLDOWN_MS, DatabaseCircuitOpenError } from "./connectivity-breaker.js";
 import { parsePostgresLockWait, type PostgresLockWait } from "./postgres-lock-wait.js";
 
 // These messages collapse to CONNECTION_TERMINATED in the client. Preserve
@@ -17,6 +18,8 @@ export interface DatabaseFailureEvidence {
   queryName: string;
   code: string;
   durationMs: number;
+  /** A rejected checkout can be linked to the original transport error returned to the caller. */
+  retryAfterMs?: number;
   driverReason?: keyof typeof DRIVER_REASONS;
   lockWait?: PostgresLockWait;
   queryWait?: PostgresLockWait;
@@ -27,6 +30,7 @@ export interface DatabaseFailureEvidence {
 const failures = new WeakMap<object, readonly DatabaseFailureEvidence[]>();
 const LIMIT = 4;
 const FIELDS = ["operation", "shardId", "statement", "phase", "queryName", "code", "durationMs"];
+const OPTIONAL_FIELDS = new Set(["session", "lockWait", "queryWait", "driverReason", "retryAfterMs"]);
 const SESSION_FIELDS = ["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs",
   "commitMs", "roundTrips", "queries"] as const;
 const CODES = new Set(["QUERY_READ_TIMEOUT", "CONNECTION_TERMINATED", "CONNECTION_UNUSABLE", "CONNECT_TIMEOUT",
@@ -38,8 +42,8 @@ export function parseDatabaseFailureEvidence(value: unknown): readonly DatabaseF
   if (!Array.isArray(value) || value.length > LIMIT) return [];
   const result: DatabaseFailureEvidence[] = [];
   for (const item of value) {
-    if (!item || typeof item !== "object" || Object.keys(item).length !== FIELDS.length + ("session" in item ? 1 : 0) + ("lockWait" in item ? 1 : 0) + ("queryWait" in item ? 1 : 0) + ("driverReason" in item ? 1 : 0) ||
-        Object.keys(item).some(key => key !== "session" && key !== "lockWait" && key !== "queryWait" && key !== "driverReason" && !FIELDS.includes(key)) ||
+    if (!item || typeof item !== "object" || !FIELDS.every(key => Object.hasOwn(item, key)) ||
+        Object.keys(item).some(key => !OPTIONAL_FIELDS.has(key) && !FIELDS.includes(key)) ||
         typeof item.operation !== "string" || !/^[a-z][a-z0-9_.:-]{0,119}$/u.test(item.operation) ||
         typeof item.shardId !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,79}$/u.test(item.shardId) ||
         !["single_read", "transaction"].includes(item.statement) ||
@@ -47,6 +51,8 @@ export function parseDatabaseFailureEvidence(value: unknown): readonly DatabaseF
         typeof item.queryName !== "string" || !/^[a-z][a-z0-9_]{0,159}$/u.test(item.queryName) ||
         typeof item.code !== "string" || !(CODES.has(item.code) || /^[0-9A-Z]{5}$/u.test(item.code)) ||
         !Number.isSafeInteger(item.durationMs) || item.durationMs < 0 || item.durationMs > 120_000) return [];
+    if ("retryAfterMs" in item && (item.code !== "DATABASE_CIRCUIT_OPEN" || item.phase !== "pool_checkout" ||
+        !Number.isSafeInteger(item.retryAfterMs) || item.retryAfterMs < 1 || item.retryAfterMs > CONNECTIVITY_MAX_COOLDOWN_MS)) return [];
     if ("driverReason" in item && (item.code !== "CONNECTION_TERMINATED" ||
         typeof item.driverReason !== "string" || !Object.hasOwn(DRIVER_REASONS, item.driverReason))) return [];
     const session = "session" in item ? parseSession(item.session) : undefined;
@@ -57,6 +63,7 @@ export function parseDatabaseFailureEvidence(value: unknown): readonly DatabaseF
     if ("queryWait" in item && !queryWait) return [];
     result.push(Object.freeze({ operation: item.operation, shardId: item.shardId, statement: item.statement,
       phase: item.phase, queryName: item.queryName, code: item.code, durationMs: item.durationMs,
+      ...("retryAfterMs" in item ? { retryAfterMs: item.retryAfterMs } : {}),
       ...("driverReason" in item ? { driverReason: item.driverReason as DatabaseFailureEvidence["driverReason"] } : {}),
       ...(session ? { session } : {}), ...(lockWait ? { lockWait } : {}), ...(queryWait ? { queryWait } : {}) }));
   }
@@ -78,6 +85,7 @@ export function recordDatabaseFailure(error: unknown, evidence: DatabaseFailureE
     ? Object.entries(DRIVER_REASONS).find(([, message]) => error.message === message)?.[0] : undefined;
   const safe = parseDatabaseFailureEvidence([{ ...evidence,
     ...(driverReason ? { driverReason } : {}),
+    ...(error instanceof DatabaseCircuitOpenError ? { retryAfterMs: error.retryAfterMs } : {}),
     code: CODES.has(code) || /^[0-9A-Z]{5}$/u.test(code) ? code : "DATABASE_ERROR",
     durationMs: Math.min(120_000, Math.max(0, Math.round(evidence.durationMs))),
     ...(evidence.session ? { session: Object.fromEntries(SESSION_FIELDS.map(key =>

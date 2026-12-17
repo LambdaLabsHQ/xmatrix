@@ -1,4 +1,4 @@
-import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
+import { DatabaseCircuitOpenError, databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 
 interface MessageSearchFailure {
@@ -18,11 +18,18 @@ export function recordMessageSearchFailure(error: unknown, evidence: MessageSear
   if (error && typeof error === "object") searches.set(error, Object.freeze({ ...evidence }));
 }
 
+/** Only direct refusals share a shard fingerprint. Keep a preceding SQL failure under its own stack. */
+export function postgresCircuitFingerprint(error: unknown) {
+  if (!(error instanceof DatabaseCircuitOpenError)) return undefined;
+  const refusal = databaseFailureEvidence(error).at(-1);
+  return refusal?.code === "DATABASE_CIRCUIT_OPEN" ? ["postgres.circuit_open", refusal.shardId] : undefined;
+}
+
 /** Preserve both attempts when the common HTTP boundary answers a PG outage. */
 export function reportPostgresUnavailable(error: unknown): void {
   const attempts = databaseFailureEvidence(error);
   const search = error && typeof error === "object" ? searches.get(error) : undefined;
-  reportError(error, { operation: "postgres.unavailable", ids: {
+  reportError(error, { operation: "postgres.unavailable", fingerprint: postgresCircuitFingerprint(error), ids: {
     ...databaseFailureExtras(attempts),
     ...(search ? { message_search_failure: JSON.stringify(search) } : {}),
   } });

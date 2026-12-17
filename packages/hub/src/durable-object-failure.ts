@@ -1,3 +1,4 @@
+import { DatabaseCircuitOpenError } from "@xmatrix/db";
 import {
   durableObjectResetForCodeUpdate,
   isPlatformInternalError,
@@ -20,7 +21,8 @@ const TRANSIENT_DURABLE_OBJECT_MESSAGE =
   /Network connection lost|Durable Object is overloaded|this Durable Object instance is no longer active|Internal error in Durable Object storage caused object to be reset/u;
 
 export function transientDurableObjectFailure(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
+  // A shard refusal has its own retryable flag and cooldown (HUB-GJ).
+  if (!error || typeof error !== "object" || error instanceof DatabaseCircuitOpenError) return false;
   const flags = error as { retryable?: unknown; overloaded?: unknown; message?: unknown };
   if (flags.retryable === true || flags.overloaded === true) return true;
   return durableObjectResetForCodeUpdate(error) ||
