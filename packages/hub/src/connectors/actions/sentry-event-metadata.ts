@@ -184,7 +184,8 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
   if (extra && typeof extra === "object") {
     for (const [index, failure] of parseDatabaseFailureExtras(extra as Record<string, unknown>).entries()) {
       lines.push(`Database failure ${index + 1}: ${failure.operation} · ${failure.shardId} · ${failure.statement} · ` +
-        `${failure.phase} · ${failure.queryName} · ${failure.code} · ${failure.durationMs} ms`);
+        `${failure.phase} · ${failure.queryName} · ${failure.code} · ${failure.durationMs} ms` +
+        (failure.retryAfterMs ? ` · retryAfterMs=${failure.retryAfterMs}` : ""));
       if (failure.driverReason) lines.push(`Database driver reason ${index + 1}: ${failure.driverReason}`);
       const session = failure.session;
       if (session) lines.push(`Database session ${index + 1}: wall=${session.wallMs} ms · queue=${session.queueMs} ms · ` +

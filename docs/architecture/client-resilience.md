@@ -39,6 +39,10 @@ uncaught failures through it so no route answers a plain-text `500`.
   `ControlError` that says `retryable: true` (a Space moving shards, private
   object storage failing in passing), or a Better Auth JWKS that could not be
   fetched.
+- When the PostgreSQL shard breaker refuses a checkout, the common HTTP
+  boundary returns `postgres_unavailable` with the remaining cooldown rounded
+  up to seconds. This also applies when the breaker blocks the one fresh
+  checkout after a lost read. The original exception retains both attempts.
 - A part of the Hub that is briefly unavailable (the Agent Launch coordinator
   refusing a handover, a page session, the Space deletion clock, a catalog
   deadline) is thrown as `ServiceUnavailable`, a retryable `503` `ControlError`
