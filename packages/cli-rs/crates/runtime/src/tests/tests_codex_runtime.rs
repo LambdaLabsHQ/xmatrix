@@ -3181,11 +3181,12 @@ async fn generic_acp_refused_credentials_read_as_signed_out() {
     assert!(detail.contains("Missing API key for openai auth"), "{detail}");
 }
 
-/// CodeBuddy without a sign-in answers authRequired, and its advertised method
-/// opens a browser login that answers only when someone finishes it: the start
-/// fails as a sign-in problem instead of hanging.
+/// CodeBuddy without a sign-in answers authRequired; xMatrix must not invoke
+/// CodeBuddy's browser-opening `authenticate` method on a background run and
+/// instead fails immediately as signed out.
 #[tokio::test]
 async fn generic_acp_auth_waiting_for_a_person_reads_as_signed_out() {
+    let start = std::time::Instant::now();
     let refused = open_generic_acp_fixture_result(
         "acp-browser-login",
         "codebuddy",
@@ -3195,6 +3196,83 @@ async fn generic_acp_auth_waiting_for_a_person_reads_as_signed_out() {
     .expect_err("no sign-in means no session");
     let detail = refused.to_string();
     assert!(crate::harness_signed_out_error(&detail), "{detail}");
+    assert!(
+        !detail.contains("did not answer"),
+        "codebuddy must fail fast on -32000 without invoking browser authenticate: {detail}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "codebuddy signed-out failure should not wait out ACP_AUTH_RETRY_TIMEOUT"
+    );
+
+    // Other generic vendors whose authenticate hangs waiting for a person still
+    // fail as signed out once ACP_AUTH_RETRY_TIMEOUT expires.
+    let hung = open_generic_acp_fixture_result(
+        "acp-browser-login",
+        "kimi",
+        "generic hung browser-login ACP fixture should time out cleanly",
+    )
+    .await
+    .expect_err("hung authenticate means no session");
+    let hung_detail = hung.to_string();
+    assert!(crate::harness_signed_out_error(&hung_detail), "{hung_detail}");
+    assert!(hung_detail.contains("did not answer"), "{hung_detail}");
+}
+
+/// Signed-out Cursor CLI receives NO_OPEN_BROWSER=1 on headless ACP spawn so
+/// `authenticate(cursor_login)` fails immediately instead of popping open the
+/// user's browser, redacts the one-time OAuth URL, and never falls back from a
+/// signed-out `session/load` to a second `session/new` retry.
+#[tokio::test]
+async fn generic_acp_cursor_signed_out_blocks_browser_login_and_skips_session_new_fallback() {
+    let start = std::time::Instant::now();
+    let refused = open_generic_acp_fixture_result(
+        "acp-cursor-signed-out",
+        "cursor",
+        "signed-out Cursor ACP fixture must fail fast with NO_OPEN_BROWSER=1",
+    )
+    .await
+    .expect_err("signed-out cursor must fail");
+    let detail = refused.to_string();
+    assert!(crate::harness_signed_out_error(&detail), "{detail}");
+    assert!(
+        !detail.contains("loginDeepControl") && !detail.contains("secret-challenge"),
+        "one-time OAuth URL must not leak into launch errors: {detail}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "NO_OPEN_BROWSER=1 should prevent waiting out ACP_AUTH_RETRY_TIMEOUT"
+    );
+
+    // Resuming an existing session key must not fall back to `session/new`
+    // after `session/load` already failed as signed out.
+    let resume_key = format!("cursor-signed-out-{}", std::process::id());
+    crate::save_acp_resume_session_id("acp-resume-cursor", Some(&resume_key), Some("old-session"))
+        .expect("seed resume session id");
+    let mut session = spawn_generic_acp_fixture("acp-cursor-signed-out", "cursor").await;
+    let resume_err = tokio::time::timeout(
+        Duration::from_secs(5),
+        session.initialize(
+            Some(env!("CARGO_MANIFEST_DIR")),
+            Some(&resume_key),
+            true,
+            None,
+        ),
+    )
+    .await
+    .expect("resumed signed-out cursor should fail fast")
+    .expect_err("resumed signed-out cursor must fail");
+    session.shutdown().await;
+    let _ = crate::save_acp_resume_session_id("acp-resume-cursor", Some(&resume_key), None);
+    let resume_detail = resume_err.to_string();
+    assert!(
+        crate::harness_signed_out_error(&resume_detail),
+        "{resume_detail}"
+    );
+    assert!(
+        !resume_detail.contains("unexpected-session-new-fallback"),
+        "signed-out session/load must not fall back to session/new: {resume_detail}"
+    );
 }
 
 /// A harness that quits before its session opens fails every launch alike, so

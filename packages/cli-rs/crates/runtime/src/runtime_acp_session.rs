@@ -27,6 +27,10 @@ impl AcpSession {
             "ACP agent stdio",
             |command| {
                 command.stderr(Stdio::piped());
+                // Headless background ACP runs must never pop open an interactive
+                // desktop browser login tab (e.g. Cursor CLI `cursor_login` when
+                // signed out or when a cached session has expired).
+                command.env("NO_OPEN_BROWSER", "1");
                 if let Some(inbox) =
                     crate::bound_goal_inbox_path().or_else(crate::goal_inbox_path_of_this_run)
                 {
@@ -526,6 +530,13 @@ impl AcpSession {
                         detail: acp_unreachable_service(&display_name, None, &err.detail),
                     });
                 }
+                if !self.config.retries_auth_on_required {
+                    return Err(AcpRequestError {
+                        code: err.code,
+                        timed_out: false,
+                        detail: acp_authenticate_refusal(&display_name, &err.detail),
+                    });
+                }
                 let method_id = acp_retry_auth_method(&self.auth_method_ids);
                 // The agent itself said it needs credentials and refused the
                 // ones it has: whatever its wording, that is a sign-in problem.
@@ -752,6 +763,15 @@ impl AcpSession {
                         "{} {ACP_SESSION_LOAD_TIMEOUT_MARKER} for {}: {}",
                         self.config.display_name, session_id, err.detail
                     )));
+                }
+                Err(err)
+                    if crate::harness_signed_out_error(&err.detail)
+                        || err.detail.contains(crate::HARNESS_UNREACHABLE_SERVICE)
+                        || acp_client_no_longer_supported(&err.detail) =>
+                {
+                    self.loaded_goal = None;
+                    self.presentation.session_resumed = false;
+                    return Err(CliError::Launch(err.detail));
                 }
                 Err(err) => {
                     self.loaded_goal = None;
@@ -3215,6 +3235,16 @@ fn acp_auth_method_ids(initialize_result: &Value) -> Vec<String> {
 pub(crate) fn acp_authenticate_refusal(display_name: &str, err: &str) -> String {
     if acp_client_no_longer_supported(err) {
         format!("{display_name} cannot be used here: {err}")
+    } else if err
+        .to_ascii_lowercase()
+        .contains("failed to open browser for login")
+    {
+        // Strip one-time interactive OAuth URLs (`challenge=` / `uuid=`) that
+        // CLIs like Cursor include when `NO_OPEN_BROWSER=1` stops browser launch.
+        format!(
+            "{display_name} authentication required: not logged in \
+             (browser sign-in disabled for background run)"
+        )
     } else {
         format!("{display_name} authentication required: {err}")
     }

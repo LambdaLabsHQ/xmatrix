@@ -588,7 +588,7 @@ function handleAcp(message) {
           mcpCapabilities: { http: true, sse: true },
           sessionCapabilities: { list: {}, resume: {} },
         },
-        authMethods: provider === "acp-cursor-login"
+        authMethods: provider === "acp-cursor-login" || provider === "acp-cursor-signed-out"
           ? [{ id: "cursor_login", name: "Cursor Login", description: "fixture login" }]
           : provider === "acp-missing-key"
             ? [{ id: "openai", name: "Use OpenAI API key", description: "Requires setting the `OPENAI_API_KEY` environment variable" }]
@@ -598,9 +598,18 @@ function handleAcp(message) {
       break;
     case "authenticate":
       // Current Cursor CLI advertises only cursor_login and rejects anything else.
-      if (provider === "acp-cursor-login" && message.params?.methodId !== "cursor_login") {
+      if ((provider === "acp-cursor-login" || provider === "acp-cursor-signed-out") && message.params?.methodId !== "cursor_login") {
         send({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "Invalid params",
           data: { message: `Unknown authentication method: ${message.params?.methodId}. Supported method: cursor_login` } } });
+        break;
+      }
+      // Signed-out Cursor CLI attempts to open the desktop browser unless NO_OPEN_BROWSER=1 is set.
+      if (provider === "acp-cursor-signed-out") {
+        acpState.authenticateCalls = (acpState.authenticateCalls || 0) + 1;
+        if (process.env.NO_OPEN_BROWSER === "1") {
+          send({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "Invalid params",
+            data: { message: "Failed to open browser for login. Please visit: https://cursor.com/loginDeepControl?challenge=secret-challenge&uuid=secret-uuid&mode=login" } } });
+        }
         break;
       }
       // Qwen Code 0.26 without a configured provider refuses its only method.
@@ -627,6 +636,14 @@ function handleAcp(message) {
       }
       if (provider === "acp-browser-login" && !acpState.authenticateSeen) {
         send({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "Authentication required", data: { category: "auth" } } });
+        break;
+      }
+      if (provider === "acp-cursor-signed-out") {
+        if (acpState.authenticateCalls > 0) {
+          send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "unexpected-session-new-fallback" } });
+        } else {
+          send({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "Authentication required" } });
+        }
         break;
       }
       if ((provider === "acp-cursor-login" || provider === "acp-missing-key") && !acpState.authenticateSeen) {
@@ -685,6 +702,10 @@ function handleAcp(message) {
       }
       break;
     case "session/load":
+      if (provider === "acp-cursor-signed-out") {
+        send({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "Authentication required" } });
+        break;
+      }
       response(message, { sessionId: "acp-fixture-session" });
       break;
     case "session/prompt": {
@@ -894,6 +915,7 @@ const handlers = {
   grok: handleGrok,
   acp: handleAcp,
   "acp-cursor-login": handleAcp,
+  "acp-cursor-signed-out": handleAcp,
   "acp-missing-key": handleAcp,
   "acp-quits": handleAcp,
   "acp-browser-login": handleAcp,

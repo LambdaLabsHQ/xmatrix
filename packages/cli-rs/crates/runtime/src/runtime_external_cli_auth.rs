@@ -3519,6 +3519,12 @@ struct AcpVendorConfig {
     /// background shells that report `completed` immediately and then wait
     /// silently without ACP events (Cursor CLI `Shell` + `AwaitShell`).
     pub(crate) tracks_child_process_waits: bool,
+    /// Whether a generic vendor without an upfront `authenticate` payload should
+    /// retry once via ACP `authenticate` after `-32000` (`authRequired`).
+    /// Enabled for vendors whose `authenticate` activates cached credentials
+    /// (such as Cursor's `cursor_login`), and disabled for vendors whose
+    /// `authenticate` only starts an interactive browser login (CodeBuddy).
+    pub(crate) retries_auth_on_required: bool,
     /// A URL of the vendor's sign-in service. When a credential retry hangs,
     /// a machine that cannot reach it is offline, not waiting for a sign-in.
     service_probe_url: Option<&'static str>,
@@ -3575,6 +3581,7 @@ impl AcpVendorConfig {
             supports_mid_turn_steer: true,
             injects_mid_turn_steer: false,
             tracks_child_process_waits: false,
+            retries_auth_on_required: false,
             service_probe_url: None,
         }
     }
@@ -3629,6 +3636,7 @@ impl AcpVendorConfig {
             supports_mid_turn_steer: stem != "cursor",
             injects_mid_turn_steer: stem == "antigravity",
             tracks_child_process_waits: stem == "cursor",
+            retries_auth_on_required: stem != "codebuddy",
             // Google accounts refresh their tokens here.
             service_probe_url: matches!(stem.as_str(), "antigravity" | "gemini")
                 .then_some("https://oauth2.googleapis.com/"),
