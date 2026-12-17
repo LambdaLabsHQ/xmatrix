@@ -175,14 +175,12 @@ test('prepare reads normalized launchConditions.machine name before opening regi
   }
 });
 
-test('prepare reuses sessions across launchSettings and workspace, and checks pwd inside commit', async () => {
+async function createLaunchPrepMocks({ key, body, models = [], launch, onDirectoryQuery }) {
   const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
   const { recordingDatabase } = await import('./recording-database.fixture.mjs');
   const { registeredRunRows } = await import('./registered-run.fixture.mjs');
   const { digestCanonicalCloneCborV1 } = await import('@xmatrix/protocol');
-  const body = '@claude pwd:/wrong/dir';
   const bodyHash = await digestCanonicalCloneCborV1(body);
-  const key = { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: 'claude' };
   const stagedRow = {
     run_id: 'channel-1:i1:r1',
     instance_id: 'channel-1:i1',
@@ -192,11 +190,11 @@ test('prepare reuses sessions across launchSettings and workspace, and checks pw
     authorization_digest: 'a'.repeat(64),
     request_digest: 'req',
     state: 'preparing',
-    display_name: 'Claude',
+    display_name: key.harness,
   };
   const database = recordingDatabase((query) => {
     if (query.name === 'registration_admission_access_v1' || query.name === 'registration_admission_access_check_v1') {
-      const resources = { workspaces: ['ws-1'], models: ['claude-sonnet-5'], capabilities: [] };
+      const resources = { workspaces: ['ws-1'], models, capabilities: [] };
       return [{
         space_id: key.spaceId, owner_user_id: key.ownerUserId, machine_id: key.machineId, harness: key.harness,
         grant_state: 'active', grant_revision: 1, grant_execution_revision: 1, grant_limits: resources,
@@ -215,7 +213,7 @@ test('prepare reuses sessions across launchSettings and workspace, and checks pw
       }];
     }
     if (query.name === 'registration_launch_configuration_v1') {
-      return [{ display_name: 'Claude', configuration_json: { workspaceReferences: ['ws-1'] } }];
+      return [{ display_name: key.harness, configuration_json: { workspaceReferences: ['ws-1'] } }];
     }
     if (query.name === 'natural_key_counter_bump_instance_v1') return [{ last_value: 1 }];
     if (query.name === 'registration_launch_stage_v2') return [{ ...stagedRow, request_digest: query.values[2] }];
@@ -229,29 +227,36 @@ test('prepare reuses sessions across launchSettings and workspace, and checks pw
         version: 7,
         declaration_json: {
           schemaVersion: 1, enabled: true, description: '', availability: 'unattended',
-          models: ['claude-sonnet-5'], capabilities: [],
-          launch: { runtime: 'claude', runtimeArgs: [], access: 'full' },
+          models, capabilities: [], launch,
         },
       }];
     }
     if (query.name === 'registration_allocation_reserve_v1') {
       return [{
         allocation_id: 'alloc-1', run_id: stagedRow.run_id, generation: 1, state: 'reserved',
-        runtime_model: 'claude-sonnet-5', environment_version: 7,
-      }];
-    }
-    if (query.name === 'registration_launch_workspace_v9') {
-      return [{
-        canonical_cwd: '/actual/workspace', metadata_json: { displayName: 'Repo' },
-        hostname: 'workstation', reconnect_wait_until: null,
+        runtime_model: models[0] ?? null, environment_version: 7,
       }];
     }
     if (query.name === 'registration_allocation_abort_fence_v1') return [{ run_id: stagedRow.run_id }];
-    return [];
+    return onDirectoryQuery(query);
   });
   const launches = new PostgresRegistrationLaunchRepository(
-    database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 },
+    database, directory, { spaceId: key.spaceId, shardId: 'shard-0', placementEpoch: 1 },
   );
+  return { database, directory, launches };
+}
+
+test('prepare reuses sessions across launchSettings and workspace, and checks pwd inside commit', async () => {
+  const body = '@claude pwd:/wrong/dir';
+  const key = { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: 'claude' };
+  const { database, directory, launches } = await createLaunchPrepMocks({
+    key, body, models: ['claude-sonnet-5'],
+    launch: { runtime: 'claude', runtimeArgs: [], access: 'full' },
+    onDirectoryQuery: (query) => (query.name === 'registration_launch_workspace_v9' ? [{
+      canonical_cwd: '/actual/workspace', metadata_json: { displayName: 'Repo' },
+      hostname: 'workstation', reconnect_wait_until: null,
+    }] : []),
+  });
   await assert.rejects(
     () => launches.prepare({
       commandId: 'cmd-pwd-check',
@@ -330,10 +335,6 @@ test('dispatchFromMessage skips recoverFromMessage unless registration_launch_pr
 });
 
 test('prepare requires the Codex ask capability for Codex ask launches and generic ask capability for Claude', async () => {
-  const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
-  const { recordingDatabase } = await import('./recording-database.fixture.mjs');
-  const { registeredRunRows } = await import('./registered-run.fixture.mjs');
-  const { digestCanonicalCloneCborV1 } = await import('@xmatrix/protocol');
   const cases = [
     { harness: 'codex', runtime: 'codex', backend: 'codex-app', access: 'ask', expectedCapability: 'registration_access_ask_codex_v1' },
     { harness: 'claude', runtime: 'claude', backend: 'claude-print', access: 'ask', expectedCapability: 'registration_access_ask_v1' },
@@ -341,78 +342,18 @@ test('prepare requires the Codex ask capability for Codex ask launches and gener
   ];
   for (const tc of cases) {
     const body = `@${tc.harness} run`;
-    const bodyHash = await digestCanonicalCloneCborV1(body);
     let capturedAskCapability = 'UNSET';
     const key = { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: tc.harness };
-    const stagedRow = {
-      run_id: 'channel-1:i1:r1',
-      instance_id: 'channel-1:i1',
-      launch_id: 'launch-1',
-      execution_key: 'exec-1',
-      control_id: 'ctrl-1',
-      authorization_digest: 'a'.repeat(64),
-      request_digest: 'req',
-      state: 'preparing',
-      display_name: tc.harness,
-    };
-    const database = recordingDatabase((query) => {
-      if (query.name === 'registration_admission_access_v1' || query.name === 'registration_admission_access_check_v1') {
-        const resources = { workspaces: ['ws-1'], models: [], capabilities: [] };
-        return [{
-          space_id: key.spaceId, owner_user_id: key.ownerUserId, machine_id: key.machineId, harness: key.harness,
-          grant_state: 'active', grant_revision: 1, grant_execution_revision: 1, grant_limits: resources,
-          policy_state: 'enabled', policy_revision: 1, policy_execution_revision: 1, policy_limits: resources,
-        }];
-      }
-      const admission = registeredRunRows(query, {
-        runId: stagedRow.run_id, spaceId: key.spaceId, channelId: 'channel-1',
-        ownerUserId: key.ownerUserId, actorUserId: key.ownerUserId, machineId: key.machineId, harness: key.harness,
-      });
-      if (admission) return admission;
-      if (query.name === 'message_invocation_selections_source_v1') {
-        return [{
-          author_kind: 'user', author_id: 'user-1', timeline_sequence: 1,
-          body_hash: bodyHash, input_version: 1, agent_invocation_targets_json: { launch: true },
-        }];
-      }
-      if (query.name === 'registration_launch_configuration_v1') {
-        return [{ display_name: tc.harness, configuration_json: { workspaceReferences: ['ws-1'] } }];
-      }
-      if (query.name === 'natural_key_counter_bump_instance_v1') return [{ last_value: 1 }];
-      if (query.name === 'registration_launch_stage_v2') return [{ ...stagedRow, request_digest: query.values[2] }];
-      if (query.name === 'registration_launch_abort_v1') return [{ run_id: stagedRow.run_id }];
-      return [];
-    });
-    const directory = recordingDatabase((query) => {
-      if (query.name === 'registration_allocation_clock_v1') return [{ authority_now: new Date().toISOString() }];
-      if (query.name === 'registration_allocation_environment_v1' || query.name === 'registration_launch_settings_v1') {
-        return [{
-          version: 1,
-          declaration_json: {
-            schemaVersion: 1, enabled: true, description: '', availability: 'unattended',
-            models: [], capabilities: [],
-            launch: { runtime: tc.runtime, runtimeArgs: [], backend: tc.backend, access: tc.access },
-          },
-        }];
-      }
-      if (query.name === 'registration_allocation_reserve_v1') {
-        return [{
-          allocation_id: 'alloc-1', run_id: stagedRow.run_id, generation: 1, state: 'reserved',
-          runtime_model: null, environment_version: 1,
-        }];
-      }
-      if (query.name === 'registration_launch_workspace_v9') {
-        capturedAskCapability = query.values[8];
+    const { launches } = await createLaunchPrepMocks({
+      key, body,
+      launch: { runtime: tc.runtime, runtimeArgs: [], backend: tc.backend, access: tc.access },
+      onDirectoryQuery: (query) => {
+        if (query.name === 'registration_launch_workspace_v9') { capturedAskCapability = query.values[8]; return []; }
+        if (query.name === 'registration_route_refusal_workspace_v2') return [{ hostname: 'workstation' }];
+        if (query.name === 'registration_route_refusal_daemon_v1') return [{ online: '1', known: '1' }];
         return [];
-      }
-      if (query.name === 'registration_route_refusal_workspace_v2') return [{ hostname: 'workstation' }];
-      if (query.name === 'registration_route_refusal_daemon_v1') return [{ online: '1', known: '1' }];
-      if (query.name === 'registration_allocation_abort_fence_v1') return [{ run_id: stagedRow.run_id }];
-      return [];
+      },
     });
-    const launches = new PostgresRegistrationLaunchRepository(
-      database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 },
-    );
     await assert.rejects(
       () => launches.prepare({
         commandId: `cmd-${tc.harness}-${tc.access}`,
