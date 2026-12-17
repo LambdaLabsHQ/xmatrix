@@ -7,7 +7,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const { QueryClient } = require("@tanstack/react-query");
 const { invalidateChannelOpenBundleSidecars, purgeStaleChannelPageEdits, applyChannelOpenBundleToCaches } = require("./channel-open-bundle-cache.ts");
 const { fetchVersionedMessagePageEdits, heldPageMessageEdits, initialPageEditsFromWiderScope,
-  pageEditsQueryKey, pageEditsScopeKey, PAGE_EDITS_STALE_MS } = require("./page-message-edits-hold.ts");
+  pageEditsQueryKey, pageEditsScopeKey, PAGE_EDITS_STALE_MS, resolveRenderedPageMessageEdits } = require("./page-message-edits-hold.ts");
 
 const edit = (messageId, pageId = "page:one") => ({ messageId, pageId, title: "Page", revisions: [{ revision: 2 }] });
 
@@ -176,4 +176,105 @@ test("opening recovery only refreshes the lagging source and leaves the publishe
   assert.equal(openingFrameRepair("wait", edits, true), "edits");
   assert.equal(openingFrameRepair("keep", edits, true), null);
   assert.equal(openingFrameRepair("publish", edits, false), null);
+});
+
+test("resolveRenderedPageMessageEdits enforces strict Frame-0 opening and holds confirmed cards across live revision advances and overtakes", () => {
+  const visit1 = "u:ch-1:1";
+  const visit2 = "u:ch-1:2";
+  const m1Edit = edit("m1", "p-plan");
+  const m2Edit = edit("m2", "p-other");
+
+  // 1. Before the first confirmed read in a visit, mismatched/placeholder/overtaking data never renders.
+  const openingMismatch = resolveRenderedPageMessageEdits({
+    visitKey: visit1,
+    expectedRevision: 5,
+    messageIds: ["m1"],
+    queryData: { edits: [m1Edit], contentRevision: 4 },
+    isPlaceholderData: false,
+    heldForVisit: undefined,
+  });
+  assert.deepEqual(openingMismatch, { edits: [], nextHeld: undefined });
+
+  const openingOvertake = resolveRenderedPageMessageEdits({
+    visitKey: visit1,
+    expectedRevision: 5,
+    messageIds: ["m1"],
+    queryData: { edits: [m1Edit], contentRevision: 6 },
+    isPlaceholderData: false,
+    heldForVisit: undefined,
+  });
+  assert.deepEqual(openingOvertake, { edits: [], nextHeld: undefined });
+
+  // 2. Exact match confirms the visit and populates held snapshot.
+  const confirmed = resolveRenderedPageMessageEdits({
+    visitKey: visit1,
+    expectedRevision: 5,
+    messageIds: ["m1"],
+    queryData: { edits: [m1Edit], contentRevision: 5 },
+    isPlaceholderData: false,
+    heldForVisit: undefined,
+  });
+  assert.deepEqual(confirmed.edits, [m1Edit]);
+  assert.deepEqual(confirmed.nextHeld, { visitKey: visit1, edits: [m1Edit], contentRevision: 5 });
+
+  // 3. Live revision advances 5 -> 6 while rev:6 is fetching (placeholderData carries rev:5).
+  // Must keep m1Edit rendered (and preserve array reference) instead of dropping to NO_EDITS.
+  const whileRev6Fetching = resolveRenderedPageMessageEdits({
+    visitKey: visit1,
+    expectedRevision: 6,
+    messageIds: ["m1", "m2"],
+    queryData: { edits: [m1Edit], contentRevision: 5 },
+    isPlaceholderData: true,
+    heldForVisit: confirmed.nextHeld,
+  });
+  assert.strictEqual(whileRev6Fetching.edits, confirmed.nextHeld.edits);
+  assert.strictEqual(whileRev6Fetching.nextHeld, confirmed.nextHeld);
+
+  // 4. Rapid overlapping revision advance 6 -> 7 before rev:6 resolves (TanStack Query passes undefined data).
+  // Still holds confirmed cards for messages in scope!
+  const whileRev7Overlapping = resolveRenderedPageMessageEdits({
+    visitKey: visit1,
+    expectedRevision: 7,
+    messageIds: ["m1", "m2"],
+    queryData: undefined,
+    isPlaceholderData: false,
+    heldForVisit: whileRev6Fetching.nextHeld,
+  });
+  assert.strictEqual(whileRev7Overlapping.edits, confirmed.nextHeld.edits);
+
+  // 5. Server overtakes local history during live session (rev:8 > expected rev:7).
+  // Must adopt and render immediately instead of blanking out cards until history catches up.
+  const liveOvertake = resolveRenderedPageMessageEdits({
+    visitKey: visit1,
+    expectedRevision: 7,
+    messageIds: ["m1", "m2"],
+    queryData: { edits: [m1Edit, m2Edit], contentRevision: 8 },
+    isPlaceholderData: false,
+    heldForVisit: whileRev7Overlapping.nextHeld,
+  });
+  assert.deepEqual(liveOvertake.edits, [m1Edit, m2Edit]);
+  assert.deepEqual(liveOvertake.nextHeld, { visitKey: visit1, edits: [m1Edit, m2Edit], contentRevision: 8 });
+
+  // 6. Verified empty edits at matching revision clears the held snapshot properly.
+  const cleared = resolveRenderedPageMessageEdits({
+    visitKey: visit1,
+    expectedRevision: 9,
+    messageIds: ["m1"],
+    queryData: { edits: [], contentRevision: 9 },
+    isPlaceholderData: false,
+    heldForVisit: liveOvertake.nextHeld,
+  });
+  assert.deepEqual(cleared.edits, []);
+  assert.deepEqual(cleared.nextHeld, { visitKey: visit1, edits: [], contentRevision: 9 });
+
+  // 7. New visit (switching away and reopening) resets held state with zero stale leakage.
+  const reopened = resolveRenderedPageMessageEdits({
+    visitKey: visit2,
+    expectedRevision: 9,
+    messageIds: ["m1"],
+    queryData: { edits: [m1Edit], contentRevision: 8 },
+    isPlaceholderData: true,
+    heldForVisit: liveOvertake.nextHeld,
+  });
+  assert.deepEqual(reopened, { edits: [], nextHeld: undefined });
 });

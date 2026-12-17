@@ -613,6 +613,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     token,
     effectiveAgentScopeIds,
     openingFrameVersion?.history?.contentRevision,
+    openingFrameVersion?.visitId,
   );
   useEffect(() => {
     if (isJoined && channel?.id && !inPageMargin) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEdits } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
@@ -24,7 +24,8 @@ import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-sli
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
 import {
   fetchVersionedMessagePageEdits, heldPageMessageEdits, initialPageEditsFromWiderScope,
-  PAGE_EDITS_STALE_MS, pageEditsQueryKey, pageEditsScopeKey, readMessagePageEdits, retryPageEdits,
+  PAGE_EDITS_STALE_MS, pageEditsQueryKey, pageEditsScopeKey, readMessagePageEdits,
+  resolveRenderedPageMessageEdits, retryPageEdits, type ConfirmedPageEditsSnapshot,
 } from "./page-message-edits-hold";
 
 /** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
@@ -46,16 +47,18 @@ const AUTO_LIVE_WINDOW_WAIT_MS = 1_000;
  * messages enter the viewport or when an Agent evolves a live block in place (`channel_message_updated`).
  */
 export function useMessagePageEdits(channelId: string | null, token: string | null,
-  messageIds: readonly string[], windowContentRevision?: number | null) {
+  messageIds: readonly string[], windowContentRevision?: number | null, visitId?: number | null) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const expectedRevision = windowContentRevision ?? undefined;
+  const visitKey = `${user?.id ?? "anonymous"}:${channelId ?? ""}:${visitId ?? ""}`;
+  const confirmedEditsRef = useRef<ConfirmedPageEditsSnapshot | undefined>(undefined);
   const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
   const queryKey = pageEditsQueryKey(user?.id ?? "anonymous", channelId ?? "", expectedRevision, messageIds);
   const widerScope = !bundled && user?.id && channelId && token
     ? initialPageEditsFromWiderScope(queryClient, user.id, channelId, expectedRevision, messageIds)
     : undefined;
-  const query = useQuery<{ edits?: PageMessageEdit[]; contentRevision?: number | null }>({
+  const query = useQuery<{ edits?: readonly PageMessageEdit[]; contentRevision?: number | null }>({
     queryKey,
     enabled: Boolean(channelId && token && messageIds.length),
     retry: retryPageEdits,
@@ -81,13 +84,22 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
       return result;
     },
   });
+  const resolved = resolveRenderedPageMessageEdits({
+    visitKey,
+    expectedRevision,
+    messageIds,
+    queryData: query.data,
+    isPlaceholderData: query.isPlaceholderData,
+    heldForVisit: confirmedEditsRef.current,
+  });
+  confirmedEditsRef.current = resolved.nextHeld;
+  const renderedEdits = resolved.edits;
   const pageEditsByMessage = useMemo(() => {
-    if (!query.data?.edits?.length || (expectedRevision !== undefined
-      && query.data.contentRevision !== expectedRevision)) return NO_EDITS;
+    if (!renderedEdits.length) return NO_EDITS;
     const byMessage = new Map<string, PageMessageEdit[]>();
-    for (const edit of query.data.edits) byMessage.set(edit.messageId, [...byMessage.get(edit.messageId) ?? [], edit]);
+    for (const edit of renderedEdits) byMessage.set(edit.messageId, [...byMessage.get(edit.messageId) ?? [], edit]);
     return byMessage;
-  }, [expectedRevision, query.data]);
+  }, [renderedEdits]);
   const pageEditsDependency: ChannelFrameDependency = useMemo(() => {
     if (!channelId || !token || messageIds.length === 0) {
       return { requiredRevision: null, revision: null, covered: true };
@@ -243,14 +255,24 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     }
     return changes;
   }, [documentSessionPool, read.pages, revisions, runs]);
+  const cardKey = `${edit.messageId}:${edit.pageId}`;
+  const lastEntriesRef = useRef<{ readonly key: string; readonly entries: PageRichDiffEntry[] } | null>(null);
+  if (entries?.length) {
+    lastEntriesRef.current = { key: cardKey, entries };
+  }
+  const displayEntries = entries ?? (
+    !failed && read.loading && lastEntriesRef.current?.key === cardKey
+      ? lastEntriesRef.current.entries
+      : null
+  );
   const editedSlices = useMemo(
-    () => (entries?.length ? extractEditedMemorySlices(entries) : []),
-    [entries],
+    () => (displayEntries?.length ? extractEditedMemorySlices(displayEntries) : []),
+    [displayEntries],
   );
   // Restoring a cached card can warm code and parsed text locally. Opening a
   // live session costs a request per page, so wait for intent in warmPageForOpen.
   useEffect(() => {
-    if (!entries?.length) return;
+    if (!displayEntries?.length) return;
     const warm = () => {
       preloadPageChunks();
       const cached = queryClient.getQueryData<PageDocument>(pageDocumentKey);
@@ -258,19 +280,19 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     };
     const timer = window.setTimeout(warm, 80);
     return () => window.clearTimeout(timer);
-  }, [documentSessionPool, entries?.length, latestPage?.body, pageDocumentKey, queryClient]);
+  }, [documentSessionPool, displayEntries?.length, latestPage?.body, pageDocumentKey, queryClient]);
   // A page the reader cannot open, or an edit that changed nothing visible, says nothing. Until
   // its revisions are read the card is not drawn either, so it never shows and then takes itself back.
-  if (!failed && read.loading) return <span hidden data-flow-layout-pending />;
-  if (failed || !entries?.length) return null;
-  const sections = [...new Set(entries.map((entry) => entry.section))];
+  if (!failed && read.loading && !displayEntries?.length) return <span hidden data-flow-layout-pending />;
+  if (failed || !displayEntries?.length) return null;
+  const sections = [...new Set(displayEntries.map((entry) => entry.section))];
   const named = sections.filter(Boolean);
   // A rewritten block counts as one added and one taken out, as a code diff counts it.
-  const added = entries.filter((entry) => entry.kind !== "removed").length;
-  const removed = entries.filter((entry) => entry.kind !== "added").length;
+  const added = displayEntries.filter((entry) => entry.kind !== "removed").length;
+  const removed = displayEntries.filter((entry) => entry.kind !== "added").length;
   // The preview leads with what the page says now; lines only taken out come after, in page order.
-  const preview = [...entries.filter((entry) => entry.kind !== "removed"),
-    ...entries.filter((entry) => entry.kind === "removed")].slice(0, PREVIEW);
+  const preview = [...displayEntries.filter((entry) => entry.kind !== "removed"),
+    ...displayEntries.filter((entry) => entry.kind === "removed")].slice(0, PREVIEW);
   const body = `page-edit-${edit.messageId}-${edit.pageId}`;
   const btnFocus = "cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:rounded-[6px]";
   const canShowLiveWindow = memoryTransclusionRenderMode({
@@ -350,7 +372,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
         {open ? sections.map((section) => (
           <section key={section} className="app-page-edit-section">
             {named.length > 1 && section && <p className="app-page-edit-where mt-1 mb-0.5 text-[11.5px] leading-[1.35] text-muted-foreground">{section}</p>}
-            {entries.filter((entry) => entry.section === section).map((entry, index) => (
+            {displayEntries.filter((entry) => entry.section === section).map((entry, index) => (
               <MemoryRichDiffBlock key={index} entry={entry} />
             ))}
           </section>
@@ -363,13 +385,13 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
             onClick={() => openLiveSliceForEdit(entry.blockId ?? null)}
           />
         ))}
-        {!open && entries.length > PREVIEW && (
+        {!open && displayEntries.length > PREVIEW && (
           <button
             type="button"
             className={`app-page-edit-more mt-0.5 p-0 text-[11.5px] text-muted-foreground hover:text-foreground ${btnFocus}`}
             onClick={() => setOpen(true)}
           >
-            {entries.length - PREVIEW} more
+            {displayEntries.length - PREVIEW} more
           </button>
         )}
         {liveWindowOpen && canShowLiveWindow && visibleSlices.length > 0 && (

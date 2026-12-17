@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture, installWorkspaceStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture, routeHumanSocket, installWorkspaceStubs } from "./workspace-fixtures";
 
 const PAGE = { pageId: "p-plan", parentPageId: null, title: "Bali plan", position: "V", accessMode: "open",
   headRevision: 4, agentSuggestOnly: false, canEdit: true, updatedAt: E2E_NOW };
@@ -1335,4 +1335,153 @@ test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing dire
   await expect(win.getByTestId("memory-live-window-body")).toBeVisible();
   await expect(win.getByTestId("memory-live-window-diff")).toHaveCount(0);
   await expect(win.getByTestId("memory-live-window-diff-toggle")).toHaveAttribute("aria-pressed", "false");
+});
+
+test("live Flow updates keep folded PageEditCard mounted without flashing FlowLinkedMemoryStrip", async ({ page }) => {
+  const socket = await routeHumanSocket(page, () => {});
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{
+      ...E2E_CHANNEL,
+      messageCount: 2,
+      lastMessageSequence: 2,
+      historyHeadSequence: 2,
+      contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+    }],
+  });
+  const asked = {
+    messageId: "asked",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    body: "Draft the plan from my mail",
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+  };
+  const reply = {
+    messageId: "reply",
+    channelId: E2E_CHANNEL.id,
+    sequence: 2,
+    body: "Wrote the outline into the page.",
+    sentAt: E2E_NOW,
+    from: AGENT,
+  };
+  const pageEdit = {
+    messageId: "reply",
+    pageId: PAGE.pageId,
+    title: PAGE.title,
+    revisions: [{ revision: 2, basedOnRevision: 1 }, { revision: 3, basedOnRevision: 2 }],
+  };
+  await fixtureJson(page, "live-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [asked, reply],
+    hasMore: false,
+    historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+  });
+  await fixtureJson(page, "live-page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [PAGE] });
+  await fixtureJson(page, "live-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=/u, {
+    links: [{
+      linkId: "l-plan",
+      conversationId: E2E_CHANNEL.id,
+      pageId: PAGE.pageId,
+      blockId: "itinerary",
+      source: "edit",
+      createdAt: E2E_NOW,
+      lastSeenAt: E2E_NOW,
+    }],
+  });
+  await fixtureJson(page, "live-cursor-trail", /\/api\/xmatrix\/channels\/channel-general\/memory-cursor-trail(?:\?.*)?$/u, {
+    spaceId: E2E_SPACE.id,
+    entries: [
+      makeTrailEntry("ev-itinerary", PAGE, { blockId: "itinerary", verb: "editing", createdAt: E2E_NOW }),
+      makeTrailEntry("ev-stay", PAGE, { blockId: "stay", verb: "editing", createdAt: E2E_NOW }),
+    ],
+  });
+  await fixtureJson(page, "live-current-page", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u, {
+    page: {
+      ...PAGE,
+      body: `${AFTER}\n## Notes\n\nReady.\n`,
+      revisionInfo: { revision: 4, kind: "edit", authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: E2E_NOW },
+    },
+  }, { method: "GET" });
+  await fixtureRule(page, {
+    id: "live-page-edits-r1",
+    pattern: "**/api/xmatrix/channels/channel-general/page-edits/query",
+    method: "POST",
+    responder: { kind: "static", json: { edits: [pageEdit], contentAuthority: { protocolVersion: 1, contentRevision: 1 } } },
+  });
+  for (const [revision, body] of [[1, BEFORE], [2, BEFORE], [3, AFTER]] as const) {
+    await fixtureJson(page, `live-rev-${revision}`, new RegExp(`/api/xmatrix/spaces/[^/]+/pages/p-plan\\?revision=${revision}$`, "u"), {
+      page: { ...PAGE, body, revisionInfo: { revision, basedOnRevision: revision - 1, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
+    });
+  }
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+
+  const card = page.getByTestId("page-edit-card");
+  await expect(card).toBeVisible();
+  await expect(card.locator(".app-page-edit-line")).toHaveCount(2);
+  await expect(card.locator(".app-page-edit-more")).toHaveText("1 more");
+  await expect(page.getByTestId("flow-linked-memory")).toHaveCount(0);
+  await expect(page.getByTestId("memory-live-window")).toHaveCount(0);
+
+  // Hold the next page-edits reads while live channel updates advance contentRevision 1 -> 2 -> 3.
+  await fixtureRule(page, {
+    id: "live-page-edits-deferred",
+    pattern: "**/api/xmatrix/channels/channel-general/page-edits/query",
+    method: "POST",
+    responder: { kind: "deferred", json: { edits: [pageEdit], contentAuthority: { protocolVersion: 1, contentRevision: 4 } } },
+  });
+
+  // Watch the DOM for any transient disappearance of page-edit-card or appearance of flow-linked-memory.
+  await page.evaluate(() => {
+    const state = { cardMissingCount: 0, linkedMemoryAppearedCount: 0 };
+    (window as unknown as { __pageEditFlicker?: typeof state }).__pageEditFlicker = state;
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[data-testid="page-edit-card"]')) state.cardMissingCount += 1;
+      if (document.querySelector('[data-testid="flow-linked-memory"]')) state.linkedMemoryAppearedCount += 1;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    (window as unknown as { __pageEditFlickerObserver?: MutationObserver }).__pageEditFlickerObserver = observer;
+  });
+
+  socket.send({
+    type: "channel_message_updated",
+    channelId: E2E_CHANNEL.id,
+    contentAuthority: { protocolVersion: 1, contentRevision: 2 },
+    message: { ...asked, body: "Draft the plan from my mail (v2)", editedAt: E2E_NOW },
+  });
+  await expect(page.locator('[id="message:asked"]')).toContainText("(v2)");
+  await expect.poll(async () => (await fixtureRequests(page, "live-page-edits-deferred")).length).toBeGreaterThan(0);
+
+  // Overlap a second rapid revision bump (2 -> 3) before the rev:2 read resolves.
+  socket.send({
+    type: "channel_message_updated",
+    channelId: E2E_CHANNEL.id,
+    contentAuthority: { protocolVersion: 1, contentRevision: 3 },
+    message: { ...asked, body: "Draft the plan from my mail (v3)", editedAt: E2E_NOW },
+  });
+  await expect(page.locator('[id="message:asked"]')).toContainText("(v3)");
+
+  // Even while page-edits/query is still pending across overlapping revisions, the compact card stays
+  // continuously mounted and FlowLinkedMemoryStrip never flashes in below it.
+  await expect(card).toBeVisible();
+  await expect(page.getByTestId("flow-linked-memory")).toHaveCount(0);
+  await expect(page.getByTestId("memory-live-window")).toHaveCount(0);
+
+  // Release with a newer server revision (4 > 3): must remain continuously mounted with zero flicker.
+  await releaseFixture(page, "live-page-edits-deferred");
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(card).toBeVisible();
+  await expect(page.getByTestId("flow-linked-memory")).toHaveCount(0);
+  await expect(page.getByTestId("memory-live-window")).toHaveCount(0);
+
+  const flicker = await page.evaluate(() => {
+    const win = window as unknown as {
+      __pageEditFlicker?: { cardMissingCount: number; linkedMemoryAppearedCount: number };
+      __pageEditFlickerObserver?: MutationObserver;
+    };
+    win.__pageEditFlickerObserver?.disconnect();
+    return win.__pageEditFlicker;
+  });
+  expect(flicker).toEqual({ cardMissingCount: 0, linkedMemoryAppearedCount: 0 });
 });
