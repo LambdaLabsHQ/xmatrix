@@ -12,10 +12,9 @@ import {
   type AuthUser as ProtocolAuthUser,
   type ExternalAppSource,
 } from "@xmatrix/protocol";
-import { ControlError } from "@xmatrix/db";
 
 import type { Env } from "./types";
-import { accountIdentityRevoked } from "./account-identity-status";
+import { accountIdentityRevoked, AuthVerificationUnavailable } from "./account-identity-status";
 import { authAuthority } from "./auth-authority";
 import { getBetterAuthPublicKey } from "./auth-jwks-cache";
 import { hubAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
@@ -33,16 +32,7 @@ export class InvalidAuthTokenError extends Error {
   }
 }
 
-/**
- * The signing keys could not be fetched (a network failure, a timeout, or an
- * unusable answer from the JWKS endpoint), so the token was never judged. It is
- * a transient outage, never a sign-out.
- */
-export class AuthVerificationUnavailable extends ControlError {
-  constructor() {
-    super("auth_verification_unavailable", 503, "Sign-in could not be checked right now. Try again.", true);
-  }
-}
+export { AuthVerificationUnavailable };
 
 /** jose failures that judge the token itself; any other failure is the key set being unreachable. */
 const DEFINITE_TOKEN_FAILURES = new Set([
