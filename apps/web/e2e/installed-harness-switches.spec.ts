@@ -52,10 +52,12 @@ function installedHarnessTests(name: string, context: typeof E2E_DESKTOP_CONTEXT
       await fixtureUnconfirmedAccess(page, "codex");
       await codex.click();
       // Its owner reads what full access adds before anything is written.
-      const confirmation = page.getByRole("dialog", { name: "Codex: full access on this machine?" });
-      // Both settings Codex's session starts with are named, each as written.
+      const confirmation = page.getByRole("dialog", { name: "Codex: access on this machine" });
+      // Both settings Codex's session starts with and its approval behavior are named, each as written.
       await expect(confirmation.getByTestId("agent-access-lines").getByRole("listitem")).toHaveText([
-        "Starts each session with sandbox=danger-full-access", "Starts each session with approvalPolicy=never"]);
+        "Starts each session with sandbox=danger-full-access",
+        "Starts each session with approvalPolicy=never",
+        "Answers every permission request Codex makes with allow"]);
       expect(await fixtureRequestBodies(page, "enable-command")).toEqual([]);
       await page.screenshot({ path: test.info().outputPath(`access-confirmation-${name}.png`) });
       await confirmation.getByRole("button", { name: "Add with full access" }).click();
