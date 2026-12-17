@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
-import { inActiveSpace } from "./page-control.js";
+import { inActiveSpace, readInActiveSpace } from "./page-control.js";
 
 /**
  * An open project's standing rules (docs/design/open-project-governance.md):
@@ -43,13 +43,13 @@ export class PostgresGovernanceRepository {
 
   /** Readable by anyone: an open project says so on its public pages. */
   async read(input: { requestId: string; spaceId: string }): Promise<SpaceGovernance> {
-    return inActiveSpace(this.database, { requestId: input.requestId, operation: "governance.read",
+    return readInActiveSpace(this.database, { requestId: input.requestId, operation: "governance.read",
       spaceId: input.spaceId }, GovernanceError, async (tx) => governanceOf(input.spaceId, await this.space(tx, input.spaceId)));
   }
 
   /** The person's role in the Space, or null when they are not a member. */
   async roleOf(input: { requestId: string; spaceId: string; userId: string }): Promise<string | null> {
-    return inActiveSpace(this.database, { requestId: input.requestId, operation: "governance.role",
+    return readInActiveSpace(this.database, { requestId: input.requestId, operation: "governance.role",
       spaceId: input.spaceId }, GovernanceError, async (tx) => (await tx.query<QueryResultRow & { role: string }>({
       name: "governance_member_role_v1",
       text: "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2",
