@@ -25,8 +25,20 @@ const X_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["POST", /^\/2\/articles\/\d+\/publish$/u, "articles_publish"],
 ];
 
+const X_ADS_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
+  ["GET", /^\/12\/accounts(?:\?|$)/u, "ads_accounts_read"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/campaigns(?:\?|$)/u, "ads_campaigns_read"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/line_items(?:\?|$)/u, "ads_line_items_read"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/funding_instruments(?:\?|$)/u, "ads_funding_read"],
+  ["GET", /^\/12\/stats\/accounts\/[A-Za-z0-9]+(?:\?|$)/u, "ads_stats_read"],
+];
+
 function xOperation(method: string, path: string): string {
   return X_OPERATIONS.find(([verb, pattern]) => verb === method && pattern.test(path))?.[2] ?? "other";
+}
+
+function xAdsOperation(method: string, path: string): string {
+  return X_ADS_OPERATIONS.find(([verb, pattern]) => verb === method && pattern.test(path))?.[2] ?? "ads_other";
 }
 
 function percentEncode(value: string): string {
@@ -91,19 +103,28 @@ function describeXError(status: number): string {
   return "X rejected the request; check your X Developer App keys, API balance, and endpoint access";
 }
 
-/**
- * Signed X API v2 call using the account's own BYO OAuth 1.0a Developer App keys.
- * Every call bills the user's own X Developer account; Hub meters only anonymous operation counts.
- */
-export async function xProviderJson(
+function describeXAdsError(status: number): string {
+  if (status === 401) {
+    return "X Ads API rejected the OAuth 1.0a keys (401); after X Ads API approval, regenerate your Access Token & Secret in X Developer Console and update Apps → X";
+  }
+  if (status === 403) {
+    return "X Ads API refused this request (403); verify Standard Ads API access is approved for this App and Ad Account, and regenerate your OAuth 1.0a Access Token after approval";
+  }
+  if (status === 429) return "X Ads API rate-limited this request; try again shortly";
+  return "X Ads API rejected the request; check your Ad Account ID, date window (max 7 days for sync stats), and Ads API access";
+}
+
+async function signedXJson(
+  origin: "https://api.x.com" | "https://ads-api.x.com",
   path: string,
   credentials: XOAuth1Credentials,
   init: Parameters<typeof providerJson>[1] = {},
+  operation: string,
+  errorText: (status: number) => string,
   meter?: UpstreamMeter,
 ) {
   const method = (init.method ?? "GET").toUpperCase();
-  const fullUrl = `https://api.x.com${path}`;
-  const operation = xOperation(method, path);
+  const fullUrl = `${origin}${path}`;
   const authorization = await xOAuth1Header(credentials, method, fullUrl);
   return metered(meter, "x", operation, async () => {
     try {
@@ -115,11 +136,29 @@ export async function xProviderJson(
       });
     } catch (error) {
       if (error instanceof ProviderRequestError && error.failureKind === "http_status") {
-        throw new ProviderRequestError(error.status, `X returned ${error.status}: ${describeXError(error.status)}`, error.failureKind);
+        throw new ProviderRequestError(error.status, `X returned ${error.status}: ${errorText(error.status)}`, error.failureKind);
       }
       throw error;
     }
   });
+}
+
+/**
+ * Signed X API v2 call using the account's own BYO OAuth 1.0a Developer App keys.
+ * Every call bills the user's own X Developer account; Hub meters only anonymous operation counts.
+ */
+export function xProviderJson(path: string, credentials: XOAuth1Credentials,
+  init?: Parameters<typeof providerJson>[1], meter?: UpstreamMeter) {
+  return signedXJson("https://api.x.com", path, credentials, init, xOperation((init?.method ?? "GET").toUpperCase(), path), describeXError, meter);
+}
+
+/**
+ * Signed X Ads API v12 read call using the account's own BYO OAuth 1.0a Developer App keys.
+ * Targets `https://ads-api.x.com` without mutating ordinary X posting account state on Ads 401/403.
+ */
+export function xAdsProviderJson(path: string, credentials: XOAuth1Credentials,
+  init?: Parameters<typeof providerJson>[1], meter?: UpstreamMeter) {
+  return signedXJson("https://ads-api.x.com", path, credentials, init, xAdsOperation((init?.method ?? "GET").toUpperCase(), path), describeXAdsError, meter);
 }
 
 export async function verifyXCredentials(

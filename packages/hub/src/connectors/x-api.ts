@@ -6,7 +6,7 @@ import { record } from "./command-support";
 import { connectorCredentialRepository } from "./credentials";
 import { ConnectorRemedy, ProviderRequestError } from "./http";
 import { parseXAccountInventory, parseXAccounts, retryXCredentialWrite, xAccountFields, type XAccount, type XAccountView, type XActionCapability } from "./x-accounts";
-import { xProviderJson } from "./x-oauth1";
+import { xAdsProviderJson, xProviderJson } from "./x-oauth1";
 
 type Store = Pick<PostgresAppCredentialRepository, "resolve" | "put">;
 const view = ({ id, username, generation }: XAccount): XAccountView => ({ id, username, generation });
@@ -38,9 +38,26 @@ function allowedPath(account: XAccountView, method: "GET" | "POST" | "DELETE", p
   if (method === "POST") return path === "/2/tweets" || path === "/2/media/upload/initialize" ||
     /^\/2\/media\/upload\/[1-9][0-9]{0,19}\/(?:append|finalize)$/u.test(path) ||
     path === "/2/articles/draft" || /^\/2\/articles\/[1-9][0-9]{0,19}\/publish$/u.test(path);
-  return path === "/2/users/me" || /^\/2\/tweets\/[1-9][0-9]{0,19}\?tweet\.fields=author_id,created_at$/u.test(path) ||
+  return path === "/2/users/me" ||
+    /^\/2\/tweets\/[1-9][0-9]{0,19}\?tweet\.fields=author_id,created_at(?:,public_metrics)?$/u.test(path) ||
     path === `/2/users/${account.id}/tweets?max_results=10&tweet.fields=author_id,created_at` ||
+    path === `/2/users/${account.id}/tweets?max_results=10&tweet.fields=author_id,created_at,public_metrics` ||
     /^\/2\/media\/upload\?command=STATUS&media_id=[1-9][0-9]{0,19}$/u.test(path);
+}
+
+const ADS_COUNT = "(?:[1-9]|[1-4][0-9]|50)";
+const ADS_ACCOUNT_ID = "[A-Za-z0-9]{1,32}";
+const ADS_ISO_TIME = "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}%3A[0-9]{2}%3A[0-9]{2}(?:Z|(?:%2B|-)[0-9]{2}%3A[0-9]{2})";
+
+export function allowedAdsPath(method: "GET", path: string): boolean {
+  if (method !== "GET") return false;
+  return new RegExp(`^/12/accounts(?:\\?count=${ADS_COUNT})?$`, "u").test(path) ||
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:campaigns|funding_instruments)\\?with_deleted=(?:true|false)&count=${ADS_COUNT}$`, "u").test(path) ||
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/line_items\\?with_deleted=(?:true|false)&count=${ADS_COUNT}(?:&campaign_ids=[A-Za-z0-9,]{1,400})?$`, "u").test(path) ||
+    new RegExp(
+      `^/12/stats/accounts/${ADS_ACCOUNT_ID}\\?entity=(?:ACCOUNT|CAMPAIGN|LINE_ITEM)&entity_ids=[A-Za-z0-9,]{1,400}&start_time=${ADS_ISO_TIME}&end_time=${ADS_ISO_TIME}&granularity=(?:TOTAL|DAY|HOUR)&placement=(?:ALL_ON_TWITTER|PUBLISHER_NETWORK)&metric_groups=[A-Z_,]{1,120}$`,
+      "u",
+    ).test(path);
 }
 
 export function xActionCapability(env: Env, input: { spaceId: string; channelId: string; actorUserId: string;
@@ -54,6 +71,14 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
     return stored;
   };
   const meter = upstreamMeter(env, { spaceId: input.spaceId, connector: "x", action: input.action });
+  const resolveOwnedAccount = async (account: XAccountView): Promise<XAccount> => {
+    const current = selected(await live(), account);
+    if (current.ownerUserId !== input.actorUserId) throw new ProviderRequestError(403, "This X account belongs to another member");
+    if (current.needsReconnect) {
+      throw new ConnectorRemedy(401, "Update this X account's OAuth 1.0a keys in Apps → X before using it", { kind: "reconnect" });
+    }
+    return current;
+  };
   return {
     accounts: async () => parseXAccounts((await live()).values.accounts).filter(a => a.ownerUserId === input.actorUserId).map(view),
     retiredAccounts: async () => parseXAccountInventory((await live()).values.accounts).retired
@@ -62,11 +87,7 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
     request: async (account, method, path, body) => {
       if (!allowedPath(account, method, path)) throw new ProviderRequestError(403, "This X API endpoint is unavailable");
       if (method === "POST" || method === "DELETE") await input.authorizeWrite();
-      const current = selected(await live(), account);
-      if (current.ownerUserId !== input.actorUserId) throw new ProviderRequestError(403, "This X account belongs to another member");
-      if (current.needsReconnect) {
-        throw new ConnectorRemedy(401, "Update this X account's OAuth 1.0a keys in Apps → X before using it", { kind: "reconnect" });
-      }
+      const current = await resolveOwnedAccount(account);
       try {
         return await xProviderJson(path, current, { method, ...(body ? { json: body } : {}) }, meter);
       } catch (error) {
@@ -75,6 +96,13 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
         }
         throw error;
       }
+    },
+    adsRequest: async (account, method, path) => {
+      if (!allowedAdsPath(method, path)) throw new ProviderRequestError(403, "This X Ads API endpoint is unavailable");
+      const current = await resolveOwnedAccount(account);
+      // Do not flip needsReconnect on ads-api.x.com 401/403: ordinary X posting
+      // keys remain valid even when an account lacks X Ads API access.
+      return xAdsProviderJson(path, current, { method }, meter);
     },
   };
 }
