@@ -1,0 +1,73 @@
+name: Web Channel Performance Gate
+description: >-
+  Run the isolated channel-visible performance baseline (Chromium, single worker)
+  before deploying beta Web unless this exact content tree already passed
+  web-channel-perf or the full web CI suite.
+inputs:
+  setup-node:
+    description: When false, reuse Node 22 already installed by an earlier step in the job.
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Setup Node for ledger lookup
+      if: inputs.setup-node == 'true'
+      uses: actions/setup-node@v6
+      with:
+        node-version: 22
+        package-manager-cache: false
+
+    - uses: ./.github/actions/clear-linux-proxy
+
+    # Fast PR CI records only `node-checks`, `hub-suite`, and `web-check`
+    # (lint/typecheck). Looking up `web-channel-perf` or full `web` ensures
+    # PR-only ledger records never skip the beta Web channel loading baseline.
+    - id: ledger
+      name: Reuse a passing channel performance or full Web result for identical content
+      shell: bash
+      run: node scripts/ci-ledger.mjs lookup-any web-channel-perf web
+
+    - uses: ./.github/actions/setup-pnpm-node
+      if: steps.ledger.outputs.hit != 'true'
+      with:
+        setup-node: "false"
+        pnpm-filter: ". @xmatrix/web..."
+
+    - name: Point the React Compiler cache at the Actions cache
+      if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
+      shell: bash
+      run: echo "XMATRIX_WEB_COMPILER_CACHE_DIR=$HOME/.cache/xmatrix/web-compiler-cache/hosted" >> "$GITHUB_ENV"
+
+    - name: Restore the React Compiler cache
+      id: web-compiler-cache
+      if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/web-compiler-cache/hosted
+        key: web-compiler-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+        restore-keys: |
+          web-compiler-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+
+    - name: Restore the Turbo cache
+      id: turbo-cache
+      if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
+      uses: ./.github/actions/scoped-turbo-cache-restore
+      with:
+        scope: web-browser
+
+    - name: Restore Playwright browsers and Linux libraries
+      if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/ms-playwright
+          ~/.cache/xmatrix/playwright-linux-deps
+        key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs') }}
+
+    - name: Run channel loading visibility baseline
+      if: steps.ledger.outputs.hit != 'true'
+      shell: bash
+      env:
+        XMATRIX_PLAYWRIGHT_SHARD: channel-visible
+      run: node scripts/ci.mjs web-browser

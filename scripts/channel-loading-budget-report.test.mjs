@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   assessLoadingReport,
   formatLoadingBudgetReport,
+  loadingBudgetQueries,
   loadingBudgetReport,
 } from "./channel-loading-budget-report.mjs";
 
@@ -105,4 +106,53 @@ test("loadingBudgetReport queries both Analytics Engine datasets and formats OVE
   const text = formatLoadingBudgetReport(report);
   assert.match(text, /Channel loading performance baseline, last 24 h/);
   assert.match(text, /OVER BUDGET:\n- warm startup list p95 is 3200 ms/);
+});
+
+test("startup SQL filters missing -1 stages with zero weights instead of nullable if(..., NULL)", () => {
+  const { startup } = loadingBudgetQueries(24);
+  assert.doesNotMatch(startup, /\bNULL\b/iu, "Cloudflare Analytics Engine rejects nullable if(..., NULL) in quantileExactWeighted");
+  for (const col of ["double5", "double6", "double8"]) {
+    assert.match(
+      startup,
+      new RegExp(`quantileExactWeighted\\(0\\.5\\)\\(${col}, if\\(${col} >= 0, _sample_interval, 0\\)\\)`, "u"),
+    );
+    assert.match(
+      startup,
+      new RegExp(`quantileExactWeighted\\(0\\.95\\)\\(${col}, if\\(${col} >= 0, _sample_interval, 0\\)\\)`, "u"),
+    );
+  }
+});
+
+test("zero valid visible samples render as '-' without tripping p95 while still enforcing missing-visible share", () => {
+  const report = assessLoadingReport({
+    startup: [
+      {
+        cache: "warm",
+        samples: 10,
+        list_p50: 400,
+        list_p95: 900,
+        messages_p50: 700,
+        messages_p95: 1_200,
+        visible_p50: Number.NaN,
+        visible_p95: 0,
+        with_list: 10,
+        with_messages: 10,
+        with_visible: 0,
+        missing_visible: 10,
+      },
+    ],
+    operations: [],
+  });
+  assert.equal(report.failures.length, 1);
+  assert.match(report.failures[0], /warm startup missing-visible share is 100\.0%/u);
+  const text = formatLoadingBudgetReport({ hours: 24, ...report });
+  assert.match(text, /warm \| 10 \| 400\/900 \| 700\/1200 \| -\/- \| 100\.0%/u);
+});
+
+test("loadingBudgetReport surfaces Analytics Engine error details on non-2xx responses", async () => {
+  const fetchImpl = async () => new Response("type mismatch in if(double8 >= 0, double8, NULL)\n", { status: 422 });
+  await assert.rejects(
+    () => loadingBudgetReport({ account: "a".repeat(32), token: "t", hours: 24 }, fetchImpl),
+    /Analytics Engine answered 422: type mismatch in if\(double8 >= 0, double8, NULL\)/u,
+  );
 });

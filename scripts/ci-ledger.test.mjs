@@ -373,9 +373,13 @@ test("the Hub suite is recorded only from a run that passed all of it", () => {
 test("a pull request's subset jobs never vouch for the full tier a release reuses", () => {
   const fast = ["web-unit", "web-build", "rust-clippy"];
   assert.deepEqual(passedLedgerJobs(fast.map((name) => ({ name, conclusion: "success" }))), []);
-  // `web-check` is recorded under its own auxiliary name so production Web
-  // builds can skip repeating lint/typecheck, while never vouching for `web` E2E.
+  // `web-check` and `web-channel-perf` are recorded under separate auxiliary
+  // names so neither vouches for full `web` E2E, and PR-only `web-check` never
+  // vouches for `web-channel-perf`.
   assert.deepEqual(passedLedgerJobs([{ name: "web-check", conclusion: "success" }]), ["web-check"]);
+  assert.deepEqual(passedLedgerJobs([{ name: "web-channel-perf", conclusion: "success" }]), ["web-channel-perf"]);
+  assert.deepEqual(passedLedgerJobs([{ name: "web-channel-perf", conclusion: "failure" }]), []);
+  assert.equal(LEDGER_JOBS.has("web-channel-perf"), false);
 });
 
 test("a pull request vouches for the Node checks and Hub suite it ran in full", () => {

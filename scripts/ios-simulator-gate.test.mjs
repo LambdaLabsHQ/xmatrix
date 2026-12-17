@@ -80,12 +80,19 @@ test("PR CI exercises the same simulator gate and production keeps its exact rev
   assert.equal(checkout.with.ref, "${{ needs.plan.outputs.deploy_sha }}");
   const gates = request.jobs.gates;
   assert.ok(gates.needs.includes("ios"));
-  const needs = { plan: { result: "success", outputs: { scope: "web,ios", channel: "beta" } }, ci: { result: "success" }, ios: { result: "success" }, codeql: { result: "success" } };
+  const needs = {
+    plan: { result: "success", outputs: { scope: "web,ios", channel: "beta" } },
+    ci: { result: "success" },
+    ios: { result: "success" },
+    web_channel_perf: { result: "success" },
+    codeql: { result: "success" },
+  };
   const evaluate = (expression) => new Function("needs", "always", "contains", "format", `return (${expression});`)(
     needs, () => true, (value, part) => value.includes(part), (_, scope) => `,${scope},`,
   );
   for (const channel of ["beta", "stable"]) {
     needs.plan.outputs.channel = channel;
+    needs.web_channel_perf.result = channel === "beta" ? "success" : "skipped";
     assert.equal(evaluate(request.jobs.ios.if), true, channel);
     needs.ios.result = "success";
     assert.equal(evaluate(gates.if), true, channel);
@@ -95,13 +102,15 @@ test("PR CI exercises the same simulator gate and production keeps its exact rev
     }
   }
   needs.plan.outputs.scope = "web";
+  needs.plan.outputs.channel = "stable";
   needs.ios.result = "skipped";
+  needs.web_channel_perf.result = "skipped";
   assert.equal(evaluate(request.jobs.ios.if), false);
   assert.equal(evaluate(gates.if), true);
 });
 
-test("the train's gates are CI and the iOS simulator; code scanning is not among them", () => {
-  assert.deepEqual(request.jobs.gates.needs, ["plan", "ci", "ios"]);
+test("the train's gates are CI, the iOS simulator, and beta Web channel performance; code scanning is not among them", () => {
+  assert.deepEqual(request.jobs.gates.needs, ["plan", "ci", "ios", "web_channel_perf"]);
   assert.equal(request.jobs.codeql, undefined);
   assert.doesNotMatch(request.jobs.gates.if, /codeql/u);
 });
