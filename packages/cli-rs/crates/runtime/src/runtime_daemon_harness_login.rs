@@ -36,7 +36,7 @@ const SESSION_TTL: Duration = Duration::from_secs(15 * 60);
 /// After a pasted code, the harness only exchanges it for a token.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(60);
-const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_KEEP: usize = 16 * 1024;
 const URL_MAX: usize = 2048;
 const USER_CODE_MAX: usize = 64;
@@ -254,7 +254,18 @@ pub(crate) async fn execute(
         HarnessAction::LoginStart | HarnessAction::LoginStartAccount
     ) || outcome.status != HarnessActionStatus::Succeeded
     {
-        outcome.item = probed_item(preset).await;
+        let mut item = probed_item(preset).await;
+        // When `login_finish` just succeeded (the official sign-in CLI exited 0
+        // and did not report signed-out), do not leave the refreshed inventory
+        // stuck on `"unknown"` if the follow-up network status command timed out.
+        if action == HarnessAction::LoginFinish
+            && outcome.status == HarnessActionStatus::Succeeded
+            && let Some(obj) = item.as_mut().and_then(serde_json::Value::as_object_mut)
+            && obj.get("login").and_then(serde_json::Value::as_str) == Some("unknown")
+        {
+            obj.insert("login".into(), serde_json::Value::String("signed_in".into()));
+        }
+        outcome.item = item;
     }
     outcome
 }
@@ -631,11 +642,15 @@ async fn finish(
         }
     };
     let text = plain_output(&snapshot(&output));
-    let signed_in = exit_code == Some(Some(0))
-        && match &login.status {
-            Some(recipe) => matches!(check_status(preset, recipe).await, Some((true, _))),
-            None => true,
-        };
+    let status_check = if exit_code == Some(Some(0)) {
+        match &login.status {
+            Some(recipe) => check_status(preset, recipe).await.map(|(ok, _)| ok),
+            None => Some(true),
+        }
+    } else {
+        Some(false)
+    };
+    let signed_in = login_finish_succeeded(exit_code, status_check);
     if !signed_in {
         let mut failed = failed(&text);
         failed.exit_code = exit_code.flatten().map(i64::from);
@@ -819,6 +834,42 @@ fn stored_integration(text: &str, id: &str) -> bool {
     })
 }
 
+/// Whether a completed sign-in command should be treated as signed in.
+/// When the official sign-in CLI itself exited 0, only an explicit signed-out
+/// observation (`Some(false)`) rejects it; an inconclusive status probe (`None`,
+/// e.g. `agy models` timing out on a slow network) must not force a re-login loop.
+fn login_finish_succeeded(exit_code: Option<Option<i32>>, status_check: Option<bool>) -> bool {
+    exit_code == Some(Some(0)) && status_check != Some(false)
+}
+
+/// Classify a finished login status command into `Some((true, account))`
+/// (signed in), `Some((false, None))` (signed out), or `None` (inconclusive /
+/// transient network or timeout failure).
+fn classify_status_output(
+    exit_success: bool,
+    recipe: &LoginStatus,
+    text: &str,
+) -> Option<(bool, Option<String>)> {
+    if !exit_success {
+        if crate::harness_network_failure(text) && !crate::harness_signed_out_error(text) {
+            return None;
+        }
+        return Some((false, None));
+    }
+    let signed_in = recipe
+        .stored_integration
+        .as_deref()
+        .is_none_or(|id| stored_integration(text, id))
+        && recipe
+            .signed_in_regex
+            .as_deref()
+            .is_none_or(|pattern| Regex::new(pattern).is_ok_and(|re| re.is_match(text)));
+    let account = signed_in
+        .then(|| account_from_status_output(recipe, text))
+        .flatten();
+    Some((signed_in, account))
+}
+
 async fn check_status(
     preset: &AgentPreset,
     recipe: &LoginStatus,
@@ -852,19 +903,7 @@ async fn check_status(
     .await;
     pumps.iter().for_each(tokio::task::JoinHandle::abort);
     let text = plain_output(&snapshot(&output));
-    let signed_in = exit.success()
-        && recipe
-            .stored_integration
-            .as_deref()
-            .is_none_or(|id| stored_integration(&text, id))
-        && recipe
-            .signed_in_regex
-            .as_deref()
-            .is_none_or(|pattern| Regex::new(pattern).is_ok_and(|re| re.is_match(&text)));
-    let account = signed_in
-        .then(|| account_from_status_output(recipe, &text))
-        .flatten();
-    Some((signed_in, account))
+    classify_status_output(exit.success(), recipe, &text)
 }
 
 /// The inventory's sign-in and account observations for an installed preset.
@@ -886,7 +925,7 @@ pub(crate) async fn inventory_login(
                 (Some("signed_in"), account)
             }
             Some((false, _)) => (Some("signed_out"), None),
-            None => (Some("unknown"), None),
+            None => (Some("unknown"), fallback_login_account(preset).await),
         }
     } else {
         (None, fallback_login_account(preset).await)
@@ -1457,5 +1496,51 @@ mod tests {
             stopped.await.is_ok(),
             "logout ends any waiting sign-in session for that preset"
         );
+    }
+
+    #[test]
+    fn status_probe_distinguishes_signed_out_from_network_timeout() {
+        let agy_status = login("antigravity").status.as_ref().expect("antigravity status");
+        assert_eq!(
+            classify_status_output(
+                false,
+                agy_status,
+                "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.",
+            ),
+            Some((false, None)),
+            "explicit sign-in refusal remains signed_out"
+        );
+        assert_eq!(
+            classify_status_output(
+                false,
+                agy_status,
+                "Error: timed out waiting for available models",
+            ),
+            None,
+            "RPC timeout while fetching models is inconclusive (unknown), not signed_out"
+        );
+        assert_eq!(
+            classify_status_output(
+                true,
+                agy_status,
+                "gemini-4-neon-high\tGemini 4 Neon (High)\n",
+            ),
+            Some((true, None)),
+        );
+    }
+
+    #[test]
+    fn login_finish_accepts_inconclusive_status_probe_after_zero_exit() {
+        assert!(login_finish_succeeded(Some(Some(0)), Some(true)));
+        assert!(
+            login_finish_succeeded(Some(Some(0)), None),
+            "timed-out status probe after exit 0 must not fail sign-in"
+        );
+        assert!(
+            !login_finish_succeeded(Some(Some(0)), Some(false)),
+            "explicit signed-out observation still rejects sign-in"
+        );
+        assert!(!login_finish_succeeded(Some(Some(1)), None));
+        assert!(!login_finish_succeeded(Some(None), Some(true)));
     }
 }
