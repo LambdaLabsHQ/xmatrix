@@ -149,21 +149,29 @@ async function createMentionTargets(tx: DatabaseTransaction, spaceId: string,
 
 /** Called by the invocation authority after authorizing the source Channel.
  * Keep the source locked until the attempt is committed so an edit cannot race
- * task admission. Reactions change entity_version but not invocation_input_version. */
+ * task admission. Reactions change entity_version but not invocation_input_version.
+ * Pass `lock: "none"` for read-only preflight/recovery queries that run as
+ * lock-free `single_read` statements before stage/commit re-lock and recheck. */
 export async function readMessageInvocationSelections(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; messageId: string; actorUserId: string; body: string;
   /** The Space is composite: derive capability selections from harness shouts. */
   deriveFromText?: boolean;
+  /** Default `"share"` locks the Channel (`runtime_new_work`) and source message (`FOR SHARE`).
+   * `"none"` uses lock-free `runtime_check` and an unlocked message read for `single_read` paths. */
+  lock?: "share" | "none";
 }): Promise<(AgentInvocationSelections & { sourceSequence: number; authorKind: "user" | "agent";
   /** Its send asked that the Agents it summons start. */
   launch: boolean }) | null> {
+  const locked = input.lock !== "none";
   await requireChannelCapability(tx, { spaceId: input.spaceId, channelId: input.channelId,
-    principal: { kind: "user", id: input.actorUserId }, capability: "runtime_new_work",
+    principal: { kind: "user", id: input.actorUserId }, capability: locked ? "runtime_new_work" : "runtime_check",
     error: failure => new MessageAuthorityError(failure.code, failure.status, failure.message) });
-  const rows = await tx.query({ name: "message_invocation_selections_source_v1", text: `SELECT author_kind,author_id,
+  const rows = await tx.query({
+    name: locked ? "message_invocation_selections_source_v1" : "message_invocation_selections_source_check_v1",
+    text: `SELECT author_kind,author_id,
       timeline_sequence,body_hash,COALESCE(invocation_input_version,entity_version) AS input_version,agent_invocation_targets_json
     FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
-      AND deleted_at IS NULL AND recalled_at IS NULL FOR SHARE`,
+      AND deleted_at IS NULL AND recalled_at IS NULL${locked ? " FOR SHARE" : ""}`,
   values: [input.spaceId, input.channelId, input.messageId], maxRows: 1 });
   const row = rows[0];
   const editedByActor = Boolean(
