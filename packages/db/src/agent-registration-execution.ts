@@ -2,8 +2,10 @@ import { digestCanonicalCloneCborV1, parseSpaceAgentRegistrationKey, parseAgentR
   parseStoredAgentRegistrationEnvironment, refusedAgentHarness, type SpaceAgentRegistrationKey, type AgentRoutingRequirements, hasControlCharacter,
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
+import type { DatabaseRequestContext } from "./context.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
+import { retryBeforeCommit } from "./transaction-recovery.js";
 
 interface Reservation {
   requestId: string; key: SpaceAgentRegistrationKey; runId: string; sourceCommandId: string;
@@ -83,8 +85,36 @@ async function collectTerminal(tx: DatabaseTransaction, key: SpaceAgentRegistrat
  * An allocation is not a task, credential or Space permission grant. No public
  * endpoint accepts caller-authored reservation evidence. */
 export class PostgresRegistrationExecutionRepository {
-  constructor(private readonly database: AuthorityDatabase) {
+  constructor(
+    private readonly database: AuthorityDatabase,
+    private readonly options: { onRetry?: () => void } = {},
+  ) {
     if (database.cacheMode !== "disabled") throw new RegistrationAccessError("cached_authority_forbidden", 500);
+  }
+
+  /**
+   * Database-only execution-authority transactions replay once on a fresh
+   * session when the connection drops or a lock times out before COMMIT
+   * (XMATRIX-HUB-GE). Attempt 1 uses the caller-provided database/session so
+   * multi-step launch flows keep session reuse on the happy path; attempt 2
+   * always opens a fresh session so an unusable session checkout is never reused.
+   * COMMIT uncertainty is never replayed.
+   */
+  private inTransaction<T>(
+    context: DatabaseRequestContext,
+    callback: (tx: DatabaseTransaction) => Promise<T>,
+  ): Promise<T> {
+    let attempt = 0;
+    return retryBeforeCommit(async () => {
+      attempt += 1;
+      if (attempt === 1 || typeof this.database.openSession !== "function") {
+        return this.database.transaction(context, callback);
+      }
+      this.options.onRetry?.();
+      const session = this.database.openSession();
+      try { return await session.transaction(context, callback); }
+      finally { await session.close(); }
+    }, { lockTimeout: true });
   }
 
   async reserve(raw: Reservation) {
@@ -93,7 +123,7 @@ export class PostgresRegistrationExecutionRepository {
       authorizationDigest: raw.authorizationDigest };
     if (!/^[a-f0-9]{64}$/u.test(input.authorizationDigest)) throw new RegistrationAccessError("invalid_allocation_evidence", 400);
     const digest = await digestCanonicalCloneCborV1(input);
-    return this.database.transaction({ requestId: raw.requestId, operation: "registration.execution.reserve" }, async tx => {
+    return this.inTransaction({ requestId: raw.requestId, operation: "registration.execution.reserve" }, async tx => {
       await tx.query({ name: "registration_allocation_run_lock_v1", text: `SELECT pg_advisory_xact_lock(
         hashtextextended('registration-capacity-run:'||$1,0))`, values: [input.runId], maxRows: 1 });
       const cancelled = await tx.query({ name: "registration_allocation_preparation_fence_v1", text: `SELECT 1
@@ -138,7 +168,7 @@ export class PostgresRegistrationExecutionRepository {
   async abortPreparation(input: { requestId: string; key: SpaceAgentRegistrationKey; runId: string;
     sourceCommandId: string; actorUserId: string }): Promise<void> {
     const key = parseSpaceAgentRegistrationKey(input.key);
-    await this.database.transaction({ requestId: input.requestId, operation: "registration.execution.abort-preparation" }, async tx => {
+    await this.inTransaction({ requestId: input.requestId, operation: "registration.execution.abort-preparation" }, async tx => {
       await tx.query({ name: "registration_allocation_abort_lock_v1", text: `SELECT pg_advisory_xact_lock(
         hashtextextended('registration-capacity-run:'||$1,0))`, values: [id(input.runId)], maxRows: 1 });
       const prior = await tx.query({ name: "registration_allocation_abort_prior_v1", text: `SELECT *
@@ -174,7 +204,7 @@ export class PostgresRegistrationExecutionRepository {
     expectedWorkspace?: { reference: string; canonicalCwd: string } }) {
     const key = parseSpaceAgentRegistrationKey(input.key);
     if (!Number.isSafeInteger(input.connectionEpoch) || input.connectionEpoch < 1) throw new RegistrationAccessError("invalid_daemon_epoch", 400);
-    return this.database.transaction({ requestId: input.requestId, operation: "registration.execution.admit" }, async tx => {
+    return this.inTransaction({ requestId: input.requestId, operation: "registration.execution.admit" }, async tx => {
       const machine = await machineLock(tx, key);
       await collectTerminal(tx, key);
       const daemons = await tx.query({ name: "registration_allocation_daemon_v2", text: `SELECT connection_epoch,status
@@ -230,7 +260,7 @@ export class PostgresRegistrationExecutionRepository {
   async requireContinuation(input: { requestId: string; key: SpaceAgentRegistrationKey; runId: string;
     allocationId: string; authorizationDigest: string; hostId: string }) {
     const key = parseSpaceAgentRegistrationKey(input.key);
-    return this.database.transaction({ requestId: input.requestId, operation: "registration.execution.continue" }, async tx => {
+    return this.inTransaction({ requestId: input.requestId, operation: "registration.execution.continue" }, async tx => {
       await machineLock(tx, key);
       await collectTerminal(tx, key);
       const row = await allocation(tx, key, input.allocationId, input.runId);
@@ -260,7 +290,7 @@ export class PostgresRegistrationExecutionRepository {
     runId: string; reason: "preparation_aborted" | "cancelled_before_start" }) {
     const key = parseSpaceAgentRegistrationKey(input.key);
     if (!["preparation_aborted", "cancelled_before_start"].includes(input.reason)) throw new RegistrationAccessError("invalid_allocation_release", 400);
-    return this.database.transaction({ requestId: input.requestId, operation: "registration.execution.cancel" }, async tx => {
+    return this.inTransaction({ requestId: input.requestId, operation: "registration.execution.cancel" }, async tx => {
       await machineLock(tx, key);
       const row = await allocation(tx, key, input.allocationId, input.runId);
       if (row.state === "released") return { state: "released", reused: true };
