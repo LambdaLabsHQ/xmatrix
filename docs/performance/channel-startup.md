@@ -119,11 +119,18 @@ Clicking a cached list row during startup asks the Hub to resolve that
 Channel alongside the pending catalog page. Only the authenticated list
 can complete the pending navigation. The row deduplicates pointer events
 on input so a fast resolution can finish the original click immediately.
+If resolution finds no match, a catalog refresh cannot trigger a duplicate
+lookup. A later authenticated list containing the row can still open it.
 
 ### Continuous switch budgets
 
-The full Web CI performance project runs `channel-visible-performance.spec.ts`
-in isolation. It measures pointer down to the first painted frame containing
+Both Beta Web release paths require `channel-visible-performance.spec.ts`
+before tagging. The fast deployment and release train run it with one
+Chromium worker or reuse a passing `web-channel-perf` or full `web` result
+for identical content. Fast PR checks alone cannot authorize this step.
+Stable Web requires the full Web suite, which includes this baseline.
+
+The test measures pointer down to the first painted frame containing
 the selected message in the timeline viewport. A fresh workspace opens two
 different Channels per case over 15 rounds. Each round clears browser storage.
 The socket authenticates without serving history. The open endpoint adds a
