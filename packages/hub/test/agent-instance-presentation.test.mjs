@@ -86,7 +86,7 @@ import { overlayLiveInstances } from "./support/live-agent-overlay.mjs";
 import {
   channelForSharedPresenceFanout,
 } from "../src/runtime-transport/human-live-presence.ts";
-import { loadChannelAgentPresence } from "../../db/src/channel-agent-presence.ts";
+import { readChannelInstances } from "../../db/src/channel-agent-presence.ts";
 
 function runtimeSession(presentation) {
   return {
@@ -833,7 +833,7 @@ test("registration catalog and live presence retain one card per Instance throug
     workspace_canonical_cwd: "/workspace", run_metadata_json: { identityKind: "instance", remoteRepo: "LambdaLabsHQ/xmatrix" },
     profile_name: "Claude", profile_runtime: "claude", profile_metadata_json: {}, owner_email: null,
   }));
-  const catalog = await loadChannelAgentPresence({ async query(statement) {
+  const { memberPresence: catalog } = await readChannelInstances({ async query(statement) {
     return statement.name === "channel_agent_resting_presence_v10" ? [] : rows;
   } }, "space-1", ["channel-1"]);
   let channel = { id: "channel-1", memberPresence: catalog.get("channel-1") };

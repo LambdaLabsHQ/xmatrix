@@ -233,6 +233,61 @@ export interface LoadChannelInstanceRecordsOptions {
   includeCatalogs?: boolean | "live-only";
 }
 
+function liveWindowSql(columns: string, channels: string): string {
+  return `SELECT ${columns}
+      ${recordFromSql("$1")}
+      WHERE i.channel_id=${channels}
+        AND ${LIVE_RECORD_FILTER_SQL}
+      ORDER BY i.channel_id,i.channel_instance_id,i.instance_id
+      LIMIT 513`;
+}
+
+function restingWindowSql(columns: string, channels: string, perChannel: string): string {
+  // A resting Instance is offline but still the Channel's: the next message
+  // wakes it (docs/instance-sleep.md §5). Newest first, a bounded few per
+  // Channel; unlike live Instances, a Channel with more simply shows fewer.
+  return `SELECT * FROM (SELECT *,
+        row_number() OVER (PARTITION BY channel_id ORDER BY updated_at DESC,instance_id) AS rest_rank
+      FROM (
+        SELECT ${columns},${REST_COLUMNS_SQL}
+        ${recordFromSql("$1")}
+        WHERE i.channel_id=${channels} AND i.status='offline'
+          AND i.rest_state IN ('sleeping','interrupted','wake_failed')
+        UNION ALL
+        SELECT ${columns},${REST_COLUMNS_SQL}
+        ${recordFromSql("$1")}
+        WHERE i.channel_id=${channels} AND i.status='offline'
+          AND i.rest_state IS NULL AND r.status IN ('starting','running')
+          AND EXISTS (
+            SELECT 1 FROM data.agent_launches launch WHERE launch.instance_id=i.instance_id
+              AND launch.state IN ('prepared','queued','admitted','spawned'))
+      ) resting_candidates) resting
+      WHERE resting.rest_rank<=${perChannel}
+      ORDER BY resting.channel_id,resting.channel_instance_id,resting.instance_id
+      LIMIT 2048`;
+}
+
+function placeLive(byChannel: Map<string, AgentInstanceRecord[]>, live: readonly InstanceRecordRow[]): void {
+  if (live.length > MAX_ACTIVE_AGENT_INSTANCES) {
+    throw new DatabaseContractError("Active Agent Instance presence limit exceeded");
+  }
+  for (const row of live) {
+    const record = instanceRecord(row);
+    if (!isLiveAgentStatus(record.status) && !record.offlineReason) {
+      throw new DatabaseContractError("Agent presence status is invalid");
+    }
+    placeRecord(byChannel, record);
+  }
+}
+
+function placeResting(byChannel: Map<string, AgentInstanceRecord[]>, resting: readonly InstanceRecordRow[]): void {
+  for (const row of resting) {
+    const record = instanceRecord(row);
+    if (!record.rest) throw new DatabaseContractError("Resting Agent presence state is invalid");
+    placeRecord(byChannel, record);
+  }
+}
+
 export async function loadChannelInstanceRecords(
   transaction: DatabaseTransaction,
   spaceId: string,
@@ -244,13 +299,7 @@ export async function loadChannelInstanceRecords(
   if (selected.length === 0) return byChannel;
   const includeLiveCatalogs = options.includeCatalogs !== false;
   const includeRestingCatalogs = options.includeCatalogs === undefined || options.includeCatalogs === true;
-  const liveColumnsSql = includeLiveCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false);
-  const liveSql = `SELECT ${liveColumnsSql}
-      ${recordFromSql("$1")}
-      WHERE i.channel_id=ANY($2::text[])
-        AND ${LIVE_RECORD_FILTER_SQL}
-      ORDER BY i.channel_id,i.channel_instance_id,i.instance_id
-      LIMIT 513`;
+  const liveSql = liveWindowSql(includeLiveCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false), "ANY($2::text[])");
   const liveRows = await transaction.query<InstanceRecordRow>({
     name: includeLiveCatalogs ? "channel_agent_presence_v13" : "channel_agent_presence_compact_v1",
     text: includeLiveCatalogs ? sharingCatalogs(liveSql) : liveSql,
@@ -258,39 +307,9 @@ export async function loadChannelInstanceRecords(
     maxRows: MAX_ACTIVE_AGENT_INSTANCES + 1,
   });
   const live = includeLiveCatalogs ? withSharedCatalogs(liveRows) : liveRows;
-  if (live.length > MAX_ACTIVE_AGENT_INSTANCES) {
-    throw new DatabaseContractError("Active Agent Instance presence limit exceeded");
-  }
-  for (const row of live) {
-    const record = instanceRecord(row);
-    if (!isLiveAgentStatus(record.status) && !record.offlineReason) {
-      throw new DatabaseContractError("Agent presence status is invalid");
-    }
-    placeRecord(byChannel, record);
-  }
-  // A resting Instance is offline but still the Channel's: the next message
-  // wakes it (docs/instance-sleep.md §5). Newest first, a bounded few per
-  // Channel; unlike live Instances, a Channel with more simply shows fewer.
-  const restingColumnsSql = includeRestingCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false);
-  const restingSql = `SELECT * FROM (SELECT *,
-        row_number() OVER (PARTITION BY channel_id ORDER BY updated_at DESC,instance_id) AS rest_rank
-      FROM (
-        SELECT ${restingColumnsSql},${REST_COLUMNS_SQL}
-        ${recordFromSql("$1")}
-        WHERE i.channel_id=ANY($2::text[]) AND i.status='offline'
-          AND i.rest_state IN ('sleeping','interrupted','wake_failed')
-        UNION ALL
-        SELECT ${restingColumnsSql},${REST_COLUMNS_SQL}
-        ${recordFromSql("$1")}
-        WHERE i.channel_id=ANY($2::text[]) AND i.status='offline'
-          AND i.rest_state IS NULL AND r.status IN ('starting','running')
-          AND EXISTS (
-            SELECT 1 FROM data.agent_launches launch WHERE launch.instance_id=i.instance_id
-              AND launch.state IN ('prepared','queued','admitted','spawned'))
-      ) resting_candidates) resting
-      WHERE resting.rest_rank<=$3
-      ORDER BY resting.channel_id,resting.channel_instance_id,resting.instance_id
-      LIMIT 2048`;
+  placeLive(byChannel, live);
+  const restingSql = restingWindowSql(includeRestingCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false),
+    "ANY($2::text[])", "$3");
   const restingRows = await transaction.query<InstanceRecordRow>({
     name: includeRestingCatalogs ? "channel_agent_resting_presence_v10" : "channel_agent_resting_presence_compact_v2",
     text: includeRestingCatalogs ? sharingCatalogs(restingSql) : restingSql,
@@ -298,11 +317,7 @@ export async function loadChannelInstanceRecords(
     maxRows: MAX_RESTING_AGENT_INSTANCES,
   });
   const resting = includeRestingCatalogs ? withSharedCatalogs(restingRows) : restingRows;
-  for (const row of resting) {
-    const record = instanceRecord(row);
-    if (!record.rest) throw new DatabaseContractError("Resting Agent presence state is invalid");
-    placeRecord(byChannel, record);
-  }
+  placeResting(byChannel, resting);
   return byChannel;
 }
 
@@ -485,32 +500,13 @@ export function channelMemberPresence(
   return byChannel;
 }
 
-/**
- * The Agent Instance Presence of the exact Channels selected by an
- * authoritative PostgreSQL catalog transaction, in the legacy member-keyed
- * shape: the window `loadChannelInstanceRecords` reads.
- */
-export async function loadChannelAgentPresence(
-  transaction: DatabaseTransaction,
-  spaceId: string,
-  channelIds: readonly string[],
-): Promise<Map<string, Record<string, ChannelMemberPresence>>> {
-  return channelMemberPresence(await loadChannelInstanceRecords(transaction, spaceId, channelIds));
-}
-
-/**
- * Live Instances in Channels this principal may read. The list is the
- * Postgres projection, not a runtime snapshot: one statement names the
- * Channels, then the shared presence read fills them.
- */
+/** Visibility and both windows must share a snapshot, including on a fresh checkout. */
 export async function loadVisibleLiveAgentPresence(
   transaction: DatabaseTransaction,
   spaceId: string,
   principal: { kind: "user" | "agent"; id: string },
 ): Promise<Map<string, Record<string, ChannelMemberPresence>>> {
-  const channels = await transaction.query<{ channel_id: string }>({
-    name: "visible_live_agent_channels_v2",
-    text: `SELECT c.channel_id FROM data.channels c
+  const visible = `SELECT c.channel_id FROM data.channels c
       WHERE c.space_id=$1
         AND ${channelCapabilityPredicate({
           capability: "catalog_read", channelAlias: "c",
@@ -524,11 +520,23 @@ export async function loadVisibleLiveAgentPresence(
             AND r.status IN ('running','stopping')
         )
       ORDER BY c.channel_id
-      LIMIT ${MAX_VISIBLE_LIVE_AGENT_CHANNELS}`,
-    values: [spaceId, principal.kind, principal.id],
-    maxRows: MAX_VISIBLE_LIVE_AGENT_CHANNELS,
-  });
-  return loadChannelAgentPresence(transaction, spaceId, channels.map((row) => row.channel_id));
+      LIMIT ${MAX_VISIBLE_LIVE_AGENT_CHANNELS}`;
+  const selected = "ANY(SELECT channel_id FROM visible)";
+  const windows = `SELECT live.*, NULL::text AS rest_state, NULL::text AS rest_reason,
+          NULL::boolean AS waking, NULL::boolean AS launch_in_flight, NULL::bigint AS rest_rank
+        FROM (${liveWindowSql(RECORD_COLUMNS_SQL, selected)}) live
+        UNION ALL
+        (${restingWindowSql(RECORD_COLUMNS_SQL, selected, "$4")})`;
+  const rows = withSharedCatalogs(await transaction.query<InstanceRecordRow>({
+    name: "visible_live_agent_presence_v1",
+    text: `WITH visible AS MATERIALIZED (${visible}) ${sharingCatalogs(windows)}`,
+    values: [spaceId, principal.kind, principal.id, MAX_RESTING_INSTANCES_PER_CHANNEL],
+    maxRows: MAX_ACTIVE_AGENT_INSTANCES + 1 + MAX_RESTING_AGENT_INSTANCES,
+  }));
+  const byChannel = new Map<string, AgentInstanceRecord[]>(rows.map(row => [row.channel_id, []]));
+  placeLive(byChannel, rows.filter(row => row.status !== "offline"));
+  placeResting(byChannel, rows.filter(row => row.status === "offline"));
+  return channelMemberPresence(byChannel);
 }
 
 /**
