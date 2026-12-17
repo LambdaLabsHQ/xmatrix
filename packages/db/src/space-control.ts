@@ -1894,7 +1894,7 @@ export class PostgresSpaceControlRepository {
     principal: SpaceControlPrincipal;
   }): Promise<Awaited<ReturnType<typeof loadVisibleLiveAgentPresence>>> {
     const { requestId, spaceId } = principalScope(input);
-    return this.inSpace(requestId, "channel.live-agents", spaceId, (transaction) =>
+    return this.inSpaceSingleRead(requestId, "channel.live-agents", spaceId, (transaction) =>
       loadVisibleLiveAgentPresence(transaction, spaceId, input.principal));
   }
 

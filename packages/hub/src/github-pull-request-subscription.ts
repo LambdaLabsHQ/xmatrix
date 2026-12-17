@@ -3,6 +3,7 @@ import {
   CHANNEL_ACTIVITY_PROVENANCE, ChannelActivityInvalid, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, isDiagnosticId,
   normalizeChannelActivity, type GitHubPullRequestFact,
 } from "@xmatrix/protocol";
+import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 import { upsertChannelGitHubFact } from "./channel-messages";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -386,7 +387,8 @@ export function reportPullRequestSubscriptionFailure(event: SubscriptionFailureE
   reportError(reported, {
     operation: "github.pull_request.subscription",
     fingerprint: ["github.pull_request.subscription", event, facts.code ?? facts.errorClass],
-    ids: { event, errorClass: facts.errorClass, ...(facts.code ? { code: facts.code } : {}) },
+    ids: { event, errorClass: facts.errorClass, ...(facts.code ? { code: facts.code } : {}),
+      ...databaseFailureExtras(databaseFailureEvidence(error)) },
   });
   console.warn(facts.message);
 }

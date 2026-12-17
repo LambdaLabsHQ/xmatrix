@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import { PostgresAppRepository } from "@xmatrix/db";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 
 import {
@@ -7,6 +10,7 @@ import {
   githubPullRequestEventMessage,
   githubWebhookIssueNumbers,
   pullRequestSubscriptionFailure,
+  reportPullRequestSubscriptionFailure,
   subscribeConversationToPullRequest,
   subscribeRunToPullRequest,
 } from "../src/github-pull-request-subscription.ts";
@@ -33,6 +37,29 @@ function said(event, payload, verdict) {
 function message(event, payload, verdict) {
   return said(event, payload, verdict)?.body;
 }
+
+test("workflow cleanup reports both failed replay reads with bounded database evidence (HUB-HP)", async t => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+  let attempts = 0;
+  const database = createDiagnosticDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+    clientFactory: () => ({ connect: async () => {}, end: async () => {}, async query(input) {
+      if (typeof input === "object") {
+        attempts++;
+        throw Object.assign(new Error("private text"), { code: "08006" });
+      }
+      return { rows: [] };
+    } }) });
+  await new PostgresAppRepository(database).command({ commandId: "private-command", relationId: "private-id",
+    principal: { kind: "user", id: "private-user" } }, "remove-relation")
+    .catch(error => reportPullRequestSubscriptionFailure("workflow_end", error));
+  assert.equal(attempts, 2);
+  await sendErrorReports();
+  const [event] = exceptionEvents(envelopes);
+  assert.deepEqual(JSON.parse(event.extra.database_failure_attempts).map(a => [a.code, a.queryName]),
+    [["08006", "app_replay_read_v1"], ["08006", "app_replay_read_v1"]]);
+  assert.doesNotMatch(JSON.stringify(event.extra), /private|SELECT/u);
+});
 
 test("a subscription failure report keeps the class and code, not the prose", () => {
   const failure = Object.assign(new Error("Channel not found for the owner"), {
