@@ -82,7 +82,7 @@ const runtimeCapabilityError = (failure: {
 
 export function runtimeChannelCapability(tx: DatabaseTransaction, channelId: string, userId: string,
   capability: Extract<ChannelCapability,
-    "runtime_history_read" | "runtime_new_work" | "runtime_terminalize" | "runtime_check">,
+    "runtime_history_read" | "runtime_new_work" | "runtime_continue" | "runtime_terminalize" | "runtime_check">,
 ): Promise<ChannelCapabilityGrant> {
   return requireChannelCapability(tx, { channelId, principal: { kind: "user", id: userId },
     capability, error: runtimeCapabilityError });

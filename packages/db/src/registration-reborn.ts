@@ -9,6 +9,7 @@ import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuot
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { RegistrationAccessError, registrationRouteRefusal } from "./agent-registration-errors.js";
 import { registrationInstructionsSpawnFields } from "./registration-instructions-spawn.js";
 import { connectedAppsSpawnFields } from "./connected-apps-spawn.js";
@@ -174,9 +175,9 @@ function continuationHost(source: ContinuationSource, physical: ContinuationPhys
 /** The successor's admission under its registration, fenced to the grant and
  * policy revisions it was decided against. */
 async function admitContinuation(tx: DatabaseTransaction, input: ContinuationInput, key: SpaceAgentRegistrationKey,
-  requested: RegistrationResourceLimits, model: string): Promise<RebornRegistration> {
+  requested: RegistrationResourceLimits, model: string, lock: "resume" | "hold"): Promise<RebornRegistration> {
   const decision = await requireRegistrationAdmission(tx, { key, actorUserId: input.actorUserId,
-    channelId: input.channelId, requested });
+    channelId: input.channelId, requested, lock });
   const authorizationDigest = await digestCanonicalCloneCborV1({ key, actorUserId: input.actorUserId,
     channelId: input.channelId, sourceMessageId: input.sourceMessageId, sourceInstanceId: input.sourceInstanceId,
     requested, fence: decision.fence });
@@ -660,7 +661,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const physical = await this.physical(input, located.key, located, "reborn", located.useRuntimeDefaultModel === true,
       located.useRuntimeDefaultModel === true && Boolean(input.preferredRuntimeModel));
     const at = new Date().toISOString();
-    return this.database.transaction({ requestId: input.commandId, operation: `registration.${kind}.prepare`,
+    return retryTransactionBeforeCommit(this.database, { requestId: input.commandId, operation: `registration.${kind}.prepare`,
       placement: this.placement }, async tx => {
       const { source, successor } = await this.resumeSuccessor(tx, input, located, physical, at, returning || chosen !== undefined, wakeVersion);
       const sourceMessageVersion = kind === "reborn"
@@ -724,7 +725,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const runId = (await reserveNaturalKey(tx, { creationKey: `run:reborn:${suffix}`, channelId: input.channelId,
       scope: "run", channelInstanceId: Number(source.channelInstanceId), at: new Date().toISOString() })).runId;
     const executionKey = `exec:reborn:${suffix}`;
-    const registration = await admitContinuation(tx, input, key, requested, model);
+    const registration = await admitContinuation(tx, input, key, requested, model, "resume");
     const legacyHandoff = source.handedOff && source.remoteRepo && source.repoPool
       ? await handoffResumeSource(tx, source, input.channelId) : undefined;
     const launch = physical.environment.launch;
@@ -992,7 +993,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       const channelInstanceId = naturalInstanceOrdinal(input.channelId, instanceId);
       if (channelInstanceId === null) throw new RegistrationAccessError("registration_handoff_instance_unavailable", 409);
       const executionKey = `exec:handoff:${suffix}`;
-      const registration = await admitContinuation(tx, input, key, requested, "");
+      const registration = await admitContinuation(tx, input, key, requested, "", "hold");
       const hostId = continuationHost(source, physical);
       const resumeSessionKey = `resume:${key.ownerUserId}:${input.channelId}:${instanceId}`;
       const runMetadata = { machineId: key.machineId, hostname: hostId || undefined, hostId, executionKey, resumeSessionKey,
@@ -1222,7 +1223,11 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * successor registration's current name and configuration. */
   private async lockedSource(tx: DatabaseTransaction, input: ContinuationInput, key: SpaceAgentRegistrationKey,
     locatedKey: SpaceAgentRegistrationKey, operation: "reborn" | "handoff") {
-    if ((await runtimeChannelCapability(tx, input.channelId, input.actorUserId, "runtime_new_work")).spaceId !== this.placement.spaceId) {
+    // HUB-G0: resuming the same Instance writes no Channel fields. The
+    // advisory lock below serializes successors, while FOR SHARE fences
+    // lifecycle changes and permits concurrent activity traces.
+    const capability = operation === "reborn" ? "runtime_continue" : "runtime_new_work";
+    if ((await runtimeChannelCapability(tx, input.channelId, input.actorUserId, capability)).spaceId !== this.placement.spaceId) {
       throw new RegistrationAccessError("registration_placement_unavailable", 503);
     }
     await tx.query({ name: `registration_${operation}_channel_lock_v1`,
