@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased — Recover when a Flow changes while opening
+
+Web now requests fresh history when Memory edits expose an older opening
+window. A temporary failure or a changing Memory edit window can retry
+twice with backoff. Access denials still stop immediately. The reader sees
+the conversation once its messages and edits agree.
+
+Verify with the opening and retry cases in `channel-open-first-frame.spec.ts`.
+Web only. No schema or protocol changes. Roll back with a verified Web beta
+reverting this change.
+
 ## Unreleased — Keep inline comment anchors on their original line when preceding lines share leading characters
 
 Inserting or deleting a paragraph, list item, or token directly before an
