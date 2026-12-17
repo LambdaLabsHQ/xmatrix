@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased — Open a Flow while the first list or read-ahead is pending
+
+A cached sidebar row can open once the Hub confirms that Flow, even while
+the full list is loading. A fast reply no longer loses the click to the
+duplicate mouse event check. If the reader clicks during read-ahead, a
+current batch can show the first messages while the full open finishes.
+
+Run `channel-visible-performance.spec.ts` against the Web fixture build
+to verify both request orderings and the switch budgets. Web only.
+Recovery is a verified Web beta reverting this change.
+
 ## Unreleased — Download and resume Flow videos in the iOS app
 
 The iOS app now receives signed media through the existing same-origin Web

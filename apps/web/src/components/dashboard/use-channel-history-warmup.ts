@@ -84,6 +84,10 @@ export function useChannelHistoryWarmup(input: {
   const getCatalogChannel = useStableCallback(
     (channelId: string) => input.getCatalogChannel?.(channelId),
   );
+  const isListed = useStableCallback((channelId: string, requestedSpaceId: string) =>
+    input.spaceId === requestedSpaceId &&
+    input.channels.some((row) => row.id === channelId && row.spaceId === requestedSpaceId),
+  );
   const extraChannelsRef = useRef<readonly ChannelSnapshot[]>([]);
   const batchSupportedRef = useRef(true);
   const queueRef = useRef<{
@@ -165,6 +169,7 @@ export function useChannelHistoryWarmup(input: {
     const { signal } = queue.controller;
     const channelById = new Map(channels.map((ch) => [ch.id, ch] as const));
     const commitWarmedPage = (
+      requestedSpaceId: string,
       channelId: string,
       page: ChannelHistoryPage,
       markRead: (id: string) => void,
@@ -182,7 +187,14 @@ export function useChannelHistoryWarmup(input: {
       const catalogChannel = getCatalogChannel(channelId) ?? channelById.get(channelId);
       const heldWindow = historyBook.get(channelId);
       const held = heldWindow?.messages ?? [];
-      if (signal.aborted || page.messages.length === 0 || selectedChannelIdRef.current === channelId) return;
+      if (signal.aborted || page.messages.length === 0) return;
+      // A click can overtake the batch. A versioned tail with its Memory
+      // context can still fill an empty opening while /open is in flight.
+      // Never extend or replace a foreground window, even an empty one.
+      if (selectedChannelIdRef.current === channelId && (
+        heldWindow || !isListed(channelId, requestedSpaceId) || page.contentRevision === undefined
+        || (!page.emptyMemoryContext && !page.openBundle)
+      )) return;
       // Drop late prewarm responses that already lag behind live catalog head/contentRevision.
       if (isCachedHistoryStaleForChannel(page, catalogChannel)) {
         return;
@@ -204,8 +216,8 @@ export function useChannelHistoryWarmup(input: {
       if (userId && page.openBundle) {
         applyChannelOpenBundleToCaches(queryClient, userId, page.openBundle, page.contentRevision);
       }
-      if (userId && spaceId && page.emptyMemoryContext) {
-        seedEmptyConversationMemory(queryClient, userId, spaceId, channelId);
+      if (userId && page.emptyMemoryContext) {
+        seedEmptyConversationMemory(queryClient, userId, requestedSpaceId, channelId);
       }
       if (userId && page.pageEdits && typeof page.contentRevision === "number") {
         seedBundledPageEdits(queryClient, userId, channelId, page.pageEdits, undefined, page.contentRevision);
@@ -262,7 +274,7 @@ export function useChannelHistoryWarmup(input: {
               signal,
             });
             if (signal.aborted || selectedChannelIdRef.current === task.channelId) continue;
-            if (!commitWarmedPage(task.channelId, bundlePage, markRead)) continue;
+            if (!commitWarmedPage(task.spaceId, task.channelId, bundlePage, markRead)) continue;
             if (userId && bundlePage.messages.length > 0) {
               await hydrateMissingWindowLayoutDeps({
                 queryClient,
@@ -360,7 +372,7 @@ export function useChannelHistoryWarmup(input: {
               for (const id of ids) {
                 const page = batchResult.pages.get(id);
                 if (page) {
-                  commitWarmedPage(id, page, markRead);
+                  commitWarmedPage(batch.spaceId, id, page, markRead);
                   enqueueHalfWarmedBundle(id, batch.spaceId, page, batch.socketConnection);
                 } else {
                   const attempt = queue.attempts.get(id);
@@ -385,7 +397,7 @@ export function useChannelHistoryWarmup(input: {
               priority: "low",
               signal,
             });
-            commitWarmedPage(channelId, page, markRead);
+            commitWarmedPage(batch.spaceId, channelId, page, markRead);
           } catch {
             // Speculative: a failed warm-up leaves the ordinary open path unchanged.
           }
@@ -415,7 +427,7 @@ export function useChannelHistoryWarmup(input: {
     };
     queue.trigger = schedule;
     schedule();
-  }, [beginHistoryTailRead, channels, getCatalogChannel, historyBook, historyTailContiguous, noteAuthoritativeHistoryHead, onWarmed, queryClient,
+  }, [beginHistoryTailRead, channels, getCatalogChannel, historyBook, historyTailContiguous, isListed, noteAuthoritativeHistoryHead, onWarmed, queryClient,
     ready, selectedChannelId, selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
 
   const warmChannels = useCallback((extra: readonly ChannelSnapshot[]) => {
