@@ -329,6 +329,15 @@ function browserTestStages() {
   if (shard === "performance") {
     return [stage("Test the browser performance budget", ["--project=performance", "--no-deps"])];
   }
+  if (shard === "channel-visible") {
+    return [
+      stage("Test the channel loading visibility baseline", [
+        "--project=performance",
+        "--no-deps",
+        "e2e/channel-visible-performance.spec.ts",
+      ]),
+    ];
+  }
   return [
     stage(`Test functional browser projects (shard ${shard})`, [
       "--project=web",

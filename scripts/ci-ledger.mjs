@@ -79,11 +79,12 @@ export const LEDGER_JOBS = new Set([
 ]);
 /**
  * Auxiliary single-concern checks recorded separately from full-tier release
- * gates. `web-check` (`tsc --noEmit && pnpm lint`) never
- * vouches for the full `web` E2E gate; it only lets production Web builds skip
- * repeating the identical lint/typecheck phase on the exact same content tree.
+ * gates. Neither `web-check` (`tsc --noEmit && pnpm lint`) nor
+ * `web-channel-perf` (`e2e/channel-visible-performance.spec.ts`) ever vouches
+ * for the full `web` E2E gate required by stable releases, and PR-only
+ * `web-check` never vouches for `web-channel-perf`.
  */
-export const AUXILIARY_LEDGER_JOBS = new Set(["web-check"]);
+export const AUXILIARY_LEDGER_JOBS = new Set(["web-check", "web-channel-perf"]);
 const JOB_NAME = /^[a-z0-9][a-z0-9-]*$/u;
 
 function git(args, { cwd } = {}) {
