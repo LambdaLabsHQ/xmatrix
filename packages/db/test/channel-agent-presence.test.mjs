@@ -3,10 +3,14 @@ import test from "node:test";
 
 import { DatabaseContractError } from "../dist/errors.js";
 import {
-  loadChannelAgentPresence,
+  readChannelInstances,
   loadChannelInstanceRecords,
   loadVisibleLiveAgentPresence,
 } from "../dist/channel-agent-presence.js";
+
+async function loadChannelAgentPresence(transaction, spaceId, channelIds) {
+  return (await readChannelInstances(transaction, spaceId, channelIds)).memberPresence;
+}
 
 function row(overrides = {}) {
   return {
@@ -281,17 +285,13 @@ test("visible live agents are the channels this principal may read", async () =>
   const names = [];
   const found = await loadVisibleLiveAgentPresence({ async query(input) {
     names.push(input.name);
-    if (input.name === "visible_live_agent_channels_v2") {
-      assert.deepEqual(input.values, ["space-1", "agent", "agent-1"]);
-      return [{ channel_id: "channel-1" }];
-    }
-    if (input.name === "channel_agent_resting_presence_v10") return [];
-    return [row()];
+    assert.deepEqual(input.values, ["space-1", "agent", "agent-1", 12]);
+    assert.match(input.text, /WITH visible AS MATERIALIZED/u);
+    assert.equal(input.text.match(/ANY\(SELECT channel_id FROM visible\)/gu).length, 3);
+    return [row(), row({ instance_id: "sleeping", channel_instance_id: 8,
+      status: "offline", rest_state: "sleeping", run_status: "exited" })];
   } }, "space-1", { kind: "agent", id: "agent-1" });
-  assert.deepEqual(names, [
-    "visible_live_agent_channels_v2",
-    "channel_agent_presence_v13",
-    "channel_agent_resting_presence_v10",
-  ]);
+  assert.deepEqual(names, ["visible_live_agent_presence_v1"]);
+  assert.equal(found.get("channel-1").sleeping.instances[0].rest, "sleeping");
   assert.equal(found.get("channel-1")["instance-1"].instances[0].id, "instance-1");
 });
