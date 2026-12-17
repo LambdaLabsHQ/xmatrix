@@ -62,9 +62,11 @@ import {
   type AgentRegistrationLaunch, utf8ByteLength, hasControlCharacter,
   currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY, MACHINE_TEXT_TASK_CAPABILITY,
 } from "@xmatrix/protocol";
-import type { QueryResultRow } from "pg";
-import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { singleReadStatements } from "./single-read-statements.js";
+import { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import type { DatabaseRequestContext } from "./context.js";
+import type { QueryResultRow } from "pg";
 import { registrationInstructionsSpawnFields } from "./registration-instructions-spawn.js";
 import { connectedAppsSpawnFields } from "./connected-apps-spawn.js";
 import { spaceRulesSpawnFields } from "./space-rules-spawn.js";
@@ -470,6 +472,25 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       : typeof this.directory.openSession === "function" ? this.directory.openSession() : undefined;
     const db = dbSession ?? this.database;
     const dir = dirSession ?? this.directory;
+    let activeDb = db;
+    let activeDir = dir;
+    const runSpaceWrite = <T>(
+      context: DatabaseRequestContext,
+      work: (tx: DatabaseTransaction) => Promise<T>,
+    ): Promise<T> => {
+      let attempt = 0;
+      return retryBeforeCommit(async () => {
+        attempt += 1;
+        if (attempt === 1 || typeof this.database.openSession !== "function") {
+          return activeDb.transaction(context, work);
+        }
+        activeDb = this.database;
+        if (dirSession === dbSession) activeDir = this.directory;
+        const session = this.database.openSession();
+        try { return await session.transaction(context, work); }
+        finally { await session.close(); }
+      }, { lockTimeout: true });
+    };
     try {
       // A `machine:` condition is checked against the Machine's name inside the
       // Space transactions below; read it now, outside them. Programmatic
@@ -481,12 +502,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         : undefined;
       if (/\bmachine:/u.test(input.body) ||
           (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
-        await this.machineName(key.ownerUserId, key.machineId, dir);
+        await this.machineName(key.ownerUserId, key.machineId, activeDir);
       }
-      const inventoryModel = await inventoryPreferredModel(dir, key, input.preferredModel);
-      const intent = await db.transaction({ requestId: input.commandId, operation: "registration.launch.stage",
+      const inventoryModel = await inventoryPreferredModel(activeDir, key, input.preferredModel);
+      const intent = await runSpaceWrite({ requestId: input.commandId, operation: "registration.launch.stage",
         placement: this.placement }, async tx => {
-        const source = await this.source(tx, input, dir, inventoryModel);
+        const source = await this.source(tx, input, activeDir, inventoryModel);
       await tx.query({ name: "registration_launch_command_lock_v1", text: `SELECT pg_advisory_xact_lock(
         hashtextextended(jsonb_build_array('registration-launch',$1::text,$2::text)::text,0))`,
       values: [input.actorUserId,input.commandId], maxRows: 1 });
@@ -565,11 +586,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       }
     });
       if (intent.state === "committed") return this.result(intent, true);
-      let activeDb = db;
-      let activeDir = dir;
       // This call is outside the Space transaction, including when the directory
       // and Space happen to share a serialized request session.
-      const capacity = new PostgresRegistrationExecutionRepository(dir, {
+      const capacity = new PostgresRegistrationExecutionRepository(activeDir, {
         onRetry: () => {
           activeDir = this.directory;
           if (dirSession === dbSession) activeDb = this.database;
@@ -582,12 +601,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         const launch = await this.launchSettings(input, allocation.environmentVersion, activeDir);
         // An `ask` launch needs a daemon that shows permission requests instead of answering them.
         const workspace = await this.workspace(input, launch?.access === "ask", activeDir);
-        return await this.commit(activeDb, activeDir, input, intent, allocation, workspace, launch, inventoryModel);
+        return await this.commit(runSpaceWrite, () => activeDir, input, intent, allocation, workspace, launch, inventoryModel);
       } catch (error) {
         // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
         // Only a definite domain rejection can abort, and only while no Run exists.
         if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) {
-          const aborted = await activeDb.transaction({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement },
+          const aborted = await runSpaceWrite({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement },
             tx => tx.query({ name: "registration_launch_abort_v1", text: `UPDATE data.registration_launch_intents p
               SET state='aborted',allocation_id=$3,updated_at=clock_timestamp() WHERE actor_user_id=$1 AND command_id=$2
                 AND state='preparing' AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id) RETURNING run_id`,
@@ -614,7 +633,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * when no Machine or more than one goes by it. Only read to word a refusal. */
   private async machineAgents(tag: string): Promise<MachineAgents | undefined> {
     const registrations = await this.database.transaction({ requestId: "registration-machine-agents",
-      operation: "registration.launch.machine-agents", placement: this.placement }, tx => tx.query({
+      operation: "registration.launch.machine-agents", placement: this.placement, statement: "single_read" }, tx => tx.query({
       name: "registration_launch_machine_agents_v1", text: `SELECT r.owner_user_id,r.machine_id,r.harness
         FROM data.space_agent_registrations r
         JOIN data.space_agent_registration_access a ON a.space_id=r.space_id AND a.owner_user_id=r.owner_user_id
@@ -625,7 +644,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       { ownerUserId: String(row.owner_user_id), machineId: String(row.machine_id) }])).values()];
     if (!machines.length || machines.length > 100) return undefined;
     const names = await this.directory.transaction({ requestId: "registration-machine-agents",
-      operation: "registration.launch.machine-agents-names" }, tx => tx.query({
+      operation: "registration.launch.machine-agents-names", statement: "single_read" }, tx => tx.query({
       name: "registration_launch_machine_agents_names_v1", text: `SELECT owner_user_id,machine_id,name FROM data.machines
         WHERE (owner_user_id,machine_id) IN (SELECT * FROM unnest($1::text[],$2::text[])) AND retired_at IS NULL`,
       values: [machines.map(machine => machine.ownerUserId), machines.map(machine => machine.machineId)], maxRows: 100 }));
@@ -795,70 +814,73 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const required = input.requiredHostCapabilities ?? [];
     // An effort on the runtime default model needs a daemon that carries it there.
     const defaultModelEffort = input.useRuntimeDefaultModel === true && Boolean(input.requirements.effort);
-    return directory.transaction({ requestId: input.commandId, operation: "registration.launch.workspace" }, async tx => {
-      const reference = input.workspaceReference;
-      // A route that exists but cannot show the required host abilities is a
-      // capability refusal, not a missing daemon.
-      const refuse = async (code: string, query: () => Promise<readonly QueryResultRow[]>, key: Parameters<typeof registrationRouteRefusal>[2]) =>
-        required.length && (await query()).length ? new RegistrationAccessError("registration_capability_unavailable", 409)
-          : registrationRouteRefusal(tx, code, key);
-      const launchCapabilityPredicates = (alias: string) => `
-          AND ${alias}capabilities_json ? 'registration_launch_v3'
-          AND (NOT $4::boolean OR ${alias}capabilities_json ? 'registration_optional_model_v1')
-          AND (NOT $6::boolean OR ${alias}capabilities_json ? 'machine_routing_parameters_v1')
-          AND (NOT $7::boolean OR ${alias}capabilities_json ? 'registration_default_effort_v1')
-          AND (NOT $8::boolean OR ${alias}capabilities_json ? 'registration_native_model_v1')
-          AND (NOT $9::boolean OR ${alias}capabilities_json ? '${REGISTRATION_ACCESS_ASK_CAPABILITY}')
-          AND ${HOST_CAPABILITY_ROUTE_SQL("$5", alias)}`;
-      if (reference === undefined || reference.startsWith("repo:")) {
-        const repo = reference?.slice(5);
-        if (repo !== undefined && (!repo || repoSummonReference(repo) !== repo)) {
-          throw new RegistrationAccessError("invalid_registration_repository", 400);
-        }
-        // A daemon runs a registered launch with no workspace reference only
-        // once it declares the managed-directory capability.
-        const repoRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_repo_route_v8",
-          text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until,
-            capabilities_json ? 'managed_repo_launch_v1' AS managed_repo FROM data.machine_daemons daemon
-          WHERE owner_user_id=$1 AND machine_id=$2 AND (status='online' OR ${RECONNECTING_DAEMON_SQL("daemon.")})
-            AND ($3::text IS NULL OR capabilities_json ? $3)${launchCapabilityPredicates("")} LIMIT 2 FOR SHARE`,
-          values: [input.key.ownerUserId,input.key.machineId,reference === undefined ? "registration_managed_v1" : null,
-            input.useRuntimeDefaultModel === true, capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0,
-            defaultModelEffort, input.preferredModel !== undefined, ask], maxRows: 2 });
-        const routes = await repoRoutes(required);
-        const unrouted = reference === undefined ? "registration_managed_route_unavailable" : "registration_repo_route_unavailable";
-        if (!routes.length) throw await refuse(unrouted, () => repoRoutes([]), input.key);
-        if (routes.length !== 1) throw new RegistrationAccessError(unrouted, 409);
-        const managedKey = `registration-${(await digestCanonicalCloneCborV1([input.key,input.commandId])).slice(0,48)}`;
-        // A daemon that starts repository summons in a managed directory has
-        // the Run check the repository out itself, so the launch can take a
-        // standby slot and no checkout stands before its first turn.
-        const checkoutRepo = repo && routes[0]!.managed_repo === true ? repo : undefined;
-        // The flag marks an unregistered cwd.
-        return { hostname: routes[0]!.hostname, reconnect_wait_until: routes[0]!.reconnect_wait_until,
-          canonical_cwd: `.xmatrix-management/${managedKey}`, managed_key: managedKey,
-          ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
-            syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
+    const tx = singleReadStatements(directory, { requestId: input.commandId, operation: "registration.launch.workspace" });
+    const reference = input.workspaceReference;
+    // A route that exists but cannot show the required host abilities is a
+    // capability refusal, not a missing daemon.
+    const refuse = async (code: string, query: () => Promise<readonly QueryResultRow[]>, key: Parameters<typeof registrationRouteRefusal>[2]) =>
+      required.length && (await query()).length ? new RegistrationAccessError("registration_capability_unavailable", 409)
+        : registrationRouteRefusal(tx, code, key);
+    const launchCapabilityPredicates = (alias: string) => `
+        AND ${alias}capabilities_json ? 'registration_launch_v3'
+        AND (NOT $4::boolean OR ${alias}capabilities_json ? 'registration_optional_model_v1')
+        AND (NOT $6::boolean OR ${alias}capabilities_json ? 'machine_routing_parameters_v1')
+        AND (NOT $7::boolean OR ${alias}capabilities_json ? 'registration_default_effort_v1')
+        AND (NOT $8::boolean OR ${alias}capabilities_json ? 'registration_native_model_v1')
+        AND (NOT $9::boolean OR ${alias}capabilities_json ? '${REGISTRATION_ACCESS_ASK_CAPABILITY}')
+        AND ${HOST_CAPABILITY_ROUTE_SQL("$5", alias)}`;
+    if (reference === undefined || reference.startsWith("repo:")) {
+      const repo = reference?.slice(5);
+      if (repo !== undefined && (!repo || repoSummonReference(repo) !== repo)) {
+        throw new RegistrationAccessError("invalid_registration_repository", 400);
       }
-      const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v7",
-        text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
-        FROM data.workspaces w JOIN data.machine_daemons d ON d.owner_user_id=w.owner_user_id AND d.machine_id=w.machine_id
-        WHERE w.workspace_id=$1 AND w.owner_user_id=$2 AND w.machine_id=$3 AND (d.status='online' OR ${RECONNECTING_DAEMON_SQL("d.")})${launchCapabilityPredicates("d.")} LIMIT 1 FOR SHARE OF w,d`,
-        values: [input.workspaceReference,input.key.ownerUserId,input.key.machineId,input.useRuntimeDefaultModel === true,
-          capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort,
-          input.preferredModel !== undefined, ask], maxRows: 1 });
-      const rows = await workspaceRoutes(required);
-      if (!rows[0]) throw await refuse("registration_workspace_or_daemon_unavailable", () => workspaceRoutes([]),
-        { ...input.key, workspaceId: reference });
-      return rows[0];
-    });
+      // A daemon runs a registered launch with no workspace reference only
+      // once it declares the managed-directory capability.
+      const repoRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_repo_route_v9",
+        text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until,
+          capabilities_json ? 'managed_repo_launch_v1' AS managed_repo FROM data.machine_daemons daemon
+        WHERE owner_user_id=$1 AND machine_id=$2 AND (status='online' OR ${RECONNECTING_DAEMON_SQL("daemon.")})
+          AND ($3::text IS NULL OR capabilities_json ? $3)${launchCapabilityPredicates("")} LIMIT 2`,
+        values: [input.key.ownerUserId,input.key.machineId,reference === undefined ? "registration_managed_v1" : null,
+          input.useRuntimeDefaultModel === true, capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0,
+          defaultModelEffort, input.preferredModel !== undefined, ask], maxRows: 2 });
+      const routes = await repoRoutes(required);
+      const unrouted = reference === undefined ? "registration_managed_route_unavailable" : "registration_repo_route_unavailable";
+      if (!routes.length) throw await refuse(unrouted, () => repoRoutes([]), input.key);
+      if (routes.length !== 1) throw new RegistrationAccessError(unrouted, 409);
+      const managedKey = `registration-${(await digestCanonicalCloneCborV1([input.key,input.commandId])).slice(0,48)}`;
+      // A daemon that starts repository summons in a managed directory has
+      // the Run check the repository out itself, so the launch can take a
+      // standby slot and no checkout stands before its first turn.
+      const checkoutRepo = repo && routes[0]!.managed_repo === true ? repo : undefined;
+      // The flag marks an unregistered cwd.
+      return { hostname: routes[0]!.hostname, reconnect_wait_until: routes[0]!.reconnect_wait_until,
+        canonical_cwd: `.xmatrix-management/${managedKey}`, managed_key: managedKey,
+        ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
+          syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
+    }
+    const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v8",
+      text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
+      FROM data.workspaces w JOIN data.machine_daemons d ON d.owner_user_id=w.owner_user_id AND d.machine_id=w.machine_id
+      WHERE w.workspace_id=$1 AND w.owner_user_id=$2 AND w.machine_id=$3 AND (d.status='online' OR ${RECONNECTING_DAEMON_SQL("d.")})${launchCapabilityPredicates("d.")} LIMIT 1`,
+      values: [input.workspaceReference,input.key.ownerUserId,input.key.machineId,input.useRuntimeDefaultModel === true,
+        capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort,
+        input.preferredModel !== undefined, ask], maxRows: 1 });
+    const rows = await workspaceRoutes(required);
+    if (!rows[0]) throw await refuse("registration_workspace_or_daemon_unavailable", () => workspaceRoutes([]),
+      { ...input.key, workspaceId: reference });
+    return rows[0];
   }
 
-  private async commit(database: AuthorityDatabase, directory: AuthorityDatabase, input: LaunchRequest, staged: QueryResultRow,
+  private async commit(
+    runTransaction: <T>(context: DatabaseRequestContext, work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>,
+    getDirectory: () => AuthorityDatabase,
+    input: LaunchRequest,
+    staged: QueryResultRow,
     allocation: { allocationId: string; environmentVersion: number; runtimeModel?: string }, workspace: QueryResultRow,
     launch: AgentRegistrationLaunch | undefined, inventoryModel?: InventorySelection) {
-    return database.transaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
-      const source = await this.source(tx, input, directory, inventoryModel);
+    return runTransaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
+      const source = await this.source(tx, input, getDirectory(), inventoryModel);
       // Workspace values are checked against the selected registered reference,
       // never resolved from a caller-supplied path or repository name.
       const tags = source ? selectionLaunchConditions(input.body, source.selections[input.selectionIndex]!).tags : {} as AutoLaunchTags;
@@ -978,12 +1000,16 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
     selectionIndex: number; body: string;
   }) {
-    const rows = await this.database.transaction({ requestId: input.commandId,
-      operation: "registration.launch.recover", placement: this.placement }, async tx => {
+    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    let rows: readonly QueryResultRow[];
+    try {
+      const tx = singleReadStatements(session ?? this.database, { requestId: input.commandId,
+        operation: "registration.launch.recover", placement: this.placement });
       const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
-        channelId: input.channelId, messageId: input.sourceMessageId, actorUserId: input.actorUserId, body: input.body });
+        channelId: input.channelId, messageId: input.sourceMessageId, actorUserId: input.actorUserId, body: input.body,
+        lock: "none" });
       if (!source?.selections[input.selectionIndex]) throw new RegistrationAccessError("registration_invocation_target_mismatch", 403);
-      const rows = await tx.query({ name: "registration_launch_recover_v3", text: `SELECT * FROM (
+      rows = await tx.query({ name: "registration_launch_recover_v3", text: `SELECT * FROM (
         SELECT command_id,launch_request_json,source_body_hash,source_revision,channel_id,source_message_id,selection_index,state
           FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2
         UNION ALL
@@ -996,8 +1022,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       if (rows[0] && Number(rows[0].source_revision) !== source.sourceRevision) {
         throw new RegistrationAccessError("registration_source_changed", 409);
       }
-      return rows;
-    });
+    } finally {
+      await session?.close();
+    }
     if (!rows[0]) return undefined;
     const row = rows[0];
     if (row.channel_id !== input.channelId || row.source_message_id !== input.sourceMessageId ||
@@ -1033,13 +1060,18 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }, choose?: RegistrationLaunchChooser) {
     const actorUserId = text(input.actorUserId), channelId = text(input.channelId),
       sourceMessageId = text(input.sourceMessageId), commandId = text(input.commandId, 200);
-    const { source, writesPage, hasPriorIntents } = await this.database.transaction({ requestId: commandId,
-      operation: "registration.launch.read-source", placement: this.placement }, async tx => {
-      const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
-        channelId, messageId: sourceMessageId, actorUserId, body: input.body });
+    const readSession = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    let source: Awaited<ReturnType<typeof readMessageInvocationSelections>>;
+    let writesPage = false;
+    let hasPriorIntents = false;
+    try {
+      const tx = singleReadStatements(readSession ?? this.database, { requestId: commandId,
+        operation: "registration.launch.read-source", placement: this.placement });
+      source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
+        channelId, messageId: sourceMessageId, actorUserId, body: input.body, lock: "none" });
       // A conversation that co-writes a page, or discusses a passage of one (a comment, §4.2), has its Agent
       // write the page (pages-live-document.md §4.2).
-      const writesPage = source?.selections.length ? (await tx.query({ name: "registration_launch_writes_page_v1",
+      writesPage = source?.selections.length ? (await tx.query({ name: "registration_launch_writes_page_v1",
         text: `SELECT 1 FROM data.page_co_writing WHERE space_id=$1 AND conversation_id=$2 AND ended_at IS NULL
           UNION ALL SELECT 1 FROM data.page_links WHERE space_id=$1 AND conversation_id=$2
             AND anchor_json IS NOT NULL AND resolved_at IS NULL
@@ -1048,15 +1080,16 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const commandIds = source?.selections.length
         ? [...new Set(source.selections.flatMap((_, selectionIndex) => [`${commandId}:${selectionIndex}`, text(`${commandId}:${selectionIndex}`, 200)]))]
         : [];
-      const hasPriorIntents = commandIds.length ? (await tx.query({ name: "registration_launch_prior_intents_v1",
+      hasPriorIntents = commandIds.length ? (await tx.query({ name: "registration_launch_prior_intents_v1",
         text: `SELECT 1 FROM (
           (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
           UNION ALL
           (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1)
         ) prior LIMIT 1`,
         values: [actorUserId, channelId, sourceMessageId, commandIds], maxRows: 1 })).length > 0 : false;
-      return { source, writesPage, hasPriorIntents };
-    });
+    } finally {
+      await readSession?.close();
+    }
     if (!source?.selections.length) {
       return { selectionCount: 0, prepared: [], reused: [], rejected: [] };
     }
@@ -1507,7 +1540,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const excludeSourceInstanceId = input.excludeSourceInstanceId;
     if (excludeSourceInstanceId === undefined) return undefined;
     const sourceKey = await this.database.transaction({ requestId: commandId, operation: "registration.launch.exclude-source",
-      placement: this.placement }, async tx => {
+      placement: this.placement, statement: "single_read" }, async tx => {
       const row = (await tx.query({ name: "registration_launch_excluded_source_v1", text: `SELECT
         b.space_id,b.owner_user_id,b.machine_id,b.harness
         FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id
@@ -1523,7 +1556,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   /** The launch this input's command already prepared, if any. */
   private async inputPrior(commandId: string, actorUserId: string) {
     const prior = await this.database.transaction({ requestId: commandId, operation: "registration.launch.input-read",
-      placement: this.placement }, async tx => {
+      placement: this.placement, statement: "single_read" }, async tx => {
       return tx.query({ name: "registration_launch_input_existing_v1", text: `SELECT launch_request_json,state
         FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2`,
       values: [actorUserId,commandId], maxRows: 1 });
@@ -1609,14 +1642,18 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const body = await input.readBody(actorUserId, Number(row.timeline_sequence));
     if (body === undefined) return undefined;
     let source: Awaited<ReturnType<typeof readMessageInvocationSelections>>;
+    const sourceSession = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
     try {
-      source = await this.database.transaction({ requestId: commandId, operation: "registration.launch.fallback-source",
-        placement: this.placement }, tx => readMessageInvocationSelections(tx, { deriveFromText: true,
-        spaceId: this.placement.spaceId, channelId, messageId: sourceMessageId, actorUserId, body }));
+      const tx = singleReadStatements(sourceSession ?? this.database, { requestId: commandId,
+        operation: "registration.launch.fallback-source", placement: this.placement });
+      source = await readMessageInvocationSelections(tx, { deriveFromText: true,
+        spaceId: this.placement.spaceId, channelId, messageId: sourceMessageId, actorUserId, body, lock: "none" });
     } catch (error) {
       // An edited, deleted or no longer authorized message starts nothing new.
       if (error instanceof MessageAuthorityError && error.status < 500) return undefined;
       throw error;
+    } finally {
+      await sourceSession?.close();
     }
     const selection = source?.selections[Number(row.selection_index)];
     if (!selection || selection.target.kind !== "auto" && !sourceMessageId.startsWith(firstMessageSummonId(""))) return undefined;
@@ -2278,7 +2315,7 @@ export async function reconcileRegistrationPreparationCancellations(database: Au
   let discoveryFailure: unknown;
   try { await fenceInvalidPreparations(database, channelId); } catch (error) { discoveryFailure = error; }
   const rows = await database.transaction({ requestId: `registration-aborts:${crypto.randomUUID()}`,
-    operation: "registration.launch.cancel-pending" }, tx => tx.query({ name: "registration_launch_cancel_pending_v2", text: `SELECT *
+    operation: "registration.launch.cancel-pending", statement: "single_read" }, tx => tx.query({ name: "registration_launch_cancel_pending_v2", text: `SELECT *
       FROM data.registration_launch_intents p WHERE channel_id=$1 AND state='aborted' AND cancellation_completed=FALSE
         AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id)
       ORDER BY updated_at,run_id LIMIT 10`, values: [channelId], maxRows: 10 }));
@@ -2287,7 +2324,7 @@ export async function reconcileRegistrationPreparationCancellations(database: Au
     await capacity.abortPreparation({ requestId: String(row.command_id), runId: String(row.run_id),
       sourceCommandId: String(row.command_id), actorUserId: String(row.actor_user_id),
       key: { spaceId: String(row.space_id), ownerUserId: String(row.owner_user_id), machineId: String(row.machine_id), harness: String(row.harness) } });
-    await database.transaction({ requestId: String(row.command_id), operation: "registration.launch.cancel-confirm" }, tx => tx.query({
+    await retryTransactionBeforeCommit(database, { requestId: String(row.command_id), operation: "registration.launch.cancel-confirm" }, tx => tx.query({
       name: "registration_launch_cancel_confirm_v1", text: `UPDATE data.registration_launch_intents SET cancellation_completed=TRUE
         WHERE run_id=$1 AND state='aborted'`, values: [row.run_id], maxRows: 0 }));
   }));
@@ -2302,7 +2339,7 @@ export async function reconcileRegistrationPreparationCancellations(database: Au
 export const REGISTRATION_PREPARATION_RETRY_WINDOW_SECONDS = 600;
 
 async function fenceInvalidPreparations(database: AuthorityDatabase, channelId: string): Promise<void> {
-  await database.transaction({ requestId: `registration-prepare-check:${crypto.randomUUID()}`,
+  await retryTransactionBeforeCommit(database, { requestId: `registration-prepare-check:${crypto.randomUUID()}`,
     operation: "registration.launch.recheck" }, async tx => {
     // Staging and commit lock the Channel (runtime_new_work) before an intent;
     // so does this recheck. Claiming intents first deadlocked with a commit

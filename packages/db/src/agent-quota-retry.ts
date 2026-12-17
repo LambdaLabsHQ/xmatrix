@@ -16,6 +16,8 @@ import {
   requireChannelCapability,
 } from "./channel-capability-policy.js";
 import { messageAuthoredForActor } from "./message-invocation-selections.js";
+import { singleReadStatements } from "./single-read-statements.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 export interface QuotaRetryWork extends QueryResultRow {
   retry_id: string;
   actor_user_id: string;
@@ -116,7 +118,8 @@ export class PostgresQuotaRetryRepository {
     action: string,
     work: (tx: DatabaseTransaction) => Promise<T>,
   ) {
-    return this.database.transaction(
+    return retryTransactionBeforeCommit(
+      this.database,
       {
         requestId: `quota-retry:${crypto.randomUUID()}`,
         operation: `quota-retry.${action}`,
@@ -229,42 +232,52 @@ export class PostgresQuotaRetryRepository {
     });
   }
   async read(input: { channelId: string; actorUserId: string; id: string }): Promise<AgentQuotaRetry> {
-    return this.database.transaction(
-      {
+    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    try {
+      const tx = singleReadStatements(session ?? this.database, {
         requestId: crypto.randomUUID(),
         operation: "quota-retry.read",
         placement: this.placement,
-      },
-      async (tx) => {
-        await requireChannelCapability(tx, {
-          spaceId: this.placement.spaceId,
-          channelId: input.channelId,
-          principal: { kind: "user", id: input.actorUserId },
-          capability: "runtime_history_read",
-          error: failure,
-        });
-        const [row] = await tx.query<QueryResultRow>({
-          name: "quota_retry_read_v1",
-          text: `SELECT q.*,${CURRENT_SQL} AS current,
+      });
+      await requireChannelCapability(tx, {
+        spaceId: this.placement.spaceId,
+        channelId: input.channelId,
+        principal: { kind: "user", id: input.actorUserId },
+        capability: "runtime_history_read",
+        error: failure,
+      });
+      const [row] = await tx.query<QueryResultRow>({
+        name: "quota_retry_read_v1",
+        text: `SELECT q.*,${CURRENT_SQL} AS current,
         ${channelCapabilityPredicate({ capability: "runtime_new_work", channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3" })} AS authorized
         FROM data.agent_quota_retries q JOIN data.channels c USING (space_id,channel_id)
         WHERE q.space_id=$4 AND q.channel_id=$1 AND q.retry_id=$2`,
-          values: [input.channelId, input.id, input.actorUserId, this.placement.spaceId],
-          maxRows: 1,
-        });
-        if (!row) throw new RegistrationAccessError("quota_retry_not_found", 404);
-        const valid = row.current === true && Date.parse(String(row.expires_at)) > Date.now();
-        return {
-          id: input.id,
-          state: valid ? row.state : row.state === "offered" || row.state === "waiting" ? "expired" : row.state,
-          canChoose: valid && row.authorized === true && row.actor_user_id === input.actorUserId,
-          expiresAt: iso(row.expires_at),
-          ...(row.next_check_at ? { nextCheckAt: iso(row.next_check_at) } : {}),
-          ...(row.state === "failed" ? { failureMessage: preparationRejectionMessage(String(row.last_error_code)) ??
-            "Automatic retry could not start. Check the task and Agent before trying again." } : {}),
-        };
-      },
-    );
+        values: this.retryLookupValues(input),
+        maxRows: 1,
+      });
+      return this.serializeQuotaRetry(input, this.requireRetryRow(row));
+    } finally {
+      await session?.close();
+    }
+  }
+  private retryLookupValues(input: { channelId: string; id: string; actorUserId: string }) {
+    return [input.channelId, input.id, input.actorUserId, this.placement.spaceId];
+  }
+  private requireRetryRow(row: QueryResultRow | undefined): QueryResultRow {
+    if (!row) throw new RegistrationAccessError("quota_retry_not_found", 404);
+    return row;
+  }
+  private serializeQuotaRetry(input: { actorUserId: string; id: string }, row: QueryResultRow): AgentQuotaRetry {
+    const valid = row.current === true && Date.parse(String(row.expires_at)) > Date.now();
+    return {
+      id: input.id,
+      state: valid ? row.state : row.state === "offered" || row.state === "waiting" ? "expired" : row.state,
+      canChoose: valid && row.authorized === true && row.actor_user_id === input.actorUserId,
+      expiresAt: iso(row.expires_at),
+      ...(row.next_check_at ? { nextCheckAt: iso(row.next_check_at) } : {}),
+      ...(row.state === "failed" ? { failureMessage: preparationRejectionMessage(String(row.last_error_code)) ??
+        "Automatic retry could not start. Check the task and Agent before trying again." } : {}),
+    };
   }
   async choose(input: {
     channelId: string;
@@ -273,14 +286,14 @@ export class PostgresQuotaRetryRepository {
     action: "wait" | "cancel";
   }): Promise<void> {
     await this.transaction(input.channelId, input.actorUserId, "choose", async (tx) => {
-      const [row] = await tx.query<QueryResultRow>({
+      const [found] = await tx.query<QueryResultRow>({
         name: "quota_retry_choice_lock_v1",
         text: `SELECT q.*,${CURRENT_SQL} AS current
         FROM data.agent_quota_retries q WHERE q.space_id=$4 AND q.channel_id=$1 AND q.retry_id=$2 AND q.actor_user_id=$3 FOR UPDATE OF q`,
-        values: [input.channelId, input.id, input.actorUserId, this.placement.spaceId],
+        values: this.retryLookupValues(input),
         maxRows: 1,
       });
-      if (!row) throw new RegistrationAccessError("quota_retry_not_found", 404);
+      const row = this.requireRetryRow(found);
       if (input.action === "wait" && ["waiting", "dispatching", "dispatched"].includes(String(row.state))) return;
       if (input.action === "wait" && (row.current !== true || Date.parse(String(row.expires_at)) <= Date.now()))
         throw new RegistrationAccessError("quota_retry_expired", 409);
@@ -312,7 +325,7 @@ export class PostgresQuotaRetryRepository {
    * moves; its state, generation and admission are untouched, and the full
    * launch admission decides. Returns how many became due. */
   async wake(channelId: string): Promise<number> {
-    const rows = await this.database.transaction({ requestId: crypto.randomUUID(), operation: "quota-retry.wake",
+    const rows = await retryTransactionBeforeCommit(this.database, { requestId: crypto.randomUUID(), operation: "quota-retry.wake",
       placement: this.placement }, tx => tx.query({ name: "quota_retry_wake_v1",
       text: `UPDATE data.agent_quota_retries q SET next_check_at=LEAST(q.next_check_at,clock_timestamp()),
           wake_revision=COALESCE(q.wake_revision,0)+1,updated_at=clock_timestamp()
@@ -321,7 +334,8 @@ export class PostgresQuotaRetryRepository {
     return rows.length;
   }
   async due(channelId: string): Promise<QuotaRetryWork[]> {
-    return this.database.transaction(
+    return retryTransactionBeforeCommit(
+      this.database,
       {
         requestId: crypto.randomUUID(),
         operation: "quota-retry.due",
@@ -406,7 +420,8 @@ export class PostgresQuotaRetryRepository {
      * only a newer one starts the retry now. */
     refusedThrough?: string,
   ): Promise<void> {
-    await this.database.transaction(
+    await retryTransactionBeforeCommit(
+      this.database,
       {
         requestId: crypto.randomUUID(),
         operation: "quota-retry.settle",

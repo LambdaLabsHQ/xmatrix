@@ -18,9 +18,9 @@ async function fixture({ body, messageId = "message-1", author = { kind: "user",
         return origin ? [{ actor_user_id: "actor", source_message_id: messageId, selection_index: 0,
           owner_user_id: failed.ownerUserId, machine_id: failed.machineId, harness: failed.harness, timeline_sequence: "7" }] : [];
       }
-      if (statement.name === "channel_capability_runtime_new_work_v3") return [{ channel_id: "channel", space_id: "space",
+      if (statement.name === "channel_capability_runtime_check_v3") return [{ channel_id: "channel", space_id: "space",
         mode: "conversation", metadata_json: {}, version: 1 }];
-      if (statement.name === "message_invocation_selections_source_v1") return [{ author_kind: author.kind,
+      if (statement.name === "message_invocation_selections_source_check_v1") return [{ author_kind: author.kind,
         author_id: author.id, timeline_sequence: 7, body_hash: bodyHash, input_version: 1, agent_invocation_targets_json: null }];
       if (statement.name === "message_invocation_first_message_summon_v2") return [{ present: 1 }];
       throw new Error(`Unexpected query ${statement.name}`);

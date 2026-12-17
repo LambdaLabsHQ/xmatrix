@@ -235,7 +235,7 @@ test('prepare reuses sessions across launchSettings and workspace, and checks pw
         runtime_model: 'claude-sonnet-5', environment_version: 7,
       }];
     }
-    if (query.name === 'registration_launch_workspace_v7') {
+    if (query.name === 'registration_launch_workspace_v8') {
       return [{
         canonical_cwd: '/actual/workspace', metadata_json: { displayName: 'Repo' },
         hostname: 'workstation', reconnect_wait_until: null,
@@ -289,7 +289,7 @@ test('dispatchFromMessage skips recoverFromMessage unless registration_launch_pr
     if (query.name?.startsWith('channel_capability_runtime_')) {
       return [{ channel_id: 'channel-1', space_id: 'space-1', mode: 'open', metadata_json: {}, version: 1, archived_at: null }];
     }
-    if (query.name === 'message_invocation_selections_source_v1') {
+    if (query.name === 'message_invocation_selections_source_check_v1') {
       return [{
         author_kind: 'user', author_id: 'user-1', timeline_sequence: 1,
         body_hash: bodyHash, input_version: 1, agent_invocation_targets_json: { launch: false },
@@ -308,7 +308,8 @@ test('dispatchFromMessage skips recoverFromMessage unless registration_launch_pr
     commandId: 'dispatch-fresh', actorUserId: 'user-1', channelId: 'channel-1', sourceMessageId: 'msg-1', body,
   });
   assert.deepEqual(first.rejected, [{ selectionIndex: 0, code: 'launch_not_requested', sourceMention: '@claude' }]);
-  assert.deepEqual(database.calls.filter(c => c.context).map(c => c.context.operation), ['registration.launch.read-source']);
+  assert.deepEqual([...new Set(database.calls.filter(c => c.context).map(c => c.context.operation))], ['registration.launch.read-source']);
+  assert.equal(database.calls.filter(c => c.context).every(c => c.context.statement === 'single_read'), true);
   assert.equal(database.calls.some(c => c.name === 'registration_launch_prior_intents_v1'), true);
 
   hasPrior = true;
@@ -316,8 +317,9 @@ test('dispatchFromMessage skips recoverFromMessage unless registration_launch_pr
   await launches.dispatchFromMessage({
     commandId: 'dispatch-retry', actorUserId: 'user-1', channelId: 'channel-1', sourceMessageId: 'msg-1', body,
   });
-  assert.deepEqual(database.calls.filter(c => c.context).map(c => c.context.operation), [
+  assert.deepEqual([...new Set(database.calls.filter(c => c.context).map(c => c.context.operation))], [
     'registration.launch.read-source',
     'registration.launch.recover',
   ]);
+  assert.equal(database.calls.filter(c => c.context).every(c => c.context.statement === 'single_read'), true);
 });

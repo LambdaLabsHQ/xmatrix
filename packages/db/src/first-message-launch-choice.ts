@@ -6,6 +6,7 @@ import type { DatabasePlacementContext } from "./context.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
 import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { messageAuthoredForActor } from "./message-invocation-selections.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 /** Who decided a first message's launch: its author within the window, or Jev after it. */
 export type FirstMessageLaunchChooser = "author" | "jev";
@@ -26,7 +27,7 @@ export class PostgresFirstMessageLaunchChoiceRepository {
   constructor(private readonly database: AuthorityDatabase, private readonly placement: DatabasePlacementContext) {}
 
   private transaction<T>(requestId: string, operation: string, callback: (tx: DatabaseTransaction) => Promise<T>) {
-    return this.database.transaction({ requestId, operation, placement: this.placement }, callback);
+    return retryTransactionBeforeCommit(this.database, { requestId, operation, placement: this.placement }, callback);
   }
 
   /** Jev starts reading. The author's window has not begun: it starts with
@@ -148,7 +149,8 @@ export class PostgresFirstMessageLaunchChoiceRepository {
    * follow-up blocks to trigger auto-summon without racing an existing Agent.
    */
   async isChannelEligibleForAutoSummon(input: { requestId: string; channelId: string }): Promise<boolean> {
-    return this.transaction(input.requestId, "first-message-launch.auto-eligible", async tx => {
+    return this.database.transaction({ requestId: input.requestId, operation: "first-message-launch.auto-eligible",
+      placement: this.placement, statement: "single_read" }, async tx => {
       const existing = await tx.query<{ blocked: number }>({
         name: "channel_auto_summon_eligible_v1",
         text: `SELECT 1 AS blocked FROM data.instances WHERE channel_id=$1

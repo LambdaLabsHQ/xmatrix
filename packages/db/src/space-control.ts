@@ -2959,14 +2959,21 @@ export class PostgresSpaceControlRepository {
     }
     const audiences: ChannelCatalogChangeAudience[] = [];
     for (const spaceId of spaceIds) {
-      const rows = await this.inSpace(requestId, "channel.catalog-change-audience", spaceId, async (transaction) => {
-        const rows: Array<QueryResultRow & { commit_sequence: string | number; user_id: string }> = [];
+      const placement = await this.placement(requestId, "channel.catalog-change-audience", spaceId);
+      const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+      const rows: Array<QueryResultRow & { commit_sequence: string | number; user_id: string }> = [];
+      try {
+        const tx = singleReadStatements(session ?? this.database, {
+          requestId,
+          operation: "channel.catalog-change-audience",
+          placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+        });
         let after: string | null = null;
         // Keep the existing 100k fanout bound without violating the database
-        // client's 10k per-query limit. One serializable snapshot binds every
-        // page to the same membership facts and control revision.
+        // client's 10k per-query limit; each keyset page runs as a lock-free
+        // placed single_read so a transient origin drop retries cleanly.
         while (rows.length <= 100_000) {
-          const page: ReadonlyArray<QueryResultRow & { commit_sequence: string | number; user_id: string }> = await transaction.query({
+          const page: ReadonlyArray<QueryResultRow & { commit_sequence: string | number; user_id: string }> = await tx.query({
             name: "channel_catalog_change_audience_v2",
             text: `SELECT h.commit_sequence, m.user_id FROM data.space_control_heads h
               JOIN data.space_members m ON m.space_id=h.space_id
@@ -2978,8 +2985,9 @@ export class PostgresSpaceControlRepository {
           if (page.length < 10_000) break;
           after = page[page.length - 1]!.user_id;
         }
-        return rows;
-      });
+      } finally {
+        await session?.close();
+      }
       if (rows.length === 0) {
         throw new SpaceControlError("space_not_found", 404, "Space not found");
       }
