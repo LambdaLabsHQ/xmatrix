@@ -1217,6 +1217,54 @@ integration("launch survives a hostname change with stale Workspace metadata and
       { rest_state: "wake_failed", rest_reason: "registration_disabled" });
     await sql(`UPDATE data.space_agent_registration_access SET policy_state='enabled' WHERE harness='codex'`);
     await sql(`UPDATE data.instances SET rest_state='sleeping',rest_reason=NULL WHERE instance_id=$1`, [sleeper.instanceId]);
+    // Unaddressed broadcast wakes also skip resting Instances whose harness is
+    // signed out — either in the daemon's inventory or from the resting Run's
+    // own `harness_signed_out` failure without a newer explicit sign-in action.
+    await sql(`UPDATE control.registration_quota_observations SET remaining=50,windows_json=NULL,scoped_windows_json=NULL`);
+    const signedOutAt = new Date(Date.now() - 5_000).toISOString();
+    await sql(`UPDATE data.runs SET metadata_json=metadata_json||$2::jsonb,finished_at=$3::timestamptz WHERE run_id=$1`,
+      [sleeper.runId, { invocationProgress: { operationFailure: { code: "harness_signed_out" } } }, signedOutAt]);
+    await sql(`UPDATE data.machine_daemons SET metadata_json=jsonb_set(COALESCE(metadata_json,'{}'::jsonb),'{harnesses}',$1::jsonb)`,
+      [JSON.stringify({ schemaVersion: 1, capturedAt: new Date().toISOString(),
+        items: [{ id: "codex", installed: true, probeStatus: "ok", version: "1.0.0", login: "signed_in" }] })]);
+    const broadcastSignedOutRun = await reborn.wakeResting({ commandId: "wake-broadcast-run-signed-out",
+      channelId: "channel", sourceMessageId: "broadcast-run-signed-out" });
+    assert.deepEqual(broadcastSignedOutRun.woken.map(item => item.instanceId), [repoSleeper.instanceId],
+      "only the signed-out resting Run is skipped on a broadcast wake; a whole-inventory capture without item.observedAt does not override it");
+    assert.deepEqual(broadcastSignedOutRun.refused.map(item => [item.instanceId, item.code, item.permanent]),
+      [[sleeper.instanceId, "registration_harness_signed_out", false]]);
+    // Reset repoSleeper back to sleeping after that wake test.
+    await sql(`DELETE FROM data.agent_reborn_intents WHERE source_instance_id=$1`, [repoSleeper.instanceId]);
+    // When the daemon inventory itself reports `login: "signed_out"`, every
+    // resting Instance on that harness is skipped on broadcast wakes.
+    await sql(`UPDATE data.machine_daemons SET metadata_json=jsonb_set(COALESCE(metadata_json,'{}'::jsonb),'{harnesses}',$1::jsonb)`,
+      [JSON.stringify({ schemaVersion: 1, capturedAt: new Date().toISOString(),
+        items: [{ id: "codex", installed: true, probeStatus: "ok", version: "1.0.0", login: "signed_out" }] })]);
+    const broadcastInventorySignedOut = await reborn.wakeResting({ commandId: "wake-broadcast-inventory-signed-out",
+      channelId: "channel", sourceMessageId: "broadcast-inventory-signed-out" });
+    assert.deepEqual(broadcastInventorySignedOut.woken, [],
+      "daemon inventory signed_out skips broadcast wakes for every resting Instance of that harness");
+    assert.deepEqual(broadcastInventorySignedOut.refused.map(item => [item.code, item.permanent]),
+      [["registration_harness_signed_out", false], ["registration_harness_signed_out", false]]);
+    // An explicit targeted wake is never blocked beforehand (a person who just
+    // signed in locally can address the Instance directly).
+    const targetedWhileSignedOut = await reborn.wakeResting({ commandId: "wake-targeted-signed-out",
+      channelId: "channel", sourceMessageId: "targeted-signed-out", targetInstanceId: sleeper.instanceId });
+    assert.deepEqual(targetedWhileSignedOut.woken.map(item => item.instanceId), [sleeper.instanceId],
+      "explicit targeted wake is not blocked beforehand by signed_out");
+    await sql(`DELETE FROM data.agent_reborn_intents WHERE source_instance_id=$1`, [sleeper.instanceId]);
+    // An explicit per-harness sign-in action (`item.observedAt >= signedOutAt`)
+    // clears the Run's signed_out hold so broadcast wakes resume automatically.
+    await sql(`UPDATE data.machine_daemons SET metadata_json=jsonb_set(COALESCE(metadata_json,'{}'::jsonb),'{harnesses}',$1::jsonb)`,
+      [JSON.stringify({ schemaVersion: 1, capturedAt: new Date().toISOString(),
+        items: [{ id: "codex", installed: true, probeStatus: "ok", version: "1.0.0", login: "signed_in", observedAt: new Date().toISOString() }] })]);
+    const broadcastAfterSignIn = await reborn.wakeResting({ commandId: "wake-broadcast-after-sign-in",
+      channelId: "channel", sourceMessageId: "broadcast-after-sign-in" });
+    assert.equal(broadcastAfterSignIn.woken.length, 2,
+      "explicit sign-in action with newer item.observedAt resumes broadcast wakes");
+    await sql(`DELETE FROM data.agent_reborn_intents WHERE source_instance_id=ANY($1)`,
+      [[sleeper.instanceId, repoSleeper.instanceId]]);
+    await sql(`UPDATE data.runs SET metadata_json=metadata_json-'invocationProgress' WHERE run_id=$1`, [sleeper.runId]);
     // The model an Instance last ran decides it: its own scope used up keeps
     // it resting while the account has quota.
     const week = new Date(Date.now() + 4 * 86_400_000).toISOString();

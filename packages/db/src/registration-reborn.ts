@@ -795,14 +795,20 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const version = raw.sourceEntityVersion ?? 1;
     if (!Number.isSafeInteger(version) || version < 1) throw new RegistrationAccessError("invalid_registration_reborn", 400);
     const candidates = await this.database.transaction({ requestId: commandId, operation: "registration.wake.candidates",
-      placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v7", text: `SELECT
+      placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v8", text: `SELECT
         i.instance_id,i.channel_instance_id,i.run_id,r.owner_user_id,b.space_id AS binding_space_id,b.machine_id,b.harness,
         reg.display_name,NULLIF(r.metadata_json->>'agentName','') AS agent_name,
         acc.grant_state,acc.policy_state,
         i.presentation_json->>'model' AS model,
         NULLIF(r.metadata_json->>'wakeRuntimeModel','') AS wake_model,
         NULLIF(r.metadata_json->>'wakeRuntimeModelSource','') AS wake_model_source,
-        i.presentation_json->'models' AS catalog_models,i.presentation_json->>'modelsObservedAt' AS catalog_observed_at
+        i.presentation_json->'models' AS catalog_models,i.presentation_json->>'modelsObservedAt' AS catalog_observed_at,
+        (r.metadata_json->'invocationProgress'->'operationFailure'->>'code'='harness_signed_out'
+          OR r.metadata_json ? 'turnSignedOutAt') AS run_signed_out,
+        COALESCE(
+          CASE WHEN pg_input_is_valid(r.metadata_json->>'turnSignedOutAt','timestamp with time zone')
+            THEN (r.metadata_json->>'turnSignedOutAt')::timestamptz END,
+          r.finished_at) AS run_signed_out_at
         FROM data.instances i
         JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
         LEFT JOIN data.run_agent_registrations b ON b.run_id=i.run_id
@@ -820,7 +826,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const woken: Array<{ instanceId: string; intentId: string; state: string }> = [];
     const refused: Array<{ instanceId: string; channelInstanceId?: number; names?: string[]; code: string; permanent: boolean;
       offline?: OfflineMachine[]; quotaExhausted?: QuotaExhausted }> = [];
-    const { usedUp, chosenUsedUp } = await this.usedUpInstances(commandId, candidates);
+    const { usedUp, chosenUsedUp, signedOut } = await this.usedUpInstances(commandId, candidates);
     /** Chosen wake models dropped for quota, each with the statement that chose it. */
     const dropped: Array<{ instanceId: string; model: string; resetsAt: string; sourceMessageId?: string }> = [];
     for (const candidate of candidates) {
@@ -854,6 +860,16 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         const quotaExhausted = usedUp.get(instanceId);
         refused.push({ instanceId, ...refusedIdentity, code: "registration_quota_exhausted", permanent: false,
           ...(quotaExhausted ? { quotaExhausted } : {}) });
+        continue;
+      }
+      // On an unaddressed broadcast wake (`targetInstanceId === null`), a
+      // resting Instance whose harness is signed out — or whose own last Run
+      // already failed as signed out without a newer explicit sign-in action —
+      // keeps resting instead of re-spawning and failing on every message.
+      // Explicit targeted mentions still wake so a person who just signed in
+      // locally is never blocked beforehand.
+      if (targetInstanceId === null && !registrationDenied && signedOut.has(instanceId)) {
+        refused.push({ instanceId, ...refusedIdentity, code: "registration_harness_signed_out", permanent: false });
         continue;
       }
       try {
@@ -902,30 +918,56 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
   }
 
   /** Of these resting Instances, those whose model has no quota now on its
-   * pool's reading: the account windows and the scoped windows that constrain
-   * the model each Instance last ran (its catalog row, the default's for the
-   * runtime default; account windows alone without a current catalog). A
-   * reported usage limit holds a pool so until the reset. */
+   * pool's reading and those whose harness is currently signed out (either in
+   * the online daemon's inventory or from the Instance's own resting Run
+   * failing with `harness_signed_out` without a newer per-harness sign-in
+   * action). Shares one directory read per wake. */
   private async usedUpInstances(commandId: string, candidates: readonly QueryResultRow[]):
-    Promise<{ usedUp: Map<string, QuotaExhausted | undefined>; chosenUsedUp: Map<string, { model: string; resetsAt: string }> }> {
+    Promise<{
+      usedUp: Map<string, QuotaExhausted | undefined>;
+      chosenUsedUp: Map<string, { model: string; resetsAt: string }>;
+      signedOut: Set<string>;
+    }> {
     const keyed = candidates.filter(row => row.machine_id != null && row.harness != null);
     const chosenUsedUp = new Map<string, { model: string; resetsAt: string }>();
     const usedUp = new Map<string, QuotaExhausted | undefined>();
-    if (!keyed.length) return { usedUp, chosenUsedUp };
+    const signedOut = new Set<string>();
+    if (!keyed.length) return { usedUp, chosenUsedUp, signedOut };
+    const uniqueTriples = [...new Map(keyed.map(row => [registrationTriple(row), row])).values()];
     const rows = await this.directory.transaction({ requestId: `${commandId}:wake-quota`.slice(0, 200),
-      operation: "registration.wake.quota" }, tx => tx.query({ name: "registration_wake_resting_quota_v2",
-      text: `SELECT e.owner_user_id,e.machine_id,e.harness,${registrationQuotaColumns("q")}
+      operation: "registration.wake.quota" }, tx => tx.query({ name: "registration_wake_resting_quota_v3",
+      text: `SELECT e.owner_user_id,e.machine_id,e.harness,
+          (q.owner_user_id IS NOT NULL) AS has_quota,
+          ${registrationQuotaColumns("q")},
+          (SELECT daemon.metadata_json->'harnesses' FROM data.machine_daemons daemon
+            WHERE daemon.owner_user_id=e.owner_user_id AND daemon.machine_id=e.machine_id AND daemon.status='online'
+            ORDER BY daemon.updated_at DESC, daemon.daemon_id LIMIT 1) AS daemon_harnesses
         FROM control.agent_registration_environments e ${currentRegistrationQuotaJoin("q")}
         JOIN unnest($1::text[],$2::text[],$3::text[]) AS k(owner_user_id,machine_id,harness)
-          ON k.owner_user_id=e.owner_user_id AND k.machine_id=e.machine_id AND k.harness=e.harness
-        WHERE q.owner_user_id IS NOT NULL`,
-      values: [keyed.map(row => String(row.owner_user_id)), keyed.map(row => String(row.machine_id)),
-        keyed.map(row => String(row.harness))], maxRows: MAX_WAKES_PER_MESSAGE }));
+          ON k.owner_user_id=e.owner_user_id AND k.machine_id=e.machine_id AND k.harness=e.harness`,
+      values: [uniqueTriples.map(row => String(row.owner_user_id)), uniqueTriples.map(row => String(row.machine_id)),
+        uniqueTriples.map(row => String(row.harness))], maxRows: MAX_WAKES_PER_MESSAGE }));
     const readings = new Map(rows.map(row => [registrationTriple(row), row]));
     const now = Date.now();
     for (const candidate of keyed) {
+      const instanceId = String(candidate.instance_id);
       const pool = readings.get(registrationTriple(candidate));
-      if (!pool) continue;
+      const inventory = pool ? parseHarnessInventory(pool.daemon_harnesses) : undefined;
+      const harnessItem = inventory?.items.find(item => item.id === String(candidate.harness));
+      const runSignedOut = candidate.run_signed_out === true;
+      const runSignedOutAtMs = candidate.run_signed_out_at ? Date.parse(String(candidate.run_signed_out_at)) : Number.NaN;
+      // `item.observedAt` is set only by an explicit per-harness action (such as
+      // sign-in or refresh), never by periodic whole-inventory captures whose
+      // `status` command can still read `signed_in` on an expired token.
+      const itemActionObservedMs = typeof harnessItem?.observedAt === "string"
+        ? Date.parse(harnessItem.observedAt) : Number.NaN;
+      const signedInAfterFailure = harnessItem?.login === "signed_in"
+        && Number.isFinite(itemActionObservedMs)
+        && (!Number.isFinite(runSignedOutAtMs) || itemActionObservedMs >= runSignedOutAtMs);
+      if (harnessItem?.login === "signed_out" || (runSignedOut && !signedInAfterFailure)) {
+        signedOut.add(instanceId);
+      }
+      if (!pool || pool.has_quota !== true) continue;
       const catalog = routingModelCatalogObservation(candidate.catalog_models, candidate.catalog_observed_at, now)?.value ?? [];
       const readingOf = (model: string) => registrationQuotaVerdict(pool,
         model ? catalog.find(option => routingModelOptionNamed(option, model)) : catalog.find(option => option.isDefault));
@@ -937,7 +979,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       const chosenModel = typeof candidate.wake_model === "string" ? candidate.wake_model : undefined;
       const chosen = chosenModel !== undefined ? readingOf(chosenModel) : undefined;
       if (chosen?.state === "usedUp" && last.state !== "usedUp") {
-        chosenUsedUp.set(String(candidate.instance_id), { model: chosenModel!, resetsAt: chosen.until });
+        chosenUsedUp.set(instanceId, { model: chosenModel!, resetsAt: chosen.until });
         continue;
       }
       const reading = chosen ?? last;
@@ -945,10 +987,10 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         const model = (chosenModel || lastModel).trim();
         const detail = model && typeof reading.until === "string" && Number.isFinite(Date.parse(reading.until))
           ? { model, resetsAt: reading.until } : undefined;
-        usedUp.set(String(candidate.instance_id), detail);
+        usedUp.set(instanceId, detail);
       }
     }
-    return { usedUp, chosenUsedUp };
+    return { usedUp, chosenUsedUp, signedOut };
   }
 
   /** Hand a predecessor's retained directory to a new Instance of another
@@ -1123,13 +1165,13 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     if (!harnesses.length) return [];
     const facts = await this.directory.transaction({ requestId: `${input.commandId}:successor-quota`,
       operation: "registration.usage-limit.successor-quota" }, tx => tx.query({
-      name: "registration_usage_limit_successor_quota_v4", text: `SELECT e.harness,e.declaration_json,
+      name: "registration_usage_limit_successor_quota_v5", text: `SELECT e.harness,e.declaration_json,
         statement_timestamp() AS evaluated_at,${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id,
         (SELECT ${REGISTRATION_QUOTA_POOL_SQL} FROM control.agent_registration_environments e
           WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=$4) AS source_pool_id,
         (SELECT daemon.metadata_json FROM data.machine_daemons daemon
           WHERE daemon.owner_user_id=$1 AND daemon.machine_id=$2 AND daemon.status='online'
-          ORDER BY daemon.connected_at DESC NULLS LAST, daemon.hostname LIMIT 1) AS daemon_metadata_json,
+          ORDER BY daemon.updated_at DESC, daemon.daemon_id LIMIT 1) AS daemon_metadata_json,
         ${registrationQuotaColumns("q")}
         FROM control.agent_registration_environments e ${currentRegistrationQuotaJoin("q")}
         WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=ANY($3::text[])`,
