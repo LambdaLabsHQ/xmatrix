@@ -565,27 +565,34 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       }
     });
       if (intent.state === "committed") return this.result(intent, true);
+      let activeDb = db;
+      let activeDir = dir;
       // This call is outside the Space transaction, including when the directory
       // and Space happen to share a serialized request session.
-      const capacity = new PostgresRegistrationExecutionRepository(dir);
+      const capacity = new PostgresRegistrationExecutionRepository(dir, {
+        onRetry: () => {
+          activeDir = this.directory;
+          if (dirSession === dbSession) activeDb = this.database;
+        },
+      });
       let allocation: Awaited<ReturnType<PostgresRegistrationExecutionRepository["reserve"]>> | undefined;
       try {
         allocation = await capacity.reserve({ requestId: input.commandId, key, runId: String(intent.run_id),
           sourceCommandId: input.commandId, actorUserId: input.actorUserId, authorizationDigest: String(intent.authorization_digest), requirements });
-        const launch = await this.launchSettings(input, allocation.environmentVersion, dir);
+        const launch = await this.launchSettings(input, allocation.environmentVersion, activeDir);
         // An `ask` launch needs a daemon that shows permission requests instead of answering them.
-        const workspace = await this.workspace(input, launch?.access === "ask", dir);
-        return await this.commit(db, dir, input, intent, allocation, workspace, launch, inventoryModel);
+        const workspace = await this.workspace(input, launch?.access === "ask", activeDir);
+        return await this.commit(activeDb, activeDir, input, intent, allocation, workspace, launch, inventoryModel);
       } catch (error) {
         // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
         // Only a definite domain rejection can abort, and only while no Run exists.
         if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) {
-          const aborted = await db.transaction({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement },
+          const aborted = await activeDb.transaction({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement },
             tx => tx.query({ name: "registration_launch_abort_v1", text: `UPDATE data.registration_launch_intents p
               SET state='aborted',allocation_id=$3,updated_at=clock_timestamp() WHERE actor_user_id=$1 AND command_id=$2
                 AND state='preparing' AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id) RETURNING run_id`,
             values: [input.actorUserId,input.commandId,allocation?.allocationId ?? null], maxRows: 1 }));
-          if (aborted.length) await capacity.abortPreparation({ requestId: input.commandId, key, runId: String(intent.run_id),
+          if (aborted.length) await new PostgresRegistrationExecutionRepository(activeDir).abortPreparation({ requestId: input.commandId, key, runId: String(intent.run_id),
             sourceCommandId: input.commandId, actorUserId: input.actorUserId });
         }
         throw error;

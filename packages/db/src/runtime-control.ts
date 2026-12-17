@@ -45,6 +45,7 @@ import { commandFields } from "./command-fields.js";
 import { ControlError } from "./control-error.js";
 import { lostBeforeCommit } from "./client.js";
 import { DatabaseCircuitOpenError } from "./connectivity-breaker.js";
+import { singleReadStatements } from "./single-read-statements.js";
 import { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 /**
@@ -1900,6 +1901,7 @@ export class PostgresRuntimeRepository {
     if (!route) return undefined;
     const placement = await this.spaces.resolve(requestId, "runtime.run-signed-out.placement", route.spaceId);
     const rows = await this.database.transaction({ requestId, operation: "runtime.run-signed-out",
+      statement: "single_read",
       placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } },
     tx => tx.query<QueryResultRow>({ name: "runtime_run_signed_out_v2", text: `SELECT b.machine_id,b.harness,
         (SELECT name FROM data.machines m WHERE m.owner_user_id=b.owner_user_id AND m.machine_id=b.machine_id) AS machine_name,
@@ -1931,10 +1933,11 @@ export class PostgresRuntimeRepository {
       { requestId, operation: "runtime.get-run.locate" }, "run", runId,
     );
     const placement = route ? await this.spaces.resolve(requestId, "runtime.get-run.placement", route.spaceId) : null;
-    return this.database.transaction(placement ? { requestId, operation: "runtime.get-run",
-      placement: { spaceId: placement.spaceId, shardId: placement.shardId,
-        placementEpoch: placement.placementEpoch } } : { requestId, operation: "runtime.get-run-legacy" },
-    async (tx) => {
+    const session = this.database.openSession();
+    try {
+      const tx = singleReadStatements(session, placement ? { requestId, operation: "runtime.get-run",
+        placement: { spaceId: placement.spaceId, shardId: placement.shardId,
+          placementEpoch: placement.placementEpoch } } : { requestId, operation: "runtime.get-run-legacy" });
       const rows = await tx.query<QueryResultRow>({ name: "runtime_get_run_v1", text: `SELECT r.*,
         i.instance_id,i.status AS instance_status,i.version AS instance_version,
         i.channel_instance_id AS instance_channel_instance_id FROM data.runs r
@@ -1947,11 +1950,13 @@ export class PostgresRuntimeRepository {
         if (!["starting", "running"].includes(String(rows[0].status))) throw new RuntimeControlError(
           "registration_run_terminal", 403, "This Run no longer accepts execution authority");
         registrationAdmission = await requireRunRegistrationAccess(tx, { runId, channelId: String(rows[0].channel_id),
-          phase: rows[0].status === "starting" ? "admission" : "continuation",
+          phase: rows[0].status === "starting" ? "admission" : "continuation", lock: "none",
           error: (code, status) => new RuntimeControlError(code, status, "Registration no longer authorizes this Run") });
       }
       return { run: serializePostgresRun(rows[0]), ...(registrationAdmission ? { registrationAdmission } : {}) };
-    });
+    } finally {
+      await session.close();
+    }
   }
 
   /**
@@ -1970,7 +1975,7 @@ export class PostgresRuntimeRepository {
       { requestId, operation: "runtime.run-checkout.locate" }, "run", runId,
     );
     const placement = route ? await this.spaces.resolve(requestId, "runtime.run-checkout.placement", route.spaceId) : null;
-    const rows = await this.database.transaction(placement ? { requestId, operation: "runtime.run-checkout",
+    const rows = await retryTransactionBeforeCommit(this.database, placement ? { requestId, operation: "runtime.run-checkout",
       placement: { spaceId: placement.spaceId, shardId: placement.shardId,
         placementEpoch: placement.placementEpoch } } : { requestId, operation: "runtime.run-checkout-legacy" },
     tx => tx.query<QueryResultRow>({ name: "runtime_run_checkout_v1", text: `UPDATE data.runs r
@@ -2001,8 +2006,10 @@ export class PostgresRuntimeRepository {
     const placement = route
       ? await this.spaces.resolve(requestId, "runtime.get-instance.placement", route.spaceId) : null;
     return this.database.transaction(placement ? { requestId, operation: "runtime.get-instance",
+      statement: "single_read",
       placement: { spaceId: placement.spaceId, shardId: placement.shardId,
-        placementEpoch: placement.placementEpoch } } : { requestId, operation: "runtime.get-instance-legacy" },
+        placementEpoch: placement.placementEpoch } } : { requestId, operation: "runtime.get-instance-legacy",
+      statement: "single_read" },
     async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "runtime_get_instance_v3", text: `SELECT i.*,
         r.workspace_machine_id,r.workspace_canonical_cwd,r.status AS run_status,
