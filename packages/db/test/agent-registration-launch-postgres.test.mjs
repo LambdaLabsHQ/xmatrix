@@ -1246,8 +1246,24 @@ integration("launch survives a hostname change with stale Workspace metadata and
       ordinal: Number(sleeperRow.channel_instance_id) });
     assert.deepEqual([sleeperSwitchTarget?.declaredModels, sleeperSwitchTarget?.currentEffort, sleeperSwitchTarget?.takesWakeEffort],
       [["model"], "high", true]);
-    const targeted = await reborn.wakeResting({ commandId: "wake-message", channelId: "channel", sourceMessageId: "message",
+    // HUB-G0: hold the completed wake open while a second connection takes
+    // the exact Channel lock a trace needs. Lifecycle changes must still wait.
+    let probed = false;
+    const observed = new PostgresRegistrationRebornRepository({ ...database,
+      transaction: (context, body) => database.transaction(context, async tx => {
+        const value = await body(tx);
+        if (context.operation === "registration.wake.prepare") {
+          const channel = "SELECT 1 FROM data.channels WHERE channel_id='channel'";
+          await sql(channel + " FOR SHARE NOWAIT");
+          await assert.rejects(sql(channel + " FOR UPDATE NOWAIT"), { code: "55P03" });
+          probed = true;
+        }
+        return value;
+      }),
+    }, database, placement);
+    const targeted = await observed.wakeResting({ commandId: "wake-message", channelId: "channel", sourceMessageId: "message",
       targetInstanceId: sleeper.instanceId, prompt: "what was the codeword?" });
+    assert.equal(probed, true, "the wake shared the Channel row with the activity trace");
     assert.deepEqual(targeted.dropped.map(item => [item.instanceId, item.model, item.sourceMessageId, Date.parse(item.resetsAt) > Date.now()]),
       [[sleeper.instanceId, "provider/model", "statement", true]]);
     assert.equal((await sql(`SELECT metadata_json ? 'wakeRuntimeModel' AS kept FROM data.runs WHERE run_id=$1`, [sleeper.runId])).rows[0].kept, false);
