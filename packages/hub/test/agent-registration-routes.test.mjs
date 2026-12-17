@@ -142,21 +142,18 @@ test("a mode is confirmed only for a harness whose permission requests xMatrix c
     schemaVersion: 1, enabled: true, models: [], description: "", availability: "unknown", capabilities: [],
     launch: { runtime: harness, runtimeArgs: [], access: "ask" } } });
   const owner = fixture();
-  // Codex's approvals do not reach the bridge, so it is given full access or not added.
-  const refused = await owner.request(create("codex"));
-  assert.equal(refused.status, 400);
-  assert.match((await refused.json()).error, /codex can only be given full access/u);
-  assert.equal(owner.calls.length, 0);
   // DeepSeek Harness relays requests, but its full access is an environment
   // setting: left on its own sandbox it cannot run the xmatrix CLI at all.
   const sandboxed = await owner.request(create("deepseek"));
   assert.equal(sandboxed.status, 400);
   assert.match((await sandboxed.json()).error, /deepseek can only be given full access/u);
   assert.equal(owner.calls.length, 0);
-  for (const harness of ["claude", "cursor", "grok"]) assert.equal((await owner.request(create(harness))).status, 200, harness);
+  for (const harness of ["claude", "codex", "cursor", "grok"]) assert.equal((await owner.request(create(harness))).status, 200, harness);
   const { spaceId: _spaceId, ...physicalKey } = key;
-  const change = { key: physicalKey, commandId: "environment", expectedVersion: 1, environment: create("codex").environment };
-  assert.equal((await owner.request(change, "commands", true)).status, 400);
+  const refusedChange = { key: { ...physicalKey, harness: "deepseek" }, commandId: "environment", expectedVersion: 1, environment: create("deepseek").environment };
+  assert.equal((await owner.request(refusedChange, "commands", true)).status, 400);
+  const codexChange = { key: { ...physicalKey, harness: "codex" }, commandId: "environment", expectedVersion: 1, environment: create("codex").environment };
+  assert.equal((await owner.request(codexChange, "commands", true)).status, 200);
 });
 
 test("Agent Runs, spoofed principals, oversized input and cross-Space selections never reach authority", async () => {

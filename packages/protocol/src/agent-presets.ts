@@ -232,10 +232,11 @@ export function normalizeAgentPresetRuntime(
  * launcher is missing.
  */
 /** The backends whose bridge receives the harness's permission requests
- * (ACP `session/request_permission`, Claude `can_use_tool`): in `full` it
- * answers them with allow, in `ask` it shows each as a card in the Channel
- * and waits. A harness on another backend can only be given `full`. */
-const REQUEST_RELAYING_BACKENDS = new Set<AgentPresetBackend>(["acp", "grok-acp", "claude-print"]);
+ * (ACP `session/request_permission`, Claude `can_use_tool`, Codex
+ * `requestApproval`): in `full` it answers them with allow, in `ask` it
+ * shows each as a card in the Channel and waits. A harness on another backend
+ * can only be given `full`. */
+const REQUEST_RELAYING_BACKENDS = new Set<AgentPresetBackend>(["acp", "grok-acp", "claude-print", "codex-app"]);
 
 /** The access modes a harness can be added with, the default first.
  *
@@ -254,6 +255,17 @@ export function agentAccessModes(preset: AgentPreset | undefined): AgentAccessMo
  * in its Channel. An earlier one answers them all with allow, so an `ask`
  * launch is never routed to it. */
 export const REGISTRATION_ACCESS_ASK_CAPABILITY = "registration_access_ask_v1";
+
+/** A daemon with this capability shows a Codex (`codex-app`) `ask` launch's
+ * approval requests in its Channel. Earlier daemons carrying only
+ * `registration_access_ask_v1` relay ACP and Claude requests, not Codex. */
+export const REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY = "registration_access_ask_codex_v1";
+
+export function registrationAccessAskCapability(backend?: string | null): string {
+  return backend === "codex-app"
+    ? REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY
+    : REGISTRATION_ACCESS_ASK_CAPABILITY;
+}
 
 export function agentAccessGrant(preset: AgentPreset | undefined, mode: AgentAccessMode): AgentAccessGrant {
   const added = mode === "full" ? preset?.access?.full : undefined;
