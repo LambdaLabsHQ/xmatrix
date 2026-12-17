@@ -7,6 +7,8 @@ import {
   ConnectivityBreaker,
   createAuthorityDatabase,
   databaseFailureEvidence,
+  databaseReplayExhausted,
+  retryTransactionBeforeCommit,
   DatabaseCircuitOpenError,
   DatabaseCommitUnknownError,
   DatabaseContractError,
@@ -19,7 +21,6 @@ import {
   readOwnerRegistrationQuotaState,
   registrationQuotaKey,
 } from "../dist/index.js";
-import { openingReplayExhausted } from "../dist/client.js";
 
 function fakeFactory(options = {}) {
   const calls = [];
@@ -691,6 +692,19 @@ for (const [message, code, shardId] of [
   assert.equal(sessions[0].errorCode, code);
 });
 
+// A repository using the transaction helper must share the driver's read
+// budget, even when the second checkout itself fails.
+test("a single read cannot spend another replay in an outer transaction helper", async () => {
+  for (const checkout of [false, true]) {
+    const lost = () => Object.assign(new Error("connection lost"), { code: "08006" });
+    const pool = retryPool(/single_read/u, [lost(), lost()], undefined, checkout ? [undefined, lost()] : []);
+    const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+      connectivityBreaker: new ConnectivityBreaker("shard-0"), poolFactory: pool.factory });
+    await assert.rejects(retryTransactionBeforeCommit(database, singleRead, readOne), { code: "08006" });
+    assert.equal(pool.checkouts.length, 2);
+  }
+});
+
 test("a second single-read timeout surfaces without a third attempt", async () => {
   const second = new Error("Query read timeout");
   const fake = retryPool(/single_read/u, [new Error("Query read timeout"), second, new Error("third")]);
@@ -1037,7 +1051,7 @@ test("53300 at single-read or opening start retries once via the breaker, never 
   await assert.rejects(createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
     poolFactory: exhausted.factory, connectivityBreaker: new ConnectivityBreaker("shard-0") })
     .transaction(context, async () => assert.fail("callback must not run")), error => error === secondOpen);
-  assert.equal(openingReplayExhausted(secondOpen), true);
+  assert.equal(databaseReplayExhausted(secondOpen), true);
   assert.deepEqual(databaseFailureEvidence(secondOpen).map(item => [item.phase, item.code]),
     [["begin", "53300"], ["begin", "53300"]]);
   assert.equal(exhausted.clients.length, 2);

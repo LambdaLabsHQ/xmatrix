@@ -92,6 +92,28 @@ test("adapter reads recover at most one lost response and destroy a broken repla
   assert.deepEqual(pool.connections[1].releases, [true], "broken replay checkout is destroyed, not returned to the pool");
 });
 
+test("reused adapter clients share one replay and discard both failed checkouts (HUB-FT)", async () => {
+  const releases = [];
+  const clients = [0, 1].map(id => ({
+    async query() { throw Object.assign(new Error("lost"), { code: "08006" }); },
+    release(destroy) { releases.push([id, destroy]); },
+  }));
+  // Warm both the caller and recovery connections before either query runs.
+  const sequence = [0, 1, 0, 1];
+  let checkouts = 0;
+  const pool = retryAuthAdapterReads({ async connect() {
+    if (checkouts >= sequence.length) throw new Error("nested replay");
+    return clients[sequence[checkouts++]];
+  } });
+  (await pool.connect()).release();
+  (await pool.connect()).release();
+  const caller = await pool.connect();
+  await assert.rejects(caller.query("select 1"), { code: "08006" });
+  caller.release();
+  assert.deepEqual(releases, [[0, undefined], [1, undefined], [1, true], [0, true]]);
+  assert.equal(checkouts, 4);
+});
+
 test("adapter reads recover a 53300 capacity slot rejection once on a fresh connection", async () => {
   const slotFull = Object.assign(new Error("remaining connection slots are reserved"), { code: "53300" });
   const pool = adapterPool([slotFull, () => ({ rows: [{ id: "session-2" }], rowCount: 1 })]);

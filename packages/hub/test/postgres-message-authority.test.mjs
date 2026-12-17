@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 
 import test from "node:test";
+import { DatabaseCommitUnknownError, DatabasePlacementStaleError } from "@xmatrix/db";
 import { registeredRunRows } from "../../db/test/registered-run.fixture.mjs";
 
 import {
   openPostgresMessageRequestScope,
+  staleChannelRoute,
   postgresMessageAppend,
   postgresListSettledDocumentOpIds,
   postgresMessageAcknowledge,
@@ -74,6 +76,39 @@ test("PostgreSQL history presents an authorized archived Channel through the Hub
       canCompleteWithoutLongLivedProjection: true,
     },
   });
+});
+
+test("cached routes admit a placement refresh only on evidence of a move", () => {
+  assert.equal(staleChannelRoute(new DatabasePlacementStaleError("space")), true);
+  assert.equal(staleChannelRoute({ code: "space_placement_unavailable" }), true);
+  assert.equal(staleChannelRoute({ status: 403 }), false);
+  assert.equal(staleChannelRoute(new DatabaseCommitUnknownError("08006")), false);
+});
+
+test("a warm Channel read survives an outage without rerouting and refreshes on a move (HUB-HG)", async () => {
+  let lookups = 0;
+  let failure;
+  const db = sessionAuthorityDatabase(query => {
+    if (query.name === "channel_space_directory_resolve_placed_v1") {
+      lookups++;
+      return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", entity_version: 1,
+        placement_epoch: lookups, placement_space_id: "space-1", placement_shard_id: "shard-0",
+        placement_placement_epoch: lookups, placement_state: "active", placement_target_shard_id: null,
+        placement_plan_class: "shared" }];
+    }
+    if (failure) { const error = failure; failure = undefined; throw error; }
+    return [{ history_authorized: true, history_head_sequence: 1, message_id: null }];
+  });
+  const read = () => postgresMessageHistory({ RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    { channelId: "channel-1", principal: { kind: "user", id: "user-1" } }, { database: db });
+  await read();
+  failure = Object.assign(new Error("connection lost"), { code: "08006" });
+  await assert.rejects(read(), { code: "08006" });
+  await read();
+  assert.equal(lookups, 1, "outages do not invalidate placement");
+  failure = Object.assign(new Error("moved"), { status: 404 });
+  await read();
+  assert.equal(lookups, 2);
 });
 
 test("PostgreSQL Message request scope opens and closes one caller-owned session", async () => {

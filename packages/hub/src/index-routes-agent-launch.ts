@@ -9,7 +9,7 @@ import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
 import { actorUserId, requireAuth, requireHumanAuth, jsonErrors } from "./index-shared";
 import { claimFirstMessageLaunch, dispatchRegistrationLaunchAnyway, messageAskAction, showFirstMessageLaunch } from "./registration-launch-dispatch";
 import { runtimePlacement, runtimeRepository } from "./runtime";
-import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
+import { evictCachedMessageRoute, postgresCachedMessageRoute, staleChannelRoute } from "./postgres-message-authority";
 import { summonFirstMessageHarness } from "./product-message-post-commit";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
@@ -88,7 +88,7 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
         resolvedPlacement: placement,
       }), 200, NO_STORE);
     } catch (error) {
-      if (fromCache && (error as { status?: unknown })?.status !== 403) {
+      if (fromCache && staleChannelRoute(error)) {
         evictCachedMessageRoute(c.env, channelId);
         return c.json(await runtimeRepository(c.env).queryAgentLaunches(queryInput), 200, NO_STORE);
       }

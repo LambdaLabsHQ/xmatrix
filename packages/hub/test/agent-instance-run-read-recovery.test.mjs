@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createAuthorityDatabase, ConnectivityBreaker, DatabaseCircuitOpenError } from "@xmatrix/db";
+import { retryPool } from "../../db/test/retry-pool.fixture.mjs";
 
 import {
   queryAgentInstanceRun,
@@ -45,6 +47,20 @@ test("persistent read unavailability exhausts three attempts and fails closed as
     return true;
   });
   assert.equal(calls.length, 3);
+});
+
+test("a placement read that exhausted its slot retry is not restarted by the socket (HUB-HH)", async () => {
+  const refused = () => Object.assign(new Error("no slots"), { code: "53300" });
+  const pool = retryPool(/single_read/u, [refused(), refused()]);
+  const db = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+    poolFactory: pool.factory, connectivityBreaker: new ConnectivityBreaker("shard-0") });
+  const { runtime } = setup(() => db.transaction({ requestId: "test", operation: "runtime.get-run.placement",
+    statement: "single_read" }, tx => tx.query({ name: "space_placement_resolve_v1", text: "SELECT 1", maxRows: 1 })));
+  await assert.rejects(queryAgentInstanceRun(runtime, binding), { code: "53300" });
+  assert.equal(pool.checkouts.length, 2);
+  const open = setup(() => { throw new DatabaseCircuitOpenError("shard-0", 5000); });
+  await assert.rejects(queryAgentInstanceRun(open.runtime, binding), DatabaseCircuitOpenError);
+  assert.equal(open.calls.length, 1);
 });
 
 test("a denial after a transient failure terminates reads immediately", async () => {

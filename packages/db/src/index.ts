@@ -1,6 +1,7 @@
 export {
   capacityRejectedAtStart,
   createAuthorityDatabase,
+  databaseReplayExhausted,
   lostBeforeCommit,
   type AuthorityDatabaseOptions,
 } from "./client.js";

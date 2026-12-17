@@ -251,7 +251,12 @@ export function lostBeforeCommit(error: unknown): boolean {
     commitResultMayBeUnknown(error);
 }
 
-const openingReplaySpent = new WeakSet<object>();
+const databaseReplaySpent = new WeakSet<object>();
+function exhaustReplay(failure: unknown): never {
+  if (failure && typeof failure === "object") databaseReplaySpent.add(failure);
+  throw failure;
+}
+
 const TIMEOUT_CODES = new Set(["ETIMEDOUT", "QUERY_READ_TIMEOUT", "CONNECT_TIMEOUT"]);
 
 /**
@@ -276,11 +281,11 @@ export function capacityRejectedAtStart(error: unknown): boolean {
 }
 
 /**
- * The transaction already opened twice, losing both openings: the client's own
- * replay is spent, so a caller's replay would only stack a third and fourth.
+ * The client spent the single replay for checkout, a read or BEGIN. Callers
+ * must not stack another round of attempts on the same failure.
  */
-export function openingReplayExhausted(error: unknown): boolean {
-  return Boolean(error && typeof error === "object" && openingReplaySpent.has(error));
+export function databaseReplayExhausted(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && databaseReplaySpent.has(error));
 }
 
 /**
@@ -882,11 +887,11 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
         if (readRetried) {
           this.connectionUnusable = true;
           linkDatabaseFailures(failure, readFailure);
-          throw failure;
+          exhaustReplay(failure);
         }
         readRetried = true;
         readFailure = failure;
-        return this.retrySingleRead(context, stalled, failure, attempt);
+        return this.retrySingleRead(context, stalled, failure, attempt).catch(exhaustReplay);
       };
       let client = await this.connection(context).catch(error => {
         // No callback or SQL has run. Checkout and query recovery share one
@@ -917,9 +922,6 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
             if (preparation) await this.dingtalkPreparedIdentity(fresh, preparation);
             await this.open(fresh, context);
             return fresh;
-          }).catch((failure: unknown) => {
-            if (failure && typeof failure === "object") openingReplaySpent.add(failure);
-            throw failure;
           });
         });
         const transaction=new PgDatabaseTransaction(client, context, this.options, this.stats);
