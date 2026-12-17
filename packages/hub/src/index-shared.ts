@@ -37,6 +37,7 @@ import {
   type AuthUser,
 } from "./auth";
 import { accountIdentityRevoked } from "./account-identity-status";
+import { MachineDaemonCredentialError } from "./connections/machine-daemon/credential-failure";
 export { betterAuthRouteGroup, logBetterAuthHandlerMetrics } from "./auth-observability";
 import {
   machineDaemonCommandPrincipal,
@@ -404,7 +405,9 @@ export async function requireMachineDaemonAuth(
   if (!token) throw new AuthFailure("Missing Machine Daemon bearer credential");
   try {
     return await verifyMachineDaemonCredential(token, env);
-  } catch {
+  } catch (error) {
+    // An unavailable revocation check leaves the credential undecided.
+    if (!(error instanceof MachineDaemonCredentialError)) throw error;
     throw new AuthFailure("Invalid or expired Machine Daemon credential");
   }
 }
