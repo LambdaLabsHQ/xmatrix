@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { channelEditMediaSurfaceState } from "@xmatrix/core-mbt";
 import { Download, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -32,49 +32,49 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
   className?: string;
   autoPlay?: boolean;
   onVideoDimensions?: (dimensions: { width: number; height: number }) => void;
-  /** Called once per source when playback fails (e.g. expired stream ticket); return true if a fresh URL is loading. */
-  onRecoverSource?: () => Promise<boolean> | boolean;
+  /** Return the replacement URL, or null when the source cannot be renewed. */
+  onRecoverSource?: () => Promise<string | null>;
 }) {
   const [failedSource, setFailedSource] = useState<string | null>(null);
-  const recoverySrcRef = useRef<string | null>(null);
-  const resumeTimeRef = useRef<number>(0);
-  const mediaElRef = useRef<HTMLMediaElement | null>(null);
-  useEffect(() => () => {
-    releaseMediaElement(mediaElRef.current);
-    mediaElRef.current = null;
-  }, [src, kind]);
+  const recovery = useRef<{ time: number; playing: boolean } | null>(null);
+  // React attaches the replacement before passive effects clean up. Bind the
+  // decoder teardown to the precise element this ref received (React 19).
+  const attachMedia = useCallback((node: HTMLMediaElement | null) => {
+    if (!node) return;
+    if (recovery.current) node.preload = "auto";
+    if (!node.hasAttribute("src")) node.src = src;
+    return () => releaseMediaElement(node);
+  }, [src]);
   if (failedSource === src) {
     return <span role="status" className="flex h-full min-h-16 items-center justify-center bg-muted p-3 text-sm text-muted-foreground">
       This media could not be played. Download it or open the original link.
     </span>;
   }
   const handleError = (event: React.SyntheticEvent<HTMLMediaElement>) => {
-    if (onRecoverSource && recoverySrcRef.current !== src) {
-      recoverySrcRef.current = src;
-      const currentTime = event.currentTarget.currentTime;
-      if (Number.isFinite(currentTime) && currentTime > 0) {
-        resumeTimeRef.current = currentTime;
-      }
-      void Promise.resolve(onRecoverSource()).then(
-        (recovered) => { if (!recovered) setFailedSource(src); },
-        () => setFailedSource(src),
-      );
+    // An unsupported codec won't benefit from a new ticket on every error.
+    if (!onRecoverSource || recovery.current) {
+      setFailedSource(src);
       return;
     }
-    setFailedSource(src);
+    const media = event.currentTarget;
+    recovery.current = { time: media.currentTime, playing: !media.paused };
+    void onRecoverSource().then((replacement) => {
+      if (!replacement) setFailedSource(src);
+      // Two requests within the same second can yield the same signed URL.
+      else if (replacement === src && media.isConnected) media.load();
+    }, () => setFailedSource(src));
   };
   const restoreResumeTime = (media: HTMLMediaElement) => {
-    const target = resumeTimeRef.current;
-    if (target > 0) {
-      resumeTimeRef.current = 0;
+    const resume = recovery.current;
+    if (!resume) return;
+    if (resume.time > 0 && (!Number.isFinite(media.duration) || resume.time < media.duration)) {
       try {
-        if (!Number.isFinite(media.duration) || target < media.duration) {
-          media.currentTime = target;
-        }
+        media.currentTime = resume.time;
       } catch {
-        // Ignore seek errors if the browser does not yet expose seekable ranges.
+        // Some streams do not yet expose seekable ranges.
       }
     }
+    if (resume.playing) void media.play().catch(() => { /* Native controls remain available. */ });
   };
   const coarseMobile = typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
   const props = {
@@ -86,11 +86,12 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
     autoPlay,
     "aria-label": name,
     onError: handleError,
+    onPlaying: () => { recovery.current = null; },
   };
   return kind === "video"
     ? <video
         key={src}
-        ref={(node) => { mediaElRef.current = node; }}
+        ref={attachMedia}
         {...props}
         poster={poster}
         playsInline
@@ -107,7 +108,7 @@ export function MediaPlayer({ kind, src, name, poster, className, autoPlay = fal
       />
     : <audio
         key={src}
-        ref={(node) => { mediaElRef.current = node; }}
+        ref={attachMedia}
         {...props}
         className="w-full"
         onLoadedMetadata={(event) => restoreResumeTime(event.currentTarget)}
@@ -147,7 +148,7 @@ export function MessageVideoAttachment({
   mediaStore: MessageAttachmentMediaStore;
   onOpen: () => void;
   onDownload: () => void;
-  onRecoverSource?: () => Promise<boolean> | boolean;
+  onRecoverSource?: () => Promise<string | null>;
   unavailable: ReactNode;
   uploadOverlay?: ReactNode;
 }) {
@@ -204,7 +205,10 @@ export function MessageVideoAttachment({
       <button
         type="button"
         aria-label={`Open ${name}`}
-        onClick={onOpen}
+        onClick={(event) => {
+          event.currentTarget.parentElement?.querySelector("video")?.pause();
+          onOpen();
+        }}
         className="absolute left-2 top-2 z-10 flex size-9 items-center justify-center rounded-full bg-black/65 text-white shadow-lg transition hover:bg-black/80"
       >
         <Maximize2 className="size-4.5" />

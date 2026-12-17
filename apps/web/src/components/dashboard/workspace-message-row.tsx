@@ -270,7 +270,6 @@ import {
 } from "./workspace-shell-constants";
 import { isLongMessageBody } from "./workspace-shell-formatters";
 import {
-attachmentDownloadHref,
 attachmentDownloadName,
 attachmentSource,
 canMentionMessageSender,
@@ -855,6 +854,7 @@ export const MessageRow = memo(function MessageRow({
   const proofSummary = useMemo(() => summarizeProofTermGroups(proofGroups), [proofGroups]);
   const [copied, setCopied] = useState(false);
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(null);
   const contextMenuReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -1091,12 +1091,12 @@ export const MessageRow = memo(function MessageRow({
     [attachmentMediaContext],
   );
 
-  const recoverAttachmentMedia = useCallback(async (attachment: ChannelAttachment): Promise<boolean> => {
+  const recoverAttachmentMedia = useCallback(async (attachment: ChannelAttachment) => {
     const recovered = await recoverChannelAttachmentStreamMedia(attachmentMediaContext(), attachment);
-    if (!recovered) return false;
+    if (!recovered) return null;
     setOpenAttachment((cur) => (cur?.id === attachment.id && mediaStore.active && !mediaStore.released
       ? { ...recovered, kind: presentationAttachmentKind(recovered) } : cur));
-    return true;
+    return attachmentSource(recovered);
   }, [attachmentMediaContext, mediaStore]);
 
   useScopedEffect("visit", "row-attachment-mounted", (s) => {
@@ -1178,16 +1178,22 @@ export const MessageRow = memo(function MessageRow({
     return images.some((i) => i.id === open.id) ? images : [{ id: open.id, name: open.name, src: attachmentSource(open) }];
   }
 
+  const downloadError = downloadFailed && <span role="alert" className="rounded-md bg-destructive px-2 py-1 text-sm text-white">
+    Download failed. Try again.
+  </span>;
+
   function attachmentLightbox(open: ChannelAttachment) {
     const openId = relayV2AttachmentMediaIdentity(open);
     const openProgress = openId ? mediaStore.progress.get(openId) : undefined;
     const copyTitle = attachmentCopyLabel(open.name, failedAttachmentCopyId === open.id, copiedAttachmentId === open.id);
     const actions = (
       <>
-        <a href={attachmentDownloadHref(open)} download={attachmentDownloadName(open)} title={`Download ${open.name}`} aria-label={`Download ${open.name}`}
+        <button type="button" onClick={() => void downloadMessageAttachment(open)}
+          title={`Download ${open.name}`} aria-label={`Download ${open.name}`}
           className={cn("app-attachment-lightbox-download absolute left-1 top-1 size-10", LIGHTBOX_BUTTON_CLASS)}>
           <Download className="size-5" />
-        </a>
+        </button>
+        {downloadError && <span className="absolute left-1 top-14">{downloadError}</span>}
         {open.kind === "image" && (
           <button type="button" title={copyTitle} aria-label={copyTitle} onClick={() => void copyAttachment(open)}
             className={cn("app-attachment-lightbox-copy absolute left-12 top-1 size-10", LIGHTBOX_BUTTON_CLASS,
@@ -1227,14 +1233,20 @@ export const MessageRow = memo(function MessageRow({
   }
 
   async function downloadMessageAttachment(attachment: ChannelAttachment) {
+    setDownloadFailed(false);
     try {
       const resolved = await resolveChannelAttachmentDownload(attachmentMediaContext(), attachment);
-      if (!resolved) return;
+      if (!resolved) throw new Error("Attachment unavailable");
       const anchor = document.createElement("a");
       anchor.href = resolved.href;
       anchor.download = attachmentDownloadName(resolved.attachment);
-      anchor.click();
-    } catch { /* row-level unavailable state remains visible */ }
+      anchor.hidden = true;
+      document.body.append(anchor);
+      try { anchor.click(); } finally { anchor.remove(); }
+    } catch {
+      setDownloadFailed(true);
+      rowScopeRef.current?.timeout(() => setDownloadFailed(false), 4000);
+    }
   }
 
   const resolveEditSeed = () => {
@@ -2734,7 +2746,7 @@ export const MessageRow = memo(function MessageRow({
         )}
         </div>
       </div>
-      {openAttachment && attachmentLightbox(openAttachment)}
+      {openAttachment ? attachmentLightbox(openAttachment) : downloadError}
     </div>
   );
 });

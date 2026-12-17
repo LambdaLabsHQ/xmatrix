@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased — Download and resume Flow videos in the iOS app
+
+The iOS app now receives signed media through the existing same-origin Web
+proxy so the native download handler can save videos. Both download buttons
+renew expired links. Stream recovery releases the old decoder and restores
+the playback position on the new one. Opening the viewer pauses inline playback.
+
+Verify with the multimedia attachment browser tests and the media store and
+client unit tests. On iPhone, play an MP4, seek after 15 minutes and save it
+from the Flow and the viewer. This ships in the Web client with no native or
+schema change. Roll back by reverting the change in a verified Web beta.
+
 ## Unreleased — Follow the current Agent on a Flow declaration
 
 Reborn and Handoff update the existing summon chip and its inspector, even
