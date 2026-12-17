@@ -1,0 +1,3 @@
+- Fixes false sign-out detection during agent login status checks on slow or proxied networks: transient model-listing timeouts (such as `agy models`) are treated as unknown instead of signed out, and successful sign-in commands are no longer rejected when the follow-up status probe is inconclusive.
+- Recovers short direct human turns that finish with unmarked plain text or cursor-only status output without posting a visible reply block, while keeping deliberate silent waits for incomplete live typing unchanged.
+- Guides agents responding to inline Channel comments to place substantive answers, examples, and revisions in the main document body (and crystallize or resolve fulfilled threads) instead of trapping default replies inside the comment popover.
