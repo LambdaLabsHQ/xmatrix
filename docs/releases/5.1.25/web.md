@@ -1,0 +1,2 @@
+- Secondary and legacy site host redirects now strictly pin destination URLs to the configured canonical app origin.
+- Embedded live Flow previews on the public site now preserve default line wrapping so mobile collaborator cursor nameplates stay inline without colliding with cards below.
