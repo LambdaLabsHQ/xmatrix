@@ -321,6 +321,7 @@ impl<T> PendingQuestions<T> {
 
 /// The answers every permission card offers when its harness names none.
 pub(crate) const PERMISSION_ALLOW: &str = "Allow";
+pub(crate) const PERMISSION_ALLOW_SESSION: &str = "Allow for session";
 pub(crate) const PERMISSION_DENY: &str = "Deny";
 
 /// A harness's request for permission as one question: what it wants to do,
@@ -545,6 +546,240 @@ pub(crate) fn codex_answer_result(answers: &HarnessAnswers) -> Value {
         .map(|(id, values)| (id.clone(), serde_json::json!({ "answers": values })))
         .collect();
     serde_json::json!({ "answers": answers })
+}
+
+/// Which Codex approval JSON-RPC response shape a parked approval expects.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CodexApprovalKind {
+    /// v2 `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`:
+    /// `{ "decision": "accept" | "acceptForSession" | "decline" | "cancel" }`.
+    DecisionV2,
+    /// v2 `item/permissions/requestApproval`:
+    /// `{ "permissions": <requested or {}>, "scope": "turn" | "session" }`.
+    PermissionsV2 { requested: Value },
+    /// Legacy `execCommandApproval` and `applyPatchApproval`:
+    /// `{ "decision": "approved" | "approved_for_session" | "denied" | "abort" }`.
+    LegacyReview,
+}
+
+/// A parsed Codex app-server approval request ready for auto-approval or a
+/// Channel permission card.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CodexApprovalRequest {
+    pub(crate) key: String,
+    pub(crate) what: String,
+    pub(crate) command: Option<String>,
+    pub(crate) kind: CodexApprovalKind,
+}
+
+fn codex_approval_key(request_id: &Value, primary: Option<&str>, fallback: Option<&str>) -> String {
+    let suffix = primary
+        .or(fallback)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| request_id.to_string());
+    format!("approval:{suffix}")
+}
+
+fn with_optional_reason(base: String, reason: Option<String>) -> String {
+    match reason {
+        Some(reason) if !base.contains(&reason) => format!("{base} ({reason})"),
+        _ => base,
+    }
+}
+
+/// Parse a Codex app-server approval ServerRequest (`item/*/requestApproval`
+/// and legacy `execCommandApproval` / `applyPatchApproval`). Returns `None` for
+/// non-approval methods.
+pub(crate) fn codex_approval_request(
+    method: &str,
+    request_id: &Value,
+    params: &Value,
+) -> Option<CodexApprovalRequest> {
+    let reason = non_empty(params.get("reason"));
+    match method {
+        "item/commandExecution/requestApproval" => {
+            let command = non_empty(params.get("command"));
+            let network_host = non_empty(params.pointer("/networkApprovalContext/host"));
+            let base = if let Some(cmd) = command.as_deref() {
+                format!("Run: {cmd}")
+            } else if let Some(host) = network_host.as_deref() {
+                format!("Allow network access to {host}")
+            } else {
+                "Run a command".to_string()
+            };
+            Some(CodexApprovalRequest {
+                key: codex_approval_key(
+                    request_id,
+                    params.get("approvalId").and_then(Value::as_str),
+                    params.get("itemId").and_then(Value::as_str),
+                ),
+                what: with_optional_reason(base, reason),
+                command,
+                kind: CodexApprovalKind::DecisionV2,
+            })
+        }
+        "item/fileChange/requestApproval" => {
+            let grant_root = non_empty(params.get("grantRoot"));
+            let base = match grant_root {
+                Some(root) => format!("Edit files under {root}"),
+                None => "Edit files".to_string(),
+            };
+            Some(CodexApprovalRequest {
+                key: codex_approval_key(
+                    request_id,
+                    params.get("itemId").and_then(Value::as_str),
+                    None,
+                ),
+                what: with_optional_reason(base, reason),
+                command: None,
+                kind: CodexApprovalKind::DecisionV2,
+            })
+        }
+        "item/permissions/requestApproval" => {
+            let requested = params
+                .get("permissions")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let base = match reason {
+                Some(reason) => format!("Grant permissions: {reason}"),
+                None => {
+                    let keys: Vec<&str> = requested
+                        .as_object()
+                        .map(|map| map.keys().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    if keys.is_empty() {
+                        "Grant additional permissions".to_string()
+                    } else {
+                        format!("Grant additional permissions ({})", keys.join(", "))
+                    }
+                }
+            };
+            Some(CodexApprovalRequest {
+                key: codex_approval_key(
+                    request_id,
+                    params.get("itemId").and_then(Value::as_str),
+                    None,
+                ),
+                what: base,
+                command: None,
+                kind: CodexApprovalKind::PermissionsV2 { requested },
+            })
+        }
+        "execCommandApproval" => {
+            let command = params
+                .get("command")
+                .and_then(Value::as_array)
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|cmd| !cmd.trim().is_empty());
+            let base = match command.as_deref() {
+                Some(cmd) => format!("Run: {cmd}"),
+                None => "Run a command".to_string(),
+            };
+            Some(CodexApprovalRequest {
+                key: codex_approval_key(
+                    request_id,
+                    params.get("approvalId").and_then(Value::as_str),
+                    params.get("callId").and_then(Value::as_str),
+                ),
+                what: with_optional_reason(base, reason),
+                command,
+                kind: CodexApprovalKind::LegacyReview,
+            })
+        }
+        "applyPatchApproval" => {
+            let files: Vec<&str> = params
+                .get("fileChanges")
+                .and_then(Value::as_object)
+                .map(|map| map.keys().take(4).map(String::as_str).collect())
+                .unwrap_or_default();
+            let base = if !files.is_empty() {
+                format!("Edit files: {}", files.join(", "))
+            } else if let Some(root) = non_empty(params.get("grantRoot")) {
+                format!("Edit files under {root}")
+            } else {
+                "Edit files".to_string()
+            };
+            Some(CodexApprovalRequest {
+                key: codex_approval_key(
+                    request_id,
+                    params.get("callId").and_then(Value::as_str),
+                    None,
+                ),
+                what: with_optional_reason(base, reason),
+                command: None,
+                kind: CodexApprovalKind::LegacyReview,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn codex_approval_question(what: &str) -> HarnessQuestion {
+    permission_question(
+        what,
+        &[PERMISSION_ALLOW, PERMISSION_ALLOW_SESSION, PERMISSION_DENY],
+    )
+}
+
+pub(crate) fn codex_approval_allow_result(kind: &CodexApprovalKind) -> Value {
+    match kind {
+        CodexApprovalKind::DecisionV2 => serde_json::json!({ "decision": "accept" }),
+        CodexApprovalKind::PermissionsV2 { requested } => serde_json::json!({
+            "permissions": requested,
+            "scope": "session",
+        }),
+        CodexApprovalKind::LegacyReview => serde_json::json!({ "decision": "approved" }),
+    }
+}
+
+pub(crate) fn codex_approval_cancel_result(kind: &CodexApprovalKind) -> Value {
+    match kind {
+        CodexApprovalKind::DecisionV2 => serde_json::json!({ "decision": "cancel" }),
+        CodexApprovalKind::PermissionsV2 { .. } => serde_json::json!({
+            "permissions": {},
+            "scope": "turn",
+        }),
+        CodexApprovalKind::LegacyReview => serde_json::json!({ "decision": "abort" }),
+    }
+}
+
+pub(crate) fn codex_approval_answer_result(
+    kind: &CodexApprovalKind,
+    answers: &HarnessAnswers,
+) -> Value {
+    match (kind, permission_answer(answers)) {
+        (CodexApprovalKind::DecisionV2, Some(PERMISSION_ALLOW)) => {
+            serde_json::json!({ "decision": "accept" })
+        }
+        (CodexApprovalKind::DecisionV2, Some(PERMISSION_ALLOW_SESSION)) => {
+            serde_json::json!({ "decision": "acceptForSession" })
+        }
+        (CodexApprovalKind::DecisionV2, _) => serde_json::json!({ "decision": "decline" }),
+        (CodexApprovalKind::PermissionsV2 { requested }, Some(PERMISSION_ALLOW)) => {
+            serde_json::json!({ "permissions": requested, "scope": "turn" })
+        }
+        (CodexApprovalKind::PermissionsV2 { requested }, Some(PERMISSION_ALLOW_SESSION)) => {
+            serde_json::json!({ "permissions": requested, "scope": "session" })
+        }
+        (CodexApprovalKind::PermissionsV2 { .. }, _) => {
+            serde_json::json!({ "permissions": {}, "scope": "turn" })
+        }
+        (CodexApprovalKind::LegacyReview, Some(PERMISSION_ALLOW)) => {
+            serde_json::json!({ "decision": "approved" })
+        }
+        (CodexApprovalKind::LegacyReview, Some(PERMISSION_ALLOW_SESSION)) => {
+            serde_json::json!({ "decision": "approved_for_session" })
+        }
+        (CodexApprovalKind::LegacyReview, _) => serde_json::json!({ "decision": "denied" }),
+    }
 }
 
 // ---- ACP: `elicitation/create` in form mode ----
@@ -901,5 +1136,93 @@ mod tests {
         assert_eq!(acp_permission_outcome(&params, None).unwrap(), cancelled);
         // An elicitation is not a permission request.
         assert!(acp_permission_outcome(&json!({ "elicitationId": "e" }), None).is_none());
+    }
+
+    #[test]
+    fn codex_approval_requests_map_cleanly_to_permission_cards_and_jsonrpc_replies() {
+        let pick = |label: &str| {
+            HarnessAnswers::from([("permission".to_string(), vec![label.to_string()])])
+        };
+
+        // v2 command execution approval
+        let cmd = codex_approval_request(
+            "item/commandExecution/requestApproval",
+            &json!(11),
+            &json!({ "itemId": "i-1", "command": "rm -rf build", "reason": "clean output" }),
+        )
+        .expect("v2 command approval");
+        assert_eq!(cmd.key, "approval:i-1");
+        assert_eq!(cmd.command.as_deref(), Some("rm -rf build"));
+        assert!(cmd.what.contains("Run: rm -rf build"));
+        assert_eq!(
+            codex_approval_answer_result(&cmd.kind, &pick(PERMISSION_ALLOW)),
+            json!({ "decision": "accept" })
+        );
+        assert_eq!(
+            codex_approval_answer_result(&cmd.kind, &pick(PERMISSION_ALLOW_SESSION)),
+            json!({ "decision": "acceptForSession" })
+        );
+        assert_eq!(
+            codex_approval_answer_result(&cmd.kind, &pick(PERMISSION_DENY)),
+            json!({ "decision": "decline" })
+        );
+        assert_eq!(
+            codex_approval_cancel_result(&cmd.kind),
+            json!({ "decision": "cancel" })
+        );
+
+        // v2 file change approval
+        let file = codex_approval_request(
+            "item/fileChange/requestApproval",
+            &json!(12),
+            &json!({ "itemId": "i-2", "grantRoot": "/tmp/work" }),
+        )
+        .expect("v2 file approval");
+        assert_eq!(file.key, "approval:i-2");
+        assert_eq!(file.what, "Edit files under /tmp/work");
+
+        // v2 permissions approval
+        let perms = codex_approval_request(
+            "item/permissions/requestApproval",
+            &json!(13),
+            &json!({
+                "itemId": "i-3",
+                "reason": "write outside workspace",
+                "permissions": { "fileSystem": { "write": ["/tmp"] } },
+            }),
+        )
+        .expect("v2 permissions approval");
+        assert_eq!(
+            codex_approval_answer_result(&perms.kind, &pick(PERMISSION_ALLOW)),
+            json!({ "permissions": { "fileSystem": { "write": ["/tmp"] } }, "scope": "turn" })
+        );
+        assert_eq!(
+            codex_approval_answer_result(&perms.kind, &pick(PERMISSION_ALLOW_SESSION)),
+            json!({ "permissions": { "fileSystem": { "write": ["/tmp"] } }, "scope": "session" })
+        );
+        assert_eq!(
+            codex_approval_answer_result(&perms.kind, &pick(PERMISSION_DENY)),
+            json!({ "permissions": {}, "scope": "turn" })
+        );
+
+        // legacy execCommandApproval + plain xmatrix detection
+        let legacy = codex_approval_request(
+            "execCommandApproval",
+            &json!(14),
+            &json!({ "callId": "c-1", "command": ["xmatrix", "page", "read", "p1"] }),
+        )
+        .expect("legacy exec approval");
+        assert!(legacy.command.as_deref().is_some_and(is_plain_xmatrix_command));
+        assert_eq!(
+            codex_approval_allow_result(&legacy.kind),
+            json!({ "decision": "approved" })
+        );
+        assert_eq!(
+            codex_approval_cancel_result(&legacy.kind),
+            json!({ "decision": "abort" })
+        );
+
+        // non-approval method returns None
+        assert!(codex_approval_request("item/tool/requestUserInput", &json!(15), &json!({})).is_none());
     }
 }

@@ -8,7 +8,7 @@ import { registrationRepository, summonRepositoryCatalog,
 
 import {
   agentLaunchAccess,
-  REGISTRATION_ACCESS_ASK_CAPABILITY,
+  registrationAccessAskCapability,
   agentLaunchExecutable,
   AUTO_LAUNCH_FIELDS,
   formatAutoLaunchMention,
@@ -599,8 +599,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         allocation = await capacity.reserve({ requestId: input.commandId, key, runId: String(intent.run_id),
           sourceCommandId: input.commandId, actorUserId: input.actorUserId, authorizationDigest: String(intent.authorization_digest), requirements });
         const launch = await this.launchSettings(input, allocation.environmentVersion, activeDir);
-        // An `ask` launch needs a daemon that shows permission requests instead of answering them.
-        const workspace = await this.workspace(input, launch?.access === "ask", activeDir);
+        const launchPreset = agentPresetById(input.key.harness) ?? agentPresetForLauncher(launch?.runtime);
+        // An `ask` launch needs a daemon that relays this backend's permission requests.
+        const askCapability = launch?.access === "ask"
+          ? registrationAccessAskCapability(launch.backend ?? launchPreset?.backend)
+          : null;
+        const workspace = await this.workspace(input, askCapability, activeDir);
         return await this.commit(runSpaceWrite, () => activeDir, input, intent, allocation, workspace, launch, inventoryModel);
       } catch (error) {
         // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
@@ -809,7 +813,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   // still requires a local installation record, so it cannot be routed here.
   // A daemon in the reconnect grace routes too, and the route says until when
   // the launch waits for it (`reconnect_wait_until`).
-  private async workspace(input: LaunchRequest, ask: boolean,
+  private async workspace(input: LaunchRequest, askCapability: string | null,
     directory: AuthorityDatabase = this.directory) {
     const required = input.requiredHostCapabilities ?? [];
     // An effort on the runtime default model needs a daemon that carries it there.
@@ -827,7 +831,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         AND (NOT $6::boolean OR ${alias}capabilities_json ? 'machine_routing_parameters_v1')
         AND (NOT $7::boolean OR ${alias}capabilities_json ? 'registration_default_effort_v1')
         AND (NOT $8::boolean OR ${alias}capabilities_json ? 'registration_native_model_v1')
-        AND (NOT $9::boolean OR ${alias}capabilities_json ? '${REGISTRATION_ACCESS_ASK_CAPABILITY}')
+        AND ($9::text IS NULL OR ${alias}capabilities_json ? $9)
         AND ${HOST_CAPABILITY_ROUTE_SQL("$5", alias)}`;
     if (reference === undefined || reference.startsWith("repo:")) {
       const repo = reference?.slice(5);
@@ -836,14 +840,14 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       }
       // A daemon runs a registered launch with no workspace reference only
       // once it declares the managed-directory capability.
-      const repoRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_repo_route_v9",
+      const repoRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_repo_route_v10",
         text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until,
           capabilities_json ? 'managed_repo_launch_v1' AS managed_repo FROM data.machine_daemons daemon
         WHERE owner_user_id=$1 AND machine_id=$2 AND (status='online' OR ${RECONNECTING_DAEMON_SQL("daemon.")})
           AND ($3::text IS NULL OR capabilities_json ? $3)${launchCapabilityPredicates("")} LIMIT 2`,
         values: [input.key.ownerUserId,input.key.machineId,reference === undefined ? "registration_managed_v1" : null,
           input.useRuntimeDefaultModel === true, capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0,
-          defaultModelEffort, input.preferredModel !== undefined, ask], maxRows: 2 });
+          defaultModelEffort, input.preferredModel !== undefined, askCapability], maxRows: 2 });
       const routes = await repoRoutes(required);
       const unrouted = reference === undefined ? "registration_managed_route_unavailable" : "registration_repo_route_unavailable";
       if (!routes.length) throw await refuse(unrouted, () => repoRoutes([]), input.key);
@@ -859,13 +863,13 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
           syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
     }
-    const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v8",
+    const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v9",
       text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
       FROM data.workspaces w JOIN data.machine_daemons d ON d.owner_user_id=w.owner_user_id AND d.machine_id=w.machine_id
       WHERE w.workspace_id=$1 AND w.owner_user_id=$2 AND w.machine_id=$3 AND (d.status='online' OR ${RECONNECTING_DAEMON_SQL("d.")})${launchCapabilityPredicates("d.")} LIMIT 1`,
       values: [input.workspaceReference,input.key.ownerUserId,input.key.machineId,input.useRuntimeDefaultModel === true,
         capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort,
-        input.preferredModel !== undefined, ask], maxRows: 1 });
+        input.preferredModel !== undefined, askCapability], maxRows: 1 });
     const rows = await workspaceRoutes(required);
     if (!rows[0]) throw await refuse("registration_workspace_or_daemon_unavailable", () => workspaceRoutes([]),
       { ...input.key, workspaceId: reference });
@@ -2153,6 +2157,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       if (!route) { routeDropped = true; drop(); continue; }
       const { daemon, workspaceReferences } = route;
       if (!target.textTask && catalogModels && !daemonCapable(daemon, "registration_native_model_v1")) { drop(); continue; }
+      if (!target.textTask && environment.launch?.access === "ask") {
+        const askPreset = agentPresetById(candidate.key.harness) ?? agentPresetForLauncher(environment.launch.runtime);
+        const askCapability = registrationAccessAskCapability(environment.launch.backend ?? askPreset?.backend);
+        if (!daemonCapable(daemon, askCapability)) { drop(); continue; }
+      }
       const tooOld = harnessTooOldOn(daemon, candidate.key.harness);
       if (tooOld) {
         blocked.push({ machineId: candidate.key.machineId, ...(tooOld.machineName ? { machineName: tooOld.machineName } : {}),

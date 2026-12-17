@@ -20,6 +20,8 @@ export {
   agentAccessGrant,
   agentAccessModes,
   REGISTRATION_ACCESS_ASK_CAPABILITY,
+  REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY,
+  registrationAccessAskCapability,
   agentHarnessSpec,
   agentLaunchExecutable,
   withMachineSpawnHarness,
