@@ -70,17 +70,70 @@ export function initialPageEditsFromWiderScope(
   };
 }
 
+export interface ConfirmedPageEditsSnapshot {
+  readonly visitKey: string;
+  readonly edits: readonly PageMessageEdit[];
+  readonly contentRevision: number | null;
+}
+
 /**
  * What a new read of the page edits shows while it runs: the last read's edits for the messages still asked
  * about. The messages asked about change as the reader scrolls or a message arrives; without this every card
  * on screen would vanish until the new read answers, and come back when it does.
  */
-export function heldPageMessageEdits(previous: { edits?: PageMessageEdit[] } | undefined,
-  messageIds: readonly string[]): { edits: PageMessageEdit[] } | undefined {
+export function heldPageMessageEdits(previous: { edits?: readonly PageMessageEdit[] } | undefined,
+  messageIds: readonly string[]): { edits: readonly PageMessageEdit[] } | undefined {
   if (!previous?.edits?.length) return undefined;
   const asked = new Set(messageIds);
   const edits = previous.edits.filter((edit) => asked.has(edit.messageId));
-  return edits.length ? { edits } : undefined;
+  if (!edits.length) return undefined;
+  return edits.length === previous.edits.length ? { edits: previous.edits } : { edits };
+}
+
+/**
+ * Resolves which `PageMessageEdit` cards render on screen without dropping confirmed cards
+ * during live Flow revision advances (`contentRevision` moving while typing or streaming):
+ * - Before the first confirmed read in a visit (`heldForVisit === undefined`), enforces strict
+ *   exact `contentRevision === expectedRevision` so Frame-0 opening never renders stale cards.
+ * - Once a visit has confirmed cards, keeps them visible (filtered to `messageIds`) across
+ *   in-flight revision bumps, overlapping rapid updates, and live server overtakes (`>= expectedRevision`),
+ *   preventing `PageEditCard` unmounts and `FlowLinkedMemoryStrip` fallback flicker.
+ */
+export function resolveRenderedPageMessageEdits(input: {
+  readonly visitKey: string;
+  readonly expectedRevision: number | undefined;
+  readonly messageIds: readonly string[];
+  readonly queryData: { readonly edits?: readonly PageMessageEdit[]; readonly contentRevision?: number | null } | undefined;
+  readonly isPlaceholderData: boolean;
+  readonly heldForVisit: ConfirmedPageEditsSnapshot | undefined;
+}): {
+  readonly edits: readonly PageMessageEdit[];
+  readonly nextHeld: ConfirmedPageEditsSnapshot | undefined;
+} {
+  const { visitKey, expectedRevision, messageIds, queryData, isPlaceholderData } = input;
+  const activeHeld = input.heldForVisit?.visitKey === visitKey ? input.heldForVisit : undefined;
+
+  if (!isPlaceholderData && Array.isArray(queryData?.edits)) {
+    const rev = queryData.contentRevision ?? null;
+    const exactMatch = expectedRevision === undefined || rev === expectedRevision;
+    const liveOvertake = activeHeld !== undefined
+      && expectedRevision !== undefined
+      && typeof rev === "number"
+      && rev > expectedRevision;
+    if (exactMatch || liveOvertake) {
+      const nextHeld: ConfirmedPageEditsSnapshot = { visitKey, edits: queryData.edits, contentRevision: rev };
+      return { edits: queryData.edits, nextHeld };
+    }
+  }
+
+  if (activeHeld) {
+    return {
+      edits: heldPageMessageEdits(activeHeld, messageIds)?.edits ?? [],
+      nextHeld: activeHeld,
+    };
+  }
+
+  return { edits: [], nextHeld: undefined };
 }
 
 /**
