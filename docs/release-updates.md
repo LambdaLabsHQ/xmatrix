@@ -1,5 +1,22 @@
 # Release Updates
 
+## Unreleased — Keep Flow Memory edit cards stable during live updates
+
+Once a Flow has confirmed its Memory edit cards, live message arrivals and
+in-place edits no longer clear `pageEditsByMessage` while the next
+`contentRevision` read is in flight or when the server returns a newer revision.
+Confirmed folded edit cards stay mounted in place (preserving their compact
+2-line diff preview) and no longer drop deduplication to flash duplicate
+`FlowLinkedMemoryStrip` / `MemoryLiveBlockWindow` slices underneath.
+`PageEditCard` also retains its last rendered diff entries while loading an
+additional revision for an already-visible card. Strict exact-revision gating
+for Frame-0 channel opening remains unchanged.
+
+Verify with `page-message-edits-hold.test.cjs` and the live-update test in
+`page-edit-cards.spec.ts` plus `channel-open-first-frame.spec.ts`. Web only. No
+schema or protocol changes. Roll back with a verified Web beta reverting this
+change.
+
 ## Unreleased — Recover when a Flow changes while opening
 
 Web now requests fresh history when Memory edits expose an older opening
