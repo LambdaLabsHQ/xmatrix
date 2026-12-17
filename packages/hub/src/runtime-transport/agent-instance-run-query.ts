@@ -1,4 +1,4 @@
-import type { RegistrationUsageLimit } from "@xmatrix/db";
+import { databaseReplayExhausted, DatabaseCircuitOpenError, type RegistrationUsageLimit } from "@xmatrix/db";
 import { retryablePostgresFailure } from "../postgres-error-classification";
 
 /** What an Agent Instance socket reads and changes of its own Run and Instance. */
@@ -29,7 +29,8 @@ export async function queryAgentInstanceRun(
     try {
       return await runtime.getRun({ runId: binding.runId, ownerUserId: binding.ownerUserId });
     } catch (error) {
-      if (!retryablePostgresFailure(error) || attempt >= 2) throw error;
+      if (error instanceof DatabaseCircuitOpenError || databaseReplayExhausted(error) ||
+          !retryablePostgresFailure(error) || attempt >= 2) throw error;
       await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 100 : 250));
     }
   }

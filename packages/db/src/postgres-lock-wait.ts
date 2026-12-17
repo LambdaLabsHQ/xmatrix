@@ -38,7 +38,7 @@ interface Backend {
   stateAgeMs?: number;
 }
 export interface PostgresLockWait {
-  status: "sampled" | "missing" | "busy" | "unavailable";
+  status: "sampled" | "missing" | "busy" | "capacity" | "unavailable";
   waiter?: Backend;
   blockers: readonly Backend[];
 }
@@ -49,7 +49,7 @@ export function parsePostgresLockWait(value: unknown): PostgresLockWait | undefi
   const item = value as PostgresLockWait;
   const blockers = item.blockers === undefined ? [] : item.blockers;
   if (Object.keys(item).some(key => !["status", "waiter", "blockers"].includes(key)) ||
-      !["sampled", "missing", "busy", "unavailable"].includes(item.status) ||
+      !["sampled", "missing", "busy", "capacity", "unavailable"].includes(item.status) ||
       !Array.isArray(blockers) || blockers.length > 4) return;
   const duration = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 120_000;
   const valid = (backend: Backend) => backend &&
@@ -117,8 +117,10 @@ async function sample(selector: number | string, config: ClientConfig,
     return parsePostgresLockWait(result.rows.length ? { status: "sampled", waiter: result.rows[0]!.waiter,
       blockers: result.rows.flatMap(row => row.blocker ? [row.blocker] : []) }
       : { status: "missing", blockers: [] }) ?? { status: "unavailable", blockers: [] };
-  } catch {
-    return { status: "unavailable", blockers: [] };
+  } catch (error) {
+    // A diagnostic checkout can itself hit the origin slot limit (HUB-HH).
+    const capacity = error instanceof Error && "code" in error && error.code === "53300";
+    return { status: capacity ? "capacity" : "unavailable", blockers: [] };
   } finally {
     await client?.end().catch(() => undefined);
     sampling = false;
@@ -150,7 +152,8 @@ export function watchPostgresLockWait(queryName: string, backendPid: number | un
 export function watchPostgresReadWait(queryName: string, text: string,
   options: { connectionString: string; statementTimeoutMs?: number; clientFactory: (config: ClientConfig) => DiagnosticClient },
 ): { text: string; finish: () => Promise<PostgresLockWait | undefined> } | undefined {
-  if (!["space_placement_resolve_v1", "auth_jwks_read_v1", "transfer_list_v2", "space_get_v5"].includes(queryName) &&
+  if (!["space_placement_resolve_v1", "channel_space_directory_resolve_placed_v1",
+    "auth_jwks_read_v1", "transfer_list_v2", "space_get_v5"].includes(queryName) &&
       !queryName.startsWith("channel_catalog_")) return;
   const prefix = `/* xmatrix-read-${crypto.randomUUID()} */`;
   const delayMs = options.statementTimeoutMs !== undefined

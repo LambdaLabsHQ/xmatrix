@@ -9,6 +9,7 @@ import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { recordMessageSearchFailure } from "./postgres-request-failure";
 import {
   DatabaseCommitUnknownError,
+  DatabasePlacementStaleError,
   ContentControlError,
   MessageAuthorityError,
   PostgresBlockEvaluationTraceRepository,
@@ -896,6 +897,13 @@ export async function postgresCachedMessageRoute(
   return { placement, fromCache: false };
 }
 
+/** A failed checkout or an uncertain commit says nothing about where the Channel lives. */
+export function staleChannelRoute(error: unknown): boolean {
+  if (error instanceof DatabasePlacementStaleError) return true;
+  const failure = error as { status?: unknown; code?: unknown } | null;
+  return failure?.status === 404 || failure?.code === "space_placement_unavailable";
+}
+
 export function evictCachedMessageRoute(env: Env, channelId: string): void {
   directoryChannelRouteHints(env)?.delete(channelId);
 }
@@ -1017,11 +1025,8 @@ async function runChannelReadWithCachedRoute<T>(
   } catch (error) {
     // A Channel transfer or placement migration invalidates the cached route;
     // evict and fall back to an authoritative directory read once.
+    if (!staleChannelRoute(error)) throw error;
     hints.delete(channelId);
-    const status = error && typeof error === "object" && "status" in error
-      ? Number((error as { status?: unknown }).status)
-      : 0;
-    if (status === 403) throw error;
     return { channelId, value: await execute(await resolveRoute()) };
   }
 }

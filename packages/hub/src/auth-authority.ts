@@ -114,7 +114,17 @@ type ConnectCallback = (
 export function retryAuthAdapterReads(pool: Pool): Pool {
   const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
   const wrap = (client: PoolClient): PoolClient => {
-    const run = client.query.bind(client) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
+    // pg-pool leases the same object again. Restore the original methods
+    // before returning it so neither a later borrower nor the replay itself
+    // inherits this checkout's recovery wrapper (HUB-FT).
+    const { query, release } = client;
+    const run = query.bind(client) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
+    let broken = false;
+    client.release = (reason) => {
+      client.query = query;
+      client.release = release;
+      release.call(client, broken ? true : reason);
+    };
     client.query = (async (input: unknown, ...rest: unknown[]) => {
       if (rest.some((value) => typeof value === "function")) return run(input, ...rest);
       const text = adapterReadText(input);
@@ -122,6 +132,7 @@ export function retryAuthAdapterReads(pool: Pool): Pool {
         return await run(input, ...rest);
       } catch (error) {
         if (!text || !AUTH_ADAPTER_READ.test(text) || (!lostBeforeCommit(error) && !capacityRejectedAtStart(error))) throw error;
+        broken = true;
         const fresh = await connect();
         let destroy = false;
         try {
