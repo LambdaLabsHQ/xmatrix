@@ -8,10 +8,11 @@ import {
 import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
-import { activeSpaceFence, inActiveSpace } from "./page-control.js";
+import { activeSpaceFence, inActiveSpace, readInActiveSpace } from "./page-control.js";
 import { PostgresChannelSpaceDirectory } from "./placement.js";
 import { PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
 import { decryptSpaceSecretValue, encryptSpaceSecretValue, secretHmac } from "./secret-value-control.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 const SECRET_READ_PAGE_ROWS = 128;
 const MAX_CATALOG_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -237,7 +238,7 @@ export class PostgresSpaceSecretRepository {
 
   /** A Space's secrets, for its members; values are never listed. */
   async list(input: { spaceId: string; userId: string }) {
-    return this.inSpace(input.spaceId, "space-secret.list", async (tx) => {
+    return this.readInSpace(input.spaceId, "space-secret.list", async (tx) => {
       const memberRole = await role(tx, input.spaceId, input.userId);
       if (!memberRole || !SECRET_READERS.includes(memberRole)) {
         throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its secrets");
@@ -308,7 +309,7 @@ export class PostgresSpaceSecretRepository {
 
   /** The Space's secrets as this Run sees them: which it may read now. */
   async runList(run: RunSecretCaller): Promise<{ spaceId: string; secrets: RunSecretView[] }> {
-    return this.inSpace(run.spaceId, "space-secret.run-list", async (tx) => {
+    return this.readInSpace(run.spaceId, "space-secret.run-list", async (tx) => {
       const spaceId = await liveRunSpace(tx, run, "read");
       return { spaceId, secrets: (await runViews(tx, spaceId, run.runId)).map((row) => ({
         secretRef: String(row.secret_ref), envName: String(row.env_name),
@@ -435,7 +436,7 @@ export class PostgresSpaceSecretRepository {
 
   /** The Space's adopted admission policy, for a member; its text only for one who may adopt. */
   async admissionPolicy(input: { spaceId: string; userId: string }): Promise<{ policy?: SpaceAdmissionPolicy; canAdopt: boolean }> {
-    return this.inSpace(input.spaceId, "space-secret.admission-policy", async (tx) => {
+    return this.readInSpace(input.spaceId, "space-secret.admission-policy", async (tx) => {
       const memberRole = await role(tx, input.spaceId, input.userId);
       if (!memberRole || !SECRET_READERS.includes(memberRole)) {
         throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its admission policy");
@@ -530,7 +531,7 @@ export class PostgresSpaceSecretRepository {
    * Read in one uncached transaction with the Run's own liveness.
    */
   async runAdmission(run: RunSecretCaller): Promise<{ policy?: SpaceAdmissionPolicy; work?: AdmissionWork }> {
-    return this.inSpace(run.spaceId, "space-secret.run-admission", async (tx) => {
+    return this.readInSpace(run.spaceId, "space-secret.run-admission", async (tx) => {
       const spaceId = await liveRunSpace(tx, run, "read");
       const rows = await tx.query({ name: "space_secret_admission_policy_in_force_v1", text: ADMISSION_POLICY_IN_FORCE_SQL,
         values: [spaceId], maxRows: 1 });
@@ -574,14 +575,23 @@ export class PostgresSpaceSecretRepository {
     return inActiveSpace(this.database, { requestId: crypto.randomUUID(), operation, spaceId }, SpaceSecretError, callback);
   }
 
-  /** Resolve routing once. Card reads use a single fenced snapshot, writes a full transaction. */
+  /** Lock-free placed single_read statements on the Space's own shard. */
+  private readInSpace<T>(spaceId: string, operation: string, callback: (tx: DatabaseTransaction) => Promise<T>) {
+    return readInActiveSpace(this.database, { requestId: crypto.randomUUID(), operation, spaceId }, SpaceSecretError, callback);
+  }
+
+  /** Resolve routing once. Card reads use a single fenced snapshot, writes replay once before COMMIT. */
   private async inChannelSpace<T>(channelId: string, operation: string, use: "read" | "write",
     callback: (tx: DatabaseTransaction, spaceId: string) => Promise<T>) {
     const context = { requestId: crypto.randomUUID(), operation };
     const resolved = await new PostgresChannelSpaceDirectory(this.database).resolveWithPlacement(context, channelId);
     if (!resolved) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
     const placement = activeSpaceFence(resolved.placement, SpaceSecretError);
-    return this.database.transaction({ ...context, placement, ...(use === "read" ? { statement: "single_read" } : {}) },
+    if (use === "read") {
+      return this.database.transaction({ ...context, placement, statement: "single_read" },
+        (tx) => callback(tx, placement.spaceId));
+    }
+    return retryTransactionBeforeCommit(this.database, { ...context, placement },
       (tx) => callback(tx, placement.spaceId));
   }
 

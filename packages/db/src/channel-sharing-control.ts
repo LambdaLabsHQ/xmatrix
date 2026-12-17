@@ -10,7 +10,7 @@ import { listStoredBlockRevisions } from "./block-revision-control.js";
 import type { BlockRevisionRecord } from "./block-store.js";
 import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { inActiveSpace } from "./page-control.js";
+import { inActiveSpace, readInActiveSpace } from "./page-control.js";
 import {
   PostgresPublicShareRouteDirectory,
   buildPublicChannelEtag,
@@ -389,6 +389,15 @@ export class PostgresChannelSharingRepository {
     return saved;
   }
 
+  private read<T>(
+    requestId: string,
+    operation: string,
+    spaceId: string,
+    fn: (tx: DatabaseTransaction) => Promise<T>,
+  ): Promise<T> {
+    return readInActiveSpace(this.database, { requestId, operation, spaceId }, ChannelSharingSpaceError, fn);
+  }
+
   private run<T>(
     requestId: string,
     operation: string,
@@ -453,7 +462,7 @@ export class PostgresChannelSharingRepository {
     readonly channelId: string;
     readonly actorUserId: string;
   }): Promise<ChannelSharingState> {
-    const state = await this.run(input.requestId, "channel-sharing.read", input.spaceId, async (tx) => {
+    const state = await this.read(input.requestId, "channel-sharing.read", input.spaceId, async (tx) => {
       const [row] = await tx.query<ChannelShareRow & { role: string }>({
         name: "channel_sharing_authorized_read_v2",
         text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.public_id,
@@ -719,7 +728,7 @@ export class PostgresChannelSharingRepository {
     readonly spaceId: string;
     readonly channelId: string;
   }): Promise<ChannelReaderMeta | null> {
-    const loaded = await this.run(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
+    const loaded = await this.read(input.requestId, "channel-sharing.public-read", input.spaceId, async (tx) => {
       const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, true);
       if (!row) return null;
       const assembled = await this.assembleReaderMeta(tx, row, "public");
@@ -786,7 +795,7 @@ export class PostgresChannelSharingRepository {
       input.requestId,
       "channel-sharing.public.head.resolve",
       input.publicId,
-      (route) => this.run(input.requestId, "channel-sharing.public-head", route.spaceId, async (tx) => {
+      (route) => this.read(input.requestId, "channel-sharing.public-head", route.spaceId, async (tx) => {
         const row = await queryChannelWithSpace(tx, route.spaceId, route.targetId, true);
         if (!row || row.public_id !== route.publicId) return null;
         const stamp = await readChannelMessagesStamp(tx, route.spaceId, route.targetId);
@@ -819,7 +828,7 @@ export class PostgresChannelSharingRepository {
     readonly spaceId: string;
     readonly channelId: string;
   }): Promise<ChannelPublicHistoryData | null> {
-    return this.run(input.requestId, "channel-sharing.public-history", input.spaceId, async (tx) => {
+    return this.read(input.requestId, "channel-sharing.public-history", input.spaceId, async (tx) => {
       const row = await queryChannelWithSpace(tx, input.spaceId, input.channelId, true);
       if (!row || row.public_history_enabled !== true) return null;
       const { blocks } = await readChannelBlocks(tx, input.spaceId, input.channelId);
@@ -912,7 +921,7 @@ export class PostgresChannelSharingRepository {
       input.requestId,
       "channel-sharing.resolve",
       input.publicId,
-      (route) => this.run(input.requestId, "channel-sharing.resolve-target", route.spaceId, async (tx) => {
+      (route) => this.read(input.requestId, "channel-sharing.resolve-target", route.spaceId, async (tx) => {
         const row = await queryChannelWithSpace(tx, route.spaceId, route.targetId, false);
         if (!row) return null;
         if (row.public_id && row.public_id !== route.publicId) return null;

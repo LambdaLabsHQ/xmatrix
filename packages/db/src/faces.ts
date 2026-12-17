@@ -2,7 +2,7 @@ import type { QueryResultRow } from "pg";
 import { agentFaceUrl, type FacesRead } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { ControlError } from "./control-error.js";
-import { inActiveSpace } from "./page-control.js";
+import { readInActiveSpace } from "./page-control.js";
 import { spaceMemberRole } from "./space-members.js";
 
 /**
@@ -41,20 +41,42 @@ export async function readUserFaces(tx: DatabaseTransaction, userIds: readonly s
 export async function readAgentFaces(database: AuthorityDatabase, input: { requestId: string; spaceId: string;
   userId: string; instanceIds: readonly string[] }): Promise<FacesRead["agents"]> {
   const { requestId, spaceId, userId, instanceIds } = input;
-  return inActiveSpace(database, { requestId, operation: "faces.agents", spaceId }, FaceControlError, async (tx) => {
-    if (await spaceMemberRole(tx, "faces_member_v1", spaceId, userId) === null) {
+  // Lock-free placed single_read skips BEGIN/COMMIT and retries once on a
+  // dropped origin connection or opening 53300 (XMATRIX-HUB-GG).
+  return readInActiveSpace(database, { requestId, operation: "faces.agents", spaceId }, FaceControlError, async (tx) => {
+    if (instanceIds.length === 0) {
+      if (await spaceMemberRole(tx, "faces_member_v1", spaceId, userId) === null) {
+        throw new FaceControlError("space_not_found", 404);
+      }
+      return [];
+    }
+    const rows = await tx.query<QueryResultRow & { instance_id: string | null; harness: string | null }>({
+      name: "faces_agents_v2",
+      text: `WITH member AS (
+          SELECT 1 AS ok
+          FROM data.space_members
+          WHERE space_id = $1 AND user_id = $2
+          LIMIT 1
+        )
+        SELECT face.instance_id, face.harness
+        FROM member
+        LEFT JOIN LATERAL (
+          SELECT instance.instance_id, binding.harness
+          FROM data.instances instance
+          JOIN data.run_agent_registrations binding ON binding.run_id = instance.run_id
+          WHERE binding.space_id = $1 AND instance.instance_id = ANY($3::text[])
+        ) face ON true`,
+      values: [spaceId, userId, [...instanceIds]], maxRows: instanceIds.length,
+    });
+    if (rows.length === 0) {
       throw new FaceControlError("space_not_found", 404);
     }
-    if (instanceIds.length === 0) return [];
-    const rows = await tx.query<QueryResultRow & { instance_id: string; harness: string }>({
-      name: "faces_agents_v1",
-      text: `SELECT instance.instance_id, binding.harness
-        FROM data.instances instance
-        JOIN data.run_agent_registrations binding ON binding.run_id = instance.run_id
-        WHERE binding.space_id = $1 AND instance.instance_id = ANY($2::text[])`,
-      values: [spaceId, [...instanceIds]], maxRows: instanceIds.length,
-    });
-    const harnesses = new Map(rows.map((row) => [row.instance_id, row.harness]));
+    const harnesses = new Map<string, string>();
+    for (const row of rows) {
+      if (row.instance_id !== null && row.harness !== null) {
+        harnesses.set(row.instance_id, row.harness);
+      }
+    }
     return instanceIds.map((id) => ({ id, imageUrl: agentFaceUrl(harnesses.get(id)) ?? null }));
   });
 }
