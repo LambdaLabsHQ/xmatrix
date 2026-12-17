@@ -108,15 +108,15 @@ test("a current batch arriving after selection fills an unopened Flow while its 
   await releaseFixture(page, "held-open");
 });
 
-test("a tap on a cached row can open after authorized resolution while the catalog page is still pending", async ({ page }) => {
+async function pressCachedRow(page: Page, listed: typeof E2E_CHANNEL[], resolved: typeof E2E_CHANNEL[]) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
   await expect.poll(() => page.evaluate((id) =>
     Boolean(localStorage.getItem(`xmatrix-startup-catalog-mirror:v1:e2e-user:${id}`)), E2E_SPACE.id)).toBe(true);
   await fixtureRule(page, { id: "slow-list", pattern: "**/api/xmatrix/channels/page**",
-    responder: { kind: "channelCatalog", channels: [E2E_CHANNEL], held: true } });
+    responder: { kind: "channelCatalog", channels: listed, held: true } });
   await fixtureRule(page, { id: "check-row", pattern: "**/api/xmatrix/channels/resolve",
-    responder: { kind: "channelCatalog", channels: [E2E_CHANNEL], held: true } });
+    responder: { kind: "channelCatalog", channels: resolved, held: true } });
   await fixtureJson(page, "checked-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages: channelHistoryFixture(1, "checked"), hasMore: false, historyHeadSequence: 1,
   });
@@ -126,10 +126,25 @@ test("a tap on a cached row can open after authorized resolution while the catal
   await expect.poll(() => fixtureRequests(page, "check-row"), { timeout: 3000 }).not.toHaveLength(0);
   const message = page.locator('[id="message:checked-1"]');
   await expect(message).toHaveCount(0);
+  return message;
+}
+
+test("a tap on a cached row can open after authorized resolution while the catalog page is still pending", async ({ page }) => {
+  const message = await pressCachedRow(page, [E2E_CHANNEL], [E2E_CHANNEL]);
   await releaseFixture(page, "check-row");
   await expect(message).toBeVisible();
   await expect(message).toBeInViewport();
   await releaseFixture(page, "slow-list");
   await expect(message).toBeInViewport();
+  expect(await fixtureRequests(page, "check-row")).toHaveLength(1);
+});
+
+test("a catalog refresh does not repeat a cached row lookup that returned no match", async ({ page }) => {
+  const other = { ...E2E_CHANNEL, id: "channel-other", name: "other", slug: "other" };
+  const message = await pressCachedRow(page, [other], []);
+  await releaseFixture(page, "check-row");
+  await releaseFixture(page, "slow-list");
+  await expect(page.locator('[data-channel-row-id="channel-other"]')).toBeVisible();
+  await expect(message).toHaveCount(0);
   expect(await fixtureRequests(page, "check-row")).toHaveLength(1);
 });
