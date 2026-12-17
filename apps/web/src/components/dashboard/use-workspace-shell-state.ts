@@ -20,7 +20,7 @@ import {
   prefetchVerifiedOpeningPageEdits,
 } from "./departed-flow-edits";
 import { expandPageEditsScope } from "./timeline-view-model";
-import { needsHistoryPrefix, startChannelHistoryRead } from "./channel-history-read";
+import { needsHistoryPrefix, startChannelHistoryRead, type ChannelHistoryReadContext } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
 import { createRealtimeCollection } from "./realtime-collection";
@@ -478,10 +478,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     olderHistoryPrefetcher.invalidateAll();
   }, [authenticatedUserId, olderHistoryPrefetcher]);
 
-  const fetchChannelHistoryQuery = useCallback(async (
-    accessToken: string,
-    channelId: string,
-    options: Parameters<typeof fetchChannelHistory>[2],
+  const fetchChannelHistoryQuery = useCallback<ChannelHistoryReadContext["fetchChannelHistoryQuery"]>(async (
+    accessToken, channelId, { freshWindow, ...options },
   ) => {
     // The usual older-page cache belongs to the displayed revision. This
     // continuation is bound to a pending tail, never cache it as a standalone page.
@@ -510,14 +508,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         "message-history",
         [channelId, queryScopeHead, contentRevision, options.limit, options.before ?? null,
           options.beforeSequence ?? null, options.afterSequence ?? null, options.ifContentRevision ?? null,
-          options.beforePosition ?? null, options.beforeMessageId ?? null],
+          options.beforePosition ?? null, options.beforeMessageId ?? null,
+          // Concurrent repairs can share a read, never an earlier open or hover.
+          ...(freshWindow ? ["repair"] : [])],
       ),
       networkMode: "always",
       ...(isOlderPageQuery
         ? { retry: (failureCount: number, error: unknown) => failureCount < 1 && isTransientFailure(error) }
         : {}),
       queryFn: async ({ signal }) => {
-        if (options.limit === INITIAL_HISTORY_LIMIT && options.before === undefined &&
+        if (!freshWindow && options.limit === INITIAL_HISTORY_LIMIT && options.before === undefined &&
             options.beforeSequence === undefined && options.beforePosition === undefined &&
             options.afterSequence === undefined) {
           const preloaded = await historyPreloadRef.current.take(
@@ -561,7 +561,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       },
       initialPageParam: null,
       getNextPageParam: () => undefined,
-      staleTime: isOlderPageQuery ? 5 * 60_000 : 1_000,
+      staleTime: freshWindow ? 0 : isOlderPageQuery ? 5 * 60_000 : 1_000,
     }), callerSignal);
     const page = data.pages[0];
     if (!page) throw new Error("Channel history query returned no page");

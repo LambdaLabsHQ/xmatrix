@@ -12,6 +12,7 @@ import {
   fixtureChannelCatalog,
   fixtureJson,
   fixtureRequestBodies,
+  fixtureRequests,
   fixtureRule,
   installWorkspaceStubs,
   releaseFixture,
@@ -131,16 +132,18 @@ test("a conversation slides in over the list with its newest message already in 
   await expectNewestMessageInEveryOpenFrame(page);
 });
 
+const openingAgent = {
+  kind: "agent", identityId: "agent:codex", label: "codex", userId: "e2e-user",
+  instanceId: "ins-1", channelInstanceId: "1", instanceLabel: "codex:1", email: "",
+};
+
 async function reopenCompactedFlow(page: Page, mobile: boolean) {
   // The first Agent row falls out of the retained tail while the reader
   // visits #quiet. The last row must stay visible without a second read.
   const history = channelHistoryFixture(124, "compact").map((row, index, rows) =>
     index === 0 || index === rows.length - 1 ? {
       ...row,
-      from: {
-        kind: "agent", identityId: "agent:codex", label: "codex", userId: "e2e-user",
-        instanceId: "ins-1", channelInstanceId: "1", instanceLabel: "codex:1", email: "",
-      },
+      from: openingAgent,
     } : row);
   const newest = `message:${history.at(-1)!.messageId}`;
   await routeHumanSocket(page, () => {});
@@ -204,6 +207,55 @@ test.describe("desktop", () => {
 
   test("reopening a compacted Flow in the sidebar reuses verified Agent edits", async ({ page }) => {
     await reopenCompactedFlow(page, false);
+  });
+
+  async function openWithEdits(page: Page, revisions: number[], edits: { status?: number; json: unknown }[]) {
+    await routeHumanSocket(page, () => {});
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: catalogWithGeneralAt(1) });
+    const [row] = channelHistoryFixture(1, "opening");
+    await fixtureRule(page, {
+      id: "opening-history", pattern: "**/api/xmatrix/channels/channel-general/history**",
+      responder: { kind: "sequence", responses: revisions.map(contentRevision => ({ json: {
+        messages: [{ ...row, from: openingAgent, body: `Opening revision ${contentRevision}` }],
+        hasMore: false, historyHeadSequence: 1, contentAuthority: { protocolVersion: 1, contentRevision },
+      } })) },
+    });
+    await fixtureRule(page, {
+      id: "opening-edits", pattern: "**/api/xmatrix/channels/channel-general/page-edits/query",
+      responder: { kind: "sequence", responses: edits },
+    });
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  }
+
+  const editsAt = (contentRevision: number) => ({ json: { edits: [], contentAuthority: { protocolVersion: 1, contentRevision } } });
+
+  test("newer Memory edits force a fresh opening read even inside the history cache lifetime", async ({ page }) => {
+    await openWithEdits(page, [1, 2], [editsAt(2)]);
+    await expect(page.getByText("Opening revision 2", { exact: true })).toBeVisible();
+    await conversationOpened(page);
+    expect(await fixtureRequests(page, "opening-history")).toHaveLength(2);
+  });
+
+  test("opening recovers after a transient Memory read failure and a changing edit window", async ({ page }) => {
+    await openWithEdits(page, [1], [
+      { status: 503, json: { error: "Unavailable", retryable: true } },
+      { status: 409, json: { code: "page_edit_window_changed", error: "Changed" } },
+      editsAt(1),
+    ]);
+    await expect(page.getByText("Opening revision 1", { exact: true })).toBeVisible();
+    await conversationOpened(page);
+    expect(await fixtureRequests(page, "opening-edits")).toHaveLength(3);
+  });
+
+  test("opening does not retry a forbidden Memory read or reveal unverified rows", async ({ page }) => {
+    await openWithEdits(page, [1], [{ status: 403, json: { error: "Forbidden" } }, editsAt(1)]);
+    const retry = page.getByRole("alert").getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText("Opening revision 1", { exact: true })).not.toBeVisible();
+    expect(await fixtureRequests(page, "opening-edits")).toHaveLength(1);
+    await retry.click();
+    await expect(page.getByText("Opening revision 1", { exact: true })).toBeVisible();
+    await conversationOpened(page);
   });
 
   test("a pending question in the middle of a conversation stays in view from the first frame", async ({ page }) => {

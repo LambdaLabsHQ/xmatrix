@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { withAttemptTimeout } from "@/lib/query/api-client";
+import { shouldRetryXMatrixQuery, withAttemptTimeout, XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { WEB_PROXY_ROUTES, HUB_ROUTES, type PageMessageEdit } from "@xmatrix/protocol";
 import { parseChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
@@ -11,6 +11,14 @@ export interface VersionedPageEditsResult {
 }
 
 export const PAGE_EDITS_STALE_MS = 60_000;
+
+// This read alone can report a conflict when edits overtake both Hub
+// snapshots. Retry the read within the normal budget, never a write or denial.
+export function retryPageEdits(failureCount: number, error: unknown): boolean {
+  return error instanceof XMatrixApiError && error.status === 409 && error.code === "page_edit_window_changed"
+    ? failureCount < 2
+    : shouldRetryXMatrixQuery(failureCount, error);
+}
 
 export function readMessagePageEdits(
   channelId: string, messageIds: readonly string[], token: string, signal: AbortSignal,

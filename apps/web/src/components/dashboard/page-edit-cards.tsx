@@ -24,7 +24,7 @@ import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-sli
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
 import {
   fetchVersionedMessagePageEdits, heldPageMessageEdits, initialPageEditsFromWiderScope,
-  PAGE_EDITS_STALE_MS, pageEditsQueryKey, pageEditsScopeKey, readMessagePageEdits,
+  PAGE_EDITS_STALE_MS, pageEditsQueryKey, pageEditsScopeKey, readMessagePageEdits, retryPageEdits,
 } from "./page-message-edits-hold";
 
 /** Where a page opened from: optional return-to-message anchor, focus snippets, or initial view mode. */
@@ -58,7 +58,7 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
   const query = useQuery<{ edits?: PageMessageEdit[]; contentRevision?: number | null }>({
     queryKey,
     enabled: Boolean(channelId && token && messageIds.length),
-    retry: false,
+    retry: retryPageEdits,
     staleTime: PAGE_EDITS_STALE_MS,
     ...(expectedRevision !== undefined ? flowLayoutRetention : {}),
     ...(bundled ? { initialData: bundled, initialDataUpdatedAt: Date.now() } : widerScope),

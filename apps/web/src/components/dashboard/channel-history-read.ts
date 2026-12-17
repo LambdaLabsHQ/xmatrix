@@ -47,7 +47,10 @@ export interface ChannelHistoryReadContext {
   getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
   beginHistoryTailRead: () => (channelId: string) => void;
   enteredChannelIdRef: React.RefObject<string | null>;
-  fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: Parameters<typeof fetchChannelHistory>[2]) => Promise<ChannelHistoryPage>;
+  fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: Parameters<typeof fetchChannelHistory>[2] & {
+    /** A repair must not reuse the window that triggered it. */
+    freshWindow?: boolean;
+  }) => Promise<ChannelHistoryPage>;
   historyBook: HistoryBook;
   historyChannelIdRef: React.RefObject<string | null>;
   historyPreloadKey: (accessToken: string, channelId: string) => string;
@@ -325,6 +328,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         const markFullTailRead = replacement?.mark ?? beginHistoryTailRead();
         const onlinePage = replacement?.page ?? await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
+          ...(authoritativeRebuild ? { freshWindow: true } : {}),
         });
         if (!readStillCurrent(read)) return false;
         // A rejected response cannot certify a contiguous tail or release the disk barrier.
