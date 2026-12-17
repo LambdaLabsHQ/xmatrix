@@ -110,7 +110,15 @@ Older Hubs without the batch route use two individual read lanes.
 
 Read-ahead can initialize an empty window or extend coverage at the same
 revision. The foreground read owns changes to an existing revision.
+If a click overtakes a batch, a versioned tail for the still-listed Channel
+with its Memory context may fill a missing window while the foreground open
+continues. It cannot overwrite a window already supplied by another read.
 Authorization, content version and layout checks still gate display.
+
+Clicking a cached list row during startup asks the Hub to resolve that
+Channel alongside the pending catalog page. Only the authenticated list
+can complete the pending navigation. The row deduplicates pointer events
+on input so a fast resolution can finish the original click immediately.
 
 ### Continuous switch budgets
 
@@ -131,6 +139,9 @@ The cold median must include the delay. The test prints each distribution
 summary as `[channel-visible-ms]`. The separate socket test counts actual
 open and legacy history requests while only socket focus supplies the text.
 These measurements cover switching within an authenticated workspace.
+The same spec holds the foreground read while releasing a current batch
+after selection. It also holds the entire first catalog page across a reload
+and checks that a cached row opens only once the Hub resolves the Channel.
 Track process launch and real network conditions separately with startup
 timing reports.
 

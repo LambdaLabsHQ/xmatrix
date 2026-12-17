@@ -2,7 +2,7 @@ import { expect, test, type Page } from "./fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
-  fixtureRequests, fixtureRule, installWorkspaceStubs, routeHumanSocket,
+  channelHistoryFixture, fixtureJson, fixtureRequests, fixtureRule, installWorkspaceStubs, releaseFixture, routeHumanSocket,
 } from "./workspace-fixtures";
 
 test.use({ ...E2E_DESKTOP_CONTEXT, trace: "off" });
@@ -82,4 +82,54 @@ test("sidebar click to visible message stays within the warm, partial and cold b
     expect.soft(p50, kind).toBeLessThan(network + 120);
     expect.soft(p95, kind).toBeLessThan(network + 250);
   }
+});
+
+test("a current batch arriving after selection fills an unopened Flow while its foreground read is pending", async ({ page }) => {
+  const target = { ...E2E_CHANNEL, id: "channel-racing", name: "racing", messageCount: 1,
+    historyHeadSequence: 1, lastMessageSequence: 1, contentAuthority: tail({ id: "channel-racing" }).contentAuthority };
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, target] });
+  await fixtureRule(page, {
+    id: "racing-batch", pattern: "**/api/xmatrix/channels/tails",
+    responder: { kind: "deferred", json: { tails: [tail(target)] } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => fixtureRequests(page, "racing-batch")).not.toHaveLength(0);
+  await fixtureRule(page, {
+    id: "held-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", json: { history: tail(target) } },
+  });
+  await page.locator(`[data-channel-row-id="${target.id}"]`).click();
+  await expect.poll(() => fixtureRequests(page, "held-open")).not.toHaveLength(0);
+  await releaseFixture(page, "racing-batch");
+  const message = page.locator(`[id="message:${target.id}"]`);
+  await expect(message).toBeVisible({ timeout: 3000 });
+  await expect(message).toBeInViewport();
+  await releaseFixture(page, "held-open");
+});
+
+test("a tap on a cached row can open after authorized resolution while the catalog page is still pending", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => page.evaluate((id) =>
+    Boolean(localStorage.getItem(`xmatrix-startup-catalog-mirror:v1:e2e-user:${id}`)), E2E_SPACE.id)).toBe(true);
+  await fixtureRule(page, { id: "slow-list", pattern: "**/api/xmatrix/channels/page**",
+    responder: { kind: "channelCatalog", channels: [E2E_CHANNEL], held: true } });
+  await fixtureRule(page, { id: "check-row", pattern: "**/api/xmatrix/channels/resolve",
+    responder: { kind: "channelCatalog", channels: [E2E_CHANNEL], held: true } });
+  await fixtureJson(page, "checked-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: channelHistoryFixture(1, "checked"), hasMore: false, historyHeadSequence: 1,
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(() => fixtureRequests(page, "slow-list")).not.toHaveLength(0);
+  await page.locator('[data-channel-row-id="channel-general"]').click();
+  await expect.poll(() => fixtureRequests(page, "check-row"), { timeout: 3000 }).not.toHaveLength(0);
+  const message = page.locator('[id="message:checked-1"]');
+  await expect(message).toHaveCount(0);
+  await releaseFixture(page, "check-row");
+  await expect(message).toBeVisible();
+  await expect(message).toBeInViewport();
+  await releaseFixture(page, "slow-list");
+  await expect(message).toBeInViewport();
+  expect(await fixtureRequests(page, "check-row")).toHaveLength(1);
 });

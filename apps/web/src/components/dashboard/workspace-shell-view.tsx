@@ -550,8 +550,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [currentSpaceId, startupCatalogKey, startupRootPage.loaded, startupRootPage.error,
     setSettledStartupCatalogKey]);
 
-  // Provisional catalog rows are tappable, so a tap on one is queued until the
-  // complete catalog authorizes the channel instead of being dropped.
+  // A cached row is a navigation intent only. Race the first catalog page
+  // with an authenticated lookup of the requested Channel. Both populate
+  // the same live list, so a late result never navigates a second time.
   const navigatePendingChannel = useStableCallback((
     channelId: string,
     messageId?: string,
@@ -559,6 +560,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   ) => navigateToChannel(channelId, messageId, options?.sequence, undefined, options));
   const { requestChannelNavigation, pendingChannelNavigationId } =
     usePendingChannelNavigation(channels, channelsRef, navigatePendingChannel);
+  useEffect(() => {
+    const id = pendingChannelNavigationId;
+    if (!id || !currentSpaceId || currentSpaceCatalog.spaceId !== currentSpaceId) return;
+    if (channelsRef.current.some((row) => row.id === id)) return;
+    if (!cachedCatalogChannels.some((row) => row.id === id && row.spaceId === currentSpaceId)) return;
+    void currentSpaceCatalog.resolve([id]).catch(() => undefined);
+  }, [cachedCatalogChannels, channelsRef, currentSpaceCatalog, currentSpaceId, pendingChannelNavigationId]);
 
   // Scoped and disk catalog rows are presentation-only until the complete
   // authenticated network catalog arrives. Authority-sensitive state and
