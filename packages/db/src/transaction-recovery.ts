@@ -1,6 +1,7 @@
 import { linkDatabaseFailures } from "./database-failure-evidence.js";
 import { lostBeforeCommit, lockTimeoutBeforeCommit, databaseReplayExhausted } from "./client.js";
-import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { DatabaseCommitUnknownError } from "./errors.js";
+import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
 import type { DatabaseRequestContext } from "./context.js";
 
 /**
@@ -33,3 +34,34 @@ export function retryTransactionBeforeCommit<T>(database: AuthorityDatabase, con
   }, { lockTimeout: true });
 }
 
+/**
+ * A returned write can supply one read that proves this exact transaction
+ * committed. Never rerun the write after COMMIT. Missing, superseded or
+ * unreadable evidence leaves the original uncertainty with the caller.
+ */
+export async function writeWithCommitCheck<T>(database: AuthorityDatabase,
+  context: Pick<DatabaseRequestContext, "requestId" | "operation" | "placement">,
+  write: (tx: DatabaseTransaction, confirmWith: (query: DatabaseQuery) => void) => Promise<T>): Promise<T> {
+  let pending: { value: T; query: DatabaseQuery } | undefined;
+  try {
+    return await retryTransactionBeforeCommit(database, context, async tx => {
+      pending = undefined;
+      let receipt: DatabaseQuery | undefined;
+      const value = await write(tx, query => { receipt = query; });
+      if (receipt) pending = { value, query: receipt };
+      return value;
+    });
+  } catch (error) {
+    if (!(error instanceof DatabaseCommitUnknownError) || !pending) throw error;
+    const { value, query } = pending;
+    try {
+      const [row] = await retryTransactionBeforeCommit(database, {
+        ...context, operation: `${context.operation}.reconcile`, statement: "single_read",
+      }, tx => tx.query<{ confirmed: boolean }>(query));
+      if (row?.confirmed === true) return value;
+    } catch (readError) {
+      linkDatabaseFailures(error, error, readError);
+    }
+    throw error;
+  }
+}

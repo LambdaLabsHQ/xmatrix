@@ -21,13 +21,15 @@ export async function requireRegistrationAdmission(tx: DatabaseTransaction, inpu
   requested: RegistrationResourceLimits; fence?: RegistrationAdmissionFence;
   phase?: "admission" | "continuation";
   /** `none` checks the same rules without holding the Channel, member or
-   * access rows, for a caller that starts and changes nothing. */
-  lock?: "hold" | "none";
+   * access rows, for a caller that starts and changes nothing. A resume
+   * serializes on the Instance advisory lock and only shares the Channel.
+   * This changes no grant checks or registration admission phase. */
+  lock?: "hold" | "none" | "resume";
 }) {
   const key = parseSpaceAgentRegistrationKey(input.key);
   const hold = input.lock !== "none";
   await requireChannelCapability(tx, { capability: !hold ? "runtime_check"
-    : input.phase === "continuation" ? "runtime_continue" : "runtime_new_work",
+    : input.phase === "continuation" || input.lock === "resume" ? "runtime_continue" : "runtime_new_work",
     channelId: input.channelId, spaceId: key.spaceId, principal: { kind: "user", id: input.actorUserId },
     error: failure => new RegistrationAccessError(failure.code, failure.status),
   });

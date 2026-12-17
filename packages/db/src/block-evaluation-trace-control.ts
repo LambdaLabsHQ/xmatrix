@@ -13,10 +13,10 @@ import {
   requireChannelCapability,
   type ChannelPrincipal,
 } from "./channel-capability-policy.js";
-import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import type { PostgresMessagePlacement } from "./message-control.js";
-import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import { writeWithCommitCheck } from "./transaction-recovery.js";
 
 const MAX_STORED_TURNS_PER_EVALUATION = 64;
 const MAX_LIST_TRACES = 500;
@@ -182,6 +182,15 @@ export function settleEvaluationTraceTurns(
   });
 }
 
+// A single row version proves the atomic write, including any stale traces
+// settled with it. A different writer can reuse the key but not our version.
+function traceReceipt(row: StoredBlockEvaluationTraceRow): DatabaseQuery {
+  return { name: "block_evaluation_trace_confirm_v1", text: `SELECT TRUE AS confirmed
+    FROM data.block_evaluation_traces
+    WHERE space_id=$1 AND channel_id=$2 AND evaluation_id=$3 AND xmin::text=$4`,
+  values: [row.space_id, row.channel_id, row.evaluation_id, row.written_version], maxRows: 1 };
+}
+
 async function settleRunningTracesInTx(
   transaction: DatabaseTransaction,
   input: {
@@ -190,6 +199,7 @@ async function settleRunningTracesInTx(
     readonly actorInstanceId: string;
     readonly excludeEvaluationId?: string;
   },
+  confirmWith?: (query: DatabaseQuery) => void,
 ): Promise<BlockEvaluationTraceRecord[]> {
   const openRows = await transaction.query<StoredBlockEvaluationTraceRow>({
     name: input.excludeEvaluationId
@@ -234,7 +244,7 @@ async function settleRunningTracesInTx(
                     added_lines = $7,
                     removed_lines = $8
               WHERE space_id = $1 AND channel_id = $2 AND evaluation_id = $3
-          RETURNING space_id, channel_id, evaluation_id, subject_block_id,
+          RETURNING xmin::text AS written_version, space_id, channel_id, evaluation_id, subject_block_id,
                     actor_instance_id, actor_name, status, turns_json,
                     total_duration_ms, action_count, added_lines, removed_lines,
                     created_at, updated_at`,
@@ -250,7 +260,10 @@ async function settleRunningTracesInTx(
       ],
       maxRows: 1,
     });
-    if (updated[0]) settled.push(rowToRecord(updated[0]));
+    if (updated[0]) {
+      confirmWith?.(traceReceipt(updated[0]));
+      settled.push(rowToRecord(updated[0]));
+    }
   }
   return settled;
 }
@@ -258,6 +271,7 @@ async function settleRunningTracesInTx(
 export async function upsertBlockEvaluationTraceInTx(
   transaction: DatabaseTransaction,
   input: UpsertBlockEvaluationTraceInput,
+  confirmWith?: (query: DatabaseQuery) => void,
 ): Promise<UpsertBlockEvaluationTraceResult> {
   await requireChannelCapability(transaction, {
     spaceId: input.spaceId,
@@ -334,7 +348,7 @@ export async function upsertBlockEvaluationTraceInTx(
              added_lines = EXCLUDED.added_lines,
              removed_lines = EXCLUDED.removed_lines,
              updated_at = GREATEST(data.block_evaluation_traces.created_at, EXCLUDED.updated_at)
-           RETURNING space_id, channel_id, evaluation_id, subject_block_id,
+           RETURNING xmin::text AS written_version, space_id, channel_id, evaluation_id, subject_block_id,
                      actor_instance_id, actor_name, status, turns_json,
                      total_duration_ms, action_count, added_lines, removed_lines,
                      created_at, updated_at`,
@@ -357,6 +371,7 @@ export async function upsertBlockEvaluationTraceInTx(
     maxRows: 1,
   });
 
+  confirmWith?.(traceReceipt(rows[0]!));
   return {
     trace: rowToRecord(rows[0]!),
     settledStale,
@@ -369,27 +384,27 @@ export class PostgresBlockEvaluationTraceRepository {
   upsert(input: UpsertBlockEvaluationTraceInput): Promise<UpsertBlockEvaluationTraceResult> {
     // XMATRIX-HUB-G0: database-only Monoid upsert with no external side effects;
     // a 55P03 lock timeout or pre-COMMIT loss aborts cleanly and replays once on a fresh session.
-    return retryTransactionBeforeCommit(
+    return writeWithCommitCheck(
       this.database,
       {
         requestId: input.requestId,
         operation: "block_evaluation_trace.upsert",
         ...(input.placement ? { placement: input.placement } : {}),
       },
-      (tx) => upsertBlockEvaluationTraceInTx(tx, input),
+      (tx, confirmWith) => upsertBlockEvaluationTraceInTx(tx, input, confirmWith),
     );
   }
 
   settleRunningForInstance(input: SettleRunningBlockEvaluationTracesInput): Promise<BlockEvaluationTraceRecord[]> {
     // XMATRIX-HUB-G0: database-only settle with no external side effects; replay once on 55P03/pre-COMMIT loss.
-    return retryTransactionBeforeCommit(
+    return writeWithCommitCheck(
       this.database,
       {
         requestId: input.requestId,
         operation: "block_evaluation_trace.settle_running",
         ...(input.placement ? { placement: input.placement } : {}),
       },
-      async (tx) => {
+      async (tx, confirmWith) => {
         await requireChannelCapability(tx, {
           spaceId: input.spaceId,
           channelId: input.channelId,
@@ -402,7 +417,7 @@ export class PostgresBlockEvaluationTraceRepository {
           channelId: input.channelId,
           actorInstanceId: input.actorInstanceId,
           excludeEvaluationId: input.excludeEvaluationId,
-        });
+        }, confirmWith);
       },
     );
   }
