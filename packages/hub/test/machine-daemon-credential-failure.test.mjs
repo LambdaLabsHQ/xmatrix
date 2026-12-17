@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Hono } from "hono";
+import { Pool } from "pg";
+import { DatabaseCircuitOpenError } from "@xmatrix/db";
+import { HUB_ROUTES } from "@xmatrix/protocol";
+import { registerMachineExecutionRoutes } from "../src/index-routes-machine-executions.ts";
 import { SignJWT } from "jose";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { signMachineDaemonCredential, verifyMachineDaemonCredential } from "../src/connections/machine-daemon/auth.ts";
@@ -86,4 +91,34 @@ test("an expired daemon credential reports how long ago it expired (XMATRIX-HUB-
       machine_credential_expired_for_s: forged } }).some(line => line.includes("expired for")));
   }
   assert.doesNotMatch(JSON.stringify(event), /PRIVATE_SENTINEL|eyJ/u);
+});
+
+// A socket verifies the credential directly. Exercise HTTP too, where a
+// failed account lookup used to turn into a permanent credential rejection.
+test("daemon HTTP keeps a revocation outage retryable and refuses an expired or revoked principal", async t => {
+  const app = new Hono();
+  registerMachineExecutionRoutes(app);
+  const settings = { ...env, AUTH_AUTHORITY: "postgres", RELAY_POSTGRES_SHARD_ID: "daemon-check",
+    RELAY_POSTGRES: { connectionString: "postgres://fixture" } };
+  const report = token => app.request(HUB_ROUTES.daemon_execution_report, {
+    method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}",
+  }, settings);
+  const valid = await signMachineDaemonCredential(env, principal);
+  let revoked = true;
+  let outage = true;
+  const checkouts = t.mock.method(Pool.prototype, "connect", async () => {
+    if (outage) throw new DatabaseCircuitOpenError("daemon-check", 4200);
+    return { query: async () => ({ rows: [{ revoked }] }), release() {} };
+  });
+  assert.equal((await report(await credential({ expiration: 1 }))).status, 401);
+  assert.equal(checkouts.mock.callCount(), 0);
+  const unavailable = await report(valid);
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("retry-after"), "5");
+  assert.deepEqual(await unavailable.json(), { error: "Sign-in could not be checked right now. Try again.",
+    code: "auth_verification_unavailable", retryable: true });
+  outage = false;
+  assert.equal((await report(valid)).status, 401, "revocation still wins after recovery");
+  revoked = false;
+  assert.equal((await report(valid)).status, 400, "the same signed credential now reaches report validation");
 });
