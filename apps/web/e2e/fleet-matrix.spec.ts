@@ -78,7 +78,7 @@ test("a cell is edited in place: an installed agent is turned on from its cell",
   await fixtureUnconfirmedAccess(page, "codex");
   await editor.getByRole("switch", { name: "Enabled: Codex" }).click();
   // Its owner reads what full access adds before anything is written; answering it is not a click away from the cell.
-  await page.getByRole("dialog", { name: "Codex: full access on this machine?" }).getByRole("button", { name: "Add with full access" }).click();
+  await page.getByRole("dialog", { name: "Codex: access on this machine" }).getByRole("button", { name: "Add with full access" }).click();
   await expect.poll(() => fixtureRequestBodies(page, "enable-command")).toEqual([
     expect.objectContaining({ action: "create", key: key("codex") })]);
   // The cell is the agent now, and its editor is still the one open.

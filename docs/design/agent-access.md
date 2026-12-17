@@ -89,6 +89,7 @@ typed instead cancels the parked requests, as it does a question.
 | Harness | Request | Card answers | Reply |
 | --- | --- | --- | --- |
 | Claude Code | `can_use_tool` for any tool but AskUserQuestion (asked once `--dangerously-skip-permissions` is gone) | Allow, Deny | `allow` with the input unchanged, or `deny` with a message the model reads |
+| Codex | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval` (and legacy `execCommandApproval` / `applyPatchApproval`) once `sandbox=danger-full-access` and `approvalPolicy=never` are omitted | Allow, Allow for session, Deny | `accept` / `acceptForSession` / `decline` (or `turn` / `session` granted permissions; `cancel` when withdrawn) |
 | ACP agents | `session/request_permission` | the request's own option names | `selected` with that option's id; `cancelled` when the card is withdrawn |
 
 The Agent speaks in its Channel through the `xmatrix` CLI, so one plain
@@ -97,18 +98,18 @@ The Agent speaks in its Channel through the `xmatrix` CLI, so one plain
 and none of the subcommands that run another program or change the machine.
 
 Only harnesses on these backends can be given `ask`
-(`agentAccessModes`); the Hub refuses the mode for any other, and Codex is
-offered full access alone until its approval requests are
-relayed. What a harness does without asking in its own default mode is the
-vendor's: a sandbox that fails a command outright (DeepSeek Harness's
-`workspace-write`) produces no request and so no card. That sandbox also
-refuses the write every `xmatrix` command makes to `~/.config/xmatrix`, so an
-Agent left in it could not answer in its Channel. A harness whose full access
-is an environment setting is therefore offered full access alone, as Codex is.
+(`agentAccessModes`); the Hub refuses the mode for any other. What a harness
+does without asking in its own default mode is the vendor's: a sandbox that
+fails a command outright (DeepSeek Harness's `workspace-write`) produces no
+request and so no card. That sandbox also refuses the write every `xmatrix`
+command makes to `~/.config/xmatrix`, so an Agent left in it could not answer
+in its Channel. A harness whose full access is an environment setting is
+therefore offered full access alone.
 
-An `ask` launch is routed only to a daemon that advertises
-`registration_access_ask_v1`. An earlier daemon answers every request with
-allow, so the launch waits for the machine to update instead of running with
-more than its owner confirmed. The owner changes the mode from the Agent's
-page or with `xmatrix agent access <harness> <full|ask>`; it applies to the
-harness's next Runs on that machine.
+An `ask` launch is routed only to a daemon that advertises the matching ask
+capability (`registration_access_ask_v1` for Claude Code and ACP harnesses,
+`registration_access_ask_codex_v1` for Codex). An earlier daemon answers every
+request with allow (or lacks Codex approval relaying), so the launch waits for
+the machine to update instead of running with more than its owner confirmed.
+The owner changes the mode from the Agent's page or with `xmatrix agent access
+<harness> <full|ask>`; it applies to the harness's next Runs on that machine.

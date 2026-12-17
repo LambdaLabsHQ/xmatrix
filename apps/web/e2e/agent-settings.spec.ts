@@ -133,9 +133,12 @@ test("an Agent's page lists exactly what its launch adds, and its owner confirms
     for (const [index, value] of written.entries()) await expect(lines.nth(index), location.key.harness).toContainText(value);
     await page.screenshot({ path: test.info().outputPath(`agent-access-${location.key.harness}.png`) });
   }
-  // Codex was shown last. Its owner confirms what they just read.
+  // Codex was shown last. Its owner confirms what they just read (Full access is preselected, Ask first is available).
   await page.getByTestId("agent-access").getByRole("button", { name: "Review and confirm" }).click();
-  await page.getByRole("dialog", { name: "Codex: full access on this machine?" }).getByRole("button", { name: "Confirm with full access" }).click();
+  const codexDialog = page.getByRole("dialog", { name: "Codex: access on this machine" });
+  await expect(codexDialog.getByRole("radio", { name: /Full access/i })).toBeChecked();
+  await expect(codexDialog.getByRole("radio", { name: /Ask first/i })).toBeVisible();
+  await codexDialog.getByRole("button", { name: "Confirm with full access" }).click();
   await expect.poll(() => fixtureRequestBodies(page, "environment-command")).toEqual([expect.objectContaining({
     expectedVersion: 5, environment: { ...environment, launch: { ...launch, access: "full" } } })]);
 });

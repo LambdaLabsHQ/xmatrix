@@ -106,7 +106,12 @@ test('a launch adds exactly the access grant of its confirmed mode', () => {
   const grok = fields('grok');
   assert.deepEqual(grok.access.args, ['--always-approve']);
   assert.equal(grok.runtimeArgs, undefined);
-  assert.deepEqual(fields('codex').access.session, { sandbox: 'danger-full-access', approvalPolicy: 'never' });
+  assert.deepEqual(fields('codex').access, {
+    mode: 'full', args: [], env: {}, session: { sandbox: 'danger-full-access', approvalPolicy: 'never' }, approvesRequests: true,
+  });
+  assert.deepEqual(fields('codex', { runtime: 'codex', runtimeArgs: [], backend: 'codex-app', access: 'ask' }).access, {
+    mode: 'ask', args: [], env: {}, session: {}, approvesRequests: false,
+  });
   assert.deepEqual(fields('deepseek').access.env, { DSH_PERMISSION_MODE: 'danger-full-access' });
 });
 
@@ -170,14 +175,12 @@ test('prepare reads normalized launchConditions.machine name before opening regi
   }
 });
 
-test('prepare reuses sessions across launchSettings and workspace, and checks pwd inside commit', async () => {
+async function createLaunchPrepMocks({ key, body, models = [], launch, onDirectoryQuery }) {
   const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
   const { recordingDatabase } = await import('./recording-database.fixture.mjs');
   const { registeredRunRows } = await import('./registered-run.fixture.mjs');
   const { digestCanonicalCloneCborV1 } = await import('@xmatrix/protocol');
-  const body = '@claude pwd:/wrong/dir';
   const bodyHash = await digestCanonicalCloneCborV1(body);
-  const key = { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: 'claude' };
   const stagedRow = {
     run_id: 'channel-1:i1:r1',
     instance_id: 'channel-1:i1',
@@ -187,11 +190,11 @@ test('prepare reuses sessions across launchSettings and workspace, and checks pw
     authorization_digest: 'a'.repeat(64),
     request_digest: 'req',
     state: 'preparing',
-    display_name: 'Claude',
+    display_name: key.harness,
   };
   const database = recordingDatabase((query) => {
     if (query.name === 'registration_admission_access_v1' || query.name === 'registration_admission_access_check_v1') {
-      const resources = { workspaces: ['ws-1'], models: ['claude-sonnet-5'], capabilities: [] };
+      const resources = { workspaces: ['ws-1'], models, capabilities: [] };
       return [{
         space_id: key.spaceId, owner_user_id: key.ownerUserId, machine_id: key.machineId, harness: key.harness,
         grant_state: 'active', grant_revision: 1, grant_execution_revision: 1, grant_limits: resources,
@@ -210,7 +213,7 @@ test('prepare reuses sessions across launchSettings and workspace, and checks pw
       }];
     }
     if (query.name === 'registration_launch_configuration_v1') {
-      return [{ display_name: 'Claude', configuration_json: { workspaceReferences: ['ws-1'] } }];
+      return [{ display_name: key.harness, configuration_json: { workspaceReferences: ['ws-1'] } }];
     }
     if (query.name === 'natural_key_counter_bump_instance_v1') return [{ last_value: 1 }];
     if (query.name === 'registration_launch_stage_v2') return [{ ...stagedRow, request_digest: query.values[2] }];
@@ -224,29 +227,36 @@ test('prepare reuses sessions across launchSettings and workspace, and checks pw
         version: 7,
         declaration_json: {
           schemaVersion: 1, enabled: true, description: '', availability: 'unattended',
-          models: ['claude-sonnet-5'], capabilities: [],
-          launch: { runtime: 'claude', runtimeArgs: [], access: 'full' },
+          models, capabilities: [], launch,
         },
       }];
     }
     if (query.name === 'registration_allocation_reserve_v1') {
       return [{
         allocation_id: 'alloc-1', run_id: stagedRow.run_id, generation: 1, state: 'reserved',
-        runtime_model: 'claude-sonnet-5', environment_version: 7,
-      }];
-    }
-    if (query.name === 'registration_launch_workspace_v8') {
-      return [{
-        canonical_cwd: '/actual/workspace', metadata_json: { displayName: 'Repo' },
-        hostname: 'workstation', reconnect_wait_until: null,
+        runtime_model: models[0] ?? null, environment_version: 7,
       }];
     }
     if (query.name === 'registration_allocation_abort_fence_v1') return [{ run_id: stagedRow.run_id }];
-    return [];
+    return onDirectoryQuery(query);
   });
   const launches = new PostgresRegistrationLaunchRepository(
-    database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 },
+    database, directory, { spaceId: key.spaceId, shardId: 'shard-0', placementEpoch: 1 },
   );
+  return { database, directory, launches };
+}
+
+test('prepare reuses sessions across launchSettings and workspace, and checks pwd inside commit', async () => {
+  const body = '@claude pwd:/wrong/dir';
+  const key = { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: 'claude' };
+  const { database, directory, launches } = await createLaunchPrepMocks({
+    key, body, models: ['claude-sonnet-5'],
+    launch: { runtime: 'claude', runtimeArgs: [], access: 'full' },
+    onDirectoryQuery: (query) => (query.name === 'registration_launch_workspace_v9' ? [{
+      canonical_cwd: '/actual/workspace', metadata_json: { displayName: 'Repo' },
+      hostname: 'workstation', reconnect_wait_until: null,
+    }] : []),
+  });
   await assert.rejects(
     () => launches.prepare({
       commandId: 'cmd-pwd-check',
@@ -322,4 +332,43 @@ test('dispatchFromMessage skips recoverFromMessage unless registration_launch_pr
     'registration.launch.recover',
   ]);
   assert.equal(database.calls.filter(c => c.context).every(c => c.context.statement === 'single_read'), true);
+});
+
+test('prepare requires the Codex ask capability for Codex ask launches and generic ask capability for Claude', async () => {
+  const cases = [
+    { harness: 'codex', runtime: 'codex', backend: 'codex-app', access: 'ask', expectedCapability: 'registration_access_ask_codex_v1' },
+    { harness: 'claude', runtime: 'claude', backend: 'claude-print', access: 'ask', expectedCapability: 'registration_access_ask_v1' },
+    { harness: 'codex', runtime: 'codex', backend: 'codex-app', access: 'full', expectedCapability: null },
+  ];
+  for (const tc of cases) {
+    const body = `@${tc.harness} run`;
+    let capturedAskCapability = 'UNSET';
+    const key = { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: tc.harness };
+    const { launches } = await createLaunchPrepMocks({
+      key, body,
+      launch: { runtime: tc.runtime, runtimeArgs: [], backend: tc.backend, access: tc.access },
+      onDirectoryQuery: (query) => {
+        if (query.name === 'registration_launch_workspace_v9') { capturedAskCapability = query.values[8]; return []; }
+        if (query.name === 'registration_route_refusal_workspace_v2') return [{ hostname: 'workstation' }];
+        if (query.name === 'registration_route_refusal_daemon_v1') return [{ online: '1', known: '1' }];
+        return [];
+      },
+    });
+    await assert.rejects(
+      () => launches.prepare({
+        commandId: `cmd-${tc.harness}-${tc.access}`,
+        actorUserId: 'user-1',
+        channelId: 'channel-1',
+        sourceMessageId: 'msg-1',
+        selectionIndex: 0,
+        body,
+        key,
+        workspaceReference: 'ws-1',
+        useRuntimeDefaultModel: true,
+        requirements: { harness: tc.harness, unattended: false, requiredCapabilities: [] },
+      }),
+      error => error.code === 'registration_workspace_or_daemon_unavailable',
+    );
+    assert.equal(capturedAskCapability, tc.expectedCapability, `${tc.harness}/${tc.access}`);
+  }
 });

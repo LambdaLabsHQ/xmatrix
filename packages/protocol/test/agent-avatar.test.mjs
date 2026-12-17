@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  agentAccessGrant,
   agentAccessModes,
   agentAvatarUrlFromMetadata,
   agentLaunchExecutable,
   agentPresetById,
   agentPresetForLauncher,
   normalizeAgentPresetRuntime,
+  REGISTRATION_ACCESS_ASK_CAPABILITY,
+  REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY,
+  registrationAccessAskCapability,
 } from "../dist/index.js";
 
 test("cursor preset keeps the Cursor vendor icon", () => {
@@ -143,10 +147,28 @@ test("agentPresetForLauncher never resolves the custom preset", () => {
 });
 
 test("a harness whose sandbox xMatrix cannot ask through is offered full access alone", () => {
-  // Claude Code and an ordinary ACP harness send permission requests the bridge can show as cards.
+  // Claude Code, Codex, and ordinary ACP harnesses send permission requests the bridge can show as cards.
   assert.deepEqual(agentAccessModes(agentPresetById("claude")), ["full", "ask"]);
+  assert.deepEqual(agentAccessModes(agentPresetById("codex")), ["full", "ask"]);
   assert.deepEqual(agentAccessModes(agentPresetById("opencode")), ["full", "ask"]);
   // DeepSeek Harness's own sandbox fails a refused write outright, including the one every xmatrix command makes.
   assert.deepEqual(agentAccessModes(agentPresetById("deepseek")), ["full"]);
-  assert.deepEqual(agentAccessModes(agentPresetById("codex")), ["full"]);
+  // Codex full access approves requests and injects sandbox/approvalPolicy; ask omits both.
+  assert.deepEqual(agentAccessGrant(agentPresetById("codex"), "full"), {
+    mode: "full",
+    args: [],
+    env: {},
+    session: { sandbox: "danger-full-access", approvalPolicy: "never" },
+    approvesRequests: true,
+  });
+  assert.deepEqual(agentAccessGrant(agentPresetById("codex"), "ask"), {
+    mode: "ask",
+    args: [],
+    env: {},
+    session: {},
+    approvesRequests: false,
+  });
+  assert.equal(registrationAccessAskCapability("codex-app"), REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY);
+  assert.equal(registrationAccessAskCapability("claude-print"), REGISTRATION_ACCESS_ASK_CAPABILITY);
+  assert.equal(registrationAccessAskCapability("acp"), REGISTRATION_ACCESS_ASK_CAPABILITY);
 });
