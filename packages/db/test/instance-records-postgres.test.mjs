@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { PostgresChannelCatalogRepository, PostgresRuntimeRepository, PostgresSpaceControlRepository } from "../dist/index.js";
 import { loadChannelInstanceRecords } from "../dist/channel-agent-presence.js";
 import { boundedPostgresTransaction, integration } from "./postgres-database.fixture.mjs";
+import { recoveringSpaceControl } from "./response-fault-postgres.fixture.mjs";
 import { spaceSecretFixture } from "./space-secret-postgres.fixture.mjs";
 
 /**
@@ -53,6 +54,30 @@ async function addInstances(f) {
     },
   };
 }
+
+integration("visible presence retries the entire fenced snapshot on a fresh connection (HUB-HN)", async () => {
+  const f = await spaceSecretFixture();
+  const added = await addInstances(f);
+  try {
+    const fault = { matches: /WITH visible AS MATERIALIZED/u, remaining: 1,
+      error: Object.assign(new Error("lost"), { code: "08006" }), checkouts: [] };
+    const { spaces, clients } = recoveringSpaceControl(() => fault);
+    const read = id => spaces.listLiveAgentPresence({ requestId: randomUUID(), spaceId: f.ids.space,
+      principal: { kind: "user", id } });
+    const visible = await read(f.ids.owner);
+    assert.deepEqual(Object.keys(visible.get(f.ids.channel)).sort(),
+      [f.ids.instance, added.sleeping.instanceId, added.launching.instanceId].sort());
+    const reads = clients.filter(c => c.queries.some(sql => fault.matches.test(sql)));
+    assert.equal(reads.length, 2);
+    assert.ok(reads.every(c => c.ended && c.queries.some(sql => fault.matches.test(sql) &&
+      sql.includes("control.space_placement") && sql.includes("FOR SHARE"))));
+    assert.ok(clients.every(c => !c.queries.some(sql => /^(BEGIN|COMMIT)/u.test(sql))));
+    assert.equal((await read(randomUUID())).size, 0);
+  } finally {
+    await added.remove();
+    await f.close();
+  }
+});
 
 /** The fixture Instance's record, as an exact Channel read answers it. */
 function fixtureInstanceRecord(f) {

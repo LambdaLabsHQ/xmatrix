@@ -11,7 +11,7 @@ import { reconcileChannelAbout } from "./channel-about";
 import { dispatchProductMessagePostCommit } from "./product-message-post-commit";
 import { reconcileRegistrationPreparationCancellations } from "@xmatrix/db";
 import { TERMINAL_RUN_STATUS_SQL } from "@xmatrix/protocol";
-import { PostgresChannelSpaceDirectory, type AuthorityDatabase,
+import { PostgresChannelSpaceDirectory, retryTransactionBeforeCommit, type AuthorityDatabase,
   CHANNEL_ABOUT_CHANNELS_WITH_WORK_SQL, CHANNEL_ABOUT_DUE_SQL,
   FIRST_MESSAGE_SUMMON_DUE_AT_SQL, FIRST_MESSAGE_SUMMON_PENDING_SQL,
   NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL } from "@xmatrix/db";
@@ -41,7 +41,7 @@ export interface CoordinatorPassPlan {
 export async function reconcileRunlessLaunches(database: AuthorityDatabase, shardId: string, channelId: string): Promise<void> {
   // A launch whose Run no longer exists can never be claimed or spawned. Settle
   // it as failed so it neither lingers as pending nor is mistaken for work.
-  await database.transaction({ requestId: `runless-launch:${shardId}`,
+  await retryTransactionBeforeCommit(database, { requestId: `runless-launch:${shardId}`,
     operation: "launch.coordinator.runless" }, (tx) => tx.query({
       name: "agent_launch_coordinator_runless_v2", text: `WITH runless AS MATERIALIZED (
           SELECT launch.launch_id FROM data.agent_launches launch
@@ -62,7 +62,7 @@ export async function reconcileRunlessLaunches(database: AuthorityDatabase, shar
 export async function reconcileEndedRunLaunches(database: AuthorityDatabase, shardId: string, channelId: string): Promise<void> {
   // A Run can end before its Instance ever connects (a wrapper that fails at
   // startup). Its Launch would then stay spawned for good. Settle it.
-  await database.transaction({ requestId: `ended-run-launch:${shardId}`,
+  await retryTransactionBeforeCommit(database, { requestId: `ended-run-launch:${shardId}`,
     operation: "launch.coordinator.ended-run" }, (tx) => tx.query({
       name: "agent_launch_coordinator_ended_run_v2", text: `WITH ended AS MATERIALIZED (
           SELECT launch.launch_id FROM data.agent_launches launch
@@ -94,7 +94,7 @@ const attemptAt = (row: string) => `GREATEST(${row}.next_attempt_at, COALESCE(${
 export async function channelsWithWork(database: AuthorityDatabase, shardId: string,
   afterChannelId: string, limit: number): Promise<string[]> {
   return database.transaction({ requestId: `agent-launch:channels-with-work:${shardId}`,
-    operation: "launch.coordinator.channels-with-work" }, async (tx) =>
+    operation: "launch.coordinator.channels-with-work", statement: "single_read" }, async (tx) =>
     (await tx.query<{ channel_id: string }>({ name: "agent_launch_channels_with_work_v8", text: `SELECT channel_id FROM (
         SELECT launch.channel_id FROM data.agent_launches launch
           WHERE ${ACTIVE_LAUNCH_SQL} AND ${CLAIMABLE_LAUNCH_SQL.replace("$3", "$1")}
@@ -140,7 +140,7 @@ function dueTime(value: string | Date | null | undefined): number | undefined {
 /** One read of when each kind of this Channel's work is next due, so a pass runs only the steps that have work. */
 export async function nextChannelStepDue(database: AuthorityDatabase, shardId: string, channelId: string): Promise<StepDue> {
   return database.transaction({ requestId: `agent-launch:next-due:${channelId}`,
-    operation: "launch.coordinator.next-due" }, async (tx) => {
+    operation: "launch.coordinator.next-due", statement: "single_read" }, async (tx) => {
     const rows = await tx.query<Record<"launch_due" | "reborn_due" | "report_due" | "preparation_due" | "stop_due"
       | "retry_due" | "quota_due" | "idle_sleep_due" | "summon_due" | "norn_due" | "about_due", string | Date | null>>({
       name: "agent_launch_channel_step_due_v8",

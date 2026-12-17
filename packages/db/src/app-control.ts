@@ -15,6 +15,8 @@ import { commandFields } from "./command-fields.js";
 import { spaceMemberRole } from "./space-members.js";
 import { readsOnly } from "./space-roles.js";
 import { readScopedCommandReplay, storeScopedCommandReplay, COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS } from "./command-replay.js";
+import { DatabaseCommitUnknownError } from "./errors.js";
+import { linkDatabaseFailures } from "./database-failure-evidence.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 
@@ -877,6 +879,33 @@ export class PostgresAppRepository {
     });
   }
 
+  /** Only the database mutation and its receipt run here. Provider calls and notifications stay outside. */
+  private async applyCommand(scopeId: string, commandId: string, commandKind: string, requestDigest: string,
+    at: string, apply: (tx: DatabaseTransaction) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    const replay = { scopeKind: "user", scopeId, commandId, commandKind, requestDigest };
+    const read = (tx: DatabaseTransaction) => readScopedCommandReplay(tx, "app_replay_read_v1", replay, reusedCommand);
+    try {
+      return await retryTransactionBeforeCommit(this.database, { requestId: commandId, operation: commandKind }, async tx => {
+        const prior = await read(tx);
+        if (prior) return { ...prior, reused: true };
+        const result = await apply(tx);
+        await storeScopedCommandReplay(tx, "app_replay_write_v1", { ...replay, result, at, ttlMs: REPLAY_TTL_MS });
+        return result;
+      });
+    } catch (error) {
+      if (!(error instanceof DatabaseCommitUnknownError)) throw error;
+      // Only a matching scope, command kind and request digest can answer a lost COMMIT.
+      try {
+        const prior = await retryTransactionBeforeCommit(this.database, { requestId: commandId,
+          operation: `${commandKind}.reconcile`, statement: "single_read" }, read);
+        if (prior) return { ...prior, reused: true };
+      } catch (readError) {
+        linkDatabaseFailures(error, error, readError);
+      }
+      throw error;
+    }
+  }
+
   async upsert(input: { commandId: string; spaceId: string; actorUserId: string;
     provider: AppProviderPolicy; body: Record<string, unknown>; at: string }) {
     const commandId = text(input.commandId, "commandId", 200);
@@ -887,12 +916,8 @@ export class PostgresAppRepository {
     const body = object(input.body, "body");
     const at = iso(input.at);
     const requestDigest = await digest({ ...input, at: undefined });
-    return this.database.transaction({ requestId: commandId, operation: "app.connection.upsert" },
+    return this.applyCommand(actorUserId, commandId, "app.connection.upsert", requestDigest, at,
       async (tx) => {
-        const replay = { scopeKind: "user", scopeId: actorUserId, commandId,
-          commandKind: "app.connection.upsert", requestDigest };
-        const prior = await readScopedCommandReplay(tx, "app_replay_read_v1", replay, reusedCommand);
-        if (prior) return { ...prior, reused: true };
         await requireSpace(tx, spaceId, actorUserId, true);
         const id = `${spaceId}:${providerId}`;
         const rows = await tx.query<QueryResultRow>({ name: "app_connection_lock_v1", text: `SELECT *
@@ -902,9 +927,7 @@ export class PostgresAppRepository {
           throw new AppControlError("invalid_app_request", 400, "initializeOnly is invalid");
         }
         if (body.initializeOnly === true && current) {
-          const result = { connection: await connection(tx, current), reused: false };
-          await storeScopedCommandReplay(tx, "app_replay_write_v1", { ...replay, result, at, ttlMs: REPLAY_TTL_MS });
-          return result;
+          return { connection: await connection(tx, current), reused: false };
         }
         const status = body.status === undefined ? String(current?.status ?? "configured") : body.status;
         if (status !== "configured" && status !== "disconnected" && status !== "error") {
@@ -969,10 +992,8 @@ export class PostgresAppRepository {
         const updated = await tx.query<QueryResultRow>({ name: "app_connection_updated_v1",
           text: "SELECT * FROM data.app_connector_connections WHERE connection_id=$1 LIMIT 1",
           values: [id], maxRows: 1 });
-        const result = { connection: await connection(tx, updated[0]!), reused: false,
+        return { connection: await connection(tx, updated[0]!), reused: false,
           ...githubInstallationsTouched(providerId, current, updated[0]) };
-        await storeScopedCommandReplay(tx, "app_replay_write_v1", { ...replay, result, at, ttlMs: REPLAY_TTL_MS });
-        return result;
       });
   }
 
@@ -982,19 +1003,13 @@ export class PostgresAppRepository {
     const actor = appPrincipal(input);
     const at = iso(typeof input.at === "string" ? input.at : new Date().toISOString());
     const requestDigest = await digest({ ...input, at: undefined });
-    return this.database.transaction({ requestId: commandId, operation: `app.${kind}` }, async (tx) => {
-      const replay = { scopeKind: "user", scopeId: actor.id, commandId, commandKind: `app.${kind}`, requestDigest };
-      const prior = await readScopedCommandReplay(tx, "app_replay_read_v1", replay, reusedCommand);
-      if (prior) return { ...prior, reused: true };
-      let result: Record<string, unknown>;
-      if (kind === "delete") result = await this.deleteConnection(tx, input, actor);
-      else if (kind === "check") result = await this.checkConnection(tx, input, actor, at);
-      else if (kind === "put-relation") result = await this.putRelation(tx, input, actor, at);
-      else if (kind === "remove-relation") result = await this.removeRelation(tx, input, actor);
-      else if (kind === "record-execution") result = await this.recordExecution(tx, input, actor, at);
-      else result = await this.finalizeExecution(tx, input, actor, at);
-      await storeScopedCommandReplay(tx, "app_replay_write_v1", { ...replay, result, at, ttlMs: REPLAY_TTL_MS });
-      return result;
+    return this.applyCommand(actor.id, commandId, `app.${kind}`, requestDigest, at, async tx => {
+      if (kind === "delete") return this.deleteConnection(tx, input, actor);
+      if (kind === "check") return this.checkConnection(tx, input, actor, at);
+      if (kind === "put-relation") return this.putRelation(tx, input, actor, at);
+      if (kind === "remove-relation") return this.removeRelation(tx, input, actor);
+      if (kind === "record-execution") return this.recordExecution(tx, input, actor, at);
+      return this.finalizeExecution(tx, input, actor, at);
     });
   }
 

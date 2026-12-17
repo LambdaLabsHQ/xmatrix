@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 
 import test from "node:test";
+import { createDiagnosticDatabase } from "./support/error-reports.mjs";
 
 import {
+  channelsWithWork, nextChannelStepDue, reconcileEndedRunLaunches, reconcileRunlessLaunches,
   machineSpawnCommand,
   publishClaimedAgentLaunches,
   reconnectWaitUntil,
@@ -11,6 +13,30 @@ import {
   dispatchPreparedAgentLaunches,
 } from "../src/postgres-agent-launch-publish.ts";
 import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
+
+test("coordinator reads retry as single statements and cleanup writes only replay before COMMIT", async () => {
+  for (const run of [channelsWithWork, nextChannelStepDue, reconcileEndedRunLaunches, reconcileRunlessLaunches]) {
+    const read = run === channelsWithWork || run === nextChannelStepDue;
+    const clients = [];
+    const db = createDiagnosticDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+      clientFactory() {
+        const queries = [];
+        clients.push(queries);
+        return { connect: async () => {}, end: async () => {}, async query(input) {
+          queries.push(input.text ?? input);
+          if (clients.length === 1 && typeof input === "object") throw Object.assign(new Error("lost"), { code: "08006" });
+          return { rows: [] };
+        } };
+      } });
+    await run(db, "shard-0", "channel", 10);
+    assert.equal(clients.length, 2);
+    if (read) assert.ok(clients.every(queries => queries.length === 1 && queries[0].includes("single_read.")));
+    else {
+      assert.ok(!clients[0].includes("COMMIT"));
+      assert.equal(clients[1].at(-1), "COMMIT");
+    }
+  }
+});
 
 function launch(index, overrides = {}) {
   return {
