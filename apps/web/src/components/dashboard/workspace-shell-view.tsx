@@ -560,13 +560,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   ) => navigateToChannel(channelId, messageId, options?.sequence, undefined, options));
   const { requestChannelNavigation, pendingChannelNavigationId } =
     usePendingChannelNavigation(channels, channelsRef, navigatePendingChannel);
-  useEffect(() => {
-    const id = pendingChannelNavigationId;
-    if (!id || !currentSpaceId || currentSpaceCatalog.spaceId !== currentSpaceId) return;
+  const resolveCachedRow = useStableCallback((id: string) => {
+    if (!currentSpaceId || currentSpaceCatalog.spaceId !== currentSpaceId) return;
     if (channelsRef.current.some((row) => row.id === id)) return;
     if (!cachedCatalogChannels.some((row) => row.id === id && row.spaceId === currentSpaceId)) return;
     void currentSpaceCatalog.resolve([id]).catch(() => undefined);
-  }, [cachedCatalogChannels, channelsRef, currentSpaceCatalog, currentSpaceId, pendingChannelNavigationId]);
+  });
+  // Retry when the authenticated Space becomes available. Replacing the
+  // list or its reader is not a new request to open a missing Channel.
+  useEffect(() => {
+    if (pendingChannelNavigationId && currentSpaceCatalog.spaceId) resolveCachedRow(pendingChannelNavigationId);
+  }, [currentSpaceCatalog.spaceId, pendingChannelNavigationId, resolveCachedRow]);
 
   // Scoped and disk catalog rows are presentation-only until the complete
   // authenticated network catalog arrives. Authority-sensitive state and

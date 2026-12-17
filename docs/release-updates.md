@@ -6,9 +6,11 @@ A cached sidebar row can open once the Hub confirms that Flow, even while
 the full list is loading. A fast reply no longer loses the click to the
 duplicate mouse event check. If the reader clicks during read-ahead, a
 current batch can show the first messages while the full open finishes.
+If a cached Flow is no longer listed, the list refresh leaves it closed
+without repeating the lookup.
 
 Run `channel-visible-performance.spec.ts` against the Web fixture build
-to verify both request orderings and the switch budgets. Web only.
+to verify the request orderings, missing Flow and switch budgets. Web only.
 Recovery is a verified Web beta reverting this change.
 
 ## Unreleased — Download and resume Flow videos in the iOS app
