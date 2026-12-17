@@ -1094,7 +1094,7 @@ pub(crate) fn ended(
     }
 }
 
-/// Remind the Agent at most once per execution reference if a multi-step turn
+/// Remind the Agent at most once per execution reference if a turn
 /// completed with no Channel progress block.
 pub(crate) fn maybe_notify_unmarked_turn(
     relay: &Arc<AgentInstanceConnectionClient>,
@@ -1116,7 +1116,7 @@ pub(crate) fn maybe_notify_unmarked_turn(
     notify(
         relay,
         channel_id,
-        "[Reply] Your turn completed after multi-step tool work with no Channel document block (`⟦doc …⟧`), so nothing reached people in the Channel. Plain text outside `⟦doc <target> …⟧ … ⟦/doc⟧` stays local, and `⟦status⟧` is cursor-only. Send your concrete status or result now inside `⟦doc edit:self final⟧ … ⟦/doc⟧` (or `⟦doc under:#seq final⟧ … ⟦/doc⟧`; if you intentionally stayed silent, do nothing).".into(),
+        "[Reply] Your turn completed with no Channel document block (`⟦doc …⟧`), so nothing reached people in the Channel. Plain text outside `⟦doc <target> …⟧ … ⟦/doc⟧` stays local, and `⟦status⟧` is cursor-only. Send your concrete status or result now inside `⟦doc edit:self final⟧ … ⟦/doc⟧` (or `⟦doc under:#seq final⟧ … ⟦/doc⟧`; if you intentionally stayed silent, do nothing).".into(),
     );
 }
 
