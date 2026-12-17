@@ -589,12 +589,12 @@ export function activeSpaceFence(placement: SpacePlacement | null,
   return { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch };
 }
 
-/** Runs a transaction on the Space's shard, which must not be moving. */
+/** Runs a database-only transaction on the Space's shard, which must not be moving. */
 export async function inActiveSpace<T>(database: AuthorityDatabase,
   input: { requestId: string; operation: string; spaceId: string },
   ErrorType: new (code: string, status: number) => Error,
   callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
-  return database.transaction(await activeSpaceContext(database, input, ErrorType), callback);
+  return retryTransactionBeforeCommit(database, await activeSpaceContext(database, input, ErrorType), callback);
 }
 
 /** Lock-free reads retain READ COMMITTED's per-statement snapshots and placement fences. */
@@ -602,19 +602,20 @@ export async function readInActiveSpace<T>(database: AuthorityDatabase,
   input: { requestId: string; operation: string; spaceId: string; resolvedPlacement?: DatabasePlacementContext },
   ErrorType: new (code: string, status: number) => Error,
   callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
-  const session = database.openSession();
+  const session = typeof database.openSession === "function" ? database.openSession() : undefined;
   try {
     let placement = input.resolvedPlacement;
     if (placement && (placement.spaceId !== input.spaceId || !placement.shardId.trim()
         || !Number.isSafeInteger(placement.placementEpoch) || placement.placementEpoch < 1)) {
       placement = undefined;
     }
+    const target = session ?? database;
     const context = placement
       ? { requestId: input.requestId, operation: input.operation, placement }
-      : await activeSpaceContext(session, input, ErrorType);
-    return await callback(singleReadStatements(session, context));
+      : await activeSpaceContext(target, input, ErrorType);
+    return await callback(singleReadStatements(target, context));
   } finally {
-    await session.close();
+    await session?.close();
   }
 }
 
@@ -888,18 +889,19 @@ export class PostgresPageRepository {
   /** The Space a conversation belongs to, for a principal that may read it. */
   async spaceOfConversation(input: { requestId: string; conversationId: string; principal: PagePrincipal }):
     Promise<{ spaceId: string }> {
-    return this.inConversation(input, "page.conversation.space", async (_tx, spaceId) => ({ spaceId }));
+    return this.readInConversation(input, "page.conversation.space", async (_tx, spaceId) => ({ spaceId }));
   }
 
   /**
    * The pages a conversation is linked to, whole at their heads, for the
    * mirror a Run reads: the most recently linked first, at most 20. Daemons
    * refresh every hosted conversation's mirror every 15 seconds, so this is
-   * one transaction rather than a space lookup, a link list and a read per page.
+   * one session of lock-free single_read statements rather than a space lookup,
+   * a link list and a read per page.
    */
   async conversationPages(input: { requestId: string; conversationId: string; principal: PagePrincipal }):
     Promise<{ spaceId: string; pages: PageDocument[]; readOnlyPageIds: string[] }> {
-    return this.inConversation(input, "page.conversation.pages", async (tx, spaceId, actor) => {
+    return this.readInConversation(input, "page.conversation.pages", async (tx, spaceId, actor) => {
       const tree = new Map((await this.accessibleTree(tx, spaceId, actor)).map((row) => [row.page_id, row]));
       const links = (await linkRows(tx, spaceId, null, input.conversationId)).filter((link) => tree.has(link.page_id));
       // A page someone only looked at is not one the conversation works on: it comes after the pages
@@ -1230,23 +1232,6 @@ export class PostgresPageRepository {
     });
   }
 
-  /** Runs `callback` in the conversation's Space, as a reader who may read the conversation. */
-  private async inConversation<T>(input: { requestId: string; conversationId: string; principal: PagePrincipal },
-    operation: string, callback: (tx: DatabaseTransaction, spaceId: string, actor: Actor) => Promise<T>): Promise<T> {
-    const conversationId = bounded(input.conversationId, "conversationId");
-    const requestId = bounded(input.requestId, "requestId");
-    const route = await new PostgresChannelSpaceDirectory(this.database).resolve(
-      { requestId, operation: "page.conversation.resolve" }, conversationId);
-    if (!route) throw new PageControlError("channel_not_found", 404);
-    return this.inSpace(requestId, operation, route.spaceId, async (tx) => {
-      const actor = await pageActor(tx, route.spaceId, input.principal, false);
-      await requireChannelCapability(tx, { capability: "message_content_read", channelId: conversationId,
-        spaceId: route.spaceId, principal: { kind: "user", id: actor.userId },
-        error: (failure) => new PageControlError(failure.code, failure.status) });
-      return callback(tx, route.spaceId, actor);
-    });
-  }
-
   async tree(input: { requestId: string; spaceId: string; principal: PagePrincipal }):
     Promise<{ pages: PageSummary[] }> {
     const requestId = bounded(input.requestId, "requestId");
@@ -1495,7 +1480,10 @@ export class PostgresPageRepository {
     Promise<{ canEdit: boolean; agentSuggestOnly: boolean; headRevision: number }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.access", spaceId, async (tx) => {
+    const run = input.write && input.principal.kind === "agent" && input.principal.runProof
+      ? this.inSpace.bind(this)
+      : this.readInSpace.bind(this);
+    return run(bounded(input.requestId, "requestId"), "page.access", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, input.write ?? false);
       const row = await this.page(tx, spaceId, actor, pageId, input.write ? "edit" : "read");
       return { canEdit: row.canEdit, agentSuggestOnly: row.agent_suggest_only, headRevision: Number(row.head_revision) };
@@ -2241,7 +2229,7 @@ export class PostgresPageRepository {
     Promise<{ suggestions: PageRevision[] }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.suggestions", spaceId, async (tx) => {
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.suggestions", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const rows = await tx.query<RevisionRow>({
@@ -2284,7 +2272,7 @@ export class PostgresPageRepository {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     const limit = Math.min(Math.max(Math.trunc(input.limit ?? 50), 1), MAX_HISTORY);
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.history", spaceId, async (tx) => {
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.history", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const rows = await tx.query<RevisionRow>({
@@ -2508,7 +2496,7 @@ export class PostgresPageRepository {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     const conversationId = bounded(input.conversationId, "conversationId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.revision-moment", spaceId, async (tx) => {
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.revision-moment", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const rows = await tx.query<QueryResultRow & { message_id: string; timeline_sequence: string | number }>({
@@ -2539,14 +2527,14 @@ export class PostgresPageRepository {
     const spaceId = bounded(input.spaceId, "spaceId");
     const requested = Number.isFinite(input.limit) ? Math.trunc(input.limit!) : RECENT_CHANGES;
     const limit = Math.min(Math.max(requested, 1), MAX_RECENT_CHANGES);
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.recent-changes", spaceId, async (tx) => {
+    const loaded = await this.readInSpace(bounded(input.requestId, "requestId"), "page.recent-changes", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       // A page's updated_at moves with its head, so the newest are the candidates;
       // a rename or move also moves it, which is why a few spare are read.
       const candidates = (await this.accessibleTree(tx, spaceId, actor))
         .sort((a, b) => Date.parse(iso(b.updated_at)) - Date.parse(iso(a.updated_at)))
         .slice(0, limit + RECENT_CHANGE_SPARES);
-      if (candidates.length === 0) return { changes: [] };
+      if (candidates.length === 0) return { candidates, rows: [] as Array<RevisionRow & { page_id: string }> };
       const rows = await tx.query<RevisionRow & { page_id: string }>({
         name: "page_recent_revisions_v1",
         text: `SELECT head.page_id,r.revision,r.kind,r.body,r.authors_json,r.conversation_ids,r.based_on_revision,r.created_at
@@ -2560,28 +2548,30 @@ export class PostgresPageRepository {
         values: [spaceId, candidates.map((row) => row.page_id), candidates.map((row) => String(row.head_revision))],
         maxRows: candidates.length * 2,
       });
-      const byPage = new Map<string, Array<RevisionRow & { page_id: string }>>();
-      for (const row of rows) byPage.set(row.page_id, [...(byPage.get(row.page_id) ?? []), row]);
-      const changes: PageRecentChange[] = [];
-      for (const page of candidates) {
-        const [head, before] = (byPage.get(page.page_id) ?? []).sort((a, b) => Number(b.revision) - Number(a.revision));
-        if (!head) continue;
-        // Edits are stored in the form the editor saves, so revisions compare
-        // as text; only a first revision (a created or migrated page's body as
-        // written) is put in that form. Parsing every page here is seconds of
-        // CPU inside the transaction, which timed out its COMMIT (XMATRIX-HUB-7T).
-        const after = head.body ?? "";
-        const { revision, authors, createdAt } = revisionOf(head);
-        const created = !before && revision === 1;
-        const older = before && (Number(before.revision) === 1 ? canonicalPageMarkdown(before.body ?? "") : before.body ?? "");
-        const { blockId, gist } = older !== undefined ? pageChangeGist(older, after) : { blockId: null, gist: null };
-        const block = blockId ? pageBlocks(after).find((item) => item.id === blockId) : undefined;
-        changes.push({ pageId: page.page_id, title: page.title ?? UNNAMED_PAGE, revision, createdAt, authors, created,
-          block: block ? { id: block.id, title: block.title } : null, gist });
-      }
-      changes.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      return { changes: changes.slice(0, limit) };
+      return { candidates, rows };
     });
+    if (loaded.candidates.length === 0) return { changes: [] };
+    const byPage = new Map<string, Array<RevisionRow & { page_id: string }>>();
+    for (const row of loaded.rows) byPage.set(row.page_id, [...(byPage.get(row.page_id) ?? []), row]);
+    const changes: PageRecentChange[] = [];
+    for (const page of loaded.candidates) {
+      const [head, before] = (byPage.get(page.page_id) ?? []).sort((a, b) => Number(b.revision) - Number(a.revision));
+      if (!head) continue;
+      // Edits are stored in the form the editor saves, so revisions compare
+      // as text; only a first revision (a created or migrated page's body as
+      // written) is put in that form. Computing gists after the session closes
+      // also keeps CPU off the database checkout (XMATRIX-HUB-7T).
+      const after = head.body ?? "";
+      const { revision, authors, createdAt } = revisionOf(head);
+      const created = !before && revision === 1;
+      const older = before && (Number(before.revision) === 1 ? canonicalPageMarkdown(before.body ?? "") : before.body ?? "");
+      const { blockId, gist } = older !== undefined ? pageChangeGist(older, after) : { blockId: null, gist: null };
+      const block = blockId ? pageBlocks(after).find((item) => item.id === blockId) : undefined;
+      changes.push({ pageId: page.page_id, title: page.title ?? UNNAMED_PAGE, revision, createdAt, authors, created,
+        block: block ? { id: block.id, title: block.title } : null, gist });
+    }
+    changes.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    return { changes: changes.slice(0, limit) };
   }
 
   async update(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
@@ -2698,7 +2688,7 @@ export class PostgresPageRepository {
    */
   async exists(input: { requestId: string; spaceId: string; pageId: string }): Promise<boolean> {
     const spaceId = bounded(input.spaceId, "spaceId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.exists", spaceId, async (tx) =>
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.exists", spaceId, async (tx) =>
       (await tx.query({ name: "page_exists_v1", text: "SELECT 1 FROM data.pages WHERE space_id=$1 AND page_id=$2",
         values: [spaceId, bounded(input.pageId, "pageId")], maxRows: 1 })).length === 1);
   }
@@ -3338,7 +3328,7 @@ export class PostgresPageRepository {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     if (input.principal.kind !== "user") throw new PageControlError("page_read_state_human_only", 403);
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.read_state", spaceId, async (tx) => {
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.read_state", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const row = (await tx.query<QueryResultRow & { revision: string }>({
@@ -3464,7 +3454,7 @@ export class PostgresPageRepository {
       conversationIds: string[]; createdAt: string }>;
   }> {
     const spaceId = bounded(input.spaceId, "spaceId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.git.view", spaceId, async (tx) => {
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.git.view", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const readable = await this.accessibleTree(tx, spaceId, actor);
       const rows = readable.length === 0 ? [] : await tx.query<RevisionRow & { page_id: string }>({

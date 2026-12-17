@@ -4,7 +4,7 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import {
-  inActiveSpace, pageActor, pageBody, pagePositionBetween, pageTitle, renamedPageBody, type PageActor, type PagePrincipal,
+  inActiveSpace, pageActor, pageBody, pagePositionBetween, pageTitle, readInActiveSpace, renamedPageBody, type PageActor, type PagePrincipal,
 } from "./page-control.js";
 import type {
   PageAuthor, PageMigration, PageMigrationApplied, PageMigrationDraft,
@@ -117,6 +117,11 @@ export class PostgresPageMigrationRepository {
     if (database.cacheMode !== "disabled") throw new PageMigrationError("cached_authority_forbidden", 500);
   }
 
+  private read<T>(requestId: string, operation: string, spaceId: string,
+    callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    return readInActiveSpace(this.database, { requestId, operation, spaceId }, PageMigrationError, callback);
+  }
+
   private run<T>(requestId: string, operation: string, spaceId: string,
     callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
     return inActiveSpace(this.database, { requestId, operation, spaceId }, PageMigrationError, callback);
@@ -192,7 +197,7 @@ export class PostgresPageMigrationRepository {
   }
 
   async get(input: { requestId: string; spaceId: string; principal: PagePrincipal }): Promise<PageMigration> {
-    return this.run(input.requestId, "page.migration.get", input.spaceId, async (tx) => {
+    return this.read(input.requestId, "page.migration.get", input.spaceId, async (tx) => {
       const actor = await this.admin(tx, input.spaceId, input.principal, false);
       const row = await this.row(tx, input.spaceId);
       const draft = row?.plan_json.draft;
