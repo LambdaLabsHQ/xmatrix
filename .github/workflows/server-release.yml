@@ -955,9 +955,32 @@ jobs:
       - name: Verify HTTP redirects to HTTPS
         run: node scripts/https-postdeploy-smoke.mjs "$XMATRIX_APP_ORIGIN" "$XMATRIX_HUB_ORIGIN"
 
+  server_beta_web_performance:
+    name: ${{ inputs.target == 'server-beta' && contains(format(',{0},', inputs.release_scope), ',web,') && 'Gate beta Web channel loading baseline' || 'inactive-server-beta-web-performance' }}
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.target == 'server-beta' && contains(format(',{0},', inputs.release_scope), ',web,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Gate beta Web on channel loading visibility baseline
+        uses: ./.github/actions/web-channel-performance-gate
+
   server-beta:
     name: ${{ inputs.target == 'server-beta' && format('Deploy server beta ({0})', inputs.release_scope) || 'inactive-server-beta' }}
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.target == 'server-beta'
+    needs: [server_beta_web_performance]
+    if: >-
+      always() &&
+      !cancelled() &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      inputs.target == 'server-beta' &&
+      (!contains(format(',{0},', inputs.release_scope), ',web,') || needs.server_beta_web_performance.result == 'success')
     environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 25

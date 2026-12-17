@@ -211,6 +211,45 @@ jobs:
       - name: Build and test iOS on the exact release revision
         uses: ./.github/actions/ios-simulator-test
 
+  # Beta Web skips the full functional browser matrix (which gates stable),
+  # but still requires the isolated channel-loading visibility baseline on the
+  # exact release commit before tagging or deploying. Stable Web already runs
+  # `web (performance)` inside `ci`.
+  web_channel_perf:
+    name: web-channel-perf
+    needs: plan
+    if: needs.plan.outputs.channel == 'beta' && contains(format(',{0},', needs.plan.outputs.scope), ',web,')
+    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["xmatrix-release-test"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+      - name: Disable stale sparse checkout
+        shell: bash
+        run: git sparse-checkout disable || true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Select the verified release revision
+        shell: bash
+        env:
+          CI_RELEASE_REF: ${{ needs.plan.outputs.deploy_sha }}
+          CI_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/release-commit.mjs verify-release "$CI_RELEASE_REF" "$CI_SOURCE_SHA"
+          git checkout --detach "$CI_RELEASE_REF"
+      - name: Gate beta Web on channel loading visibility baseline
+        uses: ./.github/actions/web-channel-performance-gate
+        with:
+          setup-node: "false"
+
   # Code scanning is not a train gate: CodeQL files alerts and never decided
   # whether a train shipped, yet every train waited about three minutes for
   # it. It runs from its own workflow on each push to beta and on a daily
@@ -242,12 +281,14 @@ jobs:
   # ci.yml fails its own aggregate unless each selected partition passed, so
   # the deployment workflows check this job instead of CI's job layout.
   gates:
-    needs: [plan, ci, ios]
+    needs: [plan, ci, ios, web_channel_perf]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.scope != '' &&
       (needs.ci.result == 'success' || (needs.plan.outputs.gates_reused == 'true' && needs.ci.result == 'skipped')) &&
       (contains(format(',{0},', needs.plan.outputs.scope), ',ios,') == (needs.ios.result == 'success')) &&
-      (needs.ios.result == 'success' || needs.ios.result == 'skipped')
+      (needs.ios.result == 'success' || needs.ios.result == 'skipped') &&
+      ((needs.plan.outputs.channel == 'beta' && contains(format(',{0},', needs.plan.outputs.scope), ',web,')) == (needs.web_channel_perf.result == 'success')) &&
+      (needs.web_channel_perf.result == 'success' || needs.web_channel_perf.result == 'skipped')
     runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["xmatrix-ci-offload"]') || 'ubuntu-24.04' }}
     steps:
       - name: Record the passed ${{ needs.plan.outputs.scope }} gates

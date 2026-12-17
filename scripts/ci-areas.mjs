@@ -65,6 +65,7 @@ const androidJavaActionPaths = [".github/actions/setup-android-java"];
 const linuxCommonActionPaths = [".github/actions/clear-linux-proxy"];
 const webWorkflowPaths = [
   ".github/workflows/server-release.yml",
+  ".github/actions/web-channel-performance-gate",
   ".github/actions/web-check-cache-restore",
   ".github/actions/web-check-cache-save",
 ];

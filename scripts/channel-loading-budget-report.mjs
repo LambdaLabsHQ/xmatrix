@@ -45,13 +45,15 @@ export function loadingBudgetQueries(hours) {
   return {
     startup: `SELECT blob4 AS cache,
       count() AS samples,
-      quantileExactWeighted(0.5)(double5, _sample_interval) AS list_p50,
-      quantileExactWeighted(0.95)(double5, _sample_interval) AS list_p95,
-      quantileExactWeighted(0.5)(double6, _sample_interval) AS messages_p50,
-      quantileExactWeighted(0.95)(double6, _sample_interval) AS messages_p95,
-      quantileExactWeighted(0.5)(if(double8 >= 0, double8, NULL), _sample_interval) AS visible_p50,
-      quantileExactWeighted(0.95)(if(double8 >= 0, double8, NULL), _sample_interval) AS visible_p95,
+      quantileExactWeighted(0.5)(double5, if(double5 >= 0, _sample_interval, 0)) AS list_p50,
+      quantileExactWeighted(0.95)(double5, if(double5 >= 0, _sample_interval, 0)) AS list_p95,
+      quantileExactWeighted(0.5)(double6, if(double6 >= 0, _sample_interval, 0)) AS messages_p50,
+      quantileExactWeighted(0.95)(double6, if(double6 >= 0, _sample_interval, 0)) AS messages_p95,
+      quantileExactWeighted(0.5)(double8, if(double8 >= 0, _sample_interval, 0)) AS visible_p50,
+      quantileExactWeighted(0.95)(double8, if(double8 >= 0, _sample_interval, 0)) AS visible_p95,
+      sum(if(double5 >= 0, _sample_interval, 0)) AS with_list,
       sum(if(double6 >= 0, _sample_interval, 0)) AS with_messages,
+      sum(if(double8 >= 0, _sample_interval, 0)) AS with_visible,
       sum(if(double6 >= 0 AND double8 < 0, _sample_interval, 0)) AS missing_visible
       FROM ${STARTUP_DATASET}
       WHERE blob1 = 'startup' AND blob3 = 'startup_timing' AND ${since}
@@ -72,6 +74,15 @@ function finiteNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function stageMetric(row, metricKey, countKey) {
+  if (row[countKey] !== undefined) {
+    const count = finiteNumber(row[countKey]) ?? 0;
+    if (count <= 0) return null;
+  }
+  const value = finiteNumber(row[metricKey]);
+  return value !== null && value >= 0 ? value : null;
+}
+
 /** Evaluates startup & hot-operation measurements against `LOADING_PERFORMANCE_BUDGETS`. */
 export function assessLoadingReport({ startup, operations }, budgets = LOADING_PERFORMANCE_BUDGETS) {
   const failures = [];
@@ -83,9 +94,9 @@ export function assessLoadingReport({ startup, operations }, budgets = LOADING_P
     const row = startupByCache.get(cache);
     const samples = finiteNumber(row?.samples) ?? 0;
     if (!row || samples < budgets.minSamples) continue;
-    const listP95 = finiteNumber(row.list_p95);
-    const messagesP95 = finiteNumber(row.messages_p95);
-    const visibleP95 = finiteNumber(row.visible_p95);
+    const listP95 = stageMetric(row, "list_p95", "with_list");
+    const messagesP95 = stageMetric(row, "messages_p95", "with_messages");
+    const visibleP95 = stageMetric(row, "visible_p95", "with_visible");
     if (listP95 !== null && listP95 > thresholds.list) {
       failures.push(`${cache} startup list p95 is ${listP95.toFixed(0)} ms (budget ${thresholds.list} ms, n=${samples})`);
     }
@@ -132,7 +143,14 @@ async function analyticsSql(account, token, sql, fetchImpl) {
     `https://api.cloudflare.com/client/v4/accounts/${account}/analytics_engine/sql`,
     { method: "POST", headers: { authorization: `Bearer ${token}` }, body: sql },
   );
-  if (!response.ok) throw new Error(`Analytics Engine answered ${response.status}`);
+  if (!response.ok) {
+    const detail = (await response.text()).trim().replace(/\s+/gu, " ").slice(0, 300);
+    throw new Error(
+      detail
+        ? `Analytics Engine answered ${response.status}: ${detail}`
+        : `Analytics Engine answered ${response.status}`,
+    );
+  }
   return (await response.json()).data ?? [];
 }
 
@@ -155,8 +173,11 @@ export function formatLoadingBudgetReport(report) {
       const withMessages = Number(row.with_messages ?? 0);
       const missingVisible = Number(row.missing_visible ?? 0);
       const missingPct = withMessages > 0 ? `${((missingVisible / withMessages) * 100).toFixed(1)}%` : "0.0%";
-      const fmt = (v) => (v === null || v === undefined || Number(v) < 0 ? "-" : Number(v).toFixed(0));
-      return `${row.cache} | ${Number(row.samples ?? 0).toFixed(0)} | ${fmt(row.list_p50)}/${fmt(row.list_p95)} | ${fmt(row.messages_p50)}/${fmt(row.messages_p95)} | ${fmt(row.visible_p50)}/${fmt(row.visible_p95)} | ${missingPct}`;
+      const fmt = (metricKey, countKey) => {
+        const value = stageMetric(row, metricKey, countKey);
+        return value === null ? "-" : value.toFixed(0);
+      };
+      return `${row.cache} | ${Number(row.samples ?? 0).toFixed(0)} | ${fmt("list_p50", "with_list")}/${fmt("list_p95", "with_list")} | ${fmt("messages_p50", "with_messages")}/${fmt("messages_p95", "with_messages")} | ${fmt("visible_p50", "with_visible")}/${fmt("visible_p95", "with_visible")} | ${missingPct}`;
     }),
     "",
     "operation | sessions | avg ms | over 1 s | round trips",

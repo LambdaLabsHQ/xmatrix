@@ -125,7 +125,7 @@ test("code scanning runs on beta and daily, and no release train waits for it", 
   const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
   const request = read("production-release-request.yml");
   assert.doesNotMatch(request, /codeql-action|needs\.codeql|codeql_analyses/u);
-  assert.match(request, /\n    needs: \[plan, ci, ios\]\n/u);
+  assert.match(request, /\n    needs: \[plan, ci, ios, web_channel_perf\]\n/u);
   const codeql = read("codeql.yml");
   assert.match(codeql, /\n  push:\n    branches: \[beta\]\n    paths-ignore:\n      - docs\/releases\/\*\*\n  schedule:\n/u);
   assert.match(codeql, /release-train\.mjs codeql "\$SCAN"/u);
