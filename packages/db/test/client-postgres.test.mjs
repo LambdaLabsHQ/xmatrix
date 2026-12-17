@@ -289,6 +289,7 @@ integration("placement read timeouts retain each attempt's live origin wait with
 for (const [operation, name] of [
   ["channel-catalog.page", "channel_catalog_page_flat_all_v14"],
   ["auth.jwks.read", "auth_jwks_read_v1"],
+  ["channel.resolve-space", "channel_space_directory_resolve_placed_v1"],
   ["transfer.list", "transfer_list_v2"],
   ["space.get", "space_get_v5"],
 ]) {

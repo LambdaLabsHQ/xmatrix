@@ -144,7 +144,10 @@ async function captureStalledSingleRead(t, { diagnosticRows, errorFactory, opera
     connectionString: "postgres://fixture", shardId: "shard-0",
     ...(applicationName ? { applicationName } : {}),
     clientFactory: (config) => config.application_name === "xmatrix-lock-diagnostic"
-      ? { connect: async () => {}, end: async () => {}, async query() { return { rows: diagnosticRows }; } }
+      ? { connect: async () => {}, end: async () => {}, async query() {
+        if (diagnosticRows instanceof Error) throw diagnosticRows;
+        return { rows: diagnosticRows };
+      } }
       : { connect: async () => {}, end: async () => {}, async query() {
         attempts += 1;
         await new Promise((resolve) => setTimeout(resolve, 550));
@@ -212,6 +215,18 @@ test("per-attempt database failure extras survive serverErrorReport and recover 
   assert.equal(metadata.filter((line) => line.startsWith("Database read wait ")).length, 2);
   assert.ok(metadata.some((line) => line.includes("hyperdrive_egress_severed")));
   assert.ok(metadata.some((line) => line.includes("waiter=op:auth.jwks.read/active/IO")));
+});
+
+test("a saturated origin is distinguishable from an unavailable wait sample (HUB-HH/HG)", async t => {
+  const event = await captureStalledSingleRead(t, {
+    operation: "channel.resolve-space",
+    query: { name: "channel_space_directory_resolve_placed_v1", text: "SELECT 1", maxRows: 1 },
+    diagnosticRows: Object.assign(new Error("private diagnostic detail"), { code: "53300" }),
+    errorFactory: () => Object.assign(new Error("Egress connection severed outside of Hyperdrive"), { code: "58000" }),
+  });
+  const lines = sentryEventMetadata({ context: event.extra });
+  assert.equal(lines.filter(line => /^Database read wait [12]: capacity$/u.test(line)).length, 2);
+  assert.doesNotMatch(JSON.stringify(event.extra), /private|xmatrix-read/u);
 });
 
 test("the issue reader rejects arbitrary search diagnostics", () => {
