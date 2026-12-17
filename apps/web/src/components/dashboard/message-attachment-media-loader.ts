@@ -151,7 +151,11 @@ export async function recoverChannelAttachmentStreamMedia(
 ): Promise<ChannelAttachment | null> {
   const identity = relayV2AttachmentMediaIdentity(attachment);
   if (!identity || !ctx.mediaStore.streamExpiresAt.has(identity)) return null;
-  invalidateMessageAttachmentStreamUrl(ctx.mediaStore, identity);
+  // A late error from a second player must not invalidate its sibling's new ticket.
+  const failedUrl = attachmentSource(attachment);
+  if (!failedUrl || ctx.mediaStore.resolved.get(identity)?.url === failedUrl) {
+    invalidateMessageAttachmentStreamUrl(ctx.mediaStore, identity);
+  }
   try {
     return await resolveChannelAttachmentMedia(ctx, attachment);
   } catch {
@@ -168,6 +172,7 @@ export async function resolveChannelAttachmentDownload(
   ctx: ResolveMessageAttachmentContext,
   attachment: ChannelAttachment,
 ): Promise<{ attachment: ChannelAttachment; href: string } | null> {
+  if (!ctx.mediaStore.active || ctx.mediaStore.released) return null;
   const directSource = attachmentSource(attachment);
   if (directSource && (directSource.startsWith("blob:") || directSource.startsWith("data:"))) {
     return { attachment, href: directSource };
@@ -185,6 +190,7 @@ export async function resolveChannelAttachmentDownload(
           messageId: ctx.messageId,
           attachmentId: attachment.id,
         });
+        if (!ctx.mediaStore.active || ctx.mediaStore.released) return null;
         const ready = { ...attachment, ...stream.attachment, url: stream.url } as ChannelAttachment;
         return { attachment: ready, href: attachmentDownloadHref(ready) };
       } catch (error) {

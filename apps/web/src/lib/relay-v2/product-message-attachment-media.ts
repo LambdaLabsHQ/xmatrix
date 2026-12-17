@@ -1,4 +1,5 @@
 import { xmatrixRawResponse } from "../query/api-client";
+import { getDesktopBridge } from "../desktop/bridge";
 import { directHubRequest } from "../query/hub-read";
 import {
   RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH,
@@ -169,7 +170,12 @@ export class ProductMessageAttachmentMediaClient {
     ) {
       throw new Error("Message attachment stream ticket response is incomplete");
     }
-    const base = directOrigin
+    // WKWebView can treat a cross-origin <a download> as external navigation.
+    // Keep signed media on the app origin so WKDownload receives the tap.
+    // The Web proxy forwards Range and Content-Disposition without buffering.
+    const bridge = getDesktopBridge();
+    const ios = bridge?.client === "ios" || bridge?.platform === "ios";
+    const base = directOrigin && !ios
       ? `${directOrigin}${RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH}`
       : WEB_PRODUCT_MEDIA_STREAM_PATH;
     return {

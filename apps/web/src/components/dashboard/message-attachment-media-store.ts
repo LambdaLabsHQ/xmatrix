@@ -223,9 +223,9 @@ export function noteMessageAttachmentVideoDimensions(
 const STREAM_TICKET_REFRESH_MARGIN_MS = 60_000;
 
 /**
- * Returns the cached resolved attachment when still valid; drops a signed
- * stream URL once it is within its refresh margin so playback/download mints
- * a fresh ticket instead of handing the browser an expired URL.
+ * For a new open or download, require a fresh ticket. Keep the mounted
+ * player's source in place until its replacement is ready. A render during
+ * renewal must not tear down playback or lose the seek position.
  */
 export function resolvedMessageAttachmentMedia(
   store: MessageAttachmentMediaStore,
@@ -235,12 +235,8 @@ export function resolvedMessageAttachmentMedia(
   const resolved = store.resolved.get(identity);
   if (!resolved) return undefined;
   const expiresAt = store.streamExpiresAt.get(identity);
-  if (expiresAt !== undefined && expiresAt <= nowMs + STREAM_TICKET_REFRESH_MARGIN_MS) {
-    store.resolved.delete(identity);
-    store.streamExpiresAt.delete(identity);
-    return undefined;
-  }
-  return resolved;
+  return expiresAt !== undefined && expiresAt <= nowMs + STREAM_TICKET_REFRESH_MARGIN_MS
+    ? undefined : resolved;
 }
 
 /** Commit a short-lived signed stream URL (non-blob, zero local RAM budget). */
@@ -251,19 +247,19 @@ export function commitMessageAttachmentStreamUrl(
   expiresAtMs: number,
 ): boolean {
   if (!store.active || store.released) return false;
+  const previousUrl = store.resolved.get(identity)?.url;
+  if (previousUrl && previousUrl !== attachment.url) store.videoDimensions.delete(previousUrl);
   store.resolved.set(identity, attachment);
   store.streamExpiresAt.set(identity, expiresAtMs);
   return true;
 }
 
-/** Drop a cached stream URL (for example after playback hits an expired ticket). */
+/** Stop reusing the failed URL without interrupting a mounted player during renewal. */
 export function invalidateMessageAttachmentStreamUrl(
   store: MessageAttachmentMediaStore,
   identity: string,
 ): void {
-  if (!store.streamExpiresAt.has(identity)) return;
-  store.streamExpiresAt.delete(identity);
-  store.resolved.delete(identity);
+  if (store.streamExpiresAt.has(identity)) store.streamExpiresAt.set(identity, 0);
 }
 
 /** Commit a late read only while its authorization-scoped owner is active. */

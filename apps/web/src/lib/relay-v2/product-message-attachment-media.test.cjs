@@ -276,3 +276,20 @@ test("ProductMessageAttachmentMediaClient downloads stream URLs across concurren
   assert.equal(seenRanges.length, 5, "4 ranges plus 1 retry for the transient 503 chunk");
   assert.deepEqual(progress.at(-1), [100, 100]);
 });
+
+test("iOS can hand a direct Hub ticket to WKDownload without navigating to the external Hub", async (t) => {
+  const { ProductMessageAttachmentMediaClient } = require("./product-message-attachment-media.ts");
+  const previous = globalThis.window;
+  globalThis.window = { xmatrixDesktop: { client: "ios", platform: "ios" } };
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  const client = new ProductMessageAttachmentMediaClient(async (url) => {
+    assert.equal(new URL(url).origin, "https://xmatrix-hub.example");
+    return Response.json({
+      ticket: "signed+ticket",
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+      attachment: { id: "movie", name: "clip.mov", mimeType: "video/quicktime", size: 42, version: 1 },
+    });
+  }, null, () => ({ origin: "https://xmatrix-hub.example", headers: {} }));
+  const stream = await client.requestMediaStreamUrl("tok", { channelId: "c", messageId: "m", attachmentId: "movie" });
+  assert.equal(stream.url, "/api/xmatrix/relay-v2/message-attachments/product-media/stream?ticket=signed%2Bticket");
+});
