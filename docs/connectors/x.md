@@ -62,8 +62,12 @@ authorizing account can access; choose visibility and Space accordingly.
 | Action | Target and text | Contract |
 | --- | --- | --- |
 | `accounts` | `*` | Lists the caller's usable connected accounts without keys |
-| `read_post` | `<account ID or @handle>/<post ID>` | Reads one selected post |
-| `timeline` | `<account ID or @handle>` | Reads up to ten of the selected account's own recent posts |
+| `read_post` | `<account ID or @handle>/<post ID>` | Reads one selected post and its public engagement metrics (`public_metrics`) |
+| `timeline` | `<account ID or @handle>` | Reads up to ten of the selected account's own recent posts with public engagement metrics |
+| `ads_accounts` | `<account ID or @handle>` | Lists X Ads accounts accessible to the selected connected account (`GET /12/accounts`; requires X Ads API access) |
+| `ads_campaigns` | `<account>/<ads account ID> [with_deleted=true] [limit=1-50]` | Lists campaigns, daily/total budgets, schedules, and statuses for one X Ads account |
+| `ads_stats` | `<account>/<ads account ID> [entity=CAMPAIGN\|LINE_ITEM\|ACCOUNT] [ids=…] [days=1-7] [start=ISO] [end=ISO] [granularity=TOTAL\|HOUR\|DAY] [placement=ALL_ON_TWITTER\|PUBLISHER_NETWORK] [metrics=…]` | Reads synchronous X Ads v12 performance stats (spend, impressions, CPM, clicks, link clicks, CTR/CPC, engagements, video funnel) over up to 7 days; omits `ids` to auto-discover up to 20 listed campaigns |
+| `ads_funding` | `<account>/<ads account ID> [with_deleted=true] [limit=1-50]` | Lists funding instruments, credit limits, and funded amounts for one X Ads account (note: Premium Business promotional coupon credit balances may not be exposed separately by v12 `funding_instruments`) |
 | `upload_media` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel PNG/JPEG/WebP image (<= 5 MiB), GIF (<= 15 MiB), or MP4/MOV video (<= 64 MiB) under its own write approval |
 | `upload_video` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel MP4 or MOV attachment under its own write approval |
 | `media_status` | `<account ID or @handle> <media receipt>` | Reads processing status once for the scoped upload receipt (static images return `succeeded` immediately) |
@@ -77,8 +81,11 @@ authorizing account can access; choose visibility and Space accordingly.
 | `publish_article` | `<account ID or @handle> {"title":"…","markdown":"…",…}` or `<account ID or @handle>/<draft ID>` | Publishes an X Article from Markdown (uploading/verifying optional cover and inline media, creating a draft, and publishing) or publishes an existing draft ID (`POST /2/articles/{id}/publish`) |
 | `quote` | `<account ID or @handle>/<post ID> <text>` | Quotes the selected post with exact text; requires X Enterprise API access |
 
-All endpoints above (`/2/users/me`, `/2/tweets`, `/2/media/upload`, and
-`/2/articles`) support OAuth 1.0a User Context.
+All endpoints above (`/2/users/me`, `/2/tweets`, `/2/media/upload`,
+`/2/articles`, and read-only `ads-api.x.com/12/*` endpoints) support OAuth 1.0a
+User Context. After X approves Standard Ads API access for your Developer App,
+regenerate the account's Access Token and Access Token Secret in the X Developer
+Console and re-save them in **Apps → X** so the token carries Ads API access.
 
 ### X Articles Markdown and media
 

@@ -4,6 +4,7 @@ import type { ConnectorAction, ConnectorActionContext, ConnectorActionStatement 
 import type { RetiredXAccountView } from "../x-accounts";
 import { isValidXMediaReceipt, validateXMediaCombination, type XMediaCategory } from "../x-media";
 import { quoteRetrievedText } from "./common";
+import { createXAdsActions } from "./x-ads";
 import { createXArticleActions } from "./x-article";
 import { createXMediaActions } from "./x-media";
 
@@ -168,13 +169,46 @@ function parsePost(statement: ConnectorActionStatement, quote: boolean): Record<
   };
 }
 
-function responsePost(value: unknown): { id: string; text: string } {
+interface XPostPublicMetrics {
+  impression_count?: number;
+  like_count?: number;
+  retweet_count?: number;
+  reply_count?: number;
+  quote_count?: number;
+  bookmark_count?: number;
+}
+
+function parsePublicMetrics(value: unknown): XPostPublicMetrics | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const out: XPostPublicMetrics = {};
+  for (const key of ["impression_count", "like_count", "retweet_count", "reply_count", "quote_count", "bookmark_count"] as const) {
+    if (typeof raw[key] === "number" && Number.isFinite(raw[key])) out[key] = raw[key];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function formatPublicMetrics(metrics: XPostPublicMetrics | undefined): string {
+  if (!metrics) return "";
+  const parts: string[] = [];
+  if (metrics.impression_count !== undefined) parts.push(`views=${metrics.impression_count}`);
+  if (metrics.like_count !== undefined) parts.push(`likes=${metrics.like_count}`);
+  if (metrics.retweet_count !== undefined) parts.push(`reposts=${metrics.retweet_count}`);
+  if (metrics.reply_count !== undefined) parts.push(`replies=${metrics.reply_count}`);
+  if (metrics.bookmark_count !== undefined) parts.push(`bookmarks=${metrics.bookmark_count}`);
+  if (metrics.quote_count !== undefined) parts.push(`quotes=${metrics.quote_count}`);
+  return parts.join(" · ");
+}
+
+function responsePost(value: unknown): { id: string; text: string; createdAt?: string; publicMetrics?: XPostPublicMetrics } {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ProviderRequestError(502, "X did not return a post");
   const post = value as Record<string, unknown>;
   if (typeof post.id !== "string" || !ID.test(post.id) || typeof post.text !== "string") {
     throw new ProviderRequestError(502, "X did not return a valid post");
   }
-  return { id: post.id, text: post.text };
+  const createdAt = typeof post.created_at === "string" && post.created_at.trim() ? post.created_at.trim() : undefined;
+  const publicMetrics = parsePublicMetrics(post.public_metrics);
+  return { id: post.id, text: post.text, ...(createdAt ? { createdAt } : {}), ...(publicMetrics ? { publicMetrics } : {}) };
 }
 
 /** One post as the account. Channel write policy is read again immediately before it. */
@@ -283,11 +317,20 @@ export const X_ACTIONS: Record<string, ConnectorAction> = {
     async execute(context, input) {
       if (!ID.test(input.postId ?? "")) throw new ProviderRequestError(400, "Name a valid X post ID");
       const account = await frozenAccount(context, input);
-      const payload = await capability(context).request(account, "GET", `/2/tweets/${input.postId}?tweet.fields=author_id,created_at`);
+      const payload = await capability(context).request(account, "GET", `/2/tweets/${input.postId}?tweet.fields=author_id,created_at,public_metrics`);
       const post = responsePost(payload.data);
       if (post.id !== input.postId) throw new ProviderRequestError(502, "X returned a different post");
-      return { summary: `X post ${post.id}, read as @${account.username} (X account ${account.id}):\n${quoteRetrievedText(post.text, 4_000)}`,
-        url: `https://x.com/i/status/${post.id}` };
+      const metricsLine = formatPublicMetrics(post.publicMetrics);
+      const metaPrefix = [post.createdAt, metricsLine].filter(Boolean).join(" | ");
+      return {
+        summary: `X post ${post.id}, read as @${account.username} (X account ${account.id})${metaPrefix ? ` [${metaPrefix}]` : ""}:\n${quoteRetrievedText(post.text, 4_000)}`,
+        url: `https://x.com/i/status/${post.id}`,
+        data: {
+          id: post.id,
+          ...(post.createdAt ? { createdAt: post.createdAt } : {}),
+          ...(post.publicMetrics ? { publicMetrics: post.publicMetrics } : {}),
+        },
+      };
     },
   },
   timeline: {
@@ -296,12 +339,26 @@ export const X_ACTIONS: Record<string, ConnectorAction> = {
     prepare: prepareAccount,
     async execute(context, input) {
       const account = await frozenAccount(context, input);
-      const payload = await capability(context).request(account, "GET", `/2/users/${account.id}/tweets?max_results=10&tweet.fields=author_id,created_at`);
+      const payload = await capability(context).request(account, "GET", `/2/users/${account.id}/tweets?max_results=10&tweet.fields=author_id,created_at,public_metrics`);
       const rows = payload.data === undefined && !payload.errors ? [] : payload.data;
       if (!Array.isArray(rows)) throw new ProviderRequestError(502, "X did not return a valid timeline");
       const posts = rows.slice(0, 10).map(responsePost);
-      const content = posts.map(post => `${post.id}\n${post.text.slice(0, 1_000)}${post.text.length > 1_000 ? "\n[Post text truncated.]" : ""}`).join("\n\n");
-      return { summary: `X timeline for @${account.username} (X account ${account.id}); ${posts.length} posts:\n${quoteRetrievedText(content || "No posts returned.", 12_000)}` };
+      const content = posts.map(post => {
+        const metricsLine = formatPublicMetrics(post.publicMetrics);
+        const header = [post.id, post.createdAt, metricsLine].filter(Boolean).join(" | ");
+        return `${header}\n${post.text.slice(0, 1_000)}${post.text.length > 1_000 ? "\n[Post text truncated.]" : ""}`;
+      }).join("\n\n");
+      return {
+        summary: `X timeline for @${account.username} (X account ${account.id}); ${posts.length} posts:\n${quoteRetrievedText(content || "No posts returned.", 12_000)}`,
+        data: {
+          account: account.username,
+          posts: posts.map(p => ({
+            id: p.id,
+            ...(p.createdAt ? { createdAt: p.createdAt } : {}),
+            ...(p.publicMetrics ? { publicMetrics: p.publicMetrics } : {}),
+          })),
+        },
+      };
     },
   },
   post: writeAction(false),
@@ -354,4 +411,5 @@ export const X_ACTIONS: Record<string, ConnectorAction> = {
   quote: writeAction(true),
   ...createXMediaActions({ prepareAccount, frozenAccount, postText, publish }),
   ...createXArticleActions({ capability, prepareAccount, frozenAccount }),
+  ...createXAdsActions({ capability, prepareAccount, frozenAccount }),
 };

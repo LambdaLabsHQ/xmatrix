@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { oauthClient } from "../src/connectors/oauth.ts";
 import { parseXAccountInventory, parseXAccounts, validateXOAuth1Credentials, xAccountFields } from "../src/connectors/x-accounts.ts";
-import { verifyXCredentials, xOAuth1Header, xProviderJson } from "../src/connectors/x-oauth1.ts";
+import { verifyXCredentials, xAdsProviderJson, xOAuth1Header, xProviderJson } from "../src/connectors/x-oauth1.ts";
 import { withProviderResponses } from "./support/fetch-responses.mjs";
 
 const CREDS = {
@@ -127,6 +127,25 @@ test("verifyXCredentials checks /2/users/me with OAuth 1.0a, enforces expectedAc
     () => assert.rejects(
       xProviderJson("/2/tweets", CREDS, { method: "POST", json: { text: "hello" } }),
       (err) => err.status === 403 && /Read and write/u.test(err.message) && !err.message.includes(CREDS.apiSecret),
+    ),
+  );
+});
+
+test("xAdsProviderJson signs https://ads-api.x.com/12 requests with OAuth 1.0a and scrubs secrets on Ads API errors", async () => {
+  const { result, calls } = await withProviderResponses(
+    [{ body: { data: [{ id: "18ce55xxmpl", name: "xMatrix" }] } }],
+    () => xAdsProviderJson("/12/accounts?count=50", CREDS),
+  );
+  assert.deepEqual(result, { data: [{ id: "18ce55xxmpl", name: "xMatrix" }] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://ads-api.x.com/12/accounts?count=50");
+  assert.ok(calls[0].headers.get("authorization")?.startsWith("OAuth "));
+
+  await withProviderResponses(
+    [{ status: 403, body: { errors: [{ code: "UNAUTHORIZED_ACCESS", secretLeak: CREDS.accessTokenSecret }] } }],
+    () => assert.rejects(
+      xAdsProviderJson("/12/accounts/18ce55xxmpl/campaigns?with_deleted=false&count=50", CREDS),
+      (err) => err.status === 403 && /Standard Ads API/u.test(err.message) && !err.message.includes(CREDS.accessTokenSecret),
     ),
   );
 });

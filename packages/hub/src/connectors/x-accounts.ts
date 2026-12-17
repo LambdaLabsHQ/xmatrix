@@ -21,6 +21,7 @@ export interface XActionCapability {
   retiredAccounts?(): Promise<RetiredXAccountView[]>;
   request(account: XAccountView, method: "GET" | "POST" | "DELETE", path: string,
     body?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  adsRequest?(account: XAccountView, method: "GET", path: string): Promise<Record<string, unknown>>;
   reserveMedia?(maximumRequests: number): Promise<() => Promise<void>>;
   billingSummary?(): string;
 }
