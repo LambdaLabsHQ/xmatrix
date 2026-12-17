@@ -2,34 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  ConnectivityBreaker,
-  createAuthorityDatabase,
   DatabaseCommitUnknownError,
   PostgresCrossSpaceReadRepository,
   PostgresSupportHandoffRepository,
 } from "../dist/index.js";
-import { registeredRunRows } from "./registered-run.fixture.mjs";
-
-const FENCE = {
-  __xmatrix_fence_shard_id: "shard-0",
-  __xmatrix_fence_placement_epoch: 1,
-  __xmatrix_fence_state: "active",
-  __xmatrix_fence_target_shard_id: null,
-};
-
-function originLostError() {
-  return Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-}
-
-function lockTimeoutError() {
-  return Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
-}
-
-function placedRows(rows) {
-  return rows.length
-    ? rows.map((row) => ({ ...FENCE, __xmatrix_read_row: true, ...row }))
-    : [FENCE];
-}
+import {
+  answerLockFreeRegisteredRun,
+  createRecoveryHarness,
+  lockTimeoutError,
+  originLostError,
+  placedRows,
+} from "./recovery-harness.fixture.mjs";
 
 function makeGrantRow(overrides = {}) {
   const future = new Date(Date.now() + 60 * 60_000).toISOString();
@@ -60,75 +43,10 @@ function makeGrantRow(overrides = {}) {
 }
 
 function createHarness(answer) {
-  const executed = [];
-  const checkouts = [];
-  const database = createAuthorityDatabase({
-    connectionString: "postgres://fixture.local/xmatrix",
-    shardId: "shard-0",
+  return createRecoveryHarness(answer, {
     applicationName: "xmatrix-cross-space-read-test",
-    connectivityBreaker: new ConnectivityBreaker({ failureThreshold: 100 }),
-    poolFactory: () => {
-      let current = null;
-      return {
-        async connect() {
-          if (current) return current;
-          const checkout = { id: checkouts.length + 1, queries: [], destroyed: false };
-          checkouts.push(checkout);
-          const client = {
-            async query(input) {
-              const text = typeof input === "string" ? input : input.text;
-              const values = typeof input === "string" ? [] : (input.values ?? []);
-              assert.equal(checkout.destroyed, false, "a destroyed checkout was reused");
-              checkout.queries.push(text);
-              executed.push({ checkoutId: checkout.id, text, values });
-              const result = await answer({ checkoutId: checkout.id, text, values });
-              if (result !== undefined) return result;
-              if (text.startsWith("BEGIN;")) {
-                return { rows: [{ shard_id: "shard-0", placement_epoch: 1, state: "active", target_shard_id: null }], rowCount: 1 };
-              }
-              if (text === "COMMIT" || text === "ROLLBACK") return { rows: [], rowCount: 0 };
-              if (text.includes("FROM control.channel_space_routes")) {
-                return {
-                  rows: [{
-                    channel_id: values[0],
-                    space_id: "space-home",
-                    shard_id: "shard-0",
-                    placement_epoch: 1,
-                    entity_version: 1,
-                  }],
-                  rowCount: 1,
-                };
-              }
-              if (text.includes("FROM control.space_placement WHERE space_id = $1")) {
-                return {
-                  rows: [{
-                    space_id: values[0],
-                    shard_id: "shard-0",
-                    placement_epoch: 1,
-                    state: "active",
-                    target_shard_id: null,
-                    plan_class: "test",
-                  }],
-                  rowCount: 1,
-                };
-              }
-              throw new Error(`unexpected query in fixture: ${text.slice(0, 120)}`);
-            },
-            release(destroy) {
-              if (destroy) {
-                checkout.destroyed = true;
-                if (current === client) current = null;
-              }
-            },
-          };
-          current = client;
-          return client;
-        },
-        async end() {},
-      };
-    },
+    defaultSpaceId: "space-home",
   });
-  return { database, executed, checkouts };
 }
 
 test("pendingForChannel runs as placed single_read and recovers from 08006 on a fresh checkout (XMATRIX-HUB-GD)", async () => {
@@ -220,25 +138,13 @@ test("proveRun runs lock-free single_read queries and recovers from 08006", asyn
         rowCount: 1,
       };
     }
-    for (const [match, name] of [
-      ["FROM data.run_agent_registrations b", "run_registration_access_binding_check_v1"],
-      ["FROM data.channels c", "channel_capability_runtime_check_v3"],
-      ["FROM data.space_members", "registration_admission_members_check_v1"],
-      ["FROM data.space_agent_registration_access", "registration_admission_access_check_v1"],
-    ]) {
-      if (text.includes(match)) {
-        assert.equal(/\bFOR\s+(?:UPDATE|SHARE)\s+OF\b/u.test(text), false, `${name} must be lock-free`);
-        return {
-          rows: placedRows(registeredRunRows({ name }, {
-            runId: "channel-home:1#1",
-            spaceId: "space-home",
-            channelId: "channel-home",
-            ownerUserId: "user-1",
-          })),
-          rowCount: 1,
-        };
-      }
-    }
+    const access = answerLockFreeRegisteredRun(text, {
+      runId: "channel-home:1#1",
+      spaceId: "space-home",
+      channelId: "channel-home",
+      ownerUserId: "user-1",
+    });
+    if (access) return access;
     if (text.includes("FROM data.cross_space_read_grants WHERE space_id=$1 AND grant_id=$2")) {
       return { rows: placedRows([grantRow]), rowCount: 1 };
     }
