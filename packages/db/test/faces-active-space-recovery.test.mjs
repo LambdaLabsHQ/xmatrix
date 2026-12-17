@@ -162,13 +162,13 @@ test("PostgresGovernanceRepository reads use single_read and update replays befo
 
   let updateRuns = 0;
   const commitLossHarness = createHarness(({ text }) => {
+    if (text === "COMMIT") throw originLostError();
     if (text.includes("SELECT role FROM data.space_members")) return { rows: [{ role: "owner" }], rowCount: 1 };
     if (text.includes("FOR UPDATE")) return { rows: [{ owner_user_id: "user-1", metadata_json: {} }], rowCount: 1 };
     if (text.includes("UPDATE data.spaces SET metadata_json=")) {
       updateRuns += 1;
       return { rows: [], rowCount: 1 };
     }
-    if (text === "COMMIT") throw originLostError();
     return undefined;
   });
   await assert.rejects(
@@ -178,18 +178,28 @@ test("PostgresGovernanceRepository reads use single_read and update replays befo
       userId: "user-1",
       openParticipation: false,
     }),
-    (error) => error instanceof DatabaseCommitUnknownError,
+    DatabaseCommitUnknownError,
   );
   assert.equal(updateRuns, 1, "COMMIT 08006 must never replay");
 });
 
 test("PostgresSpaceSecretRepository lock-free reads use single_read and inChannelSpace writes replay before COMMIT", async () => {
   const now = new Date().toISOString();
+  const run = {
+    runId: "channel-home:1#1",
+    ownerUserId: "user-1",
+    spaceId: "space-home",
+    channelId: "channel-home",
+    instanceId: "channel-home:1",
+    executionKey: "exec-1",
+  };
   let listAttempts = 0;
   let runListAttempts = 0;
   let policyAttempts = 0;
   let admissionAttempts = 0;
   const readHarness = createHarness(({ text }) => {
+    const access = answerLockFreeRegisteredRun(text, run);
+    if (access) return access;
     if (text.includes("SELECT role FROM data.space_members")) {
       return { rows: placedRows([{ role: "owner" }]), rowCount: 1 };
     }
@@ -201,23 +211,16 @@ test("PostgresSpaceSecretRepository lock-free reads use single_read and inChanne
     if (text.includes("FROM data.runs r JOIN data.instances i")) {
       return {
         rows: placedRows([{
-          owner_user_id: "user-1",
-          channel_id: "channel-home",
+          owner_user_id: run.ownerUserId,
+          channel_id: run.channelId,
           run_status: "running",
-          execution_key: "exec-1",
-          instance_channel_id: "channel-home",
+          execution_key: run.executionKey,
+          instance_channel_id: run.channelId,
           instance_status: "online",
         }]),
         rowCount: 1,
       };
     }
-    const access = answerLockFreeRegisteredRun(text, {
-      runId: "channel-home:1#1",
-      spaceId: "space-home",
-      channelId: "channel-home",
-      ownerUserId: "user-1",
-    });
-    if (access) return access;
     if (text.includes("LEFT JOIN data.run_secret_approvals a")) {
       runListAttempts += 1;
       if (runListAttempts === 1) throw originLostError();
@@ -237,14 +240,6 @@ test("PostgresSpaceSecretRepository lock-free reads use single_read and inChanne
   });
 
   const secrets = new PostgresSpaceSecretRepository(readHarness.database, SECRET_MATERIAL);
-  const run = {
-    runId: "channel-home:1#1",
-    ownerUserId: "user-1",
-    spaceId: "space-home",
-    channelId: "channel-home",
-    instanceId: "channel-home:1",
-    executionKey: "exec-1",
-  };
   assert.deepEqual(await secrets.list({ spaceId: "space-home", userId: "user-1" }), { secrets: [], canManage: true });
   assert.deepEqual(await secrets.runList(run), { spaceId: "space-home", secrets: [] });
   assert.deepEqual(await secrets.admissionPolicy({ spaceId: "space-home", userId: "user-1" }), { canAdopt: true });
@@ -429,19 +424,9 @@ test("PostgresPageMigrationRepository.get and PostgresPageRepository lock-free r
 });
 
 test("inActiveSpace replays once before COMMIT on 08006/55P03 and never replays COMMIT uncertainty", async () => {
-  let writeAttempts = 0;
-  const replayHarness = createHarness(({ text }) => {
-    if (text === "UPDATE data.spaces SET version = version + 1 WHERE space_id = $1") {
-      writeAttempts += 1;
-      if (writeAttempts === 1) throw originLostError();
-      return { rows: [], rowCount: 1 };
-    }
-    return undefined;
-  });
-
-  const ok = await inActiveSpace(
-    replayHarness.database,
-    { requestId: "req-in-active-replay", operation: "test.write", spaceId: "space-home" },
+  const runSpaceBump = (database, requestId, operation) => inActiveSpace(
+    database,
+    { requestId, operation, spaceId: "space-home" },
     Error,
     async (tx) => {
       await tx.query({
@@ -453,33 +438,33 @@ test("inActiveSpace replays once before COMMIT on 08006/55P03 and never replays 
       return "done";
     },
   );
+
+  let writeAttempts = 0;
+  const replayHarness = createHarness(({ text }) => {
+    if (text === "UPDATE data.spaces SET version = version + 1 WHERE space_id = $1") {
+      writeAttempts += 1;
+      if (writeAttempts === 1) throw originLostError();
+      return { rows: [], rowCount: 1 };
+    }
+    return undefined;
+  });
+
+  const ok = await runSpaceBump(replayHarness.database, "req-in-active-replay", "test.write");
   assert.equal(ok, "done");
   assert.equal(writeAttempts, 2);
 
   let commitUnknownAttempts = 0;
   const commitHarness = createHarness(({ text }) => {
-    if (text === "UPDATE data.spaces SET version = version + 1 WHERE space_id = $1") {
+    if (text === "COMMIT") throw originLostError();
+    if (text.startsWith("UPDATE data.spaces SET version")) {
       commitUnknownAttempts += 1;
       return { rows: [], rowCount: 1 };
     }
-    if (text === "COMMIT") throw originLostError();
     return undefined;
   });
   await assert.rejects(
-    () => inActiveSpace(
-      commitHarness.database,
-      { requestId: "req-in-active-commit", operation: "test.commit-loss", spaceId: "space-home" },
-      Error,
-      async (tx) => {
-        await tx.query({
-          name: "test_write_v1",
-          text: "UPDATE data.spaces SET version = version + 1 WHERE space_id = $1",
-          values: ["space-home"],
-          maxRows: 0,
-        });
-      },
-    ),
-    (error) => error instanceof DatabaseCommitUnknownError,
+    () => runSpaceBump(commitHarness.database, "req-in-active-commit", "test.commit-loss"),
+    DatabaseCommitUnknownError,
   );
   assert.equal(commitUnknownAttempts, 1, "COMMIT 08006 must not replay");
 });
