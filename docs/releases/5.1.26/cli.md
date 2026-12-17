@@ -1,0 +1,2 @@
+- Adds Codex `Ask first` approval relaying in the CLI runtime (`commandExecution`, `fileChange`, `permissions`, and legacy approval requests), surfacing interactive Channel approval cards (`Allow`, `Allow for session`, `Deny`) in `ask` mode while keeping `full` mode and plain `xmatrix` control commands automatic.
+- Advertises the `registration_access_ask_codex_v1` daemon capability so Codex `Ask first` sessions are only routed to upgraded daemons that support approval relaying.
