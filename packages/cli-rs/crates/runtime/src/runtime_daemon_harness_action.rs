@@ -242,6 +242,28 @@ pub(crate) fn with_tail(mut result: HarnessActionResult, text: &str) -> HarnessA
     result
 }
 
+fn verify_uninstalled(
+    preset_id: &str,
+    mut outcome: HarnessActionResult,
+    launcher: Option<&std::path::Path>,
+) -> HarnessActionResult {
+    if outcome.status == HarnessActionStatus::Succeeded
+        && let Some(path) = launcher
+    {
+        outcome.status = HarnessActionStatus::Failed;
+        let message = format!(
+            "Uninstall completed, but {preset_id} is still available at {}. Remove it using the installer or package manager that installed it, then retry.",
+            path.display()
+        );
+        let combined = match outcome.output_tail.as_deref() {
+            Some(existing) if !existing.is_empty() => format!("{existing}\n{message}"),
+            _ => message,
+        };
+        return with_tail(outcome, &combined);
+    }
+    outcome
+}
+
 pub(crate) async fn run_recipe(
     preset_id: &str,
     action: HarnessAction,
@@ -759,6 +781,116 @@ fn homebrew_upgrade_recipe(package: &HomebrewPackage) -> HarnessCommand {
     }
 }
 
+fn homebrew_uninstall_recipe(package: &HomebrewPackage) -> HarnessCommand {
+    match package {
+        HomebrewPackage::Formula(formula) => HarnessCommand {
+            command: "brew".into(),
+            args: vec!["uninstall".into(), formula.clone()],
+        },
+        HomebrewPackage::Cask(cask) => HarnessCommand {
+            command: "brew".into(),
+            args: vec!["uninstall".into(), "--cask".into(), cask.clone()],
+        },
+    }
+}
+
+async fn run_codex_uninstall(preset: &AgentPreset, recipe: &HarnessCommand) -> HarnessActionResult {
+    let removed_native = match crate::runtime_daemon_harness_native::uninstall_codex_native() {
+        Ok(removed) => removed,
+        Err(error) => {
+            return with_tail(
+                result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Failed),
+                &error,
+            );
+        }
+    };
+    let mut launcher = resolve_launcher(preset);
+    if launcher.is_none() {
+        let mut ok = result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Succeeded);
+        ok.exit_code = Some(0);
+        return with_tail(
+            ok,
+            if removed_native {
+                "Removed xMatrix-managed Codex installation."
+            } else {
+                "Codex is already not installed."
+            },
+        );
+    }
+    if let Some(package) = launcher.as_deref().and_then(detect_homebrew_package)
+        && resolve_recipe_program(&preset.id, "brew").is_some()
+    {
+        let brew_recipe = homebrew_uninstall_recipe(&package);
+        let outcome = run_recipe(&preset.id, HarnessAction::Uninstall, &brew_recipe, ACTION_TIMEOUT).await;
+        if outcome.status != HarnessActionStatus::Succeeded {
+            return outcome;
+        }
+        launcher = resolve_launcher(preset);
+        if launcher.is_none() {
+            return outcome;
+        }
+    }
+    let mut last_outcome: Option<HarnessActionResult> = None;
+    if resolve_recipe_program(&preset.id, "npm").is_some() {
+        let outcome = run_recipe(&preset.id, HarnessAction::Uninstall, recipe, ACTION_TIMEOUT).await;
+        if outcome.status != HarnessActionStatus::Succeeded {
+            return outcome;
+        }
+        launcher = resolve_launcher(preset);
+        if launcher.is_none() {
+            return outcome;
+        }
+        last_outcome = Some(outcome);
+    }
+    if let Some(remaining) = launcher.as_deref()
+        && detect_homebrew_package(remaining).is_none()
+    {
+        match crate::runtime_daemon_harness_native::uninstall_unix_user_local_codex(remaining) {
+            Err(error) => {
+                return with_tail(
+                    result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Failed),
+                    &error,
+                );
+            }
+            Ok(Some(removed_path)) => {
+                let mut ok =
+                    result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Succeeded);
+                ok.exit_code = Some(0);
+                return with_tail(
+                    ok,
+                    &format!("Removed standalone Codex binary at {}.", removed_path.display()),
+                );
+            }
+            Ok(None) => {}
+        }
+    }
+    if let Some(outcome) = last_outcome {
+        return outcome;
+    }
+    let mut ok = result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Succeeded);
+    ok.exit_code = Some(0);
+    if removed_native {
+        with_tail(ok, "Removed xMatrix-managed Codex installation.")
+    } else {
+        ok
+    }
+}
+
+async fn run_uninstall_with_fallback(
+    preset: &AgentPreset,
+    recipe: &HarnessCommand,
+) -> HarnessActionResult {
+    if let Some(package) = resolve_launcher(preset)
+        .as_deref()
+        .and_then(detect_homebrew_package)
+        && resolve_recipe_program(&preset.id, "brew").is_some()
+    {
+        let brew_recipe = homebrew_uninstall_recipe(&package);
+        return run_recipe(&preset.id, HarnessAction::Uninstall, &brew_recipe, ACTION_TIMEOUT).await;
+    }
+    run_recipe(&preset.id, HarnessAction::Uninstall, recipe, ACTION_TIMEOUT).await
+}
+
 /// Detect third-party runtime/package managers (such as `orbit10`, Nix, or
 /// Guix) whose managed OpenCode installations cannot be self-upgraded and would
 /// otherwise block on an interactive "Install anyways?" prompt.
@@ -1016,26 +1148,7 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
                 }
             }
             (HarnessAction::Uninstall, Some(recipe)) if preset.id == "codex" => {
-                match crate::runtime_daemon_harness_native::uninstall_codex_native() {
-                    Err(error) => with_tail(
-                        result(preset_id, action, HarnessActionStatus::Failed),
-                        &error,
-                    ),
-                    Ok(removed_native) => {
-                        if resolve_launcher(preset).is_some()
-                            && resolve_recipe_program("codex", "npm").is_some()
-                        {
-                            run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await
-                        } else if removed_native || resolve_launcher(preset).is_none() {
-                            let mut ok =
-                                result(preset_id, action, HarnessActionStatus::Succeeded);
-                            ok.exit_code = Some(0);
-                            with_tail(ok, "Removed xMatrix-managed Codex installation.")
-                        } else {
-                            run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await
-                        }
-                    }
-                }
+                run_codex_uninstall(preset, recipe).await
             }
             (HarnessAction::Install, Some(recipe)) => {
                 let outcome = run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await;
@@ -1043,6 +1156,9 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
             }
             (HarnessAction::Update, Some(recipe)) => {
                 run_update_with_fallback(preset, management, recipe).await
+            }
+            (HarnessAction::Uninstall, Some(recipe)) => {
+                run_uninstall_with_fallback(preset, recipe).await
             }
             (_, Some(recipe)) => run_recipe(preset_id, action, recipe, ACTION_TIMEOUT).await,
             (HarnessAction::AutoUpdateOn, _) => set_auto_update(preset, true).await,
@@ -1056,6 +1172,9 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         )
     };
     result.item = probed_item(preset).await;
+    if action == HarnessAction::Uninstall {
+        result = verify_uninstalled(&preset.id, result, resolve_launcher(preset).as_deref());
+    }
     result
 }
 
