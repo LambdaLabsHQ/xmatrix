@@ -1,0 +1,2 @@
+- Enables selectable `Full access` (default) and `Ask first` access modes for Codex when first enabling the agent or switching access settings.
+- Fixes iOS Flow video downloads and playback after stream ticket renewal: fullscreen downloads now refresh stream URLs and hand off cleanly to the app, and switching streams resumes from the previous playback position while pausing the inline player when entering fullscreen.
