@@ -42,10 +42,13 @@ const NUDGE_COOLDOWN: Duration = Duration::from_secs(300);
 const FIRST_BARE_NUDGE_COOLDOWN: Duration = Duration::from_secs(60);
 /// Hard cap on automatic nudges per turn (bounded per guardrail P2#9).
 const MAX_NUDGES_PER_TURN: usize = 3;
-/// Thresholds for turn-end unmarked-reply recovery (avoids 0-2 tool silent skips).
+/// Thresholds for turn-end unmarked-reply recovery (avoids 0-2 tool silent skips
+/// on non-human/background notifications while catching direct human answers
+/// that forgot `⟦doc …⟧`).
 const UNMARKED_RECOVERY_MIN_TOOLS_WITH_BARE_BEFORE_TOOL: usize = 3;
 const UNMARKED_RECOVERY_MIN_TOOLS_MULTI_STEP: usize = 5;
 const UNMARKED_RECOVERY_MIN_BARE_CHARS: usize = 120;
+const UNMARKED_RECOVERY_HUMAN_MIN_BARE_CHARS: usize = 8;
 
 /// Summary returned when a turn finishes, used to detect turns that completed
 /// multi-step work with unmarked local narration or cursor-only `⟦status⟧`
@@ -71,9 +74,25 @@ impl UnmarkedTurnSummary {
     /// narration or cursor-only `⟦status⟧` hints and zero Channel document
     /// blocks, while excluding fast 0-2 tool silent skips (e.g., already-handled
     /// notifications or peer-wake stand-downs).
+    #[cfg(test)]
     pub(crate) fn needs_recovery(&self) -> bool {
+        self.needs_recovery_for_turn(false)
+    }
+
+    /// Extends [`Self::needs_recovery`] for direct human turns: if a person
+    /// sent a message and the model replied with unmarked plain text or only
+    /// `⟦status⟧` and zero Channel document blocks (even with 0-2 tools), fire
+    /// a single bounded recovery reminder. Completely empty turns (0 bare chars,
+    /// 0 status updates) remain silent so auto-saved typing lead-ins stay quiet.
+    pub(crate) fn needs_recovery_for_turn(&self, human_turn: bool) -> bool {
         if self.channel_say_count > 0 || self.had_prior_doc_in_execution {
             return false;
+        }
+        if human_turn
+            && (self.total_bare_chars >= UNMARKED_RECOVERY_HUMAN_MIN_BARE_CHARS
+                || self.status_updates > 0)
+        {
+            return true;
         }
         ((self.had_bare_narration_before_tool || self.status_updates > 0)
             && self.total_tools >= UNMARKED_RECOVERY_MIN_TOOLS_WITH_BARE_BEFORE_TOOL)
@@ -615,5 +634,36 @@ mod tests {
         // Ending without another doc write must not falsely trigger unmarked-turn recovery.
         let continued_summary = watchdog.on_turn_ended();
         assert!(!continued_summary.needs_recovery());
+        assert!(!continued_summary.needs_recovery_for_turn(true));
+    }
+
+    #[test]
+    fn unmarked_turn_recovery_catches_direct_human_plain_text_answers_while_respecting_silence() {
+        // 0-tool direct human answer written as plain text outside `⟦doc …⟧`.
+        let mut bare_human = LiveSyncWatchdog::default();
+        bare_human.on_turn_started(Instant::now());
+        bare_human.on_local_text("你好！有什么我可以帮你的？");
+        let summary = bare_human.on_turn_ended();
+        assert!(summary.needs_recovery_for_turn(true));
+        assert!(!summary.needs_recovery_for_turn(false));
+
+        // 0-tool clean silence (e.g. incomplete live-typing lead-in) must NOT trigger recovery.
+        let mut clean_silence = LiveSyncWatchdog::default();
+        clean_silence.on_turn_started(Instant::now());
+        assert!(!clean_silence.on_turn_ended().needs_recovery_for_turn(true));
+
+        // Cursor-only status hint on a human turn with zero `⟦doc …⟧` triggers recovery.
+        let mut status_only = LiveSyncWatchdog::default();
+        status_only.on_turn_started(Instant::now());
+        status_only.on_cursor_status();
+        assert!(status_only.on_turn_ended().needs_recovery_for_turn(true));
+
+        // Once a Channel doc block was written, human turn never triggers recovery.
+        let mut replied = LiveSyncWatchdog::default();
+        let t0 = Instant::now();
+        replied.on_turn_started(t0);
+        replied.on_local_text("Thinking locally before replying.");
+        replied.on_channel_say(t0 + Duration::from_secs(1), true, true, false);
+        assert!(!replied.on_turn_ended().needs_recovery_for_turn(true));
     }
 }

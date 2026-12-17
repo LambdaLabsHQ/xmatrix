@@ -429,10 +429,23 @@ async fn prepare_channel_delivery_batch(
             .first()
             .and_then(InboundChannelMessage::reply_anchor),
     );
+    crate::runtime_live_output::set_human_turn(
+        Some(&primary_channel_id),
+        is_human_prompt_batch(&inbound_messages),
+    );
     ChannelDeliveryPrep::Ready {
         primary_channel_id,
         inbound_messages,
     }
+}
+
+fn is_human_prompt_batch(inbound_messages: &[InboundChannelMessage]) -> bool {
+    inbound_messages.iter().any(|message| {
+        message.from.kind.trim().eq_ignore_ascii_case("user")
+            && !message.message_id.starts_with("system:")
+            && !message.message_id.starts_with("norn:")
+            && !message.message_id.starts_with("scheduled-message:")
+    })
 }
 
 async fn prepare_channel_delivery_from_event(

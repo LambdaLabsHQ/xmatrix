@@ -694,6 +694,10 @@ impl AgentRuntimeStateTracker {
                     inner.active_channel_id.as_deref(),
                     None,
                 );
+                crate::runtime_live_output::set_human_turn(
+                    inner.active_channel_id.as_deref(),
+                    false,
+                );
             }
         }
         if let Some(path) = &self.marker_path {

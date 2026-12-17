@@ -2235,6 +2235,7 @@ static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::def
 static TRIGGER_MESSAGES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 static DEFAULT_REPLY_PLACEMENTS: LazyLock<Mutex<HashMap<String, DraftPlacement>>> =
     LazyLock::new(Default::default);
+static HUMAN_TURNS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
 
 fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
     locked(&TRIGGER_MESSAGES).get(channel_id).cloned()
@@ -2242,6 +2243,22 @@ fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
 
 fn default_reply_placement_for_channel(channel_id: &str) -> Option<DraftPlacement> {
     locked(&DEFAULT_REPLY_PLACEMENTS).get(channel_id).cloned()
+}
+
+pub(crate) fn set_human_turn(channel_id: Option<&str>, is_human: bool) {
+    let Some(channel_id) = channel_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let mut turns = locked(&HUMAN_TURNS);
+    if is_human {
+        turns.insert(channel_id.to_string(), true);
+    } else {
+        turns.remove(channel_id);
+    }
+}
+
+fn take_human_turn(channel_id: &str) -> bool {
+    locked(&HUMAN_TURNS).remove(channel_id).unwrap_or(false)
 }
 
 fn update_channel_slot<T: Clone + 'static>(
@@ -2767,6 +2784,7 @@ pub(crate) fn observe_trace(
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
             let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
             set_default_reply_anchor(Some(channel_id), None);
+            let human_turn = take_human_turn(channel_id);
             // Only a turn that ran to its end hears of the reply it left
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
@@ -2782,7 +2800,7 @@ pub(crate) fn observe_trace(
             let can_recover_base = completed && !writes_a_page(channel_id) && !background_work;
             let recover_unmarked = can_recover_base
                 && xmatrix_cli_core::bootstrap::marked_replies_enabled()
-                && summary.needs_recovery();
+                && summary.needs_recovery_for_turn(human_turn);
             let pending_non_final =
                 can_recover_base && !recover_unmarked && summary.needs_non_final_continuation();
             set_pending_non_final_continuation(

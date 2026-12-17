@@ -47,6 +47,7 @@ pub(crate) fn harness_signed_out_error(detail: &str) -> bool {
             "invalid api key",
             "missing api key",
             "not logged in",
+            "please sign in",
         ]
         .iter()
         .any(|marker| text.contains(marker))
@@ -58,6 +59,7 @@ pub(crate) fn harness_signed_out_error(detail: &str) -> bool {
         "oauth session expired",
         "oauth token has expired",
         "not logged in",
+        "please sign in",
         "please run /login",
         "run `claude /login`",
         "invalid api key",
@@ -96,10 +98,17 @@ pub(crate) fn harness_network_failure(detail: &str) -> bool {
         "connection refused",
         "connection reset",
         "connection timed out",
+        "timed out waiting",
+        "deadline exceeded",
         "i/o timeout",
         "no such host",
+        "could not resolve",
+        "failed to lookup",
         "dial tcp",
         "tls handshake timeout",
+        "service unavailable",
+        "bad gateway",
+        "gateway timeout",
         "error sending request",
     ]
     .iter()
