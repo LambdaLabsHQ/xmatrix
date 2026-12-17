@@ -242,6 +242,22 @@ pub(crate) fn with_tail(mut result: HarnessActionResult, text: &str) -> HarnessA
     result
 }
 
+fn check_codex_uninstalled(
+    mut outcome: HarnessActionResult,
+    launcher: Option<&std::path::Path>,
+) -> HarnessActionResult {
+    if outcome.status == HarnessActionStatus::Succeeded {
+        if let Some(path) = launcher {
+            outcome.status = HarnessActionStatus::Failed;
+            return with_tail(outcome, &format!(
+                "Uninstall completed, but codex is still available at {}. Remove it using the installer or package manager that installed it, then retry.",
+                path.display()
+            ));
+        }
+    }
+    outcome
+}
+
 pub(crate) async fn run_recipe(
     preset_id: &str,
     action: HarnessAction,
@@ -1056,6 +1072,9 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         )
     };
     result.item = probed_item(preset).await;
+    if action == HarnessAction::Uninstall && preset.id == "codex" {
+        result = check_codex_uninstalled(result, resolve_launcher(preset).as_deref());
+    }
     result
 }
 
