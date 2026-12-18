@@ -31,35 +31,38 @@ export const MENTION_INVOCATION_STATUS_CLASS =
 export const MENTION_INVOCATION_STEP_CLASS =
   "app-mention-invocation-step data-[state=current]:font-[650] data-[state=failed]:text-destructive data-[state=failed]:font-[650]";
 const SUMMON_PAPER_CLASS =
-  "py-[0.12em] px-[0.38em] rounded-[5px]";
+  "inline-block max-w-full align-baseline leading-[1.25] [overflow-wrap:anywhere] py-[0.12em] px-[0.38em] rounded-[5px] font-[family-name:var(--font-site-display-family)] tracking-[-0.01em]";
 export const SUMMON_ADDRESS_CLASS =
-  `${SUMMON_PAPER_CLASS} app-summon-address inline box-decoration-clone bg-[#e1ebf2] text-[#254c68] [&_.app-mention-chip-avatar-face]:bg-[#52728a] [&_.app-mention-chip-avatar-face]:shadow-none group-hover/mention:bg-[#d5e4ee] group-data-[popup-open]/mention:bg-[#c8deec] group-data-[inspector-open=true]/mention:text-[#163e5a]`;
+  `${SUMMON_PAPER_CLASS} app-summon-address font-semibold bg-[#e1ebf2] text-[#254c68] [&_.app-mention-chip-avatar-face]:bg-[#52728a] [&_.app-mention-chip-avatar-face]:shadow-none group-hover/mention:bg-[#d5e4ee] group-data-[popup-open]/mention:bg-[#c8deec] group-data-[inspector-open=true]/mention:text-[#163e5a]`;
 export const SUMMON_CONDITION_CLASS =
-  `${SUMMON_PAPER_CLASS} app-summon-condition inline-block max-w-full align-baseline leading-[1.25] bg-[#edeae4] text-[#35332e] [overflow-wrap:anywhere] data-[jev=true]:bg-[#ece9f4] data-[routing=true]:bg-[#ece9f4] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none`;
-export const SUMMON_CONDITION_KEY_CLASS = "app-summon-condition-key text-[#6c665e]";
+  `${SUMMON_PAPER_CLASS} app-summon-condition font-[550] bg-[#edeae4] text-[#35332e] data-[jev=true]:bg-[#ece9f4] data-[routing=true]:bg-[#ece9f4] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none`;
+export const SUMMON_CONDITION_KEY_CLASS = "app-summon-condition-key me-[0.18em] font-[450] text-[#6c665e]";
 
 export type WrittenSummonText = { text: string; start?: number; conditions: readonly AutoLaunchCondition[] };
 
-/** Keep the exact source spacing. In `@machine:Laptop` the first condition
- * touches the address, so only the painted address adds a visual gap. */
+/** In `@machine:Laptop` the first option is the address. Keep the avatar,
+ * @ and key together, but let a long value wrap without changing the source. */
 export function WrittenSummon({ mention, avatar }: { mention: WrittenSummonText; avatar?: ReactNode }) {
   const { text, start = 0, conditions } = mention;
   const prefix = text.slice(0, conditions[0] ? conditions[0].start - start : text.length);
   const head = prefix.match(/^\S+/u)?.[0] ?? "";
-  const attached = conditions[0]?.start === start + head.length;
-  const parts: ReactNode[] = [
-    avatar ? (
-      <span key="address" className={attached ? `${SUMMON_ADDRESS_CLASS} me-[0.28em]` : SUMMON_ADDRESS_CLASS}>
+  const joined = avatar && conditions[0]?.start === start + head.length ? conditions[0] : undefined;
+  const parts: ReactNode[] = [];
+  if (!joined) {
+    parts.push(avatar ? (
+      <span key="address" className={SUMMON_ADDRESS_CLASS}>
         <span className="whitespace-nowrap">{avatar}{head}</span>
       </span>
-    ) : head,
-  ];
+    ) : head);
+  }
   let cursor = start + head.length;
-  for (const { start: from, valueStart, end } of conditions) {
+  for (const condition of conditions) {
+    const { start: from, valueStart, end } = condition;
+    const key = <span className={SUMMON_CONDITION_KEY_CLASS}>{text.slice(from - start, valueStart - start)}</span>;
     parts.push(<Fragment key={from}>
       {text.slice(cursor - start, from - start)}
-      <span className={SUMMON_CONDITION_CLASS}>
-        <span className={SUMMON_CONDITION_KEY_CLASS}>{text.slice(from - start, valueStart - start)}</span>
+      <span className={condition === joined ? `${SUMMON_ADDRESS_CLASS} app-summon-condition` : SUMMON_CONDITION_CLASS}>
+        {condition === joined ? <span className="whitespace-nowrap">{avatar}{head}{key}</span> : key}
         {text.slice(valueStart - start, end - start)}
       </span>
     </Fragment>);
