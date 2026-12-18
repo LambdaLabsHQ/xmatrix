@@ -21,7 +21,7 @@ import {
   routingModelOptions,
   sanitizeAgentInstancePresentation,
   isQuietMessage,
-  spaceFlowFeedFactOf,
+  isSpaceLiveSourceMetadata,
   type AgentStatus,
   type ChannelMessage,
   type ClientPlatform,
@@ -481,7 +481,7 @@ export class AgentInstanceRuntimeTransport {
     options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
   ): AgentChannelLiveDeliveryResult | Promise<AgentChannelLiveDeliveryResult> {
     const read = this.backend.readDocumentWindows;
-    if (read && needsDocumentWindow(input) && !isQuietMessage(input.metadata) && spaceFlowFeedFactOf(input.metadata) === undefined &&
+    if (read && needsDocumentWindow(input) && !isQuietMessage(input.metadata) && !isSpaceLiveSourceMetadata(input.metadata) &&
         (input.deliveryKind !== "update" || input.wakeAllLiveAgents || input.wakeSubscriberInstanceIds?.length)) {
       const recipients = new Set<string>();
       for (const [, session] of this.sockets.entries()) {
@@ -584,7 +584,7 @@ export class AgentInstanceRuntimeTransport {
             };
             const isFactFeedUpdate = message.from.kind === "app"
               || isQuietMessage(message.metadata)
-              || spaceFlowFeedFactOf(message.metadata) !== undefined;
+              || isSpaceLiveSourceMetadata(message.metadata);
             const explicitlyAddressed = !isFactFeedUpdate && (
               attentionTargets !== null
                 ? attentionTargets.has(session.run.instanceId)

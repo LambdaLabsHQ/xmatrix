@@ -77,7 +77,7 @@ export async function applyConnectorSubscription(
   }
   const seed = next.length > 0 && subscriptions?.seed
     ? await subscriptions.seed(input.env, { commandId: input.messageId + statementKey, spaceId: scope.spaceId,
-        channelId: input.channelId, actorUserId: input.actorUserId, at: new Date().toISOString() })
+        channelId: input.channelId, actorUserId: input.actorUserId, at: new Date().toISOString(), sourceRef: statement.sourceRef })
     : undefined;
   return { status: "completed", ...seed, summary: next.length > 0
     ? `${statement.action === "subscribe" ? "Subscribed to" : "Updated"} ${statement.source} (${next.join(", ")})`
