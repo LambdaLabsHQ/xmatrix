@@ -283,3 +283,10 @@ test("enforces the full switch target independently for warm, in-flight, and unc
   assert.match(report.failures[1], /preload.*p95.*51 ms.*50 ms/u);
   assert.match(report.failures[3], /miss.*p95.*5000 ms/u);
 });
+
+test("loadingBudgetQueries scopes startup and switch SQL to a specific appVersion when requested", () => {
+  const scoped = loadingBudgetQueries(6, { appVersion: "5.1.29-beta.25" });
+  assert.match(scoped.startup, /AND blob5 = '5\.1\.29-beta\.25'/u);
+  assert.match(scoped.switches, /AND blob5 = '5\.1\.29-beta\.25'/u);
+  assert.throws(() => loadingBudgetQueries(6, { appVersion: "5.1.29'; DROP TABLE x; --" }), /Invalid --app-version/u);
+});

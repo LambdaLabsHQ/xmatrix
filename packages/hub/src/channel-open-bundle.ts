@@ -7,17 +7,19 @@ import {
   parseAgentStopInvocation,
   parseAutoLaunchMentions,
   parseConnectorInvocation,
+  visibleOwnedPrivateConnectorResultIds,
   type AgentInvocationQueryPage,
   type BlockEvaluationTraceRecord,
-  type ChannelMessage,
   type ChannelOpenBundle,
   type ChannelOpenBundlePageSummary,
   type ChannelOpenBundlePrivateConnectorResult,
+  type FoldableHistoryMessageLike,
   type PageCursorTrailEntry,
   type PageDocument,
   type PageLink,
 } from "@xmatrix/protocol";
 import { channelMessageHistory, channelMessageOutline } from "./channel-messages";
+import { createChannelOpenPhaseMetrics, type ChannelOpenPhaseMetrics } from "./channel-open-observability";
 import { connectorActionRequestRepository } from "./connectors/credentials";
 import { readConnectorPrivateResults } from "./connectors/private-result-content";
 import { pendingCrossSpaceReadsForChannel } from "./cross-space-read";
@@ -170,10 +172,7 @@ export function startChannelOpenParallelReads(
   };
 }
 
-type BundleMessageLike = Pick<ChannelMessage, "messageId" | "from" | "metadata"> & {
-  readonly body?: string;
-  readonly recalledAt?: string | null;
-};
+type BundleMessageLike = FoldableHistoryMessageLike;
 
 export function extractBundleWindowTargets(
   messages: readonly BundleMessageLike[],
@@ -189,12 +188,10 @@ export function extractBundleWindowTargets(
   const launchIds: string[] = [];
   const launchQueryIds: string[] = [];
   const agentIds: string[] = [];
-  const privateIds: string[] = [];
   const inlineEmbedIds: string[] = [];
   const inlineChipIds: string[] = [];
   const seenLaunch = new Set<string>();
   const seenAgent = new Set<string>();
-  const seenPrivate = new Set<string>();
   const seenEmbed = new Set<string>();
   const seenChip = new Set<string>();
 
@@ -234,16 +231,6 @@ export function extractBundleWindowTargets(
         seenAgent.add(id);
         agentIds.push(id);
       }
-      if (
-        message.from?.kind === "app"
-        && !message.recalledAt
-        && message.metadata?.xmatrixPrivateConnectorResultOwner === actorUserId
-        && privateIds.length < MAX_BUNDLE_MESSAGE_IDS
-        && !seenPrivate.has(id)
-      ) {
-        seenPrivate.add(id);
-        privateIds.push(id);
-      }
     }
     if (!message.recalledAt && rawBody.includes("page:")) {
       for (const span of messageReferenceSpans(rawBody)) {
@@ -263,7 +250,7 @@ export function extractBundleWindowTargets(
   launchIds.reverse();
   launchQueryIds.reverse();
   agentIds.reverse();
-  privateIds.reverse();
+  const privateIds = visibleOwnedPrivateConnectorResultIds(messages, actorUserId, MAX_BUNDLE_MESSAGE_IDS);
   return {
     launchSourceMessageIds: launchIds,
     launchQueryMessageIds: launchQueryIds,
@@ -309,13 +296,16 @@ export async function finishChannelOpenBundle(
   },
   options?: {
     readonly pageRepo?: Pick<PostgresPageRepository, "readOpenBundleEditsAndPages">;
+    readonly metrics?: ChannelOpenPhaseMetrics;
   },
 ): Promise<ChannelOpenBundle | null> {
+  const bundleStartedAt = performance.now();
   const resolvedRoute = await input.parallelReads.route;
   if (!resolvedRoute) return null;
   const { placement } = resolvedRoute;
   const principal = { kind: "user" as const, id: input.actorUserId };
   const pageRepo = options?.pageRepo ?? createPageRepository(env);
+  const metrics = options?.metrics;
   const {
     launchSourceMessageIds,
     launchQueryMessageIds,
@@ -324,9 +314,11 @@ export async function finishChannelOpenBundle(
     inlineEmbedPageIds,
     inlineChipOnlyPageIds,
   } = extractBundleWindowTargets(input.historyMessages, input.actorUserId);
+  if (metrics) metrics.privateResultCount = ownedPrivateResultMessageIds.length;
 
   const emptyLaunchesPage: AgentInvocationQueryPage = { launches: [], nextCursor: null };
-  const launchesPromise: Promise<AgentInvocationQueryPage | undefined> = launchQueryMessageIds.length > 0
+  const launchesStartedAt = performance.now();
+  const launchesPromise: Promise<AgentInvocationQueryPage | undefined> = (launchQueryMessageIds.length > 0
     ? runtimeRepository(env).queryAgentLaunches({
       requestId: crypto.randomUUID(),
       channelId: input.channelId,
@@ -336,10 +328,14 @@ export async function finishChannelOpenBundle(
     }).catch(() => undefined)
     : launchSourceMessageIds.length > 0
       ? Promise.resolve(emptyLaunchesPage)
-      : Promise.resolve(undefined);
+      : Promise.resolve(undefined)
+  ).finally(() => {
+    if (metrics && launchQueryMessageIds.length > 0) metrics.launchesWallMs = performance.now() - launchesStartedAt;
+  });
 
+  const privateStartedAt = performance.now();
   const privateConnectorResultsPromise: Promise<Record<string, ChannelOpenBundlePrivateConnectorResult> | undefined> =
-    ownedPrivateResultMessageIds.length > 0
+    (ownedPrivateResultMessageIds.length > 0
       ? readConnectorPrivateResults(env, {
         channelId: input.channelId,
         messageIds: ownedPrivateResultMessageIds,
@@ -354,7 +350,12 @@ export async function finishChannelOpenBundle(
         }
         return mapped;
       }).catch(() => undefined)
-      : Promise.resolve(undefined);
+      : Promise.resolve(undefined)
+    ).finally(() => {
+      if (metrics && ownedPrivateResultMessageIds.length > 0) {
+        metrics.privateResultsWallMs = performance.now() - privateStartedAt;
+      }
+    });
 
   const messageOrderIds = input.historyMessages
     .map((m) => (typeof m.messageId === "string" ? m.messageId : ""))
@@ -363,7 +364,11 @@ export async function finishChannelOpenBundle(
   // Merge pageEdits + PageDocuments + historical diff revisions + chip summaries
   // into ONE `readInConversation` PG session right after Wave-1 `memoryContext` lands,
   // running in parallel with `launchesPromise` and `privateConnectorResultsPromise`.
+  const memoryStartedAt = performance.now();
   const editsAndPagesPromise = input.parallelReads.memoryContext.then((memoryContext) => {
+    if (metrics && !input.parallelReads.regionOnly) {
+      metrics.memoryContextWallMs = performance.now() - memoryStartedAt;
+    }
     const trailBlockPageIds: string[] = [];
     const trailEditedPageIds: string[] = [];
     const linkedCandidates: Array<{ pageId: string; alwaysInclude: boolean }> = [];
@@ -388,6 +393,7 @@ export async function finishChannelOpenBundle(
     if (!hasAnyTarget) {
       return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined };
     }
+    const editsStartedAt = performance.now();
     return pageRepo.readOpenBundleEditsAndPages({
       requestId: crypto.randomUUID(),
       spaceId: placement.spaceId,
@@ -406,7 +412,11 @@ export async function finishChannelOpenBundle(
       maxRevisions: MAX_BUNDLE_PAGE_REVISIONS,
       maxSummaries: MAX_BUNDLE_PAGE_SUMMARIES,
       maxLinkedPages: MAX_BUNDLE_LINKED_PAGES,
-    }).catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined }));
+    })
+      .catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined }))
+      .finally(() => {
+        if (metrics) metrics.editsAndPagesWallMs = performance.now() - editsStartedAt;
+      });
   });
 
   const [
@@ -447,6 +457,7 @@ export async function finishChannelOpenBundle(
     pageSummaries[pageId] = pageSummaryOf(doc);
   }
 
+  if (metrics) metrics.bundleWallMs = performance.now() - bundleStartedAt;
   return {
     channelId: input.channelId,
     spaceId: placement.spaceId,
@@ -492,10 +503,12 @@ export async function openChannelBootstrap(
     readonly beforeMessageId?: string;
     readonly includeOpenBundle?: boolean;
     readonly includeOutline?: boolean;
+    readonly metrics?: ChannelOpenPhaseMetrics;
   },
 ): Promise<{ history: Record<string, unknown>; unchanged?: boolean; openBundle?: ChannelOpenBundle | null }> {
   const principal = { kind: "user" as const, id: input.actorUserId };
   const isOlderRegion = input.beforePosition !== undefined || input.beforeMessageId !== undefined;
+  const metrics = input.metrics ?? createChannelOpenPhaseMetrics();
   const parallelReads = input.includeOpenBundle !== false
     ? startChannelOpenParallelReads(env, {
       channelId: input.channelId,
@@ -506,6 +519,7 @@ export async function openChannelBootstrap(
     : null;
   let history: Record<string, unknown>;
   let unchanged: boolean | undefined;
+  const historyStartedAt = performance.now();
   if (input.ifContentRevision !== undefined && input.afterSequence !== undefined) {
     const delta = await channelMessageHistory(env, {
       channelId: input.channelId,
@@ -518,6 +532,7 @@ export async function openChannelBootstrap(
     if (rev === input.ifContentRevision && delta.hasMore === false) {
       history = delta;
       unchanged = true;
+      metrics.mode = "delta_unchanged";
     } else {
       history = await channelMessageHistory(env, {
         channelId: input.channelId,
@@ -527,8 +542,10 @@ export async function openChannelBootstrap(
         expandFoldedTo: MAX_FOLD_EXPANDED_HISTORY_LIMIT,
       });
       unchanged = false;
+      metrics.mode = "delta_replaced";
     }
   } else {
+    metrics.mode = !parallelReads ? "history_only" : isOlderRegion ? "older_region" : "initial";
     const effectiveOrder = input.order ?? (input.beforePosition !== undefined ? "position" : undefined);
     const shouldExpandFolded = effectiveOrder === "position" && input.afterSequence === undefined;
     history = await channelMessageHistory(env, {
@@ -542,17 +559,19 @@ export async function openChannelBootstrap(
       ...(input.beforeMessageId !== undefined ? { beforeMessageId: input.beforeMessageId } : {}),
     });
   }
-  if (!parallelReads) return { history, ...(unchanged !== undefined ? { unchanged } : {}) };
+  metrics.historyWallMs = performance.now() - historyStartedAt;
   const historyMessages = Array.isArray(history.messages)
     ? history.messages as BundleMessageLike[]
     : [];
+  metrics.historyRowCount = historyMessages.length;
+  if (!parallelReads) return { history, ...(unchanged !== undefined ? { unchanged } : {}) };
   const openBundle = await finishChannelOpenBundle(env, {
     channelId: input.channelId,
     actorUserId: input.actorUserId,
     historyMessages,
     historyContentRevision: channelOpenContentAuthority(history.contentAuthority)?.contentRevision ?? null,
     parallelReads,
-  });
+  }, { metrics });
   return { history, ...(unchanged !== undefined ? { unchanged } : {}), openBundle };
 }
 

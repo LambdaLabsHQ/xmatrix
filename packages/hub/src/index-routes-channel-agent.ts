@@ -32,6 +32,7 @@ import {
   committedChannelWithLiveHumanPresence,
 } from "./channel-response-human-presence";
 import { openChannelBootstrap, readBatchTailPageSummaries } from "./channel-open-bundle";
+import { createChannelOpenPhaseMetrics, recordChannelOpenObservation } from "./channel-open-observability";
 import { postgresBatchChannelHistoryTails } from "./postgres-message-authority";
 import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
@@ -529,23 +530,39 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       ? body.beforePosition.trim() : undefined;
     const beforeMessageId = typeof body?.beforeMessageId === "string" && body.beforeMessageId.trim()
       ? body.beforeMessageId.trim() : undefined;
-    const result = await openChannelBootstrap(c.env, {
-      channelId,
-      actorUserId: authUser.id,
-      ...(historyLimit !== undefined ? { historyLimit } : {}),
-      ...(order !== undefined ? { order } : {}),
-      ...(afterSequence !== undefined ? { afterSequence } : {}),
-      ...(ifContentRevision !== undefined ? { ifContentRevision } : {}),
-      ...(beforePosition ? { beforePosition } : {}),
-      ...(beforeMessageId ? { beforeMessageId } : {}),
-      includeOpenBundle: body?.includeOpenBundle !== false,
-      includeOutline: body?.includeOutline === true,
-    });
-    await auth.assertNotRevoked();
-    return c.json(result, 200, {
-      "cache-control": "private, no-store",
-      "server-timing": `hub;dur=${(performance.now() - startedAt).toFixed(1)}`,
-    });
+    const metrics = createChannelOpenPhaseMetrics();
+    try {
+      const result = await openChannelBootstrap(c.env, {
+        channelId,
+        actorUserId: authUser.id,
+        ...(historyLimit !== undefined ? { historyLimit } : {}),
+        ...(order !== undefined ? { order } : {}),
+        ...(afterSequence !== undefined ? { afterSequence } : {}),
+        ...(ifContentRevision !== undefined ? { ifContentRevision } : {}),
+        ...(beforePosition ? { beforePosition } : {}),
+        ...(beforeMessageId ? { beforeMessageId } : {}),
+        includeOpenBundle: body?.includeOpenBundle !== false,
+        includeOutline: body?.includeOutline === true,
+        metrics,
+      });
+      await auth.assertNotRevoked();
+      const totalWallMs = performance.now() - startedAt;
+      recordChannelOpenObservation(c.env, { outcome: "ok", totalWallMs, metrics });
+      return c.json(result, 200, {
+        "cache-control": "private, no-store",
+        "server-timing": `hub;dur=${totalWallMs.toFixed(1)}`,
+      });
+    } catch (error) {
+      const status = typeof (error as { status?: unknown })?.status === "number"
+        ? (error as { status: number }).status
+        : 500;
+      recordChannelOpenObservation(c.env, {
+        outcome: status >= 400 && status < 500 ? "client_error" : "server_error",
+        totalWallMs: performance.now() - startedAt,
+        metrics,
+      });
+      throw error;
+    }
   }));
   app.post("/api/channels/tails", (c) => jsonErrors(c, async () => {
     const { startedAt, auth, authUser, body } = await parseHumanChannelPost(c);

@@ -36,3 +36,47 @@ test("an app start carries the device, whether it painted from this device's cac
   assert.deepEqual(point.blobs.slice(0, 4), ["startup", "phone", "startup_timing", "warm"]);
   assert.deepEqual(point.doubles.slice(2), [180, 640, 900, -1, -1, -1, -1, -1]);
 });
+
+test("channelSwitchTimingDataPoint and recordChannelOpenObservation record version, scale bucket, and phase wall times without entity ids", async () => {
+  const { channelSwitchTimingDataPoint } = await import("../src/index-routes-onboarding-funnel.ts");
+  const { createChannelOpenPhaseMetrics, recordChannelOpenObservation } = await import("../src/channel-open-observability.ts");
+
+  const point = await channelSwitchTimingDataPoint(
+    {
+      device: "desktop_app",
+      cache: "preload",
+      visibleMs: 36,
+      messagesMs: 24,
+      appVersion: "5.1.29-beta.25",
+      scale: "xlarge",
+    },
+    "user-1",
+    "key",
+  );
+  assert.match(point.indexes[0], /^[0-9a-f]{16}$/u);
+  assert.deepEqual(point.blobs.slice(0, 5), ["channel", "desktop_app", "channel_switch_timing", "preload", "5.1.29-beta.25"]);
+  assert.deepEqual(point.blobs.slice(5, 10), ["unknown", "unknown", "unknown", "unknown", "unknown"]);
+  assert.equal(point.blobs[10], "xlarge");
+  assert.deepEqual(point.doubles.slice(1), [36, 36, 24]);
+
+  const written = [];
+  const metrics = createChannelOpenPhaseMetrics("initial");
+  metrics.historyWallMs = 22;
+  metrics.bundleWallMs = 14;
+  metrics.privateResultsWallMs = 0;
+  metrics.editsAndPagesWallMs = 11;
+  metrics.historyRowCount = 50;
+  metrics.privateResultCount = 0;
+  recordChannelOpenObservation(
+    {
+      RELAY_AUTHORITY_OBSERVABILITY_ENABLED: "true",
+      CF_VERSION_METADATA: { id: "hub-ver-1" },
+      RELAY_AUTHORITY_OBSERVABILITY_AE: { writeDataPoint: (dp) => written.push(dp) },
+    },
+    { outcome: "ok", totalWallMs: 38, metrics },
+  );
+  assert.equal(written.length, 1);
+  assert.deepEqual(written[0].indexes, ["channel_open_observability_v1"]);
+  assert.deepEqual(written[0].blobs, ["ok", "hub-ver-1", "initial"]);
+  assert.deepEqual(written[0].doubles, [38, 22, 14, 0, 11, 0, 0, 50, 0]);
+});

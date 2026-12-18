@@ -67,23 +67,28 @@ export async function desktopDaemonFailureDataPoint(report: DesktopDaemonFailure
 }
 
 /** index1 the person's keyed hash; blob1 `startup`, blob2 the device, blob3
- * `startup_timing`, blob4 `warm` or `cold`; doubles 3–6 the shell, signed-in,
+ * `startup_timing`, blob4 `warm` or `cold`, blob5 appVersion; doubles 3–6 the shell, signed-in,
  * list and messages times in ms since navigation. Doubles 7 and 8 are JS
  * entry and visible timeline since navigation. Doubles 9 and 10 are
  * navigation and window show since process start. Missing stages are -1. */
 export async function startupTimingDataPoint(report: StartupTimingReport, userId: string, hashKey: string | undefined) {
   const point = await diagnosticsDataPoint({ userId, hashKey, routeGroup: "startup", eventType: "startup_timing",
-    clientKind: report.device, reason: report.cache });
+    clientKind: report.device, reason: report.cache, status: report.appVersion });
   return { ...point, doubles: [...point.doubles ?? [], ...STARTUP_TIMING_STAGES.map((stage) => report[stage] ?? -1)] };
 }
 
 /** index1 the person's keyed hash; blob1 `channel`, blob2 the device, blob3
- * `channel_switch_timing`, blob4 `hit` / `preload` / `miss`; double2 and
- * double3 the visible-frame latency in ms, double4 messages-landed ms (-1 when immediate). */
+ * `channel_switch_timing`, blob4 `hit` / `preload` / `miss`, blob5 appVersion,
+ * blob11 non-identifying channel scale bucket; double2 and double3 the
+ * visible-frame latency in ms, double4 messages-landed ms (-1 when immediate). */
 export async function channelSwitchTimingDataPoint(report: ChannelSwitchTimingReport, userId: string, hashKey: string | undefined) {
   const point = await diagnosticsDataPoint({
     userId, hashKey, routeGroup: "channel", eventType: "channel_switch_timing",
-    clientKind: report.device, reason: report.cache, durationMs: report.visibleMs,
+    clientKind: report.device, reason: report.cache, status: report.appVersion, durationMs: report.visibleMs,
   });
-  return { ...point, doubles: [...point.doubles ?? [], report.visibleMs, report.messagesMs ?? -1] };
+  return {
+    ...point,
+    blobs: [...point.blobs ?? [], report.scale ?? "unknown"],
+    doubles: [...point.doubles ?? [], report.visibleMs, report.messagesMs ?? -1],
+  };
 }

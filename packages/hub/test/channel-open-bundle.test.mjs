@@ -656,6 +656,34 @@ test("extractBundleWindowTargets prioritizes newest tail messages and inline Mem
   assert.equal(targets.inlineChipOnlyPageIds[0], "22222222-2222-2222-2222-000000000119");
 });
 
+test("extractBundleWindowTargets skips folded command receipts while keeping cross-page orphan and fix receipts", () => {
+  const makeReceipt = (messageId, replyToMessageId) => ({
+    messageId,
+    replyToMessageId,
+    from: { kind: "app", identityId: "app:gmail" },
+    body: "App connector command status:\n- Read mail: completed; Result: [hidden — private call].",
+    metadata: { xmatrixProvenance: "system_fact", xmatrixPrivateConnectorResultOwner: "u1" },
+  });
+  const messages = [
+    makeReceipt("orphan-receipt", "outside-window-cmd"),
+    {
+      messageId: "cmd-1",
+      from: { kind: "agent", identityId: "agent:a1" },
+      body: "@gmail:read:1a22e067b22ece51",
+      metadata: { xmatrixConnectorResultVisibility: "private" },
+    },
+    makeReceipt("folded-receipt-1", "cmd-1"),
+    {
+      messageId: "top-level-mail-card",
+      from: { kind: "app", identityId: "app:gmail" },
+      body: "A new Gmail message is available in u1@example.com.",
+      metadata: { xmatrixPrivateConnectorResultOwner: "u1" },
+    },
+  ];
+  const targets = extractBundleWindowTargets(messages, "u1");
+  assert.deepEqual(targets.ownedPrivateResultMessageIds, ["orphan-receipt", "top-level-mail-card"]);
+});
+
 test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves has_page_edits=false", async () => {
   const env = { RELAY_POSTGRES_SHARD_ID: "shard-1" };
   const principal = { kind: "user", id: "u1" };
