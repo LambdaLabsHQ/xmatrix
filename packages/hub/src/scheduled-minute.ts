@@ -6,6 +6,7 @@ import { connectorFeishuRoomRepository, connectorGoogleChatRoomRepository, conne
   connectorTelegramRoomRepository } from "./connectors/credentials";
 import { drainGmailNotifications } from "./connectors/gmail-notification-drain";
 import { reconcileMailSnapshotLeases } from "./connectors/mail-snapshot-link";
+import { armDueRetainedAppResultSpaces } from "./connectors/result-retention";
 import { drainSentryEvents } from "./connectors/sentry-event-drain";
 import { answerHarnessReleaseWatch, watchHarnessReleasesBesidePostgres } from "./harness-release-watch";
 import { maintainAccountDeletions } from "./index-routes-account-deletion";
@@ -43,6 +44,8 @@ export async function runMinutePasses(env: Env, scheduledTime: number, inCell: b
     { name: "Admin activity rollup", work: () => rollUpAdminActivityOnSchedule(env, scheduledTime) },
     // Delivers again quota waits a reading already made ready; never asks a provider.
     { name: "Quota wait redelivery", work: () => redeliverOwedQuotaWakes(env) },
+    // Arms retention clocks for dormant Spaces whose retained-provider results are already due.
+    { name: "App result retention sweep", hourlyAtMinute: 11, work: () => armDueRetainedAppResultSpaces(env) },
     // Rows these delete have already expired for every reader, so nothing
     // waits on them: each runs once an hour, in its own minute.
     ...([["Teams", connectorTeamsRoomRepository, 7], ["Google Chat", connectorGoogleChatRoomRepository, 22], ["Feishu", connectorFeishuRoomRepository, 37], ["Telegram", connectorTelegramRoomRepository, 52]] as const)
