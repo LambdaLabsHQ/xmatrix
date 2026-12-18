@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Surface account-switch state and actions in desktop onboarding (`BringAgentsIn`)
+
+`BringAgentsIn` (shown in Welcome to xMatrix, unanswered conversations, and the Agents tab) previously rendered an indefinite spinner inside the desktop app without reading `desktopBridge.getContext().sessionHandoff`, probing mismatched sessions after an app relaunch, or timing out. It now checks and probes the desktop session handoff without overwriting a busy account's credentials, surfaces `owner-busy` with the active task count plus `Switch and restart` / `Check again` actions, polls during automatic idle switches, and falls back to explicit reconnect/restart actions if connection stalls.
+
+Verify with `node --test apps/web/src/components/dashboard/desktop-machine-handoff.test.cjs`, `pnpm --filter @xmatrix/web test`, `pnpm --filter @xmatrix/web exec tsc --noEmit`, and `pnpm --filter @xmatrix/web lint`.
+Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Remove internal multi-profile store and `DaemonHost` machinery from `cli-rs`
 
 Removed the internal multi-profile modules (`crates/core/src/profile.rs`, `crates/core/src/daemon_host.rs`, `crates/runtime/src/runtime_daemon_host.rs`), `ProfileContext` / `ProfileStore` / `ProfileManager` / `XMATRIX_RUN_PROFILE_ID`, and `profiles.json` registry reconciliation from `packages/cli-rs`. The daemon now runs a single actor directly under `~/.config/xmatrix` with a minimal loopback control server (`GET /daemon/status`, `POST /daemon/restart` via `daemon-control.json`), keeping live single-machine state, `daemon-ready.json`, update recovery sealing, and account-switch restarts working with zero migration.

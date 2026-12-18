@@ -1376,7 +1376,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     let cancelled = false;
     void exchangeDesktopCliSession(s.token)
       .then((cliSession) => desktopBridge.saveCliSession?.(cliSession))
-      .then(async () => {
+      .then(async (saved) => {
+        if (saved?.daemon === "owner-busy" || saved?.daemon === "restarting") {
+          const context = await desktopBridge.getContext();
+          if (!cancelled) setDesktopContext(context);
+          return undefined;
+        }
         // As after the App's own sign-in: installing names the machine itself.
         if (firstSession) return desktopBridge.startDaemon?.();
         const context = await desktopBridge.getContext();
