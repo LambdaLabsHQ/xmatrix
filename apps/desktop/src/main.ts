@@ -2928,10 +2928,32 @@ function displayProbePath(candidate: string, homeDir: string): string {
   return candidate;
 }
 
-async function probeLauncherCandidate(executable: string, homeDir: string): Promise<DesktopLauncherProbeAttempt> {
+const ALLOWED_VERSION_ARGS = new Set(["--version", "version", "-v", "-V"]);
+const SAFE_COMMAND_NAME = /^[a-zA-Z0-9._-]+$/u;
+
+function presetVersionArgs(preset: DesktopAgentPresetInput): string[] {
+  const args = preset.management?.version?.args;
+  if (Array.isArray(args) && args.length > 0 && args.length <= 2 && args.every((arg) => typeof arg === "string" && ALLOWED_VERSION_ARGS.has(arg))) {
+    return args;
+  }
+  return ["--version"];
+}
+
+/** For ACP adapter presets whose CLI version lives on a companion binary
+ * (e.g. `pi-acp` → `pi`, `vibe-acp` → `vibe`), return that safe bare command
+ * when it is distinct from the preset's own launcher names. */
+function companionVersionCommand(preset: DesktopAgentPresetInput): string | undefined {
+  const cmd = preset.management?.version?.command?.trim();
+  if (!cmd || !SAFE_COMMAND_NAME.test(cmd)) return undefined;
+  const ownNames = new Set([preset.runtime, ...(preset.launcherNames || [])].map((name) => name.toLowerCase()));
+  if (ownNames.has(cmd.toLowerCase())) return undefined;
+  return cmd;
+}
+
+async function probeLauncherCandidate(executable: string, homeDir: string, versionArgs: readonly string[]): Promise<DesktopLauncherProbeAttempt> {
   const startedAt = Date.now();
   const useShell = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(executable);
-  const { error, stdout, stderr } = await runExecFile(executable, ["--version"], {
+  const { error, stdout, stderr } = await runExecFile(executable, [...versionArgs], {
     timeout: DISCOVERY_PROBE_TIMEOUT_MS,
     env: { ...process.env, PATH: augmentPath(process.env.PATH) },
     shell: useShell,
@@ -2967,23 +2989,39 @@ async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promi
     }
   }
   const pathOptions = desktopPathOptions();
+  const versionArgs = presetVersionArgs(preset);
   const candidates = resolveLauncherCandidates([preset.runtime, ...(preset.launcherNames || [])], {
     ...pathOptions,
+    presetId: preset.id,
     envPath: process.env.PATH,
     desktopExecPath: process.execPath,
   });
+  const companion = companionVersionCommand(preset);
+  const companionCandidates = companion
+    ? resolveLauncherCandidates([companion], {
+        ...pathOptions,
+        envPath: process.env.PATH,
+        desktopExecPath: process.execPath,
+      })
+    : [];
+  // For companion-backed ACP adapters (e.g. pi-acp + pi), require the adapter
+  // launcher AND probe every copy of the companion CLI (never substitute the
+  // adapter's version when the companion CLI is missing).
+  const probeTargets = companion
+    ? (candidates.length > 0 ? companionCandidates : [])
+    : candidates;
   const runtimeProbes: DesktopLauncherProbeAttempt[] = [];
   const timedOutCandidates: string[] = [];
   let runtimeAvailable = false;
-  for (let index = 0; index < candidates.length; index += 1) {
-    const candidate = candidates[index]!;
-    const attempt = await probeLauncherCandidate(candidate, pathOptions.homeDir);
+  for (let index = 0; index < probeTargets.length; index += 1) {
+    const target = probeTargets[index]!;
+    const attempt = await probeLauncherCandidate(target, pathOptions.homeDir, versionArgs);
     runtimeProbes.push(attempt);
     if (attempt.status === "ok") {
       runtimeAvailable = true;
       // Record remaining copies without launching them so the UI can flag
       // duplicate installations without paying a cold-start probe cost.
-      for (const remaining of candidates.slice(index + 1)) {
+      for (const remaining of probeTargets.slice(index + 1)) {
         runtimeProbes.push({
           path: displayProbePath(remaining, pathOptions.homeDir),
           status: "not_probed",
@@ -2993,14 +3031,14 @@ async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promi
       break;
     }
     if (attempt.status === "timeout") {
-      timedOutCandidates.push(candidate);
+      timedOutCandidates.push(target);
     }
   }
   // If every candidate failed and the first timed out (e.g. cold-start OS
   // verification of a newly installed/updated binary), retry it once automatically.
   if (!runtimeAvailable && timedOutCandidates.length > 0) {
     await sleep(500);
-    const retry = await probeLauncherCandidate(timedOutCandidates[0]!, pathOptions.homeDir);
+    const retry = await probeLauncherCandidate(timedOutCandidates[0]!, pathOptions.homeDir, versionArgs);
     runtimeProbes.push(retry);
     if (retry.status === "ok") {
       runtimeAvailable = true;
