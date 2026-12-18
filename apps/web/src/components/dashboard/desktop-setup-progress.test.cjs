@@ -195,9 +195,40 @@ test("owner-busy blocks sign_in and pauses polling with switch_and_restart and c
     ["connect", "pending"],
     ["scan", "pending"],
   ]);
+  assert.equal(progress.ownerBusy, true);
   assert.equal(progress.ownerBusyActiveRuns, 2);
+  assert.equal(progress.shouldProbeSessionHandoff, false);
   assert.deepEqual(progress.steps[0].actions, ["switch_and_restart", "check_again"]);
   assert.equal(progress.shouldPollDaemons, false);
+});
+
+test("running daemon without a matching Hub machine or handoff requests one safe session handoff probe", () => {
+  const afterRelaunch = deriveDesktopSetupProgress(baseInput({
+    daemonStatus: { state: "running", pid: 42, updatedAt: NOW },
+  }));
+  assert.equal(afterRelaunch.ownerBusy, false);
+  assert.equal(afterRelaunch.shouldProbeSessionHandoff, true);
+
+  const alreadyOnline = deriveDesktopSetupProgress(baseInput({
+    daemonStatus: { state: "running", pid: 42, updatedAt: NOW },
+    daemons: [onlineDaemon()],
+  }));
+  assert.equal(alreadyOnline.shouldProbeSessionHandoff, false);
+
+  const alreadySwitching = deriveDesktopSetupProgress(baseInput({
+    desktopContext: {
+      client: "desktop",
+      platform: "darwin",
+      machineId: "machine-1",
+      hostname: "MacBook",
+      version: "5.1.29-beta.60",
+      isPackaged: true,
+      startUrl: "https://xmatrix.page/app",
+      sessionHandoff: { userId: "user-1", daemon: "restarting", updatedAt: NOW },
+    },
+    daemonStatus: { state: "running", pid: 42, updatedAt: NOW },
+  }));
+  assert.equal(alreadySwitching.shouldProbeSessionHandoff, false);
 });
 
 test("daemon startup failure surfaces known problem title, detail, exitCode, and retry action without polling", () => {

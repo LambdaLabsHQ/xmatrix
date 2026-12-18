@@ -1380,7 +1380,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       () => exchangeDesktopCliSession(token).then((cliSession) => desktopBridge.saveCliSession?.(cliSession)),
       (err) => userErrorMessage(err, "Couldn't refresh the local daemon session") ?? "Couldn't refresh the local daemon session",
     )
-      .then(async () => {
+      .then(async (saved) => {
+        if (saved?.daemon === "owner-busy" || saved?.daemon === "restarting") {
+          const context = await desktopBridge.getContext();
+          if (!cancelled) setDesktopContext(context);
+          return undefined;
+        }
         // As after the App's own sign-in: installing names the machine itself.
         if (firstSession) return desktopBridge.startDaemon?.();
         const context = await desktopBridge.getContext();
