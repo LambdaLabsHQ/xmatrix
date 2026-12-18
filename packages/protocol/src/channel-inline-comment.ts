@@ -431,7 +431,7 @@ export function formatChannelCommentResolveMessage(input: {
 }): string {
   const targetId = input.targetMessageId?.trim();
   const targetPart = targetId ? `原块 \`${targetId}\`` : "原段正文";
-  const base = `${formatResolverMention(input.resolverAgentName)} 发起解决：请总结这条评论讨论${formatQuoteSuffix(input.quote, true)}，将结论结晶写入相关页面（如有）并按需更新${targetPart}，完成后将评论块 \`${input.commentMessageId.trim()}\` 标记为 \`status: resolved\`。`;
+  const base = `${formatResolverMention(input.resolverAgentName)} 发起解决：请总结这条评论讨论${formatQuoteSuffix(input.quote, true)}，将结论结晶写入相关页面（如有）并按需更新${targetPart}，并在原评论串 \`${input.commentMessageId.trim()}\` 回复说明改动位置（如有改动可附 \`#doc:<id>\` / \`#section:<slug>\` / \`page:<id>#<section>\` 引用），完成后将评论块 \`${input.commentMessageId.trim()}\` 标记为 \`status: resolved\`。`;
   return appendOptionalCrystallizeNote(base, input.note);
 }
 
@@ -448,7 +448,7 @@ export function formatPageCommentResolveMessage(input: {
 }): string {
   const targetRef = pageReferenceToken(input.pageId, input.blockId || null);
   const threadLines = (input.replies ?? []).map((reply) => `- ${reply.authorLabel}: ${reply.body.trim()}`);
-  const header = `${formatResolverMention(input.resolverAgentName)} 发起解决：请结合这条页面原位评论${formatQuoteSuffix(input.quote)}「${input.body.trim()}」将结论结晶写入 ${targetRef}，写完后将该评论标记为已解决（comment: ${input.commentId.trim()}）。`;
+  const header = `${formatResolverMention(input.resolverAgentName)} 发起解决：请结合这条页面原位评论${formatQuoteSuffix(input.quote)}「${input.body.trim()}」将结论结晶写入 ${targetRef}，并在原评论串回复说明改动位置，写完后将该评论标记为已解决（comment: ${input.commentId.trim()}）。`;
   const withReplies = threadLines.length > 0 ? `${header}\n\n原位回复：\n${threadLines.join("\n")}` : header;
   return appendOptionalCrystallizeNote(withReplies, input.note);
 }
