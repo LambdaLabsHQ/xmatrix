@@ -231,7 +231,7 @@ export function selectChannelActiveAgentSummon(
 /**
  * Resolves the summon mention for a delegated voice task in Channel Voice mode:
  * explicit user `@mentions` pass through untouched; otherwise prefer the
- * Channel's active Agent before falling back to the Space backing Agent router.
+ * Channel's active Agent before falling back to the Space backing Agent selector.
  */
 export function selectChannelVoiceAgentSummon(input: {
   task: string;
