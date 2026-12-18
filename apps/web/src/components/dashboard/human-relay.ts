@@ -16,7 +16,7 @@ import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
-import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isLiveAgentStatus, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
+import { BLOCK_STREAM_V1_CAPABILITY, normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isLiveAgentStatus, isNonDocumentRuntimeRecord, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import { renewLiveSessionToken, resolveLiveSessionToken } from "@/lib/auth-events";
@@ -1115,7 +1115,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
              once per message (use-channel-catalog-paging.ts). */
           // An instruction to one Agent Instance neither previews nor needs reading, nor does the program or end
           // of a question an Agent asked with a command: its card is what a person reads.
-          const instruction = isAgentInstruction(entry.metadata) || isNornAskProgramMessage(entry.messageId);
+          const instruction = isNonDocumentRuntimeRecord(entry);
           const arrival = {
             entry,
             preview: instruction ? undefined : channelLastMessagePreviewFromEntry(entry),

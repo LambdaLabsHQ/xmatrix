@@ -19,6 +19,7 @@ import {
   BLOCK_STREAM_V1_CAPABILITY,
   HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN,
   inferClientReleaseChannel,
+  isNonDocumentRuntimeRecord,
   normalizeClientPlatform,
   parseLiveBlockDraftInput,
   parseWorkingPresenceInput,
@@ -464,6 +465,16 @@ export class HumanRuntimeTransport {
    * exact user ids Authority authorized for the channel (Room sendToChannelUserSubscribers).
    */
   deliverChannelMessage(input: HumanChannelLiveDeliveryInput): HumanChannelLiveDeliveryResult {
+    const rawMetadata = input.metadata && typeof input.metadata === "object" && !Array.isArray(input.metadata)
+      ? (input.metadata as Record<string, unknown>)
+      : undefined;
+    if (isNonDocumentRuntimeRecord({
+      messageId: typeof input.messageId === "string" ? input.messageId : undefined,
+      body: typeof input.body === "string" ? input.body : undefined,
+      metadata: rawMetadata,
+    })) {
+      return { matched: 0, delivered: 0 };
+    }
     if (!humanChannelDeliveryFrame(input)) return { matched: 0, delivered: 0 };
     const recipientUserIds = new Set(
       (Array.isArray(input.recipientUserIds) ? input.recipientUserIds : [])
