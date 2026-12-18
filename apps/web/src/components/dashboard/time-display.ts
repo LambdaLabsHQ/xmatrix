@@ -126,6 +126,15 @@ export function formatInstant(
 
 const DATE_TIME_FORMAT_CACHE_LIMIT = 64;
 const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();
+const dateTimeFormatsByOptions = new WeakMap<Intl.DateTimeFormatOptions, Map<string, Intl.DateTimeFormat>>();
+const TODAY_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: "2-digit", minute: "2-digit", hour12: false });
+const WEEKDAY_SHORT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ weekday: "short" });
+const MONTH_DAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: "numeric", day: "numeric" });
+
+function currentStartOfTodayMs(): number {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+}
 
 /**
  * One `Intl.DateTimeFormat` per locale and options. Building one resolves
@@ -137,6 +146,27 @@ export function dateTimeFormat(
   locale: Intl.LocalesArgument | undefined,
   options: Intl.DateTimeFormatOptions
 ): Intl.DateTimeFormat {
+  const simpleLocaleKey = typeof locale === "string" ? locale : locale === undefined ? "" : null;
+  if (simpleLocaleKey !== null) {
+    let byLocale = dateTimeFormatsByOptions.get(options);
+    const hit = byLocale?.get(simpleLocaleKey);
+    if (hit) return hit;
+    const key = JSON.stringify([simpleLocaleKey || null, options]);
+    let format = dateTimeFormats.get(key);
+    if (!format) {
+      if (dateTimeFormats.size >= DATE_TIME_FORMAT_CACHE_LIMIT) {
+        dateTimeFormats.delete(dateTimeFormats.keys().next().value!);
+      }
+      format = new Intl.DateTimeFormat(locale, options);
+      dateTimeFormats.set(key, format);
+    }
+    if (!byLocale) {
+      byLocale = new Map<string, Intl.DateTimeFormat>();
+      dateTimeFormatsByOptions.set(options, byLocale);
+    }
+    byLocale.set(simpleLocaleKey, format);
+    return format;
+  }
   const key = JSON.stringify([locale ?? null, options]);
   let format = dateTimeFormats.get(key);
   if (!format) {
@@ -155,15 +185,13 @@ export function dateTimeFormat(
  */
 export function mobileChatTimeLabel(iso: string | undefined): string {
   if (!iso) return "";
-  const date = new Date(iso);
-  const ms = date.getTime();
+  const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return "";
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfToday = currentStartOfTodayMs();
   if (ms >= startOfToday) {
-    return dateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+    return dateTimeFormat(undefined, TODAY_TIME_OPTIONS).format(ms);
   }
   if (ms >= startOfToday - 86400000) return "Yesterday";
-  if (ms >= startOfToday - 6 * 86400000) return dateTimeFormat(undefined, { weekday: "short" }).format(date);
-  return dateTimeFormat(undefined, { month: "numeric", day: "numeric" }).format(date);
+  if (ms >= startOfToday - 6 * 86400000) return dateTimeFormat(undefined, WEEKDAY_SHORT_OPTIONS).format(ms);
+  return dateTimeFormat(undefined, MONTH_DAY_OPTIONS).format(ms);
 }

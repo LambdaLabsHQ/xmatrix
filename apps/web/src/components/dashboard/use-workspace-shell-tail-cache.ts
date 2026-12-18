@@ -337,11 +337,15 @@ export function useWorkspaceShellTailCache(deps: {
     persistQueue.flushPending();
   }));
 
-  useLayoutEffect(() => {
+  const holdProductTailCachePersistForSwitch = useCallback(() => {
     if (persistQueue.holdTimersForPostPaintFlush()) {
       postPaintPersistFlush.enqueue();
     }
-  }, [persistQueue, postPaintPersistFlush, selectedChannelId]);
+  }, [persistQueue, postPaintPersistFlush]);
+
+  useLayoutEffect(() => {
+    holdProductTailCachePersistForSwitch();
+  }, [holdProductTailCachePersistForSwitch, selectedChannelId]);
 
   useEffect(() => () => {
     postPaintPersistFlush.cancel();
@@ -929,6 +933,7 @@ export function useWorkspaceShellTailCache(deps: {
     historyTailContiguous,
     productTailCacheHydrationTick,
     scheduleProductTailCachePersist,
+    holdProductTailCachePersistForSwitch,
     requestLiveChannelSnapshot,
     broadcastChannelUpsert,
     broadcastChannelDelete,

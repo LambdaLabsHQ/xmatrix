@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Clock3, Lock, TriangleAlert } from "lucide-react";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
@@ -17,6 +17,28 @@ import { messageAnchorId } from "./timeline-view-model";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 const MAX_SHOWN_ICONS = 3;
+const CONNECTOR_FOLD_GUTTER_CLASS_NAME = cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[3px]");
+const CONNECTOR_FOLD_DORMANT_GUTTER_CLASS_NAME = cn(
+  "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
+  "flex-col items-center justify-start gap-1 @[1000px]/doc-surface:items-end",
+  "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
+  CONNECTOR_FOLD_GUTTER_CLASS_NAME,
+);
+const CONNECTOR_FOLD_OUTER_DEFAULT_CLASS_NAME = cn(
+  DOCUMENT_COLUMN_CLASS_NAME,
+  "group/row relative",
+  DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
+);
+const CONNECTOR_FOLD_OUTER_PLAIN_CLASS_NAME = cn("group/row relative", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME);
+const connectorFoldAuthorsCache = new WeakMap<TimelineItem, ReturnType<typeof blockAuthorsOfItems>>();
+
+function getCachedFoldAuthors(message: TimelineItem): ReturnType<typeof blockAuthorsOfItems> {
+  const cached = connectorFoldAuthorsCache.get(message);
+  if (cached) return cached;
+  const computed = blockAuthorsOfItems([message]);
+  connectorFoldAuthorsCache.set(message, computed);
+  return computed;
+}
 
 /**
  * Single collapsible row folding one or more read-only connector traces (or
@@ -47,7 +69,20 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
   renderItem: (item: TimelineItem) => ReactNode;
 }) {
   const summary = useMemo(() => summarizeConnectorCalls(calls), [calls]);
-  const authors = useMemo(() => blockAuthorsOfItems([message]), [message]);
+  const [gutterState, setGutterState] = useState<"dormant" | "hovered" | "focused">("dormant");
+  const [anchorsReady, setAnchorsReady] = useState(
+    () => typeof window !== "undefined" && window.location.hash.startsWith("#message:"),
+  );
+  useEffect(() => {
+    if (anchorsReady || expanded) return;
+    const timer = window.setTimeout(() => setAnchorsReady(true), 0);
+    return () => window.clearTimeout(timer);
+  }, [anchorsReady, expanded]);
+  const showFlowGutter = !compactLayout && !inPageMargin && !insideFold && Boolean(message.author);
+  const authors = useMemo(
+    () => (showFlowGutter && gutterState !== "dormant" ? getCachedFoldAuthors(message) : []),
+    [gutterState, message, showFlowGutter],
+  );
 
   return (
     <div
@@ -55,15 +90,18 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
       data-connector-calls-count={String(calls.length)}
       data-connector-calls-expanded={expanded ? "true" : "false"}
       data-connector-calls-status={summary.statusKind}
-      className={cn(
-        !compactLayout && !inPageMargin && !insideFold && DOCUMENT_COLUMN_CLASS_NAME,
-        "group/row relative",
-        DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
-        !expanded && isJumpHighlighted && MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
-      )}
+      onMouseEnter={showFlowGutter && gutterState === "dormant" ? () => setGutterState("hovered") : undefined}
+      className={
+        !expanded && isJumpHighlighted
+          ? cn(
+              !compactLayout && !inPageMargin && !insideFold ? CONNECTOR_FOLD_OUTER_DEFAULT_CLASS_NAME : CONNECTOR_FOLD_OUTER_PLAIN_CLASS_NAME,
+              MESSAGE_JUMP_HIGHLIGHT_CLASS_NAME,
+            )
+          : (!compactLayout && !inPageMargin && !insideFold ? CONNECTOR_FOLD_OUTER_DEFAULT_CLASS_NAME : CONNECTOR_FOLD_OUTER_PLAIN_CLASS_NAME)
+      }
     >
       {/* Keep every folded command and receipt addressable by #message:<id> while collapsed. */}
-      {!expanded && calls.map((call) => (
+      {!expanded && anchorsReady && calls.map((call) => (
         <span key={call.id} id={messageAnchorId(call)} aria-hidden="true" className="pointer-events-none absolute inset-0">
           {call.connectorResults?.map((receipt) => (
             <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
@@ -76,13 +114,27 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
         : (compactLayout ? "px-5" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}
       >
         <div className="relative">
-        {!compactLayout && !inPageMargin && !insideFold && authors.length > 0 && (
-          <BlockAuthorGutter
-            authors={authors}
-            timestamp={message.sentAt}
-            meta={`${calls.length} ${calls.length === 1 ? "connector call" : "connector calls"}`}
-            className={cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[3px]")}
-          />
+        {showFlowGutter && (
+          gutterState !== "dormant" && authors.length > 0 ? (
+            <BlockAuthorGutter
+              authors={authors}
+              timestamp={message.sentAt}
+              meta={`${calls.length} ${calls.length === 1 ? "connector call" : "connector calls"}`}
+              autoFocus={gutterState === "focused"}
+              className={CONNECTOR_FOLD_GUTTER_CLASS_NAME}
+            />
+          ) : (
+            <div
+              data-testid="block-author-gutter"
+              data-gutter-revealed="hover"
+              data-gutter-authors={message.editedBy ? "2" : "1"}
+              tabIndex={0}
+              role="group"
+              aria-label={message.author}
+              onFocus={() => setGutterState("focused")}
+              className={CONNECTOR_FOLD_DORMANT_GUTTER_CLASS_NAME}
+            />
+          )
         )}
         <div className="-mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] leading-[1.4] text-muted-foreground hover:bg-muted/35">
           <button

@@ -424,10 +424,19 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     let secondFrame = 0;
     const firstFrame = window.requestAnimationFrame(() => {
       secondFrame = window.requestAnimationFrame(() => {
-        const row = Array.from(
-          listRef.current?.querySelectorAll<HTMLElement>("[data-channel-row-id]") || []
-        ).find((candidate) => candidate.dataset.channelRowId === selectedChannelId);
+        const container = listRef.current;
+        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(selectedChannelId)
+          : selectedChannelId.replace(/["\\]/gu, "\\$&");
+        const row = container?.querySelector<HTMLElement>(`[data-channel-row-id="${escaped}"]`);
         if (row) {
+          if (container) {
+            const listRect = container.getBoundingClientRect();
+            const rowRect = row.getBoundingClientRect();
+            if (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom) {
+              return;
+            }
+          }
           row.scrollIntoView({ block: "nearest", inline: "nearest" });
           return;
         }

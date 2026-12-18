@@ -176,13 +176,15 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
     includeOpenBundle: true,
   });
 
-  // React mounts later: loadBetterAuthSession() must consume the prestarted session with 0 extra fetches.
-  const { loadBetterAuthSession } = require("../lib/auth-client.ts");
-  const authResult = await loadBetterAuthSession();
-  assert.equal(authResult.user?.id, "user-42");
-  assert.equal(authResult.session?.access_token, "jwt-browser-42");
+  // React mounts later: takeResolvedPrestartedBrowserSession() must synchronously consume
+  // the already-settled <head> get-session on Frame 0 with 0 extra fetches or StartupShell bounce.
+  const { takeResolvedPrestartedBrowserSession, loadBetterAuthSession } = require("../lib/auth-client.ts");
+  const syncAuthResult = takeResolvedPrestartedBrowserSession();
+  assert.equal(syncAuthResult?.user?.id, "user-42");
+  assert.equal(syncAuthResult?.session?.access_token, "jwt-browser-42");
   assert.equal("__xmatrixBrowserSessionRead" in globalThis.window, false);
-  assert.equal(calls.length, 3, "loadBetterAuthSession must reuse <head> get-session without a second fetch");
+  assert.equal(calls.length, 3, "takeResolvedPrestartedBrowserSession must reuse <head> get-session synchronously");
+  assert.equal(typeof loadBetterAuthSession, "function");
 
   // fetchChannelHistory() must consume the prestarted /channels/open response with 0 extra fetches.
   const { fetchChannelHistory } = require("../components/dashboard/workspace-admin-views.tsx");

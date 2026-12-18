@@ -41,6 +41,24 @@ pub const LOAD_MAX_BLOCKS_PER_PAGE : Int = 100000
 pub const LOAD_MAX_ROW_CAP : Int = 1000000000
 
 ///|
+pub const LOAD_MAX_COMMIT_PASSES : Int = 4
+
+///|
+pub const LOAD_MAX_SINGLE_PASS_US : Int64 = 30000000L
+
+///|
+pub const LOAD_MAX_PORTAL_ROW_US : Int64 = 100000L
+
+///|
+pub const LOAD_MAX_OPENING_ROWS : Int64 = 1000L
+
+///|
+pub const LOAD_MAX_VSYNC_PERIOD_US : Int64 = 100000L
+
+///|
+pub const LOAD_MEDIAN_VIOL_BPS : Int = 5000
+
+///|
 pub(all) struct LoadStageBound {
   lower_us : Int64
   upper_us : Int64
@@ -99,6 +117,196 @@ pub fn load_stage_linear_bound(
     per_item_us * item_count +
     per_kib_us * wire_kib
   { lower_us: min_fixed_us, upper_us: upper, tail_viol_bps }
+}
+
+///|
+/// Models Frame-0 client React commit amplification before Blink paints Frame 0.
+/// A clean single-commit switch (`commit_passes == 1`, `unpooled_portal_row_us == 0`,
+/// `sync_teardown_us == 0`, `deferred_preempt_us == 0`) preserves the isolated single-pass
+/// bound, whereas pre-paint re-renders (e.g. `pendingExplicitSpaceId` ping-pong, router
+/// `pushState` transitions, or pre-rAF catalog-resolve passive effects), unpooled
+/// `createPortal` listener registration, synchronous `EditorView.destroy()` teardown,
+/// or `useDeferredValue` `MessageChannel` transitions preempting Frame-0 completion
+/// amplify the pre-paint critical path and push P50/P95 above 30/50 ms.
+#export_name("load_stage_frame0_commit_bound")
+pub fn load_stage_frame0_commit_bound(
+  single_pass_lower_us : Int64,
+  single_pass_upper_us : Int64,
+  commit_passes : Int,
+  unpooled_portal_row_us : Int64,
+  opening_rows : Int64,
+  sync_teardown_us : Int64,
+  deferred_preempt_us : Int64,
+  single_pass_viol_bps : Int,
+) -> LoadStageBound where {
+  proof_require: single_pass_lower_us >= 0L &&
+    single_pass_upper_us >= single_pass_lower_us &&
+    single_pass_upper_us <= LOAD_MAX_SINGLE_PASS_US &&
+    commit_passes >= 1 &&
+    commit_passes <= LOAD_MAX_COMMIT_PASSES &&
+    unpooled_portal_row_us >= 0L &&
+    unpooled_portal_row_us <= LOAD_MAX_PORTAL_ROW_US &&
+    opening_rows >= 0L &&
+    opening_rows <= LOAD_MAX_OPENING_ROWS &&
+    sync_teardown_us >= 0L &&
+    sync_teardown_us <= LOAD_MAX_SINGLE_PASS_US &&
+    deferred_preempt_us >= 0L &&
+    deferred_preempt_us <= LOAD_MAX_SINGLE_PASS_US &&
+    single_pass_viol_bps >= 0 &&
+    single_pass_viol_bps <= LOAD_MAX_BPS,
+  proof_ensure: res => res.lower_us >= single_pass_lower_us &&
+    res.upper_us >= res.lower_us &&
+    res.upper_us <= LOAD_MAX_STAGE_US &&
+    res.tail_viol_bps >= single_pass_viol_bps &&
+    res.tail_viol_bps <= LOAD_MAX_BPS &&
+    (if commit_passes == 1 &&
+      unpooled_portal_row_us == 0L &&
+      sync_teardown_us == 0L &&
+      deferred_preempt_us == 0L {
+      res.lower_us == single_pass_lower_us &&
+      res.upper_us == single_pass_upper_us &&
+      res.tail_viol_bps == single_pass_viol_bps
+    } else {
+      true
+    }) &&
+    (if commit_passes >= 2 {
+      res.lower_us >= single_pass_lower_us + single_pass_lower_us &&
+      res.upper_us >= single_pass_upper_us + single_pass_upper_us
+    } else {
+      true
+    }) &&
+    (if deferred_preempt_us > 0L {
+      res.upper_us >= single_pass_upper_us + deferred_preempt_us
+    } else {
+      true
+    }),
+} {
+  let lower_commits = if commit_passes == 1 {
+    single_pass_lower_us
+  } else if commit_passes == 2 {
+    single_pass_lower_us * 2L
+  } else if commit_passes == 3 {
+    single_pass_lower_us * 3L
+  } else {
+    single_pass_lower_us * 4L
+  }
+  let upper_commits = if commit_passes == 1 {
+    single_pass_upper_us
+  } else if commit_passes == 2 {
+    single_pass_upper_us * 2L
+  } else if commit_passes == 3 {
+    single_pass_upper_us * 3L
+  } else {
+    single_pass_upper_us * 4L
+  }
+  let lower = lower_commits + sync_teardown_us + deferred_preempt_us
+  let upper = upper_commits +
+    unpooled_portal_row_us * opening_rows +
+    sync_teardown_us +
+    deferred_preempt_us
+  let raw_viol = single_pass_viol_bps * commit_passes
+  let viol = if raw_viol > LOAD_MAX_BPS { LOAD_MAX_BPS } else { raw_viol }
+  { lower_us: lower, upper_us: upper, tail_viol_bps: viol }
+}
+
+///|
+/// Quantizes synchronous pre-paint main-thread work against the display VSync clock
+/// (`vsync_period_us`, e.g. `16_667 us` at 60 Hz) followed by Blink Layout/Paint:
+///   - At median arrival (`max_viol_bps >= 5000` = P50), remaining time to VSync #1
+///     is `vsync_period_us / 2` (`8,333 us` at 60 Hz). Pre-paint work `<= vsync / 2`
+///     catches VSync #1 (`<= vsync + paint_upper`), whereas `> vsync / 2` misses
+///     VSync #1 onto VSync #2 (`2 * vsync + paint`, ~37-42 ms) and `> 3 * vsync / 2`
+///     misses VSync #2 onto VSync #3 (`> 41.67 ms`, proving P50 <= 30 ms infeasible).
+///   - At tail quantiles (`max_viol_bps < 5000`, e.g. P95), worst-case VSync arrival
+///     adds up to one full `vsync_period_us` wait after `pre_paint_upper_us`.
+#export_name("load_stage_vsync_paint_bound")
+pub fn load_stage_vsync_paint_bound(
+  pre_paint_lower_us : Int64,
+  pre_paint_upper_us : Int64,
+  pre_paint_viol_bps : Int,
+  vsync_period_us : Int64,
+  paint_lower_us : Int64,
+  paint_upper_us : Int64,
+  paint_viol_bps : Int,
+  max_viol_bps : Int,
+) -> LoadStageBound where {
+  proof_require: pre_paint_lower_us >= 0L &&
+    pre_paint_upper_us >= pre_paint_lower_us &&
+    pre_paint_upper_us <= LOAD_MAX_STAGE_US &&
+    vsync_period_us >= 0L &&
+    vsync_period_us <= LOAD_MAX_VSYNC_PERIOD_US &&
+    paint_lower_us >= 0L &&
+    paint_upper_us >= paint_lower_us &&
+    paint_upper_us <= LOAD_MAX_STAGE_US &&
+    pre_paint_viol_bps >= 0 &&
+    pre_paint_viol_bps <= LOAD_MAX_BPS &&
+    paint_viol_bps >= 0 &&
+    paint_viol_bps <= LOAD_MAX_BPS &&
+    max_viol_bps >= 0 &&
+    max_viol_bps <= LOAD_MAX_BPS,
+  proof_ensure: res => res.lower_us >= pre_paint_lower_us + paint_lower_us &&
+    res.upper_us >= res.lower_us &&
+    res.tail_viol_bps ==
+    (if pre_paint_viol_bps + paint_viol_bps > LOAD_MAX_BPS {
+      LOAD_MAX_BPS
+    } else {
+      pre_paint_viol_bps + paint_viol_bps
+    }) &&
+    (if vsync_period_us == 0L {
+      res.lower_us == pre_paint_lower_us + paint_lower_us &&
+      res.upper_us == pre_paint_upper_us + paint_upper_us
+    } else if max_viol_bps >= LOAD_MEDIAN_VIOL_BPS {
+      (if pre_paint_upper_us <= vsync_period_us / 2L {
+        res.upper_us == vsync_period_us + paint_upper_us
+      } else if pre_paint_upper_us <= vsync_period_us / 2L + vsync_period_us {
+        res.upper_us == vsync_period_us * 2L + paint_upper_us
+      } else {
+        res.upper_us == pre_paint_upper_us + vsync_period_us + paint_upper_us
+      }) &&
+      (if pre_paint_lower_us > vsync_period_us / 2L {
+        res.lower_us >= vsync_period_us / 2L + vsync_period_us + paint_lower_us
+      } else {
+        true
+      })
+    } else {
+      res.lower_us == pre_paint_lower_us + paint_lower_us &&
+      res.upper_us == pre_paint_upper_us + vsync_period_us + paint_upper_us
+    }),
+} {
+  let sum_bps = pre_paint_viol_bps + paint_viol_bps
+  let viol = if sum_bps > LOAD_MAX_BPS { LOAD_MAX_BPS } else { sum_bps }
+  if vsync_period_us == 0L {
+    {
+      lower_us: pre_paint_lower_us + paint_lower_us,
+      upper_us: pre_paint_upper_us + paint_upper_us,
+      tail_viol_bps: viol,
+    }
+  } else if max_viol_bps >= LOAD_MEDIAN_VIOL_BPS {
+    let half = vsync_period_us / 2L
+    let lower = if pre_paint_lower_us > half + vsync_period_us {
+      let v3 = half + vsync_period_us * 2L + paint_lower_us
+      let raw = pre_paint_lower_us + paint_lower_us
+      if v3 >= raw { v3 } else { raw }
+    } else if pre_paint_lower_us > half {
+      half + vsync_period_us + paint_lower_us
+    } else {
+      pre_paint_lower_us + paint_lower_us
+    }
+    let upper = if pre_paint_upper_us <= half {
+      vsync_period_us + paint_upper_us
+    } else if pre_paint_upper_us <= half + vsync_period_us {
+      vsync_period_us * 2L + paint_upper_us
+    } else {
+      pre_paint_upper_us + vsync_period_us + paint_upper_us
+    }
+    { lower_us: lower, upper_us: upper, tail_viol_bps: viol }
+  } else {
+    {
+      lower_us: pre_paint_lower_us + paint_lower_us,
+      upper_us: pre_paint_upper_us + vsync_period_us + paint_upper_us,
+      tail_viol_bps: viol,
+    }
+  }
 }
 
 ///|

@@ -69,6 +69,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   } = bindings;
   const host = hostRef.current;
   if (!host) return;
+  if (host.firstChild) host.replaceChildren();
 
   const history = new BlockHistory();
   const initialDoc = buildInitialDoc(propsRef.current.initialBody, docCacheRef.current);
@@ -1512,23 +1513,38 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     detachActiveWindowListeners();
     unsubscribeAttachmentPicker();
     if (focusRaf) window.cancelAnimationFrame(focusRaf);
-    const untouchedPersistent = isPersistentEdit() && !hasUserDocChange && !hadFocusSinceMount;
+    const emptyUntouchedDom =
+      !hasUserDocChange
+      && baselineMarkdown.length === 0
+      && !view.isDestroyed
+      && (
+        (view.state.doc.childCount === 1
+          && Boolean(view.state.doc.firstChild?.isTextblock)
+          && view.state.doc.firstChild!.content.size === 0)
+        || view.state.doc.textContent.length === 0
+      )
+      && (view.dom.textContent ?? "").length === 0;
+    const untouchedClean =
+      !hasUserDocChange
+      && (!hadFocusSinceMount || emptyUntouchedDom)
+      && attachedFilesRef.current.length === 0
+      && !pendingAutoSummonSettle;
     const blurredBeforeUnmount =
       pendingBlurCommit
       || deferredCommitAfterIme !== null
       || (!view.isDestroyed && !view.hasFocus());
     const activeImeComposing =
-      !untouchedPersistent
+      !untouchedClean
       && !blurredBeforeUnmount
       && (imeGuard.isComposing() || (!view.isDestroyed && view.composing));
-    if (!untouchedPersistent && !view.isDestroyed && !activeImeComposing) {
+    if (!untouchedClean && !view.isDestroyed && !activeImeComposing) {
       // Verify pending DOM batch against the captured trusted `beforeinput` envelope
       // before reading `DOMObserver`, purging any untrusted DOM tamper while preserving
       // finalized trusted user edits.
       tcbDomEnvelope?.verifyDomBatchOrRecover(readEditableDomText(view.dom));
       flushViewDomObserver(view);
     }
-    const currentMdOnUnmount = view.isDestroyed ? "" : currentMarkdown();
+    const currentMdOnUnmount = view.isDestroyed || untouchedClean ? baselineMarkdown : currentMarkdown();
     const isBoundOrEdit = propsRef.current.mode === "edit" || boundBlockId !== null;
     const unsentOnUnmount = isBoundOrEdit
       ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id))
@@ -1641,14 +1657,24 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       && typeof window.requestAnimationFrame === "function"
       && !crdtSession
       && pendingPreviewUrlsToRevoke.length === 0
-      && !view.dom.querySelector("video, audio");
+      && (untouchedClean || !view.dom.querySelector("video, audio"));
     if (canDeferViewDestroy) {
-      if (host.isConnected && view.dom.parentNode === host) {
-        host.removeChild(view.dom);
+      const domObserver = (view as unknown as {
+        domObserver?: { stop?: () => void; observer?: { disconnect?: () => void } };
+      }).domObserver;
+      if (hasUserDocChange) {
+        domObserver?.stop?.();
+      } else {
+        domObserver?.observer?.disconnect?.();
       }
-      window.setTimeout(() => {
-        if (!view.isDestroyed) view.destroy();
-      }, 32);
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          if (!view.isDestroyed) view.destroy();
+          if (view.dom.parentNode === host) {
+            host.removeChild(view.dom);
+          }
+        }, 180);
+      });
     } else {
       view.destroy();
       if (view.dom.parentNode === host) {

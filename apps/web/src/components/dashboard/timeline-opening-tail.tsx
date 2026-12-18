@@ -4,7 +4,6 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type H
 
 import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { mapRawRangeToRendered } from "./working-cursor-state";
-import { cn } from "@/lib/utils";
 
 /* A conversation opens on its last screen of messages or around a pending
    item or working cursor, drawn here in the commit that opens it. Landing
@@ -137,6 +136,7 @@ export const TimelineRowSlot = memo(function TimelineRowSlot({
   onRelease,
   ...attributes
 }: { host: HTMLElement; onRelease?: () => void } & HTMLAttributes<HTMLDivElement>) {
+  "use no memo";
   const onReleaseRef = useRef(onRelease);
   onReleaseRef.current = onRelease;
   const adopt = useCallback((slot: HTMLDivElement | null) => {
@@ -244,6 +244,11 @@ export function estimateOpeningTailRowCount(
    size takes over as it is after this long: the tail does not scroll, and a
    jump to a message waits for the list. */
 const SETTLE_WITHIN_MS = 1_000;
+const OPENING_TAIL_SECTION_VISIBLE_CLASS = "app-message-timeline-opening-tail sticky top-0 z-[1] block h-0";
+const OPENING_TAIL_SECTION_HIDDEN_CLASS =
+  "app-message-timeline-opening-tail sticky top-0 z-[1] block h-0 invisible pointer-events-none";
+const OPENING_TAIL_VIEWPORT_BOTTOM_CLASS = "absolute inset-x-0 top-0 flex flex-col overflow-hidden bg-background justify-end";
+const OPENING_TAIL_VIEWPORT_CENTER_CLASS = "absolute inset-x-0 top-0 flex flex-col overflow-hidden bg-background";
 
 function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpeningMeasure): boolean {
   if (left.layoutPending !== right.layoutPending || left.rowHeights.size !== right.rowHeights.size) return false;
@@ -698,17 +703,14 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
     // virtual list draws over that padding, so the tail must not have it.
     <section
       data-opening-hidden={hidden ? "true" : undefined}
-      className={cn(
-        "app-message-timeline-opening-tail sticky top-0 z-[1] block h-0",
-        hidden && "invisible pointer-events-none",
-      )}
+      className={hidden ? OPENING_TAIL_SECTION_HIDDEN_CLASS : OPENING_TAIL_SECTION_VISIBLE_CLASS}
     >
       <div
         ref={viewportRef}
         style={initialViewportHeight > 0 ? { height: `${initialViewportHeight}px` } : undefined}
-        className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden bg-background", focusIndex === null && "justify-end")}
+        className={focusIndex === null ? OPENING_TAIL_VIEWPORT_BOTTOM_CLASS : OPENING_TAIL_VIEWPORT_CENTER_CLASS}
       >
-        <div ref={contentRef} className={cn("shrink-0", includesHeader && "min-h-full")}>
+        <div ref={contentRef} className={includesHeader ? "shrink-0 min-h-full" : "shrink-0"}>
           {includesHeader && <div ref={headerRef}>{header}</div>}
           {children}
           <div ref={footerRef} className={footerClassName}>{footer}</div>
