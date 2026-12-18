@@ -79,15 +79,11 @@ function metadataStringValue(
   return typeof value === "string" ? value.trim() : undefined;
 }
 
-export {
-  APP_SIGN_IN_FINISH_PATH,
-  DEFAULT_HUB_URL,
-  HUB_ROUTES,
-  WEB_PROXY_ROUTES,
-  type AgentLifetime,
-  type AuthProvider,
-  type AuthResponse,
-  type AuthUser,
+export type {
+  AgentLifetime,
+  AuthProvider,
+  AuthResponse,
+  AuthUser,
 } from "./authority-routes.js";
 
 /**

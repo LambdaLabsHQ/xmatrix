@@ -76,11 +76,17 @@ try {
       XMATRIX_DINGTALK_CROSSDB_SERVERS:serversPath,
       XMATRIX_DINGTALK_CROSSDB_PART:`${pairIndex}/${pairCount}`,
     };
+    const dbPreloadArgs=process.env.XMATRIX_HUB_PRETRANSPILED_DB_SRC?.trim()
+      ?['--import','./packages/hub/test/support/platform-preload.mjs']
+      :[];
     if (runDb) {
-      await runAsync('node',['--test','--test-reporter=tap','packages/db/test/dingtalk-crossdb-postgres.test.mjs'],env);
+      await runAsync('node',[...dbPreloadArgs,'--test','--test-reporter=tap','packages/db/test/dingtalk-crossdb-postgres.test.mjs'],env);
     }
     if (runHub&&pairIndex===pairCount-1) {
-      await runAsync('node',['--import','./packages/hub/node_modules/tsx/dist/loader.mjs','--import','./packages/hub/test/support/platform-preload.mjs','--test','--test-reporter=tap','packages/hub/test/connector-dingtalk-crossdb.test.mjs'],env);
+      const hubImportArgs=process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim()
+        ?['--import','./packages/hub/test/support/platform-preload.mjs']
+        :['--import','./packages/hub/node_modules/tsx/dist/loader.mjs','--import','./packages/hub/test/support/platform-preload.mjs'];
+      await runAsync('node',[...hubImportArgs,'--test','--test-reporter=tap','packages/hub/test/connector-dingtalk-crossdb.test.mjs'],env);
     }
   }));
 } finally {
