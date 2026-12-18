@@ -2791,6 +2791,40 @@ export class PostgresPageRepository {
   }
 
   /**
+   * Recently updated restricted Memory pages readable by `principal` (either
+   * restricted directly or below a restricted ancestor). Strictly enforced by
+   * `accessibleTree` so unauthorized pages are never returned.
+   */
+  async listPersonalRestrictedPages(input: {
+    requestId: string;
+    spaceId: string;
+    principal: PagePrincipal;
+    sinceIso: string;
+    limit?: number;
+  }): Promise<Array<{ pageId: string; title: string; summary: string | null; updatedAt: string; headRevision: number }>> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const sinceMs = Date.parse(input.sinceIso);
+    const cutoffMs = Number.isFinite(sinceMs) ? sinceMs : 0;
+    const limit = Math.max(1, Math.min(20, Math.trunc(input.limit ?? 8) || 8));
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.personal-restricted-overview", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      const tree = await this.accessibleTree(tx, spaceId, actor);
+      return tree
+        .filter((row) => !openToEveryMember(tree, row.page_id) && Date.parse(iso(row.updated_at)) >= cutoffMs)
+        .sort((a, b) => Date.parse(iso(b.updated_at)) - Date.parse(iso(a.updated_at)))
+        .slice(0, limit)
+        .map((row) => ({
+          pageId: row.page_id,
+          title: row.title?.trim() || UNNAMED_PAGE,
+          summary: row.summary?.trim() || null,
+          updatedAt: iso(row.updated_at),
+          headRevision: Number(row.head_revision) || 1,
+        }));
+    });
+  }
+
+  /**
    * A person's Overview of the Space: the last week's results on the pages they can read, newest first,
    * with how far they have seen them and which they have handled. It is a person's own: an Agent Run has none.
    */

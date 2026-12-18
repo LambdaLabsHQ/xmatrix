@@ -64,6 +64,12 @@ import {
   setSpaceDreamRulesPage,
   triggerSpaceDream,
 } from "./space-dream";
+import {
+  initializeSpaceLiveOverview,
+  readSpaceLiveOverview,
+  rotateSpaceLiveOverview,
+  updateSpaceLiveOverview,
+} from "./space-live-overview";
 import type { Env } from "./types";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
@@ -622,6 +628,54 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(typeof body.conversationId === "string" ? { conversationId: body.conversationId } : {}),
       ...(typeof body.note === "string" ? { note: body.note } : {}),
     });
+  }));
+  // Space-level Live Overview: opt-in live executive Flow binding, mobile digest,
+  // official baseline + custom rules page, managed init/rotation, and per-reader restricted overlay.
+  app.get(`${base}/overview/live`, async (c) => run(c, async () => {
+    const who = await principal(c);
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    return readSpaceLiveOverview(c.env, { spaceId: c.req.param("spaceId"), userId: who.id });
+  }));
+  app.put(`${base}/overview/live`, async (c) => run(c, async () => {
+    const [body, who] = [await json(c), await principal(c)];
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+      throw new PageControlError("invalid_request", 400, "enabled must be a boolean");
+    }
+    if (body.channelId !== undefined && body.channelId !== null && typeof body.channelId !== "string") {
+      throw new PageControlError("invalid_request", 400, "channelId must be a string or null");
+    }
+    if (body.rulesPageId !== undefined && body.rulesPageId !== null && typeof body.rulesPageId !== "string") {
+      throw new PageControlError("invalid_request", 400, "rulesPageId must be a string or null");
+    }
+    return updateSpaceLiveOverview(c.env, {
+      spaceId: c.req.param("spaceId"),
+      userId: who.id,
+      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+      ...(body.channelId !== undefined ? { channelId: body.channelId } : {}),
+      ...(body.rulesPageId !== undefined ? { rulesPageId: body.rulesPageId } : {}),
+    });
+  }));
+  app.post(`${base}/overview/live/initialize`, async (c) => run(c, async () => {
+    const [body, who] = [await json(c), await principal(c)];
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    if (body.channelId !== undefined && body.channelId !== null && typeof body.channelId !== "string") {
+      throw new PageControlError("invalid_request", 400, "channelId must be a string or null");
+    }
+    if (body.launchAgent !== undefined && typeof body.launchAgent !== "boolean") {
+      throw new PageControlError("invalid_request", 400, "launchAgent must be a boolean");
+    }
+    return initializeSpaceLiveOverview(c.env, {
+      spaceId: c.req.param("spaceId"),
+      userId: who.id,
+      ...(body.channelId !== undefined ? { channelId: body.channelId } : {}),
+      ...(body.launchAgent !== undefined ? { launchAgent: body.launchAgent } : {}),
+    });
+  }));
+  app.post(`${base}/overview/live/rotate`, async (c) => run(c, async () => {
+    const who = await principal(c);
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    return rotateSpaceLiveOverview(c.env, { spaceId: c.req.param("spaceId"), userId: who.id });
   }));
 
   // A page is made with a name and markdown, or, when a person starts writing a new page, from the

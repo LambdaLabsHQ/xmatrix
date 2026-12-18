@@ -3070,6 +3070,55 @@ export class PostgresSpaceControlRepository {
     });
   }
 
+  /**
+   * Recently active closed Flows in `spaceId` readable by `userId` (owner/admin
+   * or explicit channel access), used for the per-reader restricted overlay
+   * beside a Space's open Live Overview document.
+   */
+  async listPersonalClosedFlows(input: {
+    requestId: string;
+    spaceId: string;
+    userId: string;
+    sinceIso: string;
+    limit?: number;
+  }): Promise<Array<{ channelId: string; name: string; summary: string | null; updatedAt: string }>> {
+    const requestId = bounded(input.requestId, "requestId", 200);
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const userId = bounded(input.userId, "userId");
+    const limit = Math.max(1, Math.min(20, Math.trunc(input.limit ?? 8) || 8));
+    const sinceIso = Number.isFinite(Date.parse(input.sinceIso)) ? input.sinceIso : new Date(0).toISOString();
+    return this.inSpaceSingleRead(requestId, "channel.personal-closed-overview", spaceId, async (transaction) => {
+      const rows = await transaction.query<QueryResultRow & {
+        channel_id: string;
+        name: string;
+        metadata_json: Record<string, unknown> | null;
+        activity_at: Date | string | null;
+        updated_at: Date | string;
+      }>({
+        name: "channel_list_personal_closed_overview_v1",
+        text: `SELECT c.channel_id, c.name, c.metadata_json, c.activity_at, c.updated_at
+          FROM data.channels c
+          WHERE c.space_id = $1
+            AND c.mode = 'closed'
+            AND GREATEST(COALESCE(c.activity_at, c.updated_at), c.updated_at) >= $3::timestamptz
+            AND ${channelCapabilityPredicate({ capability: "catalog_read", channelAlias: "c",
+              principalKindSql: "'user'", principalIdSql: "$2" })}
+          ORDER BY GREATEST(COALESCE(c.activity_at, c.updated_at), c.updated_at) DESC
+          LIMIT $4`,
+        values: [spaceId, userId, sinceIso, limit],
+        maxRows: limit,
+      });
+      return rows.map((row) => ({
+        channelId: row.channel_id,
+        name: row.name,
+        summary: typeof row.metadata_json?.summary === "string" && row.metadata_json.summary.trim()
+          ? row.metadata_json.summary.trim()
+          : null,
+        updatedAt: iso(row.activity_at ?? row.updated_at),
+      }));
+    });
+  }
+
   async createTransferProposal(input: { requestId: string; proposalId: string; channelId: string;
     targetSpaceId: string; principal: SpaceControlPrincipal;
     ownerUserId?: string }): Promise<Record<string, unknown>> {
