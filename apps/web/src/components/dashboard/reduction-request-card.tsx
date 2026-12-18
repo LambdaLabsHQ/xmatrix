@@ -279,12 +279,12 @@ function InlineCommentComposerCard({
         </p>
       )}
 
-      <div className="mt-2 flex items-center justify-end gap-1.5 text-[12px]">
+      <div className="mt-2 flex items-center justify-end gap-1.5">
         <button
           type="button"
           disabled={submitting}
           onClick={onCancel}
-          className="h-7 cursor-pointer rounded-lg px-3 text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground"
+          className={actionClass({ variant: "quiet", size: "sm" }, "cursor-pointer rounded-lg! font-normal")}
         >
           取消
         </button>
