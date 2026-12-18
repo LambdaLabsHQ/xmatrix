@@ -10,25 +10,34 @@ const DENIED = "error: Registering Scheduled Task xmatrix-daemon failed: Registe
   "+ CategoryInfo          : PermissionDenied: (PS_ScheduledTask:Root/Microsoft/...S_ScheduledTask) [Register-ScheduledTask], CimException";
 const IN_USE = "error: 另一个程序正在使用此文件，进程无法访问。 (os error 32)";
 
-async function openDesktopSetup(page: Parameters<typeof openWorkspaceWithStubs>[0], failure?: { stage: string; detail: string; exitCode?: number }) {
-  await page.addInitScript(({ now, failure }) => {
-    // The App's bridge as a Windows desktop on its first screen: its background service failed.
+async function openDesktopSetup(page: Parameters<typeof openWorkspaceWithStubs>[0], failure?: { stage: string; detail: string; exitCode?: number }, longList = false) {
+  await page.addInitScript(({ now, failure, longList }) => {
+    const calls: string[] = [];
+    (window as unknown as { desktopActions: string[] }).desktopActions = calls;
+    const names = ["Grok Build", "Claude Code", "Copilot", "Kimi", "Cursor", "DeepSeek", "Gemini", "Qwen", "Codex"];
     const nothing = async () => undefined;
-    const context = { client: "win32", platform: "win32", version: "5.0.2", machineId: "machine:pc", hostId: "PC",
-      hostName: "PC", isPackaged: true, startUrl: "" };
+    const context = { client: "desktop", platform: longList ? "darwin" : "win32", version: "5.0.2", machineId: "machine:pc",
+      hostname: "PC", isPackaged: true, startUrl: "" };
     const daemon = { state: failure ? "error" : "running", failure, updatedAt: now };
     (window as unknown as Record<string, unknown>).xmatrixDesktop = {
       client: context.client, platform: context.platform, getContext: async () => context,
-      getDaemonStatus: async () => daemon, startDaemon: async () => daemon,
-      saveCliSession: async () => { context.machineId = "machine:new"; return { ok: true, updatedAt: now }; },
+      getDaemonStatus: async () => daemon, startDaemon: async () => { calls.push("start"); return daemon; },
+      restartDaemon: async () => { calls.push("restart"); return daemon; },
+      saveCliSession: async () => {
+        calls.push("save");
+        context.machineId = "machine:new";
+        return { ok: true, machineId: context.machineId, updatedAt: now };
+      },
       getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
       getSetupStatus: async () => ({ setupVersion: 1, completedAt: now }),
       checkCliInstalled: async () => ({ installed: true }), notify: async () => true,
       setBadge: nothing, setTitle: nothing, openExternal: nothing, openCliInstall: nothing, checkForUpdates: nothing,
-      discoverAgentPresets: async () => [{ presetId: "codex", displayName: "Codex", runtime: "codex",
-        runtimeAvailable: true, configDirs: [], workspaces: [] }],
+      discoverAgentPresets: async () => (longList ? names : ["Codex"]).map(displayName => ({
+        presetId: displayName.toLowerCase(), displayName, runtime: displayName.toLowerCase(),
+        runtimeAvailable: true, configDirs: [], workspaces: displayName === "Codex" ? [] : [{}],
+      })),
     };
-  }, { now: E2E_NOW, failure });
+  }, { now: E2E_NOW, failure, longList });
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [] });
   await fixtureJson(page, "machine-name", "**/api/xmatrix/machines/*/name", { machineId: "machine:pc", name: "PC" });
   if (!failure) {
@@ -88,6 +97,63 @@ test("reconnecting an already signed-in desktop picks up the new account's Machi
   await page.getByRole("button", { name: "Add with full access" }).click();
   await expect(bring).toHaveCount(0);
   expect(await fixtureRequestBodies(page, "add")).toEqual([expect.objectContaining({ action: "create", key })]);
+});
+
+test("an older app names the signed-in Machine and only restarts after explicit confirmation", async ({ page }) => {
+  await openDesktopSetup(page, undefined, true);
+  const actions = () => page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions);
+  const search = page.getByRole("searchbox", { name: "Find an agent" });
+  await expect(page.getByRole("button", { name: "Enable", exact: true })).toHaveCount(9);
+  await search.fill("coDeX");
+  await expect(page.getByText("Codex", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Bring them in" })).toHaveCount(0);
+  const enable = page.getByRole("button", { name: "Enable", exact: true });
+  await expect(enable).toBeDisabled();
+  const machineId = "machine:new";
+  await fixtureJson(page, "exchange", "**/api/xmatrix/**/exchange-session", { token: "fixture", refreshToken: "refresh",
+    user: { id: "e2e-user", email: "e2e@xmatrix.test" }, hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test" });
+  const route = "**/api/xmatrix/machines/*/name";
+  await fixtureJson(page, "no-name", route, { machineId, name: null }, { method: "GET" });
+  await fixtureJson(page, "name-pc", route, { machineId, name: "PC" }, { method: "POST" });
+  await page.getByRole("button", { name: "Reconnect this computer" }).click();
+  await expect.poll(actions).toEqual(["save", "save", "start"]);
+  expect(await fixtureRequestBodies(page, "name-pc")).toEqual([{ name: "PC" }]);
+  const restart = page.getByRole("button", { name: "Restart background service" });
+  await expect(restart).toBeVisible();
+  await expect(enable).toBeDisabled();
+  page.once("dialog", dialog => dialog.dismiss());
+  await restart.click();
+  expect(await actions()).not.toContain("restart");
+  await fixtureJson(page, "has-name", route, { machineId, name: "PC" }, { method: "GET" });
+  page.once("dialog", dialog => dialog.accept());
+  await restart.click();
+  await expect.poll(actions).toEqual(["save", "save", "start", "save", "restart"]);
+  await fixtureJson(page, "connected", "**/api/xmatrix/machine-daemons", { daemons: [{ ...pc, machineId }] });
+  await expect(enable).toBeEnabled();
+  await expect(restart).toHaveCount(0);
+  expect(await fixtureRequestBodies(page, "name-pc")).toHaveLength(1);
+  await search.fill("not installed");
+  await expect(page.getByText(/No matching agent detected/)).toBeVisible();
+  await page.getByRole("button", { name: "Scan again" }).click();
+  await search.clear();
+  await expect(page.getByRole("button", { name: "Enable", exact: true })).toHaveCount(9);
+});
+
+test("missing Codex shows its probe, and a changed login cannot name or restart the computer", async ({ page }) => {
+  await openDesktopSetup(page, undefined, true);
+  await page.evaluate(() => {
+    const app = (window as unknown as { xmatrixDesktop: { discoverAgentPresets: () => Promise<{ presetId: string }[]> } }).xmatrixDesktop;
+    const discover = app.discoverAgentPresets;
+    app.discoverAgentPresets = async () => (await discover()).filter(row => row.presetId !== "codex");
+  });
+  await page.getByRole("searchbox", { name: "Find an agent" }).fill("codex");
+  await page.getByRole("button", { name: "Scan again" }).click();
+  await expect(page.getByText("codex --version", { exact: true })).toBeVisible();
+  await fixtureJson(page, "other-login", "**/api/xmatrix/**/exchange-session", { token: "fixture", refreshToken: "refresh",
+    user: { id: "different", email: "other@xmatrix.test" }, hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test" });
+  await page.getByRole("button", { name: "Reconnect this computer" }).click();
+  await expect(page.getByRole("alert")).toContainText("Your account changed");
+  expect(await page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions)).toEqual([]);
 });
 
 test("Windows refusing the background task says why and how to get past it, with its own words folded away", async ({ page }) => {

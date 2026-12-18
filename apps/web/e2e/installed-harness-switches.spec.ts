@@ -24,6 +24,22 @@ async function openRemote(page: Parameters<typeof openWorkspaceWithStubs>[0]) {
   return panel;
 }
 
+test("finding one installed agent hides the action that would add the whole list", async ({ page }) => {
+  const items = ["codex", "claude", "cursor", "gemini", "grok"].map(id => ({ ...machine.metadata.harnesses.items[0], id }));
+  const metadata = { ...machine.metadata, harnesses: { ...machine.metadata.harnesses, items } };
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], machineDaemons: [{ ...machine, metadata }] });
+  await page.goto("/app/personal-sspaceperso/chat");
+  const search = page.getByRole("searchbox", { name: "Find an agent" });
+  await search.fill("Codex");
+  const rows = page.getByTestId("installed-harness-switches");
+  await expect(rows.getByRole("switch")).toHaveCount(1);
+  await expect(rows.getByText("Codex", { exact: true })).toBeVisible();
+  const bring = page.getByRole("button", { name: "Bring them in" });
+  await expect(bring).toHaveCount(0);
+  await search.clear();
+  await expect(bring).toBeVisible();
+});
+
 function installedHarnessTests(name: string, context: typeof E2E_DESKTOP_CONTEXT | typeof E2E_MOBILE_CONTEXT) {
   test.describe(name, () => {
     test.use(context);

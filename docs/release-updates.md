@@ -6,6 +6,16 @@ On the desktop app, refreshing the conversation list used to replace the
 local agent list with “No conversation open” and interrupt keyboard navigation.
 The Enable button now keeps focus while new conversations load in the sidebar.
 
+## Unreleased — Recover a stalled desktop sign-in and find an agent
+
+Web can finish naming a computer when an older desktop saves a new login
+but leaves setup incomplete. The connection result appears by the button.
+A separate confirmation warns before restarting a shared service. Search
+and rescan help find one local program without enabling the rest.
+
+Verify with the desktop setup and installed harness Playwright suites.
+Ship Web. Recovery is a CI-validated beta revert. No migration is needed.
+
 ## Unreleased — Connect a new desktop account before adding its first agent
 
 Desktop and CLI now set up the signed-in owner's Machine even when the

@@ -1202,17 +1202,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     return () => { cancelled = true; };
   }, [s.token, s.desktopContext?.machineId, readLocalMachineName, setLocalActionError]);
 
+  async function saveLocalMachineName(machineId: string, name: string) {
+    const result = await xmatrixApiRequest<{ machineId: string; name: string }>({
+      url: WEB_PROXY_ROUTES.machine_name(machineId), token: s.token!, method: "POST", body: { name: name.trim() },
+    });
+    if (result.machineId !== machineId || !result.name) throw new UserFacingProblem("Could not confirm this machine's name.");
+    setLocalMachineName(result.name);
+  }
+
   async function nameLocalMachine(name: string) {
     if (!s.token || !s.desktopContext?.machineId || s.localActionBusy) return;
-    const machineId = s.desktopContext.machineId;
     setLocalActionBusy("machine:name");
     setLocalActionError(null);
     try {
-      const result = await xmatrixApiRequest<{ machineId: string; name: string }>({
-        url: WEB_PROXY_ROUTES.machine_name(machineId), token: s.token, method: "POST", body: { name: name.trim() },
-      });
-      if (result.machineId !== machineId || !result.name) throw new UserFacingProblem("Could not confirm this machine's name.");
-      setLocalMachineName(result.name);
+      await saveLocalMachineName(s.desktopContext.machineId, name);
       const status = await s.desktopBridge?.startDaemon?.();
       if (status) setDesktopDaemonStatus(status);
     } catch (error) {
@@ -1502,20 +1505,53 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   /** Retry the desktop sign-in handoff if the local process never connected
    * as this user. Its process status alone cannot confirm the connection. */
-  async function reconnectDesktopMachine() {
+  async function reconnectDesktopMachine(action: "connect" | "restart") {
     const bridge = s.desktopBridge;
-    if (!bridge?.saveCliSession || !bridge.startDaemon || !s.token || !s.user || s.localActionBusy) return;
+    if (!bridge?.saveCliSession || !bridge.startDaemon || !s.token || !s.user || s.localActionBusy) return false;
+    const start = action === "restart" ? bridge.restartDaemon : bridge.startDaemon;
+    if (!start) return false;
     setLocalActionBusy("machine:connect");
     setLocalActionError(null);
     try {
       const session = await exchangeDesktopCliSession(s.token);
-      if (session.user.id !== s.user.id) throw new UserFacingProblem("Your account changed. Sign in again.");
+      const checkAccount = () => {
+        if (session.user.id !== s.user?.id || (s.accessTokenRef.current && s.accessTokenRef.current !== s.token)) {
+          throw new UserFacingProblem("Your account changed. Sign in again.");
+        }
+      };
+      checkAccount();
       const saved = await bridge.saveCliSession(session);
-      if (!saved.ok) throw new UserFacingProblem("Update xMatrix to connect this computer.");
-      setDesktopDaemonStatus(await bridge.startDaemon());
-      setDesktopContext(await bridge.getContext());
+      const context = await bridge.getContext();
+      checkAccount();
+      const machineId = context.machineId;
+      if (!saved.ok || !machineId || (saved.machineId && saved.machineId !== machineId)) {
+        throw new UserFacingProblem("Update xMatrix to connect this computer.");
+      }
+      setDesktopContext(context);
+      const name = await readLocalMachineName(machineId);
+      checkAccount();
+      if (name) {
+        setLocalMachineName(name);
+      } else {
+        // An older CLI saved the login but stopped before notifying its daemon.
+        // Only name the Machine returned by that import. Never use a cached id.
+        const hostname = context.hostname?.trim() || context.hostName?.trim();
+        if (!hostname || saved.machineId !== machineId) {
+          throw new UserFacingProblem("Update xMatrix to finish setting up this machine.");
+        }
+        await saveLocalMachineName(machineId, hostname);
+        checkAccount();
+        const retry = await bridge.saveCliSession(session);
+        if (!retry.ok || retry.machineId !== machineId) throw new UserFacingProblem("The computer changed. Try again.");
+      }
+      const current = await bridge.getContext();
+      checkAccount();
+      if (current.machineId !== machineId) throw new UserFacingProblem("The computer changed. Try again.");
+      setDesktopDaemonStatus(await start());
+      return true;
     } catch (error) {
       setLocalActionError(userErrorMessage(error, "Couldn't refresh the local daemon session"));
+      return false;
     } finally {
       setLocalActionBusy(null);
     }

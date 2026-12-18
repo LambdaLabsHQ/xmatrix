@@ -22,9 +22,19 @@ inventory. Both the individual and bulk actions wait for the Hub directory
 to list the signed-in owner and this exact Machine together. A local process
 can be running for another owner. The card rechecks the directory for 15
 seconds and offers a reconnect that repeats the desktop sign-in handoff.
-Reconnecting alone never adds an agent or confirms access. A missing
+Older clients can save a login without naming the Machine. If the identity
+returned by that save matches the current desktop context and the name is
+absent, reconnect supplies the hostname and repeats the handoff. The directory
+still decides when adding becomes available. A stalled handoff offers a
+separate, confirmed restart of the computer's background service. It warns
+that this can interrupt agents on any account. Reconnecting alone never
+requests that service restart, adds an agent or confirms access. A missing
 Machine and a Space creation restriction have separate recovery messages.
 No working folder is selected by this step.
+
+Searching filters the displayed programs and hides the bulk action so it
+cannot enable hidden rows. For a missing local program the card can show
+its catalog version command and rescan. A search never creates a candidate.
 
 A successful install requested from Machines enables a previously unconfigured
 harness in the Space being viewed. Updates, failed installs, restored action
