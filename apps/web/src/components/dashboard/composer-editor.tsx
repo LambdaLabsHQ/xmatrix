@@ -563,21 +563,22 @@ export const COMMAND_EDITING_CLASS =
   "app-command-editing bg-transparent! outline outline-1 outline-dashed -outline-offset-1 outline-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] transition-[background-color,outline-color] duration-160 motion-reduce:transition-none";
 
 const COMMAND_EDITING_JOINED_CLASS =
-  "app-command-editing bg-transparent! [border-width:1px_1px_1px_0] [border-style:dashed] [border-color:color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] rounded-l-none pl-0 transition-[background-color,border-color] duration-160 motion-reduce:transition-none";
+  "app-command-editing bg-transparent! py-[calc(0.14em-1px)] [border-width:1px_1px_1px_0] [border-style:dashed] [border-color:color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] rounded-l-none pl-0 transition-[background-color,border-color] duration-160 motion-reduce:transition-none";
 
 const MENTION_CHIP_LEAD_BASE_CLASS =
-  "app-composer-chip-lead group/mention inline py-0 pl-[0.3em] pr-0 rounded-l-[5px] align-baseline font-semibold leading-[inherit] whitespace-nowrap select-none";
+  "app-composer-chip-lead group/mention inline py-[0.14em] pl-[0.42em] pr-0 rounded-l-[6px] align-baseline leading-[inherit] whitespace-nowrap select-none";
 
 const MENTION_CHIP_JOINED_CLASS = "rounded-l-none pl-0";
 
-function mentionLeadClass(options: { self?: boolean; isEditing: boolean; invalidClass: string }): string {
+function mentionLeadClass(options: { self?: boolean; isSummon?: boolean; isEditing: boolean; invalidClass: string }): string {
+  const weight = options.isSummon ? "" : "font-semibold";
   if (options.isEditing) {
-    return `${MENTION_CHIP_LEAD_BASE_CLASS} bg-transparent! [border-width:1px_0_1px_1px] [border-style:dashed] [border-color:color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] transition-[background-color,border-color] duration-160 motion-reduce:transition-none`;
+    return `${MENTION_CHIP_LEAD_BASE_CLASS} ${weight} bg-transparent! py-[calc(0.14em-1px)] [border-width:1px_0_1px_1px] [border-style:dashed] [border-color:color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] transition-[background-color,border-color] duration-160 motion-reduce:transition-none`;
   }
   const bg = options.self
     ? "bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]"
-    : "bg-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_10%,transparent)]";
-  return `${MENTION_CHIP_LEAD_BASE_CLASS} ${bg} ${options.invalidClass}`;
+    : "bg-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_12%,transparent)]";
+  return `${MENTION_CHIP_LEAD_BASE_CLASS} ${weight} ${bg} ${options.invalidClass}`;
 }
 
 function mentionAvatarLeadDecoration(
@@ -692,7 +693,7 @@ export function buildMentionSpanDecorations(
           from,
           face,
           `edit:${startOffset}`,
-          mentionLeadClass({ self: span.self, isEditing: true, invalidClass }),
+          mentionLeadClass({ self: span.self, isSummon: span.kind === "summon", isEditing: true, invalidClass }),
           leadAttrs,
           true,
           avatarPortals,
@@ -714,7 +715,7 @@ export function buildMentionSpanDecorations(
         from,
         face,
         `span:${span.start}`,
-        mentionLeadClass({ self: span.self, isEditing: false, invalidClass }),
+        mentionLeadClass({ self: span.self, isSummon: span.kind === "summon", isEditing: false, invalidClass }),
         span.invalid ? { "data-invalid": "true" } : {},
         false,
         avatarPortals,

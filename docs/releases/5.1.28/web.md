@@ -1,0 +1,2 @@
+- Starts the one-shot native session read in parallel while React and workspace scripts download on iOS and Android native shells (matching the existing desktop behavior), shortening mobile app startup without changing session authority.
+- Updates the X connector catalog and documentation (across all six guide locales) with read-only X Ads API v12 actions (`ads_accounts`, `ads_campaigns`, `ads_stats`, `ads_funding`) and public engagement metrics for post and timeline reads.

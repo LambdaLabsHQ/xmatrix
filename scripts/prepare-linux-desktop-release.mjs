@@ -22,6 +22,7 @@ export function prepareLinuxDesktopRelease(options) {
       },
     ],
     manifestName: "latest-linux.yml",
+    embeddedBlockmap: true,
   });
 }
 

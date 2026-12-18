@@ -159,10 +159,11 @@ export function buildLiveBlockInvocationDecorations(
           const { segment } = span;
           if (segment.presentationRef === "launch.v1" && segment.boundOrdinal === undefined
             && !segment.launch && !segment.rejection && !segment.reused) {
-            // Reserve the stage width and defer only the auto-filled choices until blur.
+            // Reserve the stage width left-aligned so the separator hugs the
+            // address with no empty gap while following IME prose stays still.
             element.classList.add(
-              "[[data-live-block-focused]_&_.app-mention-invocation-status]:min-w-[8.75em]",
-              "[[data-live-block-focused]_&_.app-mention-invocation-status]:justify-center",
+              "[[data-live-block-focused]_&_.app-mention-invocation-status]:min-w-[7.25em]",
+              "[[data-live-block-focused]_&_.app-mention-invocation-status]:justify-start",
               "[[data-live-block-focused]_&_.app-summon-fill]:hidden",
             );
           }

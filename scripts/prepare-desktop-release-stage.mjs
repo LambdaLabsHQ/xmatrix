@@ -1,5 +1,6 @@
-import { copyFile, mkdir, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { runCliMain } from "./cli-entrypoint.mjs";
 import { digestFile } from "./file-digests.mjs";
 
@@ -23,13 +24,40 @@ function findSingleFile(entries, predicate, label, sourceRoot) {
   return path.join(sourceRoot, matches[0].name);
 }
 
-function formatSingleFileUpdaterManifest({ version, fileName, size, sha512, releaseDate }) {
+/**
+ * Reads the trailing deflate-raw blockmap byte length embedded by
+ * electron-builder in AppImage files (4-byte big-endian UInt32 at EOF).
+ * Returns undefined if the file carries no valid embedded blockmap.
+ */
+async function readEmbeddedBlockMapSize(filePath, fileSize) {
+  if (fileSize <= 4) return undefined;
+  const handle = await open(filePath, "r");
+  try {
+    const sizeBuf = Buffer.allocUnsafe(4);
+    await handle.read(sizeBuf, 0, 4, fileSize - 4);
+    const blockMapSize = sizeBuf.readUInt32BE(0);
+    if (blockMapSize === 0 || blockMapSize > fileSize - 4 || blockMapSize > 16 * 1024 * 1024) {
+      return undefined;
+    }
+    const payload = Buffer.allocUnsafe(blockMapSize);
+    await handle.read(payload, 0, blockMapSize, fileSize - 4 - blockMapSize);
+    const parsed = JSON.parse(inflateRawSync(payload).toString("utf8"));
+    return parsed && typeof parsed === "object" && Array.isArray(parsed.files) ? blockMapSize : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+function formatSingleFileUpdaterManifest({ version, fileName, size, sha512, blockMapSize, releaseDate }) {
   return [
     `version: ${version}`,
     "files:",
     `  - url: ${fileName}`,
     `    sha512: ${sha512}`,
     `    size: ${size}`,
+    ...(blockMapSize ? [`    blockMapSize: ${blockMapSize}`] : []),
     `path: ${fileName}`,
     `sha512: ${sha512}`,
     `releaseDate: '${releaseDate}'`,
@@ -38,8 +66,9 @@ function formatSingleFileUpdaterManifest({ version, fileName, size, sha512, rele
 }
 
 /**
- * Stages a single-architecture desktop installer + blockmap, optional extra
- * files (such as a Linux tarball), and its `electron-updater` YAML manifest.
+ * Stages a single-architecture desktop installer, its sidecar or embedded
+ * blockmap, optional extra files (such as a Linux tarball), and its
+ * `electron-updater` YAML manifest.
  */
 export async function stageSinglePlatformDesktopRelease({
   sourceDirectory,
@@ -48,6 +77,7 @@ export async function stageSinglePlatformDesktopRelease({
   primary,
   extras = [],
   manifestName,
+  embeddedBlockmap = false,
 }) {
   if (!VERSION_PATTERN.test(version)) {
     throw new Error(`Invalid desktop version: ${version}`);
@@ -59,7 +89,9 @@ export async function stageSinglePlatformDesktopRelease({
 
   const sourcePrimary = findSingleFile(entries, primary.match, primary.label, sourceRoot);
   const sourceBlockmap = `${sourcePrimary}.blockmap`;
-  await stat(sourceBlockmap);
+  if (!embeddedBlockmap) {
+    await stat(sourceBlockmap);
+  }
 
   const resolvedExtras = extras.map((extra) => ({
     source: findSingleFile(entries, extra.match, extra.label, sourceRoot),
@@ -70,19 +102,27 @@ export async function stageSinglePlatformDesktopRelease({
   await mkdir(stageRoot, { recursive: true });
 
   const primaryName = primary.targetName(version);
-  const blockmapName = `${primaryName}.blockmap`;
   const primaryPath = path.join(stageRoot, primaryName);
   await moveFile(sourcePrimary, primaryPath);
-  await moveFile(sourceBlockmap, path.join(stageRoot, blockmapName));
+  const stagedNames = [primaryName];
+  if (!embeddedBlockmap) {
+    const blockmapName = `${primaryName}.blockmap`;
+    await moveFile(sourceBlockmap, path.join(stageRoot, blockmapName));
+    stagedNames.push(blockmapName);
+  }
 
   for (const extra of resolvedExtras) {
     await moveFile(extra.source, path.join(stageRoot, extra.name));
+    stagedNames.push(extra.name);
   }
 
   const [primaryMetadata, primaryHashes] = await Promise.all([
     stat(primaryPath),
     digestFile(primaryPath, ["sha512"]),
   ]);
+  const blockMapSize = embeddedBlockmap
+    ? await readEmbeddedBlockMapSize(primaryPath, primaryMetadata.size)
+    : undefined;
   await writeFile(
     path.join(stageRoot, manifestName),
     formatSingleFileUpdaterManifest({
@@ -90,11 +130,13 @@ export async function stageSinglePlatformDesktopRelease({
       fileName: primaryName,
       size: primaryMetadata.size,
       sha512: primaryHashes.sha512.toString("base64"),
+      blockMapSize,
       releaseDate: new Date().toISOString(),
     }),
   );
+  stagedNames.push(manifestName);
 
-  return [primaryName, blockmapName, ...resolvedExtras.map((extra) => extra.name), manifestName];
+  return stagedNames;
 }
 
 export async function runPrepareDesktopReleaseCli(moduleUrl, scriptPath, prepare) {

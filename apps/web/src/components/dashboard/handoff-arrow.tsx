@@ -11,6 +11,7 @@ import {
   MENTION_INVOCATION_STEP_CLASS,
   MentionChipAvatar,
   SUMMON_CONDITION_CLASS,
+  SUMMON_CONDITION_KEY_CLASS,
 } from "./mention-chip-face";
 import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFace, summonView, type HandoffSide,
   type HandoffView } from "./mention-invocation-state";
@@ -27,7 +28,7 @@ function HandoffEnd({ name, ordinal, labelContent, face, auto, side, filled, fil
       {filled && <JevFilledTagSpans tags={filled} fillKey={fillKey} />}
     </span>
     {side.label && <span className={MENTION_INVOCATION_STATUS_CLASS}>
-      <span aria-hidden="true">·</span><span className={MENTION_INVOCATION_STEP_CLASS}
+      <span aria-hidden="true" className="opacity-40">·</span><span className={MENTION_INVOCATION_STEP_CLASS}
         data-state={side.tone === "active" ? "current" : side.tone === "error" ? "failed" : undefined}>{side.label}</span>
     </span>}
   </span>;
@@ -40,7 +41,7 @@ function WrittenSuccessorLabel({ text, conditions }: { text: string; conditions:
   for (const condition of conditions) {
     if (condition.start > cursor) parts.push(<Fragment key={`gap-${cursor}`}>{text.slice(cursor, condition.start)}</Fragment>);
     parts.push(<span key={condition.start} className={SUMMON_CONDITION_CLASS}>
-      {text.slice(condition.start, condition.valueStart)}
+      <span className={SUMMON_CONDITION_KEY_CLASS}>{text.slice(condition.start, condition.valueStart)}</span>
       {text.slice(condition.valueStart, condition.end)}
     </span>);
     cursor = condition.end;

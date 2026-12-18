@@ -3,7 +3,7 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { overviewAttentionKey, overviewBriefingDiscussion, overviewChanges, overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewSeenThrough, overviewSuggestedActions, overviewSystemStatus, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey } = require("./page-overview-model.ts");
+  overviewPhoneSummary, overviewSeenThrough, overviewSuggestedActions, overviewSystemStatus, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
@@ -248,4 +248,41 @@ test("overview system status orders online and busy machines first and hides whe
       { id: "mac-off", name: "Studio", online: false, working: 0 },
     ],
   });
+});
+
+test("overviewPhoneSummary prefers enabled Live Overview digest and falls back to briefing when disabled", () => {
+  const briefing = {
+    label: "Last 24 hours",
+    briefing: {
+      lead: "Briefing lead",
+      items: [{ topic: "Topic", tone: "note", figures: [], body: "Detail", pages: [] }],
+      notes: [],
+      calls: [{ title: "Approve release", text: "Ready", urgency: "now", pages: [] }],
+      pages: [],
+      writtenAt: "2026-12-18T07:00:00.000Z",
+    },
+    behind: "writing",
+  };
+  const live = {
+    enabled: true,
+    digest: {
+      lead: "Live decision lead",
+      items: [{ topic: "X renewal", tone: "risk", figures: ["$46.73"], body: "Decide before 12-19", channelIds: [], pageIds: [] }],
+      topCall: { title: "X renewal", text: "Decide before 12-19" },
+      updatedAt: "2026-12-18T07:42:00.000Z",
+    },
+  };
+  const liveSelected = overviewPhoneSummary(live, briefing);
+  assert.equal(liveSelected?.source, "live");
+  assert.equal(liveSelected?.label, "Live Overview");
+  assert.equal(liveSelected?.topCallTitle, "X renewal");
+  assert.equal(liveSelected?.writtenAt, "2026-12-18T07:42:00.000Z");
+
+  const fallback = overviewPhoneSummary({ enabled: false, digest: live.digest }, briefing);
+  assert.equal(fallback?.source, "briefing");
+  assert.equal(fallback?.label, "Last 24 hours");
+  assert.equal(fallback?.topCallTitle, "Approve release");
+  assert.equal(fallback?.updating, true);
+
+  assert.equal(overviewPhoneSummary(null, null), null);
 });
