@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_FILE = fileURLToPath(import.meta.url);
 const DEFAULT_WEB_DIR = path.resolve(path.dirname(SCRIPT_FILE), "..");
 const DEFAULT_REPO_ROOT = path.resolve(DEFAULT_WEB_DIR, "../..");
-const CACHE_SCHEMA_VERSION = 3;
+const CACHE_SCHEMA_VERSION = 4;
 const META_FILENAME = "meta.json";
 const TSBUILDINFO_FILENAME = "tsconfig.tsbuildinfo";
 const ESLINTCACHE_FILENAME = ".eslintcache";
@@ -41,10 +41,10 @@ const HUB_BOUNDARY_FILES = [
   "packages/hub/src/channel-block-session.ts",
   "packages/hub/src/channel-document-adapter.ts",
 ];
-const IFC_DEP_DECL_DIRS = [
-  "packages/protocol/dist",
+const IFC_BASE_DECL_DIRS = [
   "packages/core-mbt/dist",
 ];
+const IFC_PROTOCOL_DECL_DIR = "packages/protocol/dist";
 const OWNER_AND_RECEIPT_BASENAMES = new Set([
   "channel-history-book.ts",
   "channel-block-stream-store.ts",
@@ -200,12 +200,36 @@ export function computeIfcBaseFingerprint({
     ...HUB_BOUNDARY_FILES.map((rel) => path.join(repoRoot, rel)),
   ];
   const declFiles = [];
-  for (const relDir of IFC_DEP_DECL_DIRS) {
+  for (const relDir of IFC_BASE_DECL_DIRS) {
     walkDeclarationFiles(path.join(repoRoot, relDir), declFiles);
   }
   declFiles.sort();
   hashFileEntries(hash, repoRoot, [...inputs, ...declFiles]);
   return hash.digest("hex");
+}
+
+function collectHashedFileSnapshot(repoRoot, schemaTag, filePaths) {
+  const hashes = {};
+  const combined = createHash("sha256");
+  combined.update(`${schemaTag}:${CACHE_SCHEMA_VERSION}\n`);
+  for (const filePath of filePaths) {
+    const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
+    const fileHash = sha256File(filePath);
+    hashes[rel] = fileHash;
+    combined.update(`${rel}\0${fileHash}\0`);
+  }
+  return { hashes, fingerprint: combined.digest("hex") };
+}
+
+/** @testonly */
+export function collectIfcProtocolDtsHashes({
+  repoRoot = DEFAULT_REPO_ROOT,
+} = {}) {
+  const declFiles = [];
+  walkDeclarationFiles(path.join(repoRoot, IFC_PROTOCOL_DECL_DIR), declFiles);
+  declFiles.sort();
+  const { hashes, fingerprint } = collectHashedFileSnapshot(repoRoot, "ifc-proto-schema", declFiles);
+  return { hashes, protocolFingerprint: fingerprint };
 }
 
 /** @testonly */
@@ -220,16 +244,8 @@ export function collectIfcWebSourceHashes({
     webSourceFiles,
   );
   webSourceFiles.sort();
-  const hashes = {};
-  const combined = createHash("sha256");
-  combined.update(`ifc-web-schema:${CACHE_SCHEMA_VERSION}\n`);
-  for (const filePath of webSourceFiles) {
-    const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
-    const fileHash = sha256File(filePath);
-    hashes[rel] = fileHash;
-    combined.update(`${rel}\0${fileHash}\0`);
-  }
-  return { hashes, webFingerprint: combined.digest("hex") };
+  const { hashes, fingerprint } = collectHashedFileSnapshot(repoRoot, "ifc-web-schema", webSourceFiles);
+  return { hashes, webFingerprint: fingerprint };
 }
 
 /** @testonly */
@@ -238,8 +254,9 @@ export function computeIfcInputFingerprint({
   webDir = DEFAULT_WEB_DIR,
 } = {}) {
   const baseFingerprint = computeIfcBaseFingerprint({ repoRoot, webDir });
+  const { protocolFingerprint } = collectIfcProtocolDtsHashes({ repoRoot });
   const { webFingerprint } = collectIfcWebSourceHashes({ repoRoot, webDir });
-  return sha256Text(`${CACHE_SCHEMA_VERSION}\0${baseFingerprint}\0${webFingerprint}`);
+  return sha256Text(`${CACHE_SCHEMA_VERSION}\0${baseFingerprint}\0${protocolFingerprint}\0${webFingerprint}`);
 }
 
 function resolveLocalWebSpecifier(spec, fromFile, webDir) {
@@ -336,12 +353,444 @@ export function readIfcPassCache(cacheState, inputFingerprint) {
  *
  * @testonly
  */
+function resolveRelativeDtsSpecifier(spec, fromFile) {
+  if (!spec.startsWith(".")) return null;
+  const candidateBase = path.resolve(path.dirname(fromFile), spec);
+  const stripped = candidateBase.replace(/\.(?:[cm]?js|jsx)$/u, "");
+  const candidates = [
+    `${stripped}.d.ts`,
+    `${stripped}.d.mts`,
+    `${stripped}.d.cts`,
+    path.join(candidateBase, "index.d.ts"),
+    candidateBase,
+  ];
+  for (const c of candidates) {
+    if (existsSync(c) && /\.(?:d\.ts|d\.mts|d\.cts)$/u.test(c)) {
+      return path.resolve(c);
+    }
+  }
+  return null;
+}
+
+function collectAstImportUsageBySpecifier(ts, sf) {
+  // Returns Map<specifierText, Set<string> | null> (null = opaque/namespace/star/default/dynamic)
+  const usage = new Map();
+  const markOpaque = (spec) => {
+    if (spec) usage.set(spec, null);
+  };
+  const addName = (spec, name) => {
+    if (!spec) return;
+    if (usage.has(spec) && usage.get(spec) === null) return;
+    let set = usage.get(spec);
+    if (!set) {
+      set = new Set();
+      usage.set(spec, set);
+    }
+    set.add(name);
+  };
+  const leftmostEntityName = (entity) => {
+    let cur = entity;
+    while (cur && ts.isQualifiedName(cur)) cur = cur.left;
+    return cur && ts.isIdentifier(cur) ? cur.text : null;
+  };
+  function visit(node) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const spec = node.moduleSpecifier.text;
+      const clause = node.importClause;
+      if (!clause) {
+        markOpaque(spec);
+      } else {
+        if (clause.name) addName(spec, "default");
+        if (clause.namedBindings) {
+          if (ts.isNamespaceImport(clause.namedBindings)) {
+            markOpaque(spec);
+          } else if (ts.isNamedImports(clause.namedBindings)) {
+            for (const el of clause.namedBindings.elements) {
+              addName(spec, (el.propertyName ?? el.name).text);
+            }
+          }
+        } else if (!clause.name) {
+          markOpaque(spec);
+        }
+      }
+      return;
+    }
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      const spec = node.moduleSpecifier.text;
+      const ec = node.exportClause;
+      if (!ec || ts.isNamespaceExport(ec)) {
+        markOpaque(spec);
+      } else if (ts.isNamedExports(ec)) {
+        for (const el of ec.elements) {
+          addName(spec, (el.propertyName ?? el.name).text);
+        }
+      } else {
+        markOpaque(spec);
+      }
+      return;
+    }
+    if (ts.isImportTypeNode(node)) {
+      if (ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
+        const spec = node.argument.literal.text;
+        const left = leftmostEntityName(node.qualifier);
+        if (left) addName(spec, left);
+        else markOpaque(spec);
+      }
+    } else if (ts.isExternalModuleReference(node) && ts.isStringLiteral(node.expression)) {
+      markOpaque(node.expression.text);
+    } else if (ts.isCallExpression(node)) {
+      if (
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword
+          || (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+        && node.arguments.length > 0
+        && ts.isStringLiteral(node.arguments[0])
+      ) {
+        markOpaque(node.arguments[0].text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return usage;
+}
+
+function statementHasModifier(ts, node, kind) {
+  const mods = ts.canHaveModifiers?.(node) ? ts.getModifiers(node) : node.modifiers;
+  return Boolean(mods?.some((m) => m.kind === kind));
+}
+
+function isGlobalOrAmbientModuleDeclaration(ts, node) {
+  return (
+    ts.isModuleDeclaration(node)
+    && (
+      Boolean(node.flags & ts.NodeFlags.GlobalAugmentation)
+      || (ts.isIdentifier(node.name) && node.name.text === "global")
+      || ts.isStringLiteral(node.name)
+    )
+  );
+}
+
+function getDtsExportedNames(ts, sf, rel, resolveSpec, sfByRel, namesCache, visiting) {
+  if (namesCache.has(rel)) return namesCache.get(rel);
+  if (visiting.has(rel)) return null;
+  visiting.add(rel);
+  const names = new Set();
+  let ok = true;
+  for (const stmt of sf.statements) {
+    if (ts.isExportAssignment(stmt) || isGlobalOrAmbientModuleDeclaration(ts, stmt)) {
+      ok = false;
+      break;
+    }
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.moduleSpecifier) {
+        if (!ts.isStringLiteral(stmt.moduleSpecifier)) {
+          ok = false;
+          break;
+        }
+        const targetRel = resolveSpec(stmt.moduleSpecifier.text, sf);
+        if (!targetRel || !sfByRel.has(targetRel)) {
+          ok = false;
+          break;
+        }
+        if (!stmt.exportClause) {
+          const sub = getDtsExportedNames(ts, sfByRel.get(targetRel), targetRel, resolveSpec, sfByRel, namesCache, visiting);
+          if (!sub) {
+            ok = false;
+            break;
+          }
+          for (const n of sub) {
+            if (n !== "default") names.add(n);
+          }
+        } else if (ts.isNamespaceExport(stmt.exportClause)) {
+          names.add(stmt.exportClause.name.text);
+        } else if (ts.isNamedExports(stmt.exportClause)) {
+          for (const el of stmt.exportClause.elements) names.add(el.name.text);
+        } else {
+          ok = false;
+          break;
+        }
+      } else if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+        for (const el of stmt.exportClause.elements) names.add(el.name.text);
+      } else {
+        ok = false;
+        break;
+      }
+      continue;
+    }
+    if (!statementHasModifier(ts, stmt, ts.SyntaxKind.ExportKeyword)) continue;
+    if (statementHasModifier(ts, stmt, ts.SyntaxKind.DefaultKeyword)) {
+      names.add("default");
+      continue;
+    }
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) names.add(decl.name.text);
+        else {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) break;
+    } else if (
+      ts.isFunctionDeclaration(stmt)
+      || ts.isClassDeclaration(stmt)
+      || ts.isInterfaceDeclaration(stmt)
+      || ts.isTypeAliasDeclaration(stmt)
+      || ts.isEnumDeclaration(stmt)
+      || ts.isModuleDeclaration(stmt)
+    ) {
+      if (stmt.name && ts.isIdentifier(stmt.name)) names.add(stmt.name.text);
+      else {
+        ok = false;
+        break;
+      }
+    } else {
+      ok = false;
+      break;
+    }
+  }
+  visiting.delete(rel);
+  const result = ok ? names : null;
+  namesCache.set(rel, result);
+  return result;
+}
+
+function analyzePureDtsBarrel(ts, sf, rel, resolveSpec, sfByRel, barrelCache, namesCache, visiting) {
+  if (barrelCache.has(rel)) return barrelCache.get(rel);
+  if (visiting.has(rel) || !sf?.isDeclarationFile || sf.statements.length === 0) {
+    barrelCache.set(rel, null);
+    return null;
+  }
+  visiting.add(rel);
+  const map = new Map(); // exportedName -> Set<originRel>
+  const addOrigin = (name, originRel) => {
+    let set = map.get(name);
+    if (!set) {
+      set = new Set();
+      map.set(name, set);
+    }
+    set.add(originRel);
+  };
+  let ok = true;
+  for (const stmt of sf.statements) {
+    if (
+      !ts.isExportDeclaration(stmt)
+      || !stmt.moduleSpecifier
+      || !ts.isStringLiteral(stmt.moduleSpecifier)
+    ) {
+      ok = false;
+      break;
+    }
+    if (stmt.exportClause && ts.isNamespaceExport(stmt.exportClause)) {
+      ok = false;
+      break;
+    }
+    const targetRel = resolveSpec(stmt.moduleSpecifier.text, sf);
+    const targetSf = targetRel ? sfByRel.get(targetRel) : null;
+    if (!targetRel || !targetSf || !targetSf.isDeclarationFile) {
+      ok = false;
+      break;
+    }
+    const subBarrel = analyzePureDtsBarrel(ts, targetSf, targetRel, resolveSpec, sfByRel, barrelCache, namesCache, visiting);
+    if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) {
+        const origName = (el.propertyName ?? el.name).text;
+        const exportedName = el.name.text;
+        if (subBarrel) {
+          const origins = subBarrel.get(origName);
+          if (!origins || origins.size === 0) {
+            ok = false;
+            break;
+          }
+          for (const orig of origins) addOrigin(exportedName, orig);
+        } else {
+          addOrigin(exportedName, targetRel);
+        }
+      }
+      if (!ok) break;
+    } else if (!stmt.exportClause) {
+      if (subBarrel) {
+        for (const [name, origins] of subBarrel.entries()) {
+          if (name === "default") continue;
+          for (const orig of origins) addOrigin(name, orig);
+        }
+      } else {
+        const subNames = getDtsExportedNames(ts, targetSf, targetRel, resolveSpec, sfByRel, namesCache, new Set());
+        if (!subNames) {
+          ok = false;
+          break;
+        }
+        for (const name of subNames) {
+          if (name !== "default") addOrigin(name, targetRel);
+        }
+      }
+    } else {
+      ok = false;
+      break;
+    }
+  }
+  visiting.delete(rel);
+  const result = ok && map.size > 0 ? map : null;
+  barrelCache.set(rel, result);
+  return result;
+}
+
+function buildDtsBarrelMaps(ts, sfByRel, isBarrelCandidate, resolveSpec) {
+  const barrelCache = new Map();
+  const namesCache = new Map();
+  const barrelMaps = new Map();
+  for (const [rel, sf] of sfByRel.entries()) {
+    if (!isBarrelCandidate(rel, sf)) continue;
+    const map = analyzePureDtsBarrel(ts, sf, rel, resolveSpec, sfByRel, barrelCache, namesCache, new Set());
+    if (map) barrelMaps.set(rel, map);
+  }
+  return barrelMaps;
+}
+
+function expandDepsThroughBarrels(resolvedTargetRels, usageByTargetRel, barrelMaps) {
+  const expandedDeps = new Set();
+  const extraUnresolved = [];
+  const barrelBindings = [];
+  for (const targetRel of resolvedTargetRels) {
+    const barrelMap = barrelMaps?.get(targetRel);
+    const usedNames = usageByTargetRel?.get(targetRel);
+    if (barrelMap && usedNames && usedNames.size > 0) {
+      const sortedNames = [...usedNames].sort();
+      for (const name of sortedNames) {
+        const origins = barrelMap.get(name);
+        if (origins && origins.size > 0) {
+          const sortedOrigins = [...origins].sort();
+          for (const orig of sortedOrigins) expandedDeps.add(orig);
+          barrelBindings.push(`${targetRel}#${name}=${sortedOrigins.join(",")}`);
+        } else {
+          expandedDeps.add(targetRel);
+          extraUnresolved.push(`barrel-missing:${targetRel}#${name}`);
+        }
+      }
+    } else {
+      expandedDeps.add(targetRel);
+    }
+  }
+  return {
+    deps: [...expandedDeps].sort(),
+    extraUnresolved,
+    barrelHash: barrelBindings.length > 0 ? sha256Text(barrelBindings.sort().join("\n")) : null,
+  };
+}
+
+function computeProtocolBarrelState(ts, repoRoot) {
+  const normalizedRepoRoot = path.resolve(repoRoot);
+  const protoDistDir = path.join(normalizedRepoRoot, IFC_PROTOCOL_DECL_DIR);
+  const indexPath = path.join(protoDistDir, "index.d.ts");
+  if (!existsSync(indexPath)) return null;
+  const declFiles = [];
+  walkDeclarationFiles(protoDistDir, declFiles);
+  declFiles.sort();
+  const sfByRel = new Map();
+  const toRel = (abs) => path.relative(normalizedRepoRoot, abs).replaceAll("\\", "/");
+  for (const abs of declFiles) {
+    const rel = toRel(abs);
+    sfByRel.set(rel, ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true));
+  }
+  const resolveSpec = (spec, fromSf) => {
+    const abs = resolveRelativeDtsSpecifier(spec, fromSf.fileName);
+    return abs ? toRel(abs) : null;
+  };
+  const indexRel = toRel(indexPath);
+  const barrelMaps = buildDtsBarrelMaps(ts, sfByRel, (_rel, sf) => !isSourceFileGlobalScope(ts, sf), resolveSpec);
+  const indexBarrel = barrelMaps.get(indexRel);
+  if (!indexBarrel) return null;
+  // Build internal `.d.ts` import graph within `packages/protocol/dist` so transitive types are covered.
+  const internalDeps = new Map();
+  for (const [rel, sf] of sfByRel.entries()) {
+    const deps = new Set();
+    const usage = collectAstImportUsageBySpecifier(ts, sf);
+    for (const spec of usage.keys()) {
+      const targetRel = resolveSpec(spec, sf);
+      if (targetRel && sfByRel.has(targetRel)) deps.add(targetRel);
+    }
+    internalDeps.set(rel, deps);
+  }
+  const subpathToDtsRel = new Map();
+  const pkgJsonPath = path.join(normalizedRepoRoot, "packages/protocol/package.json");
+  if (existsSync(pkgJsonPath)) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+      for (const [expKey, expVal] of Object.entries(pkg?.exports ?? {})) {
+        if (!expKey.startsWith("./")) continue;
+        const typesRel = typeof expVal === "string" ? expVal : expVal?.types;
+        if (typeof typesRel !== "string") continue;
+        const abs = path.resolve(path.dirname(pkgJsonPath), typesRel);
+        const rel = toRel(abs);
+        if (sfByRel.has(rel)) {
+          subpathToDtsRel.set(`@xmatrix/protocol/${expKey.slice(2)}`, rel);
+        }
+      }
+    } catch {
+      // ignore invalid package.json -> fail closed on subpath imports
+    }
+  }
+  return { indexRel, indexBarrel, internalDeps, sfByRel, subpathToDtsRel };
+}
+
+function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
+  const state = computeProtocolBarrelState(ts, repoRoot);
+  if (!state) return "*";
+  const normalizedRepoRoot = path.resolve(repoRoot);
+  const seedDts = new Set();
+  const bindings = [];
+  for (const rel of watchedRelFiles) {
+    const abs = path.join(normalizedRepoRoot, rel);
+    if (!existsSync(abs)) return "*";
+    const text = readFileSync(abs, "utf8");
+    if (!text.includes("@xmatrix/protocol")) continue;
+    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true);
+    const usage = collectAstImportUsageBySpecifier(ts, sf);
+    for (const [spec, usedNames] of usage.entries()) {
+      if (spec !== "@xmatrix/protocol" && !spec.startsWith("@xmatrix/protocol/")) continue;
+      if (spec === "@xmatrix/protocol") {
+        if (usedNames === null) return "*"; // opaque import -> fail closed
+        for (const name of [...usedNames].sort()) {
+          const origins = state.indexBarrel.get(name);
+          if (!origins || origins.size === 0) return "*";
+          const sortedOrigins = [...origins].sort();
+          for (const orig of sortedOrigins) seedDts.add(orig);
+          bindings.push(`${name}=${sortedOrigins.join(",")}`);
+        }
+      } else {
+        const subpathRel = state.subpathToDtsRel.get(spec);
+        if (!subpathRel) return "*";
+        seedDts.add(subpathRel);
+        bindings.push(`subpath:${spec}=${subpathRel}`);
+      }
+    }
+  }
+  // Expand transitive internal dependencies within packages/protocol/dist.
+  const closure = new Set(seedDts);
+  const queue = [...seedDts];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    for (const dep of state.internalDeps.get(cur) ?? []) {
+      if (!closure.has(dep)) {
+        closure.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+  return {
+    files: [...closure].sort(),
+    bindingHash: bindings.length > 0 ? sha256Text([...new Set(bindings)].sort().join("\n")) : "none",
+  };
+}
+
+/** @testonly */
 export async function evaluateIfcPassCache(cacheState, {
   repoRoot = DEFAULT_REPO_ROOT,
   webDir = DEFAULT_WEB_DIR,
   baseFingerprint,
   inputFingerprint,
   webFileHashes,
+  protocolDtsHashes,
 } = {}) {
   if (!cacheState?.enabled || !cacheState.reused || !cacheState.ifcPassPath || !existsSync(cacheState.ifcPassPath)) {
     return null;
@@ -395,6 +844,9 @@ export async function evaluateIfcPassCache(cacheState, {
   const importRootSet = Array.isArray(parsed.importRoots) && parsed.importRoots.length > 0
     ? new Set(parsed.importRoots)
     : watchedSet;
+  const importRootExports = parsed.importRootExports && typeof parsed.importRootExports === "object"
+    ? parsed.importRootExports
+    : null;
   // Any removed Web production file misses fail-closed (could alter module resolution).
   for (const rel of Object.keys(parsed.allWebHashes)) {
     if (!(rel in webFileHashes)) return null;
@@ -405,10 +857,54 @@ export async function evaluateIfcPassCache(cacheState, {
       changedOrAdded.push(rel);
     }
   }
-  if (changedOrAdded.length === 0) {
+  // Check protocol `.d.ts` changes fail-closed against `watchedProtocolDts`.
+  const currentProtoHashes = protocolDtsHashes ?? collectIfcProtocolDtsHashes({ repoRoot: normalizedRepoRoot }).hashes;
+  const cachedProtoHashes = parsed.protocolDtsHashes && typeof parsed.protocolDtsHashes === "object"
+    ? parsed.protocolDtsHashes
+    : null;
+  const changedProtoDts = [];
+  if (cachedProtoHashes) {
+    for (const rel of Object.keys(cachedProtoHashes)) {
+      if (!(rel in currentProtoHashes)) return null; // removed protocol .d.ts -> fail closed
+    }
+    for (const [rel, hash] of Object.entries(currentProtoHashes)) {
+      if (!(rel in cachedProtoHashes)) return null; // added protocol .d.ts -> fail closed
+      if (cachedProtoHashes[rel] !== hash) changedProtoDts.push(rel);
+    }
+  } else if (Object.keys(currentProtoHashes).length > 0) {
+    return null;
+  }
+  if (changedOrAdded.length === 0 && changedProtoDts.length === 0) {
     return { ...parsed, hitKind: "exact" };
   }
   const matchers = await loadIfcFastMatchers();
+  if (changedProtoDts.length > 0) {
+    const watchedProto = parsed.watchedProtocolDts;
+    if (
+      !watchedProto
+      || watchedProto === "*"
+      || !Array.isArray(watchedProto.files)
+      || typeof watchedProto.bindingHash !== "string"
+    ) {
+      return null;
+    }
+    const watchedProtoSet = new Set(watchedProto.files);
+    for (const rel of changedProtoDts) {
+      if (watchedProtoSet.has(rel)) return null;
+      const text = readFileSync(path.join(normalizedRepoRoot, rel), "utf8");
+      for (const re of matchers.textRegexes) {
+        if (re.test(text)) return null;
+      }
+    }
+    const nextWatchedProto = computeWatchedProtocolDts(matchers.ts, normalizedRepoRoot, [...watchedSet]);
+    if (
+      nextWatchedProto === "*"
+      || nextWatchedProto.bindingHash !== watchedProto.bindingHash
+      || !arraysEqual(nextWatchedProto.files, watchedProto.files)
+    ) {
+      return null;
+    }
+  }
   for (const rel of changedOrAdded) {
     const base = path.basename(rel);
     if (matchers.boundaryBasenames.has(base) || OWNER_AND_RECEIPT_BASENAMES.has(base)) {
@@ -423,6 +919,7 @@ export async function evaluateIfcPassCache(cacheState, {
     if ((pre.ambientExternalModules?.length ?? 0) > 0 || (pre.referencedFiles?.length ?? 0) > 0) {
       return null;
     }
+    let astUsage = null;
     for (const imp of pre.importedFiles ?? []) {
       const spec = imp.fileName;
       if (!spec || NON_TS_ASSET_SPEC_RE.test(spec)) continue;
@@ -431,11 +928,27 @@ export async function evaluateIfcPassCache(cacheState, {
       if (resolved === undefined) return null; // unresolved local import -> fail-closed
       if (resolved !== null) {
         const resolvedRel = path.relative(normalizedRepoRoot, resolved).replaceAll("\\", "/");
-        if (importRootSet.has(resolvedRel)) return null;
+        if (!importRootSet.has(resolvedRel)) continue;
+        const rootExports = importRootExports?.[resolvedRel];
+        if (!Array.isArray(rootExports)) return null;
+        if (!astUsage) {
+          const sf = matchers.ts.createSourceFile(abs, text, matchers.ts.ScriptTarget.Latest, true);
+          astUsage = collectAstImportUsageBySpecifier(matchers.ts, sf);
+        }
+        const usedNames = astUsage.get(spec);
+        if (!usedNames || usedNames.size === 0) return null; // opaque/wildcard/default/unresolved usage -> fail closed
+        const rootExportSet = new Set(rootExports);
+        for (const name of usedNames) {
+          if (rootExportSet.has(name)) return null;
+        }
       }
     }
   }
-  return { ...parsed, hitKind: "scoped", changedCount: changedOrAdded.length };
+  return {
+    ...parsed,
+    hitKind: "scoped",
+    changedCount: changedOrAdded.length + changedProtoDts.length,
+  };
 }
 
 /** @testonly */
@@ -542,23 +1055,47 @@ function isSourceFileGlobalScope(ts, sf) {
   if (sf.fileName.endsWith(".json")) return false;
   if (!ts.isExternalModule(sf)) return true;
   if ((sf.moduleAugmentations?.length ?? 0) > 0) return true;
-  for (const stmt of sf.statements) {
-    if (ts.isModuleDeclaration(stmt)) {
-      if (
-        (stmt.flags & ts.NodeFlags.GlobalAugmentation)
-        || (ts.isIdentifier(stmt.name) && stmt.name.text === "global")
-        || ts.isStringLiteral(stmt.name)
-      ) {
-        return true;
+  return sf.statements.some((stmt) => isGlobalOrAmbientModuleDeclaration(ts, stmt));
+}
+
+function resolveSpecRelForProgram(ts, program, spec, fromFileName, sf, options, host, resolutionCache, toRel) {
+  let resolved;
+  if (sf && typeof program.getResolvedModuleFromModuleSpecifier === "function") {
+    for (const imp of sf.imports ?? []) {
+      if (imp.text === spec) {
+        resolved = program.getResolvedModuleFromModuleSpecifier(imp, sf)?.resolvedModule?.resolvedFileName;
+        if (resolved) break;
       }
     }
   }
-  return false;
+  if (!resolved) {
+    resolved = ts.resolveModuleName(spec, fromFileName, options, host, resolutionCache)?.resolvedModule?.resolvedFileName;
+  }
+  return resolved ? toRel(path.resolve(resolved)) : null;
 }
 
-function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache) {
-  const deps = new Set();
+function mergeTargetUsage(usageByTargetRel, targetRel, names) {
+  if (!usageByTargetRel.has(targetRel)) {
+    usageByTargetRel.set(targetRel, names === null ? null : new Set(names));
+    return;
+  }
+  const existing = usageByTargetRel.get(targetRel);
+  if (existing === null) return;
+  if (names === null) {
+    usageByTargetRel.set(targetRel, null);
+    return;
+  }
+  for (const name of names) existing.add(name);
+}
+
+function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache, barrelMaps, toRel) {
+  const rawTargets = new Set();
   const unresolved = new Set();
+  const usageByTargetRel = new Map();
+  const hasBarrels = Boolean(barrelMaps && barrelMaps.size > 0);
+  const astUsage = hasBarrels && !sf.fileName.endsWith(".json")
+    ? collectAstImportUsageBySpecifier(ts, sf)
+    : null;
   for (const imp of sf.imports ?? []) {
     const spec = imp.text;
     if (typeof spec !== "string" || !spec) continue;
@@ -568,31 +1105,56 @@ function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache) 
     if (!resolved) {
       resolved = ts.resolveModuleName(spec, sf.fileName, options, host, resolutionCache)?.resolvedModule?.resolvedFileName;
     }
-    if (resolved) deps.add(path.resolve(resolved));
-    else unresolved.add(spec);
+    if (resolved) {
+      const targetRel = toRel(path.resolve(resolved));
+      rawTargets.add(targetRel);
+      if (hasBarrels && barrelMaps.has(targetRel)) {
+        const specUsage = astUsage?.has(spec) ? astUsage.get(spec) : null;
+        mergeTargetUsage(usageByTargetRel, targetRel, specUsage);
+      }
+    } else {
+      unresolved.add(spec);
+    }
   }
   for (const ref of sf.referencedFiles ?? []) {
-    deps.add(path.resolve(path.dirname(sf.fileName), ref.fileName));
+    const targetRel = toRel(path.resolve(path.dirname(sf.fileName), ref.fileName));
+    rawTargets.add(targetRel);
+    if (hasBarrels && barrelMaps.has(targetRel)) usageByTargetRel.set(targetRel, null);
   }
   for (const typeRef of sf.typeReferenceDirectives ?? []) {
     const r = ts.resolveTypeReferenceDirective(typeRef.fileName, sf.fileName, options, host)?.resolvedTypeReferenceDirective?.resolvedFileName;
-    if (r) deps.add(path.resolve(r));
-    else unresolved.add(`types:${typeRef.fileName}`);
+    if (r) {
+      const targetRel = toRel(path.resolve(r));
+      rawTargets.add(targetRel);
+      if (hasBarrels && barrelMaps.has(targetRel)) usageByTargetRel.set(targetRel, null);
+    } else {
+      unresolved.add(`types:${typeRef.fileName}`);
+    }
   }
+  if (!hasBarrels) {
+    return {
+      deps: [...rawTargets].sort(),
+      unresolved: [...unresolved].sort(),
+      barrelHash: null,
+    };
+  }
+  const expanded = expandDepsThroughBarrels(rawTargets, usageByTargetRel, barrelMaps);
+  for (const u of expanded.extraUnresolved) unresolved.add(u);
   return {
-    deps: [...deps].sort(),
+    deps: expanded.deps,
     unresolved: [...unresolved].sort(),
+    barrelHash: expanded.barrelHash,
   };
 }
 
-function extractDtsAbiDeps(ts, dtsText, sourceFileName, options, host, resolutionCache) {
+function extractDtsAbiDeps(ts, dtsText, sourceFileName, options, host, resolutionCache, barrelMaps, toRel) {
   const pre = ts.preProcessFile(dtsText, true, false);
   if ((pre.ambientExternalModules?.length ?? 0) > 0) {
-    return { ok: false, affectsGlobal: true, deps: [] };
+    return { ok: false, affectsGlobal: true, deps: [], barrelHash: null };
   }
   const specs = new Set();
   for (const imp of pre.importedFiles ?? []) specs.add(imp.fileName);
-  const dtsSf = ts.createSourceFile(`${sourceFileName}.d.ts`, dtsText, ts.ScriptTarget.Latest, false);
+  const dtsSf = ts.createSourceFile(`${sourceFileName}.d.ts`, dtsText, ts.ScriptTarget.Latest, true);
   let affectsGlobal = false;
   function visit(node) {
     if (affectsGlobal) return;
@@ -622,22 +1184,46 @@ function extractDtsAbiDeps(ts, dtsText, sourceFileName, options, host, resolutio
     ts.forEachChild(node, visit);
   }
   visit(dtsSf);
-  if (affectsGlobal) return { ok: false, affectsGlobal: true, deps: [] };
-  const resolved = new Set();
+  if (affectsGlobal) return { ok: false, affectsGlobal: true, deps: [], barrelHash: null };
+  const hasBarrels = Boolean(barrelMaps && barrelMaps.size > 0);
+  const astUsage = hasBarrels ? collectAstImportUsageBySpecifier(ts, dtsSf) : null;
+  const rawTargets = new Set();
+  const usageByTargetRel = new Map();
   for (const ref of pre.referencedFiles ?? []) {
-    resolved.add(path.resolve(path.dirname(sourceFileName), ref.fileName));
+    const targetRel = toRel(path.resolve(path.dirname(sourceFileName), ref.fileName));
+    rawTargets.add(targetRel);
+    if (hasBarrels && barrelMaps.has(targetRel)) usageByTargetRel.set(targetRel, null);
   }
   for (const typeRef of pre.typeReferenceDirectives ?? []) {
     const r = ts.resolveTypeReferenceDirective(typeRef.fileName, sourceFileName, options, host)?.resolvedTypeReferenceDirective?.resolvedFileName;
-    if (!r) return { ok: false, affectsGlobal: false, deps: [] };
-    resolved.add(path.resolve(r));
+    if (!r) return { ok: false, affectsGlobal: false, deps: [], barrelHash: null };
+    const targetRel = toRel(path.resolve(r));
+    rawTargets.add(targetRel);
+    if (hasBarrels && barrelMaps.has(targetRel)) usageByTargetRel.set(targetRel, null);
   }
   for (const spec of specs) {
     const r = ts.resolveModuleName(spec, sourceFileName, options, host, resolutionCache)?.resolvedModule?.resolvedFileName;
-    if (!r) return { ok: false, affectsGlobal: false, deps: [] };
-    resolved.add(path.resolve(r));
+    if (!r) return { ok: false, affectsGlobal: false, deps: [], barrelHash: null };
+    const targetRel = toRel(path.resolve(r));
+    rawTargets.add(targetRel);
+    if (hasBarrels && barrelMaps.has(targetRel)) {
+      const specUsage = astUsage?.has(spec) ? astUsage.get(spec) : null;
+      mergeTargetUsage(usageByTargetRel, targetRel, specUsage);
+    }
   }
-  return { ok: true, affectsGlobal: false, deps: [...resolved].sort() };
+  if (!hasBarrels) {
+    return { ok: true, affectsGlobal: false, deps: [...rawTargets].sort(), barrelHash: null };
+  }
+  const expanded = expandDepsThroughBarrels(rawTargets, usageByTargetRel, barrelMaps);
+  if (expanded.extraUnresolved.length > 0) {
+    return { ok: false, affectsGlobal: false, deps: [], barrelHash: null };
+  }
+  return {
+    ok: true,
+    affectsGlobal: false,
+    deps: expanded.deps,
+    barrelHash: expanded.barrelHash,
+  };
 }
 
 function hashCompilerOptions(options) {
@@ -733,17 +1319,16 @@ export async function runIncrementalTypecheck({
   host.getModuleResolutionCache = () => resolutionCache;
 
   const program = ts.createProgram(parsed.fileNames, options, host, undefined, parsed.errors, parsed.projectReferences);
-  const sharedDiagnostics = [
+  const preGlobalDiagnostics = [
     ...parsed.errors,
     ...program.getConfigFileParsingDiagnostics(),
     ...program.getOptionsDiagnostics(),
-    ...program.getGlobalDiagnostics(),
   ];
-  if (sharedDiagnostics.length > 0) {
+  if (preGlobalDiagnostics.length > 0) {
     return {
       ok: false,
-      diagnostics: sharedDiagnostics,
-      formatted: formatTsDiagnostics(ts, sharedDiagnostics, normalizedWebDir),
+      diagnostics: preGlobalDiagnostics,
+      formatted: formatTsDiagnostics(ts, preGlobalDiagnostics, normalizedWebDir),
     };
   }
 
@@ -756,6 +1341,8 @@ export async function runIncrementalTypecheck({
 
   const toRel = (abs) => path.relative(normalizedWebDir, abs).replaceAll("\\", "/");
   const sfByRel = new Map();
+  const isDefaultLibByRel = new Map();
+  const affectsGlobalByRel = new Map();
   const currentMeta = new Map();
   const reverseDeps = new Map();
   const sourceFiles = program.getSourceFiles();
@@ -765,19 +1352,42 @@ export async function runIncrementalTypecheck({
     const abs = path.resolve(sf.fileName);
     const rel = toRel(abs);
     sfByRel.set(rel, sf);
+    isDefaultLibByRel.set(rel, program.isSourceFileDefaultLibrary(sf));
+    affectsGlobalByRel.set(rel, isSourceFileGlobalScope(ts, sf));
+  }
+
+  const barrelMaps = buildDtsBarrelMaps(
+    ts,
+    sfByRel,
+    (rel, sf) => sf.isDeclarationFile && !isDefaultLibByRel.get(rel) && !affectsGlobalByRel.get(rel),
+    (spec, fromSf) => resolveSpecRelForProgram(ts, program, spec, fromSf.fileName, fromSf, options, host, resolutionCache, toRel),
+  );
+
+  for (const sf of sourceFiles) {
+    const abs = path.resolve(sf.fileName);
+    const rel = toRel(abs);
     const version = sha256Text(sf.text);
-    const affectsGlobal = isSourceFileGlobalScope(ts, sf);
-    const isDefaultLib = program.isSourceFileDefaultLibrary(sf);
+    const affectsGlobal = affectsGlobalByRel.get(rel);
+    const isDefaultLib = isDefaultLibByRel.get(rel);
     const isDts = sf.isDeclarationFile;
     const isJson = abs.endsWith(".json");
-    const { deps, unresolved } = collectSourceFileDeps(ts, program, sf, options, host, resolutionCache);
-    const relDeps = deps.map(toRel);
+    const { deps: relDeps, unresolved, barrelHash } = collectSourceFileDeps(
+      ts,
+      program,
+      sf,
+      options,
+      host,
+      resolutionCache,
+      barrelMaps,
+      toRel,
+    );
     currentMeta.set(rel, {
       abs,
       rel,
       version,
       deps: relDeps,
       unresolved,
+      barrelHash,
       isDts,
       isJson,
       isDefaultLib,
@@ -799,7 +1409,7 @@ export async function runIncrementalTypecheck({
     const meta = currentMeta.get(rel);
     const sf = sfByRel.get(rel);
     if (!meta || !sf) {
-      const fallback = { dtsHash: null, dtsDeps: [], dtsOk: false, affectsGlobal: true };
+      const fallback = { dtsHash: null, dtsDeps: [], dtsBarrelHash: null, dtsOk: false, affectsGlobal: true };
       computedAbi.set(rel, fallback);
       return fallback;
     }
@@ -808,6 +1418,7 @@ export async function runIncrementalTypecheck({
       const res = {
         dtsHash: meta.version,
         dtsDeps: meta.deps,
+        dtsBarrelHash: meta.barrelHash,
         dtsOk: !hasUnresolvedNonAsset,
         affectsGlobal: meta.affectsGlobal,
       };
@@ -815,7 +1426,7 @@ export async function runIncrementalTypecheck({
       return res;
     }
     if (meta.isJson) {
-      const res = { dtsHash: meta.version, dtsDeps: [], dtsOk: true, affectsGlobal: false };
+      const res = { dtsHash: meta.version, dtsDeps: [], dtsBarrelHash: null, dtsOk: true, affectsGlobal: false };
       computedAbi.set(rel, res);
       return res;
     }
@@ -833,21 +1444,23 @@ export async function runIncrementalTypecheck({
       true,
     );
     if (emitRes.emitSkipped || dtsCount !== 1 || dtsText === null || emitRes.diagnostics.length > 0) {
-      const res = { dtsHash: null, dtsDeps: meta.deps, dtsOk: false, affectsGlobal: meta.affectsGlobal };
+      const res = { dtsHash: null, dtsDeps: meta.deps, dtsBarrelHash: meta.barrelHash, dtsOk: false, affectsGlobal: meta.affectsGlobal };
       computedAbi.set(rel, res);
       return res;
     }
-    const extracted = extractDtsAbiDeps(ts, dtsText, sf.fileName, options, host, resolutionCache);
+    const extracted = extractDtsAbiDeps(ts, dtsText, sf.fileName, options, host, resolutionCache, barrelMaps, toRel);
     const res = extracted.ok
       ? {
           dtsHash: sha256Text(dtsText),
-          dtsDeps: extracted.deps.map(toRel),
+          dtsDeps: extracted.deps,
+          dtsBarrelHash: extracted.barrelHash,
           dtsOk: true,
           affectsGlobal: meta.affectsGlobal || extracted.affectsGlobal,
         }
       : {
           dtsHash: null,
           dtsDeps: meta.deps,
+          dtsBarrelHash: meta.barrelHash,
           dtsOk: false,
           affectsGlobal: meta.affectsGlobal || extracted.affectsGlobal,
         };
@@ -889,6 +1502,7 @@ export async function runIncrementalTypecheck({
       } else if (
         prev.version !== meta.version
         || Boolean(prev.affectsGlobal) !== Boolean(meta.affectsGlobal)
+        || (prev.barrelHash ?? null) !== (meta.barrelHash ?? null)
         || !arraysEqual(prev.deps, meta.deps)
         || !arraysEqual(prev.unresolved ?? [], meta.unresolved)
       ) {
@@ -911,6 +1525,7 @@ export async function runIncrementalTypecheck({
         || !prev.dtsOk
         || !abi.dtsOk
         || prev.dtsHash !== abi.dtsHash
+        || (prev.dtsBarrelHash ?? null) !== (abi.dtsBarrelHash ?? null)
         || !arraysEqual(prev.dtsDeps, abi.dtsDeps);
       if (changed) {
         if (abi.affectsGlobal) {
@@ -938,7 +1553,12 @@ export async function runIncrementalTypecheck({
           continue;
         }
         const abiB = computeDtsAbi(b);
-        if (!abiB.dtsOk || abiB.dtsHash !== prev.dtsHash || !arraysEqual(abiB.dtsDeps, prev.dtsDeps)) {
+        if (
+          !abiB.dtsOk
+          || abiB.dtsHash !== prev.dtsHash
+          || (abiB.dtsBarrelHash ?? null) !== (prev.dtsBarrelHash ?? null)
+          || !arraysEqual(abiB.dtsDeps, prev.dtsDeps)
+        ) {
           if (abiB.affectsGlobal) {
             fullReason = `abi-global:${b}`;
             break;
@@ -955,23 +1575,29 @@ export async function runIncrementalTypecheck({
   const diagnostics = [];
   let checkedCount = 0;
 
-  if (fullReason) {
-    diagnostics.push(
-      ...program.getSyntacticDiagnostics(),
-      ...program.getSemanticDiagnostics(),
-    );
-    checkedCount = checkableTotal;
-  } else {
-    for (const rel of needsCheck) {
-      const sf = sfByRel.get(rel);
-      if (!sf) continue;
-      if (skipLibCheck && sf.isDeclarationFile) continue;
-      if (sf.fileName.endsWith(".json")) continue;
-      checkedCount += 1;
+  if (fullReason || changedFiles.size > 0) {
+    diagnostics.push(...program.getGlobalDiagnostics());
+  }
+
+  if (diagnostics.length === 0) {
+    if (fullReason) {
       diagnostics.push(
-        ...program.getSyntacticDiagnostics(sf),
-        ...program.getSemanticDiagnostics(sf),
+        ...program.getSyntacticDiagnostics(),
+        ...program.getSemanticDiagnostics(),
       );
+      checkedCount = checkableTotal;
+    } else {
+      for (const rel of needsCheck) {
+        const sf = sfByRel.get(rel);
+        if (!sf) continue;
+        if (skipLibCheck && sf.isDeclarationFile) continue;
+        if (sf.fileName.endsWith(".json")) continue;
+        checkedCount += 1;
+        diagnostics.push(
+          ...program.getSyntacticDiagnostics(sf),
+          ...program.getSemanticDiagnostics(sf),
+        );
+      }
     }
   }
 
@@ -997,15 +1623,22 @@ export async function runIncrementalTypecheck({
     const mustRefreshAbi = fullReason || changedFiles.has(rel) || abiChanged.has(rel) || computedAbi.has(rel) || !prev;
     const abi = mustRefreshAbi
       ? computeDtsAbi(rel)
-      : { dtsHash: prev.dtsHash, dtsDeps: prev.dtsDeps, dtsOk: prev.dtsOk };
+      : {
+          dtsHash: prev.dtsHash,
+          dtsDeps: prev.dtsDeps,
+          dtsBarrelHash: prev.dtsBarrelHash ?? null,
+          dtsOk: prev.dtsOk,
+        };
     nextFiles[rel] = {
       version: meta.version,
       deps: meta.deps,
       ...(meta.unresolved.length > 0 ? { unresolved: meta.unresolved } : {}),
+      ...(meta.barrelHash ? { barrelHash: meta.barrelHash } : {}),
       ...(meta.affectsGlobal ? { affectsGlobal: true } : {}),
       ...(meta.isDefaultLib ? { isDefaultLib: true } : {}),
       dtsHash: abi.dtsHash,
       dtsDeps: abi.dtsDeps,
+      ...(abi.dtsBarrelHash ? { dtsBarrelHash: abi.dtsBarrelHash } : {}),
       dtsOk: abi.dtsOk,
     };
   }
@@ -1162,11 +1795,16 @@ async function main(argv = process.argv.slice(2)) {
   const ifcBaseFingerprint = cacheState.enabled
     ? computeIfcBaseFingerprint({ repoRoot: DEFAULT_REPO_ROOT, webDir: DEFAULT_WEB_DIR })
     : null;
+  const ifcProtocolSnapshot = cacheState.enabled
+    ? collectIfcProtocolDtsHashes({ repoRoot: DEFAULT_REPO_ROOT })
+    : null;
   const ifcWebSnapshot = cacheState.enabled
     ? collectIfcWebSourceHashes({ repoRoot: DEFAULT_REPO_ROOT, webDir: DEFAULT_WEB_DIR })
     : null;
-  const ifcInputFingerprint = cacheState.enabled && ifcBaseFingerprint && ifcWebSnapshot
-    ? sha256Text(`${CACHE_SCHEMA_VERSION}\0${ifcBaseFingerprint}\0${ifcWebSnapshot.webFingerprint}`)
+  const ifcInputFingerprint = cacheState.enabled && ifcBaseFingerprint && ifcProtocolSnapshot && ifcWebSnapshot
+    ? sha256Text(
+        `${CACHE_SCHEMA_VERSION}\0${ifcBaseFingerprint}\0${ifcProtocolSnapshot.protocolFingerprint}\0${ifcWebSnapshot.webFingerprint}`,
+      )
     : null;
   const ifcDepsTmpPath = cacheState.enabled ? path.join(cacheState.cacheDir, IFC_DEPS_TMP_FILENAME) : null;
   if (ifcDepsTmpPath) rmSync(ifcDepsTmpPath, { force: true });
@@ -1178,6 +1816,7 @@ async function main(argv = process.argv.slice(2)) {
         baseFingerprint: ifcBaseFingerprint,
         inputFingerprint: ifcInputFingerprint,
         webFileHashes: ifcWebSnapshot.hashes,
+        protocolDtsHashes: ifcProtocolSnapshot.hashes,
       })
     : null;
 
@@ -1216,10 +1855,11 @@ async function main(argv = process.argv.slice(2)) {
   const failed = results.some(result => result.code !== 0);
   if (!failed && cacheState.enabled) {
     const ifcResult = results.find(result => result.name === "ifc");
-    if (ifcResult && !ifcResult.cached && ifcInputFingerprint && ifcBaseFingerprint && ifcWebSnapshot) {
+    if (ifcResult && !ifcResult.cached && ifcInputFingerprint && ifcBaseFingerprint && ifcProtocolSnapshot && ifcWebSnapshot) {
       const summaryLine = ifcResult.stdout.trim().split("\n").pop() || "OK: Unidirectional IFC + Purity gate passed.";
       const extra = {
         baseFingerprint: ifcBaseFingerprint,
+        protocolDtsHashes: ifcProtocolSnapshot.hashes,
         allWebHashes: ifcWebSnapshot.hashes,
       };
       if (ifcDepsTmpPath && existsSync(ifcDepsTmpPath)) {
@@ -1238,6 +1878,17 @@ async function main(argv = process.argv.slice(2)) {
             extra.watchedHashes = watchedHashes;
             if (Array.isArray(parsedDeps?.importRoots) && parsedDeps.importRoots.length > 0) {
               extra.importRoots = parsedDeps.importRoots;
+            }
+            if (parsedDeps?.importRootExports && typeof parsedDeps.importRootExports === "object") {
+              extra.importRootExports = parsedDeps.importRootExports;
+            }
+            if (Object.keys(ifcProtocolSnapshot.hashes).length > 0) {
+              const { default: ts } = await import("typescript");
+              extra.watchedProtocolDts = computeWatchedProtocolDts(
+                ts,
+                DEFAULT_REPO_ROOT,
+                Object.keys(watchedHashes),
+              );
             }
           }
         } catch {

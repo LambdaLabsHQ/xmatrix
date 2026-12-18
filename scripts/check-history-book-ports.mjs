@@ -57,6 +57,8 @@ const issuers = new Map([
 ]);
 const projections = new Set(["requireSnapshot", "snapshotFields", "editFields", "headFields"]);
 
+export const NON_TS_ASSET_SPEC_RE = /\.(?:css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot)(?:\?.*)?$|\?(?:raw|url|inline)$/u;
+
 export const SIMPLE_TYPE_FLAGS =
   ts.TypeFlags.StringLike
   | ts.TypeFlags.NumberLike
@@ -238,7 +240,7 @@ function createPortTypeExposer(checker, origins) {
   };
 }
 
-function collectOwnerReachableFiles(program, checker, owner, candidateFiles, origins, depsCollector) {
+function collectOwnerReachableFiles(program, checker, owner, candidateFiles, origins, depsCollector, importRootsCollector) {
   if (
     candidateFiles.length <= 20
     || typeof program.getResolvedModuleFromModuleSpecifier !== "function"
@@ -247,6 +249,7 @@ function collectOwnerReachableFiles(program, checker, owner, candidateFiles, ori
   ) {
     const all = new Set(candidateFiles.map(sf => sf.fileName));
     if (depsCollector) for (const f of all) depsCollector.add(f);
+    if (importRootsCollector) for (const f of all) importRootsCollector.add(f);
     return all;
   }
   const importers = new Map();
@@ -255,7 +258,11 @@ function collectOwnerReachableFiles(program, checker, owner, candidateFiles, ori
     for (const imp of sf.imports ?? []) {
       const resolved = program.getResolvedModuleFromModuleSpecifier(imp, sf)?.resolvedModule?.resolvedFileName;
       if (!resolved) {
-        if (typeof imp.text === "string" && (imp.text.startsWith(".") || imp.text.startsWith("@/"))) {
+        if (
+          typeof imp.text === "string"
+          && (imp.text.startsWith(".") || imp.text.startsWith("@/"))
+          && !NON_TS_ASSET_SPEC_RE.test(imp.text)
+        ) {
           unresolved.add(sf.fileName);
         }
         continue;
@@ -279,6 +286,7 @@ function collectOwnerReachableFiles(program, checker, owner, candidateFiles, ori
     if (cur !== owner.fileName && !unresolved.has(cur) && !exportExposesPort(curSf)) {
       continue;
     }
+    if (importRootsCollector) importRootsCollector.add(cur);
     for (const imp of importers.get(cur) ?? []) {
       if (!reachable.has(imp)) {
         reachable.add(imp);
@@ -289,7 +297,7 @@ function collectOwnerReachableFiles(program, checker, owner, candidateFiles, ori
   return reachable;
 }
 
-function checkClosedOwnerPorts(program, spec, depsCollector) {
+function checkClosedOwnerPorts(program, spec, depsCollector, importRootsCollector) {
   const owner = program.getSourceFiles().find(sf => sf.fileName.replaceAll("\\", "/").endsWith(spec.ownerSuffix));
   if (!owner) return [];
   const checker = program.getTypeChecker();
@@ -329,7 +337,15 @@ function checkClosedOwnerPorts(program, spec, depsCollector) {
   const userFiles = program.getSourceFiles().filter(
     sf => !sf.isDeclarationFile && !sf.fileName.includes("/node_modules/"),
   );
-  const reachablePortFiles = collectOwnerReachableFiles(program, checker, owner, userFiles, origins, depsCollector);
+  const reachablePortFiles = collectOwnerReachableFiles(
+    program,
+    checker,
+    owner,
+    userFiles,
+    origins,
+    depsCollector,
+    importRootsCollector,
+  );
   const ownerDir = path.dirname(owner.fileName);
 
   for (const sf of userFiles) {
@@ -446,7 +462,7 @@ function checkClosedOwnerPorts(program, spec, depsCollector) {
   return errors;
 }
 
-export function checkHistoryBookPorts(program, depsCollector) {
+export function checkHistoryBookPorts(program, depsCollector, importRootsCollector) {
   return checkClosedOwnerPorts(program, {
     ownerSuffix: "/dashboard/channel-history-book.ts",
     factoryName: "createHistoryBook",
@@ -455,10 +471,10 @@ export function checkHistoryBookPorts(program, depsCollector) {
     readOnly: readOnlyHistoryPorts,
     writers: historyWriters,
     checkHistoryReceipts: true,
-  }, depsCollector);
+  }, depsCollector, importRootsCollector);
 }
 
-export function checkStreamStorePorts(program, depsCollector) {
+export function checkStreamStorePorts(program, depsCollector, importRootsCollector) {
   return checkClosedOwnerPorts(program, {
     ownerSuffix: "/dashboard/channel-block-stream-store.ts",
     factoryName: "createChannelBlockStreamStore",
@@ -466,5 +482,5 @@ export function checkStreamStorePorts(program, depsCollector) {
     code: "STREAM_STORE_PORT",
     readOnly: readOnlyStreamPorts,
     writers: streamWriters,
-  }, depsCollector);
+  }, depsCollector, importRootsCollector);
 }

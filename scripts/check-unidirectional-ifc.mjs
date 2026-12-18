@@ -41,7 +41,12 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { checkHistoryBookPorts, checkStreamStorePorts, SIMPLE_TYPE_FLAGS } from "./check-history-book-ports.mjs";
+import {
+  checkHistoryBookPorts,
+  checkStreamStorePorts,
+  NON_TS_ASSET_SPEC_RE,
+  SIMPLE_TYPE_FLAGS,
+} from "./check-history-book-ports.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -657,7 +662,46 @@ function mightBeStaticWriteCap(node, depth = 0) {
   return false;
 }
 
-export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector, importRootsCollector) {
+function isAlwaysPrimitiveTypeExpr(node) {
+  if (!node) return false;
+  if (isNonDownstreamExprNode(node) || node.kind === ts.SyntaxKind.UndefinedKeyword) return true;
+  if (ts.isTemplateExpression(node)) return true;
+  if (ts.isPrefixUnaryExpression(node)) {
+    const op = node.operator;
+    return (
+      op === ts.SyntaxKind.ExclamationToken
+      || op === ts.SyntaxKind.PlusToken
+      || op === ts.SyntaxKind.MinusToken
+      || op === ts.SyntaxKind.TildeToken
+    );
+  }
+  if (ts.isBinaryExpression(node)) {
+    switch (node.operatorToken.kind) {
+      case ts.SyntaxKind.EqualsEqualsToken:
+      case ts.SyntaxKind.ExclamationEqualsToken:
+      case ts.SyntaxKind.EqualsEqualsEqualsToken:
+      case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+      case ts.SyntaxKind.LessThanToken:
+      case ts.SyntaxKind.LessThanEqualsToken:
+      case ts.SyntaxKind.GreaterThanToken:
+      case ts.SyntaxKind.GreaterThanEqualsToken:
+      case ts.SyntaxKind.InstanceOfKeyword:
+      case ts.SyntaxKind.InKeyword:
+        return true;
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
+export function analyzeUnidirectionalIfc(
+  program,
+  targetFilePaths,
+  depsCollector,
+  importRootsCollector,
+  importRootExportsCollector,
+) {
   const checker = program.getTypeChecker();
   const targetSet = new Set(targetFilePaths.map((p) => path.resolve(p)));
   const allSourceFiles = program
@@ -1292,51 +1336,138 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
   const seededFiles = new Set();
   const activeSourceFiles = [];
   const activeFileSet = new Set();
-  const importersByFile = new Map();
-  const propagatedImportersFor = new Set();
-  const exportedSymbolsCache = new WeakMap();
+  const importerEntriesByFile = new Map(); // targetFile -> Map<importerFile, Set<string> | null>
+  const propagatedExportsByFile = new Map(); // fileName -> Set<string> | null (null = all exports)
+  const exportedSymbolNamesCache = new WeakMap();
 
-  function getExportedSymbols(sf) {
-    if (exportedSymbolsCache.has(sf)) return exportedSymbolsCache.get(sf);
-    const set = new Set();
+  function recordImportRoot(fileName, exportNames) {
+    if (importRootsCollector) importRootsCollector.add(fileName);
+    if (!importRootExportsCollector) return;
+    if (exportNames === null) {
+      importRootExportsCollector.set(fileName, null);
+      return;
+    }
+    const existing = importRootExportsCollector.get(fileName);
+    if (existing === null) return;
+    if (!existing) {
+      importRootExportsCollector.set(fileName, new Set(exportNames));
+    } else {
+      for (const name of exportNames) existing.add(name);
+    }
+  }
+
+  function extractImportedNamesForSpecifier(impNode) {
+    const parent = impNode?.parent;
+    if (!parent) return null;
+    if (ts.isImportDeclaration(parent)) {
+      const clause = parent.importClause;
+      if (!clause) return null; // side-effect import -> fail closed
+      const names = new Set();
+      if (clause.name) names.add("default");
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) return null;
+        if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            names.add((el.propertyName ?? el.name).text);
+          }
+        }
+      }
+      return names.size > 0 ? names : null;
+    }
+    if (ts.isExportDeclaration(parent)) {
+      const ec = parent.exportClause;
+      if (!ec || ts.isNamespaceExport(ec)) return null;
+      if (ts.isNamedExports(ec)) {
+        const names = new Set();
+        for (const el of ec.elements) {
+          names.add((el.propertyName ?? el.name).text);
+        }
+        return names.size > 0 ? names : null;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  function recordImporterEdge(targetFile, importerFile, importedNames) {
+    let entries = importerEntriesByFile.get(targetFile);
+    if (!entries) {
+      entries = new Map();
+      importerEntriesByFile.set(targetFile, entries);
+    }
+    if (!entries.has(importerFile)) {
+      entries.set(importerFile, importedNames === null ? null : new Set(importedNames));
+      return;
+    }
+    const existing = entries.get(importerFile);
+    if (existing === null) return;
+    if (importedNames === null) {
+      entries.set(importerFile, null);
+      return;
+    }
+    for (const name of importedNames) existing.add(name);
+  }
+
+  function getExportedSymbolNames(sf) {
+    if (exportedSymbolNamesCache.has(sf)) return exportedSymbolNamesCache.get(sf);
+    const map = new Map(); // ts.Symbol -> Set<exportName>
+    const add = (sym, name) => {
+      if (!sym) return;
+      let set = map.get(sym);
+      if (!set) {
+        set = new Set();
+        map.set(sym, set);
+      }
+      set.add(name);
+    };
     const modSym = resolveSym(sf);
     if (modSym) {
       for (const exp of checker.getExportsOfModule(modSym)) {
-        set.add(exp);
+        const name = exp.getName();
+        add(exp, name);
         if (exp.flags & ts.SymbolFlags.Alias) {
           try {
-            set.add(checker.getAliasedSymbol(exp));
+            add(checker.getAliasedSymbol(exp), name);
           } catch {
             // ignore unresolved alias
           }
         }
       }
     }
-    exportedSymbolsCache.set(sf, set);
-    return set;
+    exportedSymbolNamesCache.set(sf, map);
+    return map;
   }
 
-  function isFunctionInExportedDeclaration(fn, sf) {
+  function getExportedFunctionNames(fn, sf) {
+    const exportedSymNames = getExportedSymbolNames(sf);
+    const names = new Set();
+    const collectFromSym = (sym) => {
+      const found = sym && exportedSymNames.get(sym);
+      if (found) {
+        for (const n of found) names.add(n);
+      }
+    };
+    if (fn.name && ts.isIdentifier(fn.name)) {
+      collectFromSym(resolveSym(fn.name));
+    }
+    if (fn.parent && ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name)) {
+      collectFromSym(resolveSym(fn.parent.name));
+    }
+    if (names.size > 0) return names;
     let cur = fn;
     while (cur && cur !== sf) {
       const mods = ts.canHaveModifiers?.(cur) ? ts.getModifiers(cur) : cur.modifiers;
-      if (mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword || m.kind === ts.SyntaxKind.DefaultKeyword)) {
-        return true;
+      if (mods?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) {
+        return new Set(["default"]);
       }
-      if (ts.isExportAssignment(cur)) return true;
+      if (mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        // Exported nested/complex declaration without a direct symbol match -> fail closed.
+        return null;
+      }
+      if (ts.isExportAssignment(cur)) return null;
       cur = cur.parent;
     }
-    const exportedSyms = getExportedSymbols(sf);
-    if (exportedSyms.size === 0) return false;
-    if (fn.name && ts.isIdentifier(fn.name)) {
-      const sym = resolveSym(fn.name);
-      if (sym && exportedSyms.has(sym)) return true;
-    }
-    if (fn.parent && ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name)) {
-      const sym = resolveSym(fn.parent.name);
-      if (sym && exportedSyms.has(sym)) return true;
-    }
-    return false;
+    return new Set();
   }
 
   function seedSourceFile(sf) {
@@ -1354,7 +1485,7 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
             && !node.type
             && ts.isIdentifier(node.name)
             && Boolean(node.initializer)
-            && isNonDownstreamExprNode(node.initializer));
+            && isAlwaysPrimitiveTypeExpr(node.initializer));
         let dt = skipNameTypeCheck ? null : isDownstreamType(node.name);
         if (!dt && node.initializer && (!ts.isIdentifier(node.name) || node.type)) {
           dt = isDownstreamType(node.initializer);
@@ -1372,17 +1503,42 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
     if (!sf || activeFileSet.has(sf)) return false;
     activeFileSet.add(sf);
     activeSourceFiles.push(sf);
-    if (importRootsCollector) importRootsCollector.add(sf.fileName);
     summarizeSourceFile(sf);
     seedSourceFile(sf);
     return true;
   }
 
-  function enqueueImportersOf(fileName) {
-    if (propagatedImportersFor.has(fileName)) return false;
-    propagatedImportersFor.add(fileName);
+  function importerMatchesExportNames(importedNames, exportNames) {
+    if (exportNames === null || importedNames === null) return true;
+    for (const name of exportNames) {
+      if (importedNames.has(name)) return true;
+    }
+    return false;
+  }
+
+  function enqueueImportersOf(fileName, exportNames = null) {
+    const existing = propagatedExportsByFile.get(fileName);
+    if (existing === null) return false;
+    let deltaNames = null;
+    if (exportNames === null) {
+      propagatedExportsByFile.set(fileName, null);
+      recordImportRoot(fileName, null);
+    } else {
+      deltaNames = new Set();
+      const targetSetNames = existing ?? new Set();
+      for (const name of exportNames) {
+        if (!targetSetNames.has(name)) {
+          targetSetNames.add(name);
+          deltaNames.add(name);
+        }
+      }
+      if (deltaNames.size === 0) return false;
+      propagatedExportsByFile.set(fileName, targetSetNames);
+      recordImportRoot(fileName, deltaNames);
+    }
     let added = false;
-    for (const impFile of importersByFile.get(fileName) ?? []) {
+    for (const [impFile, importedNames] of importerEntriesByFile.get(fileName) ?? []) {
+      if (!importerMatchesExportNames(importedNames, deltaNames)) continue;
       const impSf = targetSfByFileName.get(impFile);
       if (impSf && activateSourceFile(impSf)) {
         added = true;
@@ -1396,9 +1552,13 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
     && typeof program.getResolvedModuleFromModuleSpecifier === "function";
 
   if (!useDemandDrivenWorklist) {
-    for (const sf of allSourceFiles) activateSourceFile(sf);
+    for (const sf of allSourceFiles) {
+      activateSourceFile(sf);
+      recordImportRoot(sf.fileName, null);
+    }
   } else {
     const seedFileNames = new Set();
+    const unresolvedSeedFiles = new Set();
     let hasGlobalAugmentation = false;
     for (const sf of program.getSourceFiles()) {
       if (sf.fileName.includes("/node_modules/")) continue;
@@ -1415,48 +1575,67 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
         for (const imp of sf.imports ?? []) {
           const target = program.getResolvedModuleFromModuleSpecifier(imp, sf)?.resolvedModule?.resolvedFileName;
           if (!target) {
-            if (typeof imp.text === "string" && (imp.text.startsWith(".") || imp.text.startsWith("@/"))) {
+            if (
+              typeof imp.text === "string"
+              && (imp.text.startsWith(".") || imp.text.startsWith("@/"))
+              && !NON_TS_ASSET_SPEC_RE.test(imp.text)
+            ) {
               seedFileNames.add(sf.fileName);
+              unresolvedSeedFiles.add(sf.fileName);
             }
             continue;
           }
-          let set = importersByFile.get(target);
-          if (!set) {
-            set = new Set();
-            importersByFile.set(target, set);
-          }
-          set.add(sf.fileName);
+          recordImporterEdge(target, sf.fileName, extractImportedNamesForSpecifier(imp));
         }
       }
     }
 
     if (hasGlobalAugmentation) {
-      for (const sf of allSourceFiles) activateSourceFile(sf);
+      for (const sf of allSourceFiles) {
+        activateSourceFile(sf);
+        recordImportRoot(sf.fileName, null);
+      }
     } else {
-      const exportExposesDownstream = (sf) => {
+      const getDownstreamExportedNames = (sf) => {
         const modSym = resolveSym(sf);
-        if (!modSym) return true;
+        if (!modSym) return null; // fail closed -> all exports
+        const exposed = new Set();
         for (const exp of checker.getExportsOfModule(modSym)) {
-          if (DOWNSTREAM_TYPE_RE.test(exp.getName())) return true;
-          for (const decl of exp.declarations ?? []) {
-            const dsf = decl.getSourceFile();
-            if (dsf === sf) {
-              const text = decl.getText(sf);
-              if (DOWNSTREAM_TYPE_RE.test(text) || text.includes("__ifcLevel")) return true;
+          const expName = exp.getName();
+          let isDownstream = DOWNSTREAM_TYPE_RE.test(expName);
+          if (!isDownstream) {
+            for (const decl of exp.declarations ?? []) {
+              const dsf = decl.getSourceFile();
+              if (dsf === sf) {
+                const text = decl.getText(sf);
+                if (DOWNSTREAM_TYPE_RE.test(text) || text.includes("__ifcLevel")) {
+                  isDownstream = true;
+                  break;
+                }
+              }
             }
           }
-          try {
-            if (classifyDownstreamType(checker.getTypeOfSymbolAtLocation(exp, sf))) return true;
-          } catch {
-            // ignore
+          if (!isDownstream) {
+            try {
+              if (classifyDownstreamType(checker.getTypeOfSymbolAtLocation(exp, sf))) {
+                isDownstream = true;
+              }
+            } catch {
+              // ignore
+            }
           }
-          try {
-            if (classifyDownstreamType(checker.getDeclaredTypeOfSymbol(exp))) return true;
-          } catch {
-            // ignore
+          if (!isDownstream) {
+            try {
+              if (classifyDownstreamType(checker.getDeclaredTypeOfSymbol(exp))) {
+                isDownstream = true;
+              }
+            } catch {
+              // ignore
+            }
           }
+          if (isDownstream) exposed.add(expName);
         }
-        return false;
+        return exposed;
       };
 
       const visited = new Set(seedFileNames);
@@ -1464,18 +1643,31 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
       while (queue.length > 0) {
         const cur = queue.pop();
         if (depsCollector) depsCollector.add(cur);
-        if (importRootsCollector) importRootsCollector.add(cur);
         const targetSf = targetSfByFileName.get(cur);
         if (targetSf) activateSourceFile(targetSf);
         const curSf = program.getSourceFile(cur);
-        if (!curSf || !exportExposesDownstream(curSf)) continue;
-        propagatedImportersFor.add(cur);
-        for (const imp of importersByFile.get(cur) ?? []) {
-          const impTargetSf = targetSfByFileName.get(imp);
+        if (!curSf) continue;
+        const exposed = unresolvedSeedFiles.has(cur) ? null : getDownstreamExportedNames(curSf);
+        if (exposed !== null && exposed.size === 0) continue;
+        if (exposed === null) {
+          propagatedExportsByFile.set(cur, null);
+          recordImportRoot(cur, null);
+        } else {
+          const existing = propagatedExportsByFile.get(cur);
+          if (existing !== null) {
+            const merged = existing ?? new Set();
+            for (const name of exposed) merged.add(name);
+            propagatedExportsByFile.set(cur, merged);
+          }
+          recordImportRoot(cur, exposed);
+        }
+        for (const [impFile, importedNames] of importerEntriesByFile.get(cur) ?? []) {
+          if (!importerMatchesExportNames(importedNames, exposed)) continue;
+          const impTargetSf = targetSfByFileName.get(impFile);
           if (impTargetSf) activateSourceFile(impTargetSf);
-          if (!visited.has(imp)) {
-            visited.add(imp);
-            queue.push(imp);
+          if (!visited.has(impFile)) {
+            visited.add(impFile);
+            queue.push(impFile);
           }
         }
       }
@@ -1497,21 +1689,28 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
     iter += 1;
     for (let fileIdx = 0; fileIdx < activeSourceFiles.length; fileIdx += 1) {
       const sf = activeSourceFiles[fileIdx];
-      const sfExportedSyms = useDemandDrivenWorklist && !propagatedImportersFor.has(sf.fileName)
-        ? getExportedSymbols(sf)
+      const sfAllPropagated = propagatedExportsByFile.has(sf.fileName) && propagatedExportsByFile.get(sf.fileName) === null;
+      const sfExportedSymNames = useDemandDrivenWorklist && !sfAllPropagated
+        ? getExportedSymbolNames(sf)
         : null;
       const markSymbolInFile = (sym, reason) => {
         if (!markSymbol(sym, reason)) return false;
-        if (sfExportedSyms?.has(sym)) {
-          enqueueImportersOf(sf.fileName);
+        const expNames = sfExportedSymNames?.get(sym);
+        if (expNames && expNames.size > 0) {
+          enqueueImportersOf(sf.fileName, expNames);
         }
         return true;
       };
       const markTaintedReturnInFile = (fn, reason) => {
         if (!fn || taintedReturns.has(fn)) return false;
         taintedReturns.set(fn, reason);
-        if (useDemandDrivenWorklist && !propagatedImportersFor.has(sf.fileName) && isFunctionInExportedDeclaration(fn, sf)) {
-          enqueueImportersOf(sf.fileName);
+        if (useDemandDrivenWorklist && !sfAllPropagated) {
+          const expNames = getExportedFunctionNames(fn, sf);
+          if (expNames === null) {
+            enqueueImportersOf(sf.fileName, null);
+          } else if (expNames.size > 0) {
+            enqueueImportersOf(sf.fileName, expNames);
+          }
         }
         return true;
       };
@@ -1709,16 +1908,18 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
           // argument, activate importers so cross-file callbacks passed to it are checked.
           if (
             useDemandDrivenWorklist
-            && !propagatedImportersFor.has(sf.fileName)
+            && !sfAllPropagated
             && enclosingFn
             && ts.isIdentifier(node.expression)
             && node.arguments.length > 0
-            && isFunctionInExportedDeclaration(enclosingFn, sf)
           ) {
-            const callSym = resolveSym(node.expression);
-            const isOwnParam = callSym && enclosingFn.parameters.some((p) => getBindingSymbols(p.name).includes(callSym));
-            if (isOwnParam && node.arguments.some((a) => Boolean(pcTaint ?? exprTaint(a)))) {
-              if (enqueueImportersOf(sf.fileName)) changed = true;
+            const expNames = getExportedFunctionNames(enclosingFn, sf);
+            if (expNames === null || expNames.size > 0) {
+              const callSym = resolveSym(node.expression);
+              const isOwnParam = callSym && enclosingFn.parameters.some((p) => getBindingSymbols(p.name).includes(callSym));
+              if (isOwnParam && node.arguments.some((a) => Boolean(pcTaint ?? exprTaint(a)))) {
+                if (enqueueImportersOf(sf.fileName, expNames)) changed = true;
+              }
             }
           }
 
@@ -1920,15 +2121,20 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector
   // aliased write capabilities, bracket calls, downstream-selected callbacks passed to helpers,
   // and fail-closed non-convergence!)
   frozenExprTaintCache = new WeakMap();
-  const portDepsCollector = (depsCollector || importRootsCollector) ? new Set() : null;
+  const portDepsCollector = depsCollector ? new Set() : null;
+  const portImportRootsCollector = (importRootsCollector || importRootExportsCollector) ? new Set() : null;
   const violations = [
-    ...checkHistoryBookPorts(program, portDepsCollector),
-    ...checkStreamStorePorts(program, portDepsCollector),
+    ...checkHistoryBookPorts(program, portDepsCollector, portImportRootsCollector),
+    ...checkStreamStorePorts(program, portDepsCollector, portImportRootsCollector),
   ];
   if (portDepsCollector) {
     for (const file of portDepsCollector) {
       if (depsCollector) depsCollector.add(file);
-      if (importRootsCollector) importRootsCollector.add(file);
+    }
+  }
+  if (portImportRootsCollector) {
+    for (const file of portImportRootsCollector) {
+      recordImportRoot(file, null);
     }
   }
   const seenKey = new Set();
@@ -2344,8 +2550,18 @@ export function analyzeInMemoryTs(filesMap, options = {}) {
     : fileNames;
 
   return {
-    purityViolations: options.checkPurity === false ? [] : analyzePurity(program, purityTargets),
-    ifcViolations: options.checkIfc === false ? [] : analyzeUnidirectionalIfc(program, ifcTargets),
+    purityViolations: options.checkPurity === false
+      ? []
+      : analyzePurity(program, purityTargets, options.depsCollector),
+    ifcViolations: options.checkIfc === false
+      ? []
+      : analyzeUnidirectionalIfc(
+          program,
+          ifcTargets,
+          options.depsCollector,
+          options.importRootsCollector,
+          options.importRootExportsCollector,
+        ),
   };
 }
 
@@ -2869,7 +3085,8 @@ export function runRepoCheck({ depsOutPath = null } = {}) {
   };
   const depsCollector = depsOutPath ? new Set() : null;
   const importRootsCollector = depsOutPath ? new Set() : null;
-  if (depsCollector && importRootsCollector) {
+  const importRootExportsCollector = depsOutPath ? new Map() : null;
+  if (depsCollector && importRootsCollector && importRootExportsCollector) {
     for (const file of productionFiles) {
       if (EDITOR_HUB_BOUNDARY_BASENAMES.has(path.basename(file))) depsCollector.add(file);
     }
@@ -2882,11 +3099,18 @@ export function runRepoCheck({ depsOutPath = null } = {}) {
       if (fs.existsSync(file)) {
         depsCollector.add(file);
         importRootsCollector.add(file);
+        importRootExportsCollector.set(file, null);
       }
     }
   }
   const purityViolations = analyzePurity(program, pureFiles, depsCollector);
-  const ifcViolations = analyzeUnidirectionalIfc(program, productionFiles, depsCollector, importRootsCollector);
+  const ifcViolations = analyzeUnidirectionalIfc(
+    program,
+    productionFiles,
+    depsCollector,
+    importRootsCollector,
+    importRootExportsCollector,
+  );
   const webBoundaryViolations = analyzeUnidirectionalEditorHubBoundaries(program, productionFiles);
   const hubBoundaryViolations = analyzeUnidirectionalEditorHubBoundaries(hubAstProgram, hubBoundaryFiles);
   const all = [...purityViolations, ...ifcViolations, ...webBoundaryViolations, ...hubBoundaryViolations];
@@ -2899,16 +3123,35 @@ export function runRepoCheck({ depsOutPath = null } = {}) {
     process.exit(1);
   }
 
-  if (depsOutPath && depsCollector && importRootsCollector) {
+  if (depsOutPath && depsCollector && importRootsCollector && importRootExportsCollector) {
+    const toSafeRel = (file) => {
+      const rel = path.relative(rootDir, path.resolve(file)).replaceAll("\\", "/");
+      return !rel.startsWith("..") && !rel.includes("node_modules/") ? rel : null;
+    };
     const normalizeRelList = (set) => [...new Set(
-      [...set]
-        .map((file) => path.relative(rootDir, path.resolve(file)).replaceAll("\\", "/"))
-        .filter((rel) => !rel.startsWith("..") && !rel.includes("node_modules/")),
+      [...set].map(toSafeRel).filter(Boolean),
     )].sort();
     const watchedFiles = normalizeRelList(depsCollector);
     const importRoots = normalizeRelList(importRootsCollector);
+    const importRootExports = {};
+    for (const rel of importRoots) {
+      let merged = undefined;
+      for (const [absFile, names] of importRootExportsCollector.entries()) {
+        if (toSafeRel(absFile) !== rel) continue;
+        if (names === null) {
+          merged = null;
+          break;
+        }
+        if (merged === undefined) merged = new Set(names);
+        else for (const n of names) merged.add(n);
+      }
+      importRootExports[rel] = merged === null || merged === undefined ? "*" : [...merged].sort();
+    }
     fs.mkdirSync(path.dirname(depsOutPath), { recursive: true });
-    fs.writeFileSync(depsOutPath, `${JSON.stringify({ watchedFiles, importRoots }, null, 2)}\n`);
+    fs.writeFileSync(
+      depsOutPath,
+      `${JSON.stringify({ watchedFiles, importRoots, importRootExports }, null, 2)}\n`,
+    );
   }
 
   console.log(
