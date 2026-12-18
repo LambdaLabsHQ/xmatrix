@@ -311,7 +311,7 @@ function collectDefinitions(node: MdNodeLike, into: Map<string, MdNodeLike>): Ma
  * loading ProseMirror. Consumed directly by Channel Read rendering and wrapped
  * by `markdownToPageDoc` for ProseMirror editing.
  */
-const PLAIN_SINGLE_LINE_ALLOWED_RE = /^[\p{L}\p{N}\p{M}\p{P}\p{S} ]+$/u;
+const NON_PLAIN_SINGLE_LINE_CHAR_RE = /[^\p{L}\p{N}\p{M}\p{P}\p{S} ]/u;
 const PLAIN_SINGLE_LINE_MARKDOWN_SYNTAX_RE = /[*_`~[\]!<>&\\|:@]|^(?:[#>\-+=]|\d+[.)](?:\s|$))/u;
 const GFM_WWW_AUTOLINK_RE = /www\./iu;
 
@@ -322,7 +322,7 @@ function canBuildPlainParagraphFast(
   if (options.includeSourceSpans || options.onSourceText || options.onSourceAtom) return false;
   if (markdown.length === 0) return true;
   if (markdown.charCodeAt(0) <= 32 || markdown.charCodeAt(markdown.length - 1) <= 32) return false;
-  if (!PLAIN_SINGLE_LINE_ALLOWED_RE.test(markdown)) return false;
+  if (NON_PLAIN_SINGLE_LINE_CHAR_RE.test(markdown)) return false;
   if (PLAIN_SINGLE_LINE_MARKDOWN_SYNTAX_RE.test(markdown)) return false;
   return !GFM_WWW_AUTOLINK_RE.test(markdown);
 }

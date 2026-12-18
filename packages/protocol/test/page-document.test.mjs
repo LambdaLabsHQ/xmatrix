@@ -317,4 +317,13 @@ test("markdownToPageJson plain-paragraph fast path matches full parser across au
       `fast path diverged from full parser for ${JSON.stringify(sample)}`,
     );
   }
+
+  // Multi-megabyte single-line CJK & emoji inputs (matching page-session 16 MiB UTF-8 ceiling tests)
+  // must scan linearly with zero V8 RegExp stack recursion, and still fall back on trailing NUL.
+  const hugeCjk = "页".repeat(5_600_000);
+  assert.equal(markdownToPageJson(hugeCjk).content?.[0]?.content?.[0]?.text?.length, 5_600_000);
+  const hugeEmoji = "🚀".repeat(2_800_000);
+  assert.equal(markdownToPageJson(hugeEmoji).content?.[0]?.content?.[0]?.text?.length, 5_600_000);
+  const trailingNul = `${"页".repeat(4_096)}\u0000`;
+  assert.deepEqual(markdownToPageJson(trailingNul), markdownToPageJson(trailingNul, { onSourceText: () => {} }));
 });
