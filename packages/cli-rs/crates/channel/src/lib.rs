@@ -1995,8 +1995,15 @@ pub(crate) async fn cmd_channel_subscribe(
     under: Option<&str>,
     after: Option<&str>,
 ) -> error::Result<Subscribed> {
-    if pull_request.trim().eq_ignore_ascii_case("space:flows") {
-        let mut payload = serde_json::json!({ "enabled": true });
+    let trimmed_source = pull_request.trim();
+    if trimmed_source.eq_ignore_ascii_case("space:flows")
+        || trimmed_source.eq_ignore_ascii_case("space:pages")
+    {
+        let is_pages = trimmed_source.eq_ignore_ascii_case("space:pages");
+        let mut payload = serde_json::json!({
+            "enabled": true,
+            "source": if is_pages { "pages" } else { "flows" }
+        });
         if let Some(u) = under.map(str::trim).filter(|s| !s.is_empty()) {
             payload["underMessageId"] = serde_json::json!(u);
         }
@@ -2017,10 +2024,17 @@ pub(crate) async fn cmd_channel_subscribe(
         )
         .await?;
         let placement_note = format_subscription_placement_note(&answer);
-        println!(
-            "{} Subscribed to Space Flows{placement_note}: open Flow creations and summary updates in this Space arrive in real time",
-            "✓".green().bold()
-        );
+        if is_pages {
+            println!(
+                "{} Subscribed to Space Pages{placement_note}: open Memory Page summary and result updates in this Space arrive in real time",
+                "✓".green().bold()
+            );
+        } else {
+            println!(
+                "{} Subscribed to Space Flows{placement_note}: open Flow creations and summary updates in this Space arrive in real time",
+                "✓".green().bold()
+            );
+        }
         return Ok(Subscribed::Pending);
     }
     if is_workflow_run_url(pull_request) {
