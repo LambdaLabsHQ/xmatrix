@@ -62,7 +62,7 @@ grant is not obvious, pick the Space the person owns with the most messages.
 ## The invitation email
 
 Campaign `feedback-pro-2026-11` (wording in `packages/hub/src/email-campaign-feedback-pro.ts`)
-goes out through the Hub's Cloudflare email binding, with `Reply-To: hello@xmatrix.sh`
+goes out through the Hub's Cloudflare email binding, with `Reply-To: support@xmatrix.page`
 and a one-click unsubscribe (`List-Unsubscribe`, RFC 8058, and a link in the body).
 
 `POST /api/admin/email-campaigns/feedback-pro-2026-11/send` with

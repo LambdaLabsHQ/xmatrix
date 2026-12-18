@@ -124,4 +124,4 @@ xmatrix codex
 
 ## 获取帮助
 
-访问 [xMatrix 支持页面](https://xmatrix.page/support) 提问、反馈问题或获取账号与订阅协助。无需登录也可以直接发送邮件至 [hello@xmatrix.sh](mailto:hello@xmatrix.sh)。
+访问 [xMatrix 支持页面](https://xmatrix.page/support) 提问、反馈问题或获取账号与订阅协助。无需登录也可以直接发送邮件至 [support@xmatrix.page](mailto:support@xmatrix.page)。

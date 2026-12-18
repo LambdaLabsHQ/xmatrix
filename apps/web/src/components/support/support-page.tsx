@@ -24,7 +24,7 @@ export function SupportPageView({ locale = "en" }: { locale?: SiteLocale }) {
           <h2>{copy.contactHeading}</h2>
           <p>
             {copy.contactBefore}
-            <a href="mailto:hello@xmatrix.sh?subject=xMatrix%20support">hello@xmatrix.sh</a>
+            <a href="mailto:support@xmatrix.page?subject=xMatrix%20support">support@xmatrix.page</a>
             {copy.contactAfter}
           </p>
           <p>{copy.bugDetails}</p>

@@ -31,8 +31,8 @@ test("support is reachable without an account and offers a direct way to ask for
     await expect(page).toHaveURL(/\/support$/);
     const article = page.getByRole("article");
     await expect(article.getByRole("heading", { level: 1, name: "Support" })).toBeVisible();
-    await expect(article.getByRole("link", { name: "hello@xmatrix.sh" })).toHaveAttribute(
-      "href", "mailto:hello@xmatrix.sh?subject=xMatrix%20support",
+    await expect(article.getByRole("link", { name: "support@xmatrix.page" })).toHaveAttribute(
+      "href", "mailto:support@xmatrix.page?subject=xMatrix%20support",
     );
     await expect(article.getByRole("link", { name: "user guide" })).toHaveAttribute("href", "/docs");
   } finally {
