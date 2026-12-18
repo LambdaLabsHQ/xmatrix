@@ -11,12 +11,15 @@ recorded parameters and startup progress. Entering the text for editing,
 copying it or removing the declaration still uses the original Markdown span.
 Explicit historical lifecycle commands keep their own chips.
 
-The Agent name, written and inferred parameters, and status all inherit the
-surrounding text's font, size and weight. The avatar, tints and status icon
-distinguish the parts of the invocation.
+The Agent name and written/inferred parameters inherit the surrounding text's
+font, size and weight. The trailing status label uses the same font family at a
+compact scale (`0.82em`, weight `500`; active/failed stage `650`, pending
+`Starting` `600`) so it reads clearly beside the address. The avatar, tints and
+status icon distinguish the parts of the invocation.
 
-When a Flow author lands a new summon and keeps typing, the editor reserves
-space for the changing stage. Written conditions stay visible. Automatic
+When a Flow author lands a new summon and keeps typing, the chip stays mounted
+and sizes naturally to its current status text without reserving empty trailing
+width. Written conditions stay visible. Automatic
 choices are available in invocation details and expand inline on blur.
 During IME composition directly after the summon, the editor keeps the
 chip in place until the author commits or cancels the word. Saving prose
