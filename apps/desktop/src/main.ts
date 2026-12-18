@@ -82,6 +82,7 @@ import {
   writePrivateJsonAtomic,
   type DesktopCliSessionPayload,
   type DesktopCliSessionSaveResult,
+  type DesktopSessionHandoff,
 } from "./cli-session";
 import type {
   DesktopAgentPresetDiscovery,
@@ -207,6 +208,8 @@ let daemonKeepAliveEnabled = false;
 let daemonStartInFlight: Promise<DesktopDaemonStatus> | null = null;
 /** Why the last start failed; shown and reported until the daemon runs again. */
 let lastDaemonFailure: DesktopDaemonFailure | null = null;
+/** Last session import outcome, scoped to the caller's userId (no tokens or prior owner info). */
+let lastSessionHandoff: DesktopSessionHandoff | null = null;
 /** Installing the seed failed: keep-alive restarts leave it until the person retries. */
 let seedInstallFailure: { message: string; failure: DesktopDaemonFailure } | null = null;
 /** The CLI reported this Machine has no name yet (session import): setup from the seed names it. */
@@ -1892,6 +1895,7 @@ function normalizeCliSessionPayload(value: unknown): DesktopCliSessionPayload {
     user,
     hubUrl,
     relayUrl,
+    ...(record.forceReplaceOwner === true ? { forceReplaceOwner: true } : {}),
   };
 }
 
@@ -1964,7 +1968,11 @@ async function importCliSessionPayload(
     profileId: explicitDesktopProfileId(),
     // Only the App's sign-in sets up a new owner's Machine. A periodic
     // refresh must never interrupt a profile or choose a Machine name.
-    payload: { ...payload, setupMachine: !requireDaemon },
+    payload: {
+      ...payload,
+      setupMachine: !requireDaemon,
+      forceReplaceOwner: !requireDaemon && payload.forceReplaceOwner === true,
+    },
     env: cliRunEnv(),
     run: defaultCliRunner,
   });
@@ -1985,8 +1993,32 @@ async function importCliSessionPayload(
   if (requireDaemon && outcome.daemon === "unavailable") {
     throw new Error("The local xMatrix daemon auth broker is unavailable.");
   }
+  const updatedAt = outcome.updatedAt || String(unixNowSecs());
+  if (outcome.daemon === "owner-busy") {
+    lastSessionHandoff = {
+      userId: payload.user.id,
+      daemon: "owner-busy",
+      ...(typeof outcome.activeRuns === "number" ? { activeRuns: outcome.activeRuns } : {}),
+      updatedAt,
+    };
+    return {
+      ok: false,
+      updatedAt,
+      daemon: "owner-busy",
+      ...(typeof outcome.activeRuns === "number" ? { activeRuns: outcome.activeRuns } : {}),
+    };
+  }
+  lastSessionHandoff =
+    outcome.daemon === "reloaded" || outcome.daemon === "already-current"
+      ? null
+      : { userId: payload.user.id, daemon: outcome.daemon, updatedAt };
   await refreshCliContext();
-  return { ok: true, machineId: cliMachineId(), updatedAt: outcome.updatedAt };
+  return {
+    ok: true,
+    machineId: cliMachineId(),
+    updatedAt,
+    daemon: outcome.daemon,
+  };
 }
 
 function saveCliSession(value: unknown): Promise<DesktopCliSessionSaveResult> {
@@ -2518,6 +2550,9 @@ async function stopDaemon(options: { disableKeepAlive?: boolean } = {}) {
 
 async function restartDaemon() {
   seedInstallFailure = null;
+  if (lastSessionHandoff?.daemon === "owner-busy") {
+    lastSessionHandoff = null;
+  }
   enableDaemonKeepAlive();
   clearDaemonRestartTimer();
 
@@ -3138,6 +3173,7 @@ function registerIpcHandlers() {
       version: app.getVersion(),
       isPackaged: app.isPackaged,
       startUrl: getStartUrl(),
+      ...(lastSessionHandoff ? { sessionHandoff: lastSessionHandoff } : {}),
     };
   }));
   ipcMain.handle("desktop:get-full-screen", secureIpc((event) => {

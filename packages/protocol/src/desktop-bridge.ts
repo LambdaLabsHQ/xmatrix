@@ -150,6 +150,32 @@ export type DesktopCliSessionPayload = {
   };
   hubUrl: string;
   relayUrl: string;
+  /** Set only after the user explicitly confirms replacing a busy running owner. */
+  forceReplaceOwner?: boolean;
+};
+
+export type DesktopCliSessionDaemonOutcome =
+  | "reloaded"
+  | "already-current"
+  | "restarting"
+  | "owner-busy"
+  | "unavailable"
+  | "unsupported"
+  | "machine-name-required";
+
+export type DesktopCliSessionSaveResult = {
+  ok: boolean;
+  machineId?: string;
+  updatedAt: string;
+  daemon?: DesktopCliSessionDaemonOutcome;
+  activeRuns?: number;
+};
+
+export type DesktopSessionHandoff = {
+  userId: string;
+  daemon: DesktopCliSessionDaemonOutcome;
+  activeRuns?: number;
+  updatedAt: string;
 };
 
 export type DesktopWorkspaceCandidateFields = {

@@ -169,7 +169,7 @@ type ActiveChip = { kind: FilterKind; label: string; title: string };
 
 /** Remove a trailing pending `in:` / `from:` token without disturbing the rest of the query. */
 function stripPendingFilter(text: string, start: number): string {
-  return text.slice(0, start).replace(/\s+$/u, "");
+  return text.slice(0, start).trimEnd();
 }
 
 function ActiveFilterChip({
@@ -417,7 +417,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       focusInputAtEnd(next.length);
       return;
     }
-    const base = text.replace(/\s+$/u, "");
+    const base = text.trimEnd();
     const next = base ? `${base} ${kind}:` : `${kind}:`;
     setText(next);
     focusInputAtEnd(next.length);

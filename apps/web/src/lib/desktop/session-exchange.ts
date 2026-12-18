@@ -40,8 +40,10 @@ export async function exchangeDesktopCliSession(token: string): Promise<DesktopC
 export async function handDesktopSessionToCli(bridge: DesktopBridge | null, token: string): Promise<void> {
   if (!bridge?.saveCliSession) return;
   try {
-    await bridge.saveCliSession(await exchangeDesktopCliSession(token));
-    await bridge.startDaemon?.();
+    const saved = await bridge.saveCliSession(await exchangeDesktopCliSession(token));
+    if (saved.daemon !== "owner-busy" && saved.daemon !== "restarting") {
+      await bridge.startDaemon?.();
+    }
   } catch (cliError) {
     console.warn("Signed in, but this computer's CLI session could not be updated", cliError);
   }

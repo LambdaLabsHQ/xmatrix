@@ -7,6 +7,8 @@ use crate::config;
 use crate::error::{CliError, Result};
 
 pub const IDLE_OWNER_CHANGED: &str = "idle_profile_owner_changed";
+pub const BUSY_OWNER_CHANGED: &str = "busy_profile_owner_changed";
+pub const SESSION_OWNER_PATH: &str = "/auth/session/owner";
 pub const SESSION_RELOAD_PATH: &str = "/auth/session/reload";
 pub const ENVIRONMENT_SWITCH_STOP_PATH: &str = "/auth/environment-switch/stop";
 pub const SESSION_RELOAD_CAPABILITY_HEADER: &str = "x-xmatrix-session-reload-capability";
@@ -33,10 +35,19 @@ struct SessionReloadResponse {
     reloaded: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonSessionOwnerStatus {
+    pub user_id: String,
+    pub active_runs: usize,
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ErrorResponse {
     code: Option<String>,
     error: Option<String>,
+    active_runs: Option<usize>,
 }
 
 pub(crate) fn broker_state_path() -> PathBuf {
@@ -48,6 +59,26 @@ pub async fn reload_saved_session_in_local_daemon() -> Result<DaemonSessionReloa
         return Ok(DaemonSessionReloadOutcome::Unavailable);
     };
     reload_saved_session_from_broker_state(state).await
+}
+
+pub async fn local_daemon_session_owner() -> Result<Option<DaemonSessionOwnerStatus>> {
+    let Some(state) = load_broker_state().await? else {
+        return Ok(None);
+    };
+    local_daemon_session_owner_from_broker_state(state).await
+}
+
+async fn local_daemon_session_owner_from_broker_state(
+    state: DaemonAuthBrokerState,
+) -> Result<Option<DaemonSessionOwnerStatus>> {
+    let Some((status, body)) = send_broker_control_request(state, SESSION_OWNER_PATH).await? else {
+        return Ok(None);
+    };
+    if !(200..300).contains(&status) {
+        return Ok(None);
+    }
+    let parsed = serde_json::from_str::<DaemonSessionOwnerStatus>(&body).ok();
+    Ok(parsed.filter(|owner| !owner.user_id.trim().is_empty()))
 }
 
 pub(crate) async fn load_broker_state() -> Result<Option<DaemonAuthBrokerState>> {
@@ -131,6 +162,13 @@ async fn reload_saved_session_from_broker_state(
         {
             return Err(CliError::DaemonOwnerChanged);
         }
+        if status == 409
+            && payload.as_ref().and_then(|p| p.code.as_deref()) == Some(BUSY_OWNER_CHANGED)
+        {
+            return Err(CliError::DaemonOwnerBusy {
+                active_runs: payload.and_then(|p| p.active_runs).unwrap_or(0),
+            });
+        }
         return Err(CliError::Auth(
             payload
                 .and_then(|value| value.error)
@@ -155,7 +193,8 @@ mod tests {
     use xmatrix_test_support::http as http_fixture;
 
     use super::{
-        DaemonAuthBrokerState, DaemonSessionReloadOutcome, normalize_loopback_broker_url,
+        CliError, DaemonAuthBrokerState, DaemonSessionOwnerStatus, DaemonSessionReloadOutcome,
+        local_daemon_session_owner_from_broker_state, normalize_loopback_broker_url,
         reload_saved_session_from_broker_state,
     };
     use tokio::io::AsyncWriteExt;
@@ -213,6 +252,72 @@ mod tests {
         .unwrap();
 
         assert_eq!(outcome, DaemonSessionReloadOutcome::Reloaded);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn broker_session_reload_reports_busy_owner_with_active_runs() {
+        let (address, server) = http_fixture::spawn_single_request_server(|mut stream, _request| async move {
+            let body = r#"{"code":"busy_profile_owner_changed","activeRuns":2,"error":"busy"}"#;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }).await;
+
+        let err = reload_saved_session_from_broker_state(DaemonAuthBrokerState {
+            url: format!("http://{address}"),
+            updated_at: "1".to_string(),
+            session_reload_capability: Some("reload-test".to_string()),
+        })
+        .await
+        .unwrap_err();
+
+        assert!(
+            matches!(err, CliError::DaemonOwnerBusy { active_runs: 2 }),
+            "{err:?}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn broker_session_owner_reads_user_id_and_active_runs() {
+        let (address, server) = http_fixture::spawn_single_request_server(|mut stream, request| async move {
+            assert!(request.starts_with("POST /auth/session/owner HTTP/1.1"));
+            let body = r#"{"userId":"user:a","activeRuns":3}"#;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }).await;
+
+        let owner = local_daemon_session_owner_from_broker_state(DaemonAuthBrokerState {
+            url: format!("http://{address}"),
+            updated_at: "1".to_string(),
+            session_reload_capability: Some("reload-test".to_string()),
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            owner,
+            Some(DaemonSessionOwnerStatus {
+                user_id: "user:a".to_string(),
+                active_runs: 3,
+            })
+        );
         server.await.unwrap();
     }
 }
