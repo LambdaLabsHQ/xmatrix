@@ -23,7 +23,7 @@ const DEFAULT_BATCH_TAIL_LIMIT = 25;
 /** Default estimated wire-byte cap per Channel inside one batch tail SQL query. */
 export const DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES = 256 * 1024;
 /** Default estimated total wire-byte cap across all Channels inside one batch tail SQL query. */
-export const DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES = 1 * 1024 * 1024;
 const MIN_BATCH_TAIL_BYTE_BUDGET = 16 * 1024;
 const MAX_BATCH_TAIL_BYTE_BUDGET = 8 * 1024 * 1024;
 
@@ -187,7 +187,7 @@ export async function readBatchChannelHistoryTails(
     statement: "single_read",
     placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
   }, (transaction) => transaction.query<BatchTailsEnvelope>({
-    name: "message_history_batch_tails_v3",
+    name: "message_history_batch_tails_v4",
     text: `WITH batch_input AS (
         SELECT $1::text AS space_id, $2::text AS principal_id, $3::text AS principal_kind,
           $4::text[] AS requested_channel_ids, $5::integer AS per_channel_limit,

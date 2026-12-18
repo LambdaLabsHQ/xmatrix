@@ -353,7 +353,7 @@ function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map(), emptyMemo
       const desc = shouldExpand ? filtered.slice().reverse().slice(0, expandCap + 1) : baseDesc;
       return desc.map((r) => ({ ...r, history_head_sequence: headSeq, fold_expanded: shouldExpand }));
     }
-    if (q.name === "message_history_batch_tails_v3") {
+    if (q.name === "message_history_batch_tails_v4") {
       const requestedIds = q.values[3];
       const perChannelLimit = q.values[4];
       const expandLimit = q.values[5];
@@ -530,7 +530,7 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(batchQueries[0].limit, 10);
   assert.equal(batchQueries[0].expandLimit, 100);
   assert.equal(batchQueries[0].perChannelMaxBytes, 256 * 1024);
-  assert.equal(batchQueries[0].totalMaxBytes, 2 * 1024 * 1024);
+  assert.equal(batchQueries[0].totalMaxBytes, 1 * 1024 * 1024);
 
   // 4b. Omitting `limit` in batch warmup uses the DB default (25 visible blocks), matching explicit `limit: 25`.
   const defaultBatch = await postgresBatchChannelHistoryTails(env, {

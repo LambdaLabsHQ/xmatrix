@@ -768,16 +768,22 @@ export async function hydrateMissingWindowLayoutDeps(
     }
   }
   if (needsPrivateResults) {
-    tasks.push(
-      prefetchChannelPrivateConnectorResults(queryClient, {
-        userId,
-        token,
-        channelId,
-        messages,
-        signal,
-        timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
-      }).catch(() => undefined),
-    );
+    const privatePrefetch = prefetchChannelPrivateConnectorResults(queryClient, {
+      userId,
+      token,
+      channelId,
+      messages,
+      signal,
+      timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+    }).catch(() => undefined);
+    // Match inline Memory embeds above: only block on prepends where late
+    // expansion would shift existing scroll anchors; opening reads reveal the
+    // timeline immediately and each card joins the in-flight batch read.
+    if (input.prepending) {
+      tasks.push(privatePrefetch);
+    } else {
+      void privatePrefetch;
+    }
   }
   if (tasks.length > 0) {
     await Promise.all(tasks);
