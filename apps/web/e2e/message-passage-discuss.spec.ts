@@ -1,5 +1,5 @@
 import { dragSelectSnippet } from "./drag-select-snippet";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, conversationOpened, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
@@ -204,30 +204,124 @@ test("Chinese IME composition commits cleanly in the live document editor", asyn
   await expect.poll(() => draftValue(editor)).toMatch(/你好$/u);
 });
 
+const channelWithAgent = {
+  ...E2E_CHANNEL,
+  memberPresence: {
+    "inst-codex-1": {
+      kind: "agent",
+      status: "idle",
+      label: "codex",
+      registration: FIXTURE_AGENT_REGISTRATION,
+      instances: [{
+        id: "inst-codex-1",
+        channelId: E2E_CHANNEL.id,
+        channelInstanceId: "1",
+        agentName: "codex",
+        label: "codex:1",
+        status: "idle",
+        hostName: "srv",
+        connectedAt: E2E_NOW,
+        lastSeenAt: E2E_NOW,
+      }],
+    },
+  },
+};
+
+test("inline comments complete channel mentions without sending on pick or losing the draft on Escape", async ({ page }) => {
+  const target = { messageId: "m-anchor", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW,
+    from: E2E_USER_SENDER, body: "Discuss this passage here." };
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE], channels: [channelWithAgent],
+    launchTargets: { repos: [{ value: "owner/review" }] },
+  });
+  await fixtureJson(page, "mention-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [target], hasMore: false,
+  });
+  const comment = { ...target, messageId: "c-mention", parentMessageId: target.messageId, sequence: 2,
+    body: ["```comment", "target: m-anchor", "quote: this passage", "```", "@codex:1 看一下"].join("\n") };
+  const messages = `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`;
+  await fixtureJson(page, "post-mention", messages, { message: comment }, { method: "POST" });
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  const host = page.locator("[data-message-body='m-anchor']");
+  await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
+  await dragSelectSnippet(host.locator("p").first(), "this passage");
+  await page.getByTestId("live-block-selection-menu").locator("[data-action='start-reduction-request']").click();
+  const draft = host.getByTestId("reduction-request-composer").locator("textarea");
+  const instance = page.getByRole("option", { name: /^codex:1\s/u });
+  await draft.fill("＠");
+  await expect(instance).toBeVisible();
+  await draft.press("Escape");
+  await expect(instance).toHaveCount(0);
+  await expect(draft).toHaveValue("＠");
+  await draft.fill("");
+  await draft.fill("@");
+  await instance.click();
+  await expect(draft).toHaveValue("@codex:1 ");
+  await draft.pressSequentially("看一下");
+  await draft.press("Enter");
+  const reply = host.locator("[data-comment-card-id='c-mention'] textarea");
+  await expect(reply).toBeVisible();
+  await expect(host.locator("[data-comment-entry-id='c-mention'] .app-mention-chip")).toContainText("@codex:1");
+  expect((await fixtureRequestBodies(page, "post-mention"))[0]?.body).toContain("\n@codex:1 看一下");
+
+  const body = "请 @auto repo:owner/review 复核";
+  await fixtureJson(page, "reply-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: [{
+      launchId: "launch-review", channelId: E2E_CHANNEL.id, sourceMessageId: "r-mention",
+      sourceMention: "@auto repo:owner/review", targetName: "codex", runId: "run-review",
+      instanceId: "inst-codex-1", launchKind: "registration", state: "connected",
+      attempt: 0, retryable: false, createdAt: E2E_NOW, updatedAt: E2E_NOW, connectedAt: E2E_NOW,
+    }],
+  });
+  await fixtureJson(page, "post-mention-reply", messages, {
+    message: { ...target, messageId: "r-mention", sequence: 3, parentMessageId: comment.messageId, body },
+  }, { method: "POST" });
+  await reply.fill("请 @auto repo:rev");
+  await expect(page.getByRole("option").filter({ hasText: "repo:owner/review" })).toBeVisible();
+  await reply.press("Enter");
+  await expect(reply).toHaveValue("请 @auto repo:owner/review ");
+  expect(await fixtureRequestBodies(page, "post-mention-reply")).toHaveLength(0);
+  await reply.pressSequentially("复核");
+  await reply.press("Enter");
+  await expect.poll(() => fixtureRequestBodies(page, "post-mention-reply"))
+    .toMatchObject([{ body, launch: true, afterMessageId: "c-mention" }]);
+  await expect(host.locator("[data-comment-entry-id='r-mention'] .app-mention-invocation"))
+    .toHaveAttribute("role", "button");
+  await expect(host.locator("[data-comment-entry-id='c-mention'] .app-mention-invocation")).toHaveCount(0);
+});
+
+test.describe("touch comment completion", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+
+  test("reply picks an instance at the caret and leaves IME and line breaks alone", async ({ page }) => {
+    const source = { channelId: E2E_CHANNEL.id, from: E2E_USER_SENDER, sentAt: E2E_NOW };
+    await openGeneralChannelWithHistory(page, channelWithAgent, [
+      { ...source, sequence: 1, messageId: "anchor", body: "Review this." },
+      { ...source, sequence: 2, messageId: "comment", parentMessageId: "anchor",
+        body: ["```comment", "target: anchor", "quote: Review", "```", "Who can help?"].join("\n") },
+    ]);
+    const reply = page.getByTestId("inline-comment-thread").locator("textarea");
+    await expect(reply).toBeVisible();
+    await conversationOpened(page);
+    await reply.tap();
+    await reply.fill("请 @ 帮忙");
+    await reply.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(3, 3));
+    await expect(reply).toBeFocused();
+    const instance = page.getByRole("option", { name: /^codex:1\s/u });
+    await expect(instance).toBeVisible();
+    await reply.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(reply).toHaveValue("请 @ 帮忙");
+    await instance.tap();
+    await expect(reply).toHaveValue("请 @codex:1 帮忙");
+    await expect(reply).toBeFocused();
+    await reply.press("End");
+    await reply.press("Shift+Enter");
+    await expect(reply).toHaveValue("请 @codex:1 帮忙\n");
+  });
+});
+
 test("inline comment Resolve sends crystallization to the original channel after switching away", async ({ page }) => {
   const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
-  const channelWithAgent = {
-    ...E2E_CHANNEL,
-    memberPresence: {
-      "inst-codex-1": {
-        kind: "agent",
-        status: "idle",
-        label: "codex",
-        registration: FIXTURE_AGENT_REGISTRATION,
-        instances: [{
-          id: "inst-codex-1",
-          channelId: E2E_CHANNEL.id,
-          channelInstanceId: "1",
-          agentName: "codex",
-          label: "codex:1",
-          status: "idle",
-          hostName: "srv",
-          connectedAt: E2E_NOW,
-          lastSeenAt: E2E_NOW,
-        }],
-      },
-    },
-  };
   const openCommentBody = [
     "```comment",
     "target: m-target",

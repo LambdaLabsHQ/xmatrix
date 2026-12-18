@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Complete mentions in Flow comments and replies
+
+Both comment inputs now offer the same `@` and `＠` targets and launch conditions as the Flow editor. Enter accepts a highlighted option, Escape closes the list, and Shift+Enter inserts a line break. Each posted entry shows its own mention and invocation receipts. Sending, authorization and thread placement are unchanged.
+
+Verify with the desktop and touch cases in `apps/web/e2e/message-passage-discuss.spec.ts`. Ship Web only. A CI-validated revert restores the previous inputs without a migration.
+
 ## Unreleased — Keep mobile voice calls alive when locking the screen or switching to the home screen
 
 Mobile voice calls (Codex Live Voice) previously dropped when the screen auto-locked or the user returned to the home screen because iOS lacked the `audio` background mode and an active native `AVAudioSession`, Android unconditionally called `webView.onPause()` without a `microphone` foreground service, and the web layer had no native voice-state hook or browser wake-lock fallback.

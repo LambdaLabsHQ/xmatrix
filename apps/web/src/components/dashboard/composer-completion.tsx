@@ -2,6 +2,7 @@
 
 import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -38,6 +39,7 @@ import {
   composerCompletionHandlesKeyDown,
   isCompletionDismissed,
   scheduleTextareaSelection,
+  type ComposerSelectionTarget,
   type DismissedCompletion,
 } from "@/components/dashboard/composer-caret";
 import type { ComposerField, ComposerKeyEvent } from "@/components/dashboard/composer-editor";
@@ -179,11 +181,13 @@ export function CompletionPopover({
 }
 
 export type ComposerCompletionInput = ComposerContextFields & {
-  fieldRef: RefObject<ComposerField | null>;
+  fieldRef: RefObject<ComposerSelectionTarget | null>;
   /** Where the completion list attaches: docked in a capsule or floating over prose. */
   panelPlacement?: "above" | "below" | "popover";
   /** Whether leading `/` in `draft` may activate top-level slash command completion (default `true`). */
   allowSlashCommands?: boolean;
+  /** Comment inputs offer mentions without claiming ordinary # or [[ text. */
+  allowReferences?: boolean;
   /** Optional textblock-aware override for suppressing passive launch continuation on already-landed summons. */
   isSummonLanded?: (summon: Pick<CompletionSummon, "start" | "end"> | undefined) => boolean;
 };
@@ -206,10 +210,12 @@ const DISABLED_MENTION_COMPLETION: ReturnType<typeof resolveMentionCompletion> =
 
 const EMPTY_APP_MENTIONS: ReturnType<typeof parseAppMentions> = [];
 
+type CompletionSelectionField = Pick<ComposerField, "selectionStart" | "selectionEnd">;
+
 export type ComposerCompletionApi = {
   cursor: number;
   setCursor: (value: number) => void;
-  syncCursor: (field: ComposerField) => void;
+  syncCursor: (field: CompletionSelectionField) => void;
   isCompletionOpen: boolean;
   /** True while async completion candidates (page tree, page sections, dynamic args, launch targets) are still fetching. */
   isCompletionLoading: boolean;
@@ -305,6 +311,7 @@ export function useComposerCompletion({
   fieldRef,
   panelPlacement = "above",
   allowSlashCommands = true,
+  allowReferences = true,
   isSummonLanded,
   onConfigureAppConnector,
   onEditHarnessProfile,
@@ -539,8 +546,8 @@ export function useComposerCompletion({
      an `@` address is completing: those stages own their own text. */
   const referenceSpaceId = space?.id ?? channel?.spaceId ?? null;
   const activeReference = useMemo(
-    () => !enabled || !draft || slashActive || activeMention ? null : findActiveReference(draft, cursor),
-    [activeMention, cursor, draft, enabled, slashActive],
+    () => !enabled || !allowReferences || !draft || slashActive || activeMention ? null : findActiveReference(draft, cursor),
+    [activeMention, allowReferences, cursor, draft, enabled, slashActive],
   );
   const referenceCatalog = useMessageReferenceCatalog(activeReference?.kind === "channel");
   const activeReferenceSection = activeReference?.kind === "page" ? activeReference.section : null;
@@ -767,12 +774,12 @@ export function useComposerCompletion({
     visibleMentionItems.length,
   ]);
 
-  function syncCursor(field: ComposerField) {
+  const syncCursor = useCallback((field: CompletionSelectionField) => {
     const start = field.selectionStart || 0;
     const end = field.selectionEnd ?? start;
     // A non-collapsed text selection (dragging or Cmd+A over `@name`) never opens completion.
     setCursor(start === end ? start : -1);
-  }
+  }, []);
 
   function focusAndSelect(expectedValue: string, nextCursor: number) {
     scheduleTextareaSelection(
