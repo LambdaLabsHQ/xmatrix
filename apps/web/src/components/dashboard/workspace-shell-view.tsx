@@ -3770,29 +3770,32 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ? () => handleInlineApprovalInSidePanel()
     : undefined;
 
+  const sharedSearchDataProps = {
+    currentChannel: searchCurrentChannel,
+    spaceId: currentSpaceId,
+    channels,
+    spaces,
+    agents,
+    realtimeAgents: model.realtimeAgents,
+    projects,
+    machineDaemons,
+    pages: pageTree.data ?? NO_PAGES,
+    searchMessages: messageSearch,
+    searchPages,
+    searchRerank,
+    catalogPaging: currentSpaceCatalog,
+    onWarmChannels: warmChannels,
+  };
+
   const workspaceSearchDrawer = (workspaceSearchOpen || searchSurfaceActive) ? (
     <WorkspaceSearchDialog
+      {...sharedSearchDataProps}
       open={workspaceSearchOpen}
       isMobileViewport={isMobileViewport}
       keepMounted={searchSurfaceActive}
       onExited={handleSearchExited}
       initialFilters={searchHereFilters}
       initialText={workspaceSearchInitialText}
-      currentChannel={searchCurrentChannel}
-      spaceId={currentSpaceId}
-      // Match the channel-list surface: when live catalog is still empty the
-      // durable presentation cache is what the user can already see and type.
-      channels={channels}
-      spaces={spaces}
-      agents={agents}
-      realtimeAgents={model.realtimeAgents}
-      projects={projects}
-      machineDaemons={machineDaemons}
-      pages={pageTree.data ?? NO_PAGES}
-      searchMessages={messageSearch}
-      searchPages={searchPages}
-      searchRerank={searchRerank}
-      catalogPaging={currentSpaceCatalog}
       onSelectChannel={selectSearchChannel}
       onSelectMessage={selectSearchMessage}
       onSelectPage={selectSearchPage}
@@ -3800,7 +3803,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onChangeView={changeSearchView}
       onCancel={cancelSearch}
       onExpandToSidebar={!isMobileViewport && !companion ? handleExpandSearchToSidebar : undefined}
-      onWarmChannels={warmChannels}
     />
   ) : null;
 
@@ -4476,26 +4478,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             >
               {desktopDeepSearch ? (
                 <DesktopSearchSidebar
+                  {...sharedSearchDataProps}
                   initialState={desktopDeepSearch}
-                  currentChannel={searchCurrentChannel}
-                  spaceId={currentSpaceId}
-                  channels={channels}
-                  spaces={spaces}
-                  agents={agents}
-                  realtimeAgents={model.realtimeAgents}
-                  projects={projects}
-                  machineDaemons={machineDaemons}
-                  pages={pageTree.data ?? NO_PAGES}
-                  searchMessages={messageSearch}
-                  searchPages={searchPages}
-                  searchRerank={searchRerank}
-                  catalogPaging={currentSpaceCatalog}
                   onSelectChannel={selectSidebarSearchChannel}
                   onSelectMessage={selectSidebarSearchMessage}
                   onSelectPage={selectSidebarSearchPage}
                   onSelectMember={selectSidebarSearchMember}
                   onChangeView={changeSidebarSearchView}
-                  onWarmChannels={warmChannels}
                   onSyncState={syncDesktopDeepSearch}
                   onClose={closeDesktopDeepSearch}
                 />

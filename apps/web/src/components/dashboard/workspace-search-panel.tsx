@@ -147,7 +147,7 @@ type BaseSearchSurfaceProps = {
   onSubmit: () => void;
 };
 
-function handleSearchFieldKeyDown(
+export function handleSearchFieldKeyDown(
   event: React.KeyboardEvent<HTMLInputElement>,
   handlers: Pick<BaseSearchSurfaceProps, "activeIndex" | "resultCount" | "onInputKeyDown" | "onActiveIndexChange" | "onSubmit" | "onEscape" | "onCancel"> & {
     onExpandToSidebar?: () => void;

@@ -28,9 +28,8 @@ import type {
 } from "@xmatrix/protocol";
 import { channelTitle } from "@/components/dashboard/channel-links";
 import { SearchGlyph } from "@/components/ui/search-glyph";
-import { isImeKeyDown } from "@/lib/ime-keydown";
 import { useCatalogSearch } from "./workspace-shell-chrome";
-import { DesktopSearchModal, SearchPanel, SearchResultRow } from "./workspace-search-panel";
+import { DesktopSearchModal, handleSearchFieldKeyDown, SearchPanel, SearchResultRow } from "./workspace-search-panel";
 import {
   buildWorkspaceSearchResults, scrollActiveCommandResultIntoView, searchResultIcon,
 } from "./workspace-shell-helpers-extra";
@@ -846,33 +845,42 @@ function SearchFilterActionButtons({
   );
 }
 
-function SearchResultSections({
-  sections,
-  activeIndex,
-  selectedKey,
-  rowRefs,
-  searchText,
-  request,
-  messages,
-  channelById,
-  status,
+function ActiveFilterChipList({
+  engine,
   compact = false,
-  onActiveIndexChange,
-  onChoose,
 }: {
-  sections: DialogSection[];
-  activeIndex: number;
-  selectedKey?: string | null;
-  rowRefs: React.MutableRefObject<Array<HTMLButtonElement | null>>;
-  searchText: string;
-  request: SearchRequest;
-  messages: MessageSearchState;
-  channelById: Map<string, ChannelSnapshot>;
-  status?: string;
+  engine: Pick<ReturnType<typeof useWorkspaceSearchEngine>, "activeChips" | "selectedChipIndex" | "toggleFilterPicker" | "removeFilter">;
   compact?: boolean;
-  onActiveIndexChange: (index: number) => void;
-  onChoose: (row: DialogRow) => void;
 }) {
+  if (engine.activeChips.length === 0) return null;
+  return (
+    <>
+      {engine.activeChips.map((chip, chipIndex) => (
+        <ActiveFilterChip
+          key={chip.kind}
+          kind={chip.kind}
+          label={chip.label}
+          title={chip.title}
+          compact={compact}
+          selected={chipIndex === engine.selectedChipIndex}
+          onEdit={() => engine.toggleFilterPicker(chip.kind)}
+          onRemove={() => engine.removeFilter(chip.kind)}
+        />
+      ))}
+    </>
+  );
+}
+
+function SearchResultSections({
+  engine,
+  selectedKey,
+  compact = false,
+}: {
+  engine: ReturnType<typeof useWorkspaceSearchEngine>;
+  selectedKey?: string | null;
+  compact?: boolean;
+}) {
+  const { sections, activeIndex, rowRefs, searchText, request, messages, channelById, status, setActiveIndex, choose } = engine;
   let index = -1;
   return (
     <>
@@ -893,8 +901,8 @@ function SearchResultSections({
             const common = {
               refCallback: (node: HTMLButtonElement | null) => { rowRefs.current[rowIndex] = node; },
               active: isActive,
-              onMouseEnter: () => onActiveIndexChange(rowIndex),
-              onSelect: () => onChoose(row),
+              onMouseEnter: () => setActiveIndex(rowIndex),
+              onSelect: () => choose(row),
             };
             if (row.kind === "more") {
               return <SearchResultRow key={row.key} {...common} icon={Clock}
@@ -1015,21 +1023,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog(props: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialKey, open]);
 
-  const inlineChips = engine.activeChips.length > 0 ? (
-    <>
-      {engine.activeChips.map((chip, chipIndex) => (
-        <ActiveFilterChip
-          key={chip.kind}
-          kind={chip.kind}
-          label={chip.label}
-          title={chip.title}
-          selected={chipIndex === engine.selectedChipIndex}
-          onEdit={() => engine.toggleFilterPicker(chip.kind)}
-          onRemove={() => engine.removeFilter(chip.kind)}
-        />
-      ))}
-    </>
-  ) : null;
+  const inlineChips = engine.activeChips.length > 0 ? <ActiveFilterChipList engine={engine} /> : null;
 
   const emptyLabel = engine.pending
     ? engine.pending.kind === "in" ? "No conversation by that name" : "Nobody by that name"
@@ -1046,20 +1040,26 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog(props: 
     onExpandToSidebar({ text: engine.searchText, filters, scope });
   }, [engine.runnable, engine.searchText, filters, onExpandToSidebar, scope]);
 
-  const resultContent = (
-    <SearchResultSections
-      sections={engine.sections}
-      activeIndex={engine.activeIndex}
-      rowRefs={engine.rowRefs}
-      searchText={engine.searchText}
-      request={engine.request}
-      messages={engine.messages}
-      channelById={engine.channelById}
-      status={engine.status}
-      onActiveIndexChange={engine.setActiveIndex}
-      onChoose={engine.choose}
-    />
-  );
+  const resultContent = <SearchResultSections engine={engine} />;
+  const surfaceProps = {
+    open,
+    title: "Search workspace",
+    query: text,
+    inputRef: engine.inputRef,
+    placeholder: engine.scoped ? "Search here" : `Search ${engine.space?.name ?? "this Space"}`,
+    emptyLabel,
+    activeIndex: engine.activeIndex,
+    resultCount: engine.rows.length,
+    chips: inlineChips,
+    onInputKeyDown: engine.handleScopeKeyDown,
+    onInputMouseDown: () => engine.setSelectedChipIndex(null),
+    onEscape: engine.handleEscape,
+    onQueryChange: setText,
+    onActiveIndexChange: engine.setActiveIndex,
+    onCancel,
+    onExited,
+    onSubmit: handleSubmit,
+  };
 
   // Mobile (< 768px): keep the existing wood-sign morph + push-down SearchPanel intact.
   if (isMobileViewport) {
@@ -1074,32 +1074,13 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog(props: 
       </div>
     ) : null;
     return (
-      <SearchPanel
-        open={open}
-        title="Search workspace"
-        query={text}
-        inputRef={engine.inputRef}
-        placeholder={engine.scoped ? "Search here" : `Search ${engine.space?.name ?? "this Space"}`}
-        emptyLabel={emptyLabel}
-        activeIndex={engine.activeIndex}
-        resultCount={engine.rows.length}
-        chips={inlineChips}
-        scopeBar={mobileScopeBar}
-        onInputKeyDown={engine.handleScopeKeyDown}
-        onInputMouseDown={() => engine.setSelectedChipIndex(null)}
-        onEscape={engine.handleEscape}
-        onQueryChange={setText}
-        onActiveIndexChange={engine.setActiveIndex}
-        onCancel={onCancel}
-        onExited={onExited}
-        onSubmit={handleSubmit}
-      >
+      <SearchPanel {...surfaceProps} scopeBar={mobileScopeBar}>
         {resultContent}
       </SearchPanel>
     );
   }
 
-  // Desktop (>= 768px): centered 640px Spotlight warm-paper sheet with compact filter bar & Stage 2 expansion.
+  // Desktop (>= 768px): centered 640px Spotlight PaperPopover with compact filter bar & Stage 2 expansion.
   const desktopFilterBar = (
     <>
       <div role="group" aria-label="Filter by type" className="flex items-center gap-1">
@@ -1142,26 +1123,10 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog(props: 
 
   return (
     <DesktopSearchModal
-      open={open}
-      title="Search workspace"
-      query={text}
-      inputRef={engine.inputRef}
-      placeholder={engine.scoped ? "Search here" : `Search ${engine.space?.name ?? "this Space"}`}
-      emptyLabel={emptyLabel}
-      activeIndex={engine.activeIndex}
-      resultCount={engine.rows.length}
-      chips={inlineChips}
+      {...surfaceProps}
       filterBar={desktopFilterBar}
       footer={desktopFooter}
-      onInputKeyDown={engine.handleScopeKeyDown}
-      onInputMouseDown={() => engine.setSelectedChipIndex(null)}
-      onEscape={engine.handleEscape}
       onExpandToSidebar={engine.runnable ? handleExpandToSidebar : undefined}
-      onQueryChange={setText}
-      onActiveIndexChange={engine.setActiveIndex}
-      onCancel={onCancel}
-      onExited={onExited}
-      onSubmit={handleSubmit}
     >
       {resultContent}
     </DesktopSearchModal>
@@ -1254,18 +1219,7 @@ export const DesktopSearchSidebar = memo(function DesktopSearchSidebar(props: Sh
       <div className="shrink-0 px-3 pb-2">
         <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg bg-[var(--app-panel-paper)] px-2.5 py-1">
           <SearchGlyph className="size-3.5 shrink-0 text-muted-foreground" />
-          {engine.activeChips.map((chip, chipIndex) => (
-            <ActiveFilterChip
-              key={chip.kind}
-              kind={chip.kind}
-              label={chip.label}
-              title={chip.title}
-              compact
-              selected={chipIndex === engine.selectedChipIndex}
-              onEdit={() => engine.toggleFilterPicker(chip.kind)}
-              onRemove={() => engine.removeFilter(chip.kind)}
-            />
-          ))}
+          <ActiveFilterChipList engine={engine} compact />
           <input
             ref={engine.inputRef}
             type="text"
@@ -1275,24 +1229,18 @@ export const DesktopSearchSidebar = memo(function DesktopSearchSidebar(props: Sh
             aria-label="Search workspace"
             onMouseDown={() => engine.setSelectedChipIndex(null)}
             onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (isImeKeyDown(event.nativeEvent)) return;
-              if (engine.handleScopeKeyDown(event)) return;
-              if (event.key === "ArrowDown" && engine.rows.length > 0) {
-                event.preventDefault();
-                engine.setActiveIndex((engine.activeIndex + 1) % engine.rows.length);
-              } else if (event.key === "ArrowUp" && engine.rows.length > 0) {
-                event.preventDefault();
-                engine.setActiveIndex(engine.activeIndex === 0 ? engine.rows.length - 1 : engine.activeIndex - 1);
-              } else if (event.key === "Enter") {
-                event.preventDefault();
+            onKeyDown={(event) => handleSearchFieldKeyDown(event, {
+              activeIndex: engine.activeIndex,
+              resultCount: engine.rows.length,
+              onInputKeyDown: engine.handleScopeKeyDown,
+              onActiveIndexChange: engine.setActiveIndex,
+              onSubmit: () => {
                 const row = engine.rows[engine.activeIndex] ?? engine.rows[0];
                 if (row) engine.choose(row);
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                engine.handleEscape();
-              }
-            }}
+              },
+              onEscape: engine.handleEscape,
+              onCancel: onClose,
+            })}
             className="app-search-panel-input min-w-[4rem] flex-1 !h-7 !text-[13px] placeholder:text-muted-foreground"
           />
           {(text || engine.activeChips.length > 0) && (
@@ -1336,20 +1284,7 @@ export const DesktopSearchSidebar = memo(function DesktopSearchSidebar(props: Sh
                 : "Type to search across this Space"}
           </div>
         ) : (
-          <SearchResultSections
-            sections={engine.sections}
-            activeIndex={engine.activeIndex}
-            selectedKey={selectedRowKey}
-            rowRefs={engine.rowRefs}
-            searchText={engine.searchText}
-            request={engine.request}
-            messages={engine.messages}
-            channelById={engine.channelById}
-            status={engine.status}
-            compact
-            onActiveIndexChange={engine.setActiveIndex}
-            onChoose={engine.choose}
-          />
+          <SearchResultSections engine={engine} selectedKey={selectedRowKey} compact />
         )}
       </div>
     </div>
