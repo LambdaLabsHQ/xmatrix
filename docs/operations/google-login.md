@@ -1,6 +1,6 @@
 # Google sign-in for xMatrix
 
-The production Google Auth Platform project is [xMatrix Login](https://console.cloud.google.com/auth/clients?project=xmatrix-login-prod) (588431051389), owned by hello@xmatrix.sh. Its external Web application handles sign-in for both stable and beta. Google Picker and connectors use a separate application in made-by-robot-xmatrix (218762573462).
+The production Google Auth Platform project is [xMatrix Login](https://console.cloud.google.com/auth/clients?project=xmatrix-login-prod) (588431051389), co-owned by `hello@xmatrix.sh` and `madebyrobot.llc@gmail.com` (migrating off `.sh`). Its external Web application handles sign-in for both stable and beta. Google Picker and connectors use a separate application in made-by-robot-xmatrix (218762573462).
 
 Keep both exact redirect URIs registered during the domain migration.
 
