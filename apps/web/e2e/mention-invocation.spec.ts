@@ -590,9 +590,16 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
   await expect(page.locator(".app-mention-invocation")).toHaveCount(3);
   await page.evaluate(() => document.fonts.ready);
   const offsets = await page.evaluate(() => {
-    // A text run's client rect is its font box, so two runs of one size share a
-    // top only when they share a baseline.
-    const runRect = (node: Node) => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect(); };
+    // An empty 0px-tall inline-block sits its bottom edge directly on the CSS
+    // baseline, even when two adjacent runs use different font families/sizes.
+    const baselineOf = (textNode: Node) => {
+      const probe = document.createElement("span");
+      probe.style.cssText = "display:inline-block;width:0;height:0;overflow:hidden;vertical-align:baseline";
+      textNode.parentNode!.insertBefore(probe, textNode);
+      const y = probe.getBoundingClientRect().bottom;
+      probe.remove();
+      return y;
+    };
     const firstText = (root: Node) => {
       // A walker never yields its own root, so a bare text node answers itself.
       if (root.nodeType === Node.TEXT_NODE) return root.nodeValue?.trim() ? root : null;
@@ -616,7 +623,7 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
       while (prose && !firstText(prose)) prose = prose.nextSibling;
       const name = chip.textContent?.slice(0, 12);
       if (!prose) return { name, offset: "no prose followed this chip" };
-      return { name, offset: Number((runRect(label).top - runRect(firstText(prose)!).top).toFixed(2)) };
+      return { name, offset: Number((baselineOf(label) - baselineOf(firstText(prose)!)).toFixed(2)) };
     });
   });
   expect(offsets).toHaveLength(2);
@@ -657,7 +664,7 @@ test("a condition-first summon separates the address, options and status with wh
   await expect(status).toHaveText("Starting");
 });
 
-test("invocations keep the paragraph's typography alongside their avatars and highlights", async ({ page }) => {
+test("invocations render monospace highlight typography alongside prose-family status", async ({ page }) => {
   await installInvocationFixture(page, [claude],
     `${claude.sourceMention} check; ${reborn.sourceMention} restart; ${handoff.sourceMention} continue.`, [reborn, handoff]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
@@ -666,6 +673,7 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
   await expect(chips.locator(".app-mention-chip-avatar-face")).toHaveCount(4);
   await expect(chips.first().locator(".app-summon-condition")).toHaveText("repo:LambdaLabsHQ/xmatrix");
   await expect(chips.first()).toContainText("Started");
+  await page.evaluate(() => document.fonts.ready);
   const styles = await chips.evaluateAll((els) => {
     const font = (node: Element) => {
       const { fontFamily, fontSize, fontWeight } = getComputedStyle(node);
@@ -682,7 +690,9 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
         addressHeight: address.getBoundingClientRect().height,
         conditionHeight: condition?.getBoundingClientRect().height,
         paragraph: font(el.closest("p")!),
-        runs: Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition, .app-summon-condition-key"), font),
+        address: font(address),
+        conditions: Array.from(el.querySelectorAll(".app-summon-condition"), font),
+        conditionKeys: Array.from(el.querySelectorAll(".app-summon-condition-key"), font),
         status: el.querySelector(".app-mention-invocation-status") ? font(el.querySelector(".app-mention-invocation-status")!) : null,
         statusStep: el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")
           ? font(el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")!)
@@ -691,15 +701,25 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
     });
   });
   for (const style of styles) {
+    const paragraphSize = parseFloat(style.paragraph.fontSize);
     if (!style.inHandoff) expect(style.display).toBe("inline");
     expect(style.background).toBe("rgba(0, 0, 0, 0)");
     if (style.conditionHeight !== undefined) {
       expect(Math.abs(style.addressHeight - style.conditionHeight)).toBeLessThanOrEqual(1);
     }
-    for (const run of style.runs) expect(run).toEqual(style.paragraph);
+    for (const strong of [style.address, ...style.conditions]) {
+      expect(strong.fontFamily).toContain("Cascadia Code");
+      expect(Math.abs(parseFloat(strong.fontSize) - paragraphSize * 0.86)).toBeLessThanOrEqual(0.2);
+      expect(strong.fontWeight).toBe("600");
+    }
+    for (const key of style.conditionKeys) {
+      expect(key.fontFamily).toContain("Cascadia Code");
+      expect(Math.abs(parseFloat(key.fontSize) - paragraphSize * 0.86)).toBeLessThanOrEqual(0.2);
+      expect(key.fontWeight).toBe("500");
+    }
     if (style.status) {
       expect(style.status.fontFamily).toBe(style.paragraph.fontFamily);
-      expect(Math.abs(parseFloat(style.status.fontSize) - parseFloat(style.paragraph.fontSize) * 0.82)).toBeLessThanOrEqual(0.2);
+      expect(Math.abs(parseFloat(style.status.fontSize) - paragraphSize * 0.82)).toBeLessThanOrEqual(0.2);
       expect(style.status.fontWeight).toBe("500");
     }
     if (style.statusStep) {
