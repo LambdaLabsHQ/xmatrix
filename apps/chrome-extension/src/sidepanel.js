@@ -8,7 +8,7 @@
 // only to that origin. Passages picked on a page (the context menu, the
 // selection button, this bar) are handed to the app once it says it is ready.
 
-import { capturableUrl, pageTitle } from "./passage.js";
+import { askablePageUrl, capturableUrl, pageTitle } from "./passage.js";
 import { pageKey, readTabSnapshot, tabPageThread } from "./page-tab.js";
 import { isPlayConsoleUrl } from "./play-reports-bucket.js";
 import {
@@ -312,9 +312,9 @@ let shownPath = "";
 async function showPage() {
   if (!appReady) return;
   const tab = await activeTab();
-  const href = capturableUrl(tab?.url ?? "");
+  const href = askablePageUrl(tab?.url ?? "");
   if (!tab || !href) {
-    // The tab left the web. Don't keep sending the previous page.
+    // The tab left the web or entered xMatrix's own Web App. Don't keep sending the previous page.
     postToApp({ type: "page", href: null });
     return;
   }
@@ -610,7 +610,7 @@ const readTab = (tabId) => readTabSnapshot(chrome, tabId);
 async function openTabShowing(page) {
   const tabs = await chrome.tabs.query({});
   const showing = tabs.filter((tab) => {
-    const href = capturableUrl(tab.url ?? "");
+    const href = askablePageUrl(tab.url ?? "");
     return href && pageKey(href) === page;
   });
   return showing.find((tab) => tab.active) ?? showing[0] ?? null;
@@ -636,14 +636,20 @@ function approve(requestId, agentName, tab, href) {
 async function answerTabApprovalRead({ requestId, target, agentName }) {
   let answer;
   try {
-    const href = capturableUrl(String(target ?? ""));
+    const href = askablePageUrl(String(target ?? ""));
     const tab = href ? await openTabShowing(pageKey(href)) : null;
     // Without access to web pages the extension cannot see other tabs' addresses at all.
     if (!tab?.id) {
-      answer = { refusal: await chrome.permissions.contains({ origins: WEB_ORIGINS }) ? "not-open" : "no-access" };
+      answer = {
+        refusal: !href
+          ? "no-page"
+          : await chrome.permissions.contains({ origins: WEB_ORIGINS }) ? "not-open" : "no-access",
+      };
     } else {
-      const tabHref = capturableUrl(tab.url);
-      if (!(await approve(requestId, String(agentName || "An Agent"), tab, tabHref))) {
+      const tabHref = askablePageUrl(tab.url ?? "");
+      if (!tabHref) {
+        answer = { refusal: "no-page" };
+      } else if (!(await approve(requestId, String(agentName || "An Agent"), tab, tabHref))) {
         answer = { refusal: "denied" };
       } else {
         const text = await readTab(tab.id);

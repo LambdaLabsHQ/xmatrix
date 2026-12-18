@@ -27,6 +27,39 @@
   for (const old of document.querySelectorAll('iframe[title="Ask xMatrix"]')) {
     if (old.src.startsWith(chrome.runtime.getURL(""))) old.remove();
   }
+
+  // Keep in sync with src/own-web-app.js (verified by test/page-tab.test.mjs).
+  const OWN_WEB_APP_ORIGINS = new Set([
+    "https://xmatrix.sh",
+    "https://beta.xmatrix.sh",
+    "https://xmatrix.page",
+    "https://beta.xmatrix.page",
+  ]);
+  const OWN_SERVICE_ORIGINS = new Set([
+    "https://auth.xmatrix.page",
+    "https://hub.xmatrix.page",
+    "https://beta-hub.xmatrix.page",
+    "https://xmatrix-hub.xmatrix.sh",
+    "https://beta-hub.xmatrix.sh",
+  ]);
+  const OWN_WEB_APP_PATH_PREFIXES = [
+    "/app", "/workspace", "/login", "/reset-password", "/upgrade-required", "/billing",
+    "/console", "/account", "/oauth", "/connect", "/spaces",
+    "/agents", "/analytics", "/channels", "/dashboard", "/logs", "/security", "/settings", "/team", "/import",
+  ];
+  function isOwnWebAppUrl(href) {
+    if (typeof href !== "string" || !href) return false;
+    try {
+      const parsed = new URL(href);
+      if (OWN_SERVICE_ORIGINS.has(parsed.origin)) return true;
+      if (!OWN_WEB_APP_ORIGINS.has(parsed.origin)) return false;
+      const { pathname } = parsed;
+      return OWN_WEB_APP_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+    } catch {
+      return false;
+    }
+  }
+  if (isOwnWebAppUrl(location.href)) return;
   const listeners = [];
   const listen = (target, type, handler, options) => {
     target.addEventListener(type, handler, options);
@@ -522,6 +555,11 @@
   }
 
   function onSelection() {
+    if (isOwnWebAppUrl(location.href)) {
+      hasThread = false;
+      hide();
+      return;
+    }
     if (document.activeElement === frame) return;
     const text = String(globalThis.getSelection() ?? "").trim();
     const rect = selectionRect();
@@ -693,6 +731,15 @@
   // and pre-warm the embedded App on drag-start when this tab already has a bound thread (Item 4).
   let prewarmedDrag = false;
   listen(document, "selectionchange", () => {
+    if (isOwnWebAppUrl(location.href)) {
+      prewarmedDrag = false;
+      selectionChangedSinceLastStage = false;
+      if (mode !== "hidden") {
+        hasThread = false;
+        hide();
+      }
+      return;
+    }
     const collapsed = globalThis.getSelection()?.isCollapsed !== false;
     if (collapsed || inEditable()) {
       prewarmedDrag = false;
@@ -724,6 +771,11 @@
   });
   // Keep an open inline thread card synced with client-side history navigation (Item 2).
   const notifyClientPageChange = () => {
+    if (isOwnWebAppUrl(location.href)) {
+      hasThread = false;
+      hide();
+      return;
+    }
     if (mode === "thread" && frame && frameReady) {
       frame.contentWindow?.postMessage({ xmatrixAsk: "page-updated", title: document.title, href: location.href }, ORIGIN);
     }
@@ -795,6 +847,7 @@
   // Context menu "Ask about…" and side-panel open/close notifications from background.js.
   const onExtensionMessage = (message) => {
     if (message?.type === "open-ask") {
+      if (isOwnWebAppUrl(location.href)) return;
       anchor = (!message.page && selectionRect()) || { top: 16, bottom: 16, left: innerWidth };
       shown = String(message.text ?? "");
       if (typeof message.hasThread === "boolean") hasThread = message.hasThread;
@@ -824,6 +877,12 @@
         }, ORIGIN);
       }
     } else if (message?.type === "panel-state") {
+      if (message.excluded === true || isOwnWebAppUrl(location.href)) {
+        panelOpen = false;
+        hasThread = false;
+        hide();
+        return;
+      }
       panelOpen = Boolean(message.open);
       if (typeof message.hasThread === "boolean") hasThread = message.hasThread;
       if (panelOpen) {
@@ -848,6 +907,12 @@
   Promise.resolve(chrome.runtime.sendMessage({ type: "askPageState", url: location.href }))
     .then((res) => {
       if (!res?.ok || !res.value) return;
+      if (res.value.excluded || isOwnWebAppUrl(location.href)) {
+        panelOpen = false;
+        hasThread = false;
+        hide();
+        return;
+      }
       panelOpen = Boolean(res.value.panelOpen);
       hasThread = Boolean(res.value.hasThread);
       if (!panelOpen && hasThread && mode === "hidden") showDock();

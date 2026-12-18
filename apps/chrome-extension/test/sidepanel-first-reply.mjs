@@ -12,6 +12,7 @@ import test from "node:test";
 
 import { CHANNEL_CREATE_KEY_HEADER, channelCreateId } from "../../../packages/protocol/dist/index.js";
 import { packageExtension } from "../scripts/package.mjs";
+import { OWN_WEB_APP_EXCLUDE_MATCHES } from "../src/own-web-app.js";
 
 const web = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium, expect } = web("@playwright/test");
@@ -795,4 +796,37 @@ test("opening the side panel unsigned-in silently signs in from the browser web 
   assert.equal(cookieCalls[0].origin, "chrome-extension://kaickfjmldmlelnfijaahialjpnebnak");
   assert.equal(cookieCalls[0].platform, "chrome-extension");
   assert.match(cookieCalls[0].cookie ?? "", /better-auth\.session_token=web-cookie-123/u);
+});
+
+test("Chromium accepts OWN_WEB_APP_EXCLUDE_MATCHES and per-tab action/sidePanel disable APIs", async (t) => {
+  const { worker, context, hubUrl } = await launchExtension(t);
+  await context.route(`${hubUrl}/**`, (route) => route.fulfill({
+    contentType: "text/html; charset=utf-8",
+    body: "<!doctype html><title>Hub</title><p>hello</p>",
+  }));
+  await context.pages()[0].goto(hubUrl);
+
+  // Verify real Chromium MV3 accepts every excludeMatches pattern we register for the selection script
+  // and that per-tab action/sidePanel disable/enable calls used on own Web App tabs succeed cleanly.
+  const result = await worker.evaluate(async (excludeMatches) => {
+    await chrome.scripting.registerContentScripts([{
+      id: "verify-own-webapp-excludes",
+      matches: ["https://*/*", "http://*/*"],
+      excludeMatches,
+      js: ["src/selection.js"],
+      runAt: "document_idle",
+    }]);
+    const list = await chrome.scripting.getRegisteredContentScripts({ ids: ["verify-own-webapp-excludes"] });
+    await chrome.scripting.unregisterContentScripts({ ids: ["verify-own-webapp-excludes"] });
+
+    const [tab] = await chrome.tabs.query({ active: true });
+    await chrome.action.disable(tab.id);
+    await chrome.action.setTitle({ tabId: tab.id, title: "Already in xMatrix" });
+    await chrome.sidePanel.setOptions({ tabId: tab.id, enabled: false });
+    await chrome.action.enable(tab.id);
+    await chrome.action.setTitle({ tabId: tab.id, title: "Open xMatrix" });
+    return { excludeMatches: list[0]?.excludeMatches ?? [], tabId: tab.id };
+  }, [...OWN_WEB_APP_EXCLUDE_MATCHES]);
+  assert.deepEqual(result.excludeMatches, [...OWN_WEB_APP_EXCLUDE_MATCHES]);
+  assert.ok(Number.isInteger(result.tabId));
 });

@@ -1,14 +1,8 @@
 // Finding and focusing the browser tab that shows a web page a conversation came from.
 // Shared by the side panel and the service worker's externally_connectable listener for the Web app.
 
-import { capturableUrl, pageTitle } from "./passage.js";
-
-const WEB_APP_ORIGINS = new Set([
-  "https://xmatrix.sh",
-  "https://beta.xmatrix.sh",
-  "https://xmatrix.page",
-  "https://beta.xmatrix.page",
-]);
+import { WEB_APP_ORIGINS, isOwnWebAppUrl } from "./own-web-app.js";
+import { askablePageUrl, capturableUrl, pageTitle } from "./passage.js";
 
 /** A page as a place to talk about: its address without the fragment. */
 export function pageKey(href) {
@@ -212,16 +206,17 @@ export async function findConversationTab(chromeApi, channelId) {
     return { tab: liveBound.find((tab) => tab.active) ?? liveBound[0], hasBinding: true };
   }
   if (hasBinding) {
-    const open = fallbackPage ? await findTabForPage(chromeApi, fallbackPage).catch(() => null) : null;
-    return { tab: open, hasBinding: true };
+    const safeFallback = askablePageUrl(fallbackPage);
+    const open = safeFallback ? await findTabForPage(chromeApi, safeFallback).catch(() => null) : null;
+    return { tab: open && askablePageUrl(open.url ?? "") ? open : null, hasBinding: true };
   }
   const recentThreads = Array.isArray(storedLocal?.recentThreads) ? storedLocal.recentThreads : [];
   const suffix = `/channels/${encodeURIComponent(channelId)}`;
   const recent = recentThreads.find((item) => typeof item?.path === "string" && item.path.endsWith(suffix));
-  const href = recent && capturableUrl(String(recent.href ?? ""));
+  const href = recent && askablePageUrl(String(recent.href ?? ""));
   if (!href) return { tab: null, hasBinding: false };
   const open = await findTabForPage(chromeApi, href).catch(() => null);
-  return { tab: open, hasBinding: true };
+  return { tab: open && askablePageUrl(open.url ?? "") ? open : null, hasBinding: true };
 }
 
 /** The open web tabs whose `askThread:<tabId>` names `channelId`, and whether any tab (open or not) names it. */
@@ -234,9 +229,9 @@ async function boundTabs(chromeApi, storedLocal, channelId) {
     hasBinding = true;
     const tabId = Number(key.slice("askThread:".length));
     const tab = Number.isInteger(tabId) ? await chromeApi.tabs.get(tabId).catch(() => null) : null;
-    if (tab?.id !== undefined && capturableUrl(tab.url ?? "")) {
+    if (tab?.id !== undefined && askablePageUrl(tab.url ?? "")) {
       tabs.push(tab);
-    } else if (!fallbackPage && thread.page) {
+    } else if (!fallbackPage && askablePageUrl(thread.page ?? "")) {
       fallbackPage = thread.page;
     }
   }
@@ -265,6 +260,7 @@ export async function conversationTabs(chromeApi, channelId) {
  */
 export async function continuableThreads(chromeApi, tab, spaceId, { cameFrom = "" } = {}) {
   if (!Number.isInteger(tab?.id) || typeof spaceId !== "string" || !spaceId) return [];
+  if (isOwnWebAppUrl(tab?.url ?? "")) return [];
   const storedLocal = chromeApi.storage?.local?.get ? await chromeApi.storage.local.get(null).catch(() => ({})) : {};
   if (storedLocal?.[`askThread:${tab.id}`]?.channelId) return [];
   const candidates = [];
@@ -273,6 +269,7 @@ export async function continuableThreads(chromeApi, tab, spaceId, { cameFrom = "
     const otherId = Number(key.slice("askThread:".length));
     const other = Number.isInteger(otherId) ? await chromeApi.tabs.get(otherId).catch(() => null) : null;
     if (other?.id === undefined) continue;
+    if (other.url && isOwnWebAppUrl(other.url)) continue;
     const inherited = other.id === tab.openerTabId && Boolean(cameFrom)
       && originOf(other.url || thread.page) === cameFrom;
     candidates.push({ thread, inherited, seen: Number(other.lastAccessed) || 0,
@@ -315,7 +312,7 @@ export async function selectBrowserReadTab(chromeApi, { channelId = "", openPane
     }
   }
   const [front] = await chromeApi.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
-  if (!front?.id || !capturableUrl(front.url ?? "")) return { tab: null, refusal: "no-page" };
+  if (!front?.id || !askablePageUrl(front.url ?? "")) return { tab: null, refusal: "no-page" };
   const hasOpenPanel = openPanelTabIds instanceof Set || openPanelTabIds instanceof Map
     ? openPanelTabIds.has(front.id)
     : Array.isArray(openPanelTabIds) && openPanelTabIds.includes(front.id);

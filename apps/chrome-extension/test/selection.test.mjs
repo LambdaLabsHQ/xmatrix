@@ -9,7 +9,7 @@ const scriptPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const scriptSource = fs.readFileSync(scriptPath, "utf8");
 
 /** Runs the real content script in a lightweight DOM harness to test its placement contract. */
-function mountSelectionScript({ width = 1280, height = 800, initialPageState = null, prepareState = null } = {}) {
+function mountSelectionScript({ width = 1280, height = 800, href = "https://example.test/article", initialPageState = null, prepareState = null } = {}) {
   const windowListeners = new Map();
   const documentListeners = new Map();
   const runtimeListeners = [];
@@ -37,7 +37,7 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
     innerWidth: width,
     innerHeight: height,
     scrollY: 0,
-    location: { href: "https://example.test/article" },
+    location: { href },
     setTimeout: (fn) => { fn(); return 0; },
     clearTimeout: () => {},
     Date,
@@ -183,6 +183,10 @@ function mountSelectionScript({ width = 1280, height = 800, initialPageState = n
       sandbox.innerWidth = nextWidth;
       sandbox.innerHeight = nextHeight;
       dispatch(windowListeners, "resize", {});
+    },
+    navigateSpa(nextHref) {
+      sandbox.location.href = nextHref;
+      dispatch(windowListeners, "popstate", {});
     },
     frame: () => createdFrame,
     lastPosted: () => postedToFrame.at(-1)?.data,
@@ -575,4 +579,34 @@ test("panel-state hides inline card visually without premature release, and pane
   // Once the side panel confirms it has displayed the conversation, panel-release unmounts the inline App.
   harness.sendExtensionMessage({ type: "panel-release" });
   assert.equal(harness.lastPosted().xmatrixAsk, "release");
+});
+
+test("selection script stays completely inactive on xMatrix Web App URLs and hides on SPA navigation into /app", async () => {
+  const onApp = mountSelectionScript({ href: "https://xmatrix.page/app/space-1/channels/ch-1" });
+  assert.deepEqual(onApp.runtimeMessages(), [], "no askPageState sent on own Web App");
+  await onApp.select("highlighted message inside xMatrix", { top: 120, bottom: 144, left: 200, width: 180, height: 24 });
+  onApp.openFromContextMenu({ type: "open-ask", page: false, text: "highlighted message", hasThread: false });
+  assert.equal(onApp.frame(), null, "no iframe created on own Web App");
+  assert.deepEqual(onApp.runtimeMessages(), [], "no askWarm or askPrepare sent on own Web App");
+
+  // Public xmatrix.page docs still work, then SPA navigation into /app hides and suppresses further selections.
+  const onDocs = mountSelectionScript({
+    href: "https://xmatrix.page/docs/getting-started",
+    prepareState: { panelOpen: false, hasThread: false },
+  });
+  await onDocs.select("docs sentence", { top: 120, bottom: 144, left: 200, width: 180, height: 24 });
+  onDocs.ready();
+  assert.ok(onDocs.frame(), "docs page mounts selection frame");
+
+  const sentBeforeNav = onDocs.runtimeMessages().length;
+  onDocs.navigateSpa("https://xmatrix.page/app/space-1/channels/ch-1");
+  assert.equal(onDocs.frame().style.visibility, "hidden", "frame hidden on SPA entry into /app");
+
+  await onDocs.select("text inside app after SPA", { top: 160, bottom: 184, left: 200, width: 180, height: 24 });
+  assert.equal(onDocs.frame().style.visibility, "hidden", "selection inside /app does not re-show frame");
+  assert.equal(
+    onDocs.runtimeMessages().slice(sentBeforeNav).some((m) => m.type === "askPrepare" || m.type === "askWarm"),
+    false,
+    "no askPrepare/askWarm sent after SPA navigation into /app",
+  );
 });
