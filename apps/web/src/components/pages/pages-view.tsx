@@ -2219,7 +2219,8 @@ function PagesOverview({ spaceId, pages, overview, page }: {
       <PageOverviewView key={spaceId} spaceId={spaceId} token={page.token} layout={page.layout ?? "desktop"} pages={pages}
         agentsOnPages={agents} harnesses={harnesses} restricted={(id) => effectivelyRestricted(id, pages)}
         onSend={page.onSend} conversation={page.conversation} onResolveConversation={page.onResolveConversation}
-        onDiscuss={page.onDiscuss} onOpenConversation={page.onOpenConversation} openConversationId={openId} {...overview} />
+        onDiscuss={page.onDiscuss} onOpenConversation={page.onOpenConversation} onOpenInternalLink={page.onOpenInternalLink}
+        openConversationId={openId} {...overview} />
     </PagesDockedBoard>
   );
 }
