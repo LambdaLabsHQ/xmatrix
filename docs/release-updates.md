@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased — Derive Agent Run Machine ID from the Run's own owner instead of disk session
+
+When a different account signed in or logged out on disk while an earlier owner's daemon remained active, daemon-started Agent Runs derived `runContext.machineId` from `session.json` instead of the Run's own `XMATRIX_OWNER_USER_ID`, causing Hub `agent_run_binding_mismatch` (`connect_message · machineId`) startup failures (XMATRIX-HUB-HT).
+
+`config::get_or_create_machine_identity` now resolves the active Run's owner (`XMATRIX_OWNER_USER_ID` or `XMATRIX_AGENT_REGISTRATION.ownerUserId`) and fails closed when `XMATRIX_RUN_ID` is set without a Run owner, `cmd_external_inner` derives `machineId` directly from that Run owner, `recovered_run_env_from_persisted_run` preserves `XMATRIX_OWNER_USER_ID` during standby handoffs, and agent/machine CLI commands derive `machineId` from the resolved owner in scope.
+
+Verify with `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-core run_machine_identity` and `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime recovered_run_env_from_persisted_run`. Ship CLI. Recovery is a CI-validated beta reverting this change. No migration is required.
+
 ## Unreleased — Keep agent setup open while the conversation list refreshes
 
 On the desktop app, refreshing the conversation list used to replace the
