@@ -63,7 +63,8 @@ test("sidebar click to visible message stays within the warm, partial and cold b
   for (let round = 0; round < 15; round++) {
     await page.mouse.move(900, 500);
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-    await expect.poll(async () => (await fixtureRequests(page, "limited-batch")).length).toBeGreaterThan(0);
+    // Wait for both the initial `warm` batch and the paced `partial` omission-retry batch (`HISTORY_WARMUP_BATCH_GAP_MS`).
+    await expect.poll(async () => (await fixtureRequests(page, "limited-batch")).length).toBeGreaterThanOrEqual(2);
     for (const { kind, id } of targets) {
       samples[kind].push(await switchTime(page, id));
     }
