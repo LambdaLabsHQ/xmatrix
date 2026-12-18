@@ -26,6 +26,8 @@ import {
   MENTION_CHIP_SELF_CLASS,
   MentionChipFace,
   populateStaticMentionChipFace,
+  SUMMON_AVATAR_CLASS,
+  SUMMON_TEXT_CLASS,
 } from "./mention-chip-face";
 import { PAGE_REFERENCE_CHIP_CLASS } from "./page-reference-chip";
 import { composerBlocks } from "./composer-blocks";
@@ -571,7 +573,7 @@ const MENTION_CHIP_LEAD_BASE_CLASS =
 const MENTION_CHIP_JOINED_CLASS = "rounded-l-none pl-0";
 
 function mentionLeadClass(options: { self?: boolean; isSummon?: boolean; isEditing: boolean; invalidClass: string }): string {
-  const weight = options.isSummon ? "" : "font-semibold";
+  const weight = options.isSummon ? `${SUMMON_TEXT_CLASS} ${SUMMON_AVATAR_CLASS} font-semibold` : "font-semibold";
   if (options.isEditing) {
     return `${MENTION_CHIP_LEAD_BASE_CLASS} ${weight} bg-transparent! py-[calc(0.14em-1px)] [border-width:1px_0_1px_1px] [border-style:dashed] [border-color:color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] transition-[background-color,border-color] duration-160 motion-reduce:transition-none`;
   }
@@ -676,7 +678,9 @@ export function buildMentionSpanDecorations(
         : span.interrupt
           ? { kind: "system", name: "all" }
           : undefined);
-    const base = span.kind === "summon" ? MENTION_CHIP_BASE_CLASS : MENTION_CHIP_CLASS;
+    const base = span.kind === "summon"
+      ? `${MENTION_CHIP_BASE_CLASS} ${SUMMON_TEXT_CLASS} font-semibold`
+      : MENTION_CHIP_CLASS;
     const chip = span.self ? `${base} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${base} ${invalidClass}`;
     const editingIndex = editingIndexOf(span.start, span.end);
     if (editingIndex >= 0) {

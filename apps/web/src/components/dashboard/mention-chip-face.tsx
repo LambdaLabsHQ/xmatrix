@@ -30,13 +30,16 @@ export const MENTION_INVOCATION_STATUS_CLASS =
   "app-mention-invocation-status inline-flex gap-[0.26em] items-center align-baseline whitespace-nowrap ms-[0.5em] text-[0.82em] font-medium text-[var(--invocation-ink)] select-none [&_svg]:size-[0.9em] [&_svg]:shrink-0 [&_svg]:self-center";
 export const MENTION_INVOCATION_STEP_CLASS =
   "app-mention-invocation-step data-[state=current]:font-[650] data-[state=failed]:text-destructive data-[state=failed]:font-[650]";
+export const SUMMON_TEXT_CLASS = "font-mono text-[0.86em] tracking-[-0.01em]";
+export const SUMMON_AVATAR_CLASS =
+  "[&_.app-mention-chip-avatar]:size-[1.16em] [&_.app-mention-chip-avatar]:align-[-0.2em]";
 const SUMMON_PAPER_CLASS =
-  "py-[0.12em] px-[0.38em] rounded-[5px]";
+  `${SUMMON_TEXT_CLASS} py-[0.16em] px-[0.42em] rounded-[5px]`;
 export const SUMMON_ADDRESS_CLASS =
-  `${SUMMON_PAPER_CLASS} app-summon-address inline box-decoration-clone bg-[#e1ebf2] text-[#254c68] [&_.app-mention-chip-avatar-face]:bg-[#52728a] [&_.app-mention-chip-avatar-face]:shadow-none group-hover/mention:bg-[#d5e4ee] group-data-[popup-open]/mention:bg-[#c8deec] group-data-[inspector-open=true]/mention:text-[#163e5a]`;
+  `${SUMMON_PAPER_CLASS} ${SUMMON_AVATAR_CLASS} app-summon-address inline box-decoration-clone font-semibold bg-[#e1ebf2] text-[#1d425c] [&_.app-mention-chip-avatar-face]:bg-[#52728a] [&_.app-mention-chip-avatar-face]:shadow-none group-hover/mention:bg-[#d5e4ee] group-data-[popup-open]/mention:bg-[#c8deec] group-data-[inspector-open=true]/mention:text-[#163e5a]`;
 export const SUMMON_CONDITION_CLASS =
-  `${SUMMON_PAPER_CLASS} app-summon-condition inline-block max-w-full align-baseline leading-[1.25] bg-[#edeae4] text-[#35332e] [overflow-wrap:anywhere] data-[jev=true]:bg-[#ece9f4] data-[routing=true]:bg-[#ece9f4] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none`;
-export const SUMMON_CONDITION_KEY_CLASS = "app-summon-condition-key text-[#6c665e]";
+  `${SUMMON_PAPER_CLASS} app-summon-condition inline-block max-w-full align-baseline leading-[1.18] font-semibold bg-[#edeae4] text-[#2d2b26] [overflow-wrap:anywhere] data-[jev=true]:bg-[#ece9f4] data-[routing=true]:bg-[#ece9f4] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none`;
+export const SUMMON_CONDITION_KEY_CLASS = "app-summon-condition-key font-medium text-[#6c665e]";
 
 export type WrittenSummonText = { text: string; start?: number; conditions: readonly AutoLaunchCondition[] };
 

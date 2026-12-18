@@ -362,18 +362,24 @@ test("a picked mention reuses the viewing-state chip in the draft with its leadi
   const style = await chip.evaluate((node) => {
     const cs = getComputedStyle(node);
     const prose = getComputedStyle(node.closest("p")!);
+    const leadNode = node.previousElementSibling;
+    const leadCs = leadNode ? getComputedStyle(leadNode) : null;
     return {
       commandState: node.getAttribute("data-command-state"),
       borderTopStyle: cs.borderTopStyle,
       font: [cs.fontFamily, cs.fontSize, cs.fontWeight],
-      proseFont: [prose.fontFamily, prose.fontSize, prose.fontWeight],
+      leadFont: leadCs ? [leadCs.fontFamily, leadCs.fontSize, leadCs.fontWeight] : null,
+      proseFontSize: parseFloat(prose.fontSize),
       radius: cs.borderTopRightRadius,
     };
   });
   // Unlanded commands draw hollow (dashed border, transparent fill) in the viewing-state chip until ↵ lands them.
   expect(style.commandState).toBe("editing");
   expect(style.borderTopStyle).toBe("dashed");
-  expect(style.font).toEqual(style.proseFont);
+  expect(style.font[0]).toContain("Cascadia Code");
+  expect(Math.abs(parseFloat(style.font[1]!) - style.proseFontSize * 0.86)).toBeLessThanOrEqual(0.2);
+  expect(style.font[2]).toBe("600");
+  expect(style.leadFont).toEqual(style.font);
   expect(parseFloat(style.radius)).toBeGreaterThan(0);
   await page.screenshot({ path: testInfo.outputPath("draft-chip.png") });
 
