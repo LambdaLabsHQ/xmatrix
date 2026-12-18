@@ -22,6 +22,7 @@ test("isTransientGitRemoteError classifies transient GitHub/transport errors and
     gitError("error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: expected flush after ref listing\n"),
     gitError("error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500\n"),
     gitError("fatal: unable to access 'https://github.com/LambdaLabsHQ/xmatrix/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\n"),
+    gitError("fatal: unable to access 'https://github.com/LambdaLabsHQ/xmatrix/': SSL connection timeout\nfatal: could not fetch 2c1e257bcfc51f0e8f377a31ed533e380c9fd88c from promisor remote\n"),
     gitError("fatal: unable to access 'https://github.com/LambdaLabsHQ/xmatrix/': HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)\n"),
     gitError("fatal: the remote end hung up unexpectedly\n"),
     gitError("", { code: "ETIMEDOUT" }),
