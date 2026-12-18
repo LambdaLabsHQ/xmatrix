@@ -367,7 +367,7 @@ export function PageCommentCard({
             disabled={submittingReply || !replyDraft.trim()}
             onClick={() => void submitReply()}
             aria-label="Send reply"
-            className={actionClass({ variant: "primary", size: "icon-sm" }, "rounded-full")}
+            className={actionClass({ variant: "primary", size: "icon-sm" }, "cursor-pointer")}
           >
             <Send className="size-3" aria-hidden="true" />
           </button>

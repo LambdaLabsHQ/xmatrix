@@ -2,6 +2,7 @@ import { dragSelectSnippet } from "./drag-select-snippet";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, conversationOpened, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { expectPaperSendButton } from "./comment-actions";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { draftValue, expectDraft } from "./composer-draft";
 
@@ -516,7 +517,9 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   await expect(composer).toHaveAttribute("data-material", "paper-popover");
   await expect(page.locator("[data-anchored-comment-layer]")).toHaveCount(0);
   await composer.locator("textarea").fill("锚定第二段");
-  await composer.locator("[data-action='submit-reduction-request']").click();
+  const send = composer.getByRole("button", { name: "发送", exact: true });
+  await expectPaperSendButton(send);
+  await send.click();
 
   await expect.poll(async () => (await fixtureRequestBodies(page, "comment-create")).length).toBe(1);
   const [createdBody] = await fixtureRequestBodies(page, "comment-create");
@@ -724,6 +727,7 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   });
   const replyInput = confirmedCard.locator("textarea[placeholder='回复…']");
   await replyInput.fill("确认一下 pending 回复也不会跳");
+  await expectPaperSendButton(confirmedCard.getByRole("button", { name: "发送回复" }));
   await replyInput.press("Enter");
 
   await expect(confirmedCard).toContainText("确认一下 pending 回复也不会跳");

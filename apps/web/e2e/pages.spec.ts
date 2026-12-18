@@ -6,6 +6,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 
 import { expect, test } from "./fixtures";
+import { expectPaperSendButton } from "./comment-actions";
 import {
   CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelId, fixtureFaces, fixtureJson, fixtureRequestBodies,
   fixtureRequestRecords, fixtureRule, releaseFixture,
@@ -1494,6 +1495,7 @@ test("selecting a passage opens a pure in-place comment box beside it; sent, it 
   await browser.keyboard.type("@cod ");
   await expect(box.getByRole("option")).toHaveCount(0);
   await input.fill("Is this still accurate?");
+  await expectPaperSendButton(box.getByRole("button", { name: "Send comment" }));
 
   // Clicking outside closes the box and keeps the draft for the same passage.
   await editor.getByText("none", { exact: true }).click();
@@ -1521,6 +1523,7 @@ test("selecting a passage opens a pure in-place comment box beside it; sent, it 
   await card.locator("[data-action='reply-page-comment']").click();
   const replyInput = card.getByRole("textbox", { name: "Reply to comment" });
   await replyInput.fill("Yes, confirmed for Q4.");
+  await expectPaperSendButton(card.getByRole("button", { name: "Send reply" }));
   await browser.keyboard.press("Enter");
   await expect(card.getByTestId("page-comment-reply")).toContainText("Yes, confirmed for Q4.");
   expect(await fixtureRequestBodies(browser, "channel-create")).toEqual([]);
