@@ -725,6 +725,28 @@ test("createNativeWebWorker passes original URL and live WorkerRequestContext to
   const sitemap = await worker.fetch(new Request("https://xmatrix.page/sitemap.xml"), env, ctx);
   assert.equal(sitemap.status, 200);
   assert.equal(seenInFallback.length, countBefore);
+
+  // Missing versioned static assets return uncached 404 stamped with the serving isolate's build ID (XMATRIX-WEB-1R).
+  const missingEnv = {
+    ...env,
+    ASSETS: {
+      async fetch() {
+        return new Response(null, { status: 404 });
+      },
+    },
+  };
+  for (const method of ["GET", "HEAD"]) {
+    const missing = await worker.fetch(
+      new Request("https://xmatrix.page/assets/pages-view-Bibsql3x.js", { method }),
+      missingEnv,
+      ctx,
+    );
+    assert.equal(missing.status, 404, method);
+    assert.equal(missing.headers.get("x-xmatrix-build-id"), "1234567890abcdef", method);
+    assert.equal(missing.headers.get("cache-control"), "no-store, no-cache, must-revalidate, max-age=0", method);
+    assert.equal(await missing.text(), method === "HEAD" ? "" : "Not found", method);
+  }
+  assert.equal(seenInFallback.length, countBefore, "missing versioned static assets bypass fallbackHandler");
 });
 
 test("Web worker proxy preserves binary Notion attachment bytes end-to-end across upload and download", async () => {

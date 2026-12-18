@@ -566,6 +566,8 @@ test("read_issue surfaces allowlisted browser diagnostic extras and redacts app-
       resourceTag: "SCRIPT",
       buildCheck: "http_error",
       buildCheckStatus: 503,
+      assetCheck: "bad_mime",
+      assetCheckStatus: 200,
       hasError: true,
       emptyMessage: true,
       messageLen: 0,
@@ -584,7 +586,7 @@ test("read_issue surfaces allowlisted browser diagnostic extras and redacts app-
   } }], undefined, "123");
   assert.match(result.summary, /Capture operation: resource\.load/);
   assert.match(result.summary, /Browser script: https:\/\/beta\.xmatrix\.page\/_next\/static\/chunks\/app-1234\.js:245:31/);
-  assert.match(result.summary, /Browser error facts: resourceTag=SCRIPT · boundary=route · buildCheck=http_error · buildCheckStatus=503 · errorName=ResourceLoadError · causeName=TypeError · hasError=true · emptyMessage=true · emptyStack=false · routeFrame=false · rejection=false · domException=false · hasDigest=true · messageLen=0 · stackFrames=3 · digest=NEXT_DIGEST_42/);
+  assert.match(result.summary, /Browser error facts: resourceTag=SCRIPT · boundary=route · buildCheck=http_error · buildCheckStatus=503 · assetCheck=bad_mime · assetCheckStatus=200 · errorName=ResourceLoadError · causeName=TypeError · hasError=true · emptyMessage=true · emptyStack=false · routeFrame=false · rejection=false · domException=false · hasDigest=true · messageLen=0 · stackFrames=3 · digest=NEXT_DIGEST_42/);
   assert.doesNotMatch(result.summary, /PRIVATE_SENTINEL/);
 
   // App-shell Space/Channel segments are redacted defensively; query strings, credentials and invalid scalars are dropped.
@@ -596,6 +598,8 @@ test("read_issue surfaces allowlisted browser diagnostic extras and redacts app-
       resourceTag: "bad-lowercase",
       buildCheck: "PRIVATE_SENTINEL",
       buildCheckStatus: 999,
+      assetCheck: "PRIVATE_SENTINEL",
+      assetCheckStatus: 999,
       errorName: "has space PRIVATE_SENTINEL",
       digest: "has space PRIVATE_SENTINEL",
       messageLen: 9999,
