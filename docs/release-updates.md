@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep agent setup open while the conversation list refreshes
+
+On the desktop app, refreshing the conversation list used to replace the
+local agent list with “No conversation open” and interrupt keyboard navigation.
+The Enable button now keeps focus while new conversations load in the sidebar.
+
 ## Unreleased — Connect a new desktop account before adding its first agent
 
 Desktop and CLI now set up the signed-in owner's Machine even when the

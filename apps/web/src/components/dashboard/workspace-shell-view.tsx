@@ -605,7 +605,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // fallbacks. The scoped response wins over disk because it is fresh for the
   // current Space, but it still cannot prove another Space's channel is absent.
   const channelsLoaded = Boolean(token && currentSpaceId) && !loadingWorkspace &&
-    startupRootPage.loaded && !startupRootPage.loading && !startupRootPage.error;
+    startupRootPage.loaded && !startupRootPage.error;
   const catalogPending = !channelsLoaded && !startupRootPage.error;
   const registrationCatalog = useAgentRegistrationCatalog(currentSpaceId ?? "", token ?? "",
     Boolean(token && currentSpaceId));

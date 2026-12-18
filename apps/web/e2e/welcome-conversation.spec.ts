@@ -1,3 +1,4 @@
+import type { DesktopAgentPresetDiscovery } from "../src/lib/desktop/bridge";
 import { expect, test } from "./fixtures";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureChannelCatalog, fixtureJson,
@@ -201,8 +202,8 @@ test.describe("a Windows browser in Chinese", () => {
 test.describe("desktop app", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
-  test("the desktop app keeps its own first screen, which finds this computer's agents", async ({ page }) => {
-    await page.addInitScript(() => {
+  async function openDesktopWelcome(page: import("@playwright/test").Page, discoveries: DesktopAgentPresetDiscovery[]) {
+    await page.addInitScript((presets) => {
       const now = new Date().toISOString();
       (window as unknown as Record<string, unknown>).xmatrixDesktop = {
         client: "desktop", platform: "darwin",
@@ -215,13 +216,36 @@ test.describe("desktop app", () => {
         getDaemonStatus: async () => ({ state: "running", pid: 1, updatedAt: now }),
         startDaemon: async () => ({ state: "running", pid: 1, updatedAt: now }),
         getSetupStatus: async () => ({ setupVersion: 1, completedAt: now }),
-        discoverAgentPresets: async () => [],
+        discoverAgentPresets: async () => presets,
       };
-    });
+    }, discoveries);
     await welcomeOnFirstOpen(page);
+  }
+
+  test("the desktop app keeps its own first screen, which finds this computer's agents", async ({ page }) => {
+    await openDesktopWelcome(page, []);
     await expect(page.getByText("No agent runtime found on Laptop", { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText("Welcome to xMatrix", { exact: true }).first()).toBeVisible();
     await expect(page).not.toHaveURL(/welcome/u);
+  });
+
+  test("refreshing the conversation list keeps the desktop Enable button focused", async ({ page }) => {
+    await openDesktopWelcome(page, [{ presetId: "codex", displayName: "Codex", runtime: "codex", backend: "codex-app",
+      runtimeAvailable: true, configDirs: [".codex"], workspaces: [] }]);
+    await expect(page.getByText("Welcome to xMatrix", { exact: true }).first()).toBeVisible();
+    const enable = page.getByRole("button", { name: "Enable", exact: true });
+    await enable.focus();
+    await fixtureRule(page, { id: "refresh-welcome", pattern: /\/api\/xmatrix\/channels\/page\?(?!.*countsOnly=).*view=flat/u,
+      responder: { kind: "channelCatalog", channels: [{ ...WELCOME, name: "Updated welcome" }], held: true } });
+    await page.evaluate(spaceId => window.dispatchEvent(new CustomEvent(
+      "xmatrix:channel-catalog-change", { detail: { spaceId, kind: "structure" } },
+    )), E2E_SPACE.id);
+    await expect.poll(async () => (await fixtureRequests(page, "refresh-welcome")).length).toBeGreaterThan(0);
+    await expect(page.getByText("No conversation open", { exact: true })).toBeHidden();
+    await expect(enable).toBeFocused();
+    await releaseFixture(page, "refresh-welcome");
+    await expect(page.getByText("Updated welcome", { exact: true }).first()).toBeVisible();
+    await expect(enable).toBeFocused();
   });
 });
 
@@ -244,14 +268,17 @@ test.describe("mobile", () => {
   });
 });
 
-test.describe("a Chinese browser", () => {
-  test.use({ ...E2E_DESKTOP_CONTEXT, locale: "zh-CN" });
+test.describe("a Linux browser in Chinese", () => {
+  test.use({ ...E2E_DESKTOP_CONTEXT, locale: "zh-CN",
+    userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36" });
 
   test("is welcomed and set up in Chinese", async ({ page }) => {
     await welcomeOnFirstOpen(page);
     await expect.poll(() => fixtureRequestBodies(page, "welcome")).toEqual([{ locale: "zh" }]);
     const welcome = page.getByTestId("connect-machine");
     await expect(welcome).toContainText("把你的 Agent 带进 xMatrix。", { timeout: 20_000 });
+    await expect(welcome.getByRole("link", { name: "下载 Linux 版" })).toHaveAttribute("href", /latest-x64\.AppImage$/u);
+    await welcome.getByRole("button", { name: "改用终端" }).click();
     await expect(welcome).toContainText("在你的电脑上运行这条命令");
     await expect(welcome).toContainText("在这里批准");
     await expect(welcome).toContainText("下载桌面 App");
