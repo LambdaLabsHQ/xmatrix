@@ -12,6 +12,7 @@ import {
   channelVisibilityScope,
   CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_QUIET_MESSAGE_KIND,
+  COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
   AGENT_INSTRUCTION_MESSAGE_KINDS,
   NORN_ASK_MESSAGE_PREFIX,
   type ChannelCatalogPageFilter,
@@ -427,19 +428,23 @@ function pageChannelFilterSql(view: ChannelCatalogPageView): string {
 }
 
 /* Historical system transition message kinds retired in favor of in-place block
-   state mutations (`questionnaireState` / `commandResult`). Kept here so older
-   rows already in storage never surface as unread counts or list previews. */
+   state mutations (`questionnaireState` / `commandResult`) or `xmatrix.quiet`.
+   Kept out of list previews while `NOT_FOR_READING_KINDS` stays locked to the
+   exact partial-index predicate of `messages_channel_readable_timeline_v3_idx`
+   (0323) so unread probes remain pure Index-Only Scans (`Heap Fetches: 0`). */
 const RETIRED_TRANSITION_NOTICE_KINDS = [
   "xmatrix.system.control-switch",
   "xmatrix.questionnaire.withdrawn",
   "xmatrix.system.parameter-control",
+  COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
 ] as const;
 
 /* Messages nobody needs to read: activity entries (docs/design/conversation-activity.md
    §3.2), human-side quiet live sources (`xmatrix.quiet`), instructions to one Agent
-   Instance, and retired transition receipts from before block-owned settlements. */
+   Instance, and the switch receipt an older Hub posted before a command's answer sat on
+   the command itself. Must match `messages_channel_readable_timeline_v3_idx` (0323). */
 const NOT_FOR_READING_KINDS = [CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND,
-  ...AGENT_INSTRUCTION_MESSAGE_KINDS, ...RETIRED_TRANSITION_NOTICE_KINDS].map((kind) => `'${kind}'`).join(",");
+  ...AGENT_INSTRUCTION_MESSAGE_KINDS, "xmatrix.system.control-switch"].map((kind) => `'${kind}'`).join(",");
 /* What a list row previews: the newest message a person reads, never an instruction or quiet live source. */
 const NOT_FOR_PREVIEW_KINDS = [CHANNEL_QUIET_MESSAGE_KIND, ...AGENT_INSTRUCTION_MESSAGE_KINDS,
   ...RETIRED_TRANSITION_NOTICE_KINDS].map((kind) => `'${kind}'`).join(",");

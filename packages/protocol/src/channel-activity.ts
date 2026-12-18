@@ -65,6 +65,7 @@ export const COMMAND_RESULT_ANNOTATION_NAMESPACE = "xmatrix.command-result";
  */
 export const NORN_END_WAKE_MESSAGE_KIND = "xmatrix.system.norn-end-wake";
 export const CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND = "xmatrix.system.connector-receipt-wake";
+/** Legacy collaborator goal sync message kind written before `xmatrix.quiet` adoption. */
 export const COLLABORATOR_INSTRUCTION_MESSAGE_KIND = "xmatrix.agent.instruction";
 
 export const AGENT_INSTRUCTION_MESSAGE_KINDS = [
@@ -73,7 +74,6 @@ export const AGENT_INSTRUCTION_MESSAGE_KINDS = [
   "xmatrix.system.page-co-write",
   NORN_END_WAKE_MESSAGE_KIND,
   CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
-  COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
 ] as const;
 
 /** Whether a message's metadata is an Agent instruction (AGENT_INSTRUCTION_MESSAGE_KINDS). */

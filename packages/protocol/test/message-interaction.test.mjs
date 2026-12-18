@@ -244,8 +244,8 @@ test("a command's recorded result merges its outcomes, notes, and interrupts fro
 });
 
 test("Hub instructions to one Agent Instance are recognized; notices people read are not", async () => {
-  const { AGENT_INSTRUCTION_MESSAGE_KINDS, COLLABORATOR_INSTRUCTION_MESSAGE_KIND, isAgentInstruction } = await import("../dist/index.js");
-  assert.equal(AGENT_INSTRUCTION_MESSAGE_KINDS.includes(COLLABORATOR_INSTRUCTION_MESSAGE_KIND), true);
+  const { COLLABORATOR_INSTRUCTION_MESSAGE_KIND, isAgentInstruction } = await import("../dist/index.js");
+  assert.equal(COLLABORATOR_INSTRUCTION_MESSAGE_KIND, "xmatrix.agent.instruction");
   const notice = { xmatrixSystemNotice: true, xmatrixProvenance: "system_fact" };
   assert.equal(isAgentInstruction({ ...notice, xmatrixSwitchContinuation: { version: 1 } }), true);
   assert.equal(isAgentInstruction({ ...notice, xmatrixPageCoWrite: { version: 1 } }), true);
