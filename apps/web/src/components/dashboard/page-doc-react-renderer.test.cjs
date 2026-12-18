@@ -211,3 +211,18 @@ test("renderPageHastToReact renders inline and display math nodes via MathFormul
   assert.match(html, /data-math-formula="block"/u);
   assert.match(html, /<code>\$raw\$<\/code>/u);
 });
+
+test("PAGE_DOC_COLLABORATIVE_CURSOR_TAG lives in leaf page-doc-hast so cyclic bundle ordering cannot leave RichMessageContent cursor markers undefined", () => {
+  const hastModule = require("./page-doc-hast.ts");
+  const rendererModule = require("./page-doc-react-renderer.tsx");
+  assert.equal(hastModule.PAGE_DOC_COLLABORATIVE_CURSOR_TAG, "xmatrix-cursor");
+  assert.equal(rendererModule.PAGE_DOC_COLLABORATIVE_CURSOR_TAG, "xmatrix-cursor");
+  const richMessageSrc = require("node:fs").readFileSync(
+    require("node:path").join(__dirname, "workspace-shell-rich-message.tsx"),
+    "utf8",
+  );
+  assert.match(
+    richMessageSrc,
+    /import\s*\{[^}]*\bPAGE_DOC_COLLABORATIVE_CURSOR_TAG\b[^}]*\}\s*from\s*["']\.\/page-doc-hast["']/u,
+  );
+});

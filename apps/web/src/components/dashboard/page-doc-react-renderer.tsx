@@ -67,7 +67,11 @@ import { MessageMarkdownImage } from "./message-markdown-image";
 import { useMessageProgramExecution, useMessageProgramFlow } from "./message-program-flow";
 import { NornTracedCodeBlock } from "./norn-traced-code-block";
 import { summarizeTraceHeader } from "@/lib/norn-trace-lines";
-import { attachmentPlaceFromSrc, PAGE_DOC_DIFF_ELIDED_TAG } from "./page-doc-hast";
+import {
+  attachmentPlaceFromSrc,
+  PAGE_DOC_COLLABORATIVE_CURSOR_TAG,
+  PAGE_DOC_DIFF_ELIDED_TAG,
+} from "./page-doc-hast";
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
 import { partitionStreamingTextLeaf } from "./stream-reveal-chunks";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
@@ -116,7 +120,7 @@ import {
 import { STREAM_CHUNK_CLASS, taskCheckboxClass } from "../document/task-card-classes";
 import type { TaskStepState } from "../document/task-list-model";
 
-export const PAGE_DOC_COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
+export { PAGE_DOC_COLLABORATIVE_CURSOR_TAG };
 
 export interface PageHastRenderOptions {
   readonly onOpenInternalAppLink?: (href: string) => boolean;
