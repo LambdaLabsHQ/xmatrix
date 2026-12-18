@@ -6,6 +6,7 @@ import {
   E2E_MOBILE_CONTEXT,
   E2E_NOW,
   E2E_SPACE,
+  E2E_USER_SENDER,
   conversationOpened,
   installPageTreeStubs,
   installWorkspaceStubs,
@@ -21,7 +22,7 @@ test("recent searches ignore ownerless device history and keep the current reade
     localStorage.setItem(`xmatrix:recent-searches:${spaceId}`, JSON.stringify(["q=previous-account-private-search"]));
   }, { spaceId: E2E_SPACE.id });
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const open = () => page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
+  const open = () => page.locator(".app-sidebar [data-search-anchor]").filter({ visible: true }).first().click();
   await open();
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog.getByText(/previous-account-private-search/u)).toHaveCount(0);
@@ -53,7 +54,7 @@ function searchParams(url: string) {
   return new URL(url, "http://localhost").searchParams;
 }
 
-test("⌘F inside a conversation puts removable/addable filter chips inside the input row without losing the query", async ({ page }) => {
+test("desktop Ctrl+Shift+F opens centered warm-paper Spotlight with zero layout shift, inline chips, and scope filters", async ({ page }) => {
   const longChannel = {
     ...E2E_CHANNEL,
     name: "SEO 体检后续：robots、/support 跳转、IndexNow 与长标题测试验证",
@@ -61,29 +62,53 @@ test("⌘F inside a conversation puts removable/addable filter chips inside the 
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [longChannel, RELEASE] });
   await stubMessageSearch(page);
   await page.goto(`/app/${E2E_SPACE.id}/channels/${encodeURIComponent(longChannel.name)}--${longChannel.id}`, { waitUntil: "domcontentloaded" });
-  // The startup frame draws the rail before the shell that answers ⌘F; the open conversation's composer is the shell's.
   await expect(page.locator('[data-testid="document-tail-trigger"], [data-testid="document-tail-slot"]').first()).toBeVisible();
 
   await conversationOpened(page);
-  await page.keyboard.press("Control+f");
+  const header = page.locator(".app-main .app-panel-header").first();
+  const headerBefore = await initialBox(header);
+
+  // Primary global search shortcut: Ctrl+Shift+F (aligned to editor conventions).
+  await page.keyboard.press("Control+Shift+f");
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog).toBeVisible();
-  const field = page.locator(".app-search-panel-field");
-  const input = dialog.locator("[data-workspace-search-input]");
-  const channelChip = field.locator('.app-search-chip[data-search-filter-chip="in"]');
-  const fromButton = field.getByRole("button", { name: "Filter by sender" });
 
-  // Active chip sits inline inside the input row before the caret; add button sits on the right of the input row.
+  // Spotlight sits centered, capped at 640px, uses warm paper without glass/border, and never moves the header.
+  const [dialogBox, headerWhileOpen, style] = await Promise.all([
+    dialog.boundingBox(),
+    header.boundingBox(),
+    dialog.evaluate((node) => {
+      const s = getComputedStyle(node);
+      return [s.backdropFilter, s.borderTopWidth, s.boxShadow, s.backgroundColor];
+    }),
+  ]);
+  const viewport = page.viewportSize()!;
+  expect(dialogBox!.width).toBeLessThanOrEqual(641);
+  expect(dialogBox!.y).toBeGreaterThanOrEqual(64);
+  expect(Math.abs((dialogBox!.x + dialogBox!.width / 2) - viewport.width / 2)).toBeLessThanOrEqual(4);
+  expect(headerWhileOpen!.y).toBeCloseTo(headerBefore.y, 0);
+  expect(style[0]).toBe("none");
+  expect(style[1]).toBe("0px");
+  expect(style[2]).toBe("none");
+  expect(style[3]).not.toBe("rgba(0, 0, 0, 0)");
+
+  const field = dialog.locator(".app-search-panel-field");
+  const filterBar = dialog.locator("[data-search-filter-bar]");
+  const input = dialog.locator("[data-workspace-search-input]");
+
+  // Empty state shows recent Jump to + type scope pills + quick current-channel button + In/From.
+  await expect(filterBar.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(filterBar.getByRole("button", { name: "Flow", exact: true })).toBeVisible();
+  await expect(filterBar.getByRole("button", { name: "Memory", exact: true })).toBeVisible();
+  await expect(filterBar.getByRole("button", { name: "Filter by channel" })).toBeVisible();
+  await expect(filterBar.getByRole("button", { name: "Filter by sender" })).toBeVisible();
+
+  // Click quick current-channel scope pill -> adds inline removable chip in the input row before caret.
+  await filterBar.getByRole("button", { name: `Search in #${longChannel.name}` }).click();
+  const channelChip = field.locator('.app-search-chip[data-search-filter-chip="in"]');
   await expect(channelChip).toBeVisible();
   await expect(channelChip.getByText(longChannel.name)).toBeVisible();
-  await expect(fromButton).toBeVisible();
-  // Wait for the drawer's expand transition to finish before measuring geometry.
-  await expect.poll(async () => {
-    const first = (await dialog.boundingBox())?.height ?? 0;
-    await page.waitForTimeout(60);
-    const second = (await dialog.boundingBox())?.height ?? 0;
-    return first > 60 && Math.abs(first - second) < 0.5;
-  }).toBe(true);
+
   const [panelBox, fieldBox, inputBox, chipBox] = await Promise.all([
     dialog.boundingBox(),
     field.boundingBox(),
@@ -97,91 +122,204 @@ test("⌘F inside a conversation puts removable/addable filter chips inside the 
   expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
 
   await expect(input).toBeFocused();
-  // Type a query, verify scoped search, then move caret to start and press Backspace: removes chip while keeping query.
   await page.keyboard.type("deploy");
   await expect(dialog.getByText("deploy the hub (1)")).toBeVisible();
   await expect.poll(async () => (await fixtureRequests(page, "message-search"))
     .some((url) => searchParams(url).get("channelId") === longChannel.id)).toBe(true);
 
-  await expect(input).toBeFocused();
+  // Backspace at caret start removes active chip while preserving query.
   await page.keyboard.press("Home");
   await expect.poll(() => input.evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd])).toEqual([0, 0]);
   await page.keyboard.press("Backspace");
   await expect(channelChip).toHaveCount(0);
   await expect(input).toHaveValue("deploy");
-  await expect(field.getByRole("button", { name: "Filter by channel" })).toBeVisible();
   await expect.poll(async () => (await fixtureRequests(page, "message-search"))
     .some((url) => searchParams(url).get("query") === "deploy" && !searchParams(url).has("channelId"))).toBe(true);
 
-  // Clicking the visible In chip inside the input row opens the inline channel picker; Escape closes only the picker.
-  await field.getByRole("button", { name: "Filter by channel" }).click();
+  // Clicking In opens inline channel picker; Escape closes only the picker.
+  await filterBar.getByRole("button", { name: "Filter by channel" }).click();
   await expect(dialog.getByRole("button", { name: /#release-train/u })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
   await expect(input).toHaveValue("deploy");
 
-  // Re-open the In picker and choose release-train.
-  await field.getByRole("button", { name: "Filter by channel" }).click();
+  // Re-open In picker, choose release-train, then test ArrowLeft + Delete removal.
+  await filterBar.getByRole("button", { name: "Filter by channel" }).click();
   await dialog.getByRole("button", { name: /#release-train/u }).click();
   await expect(channelChip.getByText("release-train")).toBeVisible();
-  await expect(input).toHaveValue("deploy ");
-
-  // ArrowLeft at start highlights the active chip; Delete removes it without losing the query.
   await page.keyboard.press("Home");
   await page.keyboard.press("ArrowLeft");
   await expect(field.locator('.app-search-chip[data-search-filter-chip="in"][data-selected="true"]')).toHaveCount(1);
   await page.keyboard.press("Delete");
   await expect(channelChip).toHaveCount(0);
-  await expect(input).toHaveValue("deploy ");
 
-  // Add both channel and sender chips via the inline controls and remove them with ×.
-  await field.getByRole("button", { name: "Filter by channel" }).click();
-  await dialog.getByRole("button", { name: new RegExp(`#${longChannel.name}`, "u") }).click();
-  await expect(channelChip.getByText(longChannel.name)).toBeVisible();
-  await field.getByRole("button", { name: "Filter by sender" }).click();
-  await dialog.getByRole("button", { name: /E2E Tester/u }).click();
+  // Add both channel and sender chips and remove them with ×.
+  const resultsList = dialog.locator(".app-search-panel-results");
+  await filterBar.getByRole("button", { name: "Filter by channel" }).click();
+  await resultsList.getByRole("button", { name: new RegExp(`#${longChannel.name}`, "u") }).click();
+  await filterBar.getByRole("button", { name: "Filter by sender" }).click();
+  await resultsList.getByRole("button", { name: /E2E Tester/u }).click();
   const fromChip = field.locator('.app-search-chip[data-search-filter-chip="from"]');
   await expect(fromChip.getByText("E2E Tester")).toBeVisible();
   await field.getByRole("button", { name: "Remove from E2E Tester" }).click();
   await expect(fromChip).toHaveCount(0);
   await field.getByRole("button", { name: `Remove in #${longChannel.name}` }).click();
   await expect(channelChip).toHaveCount(0);
-  await expect(input).toHaveValue("deploy ");
-  await expect(input).toBeFocused();
+
+  // Close Spotlight: header still untouched.
+  await dialog.getByRole("button", { name: "Close search" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore.y, 0);
 });
 
-test("search is the window's, not the rail's: the top bar opens it in every view", async ({ page }) => {
+test("desktop Ctrl+F inside a Flow opens in-document FlowFind and bridges to sidebar deep search", async ({ page }) => {
+  const channelWithMessages = {
+    ...E2E_CHANNEL,
+    messageCount: 2,
+    lastMessageSequence: 2,
+    historyHeadSequence: 2,
+  };
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [channelWithMessages, RELEASE],
+  });
+  await fixtureJson(page, "channel-general-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: "m-local-1",
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        body: "First deploy check on alpha",
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: "m-local-2",
+        channelId: E2E_CHANNEL.id,
+        sequence: 2,
+        body: "Second deploy check on beta",
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+    ],
+    hasMore: false,
+  });
+  await stubMessageSearch(page);
+  await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("First deploy check on alpha")).toBeVisible();
+
+  const header = page.locator(".app-main .app-panel-header").first();
+  const headerBefore = await initialBox(header);
+
+  // Ctrl+F inside a desktop Flow opens FlowFind (not the global Spotlight modal).
+  await page.keyboard.press("Control+f");
+  const findInput = page.getByTestId("flow-find-input");
+  await expect(findInput).toBeVisible();
+  await expect(findInput).toBeFocused();
+  await expect(page.getByRole("dialog", { name: "Search workspace" })).toHaveCount(0);
+  expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore.y, 0);
+
+  await findInput.fill("deploy");
+  const count = page.getByTestId("flow-find-count");
+  await expect(count).toHaveText("1 of 2");
+  const marked = () => page.evaluate(() => [
+    CSS.highlights.get("page-find")?.size ?? 0,
+    CSS.highlights.get("page-find-current")?.size ?? 0,
+  ]);
+  expect(await marked()).toEqual([1, 1]);
+  await findInput.press("Enter");
+  await expect(count).toHaveText("2 of 2");
+
+  // Bridge to full channel history in left-sidebar deep search without losing the typed query.
+  await page.getByTestId("flow-find-search-older").click();
+  await expect(findInput).toHaveCount(0);
+  const sidebarSearch = page.getByTestId("desktop-search-sidebar");
+  await expect(sidebarSearch).toBeVisible();
+  await expect(sidebarSearch.locator('.app-search-chip[data-search-filter-chip="in"]').getByText(E2E_CHANNEL.name)).toBeVisible();
+  await expect(sidebarSearch.locator("[data-desktop-sidebar-search-input]")).toHaveValue("deploy");
+  await expect(sidebarSearch.getByText("deploy the hub (1)")).toBeVisible();
+});
+
+test("desktop Stage 2 deep search keeps sidebar results open while inspecting hits side-by-side", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
+  await stubMessageSearch(page);
+  await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+  await expect(page.locator(".app-sidebar [data-search-anchor]")).toBeVisible();
+
+  // Open Spotlight, type query, then expand into left sidebar via button / Ctrl+Enter.
+  await page.keyboard.press("Control+Shift+f");
+  const dialog = page.getByRole("dialog", { name: "Search workspace" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.type("deploy");
+  await expect(dialog.getByText("deploy the hub (1)")).toBeVisible();
+  await expect(dialog.getByText("deploy the hub (2)")).toBeVisible();
+  await dialog.getByTestId("search-open-sidebar").click();
+
+  await expect(dialog).toHaveCount(0);
+  const sidebarSearch = page.getByTestId("desktop-search-sidebar");
+  await expect(sidebarSearch).toBeVisible();
+  await expect(sidebarSearch.getByText("deploy the hub (1)")).toBeVisible();
+  await expect(sidebarSearch.getByText("deploy the hub (2)")).toBeVisible();
+
+  // Click hit #2 -> right main column opens release-train while sidebar search stays open!
+  await sidebarSearch.getByText("deploy the hub (2)").click();
+  await expect(page).toHaveURL(new RegExp(`/channels/${RELEASE.name}--${RELEASE.id}#doc:m-2$`, "u"));
+  await expect(sidebarSearch).toBeVisible();
+
+  // Click hit #1 -> switches right column back to general while sidebar search still stays open!
+  await sidebarSearch.getByText("deploy the hub (1)").click();
+  await expect(page).toHaveURL(new RegExp(`/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}#doc:m-1$`, "u"));
+  await expect(sidebarSearch).toBeVisible();
+
+  // Exit deep search restores the normal unified sidebar.
+  await sidebarSearch.getByTestId("desktop-search-sidebar-close").click();
+  await expect(sidebarSearch).toHaveCount(0);
+  await expect(page.locator(".app-sidebar [data-search-anchor]")).toBeVisible();
+});
+
+test("desktop search entry consolidates to the unified sidebar on document views and global top bar on tool views", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await expect(page.locator(".app-rail")).toBeVisible();
   await expect(page.locator(".app-rail").getByRole("button", { name: /Search/u })).toHaveCount(0);
-  for (const path of ["pages", "agents", "settings"]) {
+
+  // Flow view: exactly one global search icon, inside the unified left sidebar header (none in ChannelHeader).
+  const sidebarSearchButton = page.locator(".app-sidebar").getByRole("button", { name: "Search", exact: true });
+  await expect(sidebarSearchButton).toBeVisible();
+  await expect(page.locator(".app-main .app-panel-header").getByRole("button", { name: "Search", exact: true })).toHaveCount(0);
+  await expect(page.locator(".app-global-bar").getByRole("button", { name: "Search", exact: true })).toHaveCount(0);
+
+  // Memory view (with unified sidebar): single global search icon stays in the left sidebar.
+  await page.goto(`/app/${E2E_SPACE.id}/pages`, { waitUntil: "domcontentloaded" });
+  await expect(sidebarSearchButton).toBeVisible();
+  await expect(page.locator(".app-global-bar").getByRole("button", { name: "Search", exact: true })).toHaveCount(0);
+
+  // Split tool views without unified sidebar: bare top-right search icon remains in .app-global-bar.
+  for (const path of ["agents", "settings"]) {
     await page.goto(`/app/${E2E_SPACE.id}/${path}`, { waitUntil: "domcontentloaded" });
     await expect(page.locator(".app-global-bar").getByRole("button", { name: "Search" })).toBeVisible();
   }
-  // A bare magnifier like the conversation header's: no fill, border or shadow, even on hover.
   const icon = page.locator(".app-global-bar").getByRole("button", { name: "Search" });
   await icon.hover();
   expect(await icon.evaluate((node) => {
     const style = getComputedStyle(node);
     return [style.backgroundColor, style.borderWidth, style.boxShadow, node.getBoundingClientRect().width];
   })).toEqual(["rgba(0, 0, 0, 0)", "0px", "none", 32]);
-  await page.getByRole("button", { name: "Search", exact: true }).filter({ visible: true }).click();
+  await icon.click();
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog).toBeVisible();
-  const field = page.locator(".app-search-panel-field");
-  await expect(field.getByRole("button", { name: "Filter by channel" })).toBeVisible();
-  await expect(field.getByRole("button", { name: "Filter by sender" })).toBeVisible();
+  const filterBar = dialog.locator("[data-search-filter-bar]");
+  await expect(filterBar.getByRole("button", { name: "Filter by channel" })).toBeVisible();
+  await expect(filterBar.getByRole("button", { name: "Filter by sender" })).toBeVisible();
 });
 
-test("every result lists in the panel, and Enter opens the one chosen", async ({ page }) => {
+test("every result lists in the Spotlight sheet, IME Enter is ignored, and Enter opens the one chosen", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
   await stubMessageSearch(page);
   await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
-  await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
+  await page.locator(".app-sidebar [data-search-anchor]").filter({ visible: true }).first().click();
   await expect(page.locator("[data-workspace-search-input]")).toBeFocused();
   await page.keyboard.type("deploy");
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
-  // There is no search page: every result is a row of the panel.
   await expect(dialog.getByText("deploy the hub (1)")).toBeVisible();
   await expect(dialog.getByText("deploy the hub (2)")).toBeVisible();
   // The Enter that commits an input method's candidate is not the field's.
@@ -213,7 +351,7 @@ test("a conversation found by name opens and is revealed in the list", async ({ 
   await expect(row).toBeAttached();
   await expect(row).not.toBeInViewport();
 
-  await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
+  await page.locator(".app-sidebar [data-search-anchor]").filter({ visible: true }).first().click();
   await expect(page.locator("[data-workspace-search-input]")).toBeFocused();
   await page.keyboard.type(target.name);
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
@@ -225,50 +363,10 @@ test("a conversation found by name opens and is revealed in the list", async ({ 
   await expect(row).toBeInViewport();
 });
 
-test("conversation actions sit beside its name and borderless search aligns right", async ({ page }) => {
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const header = page.locator(".app-main .app-panel-header").first();
-  const name = header.getByText(E2E_CHANNEL.name, { exact: true });
-  const actions = header.getByRole("button", { name: `Delete #${E2E_CHANNEL.name}…` });
-  const search = header.getByRole("button", { name: "Search", exact: true });
-  await expect(header.getByRole("button", { name: "Copy channel link" })).toHaveCount(0);
-  await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
-  await expect(header.getByTestId("channel-share-button")).toBeVisible();
-  await expect(search).toBeVisible();
-  await expect(page.locator(".app-global-bar")).toHaveCount(0);
-  const [nameBox, actionsBox, searchBox] = await Promise.all([name.boundingBox(), actions.boundingBox(), search.boundingBox()]);
-  expect(actionsBox!.x - (nameBox!.x + nameBox!.width)).toBeLessThanOrEqual(16);
-  expect(searchBox!.x - (actionsBox!.x + actionsBox!.width)).toBeGreaterThan(100);
-  const headerBox = await header.boundingBox();
-  const paddingRight = await header.evaluate((node) => parseFloat(getComputedStyle(node).paddingRight));
-  expect(searchBox!.x + searchBox!.width).toBeCloseTo(headerBox!.x + headerBox!.width - paddingRight, 0);
-  expect(searchBox!.y).toBeCloseTo(actionsBox!.y, 0);
-  expect(await search.evaluate((node) => getComputedStyle(node).borderWidth)).toBe("0px");
-  await search.hover();
-  expect(await search.evaluate((node) => getComputedStyle(node).boxShadow)).toBe("none");
-  await search.click();
-  await expect(page.getByRole("dialog", { name: "Search workspace" })).toBeVisible();
-  await expect(page.locator(".app-search-panel-field").getByText("in #general")).toHaveCount(0);
-});
-
-test("a page's controls end before the search icon", async ({ page }) => {
-  await installPageTreeStubs(page, ["Home"]);
-  await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/pages`, { waitUntil: "domcontentloaded" });
-  await page.locator(".app-sidebar").getByText("Home", { exact: true }).click();
-  const controls = page.getByTestId("page-controls");
-  await expect(controls.getByRole("button", { name: /Share/u })).toBeVisible();
-  const icon = await page.locator(".app-global-bar").getByRole("button", { name: "Search" }).boundingBox();
-  const share = await controls.getByRole("button", { name: /Share/u }).boundingBox();
-  expect(share!.x + share!.width).toBeLessThanOrEqual(icon!.x);
-});
-
-test("nothing scrolls under the window's search: a page scrolls below its controls, a paper below the band", async ({ page }) => {
+test("nothing scrolls under the window's top-right search on tool views", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 760 });
   await installPageTreeStubs(page, ["Home"]);
-  await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/pages`, { waitUntil: "domcontentloaded" });
-  await page.locator(".app-sidebar").getByText("Home", { exact: true }).click();
   const icon = page.locator(".app-global-bar").getByRole("button", { name: "Search" });
-  /** What scrolls in the window and reaches under its search icon. */
   const scrollingUnderIcon = () => icon.evaluate((node) => {
     const box = node.getBoundingClientRect();
     return Array.from(document.querySelectorAll<HTMLElement>(".xmatrix-app *")).filter((element) => {
@@ -277,35 +375,13 @@ test("nothing scrolls under the window's search: a page scrolls below its contro
       return rect.width > 0 && rect.top < box.bottom && rect.bottom > box.top && rect.left < box.right && rect.right > box.left;
     }).map((element) => String(element.className).split(" ")[0]);
   });
-  const controls = page.getByTestId("page-controls");
-  await expect(controls.getByRole("button", { name: /Share/u })).toBeVisible();
-  expect(await scrollingUnderIcon(), "pages").toEqual([]);
-  // The page's controls hold the band; the page starts below them.
-  const band = (await controls.boundingBox())!;
-  const article = (await page.locator(".app-page-article").boundingBox())!;
-  expect(article.y).toBeGreaterThanOrEqual(band.y + band.height);
 
-  for (const path of ["status", "apps", "team", "settings", "profile"]) {
+  for (const path of ["status", "apps", "team", "settings"]) {
     await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/${path}`, { waitUntil: "domcontentloaded" });
     await expect(page.locator(".app-tool-detail-scroll").first(), path).toBeVisible();
     await expect(icon).toBeVisible();
     expect(await scrollingUnderIcon(), path).toEqual([]);
   }
-});
-
-test("a long conversation name keeps its search and actions visible without a details column", async ({ page }) => {
-  await page.setViewportSize({ width: 1100, height: 800 });
-  const channel = { ...E2E_CHANNEL, name: "a-very-long-conversation-name-".repeat(3) + "end" };
-  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
-  const header = page.locator(".app-main .app-panel-header").first();
-  await expect(header).toBeVisible();
-  const search = header.getByRole("button", { name: "Search", exact: true });
-  await expect(search).toBeInViewport();
-  await expect(header.getByTestId("channel-share-button")).toBeInViewport();
-  await expect(header.getByRole("button", { name: "Copy channel link" })).toHaveCount(0);
-  await expect(header.getByRole("button", { name: "Channel details" })).toHaveCount(0);
-  await search.click();
-  await expect(page.getByRole("dialog", { name: "Search workspace" })).toBeVisible();
 });
 
 // Hydration can replace a visible startup element between a visibility check
@@ -321,7 +397,7 @@ async function initialBox(locator: import("@playwright/test").Locator) {
 
 /**
  * Opens search from the visible search control, types a query and waits for
- * the dedicated search space to settle; returns where the control was and the panel.
+ * the mobile search drawer to settle; returns where the control was and the panel.
  */
 async function openSearchFromControl(page: Page) {
   const anchor = page.locator("[data-search-anchor]").filter({ visible: true }).first();
@@ -374,119 +450,6 @@ async function expectSeamlessSearchSurface(
   expect(panelBg).toBe(surfaceBg);
   expect(resultsStyle).toEqual(["0px", "0px", "none"]);
 }
-
-test("search opens an in-flow space matching the content background and pushes content down", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
-  await stubMessageSearch(page);
-  const centre = (b: { x: number; width: number }) => b.x + b.width / 2;
-
-  for (const target of [
-    { path: `channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, content: page.locator(".app-main .app-panel-header").first(), surface: page.locator(".app-message-surface").first() },
-    { path: "pages", content: page.locator(".app-main h1").first(), surface: page.locator(".app-main").first() },
-  ]) {
-    await page.goto(`/app/${E2E_SPACE.id}/${target.path}`, { waitUntil: "domcontentloaded" });
-    await expect(target.content).toBeVisible();
-    const contentBefore = await initialBox(target.content);
-    const reranks = (await fixtureRequests(page, "search-rerank")).length;
-    const { control, panel } = await openSearchFromControl(page);
-    // Closing after the delayed response must work too, rather than passing
-    // only when the click beats the rerank request.
-    await expect.poll(async () => (await fixtureRequests(page, "search-rerank")).length).toBeGreaterThan(reranks);
-    const [panelBox, field, close, contentAfter, glyph, rowIcon, inputBox, rowText] = await Promise.all([
-      panel.boundingBox(),
-      page.locator(".app-search-panel-field").boundingBox(),
-      panel.getByRole("button", { name: "Close search" }).boundingBox(),
-      target.content.boundingBox(),
-      page.locator(".app-search-panel-field > svg").boundingBox(),
-      page.locator(".app-search-panel-row > svg").first().boundingBox(),
-      page.locator("[data-workspace-search-input]").boundingBox(),
-      page.locator(".app-search-panel-row > span").first().boundingBox(),
-    ]);
-    // Input stays in the top bar where the search button was.
-    expect(field!.y + field!.height / 2).toBeCloseTo(control.y + control.height / 2, 0);
-    expect(centre(close!)).toBeCloseTo(centre(control), 0);
-    await expect(page.locator("[data-search-anchor]").filter({ visible: true })).toHaveCount(0);
-    // Transparent in-flow surface matching the content background: zero glass, line, gradient, or shadow.
-    await expectSeamlessSearchSurface(panel, page.locator(".app-search-panel-results"), target.surface);
-    // Leading glyph and input text align with result icons and titles.
-    expect(glyph!.x).toBeCloseTo(rowIcon!.x, 0);
-    expect(inputBox!.x).toBeCloseTo(rowText!.x, 0);
-    // Content below is pushed downward below the search space with whitespace separation.
-    expect(contentAfter!.y).toBeGreaterThanOrEqual(panelBox!.y + panelBox!.height + 16);
-    expect(contentAfter!.y).toBeGreaterThan(contentBefore.y + 80);
-
-    await panel.getByRole("button", { name: "Close search" }).click();
-    await expect(panel).toHaveCount(0);
-    const contentRestored = (await target.content.boundingBox())!;
-    expect(contentRestored.y).toBeCloseTo(contentBefore.y, 0);
-  }
-});
-
-test("desktop search folds the whole drawer, field row included, so the conversation never jumps, and opens its space before fading the options in", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await stubMessageSearch(page);
-  await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
-  const control = page.locator("[data-search-anchor]").filter({ visible: true }).first();
-  await expect(control).toBeVisible();
-  const header = page.locator(".app-main .app-panel-header").first();
-  await expect(header).toBeVisible();
-  const headerBefore = await initialBox(header);
-
-  type Sample = { y: number; drawer: boolean; options: number | null };
-  const sampleFramesAfterClick = (target: import("@playwright/test").Locator, durationMs: number) =>
-    target.evaluate((button, ms) => new Promise<Sample[]>((resolve) => {
-      button.addEventListener("click", () => {
-        const samples: Sample[] = [];
-        const start = performance.now();
-        const tick = () => {
-          const head = document.querySelector<HTMLElement>(".app-main .app-panel-header");
-          const options = document.querySelector<HTMLElement>("[data-workspace-search-drawer] .app-search-panel-results")?.parentElement;
-          if (head) samples.push({
-            y: head.getBoundingClientRect().top,
-            drawer: Boolean(document.querySelector("[data-workspace-search-drawer]")),
-            options: options ? Number(getComputedStyle(options).opacity) : null,
-          });
-          if (performance.now() - start < ms) requestAnimationFrame(tick);
-          else resolve(samples);
-        };
-        tick();
-      }, { capture: true, once: true });
-    }), durationMs);
-  // The frame the drawer mounts or unmounts must not move the header by itself: every pixel of
-  // travel belongs to the fold, never to a field row appearing or vanishing at once.
-  const edgeStep = (samples: Sample[]) => {
-    const edge = samples.findIndex((sample, index) => index > 0 && sample.drawer !== samples[index - 1].drawer);
-    expect(edge).toBeGreaterThan(0);
-    return Math.abs(samples[edge].y - samples[edge - 1].y);
-  };
-
-  const openSampler = sampleFramesAfterClick(control, 900);
-  await control.click();
-  const openSamples = await openSampler;
-  const panel = page.getByRole("dialog", { name: "Search workspace" });
-  await expect(panel).toBeVisible();
-  const headerOpen = (await header.boundingBox())!;
-  expect(headerOpen.y).toBeGreaterThan(headerBefore.y + 80);
-  expect(edgeStep(openSamples)).toBeLessThan(2);
-  expect(openSamples.some((sample) => sample.y > headerBefore.y + 4 && sample.y < headerOpen.y - 4)).toBe(true);
-  // Two beats: the space is mostly open while the options are still invisible, and no option
-  // shows before the space has nearly finished opening.
-  const travel = headerOpen.y - headerBefore.y;
-  expect(openSamples.some((s) => s.y > headerBefore.y + travel * 0.6 && s.options !== null && s.options < 0.05)).toBe(true);
-  const firstVisible = openSamples.find((s) => (s.options ?? 0) > 0.05);
-  expect(firstVisible?.y ?? 0).toBeGreaterThan(headerBefore.y + travel * 0.85);
-
-  const close = panel.getByRole("button", { name: "Close search" });
-  const closeSampler = sampleFramesAfterClick(close, 900);
-  await close.click();
-  const closeSamples = await closeSampler;
-  await expect(panel).toHaveCount(0);
-  expect(edgeStep(closeSamples)).toBeLessThan(2);
-  // Closing fades the options out while the space still stands open, then folds the empty space.
-  expect(closeSamples.some((s) => s.y > headerOpen.y - 2 && s.options !== null && s.options < 0.05)).toBe(true);
-  expect(closeSamples.some((sample) => sample.y > headerBefore.y + 4 && sample.y < headerOpen.y - 4)).toBe(true);
-  expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore.y, 0);
-});
 
 type Box = Awaited<ReturnType<typeof initialBox>>;
 

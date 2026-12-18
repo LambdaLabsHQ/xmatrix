@@ -7,8 +7,10 @@
  * bar's position so the close button lands where the magnifier was.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { isImeKeyDown } from "@/lib/ime-keydown";
 import { cn } from "@/lib/utils";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
@@ -71,6 +73,37 @@ export function searchPanelPlacement(anchor: Pick<DOMRect, "top" | "right" | "wi
   return { top, right, width, maxHeight: fill ? room : Math.min(MAX_HEIGHT, room), row, column, fill };
 }
 
+/**
+ * Placement for floating in-document find slips (PageFind & FlowFind):
+ * always anchored cleanly at the top-right of the 52px top band, respecting
+ * Windows caption clearance rather than chasing the left sidebar search button.
+ */
+export function documentFindPlacement(
+  viewport: { width: number; height: number },
+  maxWidth = 360,
+): { top: number; right: number; width: number; row: number; column: number } {
+  const fill = viewport.width < PHONE_WIDTH;
+  const row = fill ? PHONE_FIELD_ROW : FIELD_ROW;
+  const column = fill ? PHONE_COLUMN_MIN : row / 2;
+  if (fill) {
+    const edge = PHONE_EDGE;
+    return { top: TOP_EDGE, right: edge, width: viewport.width - 2 * edge, row, column };
+  }
+  let rightInset = 16;
+  if (typeof document !== "undefined") {
+    const app = document.querySelector<HTMLElement>(".xmatrix-app");
+    if (app) {
+      const raw = getComputedStyle(app).getPropertyValue("--app-global-search-inset").trim();
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        rightInset = raw.endsWith("rem") ? parsed * 16 : parsed;
+      }
+    }
+  }
+  const width = Math.min(maxWidth, viewport.width - rightInset - EDGE);
+  return { top: TOP_EDGE, right: rightInset, width, row, column };
+}
+
 /** Cap the dedicated results area so the pushed-down content stays visible below it, including above a phone keyboard. */
 function searchResultsMaxHeight(viewport: { width: number; height: number }): number {
   if (viewport.width < 768) return Math.max(120, Math.min(340, Math.round(viewport.height * 0.46) - 60));
@@ -93,28 +126,7 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function SearchPanel({
-  open,
-  title,
-  query,
-  inputRef,
-  placeholder,
-  emptyLabel,
-  activeIndex,
-  resultCount,
-  children,
-  chips,
-  fieldTrailing,
-  scopeBar,
-  onInputKeyDown,
-  onInputMouseDown,
-  onEscape,
-  onQueryChange,
-  onActiveIndexChange,
-  onCancel,
-  onExited,
-  onSubmit,
-}: {
+type BaseSearchSurfaceProps = {
   open: boolean;
   title: string;
   query: string;
@@ -124,25 +136,124 @@ export function SearchPanel({
   activeIndex: number;
   resultCount: number;
   children: React.ReactNode;
-  /** Active filter chips rendered inline inside the input row, directly before the text cursor. */
   chips?: React.ReactNode;
-  /** Optional trailing controls rendered inline inside the input row, before the close button. */
-  fieldTrailing?: React.ReactNode;
-  /** Optional compact filter row rendered below the input on narrow viewports. */
-  scopeBar?: React.ReactNode;
-  /** Extra keyboard handling (e.g. Backspace clearing active scope); return true when handled. */
   onInputKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => boolean;
-  /** Called when the user clicks the search input (e.g. to clear keyboard chip selection). */
   onInputMouseDown?: () => void;
-  /** Override Escape dismissal (e.g. close an inline filter picker before closing the drawer). */
   onEscape?: () => void;
   onQueryChange: (query: string) => void;
   onActiveIndexChange: (index: number) => void;
   onCancel: () => void;
-  /** Called once the closing transition settles and the drawer leaves the DOM. */
   onExited?: () => void;
   onSubmit: () => void;
+};
+
+export function handleSearchFieldKeyDown(
+  event: React.KeyboardEvent<HTMLInputElement>,
+  handlers: Pick<BaseSearchSurfaceProps, "activeIndex" | "resultCount" | "onInputKeyDown" | "onActiveIndexChange" | "onSubmit" | "onEscape" | "onCancel"> & {
+    onExpandToSidebar?: () => void;
+  },
+) {
+  if (isImeKeyDown(event.nativeEvent)) return;
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && handlers.onExpandToSidebar) {
+    event.preventDefault();
+    handlers.onExpandToSidebar();
+    return;
+  }
+  if (handlers.onInputKeyDown?.(event)) return;
+  if (event.key === "ArrowDown" && handlers.resultCount > 0) {
+    event.preventDefault();
+    handlers.onActiveIndexChange((handlers.activeIndex + 1) % handlers.resultCount);
+  } else if (event.key === "ArrowUp" && handlers.resultCount > 0) {
+    event.preventDefault();
+    handlers.onActiveIndexChange(handlers.activeIndex === 0 ? handlers.resultCount - 1 : handlers.activeIndex - 1);
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    handlers.onSubmit();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.nativeEvent.stopImmediatePropagation();
+    (handlers.onEscape ?? handlers.onCancel)();
+  }
+}
+
+function SearchFieldInput({
+  inputRef,
+  query,
+  placeholder,
+  title,
+  hasChips,
+  chipMinWidthClass,
+  activeIndex,
+  resultCount,
+  onInputMouseDown,
+  onQueryChange,
+  onInputKeyDown,
+  onActiveIndexChange,
+  onSubmit,
+  onEscape,
+  onCancel,
+  onExpandToSidebar,
+}: Pick<
+  BaseSearchSurfaceProps,
+  | "inputRef"
+  | "query"
+  | "placeholder"
+  | "title"
+  | "activeIndex"
+  | "resultCount"
+  | "onInputMouseDown"
+  | "onQueryChange"
+  | "onInputKeyDown"
+  | "onActiveIndexChange"
+  | "onSubmit"
+  | "onEscape"
+  | "onCancel"
+> & {
+  hasChips: boolean;
+  chipMinWidthClass: string;
+  onExpandToSidebar?: () => void;
 }) {
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      autoFocus
+      value={query}
+      onMouseDown={onInputMouseDown}
+      onChange={(event) => onQueryChange(event.target.value)}
+      onKeyDown={(event) => handleSearchFieldKeyDown(event, {
+        activeIndex, resultCount, onInputKeyDown, onActiveIndexChange, onSubmit, onEscape, onCancel, onExpandToSidebar,
+      })}
+      data-workspace-search-input=""
+      placeholder={placeholder}
+      aria-label={title}
+      className={cn(
+        "app-search-panel-input placeholder:text-muted-foreground flex-1",
+        hasChips ? chipMinWidthClass : "min-w-0",
+      )}
+    />
+  );
+}
+
+export function SearchPanel(props: BaseSearchSurfaceProps & {
+  /** Optional trailing controls rendered inline inside the input row, before the close button. */
+  fieldTrailing?: React.ReactNode;
+  /** Optional compact filter row rendered below the input on narrow viewports. */
+  scopeBar?: React.ReactNode;
+}) {
+  const {
+    open,
+    title,
+    emptyLabel,
+    resultCount,
+    children,
+    chips,
+    fieldTrailing,
+    scopeBar,
+    onEscape,
+    onCancel,
+    onExited,
+  } = props;
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const shelfRef = useRef<HTMLDivElement | null>(null);
   const [present, setPresent] = useState(open);
@@ -226,14 +337,9 @@ export function SearchPanel({
       ref={drawerRef}
       className={cn(
         "relative z-[var(--z-nav)] shrink-0",
-        // On desktop the field row sits in flow above the conversation header, so the whole drawer
-        // (field row included) folds its height: the header glides by the full drawer and nothing is
-        // left to drop in one frame when it unmounts. A phone's field row takes the top bar's place
-        // instead (its bar space is zeroed while search shows), so only the shelf below folds there.
-        "md:grid md:transition-[grid-template-rows] md:motion-reduce:transition-none",
-        SEARCH_EASE,
-        // Same beats as FOLD_OPEN / FOLD_CLOSE, spelled out so Tailwind sees the md: classes.
-        expanded ? "md:grid-rows-[1fr] md:duration-[320ms] md:delay-0" : "md:grid-rows-[0fr] md:duration-[280ms] md:delay-[160ms]",
+        // Mobile search folds only its results shelf below the top-bar field row;
+        // desktop uses DesktopSearchModal instead of pushing the column down.
+        "md:hidden",
         !open && "pointer-events-none",
       )}
     >
@@ -256,40 +362,7 @@ export function SearchPanel({
         >
           <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
           {chips}
-          <input
-            ref={inputRef}
-            type="text"
-            autoFocus
-            value={query}
-            onMouseDown={onInputMouseDown}
-            onChange={(event) => onQueryChange(event.target.value)}
-            onKeyDown={(event) => {
-              // A composing input method owns Enter, the arrows and Escape.
-              if (isImeKeyDown(event.nativeEvent)) return;
-              if (onInputKeyDown?.(event)) return;
-              if (event.key === "ArrowDown" && resultCount > 0) {
-                event.preventDefault();
-                onActiveIndexChange((activeIndex + 1) % resultCount);
-              } else if (event.key === "ArrowUp" && resultCount > 0) {
-                event.preventDefault();
-                onActiveIndexChange(activeIndex === 0 ? resultCount - 1 : activeIndex - 1);
-              } else if (event.key === "Enter") {
-                event.preventDefault();
-                onSubmit();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                event.nativeEvent.stopImmediatePropagation();
-                (onEscape ?? onCancel)();
-              }
-            }}
-            data-workspace-search-input=""
-            placeholder={placeholder}
-            aria-label={title}
-            className={cn(
-              "app-search-panel-input placeholder:text-muted-foreground flex-1",
-              chips ? "min-w-[4.5rem]" : "min-w-0",
-            )}
-          />
+          <SearchFieldInput {...props} hasChips={Boolean(chips)} chipMinWidthClass="min-w-[4.5rem]" />
           {fieldTrailing}
           <button
             type="button"
@@ -387,7 +460,143 @@ export function SearchResultRow({
         <span className="block truncate text-[13px] max-md:text-[0.9375rem] font-semibold leading-5">{title}</span>
         <span className="block truncate text-[11px] max-md:text-[0.75rem] leading-4 text-muted-foreground">{subtitle}</span>
       </span>
-      {hint && <kbd className="w-4 shrink-0 text-center font-[inherit] text-xs text-muted-foreground">{hint}</kbd>}
+      {hint && <kbd className="shrink-0 font-[inherit] text-[11px] text-muted-foreground">{hint}</kbd>}
     </button>
+  );
+}
+
+/**
+ * Centered desktop Spotlight warm-paper sheet for Space-wide search & quick jump.
+ * Opens instantaneously (~120ms) with zero layout shift to the 52px top band,
+ * sidebar, or active document.
+ */
+export function DesktopSearchModal(props: BaseSearchSurfaceProps & {
+  filterBar?: React.ReactNode;
+  footer?: React.ReactNode;
+  onExpandToSidebar?: () => void;
+}) {
+  const {
+    open,
+    title,
+    emptyLabel,
+    resultCount,
+    children,
+    chips,
+    filterBar,
+    footer,
+    onEscape,
+    onExpandToSidebar,
+    onCancel,
+    onExited,
+  } = props;
+  const [present, setPresent] = useState(open);
+  const [visible, setVisible] = useState(false);
+
+  if (open && !present) setPresent(true);
+
+  useSystemBackDismiss(open, onCancel);
+
+  useLayoutEffect(() => {
+    if (!present) return undefined;
+    const reduced = prefersReducedMotion();
+    if (open) {
+      if (reduced) {
+        setVisible(true);
+        return undefined;
+      }
+      const frame = window.requestAnimationFrame(() => setVisible(true));
+      return () => window.cancelAnimationFrame(frame);
+    }
+    setVisible(false);
+    if (reduced) {
+      setPresent(false);
+      onExited?.();
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setPresent(false);
+      onExited?.();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [open, present, onExited]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || isImeKeyDown(event)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      (onEscape ?? onCancel)();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onCancel, onEscape, open]);
+
+  if (!present || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      className={cn(
+        "xmatrix-app bg-transparent! p-0! [-webkit-app-region:no-drag] fixed inset-0 z-[var(--z-popover)] hidden md:block",
+        !open && "pointer-events-none",
+      )}
+    >
+      <div
+        aria-hidden="true"
+        data-testid="desktop-search-backdrop"
+        onMouseDown={onCancel}
+        className="fixed inset-0 bg-transparent"
+      />
+      <div className="pointer-events-none relative z-10 flex h-full w-full items-start justify-center px-4 pt-[min(14vh,112px)]">
+      <PaperPopover
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-workspace-search-modal=""
+        className={cn(
+          "app-search-panel pointer-events-auto flex w-[min(640px,100%)] flex-col overflow-hidden rounded-[12px] text-foreground [box-shadow:none] transition-[opacity,transform] duration-[120ms] ease-out motion-reduce:transition-none",
+          visible ? "translate-y-0 scale-100 opacity-100" : "-translate-y-1 scale-[0.99] opacity-0",
+        )}
+      >
+        <div className="app-search-panel-field flex h-[52px] shrink-0 items-center gap-2 px-4">
+          <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
+          {chips}
+          <SearchFieldInput {...props} hasChips={Boolean(chips)} chipMinWidthClass="min-w-[5rem]" onExpandToSidebar={onExpandToSidebar} />
+          <button
+            type="button"
+            aria-label="Close search"
+            title="Close (Esc)"
+            onClick={onCancel}
+            className="app-search-panel-close flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[oklch(0.42_0.012_238/0.07)] hover:text-foreground"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+        {filterBar && (
+          <div
+            data-search-filter-bar=""
+            className="flex flex-wrap items-center justify-between gap-2 border-t border-[oklch(0.42_0.012_238/0.08)] px-4 py-2"
+          >
+            {filterBar}
+          </div>
+        )}
+        <div
+          className="app-search-panel-results max-h-[min(56vh,440px)] overflow-y-auto overscroll-contain px-2 py-1.5"
+        >
+          {resultCount === 0 ? (
+            <div className="app-search-panel-empty px-2.5 py-6 text-center text-[13px] leading-5 text-muted-foreground">
+              {emptyLabel}
+            </div>
+          ) : children}
+        </div>
+        {footer && (
+          <div className="flex items-center justify-between gap-3 border-t border-[oklch(0.42_0.012_238/0.08)] px-4 py-2 text-[11px] text-muted-foreground">
+            {footer}
+          </div>
+        )}
+      </PaperPopover>
+      </div>
+    </div>,
+    document.body,
   );
 }

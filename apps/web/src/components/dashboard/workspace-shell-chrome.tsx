@@ -463,15 +463,18 @@ export function GlobalSearchBar({
   onOpenSearch,
   spaceId,
   showVoice = false,
+  showSearch = true,
 }: {
   searching: boolean;
   onOpenSearch: () => void;
   spaceId?: string | null;
   showVoice?: boolean;
+  showSearch?: boolean;
 }) {
-  const shortcut = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘F" : "Ctrl+F";
+  const shortcut = typeof navigator !== "undefined" && /Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
   const barRef = useRef<HTMLDivElement | null>(null);
   useGlobalSearchClearance(barRef);
+  if (!showSearch && !(showVoice && spaceId && !searching)) return null;
   return (
     <div ref={barRef} className="app-global-bar hidden items-center gap-1 md:flex">
       {showVoice && spaceId && !searching && (
@@ -479,19 +482,21 @@ export function GlobalSearchBar({
           <CodexVoiceControl spaceId={spaceId} />
         </div>
       )}
-      <button
-        type="button"
-        title={`Search (${shortcut})`}
-        aria-label="Search"
-        onClick={onOpenSearch}
-        data-search-anchor=""
-        className={cn(
-          "app-global-search flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
-          searching && "invisible"
-        )}
-      >
-        <SearchGlyph className="size-4" />
-      </button>
+      {showSearch && (
+        <button
+          type="button"
+          title={`Search (${shortcut})`}
+          aria-label="Search"
+          onClick={onOpenSearch}
+          data-search-anchor=""
+          className={cn(
+            "app-global-search flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
+            searching && "invisible"
+          )}
+        >
+          <SearchGlyph className="size-4" />
+        </button>
+      )}
     </div>
   );
 }
@@ -1509,7 +1514,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   onOpenHistory,
   shareOpen = false,
   onToggleShare,
-  onOpenSearch,
+  onOpenSearch: _onOpenSearch,
   showVoice = true,
   showNavHistory = true,
   onRunSpaceDream,
@@ -1529,7 +1534,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   onOpenHistory?: () => void;
   shareOpen?: boolean;
   onToggleShare?: (anchor: HTMLElement) => void;
-  onOpenSearch: () => void;
+  onOpenSearch?: () => void;
   /** Mount the live Codex Voice button here (desktop); disabled on mobile where TopWorkspaceBar owns it. */
   showVoice?: boolean;
   /** Mount desktop Back/Forward viewing-stack controls before the title (hidden when docked beside a page). */
@@ -1690,18 +1695,6 @@ export const ChannelHeader = memo(function ChannelHeader({
             </button>
           )}
           {actions}
-          {channel && (
-            <button
-              type="button"
-              title="Search (⌘F / Ctrl+F)"
-              aria-label="Search"
-              onClick={onOpenSearch}
-              data-search-anchor=""
-              className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
-            >
-              <SearchGlyph className="size-4" />
-            </button>
-          )}
         </>
       }
     />

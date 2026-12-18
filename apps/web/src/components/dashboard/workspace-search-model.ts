@@ -11,6 +11,8 @@ export type SearchAuthor =
   | { kind: "user"; userId: string; label: string }
   | { kind: "agent"; name: string; label: string };
 
+export type SearchResultScope = "all" | "flow" | "memory";
+
 export type SearchFilters = {
   /** Only this conversation and its threads. */
   channel?: { id: string; label: string };
@@ -18,6 +20,10 @@ export type SearchFilters = {
 };
 
 export type SearchRequest = SearchFilters & { text: string };
+
+export type RecentSearchVisit =
+  | { kind: "channel"; id: string }
+  | { kind: "page"; id: string };
 
 export function searchHasFilters(filters: SearchFilters): boolean {
   return Boolean(filters.channel || filters.from);
@@ -96,6 +102,70 @@ export function rememberRecentSearch(scope: UserSpaceLocalScope, request: Search
   const next = [key, ...readRecentSearches(scope).map(searchRequestKey).filter((item) => item !== key)]
     .slice(0, RECENT_SEARCHES_LIMIT);
   recentSearches.write(scope, next);
+}
+
+const RECENT_VISITS_LIMIT = 6;
+const recentSearchVisits = userSpaceLocalState<string[]>("recent-search-visits", (stored) =>
+  Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string")
+    .slice(0, RECENT_VISITS_LIMIT) : undefined);
+
+function parseRecentVisit(raw: string): RecentSearchVisit | null {
+  const colon = raw.indexOf(":");
+  if (colon <= 0) return null;
+  const kind = raw.slice(0, colon);
+  const id = raw.slice(colon + 1).trim();
+  if (!id) return null;
+  if (kind === "channel") return { kind, id };
+  if (kind === "page") return { kind, id };
+  return null;
+}
+
+function serializeRecentVisit(visit: RecentSearchVisit): string {
+  return `${visit.kind}:${visit.id}`;
+}
+
+/** Recently opened Flows and Memories in this Space, newest first. Kept per user on this device. */
+export function readRecentSearchVisits(scope: UserSpaceLocalScope): RecentSearchVisit[] {
+  return (recentSearchVisits.read(scope) ?? [])
+    .map(parseRecentVisit)
+    .filter((item): item is RecentSearchVisit => item !== null);
+}
+
+export function rememberRecentSearchVisit(scope: UserSpaceLocalScope, visit: RecentSearchVisit): void {
+  if (!visit.id.trim()) return;
+  const key = serializeRecentVisit(visit);
+  const next = [key, ...readRecentSearchVisits(scope).map(serializeRecentVisit).filter((item) => item !== key)]
+    .slice(0, RECENT_VISITS_LIMIT);
+  recentSearchVisits.write(scope, next);
+}
+
+export function isMacLikePlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iP(hone|ad)/u.test(navigator.platform);
+}
+
+export function desktopSearchShortcutLabel(): string {
+  return isMacLikePlatform() ? "⌘⇧F" : "Ctrl+Shift+F";
+}
+
+export function desktopFindShortcutLabel(): string {
+  return isMacLikePlatform() ? "⌘F" : "Ctrl+F";
+}
+
+export function desktopExpandSearchShortcutLabel(): string {
+  return isMacLikePlatform() ? "⌘↵" : "Ctrl+↵";
+}
+
+/** True when the reader currently has non-empty selected text (so ⌘K / Ctrl+K never steals editor link-insert). */
+export function hasActiveTextSelection(): boolean {
+  if (typeof document === "undefined" || typeof window === "undefined") return false;
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    if (typeof active.selectionStart === "number" && typeof active.selectionEnd === "number") {
+      return active.selectionStart !== active.selectionEnd;
+    }
+  }
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
 }
 
 /**
