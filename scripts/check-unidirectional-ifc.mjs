@@ -81,12 +81,12 @@ const PURE_METHOD_ALLOWLIST = new Set([
 
 // --- IFC Capability & Downstream Type Seeds ---
 
-const DOWNSTREAM_TYPE_RE = /\b(?:ReadOnlyProjection|DownstreamRead|DownstreamProjection|HistorySnapshot|WarmupMessage|WarmupPage|StreamPreview|BlockStreamEntry|EphemeralRemoteEditDraft|PersistenceAck|RuntimeMetadata|RuntimeProjection|IndexedDBCache|CompletionMenuState|ReadOnlyEditorProjection)\b/u;
+export const DOWNSTREAM_TYPE_RE = /\b(?:ReadOnlyProjection|DownstreamRead|DownstreamProjection|HistorySnapshot|WarmupMessage|WarmupPage|StreamPreview|BlockStreamEntry|EphemeralRemoteEditDraft|PersistenceAck|RuntimeMetadata|RuntimeProjection|IndexedDBCache|CompletionMenuState|ReadOnlyEditorProjection)\b/u;
 const DOWNSTREAM_LEVEL_RE = /__ifcLevel["']?\s*:\s*["']L[01]["']/u;
 
-const WRITE_CAPABILITY_TYPE_RE = /\b(?:EditorView|WriteCapability|BodyWritePort|AuthorityWritePort)\b/u;
-const PROSEMIRROR_TX_TYPE_RE = /\b(?:Transaction|Transform)\b/u;
-const YJS_DOC_TYPE_RE = /\b(?:XmlFragment|XmlText|YText|YXmlFragment)\b/u;
+export const WRITE_CAPABILITY_TYPE_RE = /\b(?:EditorView|WriteCapability|BodyWritePort|AuthorityWritePort)\b/u;
+export const PROSEMIRROR_TX_TYPE_RE = /\b(?:Transaction|Transform)\b/u;
+export const YJS_DOC_TYPE_RE = /\b(?:XmlFragment|XmlText|YText|YXmlFragment)\b/u;
 
 // ProseMirror Transaction-only mutation methods (MUST have Transaction/Transform receiver type — NOT String.prototype.replace!)
 const PROSEMIRROR_TX_METHODS = new Set([
@@ -94,13 +94,13 @@ const PROSEMIRROR_TX_METHODS = new Set([
 ]);
 
 // Domain authority/body write port methods (always write capabilities regardless of receiver name)
-const DOMAIN_WRITE_METHODS = new Set([
+export const DOMAIN_WRITE_METHODS = new Set([
   "commitBlock", "editMessage", "updateMessageBody",
   "patchMessage", "applyExternalDraft", "submitBodyWrite", "writeBody",
   "setBody", "replaceBody", "writeShardFragment", "applyUpdate",
 ]);
 
-const WRITE_CAPABILITY_FUNCTIONS = new Set([
+export const WRITE_CAPABILITY_FUNCTIONS = new Set([
   "writeShardFragment", "commitBlock", "editMessage", "updateMessageBody",
   "patchMessage", "applyExternalDraft", "submitBodyWrite", "writeBody",
   "setBody", "replaceBody", "applyUpdate", "applyExternalDraftRef",
@@ -108,10 +108,21 @@ const WRITE_CAPABILITY_FUNCTIONS = new Set([
 
 // Unidirectional monotonic stream-projection hooks whose subscription/input MUST NOT
 // be conditionally gated or severed by local UI edit/click state (e.g. `!liveEditActive ? id : undefined`).
-const UNCONDITIONAL_STREAM_PROJECTION_HOOKS = new Set([
+export const UNCONDITIONAL_STREAM_PROJECTION_HOOKS = new Set([
   "useBlockStreamEntry",
   "useBlockLocalCommit",
   "useSmoothStreamState",
+]);
+
+export const EDITOR_HUB_BOUNDARY_BASENAMES = new Set([
+  "use-flow-selection-delete.ts",
+  "use-channel-block-yjs-pool.ts",
+  "channel-block-do-host.ts",
+  "channel-block-session.ts",
+  "channel-open-bundle-cache.ts",
+  "use-workspace-shell-tail-cache.ts",
+  "workspace-admin-views.tsx",
+  "channel-document-adapter.ts",
 ]);
 
 // --- Shared AST / Symbol Helpers ---
@@ -236,7 +247,7 @@ function isSymbolFromPurePackage(sym) {
 // 1. Default-Deny Transitive Purity & Deep Immutability Checker
 // ============================================================================
 
-export function analyzePurity(program, targetFilePaths) {
+export function analyzePurity(program, targetFilePaths, depsCollector) {
   const checker = program.getTypeChecker();
   const targetSet = new Set(targetFilePaths.map((p) => path.resolve(p)));
   const violations = [];
@@ -284,6 +295,10 @@ export function analyzePurity(program, targetFilePaths) {
         }
       }
     }
+  }
+
+  if (depsCollector) {
+    for (const file of reachablePurityFiles) depsCollector.add(file);
   }
 
   for (const sf of program.getSourceFiles()) {
@@ -642,7 +657,7 @@ function mightBeStaticWriteCap(node, depth = 0) {
   return false;
 }
 
-export function analyzeUnidirectionalIfc(program, targetFilePaths) {
+export function analyzeUnidirectionalIfc(program, targetFilePaths, depsCollector, importRootsCollector) {
   const checker = program.getTypeChecker();
   const targetSet = new Set(targetFilePaths.map((p) => path.resolve(p)));
   const allSourceFiles = program
@@ -1015,10 +1030,20 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
 
   const STATIC_WRITE_CAP_TEXT_RE = /\b(?:commitBlock|editMessage|updateMessageBody|patchMessage|applyExternalDraft|applyExternalDraftRef|submitBodyWrite|writeBody|setBody|replaceBody|writeShardFragment|applyUpdate|dispatch|insertText|replaceWith|replace|replaceRange|replaceRangeWith|deleteRange|delete|insert)\b/u;
 
+  const staticWriteCapTextCache = new WeakMap();
+  function fileHasStaticWriteCapText(sf) {
+    if (!sf) return false;
+    if (staticWriteCapTextCache.has(sf)) return staticWriteCapTextCache.get(sf);
+    const has = STATIC_WRITE_CAP_TEXT_RE.test(sf.text);
+    staticWriteCapTextCache.set(sf, has);
+    return has;
+  }
+
   function summarizeSourceFile(sf) {
     if (!sf || summarizedFiles.has(sf)) return;
     summarizedFiles.add(sf);
-    const hasStaticWriteCapText = STATIC_WRITE_CAP_TEXT_RE.test(sf.text);
+    if (depsCollector) depsCollector.add(sf.fileName);
+    const hasStaticWriteCapText = fileHasStaticWriteCapText(sf);
     function scanFn(node) {
       if (
         ts.isFunctionDeclaration(node)
@@ -1208,21 +1233,27 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
         const recvTaint = exprTaint(node.expression.expression);
         if (recvTaint) return recvTaint;
       }
+      let taintedArgIndices = null;
+      if (node.arguments.length > 0) {
+        for (let idx = 0; idx < node.arguments.length; idx += 1) {
+          const at = exprTaint(node.arguments[idx]);
+          if (at) {
+            if (!taintedArgIndices) taintedArgIndices = [];
+            taintedArgIndices.push([idx, at]);
+          }
+        }
+      }
       for (const calleeFn of resolveCalleeFunctions(node.expression)) {
-        if (node.arguments.length > 0) {
+        if (taintedArgIndices) {
           const calleeSf = calleeFn.getSourceFile?.();
           if (calleeSf && !calleeSf.isDeclarationFile && targetSet.has(path.resolve(calleeSf.fileName))) {
             summarizeSourceFile(calleeSf);
           }
-        }
-        // Context-sensitive return taint: only propagate if an arg at THIS call site flows to return
-        const retParams = fnParamFlowsToReturn.get(calleeFn);
-        if (retParams) {
-          for (const idx of retParams) {
-            const arg = node.arguments[idx];
-            if (arg) {
-              const at = exprTaint(arg);
-              if (at) return at;
+          // Context-sensitive return taint: only propagate if an arg at THIS call site flows to return
+          const retParams = fnParamFlowsToReturn.get(calleeFn);
+          if (retParams) {
+            for (const [idx, at] of taintedArgIndices) {
+              if (retParams.has(idx)) return at;
             }
           }
         }
@@ -1341,6 +1372,7 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
     if (!sf || activeFileSet.has(sf)) return false;
     activeFileSet.add(sf);
     activeSourceFiles.push(sf);
+    if (importRootsCollector) importRootsCollector.add(sf.fileName);
     summarizeSourceFile(sf);
     seedSourceFile(sf);
     return true;
@@ -1431,6 +1463,8 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
       const queue = [...seedFileNames];
       while (queue.length > 0) {
         const cur = queue.pop();
+        if (depsCollector) depsCollector.add(cur);
+        if (importRootsCollector) importRootsCollector.add(cur);
         const targetSf = targetSfByFileName.get(cur);
         if (targetSf) activateSourceFile(targetSf);
         const curSf = program.getSourceFile(cur);
@@ -1657,7 +1691,12 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
           const calleeFns = resolveCalleeFunctions(node.expression);
           for (const calleeFn of calleeFns) {
             const calleeSf = calleeFn.getSourceFile?.();
-            if (calleeSf && !calleeSf.isDeclarationFile && targetSet.has(path.resolve(calleeSf.fileName))) {
+            if (
+              calleeSf
+              && !calleeSf.isDeclarationFile
+              && fileHasStaticWriteCapText(calleeSf)
+              && targetSet.has(path.resolve(calleeSf.fileName))
+            ) {
               summarizeSourceFile(calleeSf);
             }
             if (enclosingFn && !fnInvokesWriteCap.has(enclosingFn) && fnInvokesWriteCap.has(calleeFn)) {
@@ -1881,10 +1920,17 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
   // aliased write capabilities, bracket calls, downstream-selected callbacks passed to helpers,
   // and fail-closed non-convergence!)
   frozenExprTaintCache = new WeakMap();
+  const portDepsCollector = (depsCollector || importRootsCollector) ? new Set() : null;
   const violations = [
-    ...checkHistoryBookPorts(program),
-    ...checkStreamStorePorts(program),
+    ...checkHistoryBookPorts(program, portDepsCollector),
+    ...checkStreamStorePorts(program, portDepsCollector),
   ];
+  if (portDepsCollector) {
+    for (const file of portDepsCollector) {
+      if (depsCollector) depsCollector.add(file);
+      if (importRootsCollector) importRootsCollector.add(file);
+    }
+  }
   const seenKey = new Set();
 
   if (changed) {
@@ -1944,7 +1990,12 @@ export function analyzeUnidirectionalIfc(program, targetFilePaths) {
         const calleeFns = resolveCalleeFunctions(node.expression);
         for (const fn of calleeFns) {
           const fnSf = fn.getSourceFile?.();
-          if (fnSf && !fnSf.isDeclarationFile && targetSet.has(path.resolve(fnSf.fileName))) {
+          if (
+            fnSf
+            && !fnSf.isDeclarationFile
+            && fileHasStaticWriteCapText(fnSf)
+            && targetSet.has(path.resolve(fnSf.fileName))
+          ) {
             summarizeSourceFile(fnSf);
           }
         }
@@ -2764,7 +2815,7 @@ function walkTsFiles(dir, out) {
   }
 }
 
-function runRepoCheck() {
+export function runRepoCheck({ depsOutPath = null } = {}) {
   const scanDirs = [
     path.join(rootDir, "apps/web/src/components/dashboard"),
     path.join(rootDir, "apps/web/src/components/document"),
@@ -2816,8 +2867,26 @@ function runRepoCheck() {
   const hubAstProgram = {
     getSourceFile: (filePath) => hubBoundarySourceFiles.get(filePath),
   };
-  const purityViolations = analyzePurity(program, pureFiles);
-  const ifcViolations = analyzeUnidirectionalIfc(program, productionFiles);
+  const depsCollector = depsOutPath ? new Set() : null;
+  const importRootsCollector = depsOutPath ? new Set() : null;
+  if (depsCollector && importRootsCollector) {
+    for (const file of productionFiles) {
+      if (EDITOR_HUB_BOUNDARY_BASENAMES.has(path.basename(file))) depsCollector.add(file);
+    }
+    for (const file of [
+      path.join(rootDir, "apps/web/src/components/dashboard/channel-history-book.ts"),
+      path.join(rootDir, "apps/web/src/components/dashboard/channel-block-stream-store.ts"),
+      path.join(rootDir, "apps/web/src/components/dashboard/channel-history-input.ts"),
+      path.join(rootDir, "apps/web/src/lib/relay-v2/product-tail-cache.ts"),
+    ]) {
+      if (fs.existsSync(file)) {
+        depsCollector.add(file);
+        importRootsCollector.add(file);
+      }
+    }
+  }
+  const purityViolations = analyzePurity(program, pureFiles, depsCollector);
+  const ifcViolations = analyzeUnidirectionalIfc(program, productionFiles, depsCollector, importRootsCollector);
   const webBoundaryViolations = analyzeUnidirectionalEditorHubBoundaries(program, productionFiles);
   const hubBoundaryViolations = analyzeUnidirectionalEditorHubBoundaries(hubAstProgram, hubBoundaryFiles);
   const all = [...purityViolations, ...ifcViolations, ...webBoundaryViolations, ...hubBoundaryViolations];
@@ -2830,11 +2899,25 @@ function runRepoCheck() {
     process.exit(1);
   }
 
+  if (depsOutPath && depsCollector && importRootsCollector) {
+    const normalizeRelList = (set) => [...new Set(
+      [...set]
+        .map((file) => path.relative(rootDir, path.resolve(file)).replaceAll("\\", "/"))
+        .filter((rel) => !rel.startsWith("..") && !rel.includes("node_modules/")),
+    )].sort();
+    const watchedFiles = normalizeRelList(depsCollector);
+    const importRoots = normalizeRelList(importRootsCollector);
+    fs.mkdirSync(path.dirname(depsOutPath), { recursive: true });
+    fs.writeFileSync(depsOutPath, `${JSON.stringify({ watchedFiles, importRoots }, null, 2)}\n`);
+  }
+
   console.log(
     `OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production Web dashboard/document/pages module(s) + ${hubBoundaryFiles.length} Hub boundary module(s) scanned).`,
   );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runRepoCheck();
+  const depsIdx = process.argv.indexOf("--deps-out");
+  const depsOutPath = depsIdx >= 0 && depsIdx + 1 < process.argv.length ? process.argv[depsIdx + 1] : null;
+  runRepoCheck({ depsOutPath });
 }
