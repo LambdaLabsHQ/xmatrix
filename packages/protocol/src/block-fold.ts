@@ -13,6 +13,7 @@
  *   `ResolvedBlockFold` shape so clients render one unified disclosure shell.
  */
 import { unwrapMarkdownLinks } from "./conversation-name.js";
+import { plainRecord } from "./plain-record.js";
 import { parseSupersededBlock } from "./superseded-block.js";
 
 /** Reserved metadata key storing a block's shared default fold declaration. */
@@ -34,6 +35,7 @@ export const BLOCK_FOLD_KINDS = [
   "process",
   "superseded",
   "context",
+  "voice",
 ] as const;
 
 export type BlockFoldKind = (typeof BLOCK_FOLD_KINDS)[number];
@@ -57,12 +59,7 @@ const BLOCK_FOLD_BY_MAX_CHARS = 80;
 const BLOCK_FOLD_CONTROL_CHARS = /\p{Cc}/gu;
 const VALID_FOLD_KINDS = new Set<string>(BLOCK_FOLD_KINDS);
 
-function plainRecord(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  return value as Record<string, unknown>;
-}
-
-function sanitizeSingleLine(value: unknown, maxChars: number): string | undefined {
+export function sanitizeSingleLine(value: unknown, maxChars: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const cleaned = value.replace(BLOCK_FOLD_CONTROL_CHARS, " ").replace(/\s+/gu, " ").trim();
   if (!cleaned) return undefined;
