@@ -1,8 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  MAX_FOLD_EXPANDED_HISTORY_LIMIT, selectFoldAwareHistoryWindow,
-  type ChannelMessage, type ChannelSnapshot,
-} from "@xmatrix/protocol";
+import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { warmupDispatchCount } from "@xmatrix/core-mbt";
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 import {
@@ -20,6 +17,7 @@ import {
   applyChannelOpenBundleToCaches,
   hasVerifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
+  needsMoreOpeningRows,
   seedEmptyConversationMemory,
   seedBundledPageEdits,
   seedBundledPageSummaries,
@@ -44,17 +42,6 @@ import { useStableCallback } from "./workspace-shell-helpers";
 
 const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 16;
 const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
-
-// The batch budget can cut a connector stretch after 25 raw messages but
-// before it has 25 visible blocks. Count the entire held slice in one pass.
-// At the single-read scan cap, another /open would return the same window.
-function needsMoreOpeningRows(messages: readonly ChannelMessage[]): boolean {
-  if (messages.length < WARMUP_TAIL_HISTORY_LIMIT) return true;
-  if (messages.length >= MAX_FOLD_EXPANDED_HISTORY_LIMIT) return false;
-  return selectFoldAwareHistoryWindow(messages, {
-    targetVisibleBlocks: WARMUP_TAIL_HISTORY_LIMIT, minRawRows: messages.length,
-  }).visibleBlocks < WARMUP_TAIL_HISTORY_LIMIT;
-}
 
 /** Read recent tails in catalog order. Sidebar and search can supply
  * newly visible older Channels through warmChannels. */
