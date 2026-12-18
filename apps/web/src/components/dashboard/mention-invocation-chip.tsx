@@ -1080,7 +1080,7 @@ export function MentionSummonPending({
       {starting && (
         <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
           <span aria-hidden="true" className="opacity-40">·</span>
-          <span className="app-intent-reading-label text-[var(--invocation-ink,var(--invocation-color))]">Starting</span>
+          <span className="app-intent-reading-label font-semibold text-[var(--invocation-ink,var(--invocation-color))]">Starting</span>
         </span>
       )}
     </span>
@@ -1476,8 +1476,8 @@ export function InvocationChip({
             aria-hidden="true"
             className={
               view.animate
-                ? "size-[0.86em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none"
-                : "size-[0.86em]"
+                ? "size-[0.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none"
+                : "size-[0.9em]"
             }
           />
           {liveStage ? (

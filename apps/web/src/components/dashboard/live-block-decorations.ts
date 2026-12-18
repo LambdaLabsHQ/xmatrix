@@ -159,13 +159,9 @@ export function buildLiveBlockInvocationDecorations(
           const { segment } = span;
           if (segment.presentationRef === "launch.v1" && segment.boundOrdinal === undefined
             && !segment.launch && !segment.rejection && !segment.reused) {
-            // Reserve the stage width left-aligned so the separator hugs the
-            // address with no empty gap while following IME prose stays still.
-            element.classList.add(
-              "[[data-live-block-focused]_&_.app-mention-invocation-status]:min-w-[7.25em]",
-              "[[data-live-block-focused]_&_.app-mention-invocation-status]:justify-start",
-              "[[data-live-block-focused]_&_.app-summon-fill]:hidden",
-            );
+            // Defer auto-filled choices until blur while keeping the chip width
+            // snug to its active stage text with no trailing blank reservation.
+            element.classList.add("[[data-live-block-focused]_&_.app-summon-fill]:hidden");
           }
           // Opening/clicking the invocation popover leaves the editor's selection
           // outside the raw mention span so ProseMirror does not collapse the chip.

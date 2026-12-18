@@ -654,7 +654,11 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
         conditionInsetTop: condRect ? Number((condRect.top - chipRect.top).toFixed(2)) : null,
         conditionInsetBottom: condRect ? Number((chipRect.bottom - condRect.bottom).toFixed(2)) : null,
         paragraph: font(el.closest("p")!),
-        runs: Array.from(el.querySelectorAll(".app-mention-chip-label, .app-summon-condition, .app-summon-condition-key, .app-mention-invocation-status span"), font),
+        runs: Array.from(el.querySelectorAll(".app-mention-chip-label, .app-summon-condition, .app-summon-condition-key"), font),
+        status: el.querySelector(".app-mention-invocation-status") ? font(el.querySelector(".app-mention-invocation-status")!) : null,
+        statusStep: el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")
+          ? font(el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")!)
+          : null,
         borderTopLeftRadius: cs.borderTopLeftRadius,
       };
     });
@@ -669,6 +673,14 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
       expect(style.conditionInsetBottom).toBeGreaterThanOrEqual(1);
     }
     for (const run of style.runs) expect(run).toEqual(style.paragraph);
+    if (style.status) {
+      expect(style.status.fontFamily).toBe(style.paragraph.fontFamily);
+      expect(Math.abs(parseFloat(style.status.fontSize) - parseFloat(style.paragraph.fontSize) * 0.82)).toBeLessThanOrEqual(0.2);
+      expect(style.status.fontWeight).toBe("500");
+    }
+    if (style.statusStep) {
+      expect(style.statusStep.fontWeight).toBe("650");
+    }
     expect(style.borderTopLeftRadius).toBe("6px");
   }
 });
@@ -1379,6 +1391,26 @@ for (const spaced of [false, true]) test(`typing after a summon ${spaced ? "with
   await expect(chip).toContainText("Starting");
   await expect(tailEditor).toHaveAttribute("data-live-block-id", committedId);
   await page.evaluate(() => document.fonts.ready);
+  const startingSlack = await chip.evaluate((el) => {
+    const status = el.querySelector(".app-mention-invocation-status")!;
+    const statusRect = status.getBoundingClientRect();
+    const firstRect = status.firstElementChild!.getBoundingClientRect();
+    const lastRect = status.lastElementChild!.getBoundingClientRect();
+    const chipRect = el.getBoundingClientRect();
+    const chipPaddingRight = parseFloat(getComputedStyle(el).paddingRight);
+    const labelWeight = getComputedStyle(el.querySelector(".app-intent-reading-label")!).fontWeight;
+    return {
+      minWidth: getComputedStyle(status).minWidth,
+      innerSlackPx: Number((statusRect.width - (lastRect.right - firstRect.left)).toFixed(2)),
+      trailingPadDiffPx: Number(((chipRect.right - statusRect.right) - chipPaddingRight).toFixed(2)),
+      labelWeight,
+    };
+  });
+  expect(parseFloat(startingSlack.minWidth) || 0).toBe(0);
+  expect(startingSlack.innerSlackPx).toBeLessThanOrEqual(2);
+  expect(Math.abs(startingSlack.trailingPadDiffPx)).toBeLessThanOrEqual(2);
+  expect(startingSlack.labelWeight).toBe("600");
+  const widget = await tailEditor.locator("[data-live-invocation-widget]").elementHandle();
   const pending = await chip.elementHandle();
   const client = await page.context().newCDPSession(page);
   if (spaced) await page.keyboard.press("Space");
@@ -1412,20 +1444,19 @@ for (const spaced of [false, true]) test(`typing after a summon ${spaced ? "with
     const status = el.querySelector(".app-mention-invocation-status")!;
     const dotRect = status.firstElementChild!.getBoundingClientRect();
     return {
-      justifyContent: getComputedStyle(status).justifyContent,
       gapPx: Number((dotRect.left - labelRect.right).toFixed(2)),
     };
   });
-  expect(statusLayout.justifyContent).toBe("flex-start");
   expect(statusLayout.gapPx).toBeGreaterThanOrEqual(3);
   expect(statusLayout.gapPx).toBeLessThanOrEqual(10);
   await expect(chip).toHaveAccessibleName(/machine:build-idle/);
   await compose("nihao");
-  expect(await proseStart()).toEqual(origin);
+  expect((await proseStart())[1]).toBe(origin[1]);
+  expect(await widget!.evaluate(node => node.isConnected)).toBe(true);
   await fixtureJson(page, "started", pattern, { launches: [started] });
   await push();
   await expect(chip).toContainText("Started");
-  expect(await proseStart()).toEqual(origin);
+  expect((await proseStart())[1]).toBe(origin[1]);
 
   // Keep the refresh open so even a one-frame regression to Starting is observable.
   await fixtureRule(page, { id: "saving-prose", pattern, responder: { kind: "deferred", json: { launches: [started] } } });
