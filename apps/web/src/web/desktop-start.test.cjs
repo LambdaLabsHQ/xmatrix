@@ -45,7 +45,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   process.env.NEXT_PUBLIC_SITE_URL = "https://xmatrix.page";
   delete process.env.NEXT_PUBLIC_XMATRIX_MOCK_AUTH_TOKEN;
 
-  const storage = new Map([["xmatrix:working-space:user-42", "space-lambda"]]);
+  const storage = new Map([["xmatrix:working-space:user-42", "space-acme"]]);
   const localStorageMock = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => { storage.set(k, String(v)); },
@@ -55,14 +55,14 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   };
 
   const calls = [];
-  const channelId = "85cfcf5b-312f-94b1-60b1-f9c5cb923a71";
+  const channelId = "11111111-2222-4333-8444-555555555555";
   const fetchMock = async (input, init = {}) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     calls.push({ url, method: (init.method || "GET").toUpperCase(), headers: init.headers, body: init.body });
     if (url === "https://beta.xmatrix.page/api/xmatrix/browser-auth/get-session") {
       return new Response(
         JSON.stringify({
-          user: { id: "user-42", email: "daniel@xmatrix.page", name: "Daniel" },
+          user: { id: "user-42", email: "alex@example.test", name: "Alex" },
           session: { token: "sess-1", expiresAt: new Date(Date.now() + 3600_000).toISOString() },
         }),
         {
@@ -95,7 +95,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
                 messageId: "msg-1",
                 channelId,
                 sequence: 10,
-                from: { kind: "user", label: "Daniel", userId: "user-42", email: "daniel@xmatrix.page" },
+                from: { kind: "user", label: "Alex", userId: "user-42", email: "alex@example.test" },
                 body: "hello from head prefetch",
                 sentAt: "2026-12-18T19:43:00.000Z",
               },
@@ -106,7 +106,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
           },
           openBundle: {
             channelId,
-            spaceId: "space-lambda",
+            spaceId: "space-acme",
             linkedPages: [],
             memoryCursorTrail: [],
           },
@@ -118,7 +118,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   };
 
   const loc = new URL(
-    `https://beta.xmatrix.page/app/lambda-labs-s5xjaltgngp/channels/xmatrix--harness--${channelId}`,
+    `https://beta.xmatrix.page/app/acme-workspace/channels/team--general--${channelId}`,
   );
   globalThis.localStorage = localStorageMock;
   globalThis.fetch = fetchMock;
@@ -167,7 +167,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
 
   assert.equal(calls.length, 3, `expected get-session + catalog + /open in <head>, got ${JSON.stringify(calls)}`);
   assert.equal(calls[0].url, "https://beta.xmatrix.page/api/xmatrix/browser-auth/get-session");
-  assert.match(calls[1].url, /^\/api\/xmatrix\/channels\/page\?spaceId=space-lambda&view=flat&filter=all&includeCounts=false$/u);
+  assert.match(calls[1].url, /^\/api\/xmatrix\/channels\/page\?spaceId=space-acme&view=flat&filter=all&includeCounts=false$/u);
   assert.equal(calls[2].url, "/api/xmatrix/channels/open");
   assert.deepEqual(JSON.parse(calls[2].body), {
     channelId,
@@ -193,7 +193,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   assert.equal(openPage.messages.length, 1);
   assert.equal(openPage.messages[0].body, "hello from head prefetch");
   assert.equal(openPage.contentRevision, 55);
-  assert.equal(openPage.openBundle?.spaceId, "space-lambda");
+  assert.equal(openPage.openBundle?.spaceId, "space-acme");
   assert.equal("__xmatrixStartupChannelOpenRead" in globalThis.window, false);
   assert.equal(calls.length, 3, "fetchChannelHistory must reuse <head> /channels/open without a second fetch");
 });
