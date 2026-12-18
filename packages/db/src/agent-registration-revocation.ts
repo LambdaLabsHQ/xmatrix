@@ -194,24 +194,37 @@ export class PostgresRegistrationRevocationRepository {
 export async function completeRegistrationAccessChanges(tx: DatabaseTransaction,
   scope: { channelId: string } | { key: SpaceAgentRegistrationKey }): Promise<number> {
   const byChannel = "channelId" in scope;
-  const scopeSql = byChannel
-    ? `EXISTS (SELECT 1 FROM data.run_agent_registrations touched JOIN data.runs touched_run ON touched_run.run_id=touched.run_id
-            WHERE touched_run.channel_id=$1 AND touched.space_id=d.space_id AND touched.owner_user_id=d.owner_user_id
-              AND touched.machine_id=d.machine_id AND touched.harness=d.harness)`
-    : `d.space_id=$1 AND d.owner_user_id=$2 AND d.machine_id=$3 AND d.harness=$4`;
-  // Materialize pending changes after applying the cheap scope and
-  // pending-stop-intent guards so PostgreSQL never runs the full per-
-  // registration Run/stop-intent anti-join for unrelated pending changes.
-  const rows = await tx.query({ name: byChannel ? "registration_revocation_changes_complete_channel_v3"
-    : "registration_revocation_changes_complete_key_v3", text: `WITH candidate_changes AS MATERIALIZED (
+  // When completing by Channel, start from the Channel's own Runs via
+  // `runs_channel_status_idx` instead of walking every historical Run of each
+  // pending registration across the entire Space (which read 13.5k+ buffers on
+  // busy registrations with thousands of exited Runs).
+  const candidateCte = byChannel
+    ? `touched_keys AS MATERIALIZED (
+        SELECT DISTINCT b.space_id,b.owner_user_id,b.machine_id,b.harness
+        FROM data.runs touched_run
+        JOIN data.run_agent_registrations b ON b.run_id=touched_run.run_id
+        WHERE touched_run.channel_id=$1
+      ), candidate_changes AS MATERIALIZED (
+        SELECT d.space_id,d.owner_user_id,d.machine_id,d.harness,d.authority,d.revision
+        FROM touched_keys k
+        JOIN data.registration_access_changes d
+          ON d.reconcile_state='pending' AND d.space_id=k.space_id AND d.owner_user_id=k.owner_user_id
+          AND d.machine_id=k.machine_id AND d.harness=k.harness
+        WHERE NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s
+          WHERE s.space_id=d.space_id AND s.owner_user_id=d.owner_user_id
+            AND s.machine_id=d.machine_id AND s.harness=d.harness AND s.state='pending')
+      )`
+    : `candidate_changes AS MATERIALIZED (
         SELECT d.space_id,d.owner_user_id,d.machine_id,d.harness,d.authority,d.revision
         FROM data.registration_access_changes d
         WHERE d.reconcile_state='pending'
+          AND d.space_id=$1 AND d.owner_user_id=$2 AND d.machine_id=$3 AND d.harness=$4
           AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s
             WHERE s.space_id=d.space_id AND s.owner_user_id=d.owner_user_id
               AND s.machine_id=d.machine_id AND s.harness=d.harness AND s.state='pending')
-          AND ${scopeSql}
-      ), settled AS (
+      )`;
+  const rows = await tx.query({ name: byChannel ? "registration_revocation_changes_complete_channel_v4"
+    : "registration_revocation_changes_complete_key_v3", text: `WITH ${candidateCte}, settled AS (
         SELECT d.space_id,d.owner_user_id,d.machine_id,d.harness,d.authority,d.revision
         FROM candidate_changes cand
         JOIN data.registration_access_changes d
