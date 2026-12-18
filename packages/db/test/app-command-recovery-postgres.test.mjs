@@ -44,3 +44,35 @@ integration("workflow cleanup recovers a lost replay read or COMMIT without dupl
     await close();
   }
 });
+
+integration("listConnections runs lock-free single_read queries and recovers from a mid-read disconnect (HUB-HQ)", async () => {
+  const { client, ids, close } = await spaceSecretFixture();
+  try {
+    let fault = {
+      matches: /FROM data\.app_connector_connections/u,
+      remaining: 1,
+      error: Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" }),
+      checkouts: [],
+    };
+    const { database, clients } = recoveringDatabase(() => fault);
+    const apps = new PostgresAppRepository(database);
+    const result = await apps.listConnections({
+      requestId: randomUUID(),
+      spaceId: ids.space,
+      actorUserId: ids.owner,
+      channelId: ids.channel,
+      use: true,
+      limit: 50,
+    });
+    assert.deepEqual(result.connections, []);
+    assert.equal(fault.remaining, 0);
+    assert.equal(clients.length, 2);
+    assert.ok(clients.every((c) => c.ended));
+    const queries = clients.flatMap((c) => c.queries);
+    assert.equal(queries.some((sql) => /^BEGIN\b|^COMMIT$/u.test(sql)), false, "no explicit BEGIN/COMMIT");
+    assert.equal(queries.some((sql) => /\bFOR\s+(?:UPDATE|SHARE)\b/u.test(sql)), false, "no row locks");
+  } finally {
+    await client.query("DELETE FROM data.app_source_relations WHERE space_id=$1", [ids.space]);
+    await close();
+  }
+});
