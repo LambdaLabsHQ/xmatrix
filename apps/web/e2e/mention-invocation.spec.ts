@@ -363,8 +363,8 @@ test("a handoff that took over keeps the successor its author wrote and what xMa
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const successor = page.locator(".app-mention-handoff .app-mention-invocation").nth(1);
   await expect(successor).toContainText("Took over");
-  // The author's own condition stays where it was written; the picks follow it.
-  await expect(successor.locator(".app-summon-condition:not([data-jev]):not([data-routing])")).toHaveText("model:claude-fable-5-2");
+  // The successor starts with an option, so its @ stays on that option.
+  await expect(successor.locator(".app-summon-condition:not([data-jev]):not([data-routing])")).toHaveText("@model:claude-fable-5-2");
   await expect(successor.locator('[data-jev="true"]')).toHaveText(["harness:claude", "effort:high", "repo:LambdaLabsHQ/xmatrix"]);
 });
 
@@ -577,22 +577,23 @@ test("inline recovery selects a saved reply and checks its receipt without rerun
   expect(await fixtureRequests(page, "unexpected-task-post")).toHaveLength(0);
 });
 
-/* The chip is an inline-flex box inside running prose, so its own baseline is
-   what the sentence around it aligns against. Centring the flex line takes that
-   baseline off the label's text and onto the avatar, which lifts the whole pill
-   off the line — so measure the two text runs, not the pill's box. */
 test("the invocation chip sits on the baseline of the prose around it", async ({ page }) => {
-  // A summon stacks its status under the expression; the inline chip is a
-  // continuation's (reborn or handoff), which runs inside the sentence.
   await installInvocationFixture(page, [],
     `${reborn.sourceMention} windows 你来 and more words; ${handoff.sourceMention} tail words follow it.`, [reborn, handoff]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".app-mention-invocation")).toHaveCount(3);
   await page.evaluate(() => document.fonts.ready);
   const offsets = await page.evaluate(() => {
-    // A text run's client rect is its font box, so two runs of one size share a
-    // top only when they share a baseline.
-    const runRect = (node: Node) => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect(); };
+    // Different faces have different ascenders. An empty inline-block sits
+    // with its bottom edge on the baseline of the adjacent text.
+    const baseline = (node: Node) => {
+      const probe = document.createElement("span");
+      probe.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+      node.parentNode!.insertBefore(probe, node);
+      const y = probe.getBoundingClientRect().bottom;
+      probe.remove();
+      return y;
+    };
     const firstText = (root: Node) => {
       // A walker never yields its own root, so a bare text node answers itself.
       if (root.nodeType === Node.TEXT_NODE) return root.nodeValue?.trim() ? root : null;
@@ -616,14 +617,14 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
       while (prose && !firstText(prose)) prose = prose.nextSibling;
       const name = chip.textContent?.slice(0, 12);
       if (!prose) return { name, offset: "no prose followed this chip" };
-      return { name, offset: Number((runRect(label).top - runRect(firstText(prose)!).top).toFixed(2)) };
+      return { name, offset: baseline(label) - baseline(firstText(prose)!) };
     });
   });
   expect(offsets).toHaveLength(2);
   for (const measured of offsets) expect(measured).toMatchObject({ offset: 0 });
 });
 
-test("a condition-first summon separates the address, options and status with whitespace", async ({ page }) => {
+test("a condition-first summon keeps @ with its first option and separates the next option and status", async ({ page }) => {
   await page.clock.install({ time: new Date(Date.parse(E2E_NOW) + 2_000) });
   const sourceMention = "@machine:Laptop model:gpt-6.3-astra";
   await installInvocationFixture(page, [], sourceMention);
@@ -632,11 +633,18 @@ test("a condition-first summon separates the address, options and status with wh
   const status = chip.getByRole("status");
   await expect(status).toContainText("Starting");
   await expect(chip.locator(".app-mention-chip-label")).toHaveText(sourceMention);
+  await expect(chip.locator(".app-summon-address")).toHaveText("@machine:Laptop");
   await page.evaluate(() => document.fonts.ready);
   const spacing = await chip.evaluate((el) => {
     const pieces = Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition"));
     const rects = [...pieces, el.querySelector('[role="status"]')!].map(node => node.getBoundingClientRect());
     return {
+      keyGaps: pieces.map(node => {
+        const key = node.querySelector(".app-summon-condition-key")!;
+        const value = document.createRange();
+        value.selectNodeContents(node.lastChild!);
+        return value.getBoundingClientRect().left - key.getBoundingClientRect().right;
+      }),
       background: getComputedStyle(el).backgroundColor,
       fills: pieces.map(node => {
         const { backgroundColor, backgroundImage, boxShadow } = getComputedStyle(node);
@@ -646,18 +654,19 @@ test("a condition-first summon separates the address, options and status with wh
     };
   });
   expect(spacing.background).toBe("rgba(0, 0, 0, 0)");
-  expect(spacing.fills).toHaveLength(3);
+  expect(spacing.fills).toHaveLength(2);
   for (const fill of spacing.fills) {
     expect(fill.backgroundColor).toMatch(/^rgb\(/);
     expect(fill.backgroundImage).toBe("none");
     expect(fill.boxShadow).toBe("none");
   }
   expect(spacing.fills[0]).not.toEqual(spacing.fills[1]);
+  for (const gap of spacing.keyGaps) expect(gap).toBeGreaterThanOrEqual(2);
   for (const gap of spacing.gaps) expect(gap).toBeGreaterThanOrEqual(3);
   await expect(status).toHaveText("Starting");
 });
 
-test("invocations keep the paragraph's typography alongside their avatars and highlights", async ({ page }) => {
+test("summon labels use Manrope at prose size with quieter keys, distinct values and compact status", async ({ page }) => {
   await installInvocationFixture(page, [claude],
     `${claude.sourceMention} check; ${reborn.sourceMention} restart; ${handoff.sourceMention} continue.`, [reborn, handoff]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
@@ -682,7 +691,9 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
         addressHeight: address.getBoundingClientRect().height,
         conditionHeight: condition?.getBoundingClientRect().height,
         paragraph: font(el.closest("p")!),
-        runs: Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition, .app-summon-condition-key"), font),
+        address: font(address),
+        condition: condition && font(condition),
+        key: condition && font(condition.querySelector(".app-summon-condition-key")!),
         status: el.querySelector(".app-mention-invocation-status") ? font(el.querySelector(".app-mention-invocation-status")!) : null,
         statusStep: el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")
           ? font(el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")!)
@@ -696,7 +707,13 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
     if (style.conditionHeight !== undefined) {
       expect(Math.abs(style.addressHeight - style.conditionHeight)).toBeLessThanOrEqual(1);
     }
-    for (const run of style.runs) expect(run).toEqual(style.paragraph);
+    expect(style.address.fontFamily).toMatch(/^"Manrope Variable"/);
+    expect(style.address.fontSize).toBe(style.paragraph.fontSize);
+    expect(style.address.fontWeight).toBe("600");
+    if (style.condition) {
+      expect(style.condition).toEqual({ ...style.address, fontWeight: "550" });
+      expect(style.key).toEqual({ ...style.address, fontWeight: "450" });
+    }
     if (style.status) {
       expect(style.status.fontFamily).toBe(style.paragraph.fontFamily);
       expect(Math.abs(parseFloat(style.status.fontSize) - parseFloat(style.paragraph.fontSize) * 0.82)).toBeLessThanOrEqual(0.2);
