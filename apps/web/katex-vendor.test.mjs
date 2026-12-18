@@ -59,6 +59,16 @@ test("copyKatexVendorAssets strips legacy font fallbacks, copies .woff2 fonts, a
 
     const second = copyKatexVendorAssets(outDir, vendorInfo);
     assert.equal(second.copiedFiles, 0, "unchanged files should be skipped on warm rebuilds");
+
+    fs.writeFileSync(cssFile, '@font-face{font-family:KaTeX_Main;src:url(fonts/KaTeX_Main-Bold.woff2) format("woff2")}');
+    const third = copyKatexVendorAssets(outDir, vendorInfo);
+    assert.equal(third.copiedFiles, 1, "modified stylesheet should be rewritten atomically");
+    assert.ok(fs.readFileSync(path.join(first.targetDir, "katex-swap.min.css"), "utf8").includes("Bold.woff2"));
+    assert.deepEqual(
+      fs.readdirSync(first.targetDir).filter((name) => name.endsWith(".tmp")),
+      [],
+      "atomic write must not leave temporary files behind",
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
