@@ -295,7 +295,7 @@ async function loadIfcFastMatchers() {
   if (cachedIfcFastMatchers) return cachedIfcFastMatchers;
   const [{ default: ts }, ifcMod] = await Promise.all([
     import("typescript"),
-    import(path.resolve(DEFAULT_REPO_ROOT, "scripts/check-unidirectional-ifc.mjs")),
+    import("../../../scripts/check-unidirectional-ifc.mjs"),
   ]);
   const identAlternation = [
     ...ifcMod.DOMAIN_WRITE_METHODS,

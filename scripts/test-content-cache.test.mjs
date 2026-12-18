@@ -654,3 +654,123 @@ test("package tests scanning cross-repo dirs via path.join(repoRoot, ...) invali
   assert.deepEqual(afterWebEdit.cachedFiles, ["packages/protocol/test/local.test.mjs"]);
   assert.deepEqual(afterWebEdit.uncachedFiles, ["packages/protocol/test/guardrail.test.mjs"]);
 });
+
+test("skipOpaqueIo resolves static fs/loader reads and pure tmpdir tests while failing closed on dynamic I/O", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/src/components/dashboard/typescript-require.cjs":
+      "const fs = require('node:fs'); exports.loadTypeScriptModule = (p) => fs.readFileSync(p, 'utf8');\n",
+    "apps/web/src/components/pages/page-editor.tsx":
+      "export function makeReader(fn) { const readFile = { current: fn }; return readFile.current; }\n",
+    "apps/web/src/components/dashboard/target.ts": "export const target = 1;\n",
+    "apps/web/src/components/dashboard/helper-dep.ts": "export const dep = 1;\n",
+    "apps/web/src/components/dashboard/loaded.ts":
+      "import { dep } from './helper-dep.ts';\nexport const loaded = dep;\n",
+    "apps/web/src/components/dashboard/unrelated.ts": "export const u = 1;\n",
+    "apps/web/public/push-sw.js": "self.addEventListener('push', () => {});\n",
+    "apps/web/scripts/tool.mjs":
+      "import fs from 'node:fs';\nexport const check = (dir) => fs.existsSync(dir);\n",
+    "apps/web/src/components/pages/editor.test.cjs":
+      "const { makeReader } = require('./page-editor.tsx');\nconsole.log(makeReader);\n",
+    "apps/web/src/components/dashboard/static-read.test.cjs": [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const read = (rel) => fs.readFileSync(path.join(__dirname, rel), 'utf8');",
+      "const src = read('target.ts');",
+      "const sw = fs.readFileSync(path.join(__dirname, '../../../public/push-sw.js'), 'utf8');",
+      "console.log(src, sw);",
+      "",
+    ].join("\n"),
+    "apps/web/src/components/dashboard/static-loader.test.cjs": [
+      "const { loadTypeScriptModule } = require('./typescript-require.cjs');",
+      "const mod = loadTypeScriptModule(__dirname + '/loaded.ts');",
+      "console.log(mod);",
+      "",
+    ].join("\n"),
+    "apps/web/scripts/tmpdir-only.test.mjs": [
+      "import fs from 'node:fs';",
+      "import os from 'node:os';",
+      "import path from 'node:path';",
+      "import { fileURLToPath } from 'node:url';",
+      "import { check } from './tool.mjs';",
+      "const TOOL = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tool.mjs');",
+      "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x-'));",
+      "console.log(TOOL, check(dir), fs.existsSync(path.join(dir, 'a')));",
+      "",
+    ].join("\n"),
+    "apps/web/src/components/dashboard/dynamic-read.test.cjs": [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const pick = (name) => fs.readFileSync(path.join(__dirname, name), 'utf8');",
+      "const dynamicName = process.env.FILE || 'target.ts';",
+      "console.log(pick(dynamicName));",
+      "",
+    ].join("\n"),
+  });
+
+  const files = [
+    "apps/web/src/components/pages/editor.test.cjs",
+    "apps/web/src/components/dashboard/static-read.test.cjs",
+    "apps/web/src/components/dashboard/static-loader.test.cjs",
+    "apps/web/scripts/tmpdir-only.test.mjs",
+    "apps/web/src/components/dashboard/dynamic-read.test.cjs",
+  ];
+  const opts = {
+    rootDir: root,
+    scope: "web-unit",
+    files,
+    skipOpaqueIo: true,
+    ignoreOpaqueFiles: [
+      "apps/web/src/components/dashboard/typescript-require.cjs",
+      "apps/web/scripts/tool.mjs",
+    ],
+    env,
+  };
+
+  const first = partitionCachedTests(opts);
+  assert.deepEqual(first.uncacheableFiles, ["apps/web/src/components/dashboard/dynamic-read.test.cjs"]);
+  first.recordPassed();
+
+  // Unrelated edit keeps all four statically-bounded tests cached.
+  await writeFile(path.join(root, "apps/web/src/components/dashboard/unrelated.ts"), "export const u = 2;\n");
+  const afterUnrelated = partitionCachedTests(opts);
+  assert.deepEqual(afterUnrelated.cachedFiles, files.slice(0, 4));
+  assert.deepEqual(afterUnrelated.uncachedFiles, [files[4]]);
+
+  // Editing static readFileSync target invalidates only static-read.test.cjs.
+  await writeFile(path.join(root, "apps/web/public/push-sw.js"), "self.addEventListener('push', () => 1);\n");
+  const afterSw = partitionCachedTests(opts);
+  assert.deepEqual(afterSw.uncachedFiles, [files[1], files[4]]);
+  afterSw.recordPassed();
+
+  // Editing transitive import of loadTypeScriptModule target invalidates only static-loader.test.cjs.
+  await writeFile(path.join(root, "apps/web/src/components/dashboard/helper-dep.ts"), "export const dep = 2;\n");
+  const afterDep = partitionCachedTests(opts);
+  assert.deepEqual(afterDep.uncachedFiles, [files[2], files[4]]);
+  afterDep.recordPassed();
+
+  // Editing the script tested by tmpdir-only.test.mjs invalidates only tmpdir-only.test.mjs.
+  await writeFile(
+    path.join(root, "apps/web/scripts/tool.mjs"),
+    "import fs from 'node:fs';\nexport const check = (dir) => Boolean(fs.existsSync(dir));\n",
+  );
+  const afterTool = partitionCachedTests(opts);
+  assert.deepEqual(afterTool.uncachedFiles, [files[3], files[4]]);
+  afterTool.recordPassed();
+
+  // Adding a repo-relative fs read to tmpdir-only.test.mjs fails closed if dynamic.
+  await writeFile(
+    path.join(root, "apps/web/scripts/tmpdir-only.test.mjs"),
+    [
+      "import fs from 'node:fs';",
+      "import os from 'node:os';",
+      "import path from 'node:path';",
+      "import { check } from './tool.mjs';",
+      "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x-'));",
+      "console.log(check(dir), fs.readFileSync(process.env.ANY_FILE, 'utf8'));",
+      "",
+    ].join("\n"),
+  );
+  const afterDynamicTmp = partitionCachedTests(opts);
+  assert.equal(afterDynamicTmp.uncacheableFiles.includes(files[3]), true);
+});
