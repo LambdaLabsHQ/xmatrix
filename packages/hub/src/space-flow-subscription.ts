@@ -83,6 +83,16 @@ function formatPageWakeLine(event: OpenSpacePageSummaryEvent): string {
   return detail ? `${heading} — ${tag}${detail}` : heading;
 }
 
+type SpaceFeedFanoutDeps = {
+  upsertFact?: typeof upsertChannelAppFact;
+  cooldownMs?: number;
+};
+
+type SpaceFeedFanoutResult = {
+  notifiedChannelIds: string[];
+  wokenInstanceIds: string[];
+};
+
 async function fanoutSpaceFeedToSubscribers(
   env: Env,
   repository: Pick<PostgresAppRepository, "connectorEventRoutes">,
@@ -102,7 +112,7 @@ async function fanoutSpaceFeedToSubscribers(
     readonly merge: Parameters<typeof upsertChannelAppFact>[1]["merge"];
     readonly upsertFact?: typeof upsertChannelAppFact;
   },
-): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
+): Promise<SpaceFeedFanoutResult> {
   const routes = await repository.connectorEventRoutes({
     requestId: input.requestId,
     connectionId: `${input.spaceId}:${SPACE_CONNECTOR.id}`,
@@ -164,16 +174,9 @@ async function fanoutSpaceFeedToSubscribers(
 export async function fanoutSpaceFlowCatalogEvent(
   env: Env,
   repository: Pick<PostgresAppRepository, "connectorEventRoutes">,
-  input: {
-    requestId: string;
-    event: SpaceFlowCatalogEvent;
-  },
-  dependencies: {
-    upsertFact?: typeof upsertChannelAppFact;
-    cleanupLegacyBlock?: typeof deleteLegacySpaceFlowFeedBlock;
-    cooldownMs?: number;
-  } = {},
-): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
+  input: { requestId: string; event: SpaceFlowCatalogEvent },
+  dependencies: SpaceFeedFanoutDeps & { cleanupLegacyBlock?: typeof deleteLegacySpaceFlowFeedBlock } = {},
+): Promise<SpaceFeedFanoutResult> {
   const { event } = input;
   if (event.sourceChannelMode !== "open") {
     return { notifiedChannelIds: [], wokenInstanceIds: [] };
@@ -212,12 +215,7 @@ export async function fanoutSpaceFlowCatalogEvent(
       }
       await cleanupLegacy(env, { commandId: input.requestId, channelId, actorUserId });
     },
-    merge: (existing) => mergeSpaceFlowFeedFact(existing, {
-      spaceId: event.spaceId,
-      at: event.at,
-      item,
-      ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
-    }),
+    merge: (existing) => mergeSpaceFlowFeedFact(existing, { spaceId: event.spaceId, at: event.at, item, cooldownMs: dependencies.cooldownMs }),
     upsertFact: dependencies.upsertFact,
   });
 }
@@ -271,15 +269,9 @@ async function seedSpaceFeedBlock(
 export async function fanoutSpacePageSummaryEvent(
   env: Env,
   repository: Pick<PostgresAppRepository, "connectorEventRoutes">,
-  input: {
-    requestId: string;
-    event: OpenSpacePageSummaryEvent;
-  },
-  dependencies: {
-    upsertFact?: typeof upsertChannelAppFact;
-    cooldownMs?: number;
-  } = {},
-): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
+  input: { requestId: string; event: OpenSpacePageSummaryEvent },
+  dependencies: SpaceFeedFanoutDeps = {},
+): Promise<SpaceFeedFanoutResult> {
   const { event } = input;
   const item = toSpacePageFeedItem(event);
   return fanoutSpaceFeedToSubscribers(env, repository, {
@@ -292,12 +284,7 @@ export async function fanoutSpacePageSummaryEvent(
     restingWakePrompt: `${formatPageWakeLine(event)}\n\n${SPACE_PAGE_EVALUATION_PROMPT_NOTE}`,
     warnLabel: "Space Page subscription fanout failed for subscriber",
     warnMeta: { pageId: event.pageId },
-    merge: (existing) => mergeSpacePageFeedFact(existing, {
-      spaceId: event.spaceId,
-      at: event.at,
-      item,
-      ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
-    }),
+    merge: (existing) => mergeSpacePageFeedFact(existing, { spaceId: event.spaceId, at: event.at, item, cooldownMs: dependencies.cooldownMs }),
     upsertFact: dependencies.upsertFact,
   });
 }
