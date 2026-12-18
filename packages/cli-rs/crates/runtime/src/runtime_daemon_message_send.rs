@@ -58,7 +58,7 @@ pub(super) async fn execute(
         }
     }
     let stored_payload = private_payload(payload.body.as_ref().expect("validated payload"))?;
-    let root = config::profile_state_dir().join("send-operations-v1");
+    let root = config::config_dir().join("send-operations-v1");
     let lease = tokio::task::spawn_blocking(move || {
         SendLease::prepare(&root, scope, stored_payload, config::unix_now_secs())
     })

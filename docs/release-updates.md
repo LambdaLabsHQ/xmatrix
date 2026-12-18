@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Remove internal multi-profile store and `DaemonHost` machinery from `cli-rs`
+
+Removed the internal multi-profile modules (`crates/core/src/profile.rs`, `crates/core/src/daemon_host.rs`, `crates/runtime/src/runtime_daemon_host.rs`), `ProfileContext` / `ProfileStore` / `ProfileManager` / `XMATRIX_RUN_PROFILE_ID`, and `profiles.json` registry reconciliation from `packages/cli-rs`. The daemon now runs a single actor directly under `~/.config/xmatrix` with a minimal loopback control server (`GET /daemon/status`, `POST /daemon/restart` via `daemon-control.json`), keeping live single-machine state, `daemon-ready.json`, update recovery sealing, and account-switch restarts working with zero migration.
+
+Verify with `cargo clippy --manifest-path packages/cli-rs/Cargo.toml --all-targets -- -D warnings`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-core`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime runtime_session_commands`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime runtime_daemon_control`, and `cargo test --manifest-path packages/cli-rs/Cargo.toml --test agent_daemon_setup`.
+Ship CLI. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Remove `xmatrix profile`, `daemon *-profile`, `--profile`, and `logout --all-profiles` CLI surface
 
 Removed the multi-profile CLI surface (`xmatrix profile *`, `xmatrix daemon profile-status|start-profile|stop-profile|restart-profile`, global `--profile` / `XMATRIX_PROFILE`, `xmatrix logout --all-profiles`) and its architecture/operations docs. Existing `~/.config/xmatrix` state continues to work untouched, and `--hub-url` / `XMATRIX_HUB_URL` remains available for custom Hubs.

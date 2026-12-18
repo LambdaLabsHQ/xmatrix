@@ -244,8 +244,6 @@ struct PersistedDaemonRun {
     handoff: Option<PersistedUnixRunHandoff>,
     pid: u32,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    profile_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     cwd: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     run_id: Option<String>,
@@ -949,8 +947,6 @@ struct DaemonRequestAgentContext {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DaemonRequestBrokerState {
-    #[serde(default)]
-    profile_id: Option<String>,
     url: String,
     owner_capability: String,
     updated_at: String,
@@ -2143,7 +2139,7 @@ fn next_daemon_run_handoff<'a>(
 /// between turns, and comes back resumed with no message, so the move costs no
 /// model turn and says nothing in the channel.
 fn spawn_daemon_run_handoff_task(run_registry: DaemonRunRegistry) -> tokio::task::JoinHandle<()> {
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         let version = xmatrix_cli_core::version::current();
         let mut last_requested = HashMap::<String, u64>::new();
         loop {
@@ -2380,10 +2376,6 @@ fn daemon_run_exit_from_status_file(
     if run.pid != marker.pid
         || run.status_file_path.as_deref() != Some(status_file_path)
         || (run.run_id.is_none() && run.execution_key.is_none())
-        || !persisted_profile_lineage_matches(
-            run.profile_id.as_deref(),
-            config::active_profile_context().as_ref(),
-        )
         || !daemon_run_recovery_files_are_private(&run)
     {
         return None;
@@ -2801,7 +2793,7 @@ fn spawn_daemon_self_update_task(
     token_override: Option<String>,
     run_registry: DaemonRunRegistry,
     relay: SharedMachineDaemonConnection,
-    profile_manager: ProfileManager,
+    tracker: DaemonStateTracker,
     notices: Arc<tokio::sync::Notify>,
     gate: DaemonCliUpdateGate,
 ) -> mpsc::UnboundedReceiver<DaemonSelfUpdateOutcome> {
@@ -2810,7 +2802,7 @@ fn spawn_daemon_self_update_task(
         return rx;
     }
 
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         let report = {
             let relay = relay.clone();
             move |status: serde_json::Value| {
@@ -2825,7 +2817,7 @@ fn spawn_daemon_self_update_task(
             }
             notices.notified().await;
             report_finished_daemon_children(&run_registry, &relay).await;
-            if let Err(error) = seal_daemon_host_update_recovery(&profile_manager) {
+            if let Err(error) = seal_daemon_update_recovery(&tracker) {
                 let error = format!("The update was deferred: recovery sealing failed: {error}");
                 eprintln!("{} {error}", "⚠".yellow().bold());
                 report(cli_update_status("failed", None, Some(&error)));
@@ -2913,7 +2905,7 @@ impl DaemonSpawnRuntime {
 }
 
 fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::task::JoinHandle<()> {
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         let DaemonSpawnRuntime {
             hub_url,
             machine_id,
@@ -2988,7 +2980,7 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
             for message in intents {
                 match message {
                     command @ MachineDaemonCommand::MachineSpawnAgent { .. } => {
-                        spawn_tasks.push(config::spawn_profile_task(handle_polled_daemon_spawn(
+                        spawn_tasks.push(config::spawn_daemon_task(handle_polled_daemon_spawn(
                             runtime.clone(),
                             token.clone(),
                             command,
@@ -3003,7 +2995,7 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                             request_broker.clone(),
                             command,
                         );
-                        spawn_tasks.push(config::spawn_profile_task(async move {
+                        spawn_tasks.push(config::spawn_daemon_task(async move {
                             if future.await.is_err() {
                                 eprintln!("Saved reply recovery result remains pending");
                             }

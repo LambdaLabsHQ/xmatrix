@@ -1,20 +1,15 @@
 struct SendBrokerFixture {
     root: std::path::PathBuf,
-    profile: xmatrix_cli_core::profile::ProfileContext,
     broker: super::DaemonRequestBroker,
     request: super::DaemonLocalHttpRequest,
 }
 
 impl SendBrokerFixture {
     async fn new(hub_url: String, auth_url: String) -> Self {
-        use xmatrix_cli_core::profile::{InstallationRoot, ProfileStore};
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root =
             std::env::temp_dir().join(format!("xmatrix-send-boundary-{}", uuid::Uuid::new_v4()));
-        let profiles = ProfileStore::new(InstallationRoot::new(root.clone()));
-        let profile = profiles
-            .context_for_default(&profiles.load_or_bootstrap().unwrap())
-            .unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         let mut broker = test_daemon_request_broker(Vec::new());
         broker.hub_url = Some(hub_url);
         broker.auth_broker_url = Some(auth_url);
@@ -41,7 +36,6 @@ impl SendBrokerFixture {
         };
         Self {
             root,
-            profile,
             broker,
             request,
         }
@@ -59,7 +53,7 @@ impl SendBrokerFixture {
     }
 
     fn journal_root(&self) -> std::path::PathBuf {
-        self.profile.state_root.join("send-operations-v1")
+        self.root.join("send-operations-v1")
     }
 
     fn payload(&self) -> super::DaemonHubJsonRequest {
@@ -132,7 +126,7 @@ async fn send_recovery_checks_receipts_before_replaying_saved_content() {
                 answer_send_broker_auth(&auth, r#"{"token":"RUN_TOKEN"}"#).await;
             }
         });
-        xmatrix_cli_core::config::scope_profile_context(fixture.profile.clone(), async {
+        xmatrix_cli_core::config::scope_config_dir_for_test(fixture.root.clone(), async {
             let authorization = super::runtime_send_authorization::authorize_send(&fixture.broker, &fixture.request, "channel", "message").await.unwrap();
             let scope = authorization.scope;
             let mut saved = fixture.payload().body.unwrap();
@@ -299,7 +293,7 @@ async fn journaled_send_keeps_lost_responses_and_uses_only_registered_run_auth()
             // First attempt drops its response, leaving publication unknown.
         }
     });
-    xmatrix_cli_core::config::scope_profile_context(fixture.profile.clone(), async {
+    xmatrix_cli_core::config::scope_config_dir_for_test(fixture.root.clone(), async {
         let mut invalid = payload();
         invalid.body.as_mut().unwrap()["senderRunId"] = serde_json::json!("different-run");
         assert!(

@@ -21,9 +21,8 @@ const MAX_SCANNED_ENTRIES: usize = MAX_ENTRIES * 2;
 const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct SendScope {
-    pub profile_id: Option<String>,
     pub hub_origin: String,
     pub channel_id: String,
     pub message_id: String,

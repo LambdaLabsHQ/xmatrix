@@ -610,7 +610,6 @@ fn recovered_run_env_from_persisted_run(
     insert_non_empty("XMATRIX_AGENT_NAME_OVERRIDE", run.agent_name.as_deref());
     insert_non_empty("XMATRIX_AGENT_PRESET_ID", run.agent_preset_id.as_deref());
     insert_non_empty("XMATRIX_RESUME_SESSION_KEY", run.resume_session_key.as_deref());
-    insert_non_empty("XMATRIX_RUN_PROFILE_ID", run.profile_id.as_deref());
     insert_non_empty(DAEMON_AUTH_CAPABILITY_ENV, run.auth_capability.as_deref());
     insert_non_empty(
         DAEMON_REQUEST_CAPABILITY_ENV,

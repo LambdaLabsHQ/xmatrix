@@ -176,7 +176,7 @@ async fn drain(
     };
     let endpoint = xmatrix_cli_core::protocol::with_route(hub_url, "/api/daemon/executions/report");
     let outcome = drain_with(
-        config::profile_state_dir().join("execution-outbox"),
+        config::config_dir().join("execution-outbox"),
         hub.origin().ascii_serialization(),
         cursor,
         |body| {
@@ -211,7 +211,7 @@ pub(crate) fn spawn_reporter(
     hub_url: String,
     relay: crate::SharedMachineDaemonConnection,
 ) -> Reporter {
-    Reporter(config::spawn_profile_task(async move {
+    Reporter(config::spawn_daemon_task(async move {
         let cursor = Arc::new(Mutex::new(None));
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

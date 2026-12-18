@@ -236,7 +236,7 @@ fn daemon_run_registry_path() -> PathBuf {
 fn daemon_run_state_root() -> PathBuf {
     #[cfg(test)]
     if xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR").is_none()
-        && config::active_profile_context().is_none()
+        && !config::has_scoped_config_dir_for_test()
     {
         static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         return ROOT
@@ -246,7 +246,7 @@ fn daemon_run_state_root() -> PathBuf {
             })
             .clone();
     }
-    config::profile_state_dir()
+    config::config_dir()
 }
 
 fn daemon_registry_audit_log_path() -> PathBuf {
@@ -314,7 +314,6 @@ fn persisted_daemon_run_from_child(managed: &DaemonRunChild) -> PersistedDaemonR
         #[cfg(not(windows))]
         handoff: managed.handoff.as_ref().map(UnixRunHandoff::persisted),
         pid: managed.pid,
-        profile_id: config::active_profile_context().map(|profile| profile.id.as_str().to_string()),
         cwd: managed.cwd.clone(),
         run_id: managed.run_id.clone(),
         execution_key: managed.execution_key.clone(),
@@ -330,7 +329,7 @@ fn persisted_daemon_run_from_child(managed: &DaemonRunChild) -> PersistedDaemonR
         // Persist the one-way digest of each grant. After #2540 that digest is
         // itself a presentable capability (a replacement daemon restores and
         // admits it), so the registry entry is a bearer credential for anyone
-        // who can read profile_state_dir — the same boundary that already holds
+        // who can read config_dir — the same boundary that already holds
         // the raw capability in the managed wrapper environment.
         auth_capability: managed.auth_capability.as_deref().map(|capability| {
             persisted_daemon_capability_key(capability)
@@ -517,105 +516,72 @@ fn daemon_run_recovery_files_are_private(_run: &PersistedDaemonRun) -> bool {
 }
 
 fn daemon_auth_broker_state_path() -> PathBuf {
-    config::profile_state_dir().join("daemon-auth-broker.json")
+    config::config_dir().join("daemon-auth-broker.json")
 }
 
 fn daemon_ready_state_path() -> PathBuf {
     config::config_dir().join("daemon-ready.json")
 }
 
-fn persist_daemon_ready_state(profile_manager: &ProfileManager) -> error::Result<()> {
+fn persist_daemon_ready_state(tracker: &DaemonStateTracker) -> error::Result<()> {
     let path = daemon_ready_state_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let current_exe = std::env::current_exe()
         .map_err(|err| CliError::Launch(format!("failed to resolve daemon executable: {err}")))?;
-    let snapshot = profile_manager.snapshot()?;
-    let profile_summary = snapshot
-        .profiles
-        .iter()
-        .map(|profile| {
-            serde_json::json!({
-                "profileId": profile.profile_id,
-                "name": profile.name,
-                "hubUrl": profile.hub_url,
-                "state": runtime_daemon_host::lifecycle_label(profile.lifecycle),
-                "detail": profile.detail,
-            })
-        })
-        .collect::<Vec<_>>();
+    let snapshot = tracker.snapshot()?;
     let bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "version": xmatrix_cli_core::version::current(),
         "pid": std::process::id(),
         "executablePath": current_exe,
         "generation": snapshot.generation,
-        "loadedRegistryRevision": snapshot.loaded_registry_revision,
-        "defaultProfileId": snapshot.default_profile_id,
-        "profileInitializationSummary": profile_summary,
+        "hubUrl": snapshot.hub_url,
+        "state": runtime_daemon_control::lifecycle_label(snapshot.lifecycle),
+        "detail": snapshot.detail,
         "updatedAt": config::unix_now_secs().to_string(),
     }))?;
     config::write_private_file_atomically(&path, &bytes).map_err(CliError::Io)
 }
 
-fn seal_daemon_host_update_recovery(profile_manager: &ProfileManager) -> error::Result<()> {
+fn seal_daemon_update_recovery(tracker: &DaemonStateTracker) -> error::Result<()> {
     const MAX_RECOVERY_FILE_BYTES: u64 = 16 * 1024 * 1024;
     const MAX_RECOVERY_DIRECTORY_ENTRIES: usize = 20_000;
     const MAX_RECOVERY_SIDECARS: usize = 10_000;
 
-    let store =
-        xmatrix_cli_core::profile::ProfileStore::new(profile_manager.installation().clone());
-    let registry = store.load_or_bootstrap()?;
-    let snapshot = profile_manager.snapshot()?;
-    if snapshot.loaded_registry_revision != registry.revision
-        || snapshot.default_profile_id != registry.default_profile_id
-    {
-        return Err(CliError::Launch(
-            "Profile registry changed while sealing daemon update recovery".into(),
-        ));
-    }
-    let mut profiles = Vec::new();
-    for context in store.enabled_contexts(&registry)? {
-        let config_path = context.state_root.join("config.json");
-        let machine_id = read_bounded_recovery_json(&config_path, MAX_RECOVERY_FILE_BYTES)?
-            .and_then(|value| {
-                value
-                    .get("machineId")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            });
-        let run_registry_path = context.state_root.join("daemon-run-registry.json");
-        let run_registry =
-            digest_bounded_recovery_file(&run_registry_path, MAX_RECOVERY_FILE_BYTES)?;
-        let runs_root = context.state_root.join("runs");
-        let sidecars = collect_run_recovery_sidecars(
-            &runs_root,
-            &context.id,
-            MAX_RECOVERY_FILE_BYTES,
-            MAX_RECOVERY_DIRECTORY_ENTRIES,
-            MAX_RECOVERY_SIDECARS,
-        )?;
-        profiles.push(serde_json::json!({
-            "profileId": context.id,
-            "hubOrigin": context.hub_origin,
-            "stateKind": context.state_kind,
+    let snapshot = tracker.snapshot()?;
+    let config_dir = tracker.config_dir();
+    let config_path = config_dir.join("config.json");
+    let machine_id = read_bounded_recovery_json(&config_path, MAX_RECOVERY_FILE_BYTES)?.and_then(
+        |value| {
+            value
+                .get("machineId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        },
+    );
+    let run_registry_path = config_dir.join("daemon-run-registry.json");
+    let run_registry = digest_bounded_recovery_file(&run_registry_path, MAX_RECOVERY_FILE_BYTES)?;
+    let runs_root = config_dir.join("runs");
+    let sidecars = collect_run_recovery_sidecars(
+        &runs_root,
+        MAX_RECOVERY_FILE_BYTES,
+        MAX_RECOVERY_DIRECTORY_ENTRIES,
+        MAX_RECOVERY_SIDECARS,
+    )?;
+    xmatrix_cli_core::daemon_control::persist_update_recovery_state(
+        config_dir,
+        &serde_json::json!({
+            "schemaVersion": 1,
+            "generation": snapshot.generation,
+            "executablePath": std::env::current_exe()?,
+            "hubOrigin": snapshot.hub_url,
             "machineId": machine_id,
             "runRegistry": run_registry.map(|(sha256, bytes)| serde_json::json!({
                 "sha256": sha256,
                 "bytes": bytes,
             })),
             "runSidecars": sidecars,
-        }));
-    }
-    xmatrix_cli_core::daemon_host::persist_update_recovery_state(
-        profile_manager.installation(),
-        &serde_json::json!({
-            "schemaVersion": 1,
-            "generation": snapshot.generation,
-            "executablePath": std::env::current_exe()?,
-            "registryRevision": registry.revision,
-            "defaultProfileId": registry.default_profile_id,
-            "profiles": profiles,
             "sealedAt": config::unix_now_secs().to_string(),
         }),
     )
@@ -623,7 +589,6 @@ fn seal_daemon_host_update_recovery(profile_manager: &ProfileManager) -> error::
 
 fn collect_run_recovery_sidecars(
     runs_root: &Path,
-    profile_id: &xmatrix_cli_core::profile::ProfileId,
     max_file_bytes: u64,
     max_directory_entries: usize,
     max_sidecars: usize,
@@ -632,27 +597,23 @@ fn collect_run_recovery_sidecars(
     let mut scanned_entries = 0_usize;
     match std::fs::symlink_metadata(runs_root) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(CliError::Launch(format!(
-                "Unsafe Run recovery root for profile {profile_id}"
-            )));
+            return Err(CliError::Launch("Unsafe Run recovery root".into()));
         }
         Ok(_) => {
             for entry in std::fs::read_dir(runs_root)? {
                 let entry = entry?;
                 scanned_entries = scanned_entries.saturating_add(1);
                 if scanned_entries > max_directory_entries {
-                    return Err(CliError::Launch(format!(
-                        "Too many Run recovery directory entries for profile {profile_id}"
-                    )));
+                    return Err(CliError::Launch(
+                        "Too many Run recovery directory entries".into(),
+                    ));
                 }
                 let name = entry.file_name().to_string_lossy().to_string();
                 if !name.ends_with(".registry.json") {
                     continue;
                 }
                 if sidecars.len() >= max_sidecars {
-                    return Err(CliError::Launch(format!(
-                        "Too many Run recovery sidecars for profile {profile_id}"
-                    )));
+                    return Err(CliError::Launch("Too many Run recovery sidecars".into()));
                 }
                 let Some((sha256, bytes)) =
                     digest_bounded_recovery_file(&entry.path(), max_file_bytes)?
@@ -1036,17 +997,6 @@ async fn recover_daemon_run_registry_from_sidecars_in_dir(
     let mut recovered = 0;
     let mut restored = 0;
     for run in candidates {
-        if !persisted_profile_lineage_matches(
-            run.profile_id.as_deref(),
-            config::active_profile_context().as_ref(),
-        ) {
-            append_daemon_registry_audit(&format!(
-                "sidecar_profile_mismatch pid={} run={}",
-                run.pid,
-                run.run_id.as_deref().unwrap_or("unknown")
-            ));
-            continue;
-        }
         let key = persisted_daemon_run_key(&run);
         if !daemon_run_sidecar_is_recoverable(&run) {
             continue;
@@ -1089,17 +1039,6 @@ async fn rehydrate_daemon_run_registry_from_persisted_runs(
     let mut guard = registry.lock().await;
     let mut loaded = 0;
     for run in persisted {
-        if !persisted_profile_lineage_matches(
-            run.profile_id.as_deref(),
-            config::active_profile_context().as_ref(),
-        ) {
-            append_daemon_registry_audit(&format!(
-                "registry_profile_mismatch pid={} run={}",
-                run.pid,
-                run.run_id.as_deref().unwrap_or("unknown")
-            ));
-            continue;
-        }
         let root_alive = crate::process_tree::process_alive(run.pid);
         let key = persisted_daemon_run_key(&run);
         append_daemon_registry_audit(&format!(
@@ -1120,19 +1059,6 @@ async fn rehydrate_daemon_run_registry_from_persisted_runs(
         persist_daemon_run_registry_locked(&guard);
     }
     loaded
-}
-
-fn persisted_profile_lineage_matches(
-    persisted_profile_id: Option<&str>,
-    admitted: Option<&xmatrix_cli_core::profile::ProfileContext>,
-) -> bool {
-    let Some(admitted) = admitted else {
-        return true;
-    };
-    match persisted_profile_id {
-        Some(profile_id) => profile_id == admitted.id.as_str(),
-        None => admitted.state_kind == xmatrix_cli_core::profile::ProfileStateKind::LegacyRoot,
-    }
 }
 
 async fn rehydrate_daemon_run_registry(
