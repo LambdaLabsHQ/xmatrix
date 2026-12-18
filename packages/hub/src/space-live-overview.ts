@@ -6,10 +6,12 @@ import {
 } from "@xmatrix/db";
 import {
   extractLiveOverviewDigest,
+  extractLiveOverviewDocumentBlocks,
   LIVE_OVERVIEW_CHANNEL_CREATED_BY,
   LIVE_OVERVIEW_CHANNEL_TITLE,
   SPACE_CONNECTOR,
   type ChannelMemberPresence,
+  type LiveOverviewDocumentBlock,
   type LiveOverviewSourceBlock,
   type SpaceLiveOverviewRead,
 } from "@xmatrix/protocol";
@@ -224,6 +226,7 @@ export async function readSpaceLiveOverview(
   let channelExists = false;
   let activeAgentCount = 0;
   let digest: SpaceLiveOverviewRead["digest"] = null;
+  let documentBlocks: LiveOverviewDocumentBlock[] = [];
 
   if (config.channelId) {
     try {
@@ -252,6 +255,7 @@ export async function readSpaceLiveOverview(
         const blocks: LiveOverviewSourceBlock[] = rawMessages
           .filter((msg): msg is Record<string, unknown> => Boolean(msg && typeof msg === "object"))
           .map((msg) => ({
+            messageId: typeof msg.messageId === "string" ? msg.messageId : typeof msg.id === "string" ? msg.id : undefined,
             body: typeof msg.body === "string" ? msg.body : "",
             metadata: msg.metadata && typeof msg.metadata === "object" && !Array.isArray(msg.metadata)
               ? msg.metadata as Record<string, unknown>
@@ -264,7 +268,9 @@ export async function readSpaceLiveOverview(
               ? (msg.from as { kind: string }).kind
               : undefined,
           }));
-        digest = extractLiveOverviewDigest(blocks, typeof channel.updatedAt === "string" ? channel.updatedAt : undefined);
+        const fallbackAt = typeof channel.updatedAt === "string" ? channel.updatedAt : undefined;
+        digest = extractLiveOverviewDigest(blocks, fallbackAt);
+        documentBlocks = extractLiveOverviewDocumentBlocks(blocks, fallbackAt);
       }
     } catch {
       channelExists = false;
@@ -301,6 +307,7 @@ export async function readSpaceLiveOverview(
     baselinePrompt: SPACE_LIVE_OVERVIEW_BASELINE_PROMPT,
     canManage,
     digest,
+    blocks: documentBlocks,
     personalRestricted: {
       flows: personalFlows,
       pages: personalPages,

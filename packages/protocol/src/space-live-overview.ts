@@ -42,6 +42,12 @@ export interface PersonalRestrictedOverviewPage {
   readonly headRevision: number;
 }
 
+export interface LiveOverviewDocumentBlock {
+  readonly messageId: string;
+  readonly body: string;
+  readonly updatedAt: string;
+}
+
 export interface SpaceLiveOverviewRead {
   readonly enabled: boolean;
   readonly channelId: string | null;
@@ -53,6 +59,7 @@ export interface SpaceLiveOverviewRead {
   readonly baselinePrompt: string;
   readonly canManage: boolean;
   readonly digest: LiveOverviewDigest | null;
+  readonly blocks: readonly LiveOverviewDocumentBlock[];
   readonly personalRestricted: {
     readonly flows: readonly PersonalRestrictedOverviewFlow[];
     readonly pages: readonly PersonalRestrictedOverviewPage[];
@@ -60,6 +67,7 @@ export interface SpaceLiveOverviewRead {
 }
 
 export interface LiveOverviewSourceBlock {
+  readonly messageId?: string;
   readonly body: string;
   readonly metadata?: Record<string, unknown> | null;
   readonly sentAt?: string;
@@ -120,6 +128,33 @@ function truncateChars(text: string, max: number): string {
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
 }
 
+const MAX_LIVE_OVERVIEW_DOCUMENT_BLOCKS = 12;
+
+function isLiveOverviewContentBlock(block: LiveOverviewSourceBlock): boolean {
+  if (!block.body || !block.body.trim()) return false;
+  if (block.recalledAt) return false;
+  if (block.parentMessageId) return false;
+  if (block.senderKind === "system") return false;
+  if (block.metadata && isQuietMessage(block.metadata)) return false;
+  if (block.body.trimStart().startsWith("```comment")) return false;
+  return true;
+}
+
+/** Projects top-level non-quiet Live Overview document blocks for direct rendering in Hybrid Overview. */
+export function extractLiveOverviewDocumentBlocks(
+  blocks: readonly LiveOverviewSourceBlock[],
+  fallbackUpdatedAt?: string,
+): LiveOverviewDocumentBlock[] {
+  return blocks
+    .filter(isLiveOverviewContentBlock)
+    .slice(0, MAX_LIVE_OVERVIEW_DOCUMENT_BLOCKS)
+    .map((block, index) => ({
+      messageId: block.messageId?.trim() || `block-${index + 1}`,
+      body: block.body,
+      updatedAt: block.editedAt ?? block.sentAt ?? fallbackUpdatedAt ?? "",
+    }));
+}
+
 /**
  * Pure deterministic extractor that projects a Live Overview Flow's top-level
  * live document blocks into a compact `LiveOverviewDigest` for mobile headers
@@ -129,15 +164,7 @@ export function extractLiveOverviewDigest(
   blocks: readonly LiveOverviewSourceBlock[],
   fallbackUpdatedAt?: string,
 ): LiveOverviewDigest | null {
-  const contentBlocks = blocks.filter((block) => {
-    if (!block.body || !block.body.trim()) return false;
-    if (block.recalledAt) return false;
-    if (block.parentMessageId) return false;
-    if (block.senderKind === "system") return false;
-    if (block.metadata && isQuietMessage(block.metadata)) return false;
-    if (block.body.trimStart().startsWith("```comment")) return false;
-    return true;
-  });
+  const contentBlocks = blocks.filter(isLiveOverviewContentBlock);
   if (contentBlocks.length === 0) return null;
 
   let latestMs = 0;
