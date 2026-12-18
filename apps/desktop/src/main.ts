@@ -1032,6 +1032,7 @@ function createDaemonStatus(
 ): DesktopDaemonStatus {
   return {
     state,
+    ...(state !== "starting" && !status.phase ? { phase: state } : {}),
     ...status,
     updatedAt: new Date().toISOString(),
   };
@@ -1165,7 +1166,7 @@ function scheduleDaemonRestart(message: string) {
     return;
   }
 
-  setDaemonStatus("starting", { message });
+  setDaemonStatus("starting", { phase: "restarting", message });
   daemonRestartTimer = setTimeout(() => {
     daemonRestartTimer = null;
     void restartDaemonIfUnavailable(message);
@@ -1190,7 +1191,7 @@ async function restartDaemonIfUnavailable(message: string) {
     return runningLocalDaemonStatus(existing.pid, true);
   }
 
-  setDaemonStatus("starting", { message });
+  setDaemonStatus("starting", { phase: "restarting", message });
   return startDaemonBestEffort();
 }
 
@@ -1927,6 +1928,12 @@ async function importCliSessionPayload(
     // works; this machine simply has no CLI sign-in to keep.
     return { ok: false, updatedAt: String(unixNowSecs()) };
   }
+  if (!requireDaemon && !isDaemonProcessAlive(daemonProcess) && daemonStatus.state !== "running") {
+    setDaemonStatus("starting", {
+      phase: "saving_session",
+      message: "Saving your sign-in on this computer...",
+    });
+  }
   const outcome = await importCliSession({
     executable,
     // Only the App's sign-in sets up a new owner's Machine. A periodic
@@ -1964,6 +1971,7 @@ async function importCliSessionPayload(
       ...(typeof outcome.activeRuns === "number" ? { activeRuns: outcome.activeRuns } : {}),
       updatedAt,
     };
+    sendDaemonStatus();
     return {
       ok: false,
       updatedAt,
@@ -1976,6 +1984,9 @@ async function importCliSessionPayload(
       ? null
       : { userId: payload.user.id, daemon: outcome.daemon, updatedAt };
   await refreshCliContext();
+  if (!requireDaemon) {
+    sendDaemonStatus();
+  }
   return {
     ok: true,
     machineId: cliMachineId(),
@@ -2122,6 +2133,10 @@ async function finishInstalledDaemonStartup(start: ManagedStart, errorMessage: s
   if (!start.started) {
     return setDaemonStatus("error", { message: errorMessage, failure: daemonFailure("service_start", start.output, start.exitCode) });
   }
+  setDaemonStatus("starting", {
+    phase: "waiting_for_service",
+    message: "Waiting for the background service to start...",
+  });
   const since = Date.now();
   const existing = await waitForExistingDaemonProcess();
   if (existing) return runningLocalDaemonStatus(existing.pid, true);
@@ -2164,6 +2179,7 @@ async function startWindowsDaemonTaskIfAvailable(options: { force?: boolean } = 
 
   daemonProcess = null;
   setDaemonStatus("starting", {
+    phase: "starting_service",
     message: "Starting xMatrix daemon through the Windows scheduled task...",
   });
 
@@ -2241,6 +2257,7 @@ async function startMacDaemonLaunchAgentIfAvailable(options: { force?: boolean }
 
   daemonProcess = null;
   setDaemonStatus("starting", {
+    phase: "starting_service",
     message: "Starting xMatrix daemon through the macOS LaunchAgent...",
   });
 
@@ -2272,6 +2289,7 @@ async function startLinuxDaemonSystemdIfAvailable(options: { force?: boolean } =
 
   daemonProcess = null;
   setDaemonStatus("starting", {
+    phase: "starting_service",
     message: "Starting xMatrix daemon through systemd...",
   });
 
@@ -2309,7 +2327,7 @@ async function startDaemonBestEffortInner() {
     daemonProcess = null;
   }
 
-  setDaemonStatus("starting", { message: "Checking for an existing xMatrix daemon..." });
+  setDaemonStatus("starting", { phase: "checking_existing", message: "Checking for an existing xMatrix daemon..." });
 
   const existing = await findExistingDaemonProcess();
   if (existing) {
@@ -2354,7 +2372,7 @@ async function installSeedCliForDaemon(): Promise<DesktopDaemonStatus | null> {
   const seedPath = desktopCliSeedPath({ resourcesPath: process.resourcesPath, platform: process.platform });
   if (!selectedCliContext?.session || !fs.existsSync(seedPath)) return null;
   if (seedInstallFailure) return setDaemonStatus("error", seedInstallFailure);
-  setDaemonStatus("starting", { message: "Installing the xMatrix CLI from this App..." });
+  setDaemonStatus("starting", { phase: "installing_cli", message: "Installing the xMatrix CLI from this App..." });
   const cleanEnv = stripAppImageEnv(process.env);
   const result = await installCliFromSeed({
     seedPath,
@@ -2380,7 +2398,7 @@ async function installSeedCliForDaemon(): Promise<DesktopDaemonStatus | null> {
 }
 
 function spawnDaemon(executable: string) {
-  setDaemonStatus("starting", { message: `Starting xMatrix daemon from ${executable}...` });
+  setDaemonStatus("starting", { phase: "spawning_daemon", message: `Starting xMatrix daemon from ${executable}...` });
   try {
     daemonProcess = spawn(executable, ["daemon"], {
       detached: false,
@@ -2405,6 +2423,7 @@ function spawnDaemon(executable: string) {
   });
   rereadCliContextForNewDaemon(child.pid);
   setDaemonStatus(child.pid ? "running" : "starting", {
+    phase: child.pid ? "running" : "spawning_daemon",
     pid: child.pid,
     message: child.pid
       ? `xMatrix daemon is running from ${executable}.`

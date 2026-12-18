@@ -124,6 +124,7 @@ export function windowsDaemonTaskForceStopScript(taskName: string): string {
 export function daemonStatusChanged(previous: DesktopDaemonStatus, next: DesktopDaemonStatus): boolean {
   return (
     previous.state !== next.state ||
+    previous.phase !== next.phase ||
     previous.pid !== next.pid ||
     previous.message !== next.message ||
     previous.failure?.stage !== next.failure?.stage ||

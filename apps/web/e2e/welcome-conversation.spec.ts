@@ -253,6 +253,75 @@ test.describe("desktop app", () => {
     await expect(page.getByText("Updated welcome", { exact: true }).first()).toBeVisible();
     await expect(enable).toBeFocused();
   });
+  test("shows detailed live setup steps inside the desktop app as the daemon starts, connects, and scans", async ({ page }) => {
+    await page.addInitScript(({ now }) => {
+      const listeners = new Set<(status: Record<string, unknown>) => void>();
+      let currentStatus: Record<string, unknown> = {
+        state: "starting",
+        phase: "installing_cli",
+        message: "Installing the xMatrix CLI from this App...",
+        updatedAt: now,
+      };
+      (window as unknown as { pushDesktopDaemonStatus: (next: Record<string, unknown>) => void }).pushDesktopDaemonStatus = (next) => {
+        currentStatus = next;
+        for (const listener of listeners) listener(next);
+      };
+      (window as unknown as Record<string, unknown>).xmatrixDesktop = {
+        client: "desktop", platform: "win32",
+        getContext: async () => ({ client: "desktop", platform: "win32", version: "5.1.26", machineId: "machine:laptop",
+          hostId: "host-laptop", hostname: "Laptop", hostName: "Laptop", isPackaged: true, startUrl: "" }),
+        setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
+        openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),
+        openCliInstall: async () => undefined, checkForUpdates: async () => undefined,
+        getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
+        getDaemonStatus: async () => currentStatus,
+        startDaemon: async () => currentStatus,
+        onDaemonStatus: (listener: (status: Record<string, unknown>) => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        getSetupStatus: async () => ({ setupVersion: 1, completedAt: now }),
+        discoverAgentPresets: async () => [],
+      };
+    }, { now: E2E_NOW });
+
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+
+    const steps = page.getByTestId("desktop-setup-steps");
+    await expect(steps).toBeVisible({ timeout: 20_000 });
+    await expect(steps.locator('[data-step="sign_in"]')).toHaveAttribute("data-state", "done");
+    await expect(steps.locator('[data-step="service"]')).toHaveAttribute("data-state", "active");
+    await expect(steps).toContainText("Installing the xMatrix CLI and registering the background service…");
+
+    // Background service comes up locally -> waiting for Hub connection
+    await page.evaluate((now) => {
+      (window as unknown as { pushDesktopDaemonStatus: (next: Record<string, unknown>) => void }).pushDesktopDaemonStatus({
+        state: "running", phase: "running", pid: 42, updatedAt: now,
+      });
+    }, E2E_NOW);
+    await expect(steps.locator('[data-step="service"]')).toHaveAttribute("data-state", "done");
+    await expect(steps.locator('[data-step="connect"]')).toHaveAttribute("data-state", "active");
+    await expect(steps).toContainText("Background service is running; connecting Laptop to your account…");
+
+    // Hub sees the computer online without harness inventory yet -> scanning step
+    await fixtureJson(page, "daemons-online", "**/api/xmatrix/machine-daemons", { daemons: [laptop()] });
+    await expect(steps.locator('[data-step="connect"]')).toHaveAttribute("data-state", "done", { timeout: 10_000 });
+    await expect(steps.locator('[data-step="scan"]')).toHaveAttribute("data-state", "active");
+    await expect(steps).toContainText("Connected as Laptop. Scanning for installed agents…");
+
+    // Harness inventory arrives -> advances to step 2 with detected agents
+    await fixtureJson(page, "daemons-found", "**/api/xmatrix/machine-daemons", {
+      daemons: [{
+        ...laptop(),
+        metadata: { harnesses: { schemaVersion: 1, capturedAt: E2E_NOW, items: [{ id: "claude", installed: true, probeStatus: "ok", version: "2.1.302" }] } },
+      }],
+    });
+    const welcome = page.getByTestId("connect-machine");
+    await expect(welcome).toContainText("Found Claude Code.", { timeout: 10_000 });
+    await expect(welcome.getByRole("button", { name: "Bring them in" })).toBeVisible();
+  });
 });
 
 test.describe("mobile", () => {
