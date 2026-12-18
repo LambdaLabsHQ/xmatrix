@@ -57,29 +57,41 @@ test("readBundlePagesInTx batches head docs, historical blocks revisions, auto-d
   const tx = {
     query: async (q) => {
       queries.push(q);
-      if (q.name === "page_revisions_bundle_batch_read_v1") {
-        const [, ids, revs] = q.values;
-        return ids.map((id, idx) => revTable.get(`${id}:${revs[idx]}`)).filter(Boolean);
-      }
-      if (q.name === "page_blocks_active_batch_read_v2") {
-        return [
-          { container_id: "pg-blocks", body: "# Release Handbook" },
-          { container_id: "pg-blocks", body: "Status v3" },
-        ];
-      }
-      if (q.name === "page_container_revision_targets_batch_read_v1") {
-        const [, ids, revs] = q.values;
-        return ids.map((id, idx) => manifests.get(`${id}:${revs[idx]}`)).filter(Boolean);
-      }
-      if (q.name === "page_block_revisions_lookup_v1") {
-        const [, blockIds, blockRevs] = q.values;
-        // Shared block `b-shared:1` must only be requested ONCE across revisions 1 and 2.
-        assert.equal(blockIds.filter((id) => id === "b-shared").length, 1);
-        return blockIds.map((id, idx) => ({
-          block_id: id,
-          revision: Number(blockRevs[idx]),
-          body: blockBodies.get(`${id}:${blockRevs[idx]}`),
+      if (q.name === "page_bundle_pages_batch_read_v1") {
+        const [, ids, revs, isBlocks, isHead, isExplicit, isAlwaysPrev, autoDiffConv] = q.values;
+        const headInFlow = new Map();
+        for (let i = 0; i < ids.length; i += 1) {
+          if (!isHead[i]) continue;
+          const r = revTable.get(`${ids[i]}:${revs[i]}`);
+          if (r && autoDiffConv && r.conversation_ids.includes(autoDiffConv)) headInFlow.set(ids[i], true);
+        }
+        const revisions_json = [];
+        const active_blocks_json = [];
+        const manifests_json = [];
+        const neededBlocks = new Map();
+        for (let i = 0; i < ids.length; i += 1) {
+          const keep = isHead[i] || isExplicit[i] || isAlwaysPrev[i] || Boolean(headInFlow.get(ids[i]));
+          if (!keep) continue;
+          const key = `${ids[i]}:${revs[i]}`;
+          const r = revTable.get(key);
+          if (!r) continue;
+          const manifest = isBlocks[i] && !isHead[i] && r.kind !== "suggestion" ? manifests.get(key) : undefined;
+          revisions_json.push({ ...r, body: (!isBlocks[i] || r.kind === "suggestion" || (!isHead[i] && !manifest)) ? r.body : null });
+          if (isBlocks[i] && isHead[i] && r.kind !== "suggestion") {
+            active_blocks_json.push({ page_id: ids[i], bodies: ["# Release Handbook", "Status v3"] });
+          }
+          if (manifest) {
+            manifests_json.push(manifest);
+            for (const bid of manifest.order_checkpoint_json) {
+              const brev = manifest.block_revisions_json[bid];
+              neededBlocks.set(`${bid}:${brev}`, [bid, brev]);
+            }
+          }
+        }
+        const historical_blocks_json = [...neededBlocks.values()].map(([bid, brev]) => ({
+          block_id: bid, revision: String(brev), body: blockBodies.get(`${bid}:${brev}`),
         }));
+        return [{ revisions_json, active_blocks_json, manifests_json, historical_blocks_json }];
       }
       throw new Error(`Unexpected query: ${q.name}`);
     },
@@ -109,13 +121,8 @@ test("readBundlePagesInTx batches head docs, historical blocks revisions, auto-d
     revisionInfoOf: makeRevInfo,
   });
 
-  // Exactly 4 SQL queries total (batch revisions + active head blocks + batch manifests + deduplicated block bodies).
-  assert.deepEqual(queries.map((q) => q.name), [
-    "page_revisions_bundle_batch_read_v1",
-    "page_blocks_active_batch_read_v2",
-    "page_container_revision_targets_batch_read_v1",
-    "page_block_revisions_lookup_v1",
-  ]);
+  // Exactly 1 SQL query total (revisions + active head blocks + manifests + deduplicated block bodies).
+  assert.deepEqual(queries.map((q) => q.name), ["page_bundle_pages_batch_read_v1"]);
   assert.equal(result.pageDocuments["pg-blocks"]?.body, "# Release Handbook\n\nStatus v3\n");
   assert.equal(result.pageDocuments["pg-legacy"]?.body, "# Spec\n\nCurrent");
   assert.equal(result.pageDocuments["pg-restricted"], undefined);
@@ -171,17 +178,22 @@ test("executeOpenBundleEditsAndPagesInTx reuses preloaded tree from readEdits an
   ]);
   const tx = {
     query: async (q) => {
-      if (q.name === "page_revisions_bundle_batch_read_v1") {
-        return q.values[1].map((pageId, idx) => ({
-          page_id: pageId,
-          revision: Number(q.values[2][idx]),
-          kind: "edit",
-          body: `Body ${pageId}@${q.values[2][idx]}`,
-          authors_json: [],
-          conversation_ids: ["ch-1"],
-          based_on_revision: Number(q.values[2][idx]) - 1 || null,
-          created_at: "2026-12-15T00:00:00.000Z",
-        }));
+      if (q.name === "page_bundle_pages_batch_read_v1") {
+        return [{
+          revisions_json: q.values[1].map((pageId, idx) => ({
+            page_id: pageId,
+            revision: Number(q.values[2][idx]),
+            kind: "edit",
+            body: `Body ${pageId}@${q.values[2][idx]}`,
+            authors_json: [],
+            conversation_ids: ["ch-1"],
+            based_on_revision: Number(q.values[2][idx]) - 1 || null,
+            created_at: "2026-12-15T00:00:00.000Z",
+          })),
+          active_blocks_json: [],
+          manifests_json: [],
+          historical_blocks_json: [],
+        }];
       }
       throw new Error(`unexpected query: ${q.name}`);
     },
@@ -232,6 +244,21 @@ test("executeOpenBundleEditsAndPagesInTx reuses preloaded tree from readEdits an
   assert.equal(mismatched.pageEdits, undefined);
   assert.equal(mismatched.pageDocuments["pg-edited"], undefined);
   assert.equal(mismatched.pageDocuments["pg-embed"]?.body, "Body pg-embed@2");
+  // Inaccessible staticCandidateIds already checked by readEdits must NOT trigger a second loadTree call.
+  const withMissing = await executeOpenBundleEditsAndPagesInTx({
+    tx, spaceId: "sp-1", conversationId: "ch-1", agentMessageIds: ["m-1"], expectedContentRevision: 9,
+    staticCandidateIds: ["pg-embed", "pg-missing"], messageOrderIds: ["m-1"],
+    inlineEmbedPageIds: ["pg-embed", "pg-missing"], inlineChipOnlyPageIds: [], trailBlockPageIds: [],
+    trailEditedPageIds: [], linkedCandidates: [], maxDocuments: 16, maxRevisions: 24, maxSummaries: 24, maxLinkedPages: 12,
+    readEdits: async () => ({
+      spaceId: "sp-1", edits: [], contentAuthority: { protocolVersion: 1, contentRevision: 9 },
+      treeById, checkedIds: new Set(["pg-embed", "pg-missing"]),
+    }),
+    loadTree: async () => { loadTreeCalls += 1; return treeById; },
+    summaryOf: makeSummary, revisionInfoOf: makeRevInfo,
+  });
+  assert.equal(loadTreeCalls, 0);
+  assert.equal(withMissing.pageDocuments["pg-missing"], undefined);
 });
 
 test("listConversationCursorTrailCandidatePageIdsInTx queries distinct non-unlinked page IDs", async () => {
@@ -286,6 +313,6 @@ test("readHumanOpenBundleGateInTx returns role, channel capability, contentRevis
       return [{ role: "owner", channel_authorized: true, content_revision: "12", edited_ids: ["pg-1"] }];
     },
   }, { spaceId: "sp-1", conversationId: "ch-1", userId: "u1", maxLinks: 200 });
-  assert.deepEqual(seen, ["page_open_bundle_human_gate_v1"]);
-  assert.deepEqual(gate, { role: "owner", channelAuthorized: true, contentRevision: 12, editedIds: ["pg-1"] });
+  assert.deepEqual(seen, ["page_open_bundle_human_gate_v2"]);
+  assert.deepEqual(gate, { role: "owner", channelAuthorized: true, contentRevision: 12, editedIds: ["pg-1"], treeRows: [] });
 });
