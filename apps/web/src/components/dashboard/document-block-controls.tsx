@@ -14,7 +14,6 @@ import { DocumentDetailsDrawerFrame } from "@/components/document/document-detai
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { WorkspaceHistoryNav } from "./workspace-nav-controls";
 import { PaperPopover } from "@/components/ui/material-surfaces";
-import { SearchGlyph } from "@/components/ui/search-glyph";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
@@ -106,7 +105,7 @@ export function DraftChannelHeaderBar({
   onToggleMode,
   onCustomTitleChange,
   onOpenAttachPicker,
-  onOpenSearch,
+  onOpenSearch: _onOpenSearch,
 }: {
   readonly mode: "open" | "closed";
   readonly modeLabel: string;
@@ -195,19 +194,6 @@ export function DraftChannelHeaderBar({
             </button>
           )}
           {showVoice && spaceId && <CodexVoiceControl spaceId={spaceId} />}
-          {onOpenSearch && (
-            <button
-              type="button"
-              title="Search (⌘F / Ctrl+F)"
-              aria-label="Search"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={onOpenSearch}
-              data-search-anchor=""
-              className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
-            >
-              <SearchGlyph className="size-4" />
-            </button>
-          )}
         </>
       }
     />

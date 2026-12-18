@@ -956,8 +956,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const {
     workspaceSearchOpen,
     workspaceSearchHere,
+    workspaceSearchInitialText,
+    workspaceSearchOverrideFilters,
+    desktopDeepSearch,
     setWorkspaceSearchOpen,
+    setDesktopDeepSearch,
     openWorkspaceSearch,
+    openWorkspaceSearchWith,
+    openDesktopDeepSearch,
+    closeDesktopDeepSearch,
   } = useShellDialogs(isMobileViewport);
 
   const [renamingSpaceId, setRenamingSpaceId] = useState<string | null>(null);
@@ -2840,6 +2847,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     routeChannelId,
     markNativeMessageNotified,
     openWorkspaceSearch,
+    openWorkspaceSearchWith,
+    workspaceSearchInitialText,
+    workspaceSearchOverrideFilters,
+    desktopDeepSearch,
+    setDesktopDeepSearch,
+    openDesktopDeepSearch,
+    closeDesktopDeepSearch,
     selectedChannel,
     selectedChannelProvisional,
     openProvisionalChannel,
