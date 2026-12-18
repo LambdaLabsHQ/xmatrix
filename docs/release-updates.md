@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep agent setup open while the conversation list refreshes
+
+On the desktop app, refreshing the conversation list used to replace the
+local agent list with “No conversation open” and interrupt keyboard navigation.
+The Enable button now keeps focus while new conversations load in the sidebar.
+
 ## Unreleased — Active goals stay visible in Collaborators
 
 On Web, an Agent's active goal appears first below its name in the desktop
