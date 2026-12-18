@@ -27,6 +27,7 @@ const TRANSIENT_GIT_REMOTE_PATTERN = new RegExp(
     "Empty reply from server\\b",
     "(?:Recv|Send) failure\\b",
     "SSL_ERROR_SYSCALL\\b",
+    "SSL connection timeout\\b",
     "OpenSSL SSL_(?:connect|read)\\b",
     "GnuTLS recv error\\b",
     "HTTP\\/2 stream \\d+ was not closed cleanly\\b",
