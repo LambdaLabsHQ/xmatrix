@@ -17,6 +17,7 @@ import {
   commentAuthorFace,
   useCommentThreadWindow,
 } from "@/components/ui/comment-thread-primitives";
+import { WORKING_CURSOR_STRIP_CLASS_NAME } from "../dashboard/working-cursor-row";
 import { PageCollaborativeCursor } from "./collaborative-cursor";
 import { LocalHumanInputCursor } from "./local-human-input-cursor";
 import type { PageCommentAwarenessCursor } from "./page-cursor-dom";
@@ -287,7 +288,8 @@ export function PageCommentCard({
       {cursors && cursors.length > 0 && (
         <div
           data-comment-cursors={comment.commentId}
-          className="relative h-0"
+          data-working-cursor-strip="true"
+          className={WORKING_CURSOR_STRIP_CLASS_NAME}
         >
           {cursors.map((cursor) => (
             <PageCollaborativeCursor

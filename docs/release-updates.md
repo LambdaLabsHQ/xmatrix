@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Give block-attached, tail, and comment cursor strips dedicated height so labels never overlap adjacent rows
+
+Standalone collaborative cursor strips (`BlockAttachedCursors` below `NornRequestCard`, `ConnectorCallsFoldRow`, `PrLifecycleFoldRow`, and other card rows, plus the channel tail cursor strip and inline/page comment cursor strips) now reserve their own 24px band (`relative mt-1.5 h-6`) with the 24px pill centered on the 18px caret bar instead of overflowing a zero-height `h-0` wrapper (`top-3` on `NornRequestCard`) into the following timeline row.
+
+Verify with `pnpm --filter @xmatrix/web test` and `PLAYWRIGHT_PORT=4677 npx playwright test e2e/norn-request-card.spec.ts --project=web`.
+Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Match Rust launcher rules and version args across all harnesses in desktop discovery
 
 Desktop local agent discovery now honors each preset's allowlisted version args
