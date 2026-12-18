@@ -18,11 +18,14 @@ import { ADMIN_EMAIL, adminFixture, createOpenChannel } from "./platform-admin-o
 const OVERVIEW_USER_ID = `platform-admin-e2e-${randomUUID()}`;
 const DETAIL_USER_ID = `platform-admin-detail-${randomUUID()}`;
 const SPACE_USER_ID = `platform-admin-space-${randomUUID()}`;
+const NON_ADMIN_USER_ID = `platform-non-admin-${randomUUID()}`;
 const OVERVIEW_TOKEN = `admin-overview-token-${randomUUID()}`;
 const DETAIL_TOKEN = `admin-detail-token-${randomUUID()}`;
 const SPACE_TOKEN = `admin-space-token-${randomUUID()}`;
+const NON_ADMIN_TOKEN = `non-admin-token-${randomUUID()}`;
 const DETAIL_EMAIL = "platform-admin-detail@example.com";
 const SPACE_EMAIL = "platform-admin-space@example.com";
+const NON_ADMIN_EMAIL = "platform-non-admin@example.com";
 
 const sharedAdminDetailWorker = createFileScopedHubWorker({}, () =>
   startPgHubWorker({
@@ -32,6 +35,7 @@ const sharedAdminDetailWorker = createFileScopedHubWorker({}, () =>
         [OVERVIEW_TOKEN]: { id: OVERVIEW_USER_ID, email: ADMIN_EMAIL, name: "Platform Admin E2E" },
         [DETAIL_TOKEN]: { id: DETAIL_USER_ID, email: DETAIL_EMAIL, name: "Platform Admin Detail" },
         [SPACE_TOKEN]: { id: SPACE_USER_ID, email: SPACE_EMAIL, name: "Platform Admin Space" },
+        [NON_ADMIN_TOKEN]: { id: NON_ADMIN_USER_ID, email: NON_ADMIN_EMAIL, name: "Non Admin User" },
       }),
     },
   }));
@@ -457,11 +461,11 @@ test("platform admin deletes an onboarding test account with solo Space cleanup,
 
     // Non-admin is refused.
     assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/deletion`, {
-      headers: { Authorization: `Bearer ${MOCK_TOKEN}` },
+      headers: { Authorization: `Bearer ${NON_ADMIN_TOKEN}` },
     })).status, 403);
     assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/delete`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" },
+      headers: { Authorization: `Bearer ${NON_ADMIN_TOKEN}`, "content-type": "application/json" },
       body: JSON.stringify({ email: testEmail, confirmation: "DELETE", acknowledge: true }),
     })).status, 403);
 
