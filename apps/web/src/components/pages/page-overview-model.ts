@@ -398,23 +398,17 @@ export function overviewPhoneSummary(
   };
 }
 
-const LIVE_OVERVIEW_DOGFOOD_SPACE_IDS = new Set([
-  "6430eab0-adba-411e-bb17-573afc5c8e8d",
-]);
-
 /**
  * Decides whether the in-app Live Overview switch/setup control is shown in
  * Overview's header strip. External Spaces on stable `xmatrix.page` stay
- * untouched until internal dogfooding graduates.
+ * untouched until internal dogfooding on beta graduates.
  */
 export function canShowLiveOverviewControl(input: {
-  readonly spaceId: string;
   readonly liveOverview: Pick<SpaceLiveOverviewRead, "canManage" | "enabled" | "channelId"> | null | undefined;
   readonly hostname?: string | null;
 }): boolean {
   if (!input.liveOverview?.canManage) return false;
   if (input.liveOverview.enabled || Boolean(input.liveOverview.channelId)) return true;
-  if (LIVE_OVERVIEW_DOGFOOD_SPACE_IDS.has(input.spaceId)) return true;
   const host = (input.hostname ?? "").trim().toLowerCase();
   if (!host) return false;
   return host === "localhost"

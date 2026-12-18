@@ -922,7 +922,6 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   const todoSectionRef = useRef<HTMLDivElement | null>(null);
   const total = handled + left;
   const showLiveOverviewControl = canShowLiveOverviewControl({
-    spaceId,
     liveOverview,
     hostname: typeof window !== "undefined" ? window.location.hostname : null,
   });

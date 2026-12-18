@@ -287,14 +287,14 @@ test("overviewPhoneSummary prefers enabled Live Overview digest and falls back t
   assert.equal(overviewPhoneSummary(null, null), null);
 });
 
-test("canShowLiveOverviewControl gates non-dogfood stable Spaces while exposing beta and internal Space to admins", () => {
+test("canShowLiveOverviewControl gates unconfigured stable Spaces while exposing beta and configured Spaces to admins", () => {
   const adminOff = { canManage: true, enabled: false, channelId: null };
   const memberOff = { canManage: false, enabled: false, channelId: null };
-  assert.equal(canShowLiveOverviewControl({ spaceId: "external-space", liveOverview: adminOff, hostname: "xmatrix.page" }), false);
-  assert.equal(canShowLiveOverviewControl({ spaceId: "external-space", liveOverview: adminOff, hostname: "beta.xmatrix.page" }), true);
-  assert.equal(canShowLiveOverviewControl({ spaceId: "6430eab0-adba-411e-bb17-573afc5c8e8d", liveOverview: adminOff, hostname: "xmatrix.page" }), true);
-  assert.equal(canShowLiveOverviewControl({ spaceId: "6430eab0-adba-411e-bb17-573afc5c8e8d", liveOverview: memberOff, hostname: "beta.xmatrix.page" }), false);
-  assert.equal(canShowLiveOverviewControl({ spaceId: "external-space", liveOverview: { canManage: true, enabled: true, channelId: "ch-1" }, hostname: "xmatrix.page" }), true);
+  assert.equal(canShowLiveOverviewControl({ liveOverview: adminOff, hostname: "xmatrix.page" }), false);
+  assert.equal(canShowLiveOverviewControl({ liveOverview: adminOff, hostname: "beta.xmatrix.page" }), true);
+  assert.equal(canShowLiveOverviewControl({ liveOverview: adminOff, hostname: "localhost" }), true);
+  assert.equal(canShowLiveOverviewControl({ liveOverview: memberOff, hostname: "beta.xmatrix.page" }), false);
+  assert.equal(canShowLiveOverviewControl({ liveOverview: { canManage: true, enabled: true, channelId: "ch-1" }, hostname: "xmatrix.page" }), true);
 });
 
 test("rankLiveOverviewFlowCandidates prioritizes bound and Live Overview open Flows and excludes closed/Dream Flows", () => {
