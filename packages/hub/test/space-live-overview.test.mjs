@@ -52,6 +52,9 @@ test("spaceLiveOverviewChannelId is deterministic per Space and advances across 
 
 test("buildSpaceLiveOverviewPrompt layers official read-only baseline with optional custom rules page", () => {
   assert.ok(SPACE_LIVE_OVERVIEW_BASELINE_PROMPT.includes("open Flows and open Memory Pages"));
+  assert.ok(SPACE_LIVE_OVERVIEW_BASELINE_PROMPT.includes("chief of staff"));
+  assert.ok(SPACE_LIVE_OVERVIEW_BASELINE_PROMPT.includes("Needs Your Decision / 需要你决定"));
+  assert.ok(!SPACE_LIVE_OVERVIEW_BASELINE_PROMPT.includes("**Decisions / 待拍板**"));
 
   const zhInit = buildSpaceLiveOverviewPrompt({
     action: "initialize",

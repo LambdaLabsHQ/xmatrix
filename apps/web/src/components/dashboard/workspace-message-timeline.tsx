@@ -31,6 +31,7 @@ import {
   channelPresenceInstances,
   faceKey,
   isLiveAgentStatus,
+  isLiveOverviewTimeline,
   resolveBlockFold,
   resolveVisualInsertAnchorId,
   isSpaceLiveSourceMetadata,
@@ -602,7 +603,15 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [visibleAgentScope, setVisibleAgentScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleAgentIds = visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids : undefined;
   const expandedAgentScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
+  const isLiveOverviewFlow = useMemo(
+    () => isLiveOverviewTimeline(channel, space?.metadata, timeline),
+    [channel, space?.metadata, timeline],
+  );
   const effectiveAgentScopeIds = useMemo(() => {
+    if (isLiveOverviewFlow) {
+      expandedAgentScopeRef.current = { channelId: channel?.id, ids: [] };
+      return expandedAgentScopeRef.current.ids;
+    }
     const prev = expandedAgentScopeRef.current.channelId === channel?.id
       ? expandedAgentScopeRef.current.ids
       : undefined;
@@ -612,9 +621,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     expandedAgentScopeRef.current = { channelId: channel?.id, ids: next };
     return next;
-  }, [channel?.id, timeline, visibleAgentIds]);
+  }, [channel?.id, isLiveOverviewFlow, timeline, visibleAgentIds]);
   const { pageEditsByMessage, loadingPageEdits, pageEditsDependency, pageEditsFailed, refetchPageEdits } = useMessagePageEdits(
-    channel?.id ?? null,
+    isLiveOverviewFlow ? null : (channel?.id ?? null),
     token,
     effectiveAgentScopeIds,
     openingFrameVersion?.history?.contentRevision,
@@ -1263,7 +1272,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     return ids;
   }, [rows]);
   const { loadingMemoryTrail, pendingPlacement, inlineMemoryEmbedsByMessage, linkedMemoryAssignment, activeLiveMemoryItems } = useTimelineMemoryEmbeds({
-    channelId: channel?.id ?? null, token, inPageMargin, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, pendingMemoryPages, liveMemoryCursors,
+    channelId: channel?.id ?? null, token, inPageMargin, suppressMemoryEmbeds: isLiveOverviewFlow, timeline, hasOlderMessages, ownerEligibleIds: memoryOwnerEligibleIds, pageEditsByMessage, linkedMemoryPages, pendingMemoryPages, liveMemoryCursors,
   });
 
   const remoteInsertDraftsMap = useMemo(

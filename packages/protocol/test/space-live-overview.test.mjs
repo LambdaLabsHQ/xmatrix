@@ -4,7 +4,11 @@ import test from "node:test";
 import {
   BLOCK_QUIET_METADATA_KEY,
   extractLiveOverviewDigest,
+  isLiveOverviewChannel,
+  isLiveOverviewTimeline,
   LIVE_OVERVIEW_CHANNEL_CREATED_BY,
+  LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY,
+  SPACE_FLOW_FEED_METADATA_KEY,
 } from "../dist/index.js";
 
 test("extractLiveOverviewDigest extracts decisions, weighted highlights, figures, and ignores quiet/comment/system blocks", () => {
@@ -104,4 +108,69 @@ test("extractLiveOverviewDigest parses markdown links, separators, and stays lin
   const elapsedMs = performance.now() - start;
   assert.ok(adversarial);
   assert.ok(elapsedMs < 300, `expected linear-time digest extraction, took ${elapsedMs.toFixed(1)}ms`);
+});
+
+test("extractLiveOverviewDigest prefers an explicit opening lead and recognizes plain decision headings", () => {
+  const digest = extractLiveOverviewDigest([
+    {
+      body: [
+        "> xMatrix 5.1.29 已就绪，等 Chrome 商店审核通过并换新图后再推正式版。当前有 1 条安全告警需先确认。",
+        "",
+        "**需要你决定**",
+        "- **安全核实（尽快）**：昨天 18:57 UTC 同一个美国 IP 触发了 DMIT 设密和 Grok 登录（channel:f3feeab5-b658-469f-9536-d8bdd025660b）",
+        "",
+        "**近期进展**",
+        "- **发版**：5.1.29 Beta 已验过，等 Chrome 审结换图后转正（channel:5d5042b6-bc7e-7b93-cd76-7e2769e982c1）",
+      ].join("\n"),
+      editedAt: "2026-12-18T15:30:00.000Z",
+      senderKind: "agent",
+    },
+  ]);
+
+  assert.ok(digest);
+  assert.equal(
+    digest.lead,
+    "xMatrix 5.1.29 已就绪，等 Chrome 商店审核通过并换新图后再推正式版。当前有 1 条安全告警需先确认。",
+  );
+  assert.equal(digest.topCall?.title, "安全核实（尽快）");
+  assert.equal(digest.topCall?.channelId, "f3feeab5-b658-469f-9536-d8bdd025660b");
+  assert.equal(digest.items[0]?.tone, "risk");
+  assert.equal(digest.items[1]?.tone, "win");
+});
+
+test("isLiveOverviewChannel and isLiveOverviewTimeline identify managed, bound, and live-source overview flows", () => {
+  assert.equal(
+    isLiveOverviewChannel({ id: "ch-managed", metadata: { createdBy: LIVE_OVERVIEW_CHANNEL_CREATED_BY } }, undefined),
+    true,
+  );
+  assert.equal(
+    isLiveOverviewChannel({ id: "ch-bound", metadata: {} }, { [LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY]: "ch-bound" }),
+    true,
+  );
+  assert.equal(
+    isLiveOverviewChannel({ id: "ch-regular", metadata: {} }, { [LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY]: "ch-bound" }),
+    false,
+  );
+  assert.equal(
+    isLiveOverviewTimeline(
+      { id: "ch-exp", metadata: {} },
+      undefined,
+      [{
+        metadata: {
+          [SPACE_FLOW_FEED_METADATA_KEY]: {
+            version: 1,
+            spaceId: "sp-1",
+            scope: "open",
+            updatedAt: "2026-12-18T15:00:00.000Z",
+            items: [],
+          },
+        },
+      }],
+    ),
+    true,
+  );
+  assert.equal(
+    isLiveOverviewTimeline({ id: "ch-regular", metadata: {} }, undefined, [{ metadata: {} }]),
+    false,
+  );
 });
