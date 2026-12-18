@@ -117,23 +117,59 @@ test("legacy routine stop confirmations disappear without a loaded command, whil
   assert.deepEqual([...folded], ["routine", "source-unloaded"]);
 });
 
-test("settled Norn completion receipts, settings-ready wakes, switch continuations, retries, and withdrawn notices fold out of the live document", () => {
-  const { folded } = foldCommandNotices([
+test("settled Norn completion receipts, settings-ready wakes, switch continuations, retries, and real wire withdrawn/parameter-control rows fold out of the live document", () => {
+  const controlSource = human("ctrl-1", "@codex:2 /fast on");
+  const { folded, noticesBySource, questionnaireStatesByCard } = foldCommandNotices([
     { messageId: "norn-end:norn-ask:abc", channelId: "c", body: "@antigravity:1 The program finished: Answered(Yes)", sentAt, from: { kind: "user", label: "xMatrix" } },
     { messageId: "norn-end:norn-ask:failed", channelId: "c", body: "@antigravity:1 The program failed: timeout", sentAt, from: { kind: "user", label: "xMatrix" } },
     notice("settings-ready:card-1", undefined, "**codex**, the settings you asked for are in.", { xmatrixSettingsReady: { cardMessageId: "card-1", settings: ["secret:API_KEY"] } }),
     notice("switch-cont-1", "unloaded-source", "[xMatrix] resume on new model", { xmatrixSwitchContinuation: { version: 1 } }),
     notice("retry-1", undefined, "Retrying after transient capacity limit", { xmatrixTurnRetry: { state: "waiting", attempt: 1 } }),
-    notice("withdrawn-1", undefined, "Questionnaire withdrawn", { kind: "xmatrix.questionnaire.withdrawn" }),
+    // Real wire shape from historical Hub writes: `messageKind` is NOT projected to `metadata.kind`;
+    // only `xmatrixQuestionnaireState` rides `metadata`.
+    {
+      messageId: "questionnaire-withdrawn:message:card-1",
+      channelId: "c",
+      body: "antigravity withdrew this question and is no longer waiting for an answer here.",
+      sentAt,
+      replyToMessageId: "message:card-1",
+      from: { kind: "user", label: "xMatrix" },
+      metadata: {
+        xmatrixProvenance: "system_fact",
+        xmatrixSystemNotice: true,
+        xmatrixQuestionnaireState: { messageId: "message:card-1", state: "cancelled", reason: "interrupted" },
+      },
+    },
+    controlSource,
+    {
+      messageId: "parameter-control:instance-1:ctrl-1",
+      channelId: "c",
+      body: "Set `fast` to `on` for codex:2.",
+      sentAt,
+      replyToMessageId: "ctrl-1",
+      from: { kind: "user", label: "xMatrix" },
+      metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true },
+    },
     human("prose-1", "Normal user prose stays visible."),
   ]);
   assert.deepEqual([...folded].sort(), [
     "norn-end:norn-ask:abc",
+    "parameter-control:instance-1:ctrl-1",
+    "questionnaire-withdrawn:message:card-1",
     "retry-1",
     "settings-ready:card-1",
     "switch-cont-1",
-    "withdrawn-1",
   ]);
+  assert.deepEqual(questionnaireStatesByCard.get("message:card-1"), {
+    state: "cancelled",
+    reason: "interrupted",
+  });
+  assert.deepEqual(noticesBySource.get("ctrl-1"), [{
+    messageId: "parameter-control:instance-1:ctrl-1",
+    body: "Set `fast` to `on` for codex:2.",
+    sentAt,
+    code: "parameter_control",
+  }]);
 });
 
 test("all terminal norn-end notices fold into their loaded norn run source message regardless of return shape", () => {

@@ -7,10 +7,14 @@ import {
   type CommandResultNote,
   type CommandResultReusedInstance,
 } from "@xmatrix/protocol";
-import { publishChannelMessageCommandResult } from "./channel-live-judgment";
+import {
+  publishChannelMessageCommandResult,
+  publishChannelMessageQuestionnaireState,
+} from "./channel-live-judgment";
 import {
   postgresMessagePatchSystemAnnotation,
   postgresMessageSystemAnnotation,
+  postgresSettleQuestionnaire,
 } from "./postgres-message-authority";
 import {
   applyQueuedSwitchSettlementToOutcomes,
@@ -148,4 +152,36 @@ export async function patchCommandResultControls(env: Env, input: {
   await (dependencies.publish ?? publishChannelMessageCommandResult)(env, {
     channelId: input.channelId, messageId: input.messageId, annotationId, payload: publishedPayload,
   });
+}
+
+export interface SettleQuestionnaireDependencies {
+  settle?: typeof postgresSettleQuestionnaire;
+  publish?: typeof publishChannelMessageQuestionnaireState;
+}
+
+/**
+ * Settle a questionnaire card in place (answered or withdrawn) and push its
+ * updated `questionnaireState` directly onto the card block — never appending
+ * a separate message row to the Channel document.
+ */
+export async function settleQuestionnaireInPlace(
+  env: Env,
+  input: Parameters<typeof postgresSettleQuestionnaire>[1],
+  dependencies: SettleQuestionnaireDependencies = {},
+): ReturnType<typeof postgresSettleQuestionnaire> {
+  const settled = await (dependencies.settle ?? postgresSettleQuestionnaire)(env, input);
+  if (settled?.changed) {
+    await (dependencies.publish ?? publishChannelMessageQuestionnaireState)(env, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      state: settled.state,
+    }).catch((error: unknown) => {
+      console.warn("Questionnaire in-place state push failed", {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+  return settled;
 }

@@ -14,18 +14,23 @@ const session = channelInstanceSession();
 const result = { type: "agent_parameter_control_result", channelId: "channel", sourceMessageId: "control-1",
   parameter: "fast", action: "toggle", current: "on", choices: ["on", "off"] };
 
-test("Hub posts the control's outcome as its own fact, once, replying to the control", async () => {
+test("Hub records the control's outcome in place on its source block with zero appended messages", async () => {
   const { port, commands } = recordingAgentInstancePort();
   await port.execute(session, result);
-  const [notice] = commands;
-  assert.equal(notice.family, "append-message");
-  assert.equal(notice.input.body, "Set `fast` to `on` for codex:2.");
-  assert.equal(notice.input.messageKind, "xmatrix.system.parameter-control", "a Hub fact, not the owner's speech");
-  assert.equal(notice.input.residual.replyToMessageId, "control-1");
-  assert.equal(notice.input.residual.appMetadata.xmatrixProvenance, "system_fact");
+  assert.deepEqual(commands.map((command) => command.family), ["record-command-result"]);
+  const [recorded] = commands;
+  assert.equal(recorded.input.channelId, "channel");
+  assert.equal(recorded.input.messageId, "control-1");
+  assert.equal(recorded.input.key, "parameter-control:instance-1");
+  assert.deepEqual(recorded.input.entry, {
+    note: {
+      text: "Set `fast` to `on` for codex:2.",
+      code: "parameter_control",
+    },
+  });
   const again = recordingAgentInstancePort();
   await again.port.execute(session, result);
-  assert.equal(again.commands[0].input.messageId, notice.input.messageId, "a resent result keeps its notice");
+  assert.equal(again.commands[0].input.key, recorded.input.key, "a resent result overwrites the same annotation key");
 });
 
 test("a query, a provider note and a refusal read from the facts, with the original error", () => {
@@ -47,7 +52,7 @@ test("a result for another channel is refused", async () => {
 test("a pending selection never announces the previous observed value as applied", async () => {
   const { port, commands } = recordingAgentInstancePort();
   await port.execute(session, { ...result, action: "select", current: "off", pending: "on" });
-  assert.equal(commands[0].input.body,
+  assert.equal(commands[0].input.entry.note.text,
     "Selected `fast` to `on` for codex:2; awaiting provider confirmation (current: `off`).");
   assert.equal(parameterControlNotice("codex:2", { ...result, action: "query", current: undefined, pending: "on" }),
     "codex:2 `fast`: `not reported`. Pending selection: `on`. Choices: on, off.");

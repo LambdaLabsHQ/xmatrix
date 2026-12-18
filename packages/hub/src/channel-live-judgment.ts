@@ -1,4 +1,10 @@
-import { SYSTEM_ANNOTATION_AUTHOR, utf8ByteLength, type ObservabilityEvent } from "@xmatrix/protocol";
+import {
+  QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
+  SYSTEM_ANNOTATION_AUTHOR,
+  utf8ByteLength,
+  type ObservabilityEvent,
+  type QuestionnaireState,
+} from "@xmatrix/protocol";
 import { postgresMessageLiveAgentPresence, postgresMessageLiveRecipientUserIds,
   withPostgresMessageRequestScope } from "./postgres-message-authority";
 import {
@@ -26,6 +32,25 @@ export async function publishChannelMessageCommandResult(
 ): Promise<void> {
   await publishChannelMessageJudgment(env, input.channelId, "channel_message_interactions_updated",
     { messageId: input.messageId, annotationId: input.annotationId, payload: input.payload });
+}
+
+/**
+ * Tell a Channel's people that a questionnaire card settled in place (answered
+ * or withdrawn) without appending a separate timeline message. Clients update
+ * `questionnaireState` on the card block they hold; a dropped frame is repaired
+ * by the next history read.
+ */
+export async function publishChannelMessageQuestionnaireState(
+  env: Env,
+  input: { channelId: string; messageId: string; annotationId?: string; state: QuestionnaireState },
+): Promise<void> {
+  const annotationId = input.annotationId ?? `questionnaire:${input.messageId}`.slice(0, 200);
+  await publishChannelMessageJudgment(env, input.channelId, "channel_message_interactions_updated", {
+    messageId: input.messageId,
+    annotationId,
+    namespace: QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
+    payload: { ...input.state },
+  });
 }
 
 /**

@@ -931,6 +931,8 @@ export function createChannelCollaboratorReconcilePort(input: {
           principal,
           residual: {
             appMetadata: {
+              xmatrixProvenance: "system_fact",
+              xmatrixSystemNotice: true,
               xmatrixCollaboratorGoalSync: true,
               target,
               goal: goal ?? null,

@@ -2,42 +2,62 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { channelInstanceSession, recordingAgentInstancePort } from "./support/agent-instance-port.mjs";
+import { settleQuestionnaireInPlace } from "../src/command-result.ts";
 import { questionnaireAnswerTarget, settledQuestionnaireRefusal } from "../src/questionnaire-answer.ts";
-import { questionnaireStateOf } from "@xmatrix/protocol";
+import { QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf } from "@xmatrix/protocol";
 
 /**
  * A harness withdraws a question it asked on a card (the person answered in
- * the Channel instead, or its turn ended). The host reports only that fact;
- * the Hub settles the card, which ends its wait, and says so in the Channel,
- * so a later answer is refused with the reason rather than becoming a task.
+ * the Channel instead, or its turn ended). Hub settles the card in place and
+ * broadcasts the card's `questionnaireState` directly on that block — never
+ * appending a separate withdrawal prose row to the Channel document.
  */
 const session = channelInstanceSession();
 const withdrawal = { type: "harness_question_closed", requestId: "report-1", channelId: "channel", cardRequestId: "card-1" };
 
-test("a withdrawal settles only the asking Instance's card and says so once", async () => {
+test("a withdrawal settles only the asking Instance's card in place and appends no document row", async () => {
   const { port, commands } = recordingAgentInstancePort({
     settleQuestionnaire: async () => ({ state: { state: "cancelled" }, changed: true }),
   });
   const receipt = await port.execute(session, withdrawal);
   assert.equal(receipt.type, "pong");
   assert.equal(receipt.requestId, "report-1", "the host keeps the report until Hub answers it");
-  const [settle, notice] = commands;
-  assert.equal(settle.family, "settle-questionnaire");
-  assert.deepEqual(settle.input, { channelId: "channel", messageId: "message:card-1",
-    settlement: { state: "cancelled" }, askedByInstanceId: "instance-1" });
-  assert.equal(notice.family, "append-message");
-  assert.equal(notice.input.messageKind, "xmatrix.questionnaire.withdrawn", "a Hub fact, not the owner's speech");
-  assert.equal(notice.input.residual.replyToMessageId, "message:card-1");
-  assert.deepEqual(notice.input.residual.appMetadata.xmatrixQuestionnaireState, { messageId: "message:card-1", state: "cancelled" });
-  assert.match(notice.input.body, /^codex withdrew this question/u);
+  assert.deepEqual(commands.map((command) => command.family), ["settle-questionnaire"]);
+  const [settle] = commands;
+  assert.deepEqual(settle.input, {
+    channelId: "channel",
+    messageId: "message:card-1",
+    settlement: { state: "cancelled" },
+    askedByInstanceId: "instance-1",
+  });
 });
 
-test("a card already settled, or not this Instance's, gets no second notice", async () => {
-  for (const settled of [{ state: { state: "answered" }, changed: false }, null]) {
-    const { port, commands } = recordingAgentInstancePort({ settleQuestionnaire: async () => settled });
-    assert.equal((await port.execute(session, withdrawal)).type, "pong");
-    assert.deepEqual(commands.map((command) => command.family), ["settle-questionnaire"]);
-  }
+test("settleQuestionnaireInPlace pushes live questionnaireState only when the card newly settles", async () => {
+  const pushed = [];
+  const first = await settleQuestionnaireInPlace(
+    {},
+    { channelId: "channel", messageId: "message:card-1", settlement: { state: "cancelled", reason: "interrupted" } },
+    {
+      settle: async (env, input) => ({ state: input.settlement, changed: true }),
+      publish: async (_env, payload) => { pushed.push(payload); },
+    },
+  );
+  assert.deepEqual(first, { state: { state: "cancelled", reason: "interrupted" }, changed: true });
+  assert.deepEqual(pushed, [{
+    channelId: "channel",
+    messageId: "message:card-1",
+    state: { state: "cancelled", reason: "interrupted" },
+  }]);
+
+  await settleQuestionnaireInPlace(
+    {},
+    { channelId: "channel", messageId: "message:card-1", settlement: { state: "cancelled" } },
+    {
+      settle: async () => ({ state: { state: "answered" }, changed: false }),
+      publish: async (_env, payload) => { pushed.push(payload); },
+    },
+  );
+  assert.equal(pushed.length, 1, "already settled cards emit no second live state push");
 });
 
 test("a malformed withdrawal is refused", async () => {
@@ -55,8 +75,12 @@ test("an answer names its card, and a settled card refuses it with the reason", 
 });
 
 test("only the Hub's own annotation settles a card", () => {
-  const hub = { namespace: "xmatrix.questionnaire", authorUserId: "system:xmatrix", payload: { state: "cancelled" } };
+  const hub = { namespace: QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, authorUserId: "system:xmatrix", payload: { state: "cancelled" } };
   assert.deepEqual(questionnaireStateOf([hub]), { state: "cancelled" });
+  assert.deepEqual(
+    questionnaireStateOf([{ ...hub, payload: { state: "cancelled", reason: "interrupted" } }]),
+    { state: "cancelled", reason: "interrupted" },
+  );
   assert.equal(questionnaireStateOf([{ ...hub, authorUserId: "user:mallory" }]), undefined);
   assert.equal(questionnaireStateOf([{ ...hub, payload: { state: "open" } }]), undefined);
   assert.deepEqual(questionnaireStateOf([{ ...hub, payload: { state: "answered", answers: { q: ["a", 1] } } }]),

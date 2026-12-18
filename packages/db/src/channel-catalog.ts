@@ -426,15 +426,23 @@ function pageChannelFilterSql(view: ChannelCatalogPageView): string {
   return "AND (input.search_query='' OR LOWER(c.name) LIKE '%'||input.search_query||'%')";
 }
 
+/* Historical system transition message kinds retired in favor of in-place block
+   state mutations (`questionnaireState` / `commandResult`). Kept here so older
+   rows already in storage never surface as unread counts or list previews. */
+const RETIRED_TRANSITION_NOTICE_KINDS = [
+  "xmatrix.system.control-switch",
+  "xmatrix.questionnaire.withdrawn",
+  "xmatrix.system.parameter-control",
+] as const;
+
 /* Messages nobody needs to read: activity entries (docs/design/conversation-activity.md
    §3.2), human-side quiet live sources (`xmatrix.quiet`), instructions to one Agent
-   Instance, and the switch receipt an older Hub posted before a command's answer sat on
-   the command itself. */
+   Instance, and retired transition receipts from before block-owned settlements. */
 const NOT_FOR_READING_KINDS = [CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND,
-  ...AGENT_INSTRUCTION_MESSAGE_KINDS, "xmatrix.system.control-switch"].map((kind) => `'${kind}'`).join(",");
+  ...AGENT_INSTRUCTION_MESSAGE_KINDS, ...RETIRED_TRANSITION_NOTICE_KINDS].map((kind) => `'${kind}'`).join(",");
 /* What a list row previews: the newest message a person reads, never an instruction or quiet live source. */
 const NOT_FOR_PREVIEW_KINDS = [CHANNEL_QUIET_MESSAGE_KIND, ...AGENT_INSTRUCTION_MESSAGE_KINDS,
-  "xmatrix.system.control-switch"].map((kind) => `'${kind}'`).join(",");
+  ...RETIRED_TRANSITION_NOTICE_KINDS].map((kind) => `'${kind}'`).join(",");
 /* A question an Agent asked with a command is read on its card: its program and its end are the asker's
    alone (isNornAskProgramMessage), so they neither preview nor need reading. */
 const notNornAskSql = (alias: string): string => `${alias}.message_id NOT LIKE '${NORN_ASK_MESSAGE_PREFIX}%'
