@@ -881,8 +881,6 @@ export function parseLlmQuotaAccount(value: unknown): LlmQuotaAccount | undefine
 
 export type AgentSkill = "spec" | "plan" | "build" | "test" | "review" | "ship";
 
-export { deriveHumanConnectionUrl, normalizeHubUrl, withRoute } from "./authority-routes.js";
-
 // --- Observability Events ---
 
 export type ObservabilityEventType =
