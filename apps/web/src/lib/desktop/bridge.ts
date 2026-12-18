@@ -1,6 +1,6 @@
 "use client";
-import type { DesktopUpdateStatus, DesktopDaemonStatus, DesktopCliInstallResult, DesktopSetupStatus, DesktopClipboardImage, DesktopCliSessionPayload, DesktopNotification, DesktopBadgeState, DesktopNotificationReply, DesktopAgentPresetInput, DesktopWorkspaceCandidateFields, DesktopAgentPresetDiscoveryShape } from "@xmatrix/protocol";
-export type { DesktopUpdateStatus, DesktopDaemonStatus, DesktopDaemonFailure, DesktopCliInstallResult, DesktopSetupStatus, DesktopClipboardImage, DesktopCliSessionPayload } from "@xmatrix/protocol";
+import type { DesktopUpdateStatus, DesktopDaemonStatus, DesktopCliInstallResult, DesktopSetupStatus, DesktopClipboardImage, DesktopCliSessionPayload, DesktopCliSessionSaveResult, DesktopSessionHandoff, DesktopNotification, DesktopBadgeState, DesktopNotificationReply, DesktopAgentPresetInput, DesktopWorkspaceCandidateFields, DesktopAgentPresetDiscoveryShape } from "@xmatrix/protocol";
+export type { DesktopUpdateStatus, DesktopDaemonStatus, DesktopDaemonFailure, DesktopCliInstallResult, DesktopSetupStatus, DesktopClipboardImage, DesktopCliSessionPayload, DesktopCliSessionSaveResult, DesktopSessionHandoff } from "@xmatrix/protocol";
 
 type NativeBridgeClient = "desktop" | "ios" | "android" | string;
 type NativeBridgePlatform = NodeJS.Platform | "ios" | "android" | string;
@@ -15,6 +15,7 @@ export type DesktopContext = {
   version: string;
   isPackaged: boolean;
   startUrl: string;
+  sessionHandoff?: DesktopSessionHandoff;
 };
 
 type DesktopNotificationPermission =
@@ -124,16 +125,8 @@ export type DesktopBridge = {
    */
   nativeAttachmentOpenPanel?: boolean;
   checkCliInstalled: () => Promise<{ installed: boolean; version?: string }>;
-  saveCliSession?: (payload: DesktopCliSessionPayload) => Promise<{
-    ok: boolean;
-    machineId?: string;
-    updatedAt: string;
-  }>;
-  refreshCliSession?: (payload: DesktopCliSessionPayload) => Promise<{
-    ok: boolean;
-    machineId?: string;
-    updatedAt: string;
-  }>;
+  saveCliSession?: (payload: DesktopCliSessionPayload) => Promise<DesktopCliSessionSaveResult>;
+  refreshCliSession?: (payload: DesktopCliSessionPayload) => Promise<DesktopCliSessionSaveResult>;
   openCliInstall: () => Promise<void>;
   /** Install the CLI from the App's bundled seed and register the daemon. */
   installCli?: () => Promise<DesktopCliInstallResult>;

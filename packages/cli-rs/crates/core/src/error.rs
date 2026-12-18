@@ -44,6 +44,11 @@ pub enum CliError {
     )]
     DaemonOwnerChanged,
 
+    #[error(
+        "The running profile belongs to a different account with {active_runs} active task(s)."
+    )]
+    DaemonOwnerBusy { active_runs: usize },
+
     #[error("{0}")]
     Http(String),
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { agentPresetForLauncher } from "@xmatrix/protocol";
+import { agentPresetForLauncher, type DesktopSessionHandoff } from "@xmatrix/protocol";
 import { useDesktopDaemonFailureDelivered } from "@/lib/desktop-daemon-failure-report";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
@@ -45,6 +45,7 @@ export function SpaceAgentSetupCard({
   state,
   platform,
   localMachineId,
+  sessionHandoff,
   canRestart,
   scanning,
   onReconnect,
@@ -67,6 +68,7 @@ export function SpaceAgentSetupCard({
   state: SpaceAgentSetupState;
   platform?: string;
   localMachineId?: string;
+  sessionHandoff?: DesktopSessionHandoff;
   canRestart?: boolean;
   scanning?: boolean;
   onReconnect?: (action: "connect" | "restart") => Promise<boolean>;
@@ -95,7 +97,7 @@ export function SpaceAgentSetupCard({
     daemon => daemon.userId === userId && daemon.machineId === localMachineId));
   // The bridge's intermediate "starting" notification also maps to daemon-stopped.
   const waiting = !connected && (state.kind === "ready-to-bind" || (state.kind === "daemon-stopped" && Boolean(busy)));
-  const connection = useMachineConnection(connected, waiting, Boolean(busy), copy, fleet?.daemons.refetch, onReconnect);
+  const connection = useMachineConnection(connected, waiting, Boolean(busy), copy, fleet?.daemons.refetch, onReconnect, sessionHandoff);
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
   const findAgent = <input type="search" aria-label={copy.findAgent} placeholder={copy.findAgent} value={search}
@@ -181,6 +183,19 @@ export function SpaceAgentSetupCard({
               <SetupCardHeader title={copy.foundOn(describeCandidates(copy, state.candidates), hostLabel)}
                 body={waiting ? connection.message : copy.turnOnInstalled} />
               {waiting && fleet && (
+                connection.ownerBusy ? (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {canRestart && !fleet.daemons.isError && onReconnect && (
+                      <button type="button" disabled={Boolean(busy)} onClick={() => void connection.connect("restart")}
+                        className={actionClass({ variant: "secondary", size: "md" })}>{copy.switchAndRestart}</button>
+                    )}
+                    <button type="button" disabled={Boolean(busy)} onClick={() => void connection.connect("connect")}
+                      className={actionClass({ variant: "quiet", size: "md" })}>
+                      <RefreshCw className="size-4" />
+                      {busy ? copy.tryingAgain : copy.checkAgain}
+                    </button>
+                  </div>
+                ) : connection.switching ? null : (
                 <div className="mt-4 flex flex-wrap gap-2">
                   <button type="button" disabled={Boolean(busy)} onClick={() => void connection.connect("connect")}
                     className={actionClass({ variant: "secondary", size: "md" })}>
@@ -194,6 +209,7 @@ export function SpaceAgentSetupCard({
                   {connection.delayed && <button type="button" onClick={onManageMachines}
                     className={actionClass({ variant: "secondary", size: "md" })}>{copy.manageMachines}</button>}
                 </div>
+                )
               )}
             </div>
             {state.kind === "daemon-stopped" && failureNotice}
@@ -254,10 +270,14 @@ export function SpaceAgentSetupCard({
  * temporary absence of the buttons must not discard the pending handoff. */
 function useMachineConnection(connected: boolean, waiting: boolean, busy: boolean, copy: OnboardingCopy,
   refetch?: ReturnType<typeof useInstalledHarnesses>["daemons"]["refetch"],
-  onReconnect?: (action: "connect" | "restart") => Promise<boolean>) {
+  onReconnect?: (action: "connect" | "restart") => Promise<boolean>,
+  sessionHandoff?: DesktopSessionHandoff) {
   const header = useRef<HTMLDivElement>(null);
   const [requested, setRequested] = useState<"connect" | "restart" | null>(null);
   const [delayed, setDelayed] = useState(false);
+  const ownerBusy = !connected && sessionHandoff?.daemon === "owner-busy";
+  const activeRuns = ownerBusy ? (sessionHandoff.activeRuns ?? 0) : 0;
+  const switching = !connected && !delayed && sessionHandoff?.daemon === "restarting";
   // A later disconnect must start fresh, even if the directory updated
   // before the bridge returned from this attempt.
   if (connected && (requested || delayed)) {
@@ -265,18 +285,21 @@ function useMachineConnection(connected: boolean, waiting: boolean, busy: boolea
     setDelayed(false);
   }
   useEffect(() => {
-    if (busy || !waiting || !refetch) return;
+    if (busy || !waiting || !refetch || ownerBusy) return;
     const checks = [500, 1500, 3500, 7500, 15000].map(delay =>
       window.setTimeout(() => void refetch({ cancelRefetch: false }), delay));
-    checks.push(window.setTimeout(() => setDelayed(true), 5000));
+    checks.push(window.setTimeout(() => setDelayed(true), sessionHandoff?.daemon === "restarting" ? 15000 : 5000));
     return () => checks.forEach(timer => window.clearTimeout(timer));
-  }, [refetch, busy, requested, waiting]);
+  }, [refetch, busy, requested, waiting, ownerBusy, sessionHandoff?.daemon]);
 
   async function connect(action: "connect" | "restart") {
     if (busy || !waiting) return;
     if (!onReconnect) return void refetch?.({ cancelRefetch: false });
     // Old bridges restart the entire service. Never do that from a row.
-    if (action === "restart" && !window.confirm(copy.restartWarning)) return;
+    if (action === "restart") {
+      const warning = ownerBusy ? copy.switchAndRestartWarning(activeRuns) : copy.restartWarning;
+      if (!window.confirm(warning)) return;
+    }
     header.current?.scrollIntoView({ block: "nearest" });
     setDelayed(false);
     setRequested(null);
@@ -285,10 +308,12 @@ function useMachineConnection(connected: boolean, waiting: boolean, busy: boolea
     else setDelayed(true);
   }
   const message = busy ? copy.tryingAgain
+    : ownerBusy ? copy.ownerBusy(activeRuns)
+    : switching ? copy.switchingAccount
     : !delayed ? (requested ? copy.checkingConnection : copy.waitingForMachine)
     : requested === "connect" ? copy.stillDisconnected
     : requested || !onReconnect ? copy.machineNotConnected : copy.connectionNeeded;
-  return { header, message, connect, delayed, showRestart: delayed && requested === "connect" };
+  return { header, message, connect, delayed, ownerBusy, switching, showRestart: !ownerBusy && delayed && requested === "connect" };
 }
 
 /* The background service did not start. A cause its own words name gets a

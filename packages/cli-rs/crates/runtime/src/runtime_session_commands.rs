@@ -21,6 +21,10 @@ pub(crate) struct SessionImport {
     /// names a Machine or changes the running profile's owner.
     #[serde(default)]
     pub setup_machine: bool,
+    /// Set only after the user explicitly confirms replacing a different
+    /// running account that still holds active Agent grants.
+    #[serde(default)]
+    pub force_replace_owner: bool,
     pub token: String,
     #[serde(default)]
     pub refresh_token: Option<String>,
@@ -95,10 +99,44 @@ pub(crate) fn profile_summary(context: &ProfileContext) -> Value {
     })
 }
 
+#[derive(Debug, Eq, PartialEq)]
+struct SessionConnectOutcome {
+    daemon: &'static str,
+    active_runs: Option<usize>,
+}
+
+async fn restart_active_profile_if_current(saved: &CliSession) -> error::Result<&'static str> {
+    use xmatrix_cli_core::daemon_host::{
+        DaemonHostQueryOutcome, ProfileControlAction, daemon_profile_control,
+    };
+    use xmatrix_cli_core::profile::InstallationRoot;
+    // Only the selected profile starts over, never the shared host.
+    // A later sign-in supersedes this request.
+    if let Some(profile) = config::active_profile_context()
+        && profile.hub_origin == normalized_hub_origin(&saved.hub_url)
+        && load_session_for_hub(&saved.hub_url)
+            .await
+            .is_some_and(|held| held.token == saved.token && held.user.id == saved.user.id)
+    {
+        let outcome = daemon_profile_control(
+            &InstallationRoot::discover(),
+            ProfileControlAction::Restart,
+            &profile.id,
+        )
+        .await?;
+        if matches!(outcome, DaemonHostQueryOutcome::Available(_)) {
+            return Ok("restarting");
+        }
+    }
+    // Either no DaemonHost is reachable or a newer sign-in superseded this one.
+    Ok("unavailable")
+}
+
 async fn connect_imported_session(
     saved: &CliSession,
     setup_machine: bool,
-) -> error::Result<&'static str> {
+    force_replace_owner: bool,
+) -> error::Result<SessionConnectOutcome> {
     use xmatrix_cli_core::machine_naming::{ensure_machine_name, machine_name};
     if setup_machine {
         // The App may find an existing service and never run setup install.
@@ -112,33 +150,38 @@ async fn connect_imported_session(
             .await?
             .is_none()
         {
-            return Ok("machine-name-required");
+            return Ok(SessionConnectOutcome {
+                daemon: "machine-name-required",
+                active_runs: None,
+            });
         }
     }
     match daemon_auth::reload_saved_session_in_local_daemon().await {
-        Ok(outcome) => Ok(reload_outcome_name(&outcome)),
-        Err(CliError::DaemonOwnerChanged) if setup_machine => {
-            use xmatrix_cli_core::daemon_host::{ProfileControlAction, daemon_profile_control};
-            use xmatrix_cli_core::profile::InstallationRoot;
-            // Only the selected profile starts over, never the shared host.
-            // A later sign-in supersedes this request.
-            if let Some(profile) = config::active_profile_context()
-                && profile.hub_origin == normalized_hub_origin(&saved.hub_url)
-                && load_session_for_hub(&saved.hub_url)
-                    .await
-                    .is_some_and(|held| held.token == saved.token && held.user.id == saved.user.id)
-            {
-                daemon_profile_control(
-                    &InstallationRoot::discover(),
-                    ProfileControlAction::Restart,
-                    &profile.id,
-                )
-                .await?;
+        Ok(outcome) => Ok(SessionConnectOutcome {
+            daemon: reload_outcome_name(&outcome),
+            active_runs: None,
+        }),
+        Err(CliError::DaemonOwnerChanged) if setup_machine => Ok(SessionConnectOutcome {
+            daemon: restart_active_profile_if_current(saved).await?,
+            active_runs: None,
+        }),
+        Err(CliError::DaemonOwnerBusy { active_runs }) => {
+            if setup_machine && force_replace_owner {
+                Ok(SessionConnectOutcome {
+                    daemon: restart_active_profile_if_current(saved).await?,
+                    active_runs: None,
+                })
+            } else {
+                Ok(SessionConnectOutcome {
+                    daemon: "owner-busy",
+                    active_runs: Some(active_runs),
+                })
             }
-            // The new connection has not been confirmed yet.
-            Ok("unavailable")
         }
-        Err(_) => Ok("unavailable"),
+        Err(_) => Ok(SessionConnectOutcome {
+            daemon: "unavailable",
+            active_runs: None,
+        }),
     }
 }
 
@@ -155,6 +198,41 @@ pub(crate) async fn cmd_session(hub_url: &str, command: SessionCommand) -> error
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut payload)?;
             let import = parse_session_import(&payload)?;
             ensure_hub_matches(&import.hub_url, hub_url)?;
+            // Never overwrite a different owner's on-disk CLI session while the
+            // running daemon still holds active Agent grants, unless the caller
+            // explicitly confirmed replacing that owner.
+            if !import.force_replace_owner
+                && let Some(owner) = daemon_auth::local_daemon_session_owner()
+                    .await
+                    .ok()
+                    .flatten()
+                && owner.user_id != import.user.id
+                && (owner.active_runs > 0 || !import.setup_machine)
+            {
+                let outcome = SessionConnectOutcome {
+                    daemon: "owner-busy",
+                    active_runs: Some(owner.active_runs),
+                };
+                if json {
+                    println!(
+                        "{}",
+                        json!({
+                            "hubUrl": normalized_hub_origin(&import.hub_url),
+                            "userId": import.user.id,
+                            "updatedAt": "",
+                            "expiresAt": "",
+                            "daemon": outcome.daemon,
+                            "activeRuns": owner.active_runs,
+                        })
+                    );
+                } else {
+                    println!(
+                        "Kept existing xMatrix session: another account owns the running daemon with {} active task(s).",
+                        owner.active_runs
+                    );
+                }
+                return Ok(());
+            }
             let saved = save_session(
                 import.token,
                 import.refresh_token,
@@ -164,22 +242,25 @@ pub(crate) async fn cmd_session(hub_url: &str, command: SessionCommand) -> error
                 import.expires_at,
             )
             .await?;
-            let daemon = connect_imported_session(&saved, import.setup_machine).await?;
+            let outcome =
+                connect_imported_session(&saved, import.setup_machine, import.force_replace_owner)
+                    .await?;
             if json {
-                println!(
-                    "{}",
-                    json!({
-                        "hubUrl": saved.hub_url,
-                        "userId": saved.user.id,
-                        "updatedAt": saved.updated_at,
-                        "expiresAt": saved.expires_at,
-                        "daemon": daemon,
-                    })
-                );
+                let mut report = json!({
+                    "hubUrl": saved.hub_url,
+                    "userId": saved.user.id,
+                    "updatedAt": saved.updated_at,
+                    "expiresAt": saved.expires_at,
+                    "daemon": outcome.daemon,
+                });
+                if let Some(active_runs) = outcome.active_runs {
+                    report["activeRuns"] = Value::from(active_runs);
+                }
+                println!("{report}");
             } else {
                 println!(
-                    "Saved xMatrix session for {} at {}; daemon: {daemon}",
-                    saved.user.email, saved.hub_url
+                    "Saved xMatrix session for {} at {}; daemon: {}",
+                    saved.user.email, saved.hub_url, outcome.daemon
                 );
             }
             Ok(())
@@ -431,12 +512,20 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                connect_imported_session(&saved, false).await.unwrap(),
-                "machine-name-required"
+                connect_imported_session(&saved, false, false)
+                    .await
+                    .unwrap(),
+                SessionConnectOutcome {
+                    daemon: "machine-name-required",
+                    active_runs: None,
+                }
             );
             assert_eq!(
-                connect_imported_session(&saved, true).await.unwrap(),
-                "unavailable"
+                connect_imported_session(&saved, true, false).await.unwrap(),
+                SessionConnectOutcome {
+                    daemon: "unavailable",
+                    active_runs: None,
+                }
             );
             server.join().unwrap();
         });
@@ -536,10 +625,28 @@ mod tests {
                         );
                     }
                 });
-                // Existing grants protect an active profile. Refresh never switches owners either.
-                connect_imported_session(&saved, true).await.unwrap();
+                // Existing grants protect an active profile and report exact owner state.
+                let owner = daemon_auth::local_daemon_session_owner()
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(owner.user_id, "old-owner");
+                assert_eq!(owner.active_runs, 1);
+                assert_eq!(
+                    connect_imported_session(&saved, true, false).await.unwrap(),
+                    SessionConnectOutcome {
+                        daemon: "owner-busy",
+                        active_runs: Some(1),
+                    }
+                );
                 drop(grant);
-                connect_imported_session(&saved, false).await.unwrap();
+                assert_eq!(
+                    connect_imported_session(&saved, false, false)
+                        .await
+                        .unwrap()
+                        .daemon,
+                    "unavailable"
+                );
                 assert!(commands.try_recv().is_err());
                 let receive = async {
                     let command = commands.recv().await.unwrap();
@@ -552,8 +659,14 @@ mod tests {
                 };
                 tokio::time::timeout(std::time::Duration::from_secs(7), async {
                     let (result, ()) =
-                        tokio::join!(connect_imported_session(&saved, true), receive);
-                    result.unwrap();
+                        tokio::join!(connect_imported_session(&saved, true, false), receive);
+                    assert_eq!(
+                        result.unwrap(),
+                        SessionConnectOutcome {
+                            daemon: "restarting",
+                            active_runs: None,
+                        }
+                    );
                 })
                 .await
                 .unwrap();
