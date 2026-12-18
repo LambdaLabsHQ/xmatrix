@@ -315,6 +315,9 @@ export async function startInProcessPgHubWorker({ vars = {}, database }) {
   const deviceAuthDo = typeof testModule.DeviceAuthBroker === "function"
     ? createInProcessDurableObjectNamespace(testModule.DeviceAuthBroker, getEnv, executionCtx)
     : noopDo;
+  const spaceDeletionClockDo = typeof testModule.RelaySpaceDeletionClock === "function"
+    ? createInProcessDurableObjectNamespace(testModule.RelaySpaceDeletionClock, getEnv, executionCtx)
+    : noopDo;
   env = {
     ATTACHMENT_BUCKET: createMemoryR2Bucket(),
     RELAY_PAYLOAD_BUCKET: createMemoryR2Bucket(),
@@ -327,7 +330,7 @@ export async function startInProcessPgHubWorker({ vars = {}, database }) {
     RELAY_RUNTIME_CHANNEL_FANOUT: noopDo,
     RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: noopDo,
     RELAY_POSTGRES_BACKGROUND_ADMISSION: noopDo,
-    RELAY_SPACE_DELETION_CLOCK: noopDo,
+    RELAY_SPACE_DELETION_CLOCK: spaceDeletionClockDo,
     RELAY_SUMMON_DECISION_CLOCK: noopDo,
     RELAY_PAGE_SESSION: pageSessionDo,
     RELAY_POSTGRES_CHANNEL_COORDINATOR: noopDo,
