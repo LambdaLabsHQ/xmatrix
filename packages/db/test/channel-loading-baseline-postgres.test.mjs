@@ -94,12 +94,12 @@ integration("channel loading DB baseline: bounded SQL bytes, 32-channel fairness
     const principal = { kind: "user", id: seeded.reader };
 
     let batchQueryCount = 0;
-    const capturedBatch = captureQuery(session, "message_history_batch_tails_v3");
+    const capturedBatch = captureQuery(session, "message_history_batch_tails_v4");
     const countedBatchDb = {
       ...capturedBatch.database,
       transaction: (ctx, cb) => capturedBatch.database.transaction(ctx, (tx) => cb({
         query: (q) => {
-          if (q.name === "message_history_batch_tails_v3") batchQueryCount += 1;
+          if (q.name === "message_history_batch_tails_v4") batchQueryCount += 1;
           return tx.query(q);
         },
       })),
@@ -148,7 +148,7 @@ integration("channel loading DB baseline: bounded SQL bytes, 32-channel fairness
     assert.equal(
       batchPlan.nodes.some((node) => node["Node Type"] === "Seq Scan" && node["Relation Name"] === "messages"),
       false,
-      "message_history_batch_tails_v3 must not Seq Scan data.messages",
+      "message_history_batch_tails_v4 must not Seq Scan data.messages",
     );
 
     const capturedOpen = captureQuery(session, "message_history_position_tail_v3_fold_v4");

@@ -1585,7 +1585,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     token,
     userId: authenticatedUserId,
     queryClient,
-    ready: Boolean(authenticatedUserId && startupBackgroundReady),
+    ready: Boolean(authenticatedUserId && startupBackgroundReady && !loadingHistory),
     spaceId: resolvedSpaceId,
     channels,
     selectedChannelId,
