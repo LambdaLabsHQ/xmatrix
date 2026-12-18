@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Converge Live Document block-surface contracts, prompts, and structural CI boundary guards
+
+Added `@xmatrix/protocol`'s `classifyChannelRecordSurface` (`"document_block" | "agent_inbox_wake" | "settled_transition" | "execution_activity"`) and positive `isDocumentBlockRecord` predicate, wiring them through blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), Web timeline/preview filters, and Voice delivery. Updated `channel-contract-marked.md`, `docs/design/harness-questions.md`, and `docs/architecture/live-document-boundaries.md` to reflect targeted in-place block mutation (`edit:` / `patch:` / `under:` / `after:`) and in-place card settlement without standalone withdrawal notices, and wired `scripts/check-live-document-boundaries.mjs` into `pnpm check` to forbid reintroducing generic unanchored Hub system-notice appends, retired transition message kinds, or scattered client-side runtime blacklists.
+
+Verify with `pnpm check:live-doc`, `pnpm --filter @xmatrix/protocol test`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-core -p xmatrix-cli-runtime`, and `pnpm check`.
+Ship Hub, Web, and CLI. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Add `data.agent_inbox` storage and unify non-document runtime record isolation across Hub, Document API, and Web
 
 Added the expand-only `data.agent_inbox` table (`0328_expand_agent_inbox.sql`, `0329_expand_agent_inbox_indexes.sql`) and `PostgresAgentInboxRepository`, mirroring Agent runtime coordination wakes (`switch-continuation`, `capacity-retry`, `page-co-write`, `norn-end-wake`, `connector-receipt-wake`, `settings-ready`, and `collaborator-goal-sync`) at the single Hub append boundary (`mirrorAgentInboxWake`). Consolidated all scattered Web/adapter blacklists onto `@xmatrix/protocol`'s `isNonDocumentRuntimeRecord` and `isSettledSystemTransitionRecord`, excluding non-document runtime records from blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), human live WebSocket fanout and push notifications (`deliverChannelMessage`, `HumanPort.deliverChannelMessage`), and Web/Voice timeline views.

@@ -25,12 +25,17 @@ empty, and ACP URL-mode elicitations are cancelled.
 
 ## Card and answer
 
-The card is a Channel message with metadata `xmatrix.questionnaire.v1`
+The card is a Document Block with metadata `xmatrix.questionnaire.v1`
 (`harness`, `requestKey`, and per question `id`, `label`, `header`,
-`selectionMode`, `allowOther`, `options`). The Web answers with a reply whose
-metadata is `xmatrix.questionnaire_answer.v1` (`questionnaireMessageId`,
-`requestKey`, `answers` as option labels or typed text per question id). A
-card is shown answered once such a reply is in the timeline.
+`selectionMode`, `allowOther`, `options`). Its settled state lives **in place on
+the card block** via `questionnaireState` (`answered` when a person answers it,
+or `cancelled` when the asking Run withdraws it before receiving an answer) and
+is broadcast live over `channel_message_interactions_updated` alongside the
+card's Norn `commandResult` settlement (`The program no longer asks this.`).
+Withdrawing or answering a card never appends a standalone prose notice row to
+the document. The Web submits an answer with metadata
+`xmatrix.questionnaire_answer.v1` (`questionnaireMessageId`, `requestKey`,
+`answers` as option labels or typed text per question id).
 
 During the turn the Run takes that reply out of delivery: it answers the
 parked request, acknowledges the message, and does not interrupt the turn. A
