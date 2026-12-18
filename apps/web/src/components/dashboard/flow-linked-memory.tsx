@@ -86,6 +86,7 @@ export function useTimelineMemoryEmbeds({
   channelId,
   token,
   inPageMargin,
+  suppressMemoryEmbeds = false,
   timeline,
   hasOlderMessages = false,
   ownerEligibleIds,
@@ -97,6 +98,7 @@ export function useTimelineMemoryEmbeds({
   readonly channelId: string | null;
   readonly token?: string | null;
   readonly inPageMargin: boolean;
+  readonly suppressMemoryEmbeds?: boolean;
   readonly timeline: readonly TimelineMemoryMessageLike[];
   readonly hasOlderMessages?: boolean;
   readonly ownerEligibleIds?: ReadonlySet<string>;
@@ -105,7 +107,8 @@ export function useTimelineMemoryEmbeds({
   readonly pendingMemoryPages?: readonly FlowLinkedMemoryCandidate[] | null;
   readonly liveMemoryCursors?: readonly PlacedMemoryCursor[];
 }) {
-  const { entries: trailEntries, loading: loadingMemoryTrail } = useConversationMemoryCursorTrail(inPageMargin ? null : channelId, token ?? null);
+  const hideMemoryEmbeds = inPageMargin || suppressMemoryEmbeds;
+  const { entries: trailEntries, loading: loadingMemoryTrail } = useConversationMemoryCursorTrail(hideMemoryEmbeds ? null : channelId, token ?? null);
 
   // Only sections actually updated in this Flow qualify for inline `page:<id>#<section>` expansion;
   // read-only / unedited section citations remain clickable inline chips.
@@ -130,7 +133,7 @@ export function useTimelineMemoryEmbeds({
   }, [channelId, linkedMemoryPages, trailEntries]);
 
   const inlineMemoryEmbedsByMessage = useMemo(() => {
-    if (inPageMargin || !channelId || updatedSectionKeys.size === 0) {
+    if (hideMemoryEmbeds || !channelId || updatedSectionKeys.size === 0) {
       return new Map<string, readonly InlineMemoryEmbedTarget[]>();
     }
     return selectLatestMessageMemoryEmbeds(
@@ -146,7 +149,7 @@ export function useTimelineMemoryEmbeds({
       }),
       { allowedTargetKeys: updatedSectionKeys },
     );
-  }, [channelId, inPageMargin, pageEditsByMessage, timeline, updatedSectionKeys]);
+  }, [channelId, hideMemoryEmbeds, pageEditsByMessage, timeline, updatedSectionKeys]);
 
   const flowMessages = useMemo(
     () =>
@@ -173,7 +176,7 @@ export function useTimelineMemoryEmbeds({
   // Use the same ownership rules before the document arrives. A pending
   // offscreen discussion must not delay the visible tail.
   const pendingPlacement = useMemo(() => {
-    if (!pendingMemoryPages?.length || inPageMargin) return null;
+    if (!pendingMemoryPages?.length || hideMemoryEmbeds) return null;
     const legacy = assignFlowLinkedMemoryEntries(pendingMemoryPages, flowMessages, { hasOlderMessages });
     const allowedTargetKeys = new Set(pendingMemoryPages.filter((entry) => entry.blockId)
       .map((entry) => memoryEmbedTargetKey(entry.pageId, entry.blockId)));
@@ -182,7 +185,7 @@ export function useTimelineMemoryEmbeds({
       header: legacy.headerEntries.length > 0,
       rows: new Set([...legacy.byMessageId.keys(), ...inline.keys()]),
     };
-  }, [flowMessages, hasOlderMessages, inPageMargin, pendingMemoryPages]);
+  }, [flowMessages, hasOlderMessages, hideMemoryEmbeds, pendingMemoryPages]);
 
   const pageTitleLookup = useMemo(() => {
     const map = new Map<string, string>();
@@ -219,7 +222,7 @@ export function useTimelineMemoryEmbeds({
   }, [inlineMemoryEmbedsByMessage]);
 
   const trailProjection = useMemo(() => {
-    if (!channelId || inPageMargin) {
+    if (!channelId || hideMemoryEmbeds) {
       return {
         slicesByMessageId: new Map<string, readonly ProjectedMemoryTrailItem[]>(),
         activeLiveItems: [] as readonly ProjectedMemoryTrailItem[],
@@ -239,7 +242,7 @@ export function useTimelineMemoryEmbeds({
       embeddedSectionKeys,
       pageTitleLookup,
     });
-  }, [channelId, editedPageIdsByMessage, editedWholePageIds, embeddedSectionKeys, flowMessages, hasOlderMessages, inPageMargin, liveMemoryCursors, pageTitleLookup, trailEntries]);
+  }, [channelId, editedPageIdsByMessage, editedWholePageIds, embeddedSectionKeys, flowMessages, hasOlderMessages, hideMemoryEmbeds, liveMemoryCursors, pageTitleLookup, trailEntries]);
 
   const attributedInlineMemoryEmbedsByMessage = useMemo(() => {
     if (inlineMemoryEmbedsByMessage.size === 0) return inlineMemoryEmbedsByMessage;
@@ -267,7 +270,7 @@ export function useTimelineMemoryEmbeds({
   ]);
 
   const linkedMemoryAssignment = useMemo(() => {
-    if (!channelId) {
+    if (!channelId || suppressMemoryEmbeds) {
       return {
         headerEntries: EMPTY_LINKED_HEADER,
         byMessageId: new Map<string, FlowMessageMemoryBundle>(),
@@ -304,7 +307,7 @@ export function useTimelineMemoryEmbeds({
       headerEntries: legacy.headerEntries,
       byMessageId,
     };
-  }, [channelId, flowMessages, hasOlderMessages, linkedMemoryPages, trailProjection]);
+  }, [channelId, flowMessages, hasOlderMessages, linkedMemoryPages, suppressMemoryEmbeds, trailProjection]);
 
   return {
     loadingMemoryTrail,

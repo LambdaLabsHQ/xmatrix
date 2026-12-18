@@ -307,3 +307,15 @@ test("rankLiveOverviewFlowCandidates prioritizes bound and Live Overview open Fl
   ], "sp-1", "bound-1");
   assert.deepEqual(ranked.map((ch) => ch.id), ["bound-1", "live-1", "other-1"]);
 });
+
+test("Live Overview Flow suppresses inline Memory diff cards and styles opening lead blockquotes", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const timelineSrc = fs.readFileSync(path.join(__dirname, "../dashboard/workspace-message-timeline.tsx"), "utf8");
+  assert.match(timelineSrc, /isLiveOverviewTimeline\(channel,\s*space\?\.metadata,\s*timeline\)/u);
+  assert.match(timelineSrc, /useMessagePageEdits\(\s*isLiveOverviewFlow\s*\?\s*null\s*:\s*\(channel\?\.id\s*\?\?\s*null\)/u);
+  assert.match(timelineSrc, /suppressMemoryEmbeds:\s*isLiveOverviewFlow/u);
+
+  const livePanelSrc = fs.readFileSync(path.join(__dirname, "page-overview-live.tsx"), "utf8");
+  assert.match(livePanelSrc, /\[&_blockquote\]:rounded-2xl/u);
+});
