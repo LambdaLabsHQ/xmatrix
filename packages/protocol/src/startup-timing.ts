@@ -21,6 +21,7 @@ export type StartupCache = typeof STARTUP_CACHES[number];
 export type StartupTimingReport = {
   device: OnboardingDevice;
   cache: StartupCache;
+  appVersion?: string;
 } & Partial<Record<StartupTimingStage, number>>;
 
 /** Longest stage time a report may carry: a start slower than this is reported as this. */
@@ -30,6 +31,7 @@ export const STARTUP_TIMING_MAX_MS = 120_000;
 const STARTUP_TIMING_EVENT = {
   device: { kind: "enum", values: ONBOARDING_DEVICES },
   cache: { kind: "enum", values: STARTUP_CACHES },
+  appVersion: { kind: "version", optional: true },
   ...Object.fromEntries(STARTUP_TIMING_STAGES.map((stage) =>
     [stage, { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS, optional: true } as const])) as
     Record<StartupTimingStage, { kind: "number"; min: 0; max: typeof STARTUP_TIMING_MAX_MS; optional: true }>,
@@ -39,7 +41,11 @@ const STARTUP_TIMING_EVENT = {
 export function parseStartupTimingReport(value: unknown): StartupTimingReport | undefined {
   const report = parseDiagnosticEvent(STARTUP_TIMING_EVENT, value);
   if (!report) return undefined;
-  const parsed: StartupTimingReport = { device: report.device, cache: report.cache };
+  const parsed: StartupTimingReport = {
+    device: report.device,
+    cache: report.cache,
+    ...(report.appVersion !== undefined ? { appVersion: report.appVersion } : {}),
+  };
   for (const stage of STARTUP_TIMING_STAGES) {
     const ms = report[stage];
     if (ms !== undefined) parsed[stage] = Math.round(ms);
@@ -51,11 +57,26 @@ export function parseStartupTimingReport(value: unknown): StartupTimingReport | 
 export const CHANNEL_SWITCH_CACHES = ["hit", "preload", "miss"] as const;
 export type ChannelSwitchCache = typeof CHANNEL_SWITCH_CACHES[number];
 
+/** Coarse non-identifying message-count bucket of the target Channel. */
+export const CHANNEL_SWITCH_SCALES = ["empty", "small", "medium", "large", "xlarge"] as const;
+export type ChannelSwitchScale = typeof CHANNEL_SWITCH_SCALES[number];
+
+export function channelSwitchScaleOf(messageCount: number | null | undefined): ChannelSwitchScale | undefined {
+  if (typeof messageCount !== "number" || !Number.isFinite(messageCount) || messageCount < 0) return undefined;
+  if (messageCount === 0) return "empty";
+  if (messageCount <= 50) return "small";
+  if (messageCount <= 500) return "medium";
+  if (messageCount <= 5_000) return "large";
+  return "xlarge";
+}
+
 export type ChannelSwitchTimingReport = {
   device: OnboardingDevice;
   cache: ChannelSwitchCache;
   visibleMs: number;
   messagesMs?: number;
+  appVersion?: string;
+  scale?: ChannelSwitchScale;
 };
 
 const CHANNEL_SWITCH_TIMING_EVENT = {
@@ -63,6 +84,8 @@ const CHANNEL_SWITCH_TIMING_EVENT = {
   cache: { kind: "enum", values: CHANNEL_SWITCH_CACHES },
   visibleMs: { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS },
   messagesMs: { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS, optional: true },
+  appVersion: { kind: "version", optional: true },
+  scale: { kind: "enum", values: CHANNEL_SWITCH_SCALES, optional: true },
 } as const satisfies DiagnosticEventSchema;
 
 /** One in-app Channel switch duration (selection to visible frame); carries no Channel or Space id. */
@@ -74,5 +97,7 @@ export function parseChannelSwitchTimingReport(value: unknown): ChannelSwitchTim
     cache: report.cache,
     visibleMs: Math.round(report.visibleMs),
     ...(report.messagesMs !== undefined ? { messagesMs: Math.round(report.messagesMs) } : {}),
+    ...(report.appVersion !== undefined ? { appVersion: report.appVersion } : {}),
+    ...(report.scale !== undefined ? { scale: report.scale } : {}),
   };
 }

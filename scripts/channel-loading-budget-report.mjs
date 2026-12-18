@@ -51,8 +51,15 @@ export const LOADING_PERFORMANCE_BUDGETS = {
 
 const BYTE_GROUP_LIMIT = 10_000;
 
-export function loadingBudgetQueries(hours) {
+const APP_VERSION_PATTERN = /^\d{1,6}(?:\.\d{1,6}){0,3}(?:-[0-9a-z._-]{1,32})?$/iu;
+
+export function loadingBudgetQueries(hours, options = {}) {
   const since = `timestamp > NOW() - INTERVAL '${hours}' HOUR`;
+  const rawVersion = typeof options.appVersion === "string" ? options.appVersion.trim().toLowerCase() : "";
+  if (rawVersion && !APP_VERSION_PATTERN.test(rawVersion)) {
+    throw new Error(`Invalid --app-version: ${options.appVersion}`);
+  }
+  const versionClause = rawVersion ? ` AND blob5 = '${rawVersion}'` : "";
   const opList = Object.keys(LOADING_PERFORMANCE_BUDGETS.operations)
     .map((op) => `'${op}'`)
     .join(",");
@@ -80,7 +87,7 @@ export function loadingBudgetQueries(hours) {
       sum(if(double6 >= 0, _sample_interval, 0)) AS message_weight,
       sum(if(double6 >= 0 AND double8 < 0, _sample_interval, 0)) AS missing_visible
       FROM ${STARTUP_DATASET}
-      WHERE blob1 = 'startup' AND blob3 = 'startup_timing' AND ${since}
+      WHERE blob1 = 'startup' AND blob3 = 'startup_timing' AND ${since}${versionClause}
       GROUP BY cache FORMAT JSON`,
     switches: `SELECT blob4 AS cache,
       count() AS samples,
@@ -91,7 +98,7 @@ export function loadingBudgetQueries(hours) {
       sum(if(double3 >= 0, 1, 0)) AS with_visible,
       sum(if(double4 >= 0, 1, 0)) AS with_messages
       FROM ${STARTUP_DATASET}
-      WHERE blob1 = 'channel' AND blob3 = 'channel_switch_timing' AND ${since}
+      WHERE blob1 = 'channel' AND blob3 = 'channel_switch_timing' AND ${since}${versionClause}
       GROUP BY cache FORMAT JSON`,
     operations: `SELECT blob11 AS operation,
       count() AS samples,
@@ -271,20 +278,31 @@ async function analyticsSql(account, token, sql, fetchImpl) {
   return (await response.json()).data ?? [];
 }
 
-export async function loadingBudgetReport({ account, token, hours = 24 }, fetchImpl = fetch) {
-  const queries = loadingBudgetQueries(hours);
+export async function loadingBudgetReport({ account, token, hours = 24, appVersion }, fetchImpl = fetch) {
+  const normalizedVersion = typeof appVersion === "string" && appVersion.trim() ? appVersion.trim().toLowerCase() : undefined;
+  const queries = loadingBudgetQueries(hours, { appVersion: normalizedVersion });
   const [startup, switches, operations, queryBytes] = await Promise.all([
     analyticsSql(account, token, queries.startup, fetchImpl),
     analyticsSql(account, token, queries.switches, fetchImpl),
     analyticsSql(account, token, queries.operations, fetchImpl),
     analyticsSql(account, token, queries.queryBytes, fetchImpl),
   ]);
-  return { hours, ...assessLoadingReport({ startup, switches, operations, queryBytes: summarizeQueryBytes(queryBytes) }) };
+  return {
+    hours,
+    ...(normalizedVersion ? { appVersion: normalizedVersion } : {}),
+    ...assessLoadingReport({ startup, switches, operations, queryBytes: summarizeQueryBytes(queryBytes) }),
+  };
 }
 
 export function formatLoadingBudgetReport(report) {
+  const versionHeader = report.appVersion
+    ? ` (client startup/switch appVersion=${report.appVersion}; server SQL spans all versions)`
+    : "";
+  const clientScopeNote = report.appVersion ? ` [appVersion=${report.appVersion}]` : "";
+  const sqlScopeNote = report.appVersion ? " [all versions in window]" : "";
   const lines = [
-    `Channel loading performance baseline, last ${report.hours} h`,
+    `Channel loading performance baseline, last ${report.hours} h${versionHeader}`,
+    ...(report.appVersion ? ["", `Client startup_timing${clientScopeNote}`] : []),
     "",
     "cache | samples | list p50/p95 ms | messages p50/p95 ms | visible p50/p95 ms | entry->list p50/p95 ms | entry->visible p50/p95 ms | missing visible",
     "--- | --- | --- | --- | --- | --- | --- | ---",
@@ -302,6 +320,7 @@ export function formatLoadingBudgetReport(report) {
 
   if (report.switches?.length) {
     lines.push(
+      ...(report.appVersion ? ["", `Client channel_switch_timing${clientScopeNote}`] : []),
       "",
       "switch cache | samples | visible p50/p95 ms | messages p50/p95 ms",
       "--- | --- | --- | ---",
@@ -316,6 +335,7 @@ export function formatLoadingBudgetReport(report) {
   }
 
   lines.push(
+    ...(report.appVersion ? ["", `Server PostgreSQL sessions & wire bytes${sqlScopeNote}`] : []),
     "",
     "operation | samples / estimated sessions | avg ms | over 1 s | round trips",
     "--- | --- | --- | --- | ---",
@@ -374,7 +394,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.error("--hours must be 1-720");
     process.exit(2);
   }
-  const report = await loadingBudgetReport({ account, token, hours });
+  const appVersion = flag("--app-version");
+  const report = await loadingBudgetReport({ account, token, hours, appVersion });
   console.log(formatLoadingBudgetReport(report));
   if (process.env.GITHUB_ACTIONS && report.insufficientSamples.length) {
     console.warn("::warning::Channel loading has insufficient samples. See the missing measurements in the report.");

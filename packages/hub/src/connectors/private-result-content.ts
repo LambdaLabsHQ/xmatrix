@@ -61,20 +61,45 @@ export async function readConnectorPrivateResult(env: Env, input: {
   return { detail };
 }
 
+export interface PrivateConnectorResultsTimings {
+  firstRefsWallMs: number;
+  objectsWallMs: number;
+  reauthRefsWallMs: number;
+}
+
 /** Batch Human read for a Channel window, with the same owner-only auth and post-R2 reauthorization. */
-export async function readConnectorPrivateResults(env: Env, input: {
-  channelId: string; messageIds: readonly string[]; ownerUserId: string;
-}): Promise<{ results: Record<string, string> }> {
+export async function readConnectorPrivateResults(
+  env: Env,
+  input: {
+    channelId: string;
+    messageIds: readonly string[];
+    ownerUserId: string;
+  },
+  options?: {
+    readonly timings?: PrivateConnectorResultsTimings;
+    readonly content?: Pick<ReturnType<typeof relayContentRepository>, "connectorResultRefs">;
+    readonly now?: () => number;
+  },
+): Promise<{ results: Record<string, string> }> {
   if (!env.RELAY_PAYLOAD_BUCKET) throw new ProviderRequestError(503, "Private result storage is unavailable");
   const bucket = env.RELAY_PAYLOAD_BUCKET;
-  const content = relayContentRepository(env);
+  const content = options?.content ?? relayContentRepository(env);
+  const timings = options?.timings;
+  const now = options?.now ?? (() => performance.now());
   const readRefs = (ids: readonly string[]) => content.connectorResultRefs({
     requestId: crypto.randomUUID(), channelId: input.channelId, messageIds: ids,
     principal: { kind: "user", id: input.ownerUserId },
   });
-  const refs = await readRefs(input.messageIds);
+  const firstRefsStartedAt = now();
+  let refs: Record<string, Record<string, unknown>>;
+  try {
+    refs = await readRefs(input.messageIds);
+  } finally {
+    if (timings) timings.firstRefsWallMs = Math.max(0, now() - firstRefsStartedAt);
+  }
   const entries = Object.entries(refs);
   if (entries.length === 0) return { results: {} };
+  const objectsStartedAt = now();
   const decoded = await Promise.all(entries.map(async ([messageId, ref]) => {
     try {
       const detail = await decodeConnectorPrivateResult(bucket, ref);
@@ -83,9 +108,16 @@ export async function readConnectorPrivateResults(env: Env, input: {
       return null;
     }
   }));
+  if (timings) timings.objectsWallMs = Math.max(0, now() - objectsStartedAt);
   const valid = decoded.filter((item): item is readonly [string, unknown, string] => item !== null);
   if (valid.length === 0) return { results: {} };
-  const confirmed = await readRefs(valid.map(([messageId]) => messageId));
+  const reauthStartedAt = now();
+  let confirmed: Record<string, Record<string, unknown>>;
+  try {
+    confirmed = await readRefs(valid.map(([messageId]) => messageId));
+  } finally {
+    if (timings) timings.reauthRefsWallMs = Math.max(0, now() - reauthStartedAt);
+  }
   const results: Record<string, string> = {};
   for (const [messageId, checksum, detail] of valid) {
     if (confirmed[messageId] && confirmed[messageId].checksum === checksum) {

@@ -283,3 +283,27 @@ test("enforces the full switch target independently for warm, in-flight, and unc
   assert.match(report.failures[1], /preload.*p95.*51 ms.*50 ms/u);
   assert.match(report.failures[3], /miss.*p95.*5000 ms/u);
 });
+
+test("loadingBudgetQueries scopes startup and switch SQL to a specific appVersion when requested", () => {
+  const scoped = loadingBudgetQueries(6, { appVersion: "5.1.29-beta.25" });
+  assert.match(scoped.startup, /AND blob5 = '5\.1\.29-beta\.25'/u);
+  assert.match(scoped.switches, /AND blob5 = '5\.1\.29-beta\.25'/u);
+  assert.doesNotMatch(scoped.operations, /5\.1\.29-beta\.25/u);
+  assert.doesNotMatch(scoped.queryBytes, /5\.1\.29-beta\.25/u);
+  assert.throws(() => loadingBudgetQueries(6, { appVersion: "5.1.29'; DROP TABLE x; --" }), /Invalid --app-version/u);
+
+  const formatted = formatLoadingBudgetReport({
+    hours: 6,
+    appVersion: "5.1.29-beta.25",
+    ...assessLoadingReport({
+      startup: [],
+      switches: [{ cache: "hit", samples: 5, with_visible: 5, visible_p50: 20, visible_p95: 35 }],
+      operations: [],
+      queryBytes: [],
+    }),
+  });
+  assert.match(formatted, /client startup\/switch appVersion=5\.1\.29-beta\.25; server SQL spans all versions/u);
+  assert.match(formatted, /Client startup_timing \[appVersion=5\.1\.29-beta\.25\]/u);
+  assert.match(formatted, /Client channel_switch_timing \[appVersion=5\.1\.29-beta\.25\]/u);
+  assert.match(formatted, /Server PostgreSQL sessions & wire bytes \[all versions in window\]/u);
+});
