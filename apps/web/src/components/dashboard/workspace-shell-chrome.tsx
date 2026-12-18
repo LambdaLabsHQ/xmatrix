@@ -1519,8 +1519,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   channel: ChannelSnapshot | null;
   spaces: SerializedSpace[];
   currentUserId: string;
-  onRename: (name: string) => void;
-  onVisibilityChange: (mode: ChannelCreateMode) => void;
+  onRename?: (name: string) => void;
+  onVisibilityChange?: (mode: ChannelCreateMode) => void;
   onDelete?: () => void;
   renaming: boolean;
   updatingVisibility: boolean;
@@ -1551,9 +1551,10 @@ export const ChannelHeader = memo(function ChannelHeader({
   const channelHeading = channel ? channelTitle(channel) : "channels";
   const displayedHeading = renaming && optimisticName ? optimisticName : channelHeading;
   const currentUserRole = channelSpace ? spaceRoleFor(channelSpace, currentUserId) : "viewer";
-  const canRenameChannel = Boolean(channel && currentUserRole !== "viewer");
+  const canRenameChannel = Boolean(channel && onRename && currentUserRole !== "viewer");
   const canManageVisibility = Boolean(
     channel &&
+      onVisibilityChange &&
       (channel.createdBy === currentUserId || currentUserRole === "owner" || currentUserRole === "admin")
   );
   const showTitleCopyLink = !onToggleShare;
@@ -1580,6 +1581,7 @@ export const ChannelHeader = memo(function ChannelHeader({
                 canRename={canRenameChannel}
                 renaming={renaming}
                 onRename={(nextName) => {
+                  if (!onRename) return;
                   setOptimisticName(nextName);
                   onRename(nextName);
                 }}
@@ -1606,7 +1608,7 @@ export const ChannelHeader = memo(function ChannelHeader({
                       channel={channel}
                       canManageVisibility={canManageVisibility}
                       updatingVisibility={updatingVisibility}
-                      onVisibilityChange={onVisibilityChange}
+                      onVisibilityChange={onVisibilityChange ?? (() => undefined)}
                     />
                   ) : (
                     <Hash className="size-5 shrink-0 text-muted-foreground" />

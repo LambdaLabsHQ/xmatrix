@@ -18,10 +18,13 @@ export const AUTHORITY_DATASET = "xmatrix_relay_authority_observability";
 export const LOADING_PERFORMANCE_BUDGETS = {
   /** Minimum samples before enforcing a percentile/rate budget (avoids noise on quiet days). */
   minSamples: 5,
-  /** Warm startup (cached catalog/tail) p95 latency budgets in ms. */
-  warmListP95Ms: 2_500,
-  warmMessagesP95Ms: 3_500,
-  warmVisibleP95Ms: 4_000,
+  /** Warm startup (cached catalog/tail) p95 latency budgets in ms (navigation-relative & JS-entry-relative). */
+  warmListP95Ms: 950,
+  warmMessagesP95Ms: 950,
+  warmVisibleP95Ms: 1_000,
+  /** Millisecond-level local-first warm paint budgets measured from JS entry (`entry -> stage`). */
+  warmEntryToListP95Ms: 150,
+  warmEntryToVisibleP95Ms: 400,
   /** Cold startup p95 latency budgets in ms. */
   coldListP95Ms: 4_000,
   coldMessagesP95Ms: 5_000,
@@ -30,10 +33,10 @@ export const LOADING_PERFORMANCE_BUDGETS = {
   maxMissingVisibleShare: 0.15,
   /** Hot channel-loading PostgreSQL operations: max avg ms & max share of sessions >= 1 s. */
   operations: {
-    "message.batch-tails": { maxAvgMs: 800, maxOver1sShare: 0.10 },
-    "message.history": { maxAvgMs: 400, maxOver1sShare: 0.08 },
-    "channel-catalog.page": { maxAvgMs: 500, maxOver1sShare: 0.10 },
-    "page.open_bundle_edits_and_pages": { maxAvgMs: 400, maxOver1sShare: 0.08 },
+    "message.batch-tails": { maxAvgMs: 500, maxOver1sShare: 0.10 },
+    "message.history": { maxAvgMs: 250, maxOver1sShare: 0.08 },
+    "channel-catalog.page": { maxAvgMs: 300, maxOver1sShare: 0.10 },
+    "page.open_bundle_edits_and_pages": { maxAvgMs: 250, maxOver1sShare: 0.08 },
   },
 };
 
@@ -51,9 +54,15 @@ export function loadingBudgetQueries(hours) {
       quantileExactWeighted(0.95)(double6, if(double6 >= 0, _sample_interval, 0)) AS messages_p95,
       quantileExactWeighted(0.5)(double8, if(double8 >= 0, _sample_interval, 0)) AS visible_p50,
       quantileExactWeighted(0.95)(double8, if(double8 >= 0, _sample_interval, 0)) AS visible_p95,
+      quantileExactWeighted(0.5)(if(double5 >= double7, double5 - double7, 0.0), if(double5 >= 0 AND double7 >= 0, _sample_interval, 0)) AS entry_to_list_p50,
+      quantileExactWeighted(0.95)(if(double5 >= double7, double5 - double7, 0.0), if(double5 >= 0 AND double7 >= 0, _sample_interval, 0)) AS entry_to_list_p95,
+      quantileExactWeighted(0.5)(if(double8 >= double7, double8 - double7, 0.0), if(double8 >= 0 AND double7 >= 0, _sample_interval, 0)) AS entry_to_visible_p50,
+      quantileExactWeighted(0.95)(if(double8 >= double7, double8 - double7, 0.0), if(double8 >= 0 AND double7 >= 0, _sample_interval, 0)) AS entry_to_visible_p95,
       sum(if(double5 >= 0, _sample_interval, 0)) AS with_list,
       sum(if(double6 >= 0, _sample_interval, 0)) AS with_messages,
       sum(if(double8 >= 0, _sample_interval, 0)) AS with_visible,
+      sum(if(double5 >= 0 AND double7 >= 0, _sample_interval, 0)) AS with_entry_to_list,
+      sum(if(double8 >= 0 AND double7 >= 0, _sample_interval, 0)) AS with_entry_to_visible,
       sum(if(double6 >= 0 AND double8 < 0, _sample_interval, 0)) AS missing_visible
       FROM ${STARTUP_DATASET}
       WHERE blob1 = 'startup' AND blob3 = 'startup_timing' AND ${since}
@@ -88,7 +97,13 @@ export function assessLoadingReport({ startup, operations }, budgets = LOADING_P
   const failures = [];
   const startupByCache = new Map(startup.map((row) => [String(row.cache ?? ""), row]));
   for (const [cache, thresholds] of [
-    ["warm", { list: budgets.warmListP95Ms, messages: budgets.warmMessagesP95Ms, visible: budgets.warmVisibleP95Ms }],
+    ["warm", {
+      list: budgets.warmListP95Ms,
+      messages: budgets.warmMessagesP95Ms,
+      visible: budgets.warmVisibleP95Ms,
+      entryToList: budgets.warmEntryToListP95Ms,
+      entryToVisible: budgets.warmEntryToVisibleP95Ms,
+    }],
     ["cold", { list: budgets.coldListP95Ms, messages: budgets.coldMessagesP95Ms, visible: budgets.coldVisibleP95Ms }],
   ]) {
     const row = startupByCache.get(cache);
@@ -97,6 +112,8 @@ export function assessLoadingReport({ startup, operations }, budgets = LOADING_P
     const listP95 = stageMetric(row, "list_p95", "with_list");
     const messagesP95 = stageMetric(row, "messages_p95", "with_messages");
     const visibleP95 = stageMetric(row, "visible_p95", "with_visible");
+    const entryToListP95 = stageMetric(row, "entry_to_list_p95", "with_entry_to_list");
+    const entryToVisibleP95 = stageMetric(row, "entry_to_visible_p95", "with_entry_to_visible");
     if (listP95 !== null && listP95 > thresholds.list) {
       failures.push(`${cache} startup list p95 is ${listP95.toFixed(0)} ms (budget ${thresholds.list} ms, n=${samples})`);
     }
@@ -105,6 +122,12 @@ export function assessLoadingReport({ startup, operations }, budgets = LOADING_P
     }
     if (visibleP95 !== null && visibleP95 > thresholds.visible) {
       failures.push(`${cache} startup visible p95 is ${visibleP95.toFixed(0)} ms (budget ${thresholds.visible} ms, n=${samples})`);
+    }
+    if (thresholds.entryToList !== undefined && entryToListP95 !== null && entryToListP95 > thresholds.entryToList) {
+      failures.push(`${cache} startup entry->list p95 is ${entryToListP95.toFixed(0)} ms (budget ${thresholds.entryToList} ms, n=${samples})`);
+    }
+    if (thresholds.entryToVisible !== undefined && entryToVisibleP95 !== null && entryToVisibleP95 > thresholds.entryToVisible) {
+      failures.push(`${cache} startup entry->visible p95 is ${entryToVisibleP95.toFixed(0)} ms (budget ${thresholds.entryToVisible} ms, n=${samples})`);
     }
     const withMessages = finiteNumber(row.with_messages) ?? 0;
     const missingVisible = finiteNumber(row.missing_visible) ?? 0;

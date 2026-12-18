@@ -3972,7 +3972,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     options?: { readonly rethrow?: boolean; readonly afterMerge?: Promise<boolean> },
   ): Promise<T | undefined> {
     const targetChannelId = message.channelId || s.selectedChannel?.id;
-    if (!s.token || !targetChannelId || !message.messageId || message.isEvent) {
+    if (
+      !s.token
+      || !targetChannelId
+      || !message.messageId
+      || message.isEvent
+      || (targetChannelId === s.selectedChannel?.id && !s.canUseSelectedChannel)
+    ) {
       if (options?.rethrow) {
         throw new Error("Couldn't update the message because its conversation isn't ready yet");
       }

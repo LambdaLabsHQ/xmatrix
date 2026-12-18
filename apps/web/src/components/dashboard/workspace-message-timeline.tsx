@@ -439,6 +439,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   pendingMemoryPages,
   desktopDocumentFlow = false,
   draftChannelMode = false,
+  provisional = false,
   channelCreating = false,
   suppressedClientMessageIds,
   renderTailSlot,
@@ -457,6 +458,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   token: string | null;
   localContext?: MentionLocalContext | null;
   isJoined: boolean;
+  /** True while rendering an unverified local snapshot in read-only mode before Hub confirms membership. */
+  provisional?: boolean;
   loading: boolean;
   openingFrameVersion?: {
     readonly visitId: number;
@@ -2741,8 +2744,8 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const pageReferenceScope = useMemo(() => {
     const spaceId = space?.id ?? channel?.spaceId;
-    return spaceId && token ? { spaceId, token, onOpenPage, loadingMemoryTrail } : null;
-  }, [space?.id, channel?.spaceId, token, onOpenPage, loadingMemoryTrail]);
+    return spaceId && (token || provisional) ? { spaceId, token: token ?? "", onOpenPage, loadingMemoryTrail } : null;
+  }, [space?.id, channel?.spaceId, token, provisional, onOpenPage, loadingMemoryTrail]);
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
   const coEditBaselineCache = useMemo(
@@ -4272,7 +4275,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const showDesktopTailRefocusSpacer = Boolean(
     desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined && !isExtensionInlinePopover(),
   );
-  const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined);
+  const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined && !provisional);
   const quietTailCueVisibleOnAll = compactLayout || inPageMargin;
   const openOrFocusTailDraft = useStableCallback(() => {
     if (!desktopDocumentFlow || !onOpenTailDraft || !channel || !isJoined) return;

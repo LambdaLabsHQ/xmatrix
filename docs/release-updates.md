@@ -1,5 +1,36 @@
 # Release Updates
 
+## Unreleased — Optimistic read-only local-first channel startup and millisecond-level warm budgets
+
+Warm startup and cached sidebar channel switches now paint immediately from the
+signed-in user's partitioned IndexedDB snapshot and matching `openBundle` in
+read-only provisional mode (under the maintainer-approved P0#1 presentation-only
+exception) while the Hub confirms membership and revision in parallel:
+
+- Added sealed `ProvisionalTail` admission (`decideProvisionalTailCacheAdmission`)
+  and `HistoryBook.hydrateProvisional` / `deleteProvisional` ports (registered in
+  `scripts/check-history-book-ports.mjs`). Provisional windows carry no
+  authoritative revision floor, are excluded from `snapshot()` peer broadcasts
+  and persistence, and keep writes, edits, reactions, recalls, read-state
+  updates, and sidecar HTTP reads locked until Hub confirms.
+- Matching Hub catalog rows promote provisional windows in place via
+  `historyBook.hydrate` while reusing identical `messages` references (zero
+  remount or flash). Revision drift purges provisional windows and sidecars;
+  missing/revoked channels (`401`/`403`/`404`, omitted resolve, or removed Space)
+  fail closed and durably purge IndexedDB (`channels`, `catalog`,
+  `space_catalogs`) and the `localStorage` startup mirror.
+- Tightened `scripts/channel-loading-budget-report.mjs` warm startup budgets to
+  millisecond-level thresholds (including `entry -> list` and `entry -> visible`
+  p95 budgets) and post-#3615 PostgreSQL operation averages.
+
+Verify with `@xmatrix/web` typecheck, unit tests (`product-tail-cache`,
+`channel-history-book`, `channel-history-read`, `channel-open-bundle-cache`),
+`node --test scripts/channel-loading-budget-report.test.mjs`, repository static
+gates (`check:history-book-ports`, `check:unidirectional-ifc`,
+`check:duplicates`, `check:line-limit`, `check:unused-imports`,
+`check:reachability`), and Playwright startup/persistence E2E specs. Web and
+scripts only.
+
 ## Unreleased — Collapse channel-open PostgreSQL round trips and overlap mobile native session startup
 
 Opening a channel's Memory bundle and conversation edits now performs fewer

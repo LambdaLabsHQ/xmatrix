@@ -15,11 +15,15 @@ test("startup and DB measurements inside every budget pass with zero failures", 
         cache: "warm",
         samples: 24,
         list_p50: 420,
-        list_p95: 1_200,
-        messages_p50: 680,
-        messages_p95: 1_900,
-        visible_p50: 760,
-        visible_p95: 2_100,
+        list_p95: 720,
+        messages_p50: 520,
+        messages_p95: 800,
+        visible_p50: 560,
+        visible_p95: 850,
+        entry_to_list_p50: 25,
+        entry_to_list_p95: 90,
+        entry_to_visible_p50: 80,
+        entry_to_visible_p95: 220,
         with_messages: 24,
         missing_visible: 1,
       },
@@ -84,12 +88,12 @@ test("loadingBudgetReport queries both Analytics Engine datasets and formats OVE
           {
             cache: "warm",
             samples: 12,
-            list_p50: 800,
-            list_p95: 3_200,
-            messages_p50: 1_100,
-            messages_p95: 2_400,
-            visible_p50: 1_200,
-            visible_p95: 2_600,
+            list_p50: 400,
+            list_p95: 1_400,
+            messages_p50: 500,
+            messages_p95: 800,
+            visible_p50: 550,
+            visible_p95: 900,
             with_messages: 12,
             missing_visible: 0,
           },
@@ -105,12 +109,13 @@ test("loadingBudgetReport queries both Analytics Engine datasets and formats OVE
   assert.equal(report.failures.length, 1);
   const text = formatLoadingBudgetReport(report);
   assert.match(text, /Channel loading performance baseline, last 24 h/);
-  assert.match(text, /OVER BUDGET:\n- warm startup list p95 is 3200 ms/);
+  assert.match(text, /OVER BUDGET:\n- warm startup list p95 is 1400 ms/);
 });
 
 test("startup SQL filters missing -1 stages with zero weights instead of nullable if(..., NULL)", () => {
   const { startup } = loadingBudgetQueries(24);
   assert.doesNotMatch(startup, /\bNULL\b/iu, "Cloudflare Analytics Engine rejects nullable if(..., NULL) in quantileExactWeighted");
+  assert.match(startup, /if\(double5 >= double7, double5 - double7, 0\.0\)/u, "Analytics Engine requires matching Double 0.0 branch in if()");
   for (const col of ["double5", "double6", "double8"]) {
     assert.match(
       startup,
@@ -130,9 +135,9 @@ test("zero valid visible samples render as '-' without tripping p95 while still 
         cache: "warm",
         samples: 10,
         list_p50: 400,
-        list_p95: 900,
-        messages_p50: 700,
-        messages_p95: 1_200,
+        list_p95: 700,
+        messages_p50: 600,
+        messages_p95: 850,
         visible_p50: Number.NaN,
         visible_p95: 0,
         with_list: 10,
@@ -146,7 +151,7 @@ test("zero valid visible samples render as '-' without tripping p95 while still 
   assert.equal(report.failures.length, 1);
   assert.match(report.failures[0], /warm startup missing-visible share is 100\.0%/u);
   const text = formatLoadingBudgetReport({ hours: 24, ...report });
-  assert.match(text, /warm \| 10 \| 400\/900 \| 700\/1200 \| -\/- \| 100\.0%/u);
+  assert.match(text, /warm \| 10 \| 400\/700 \| 600\/850 \| -\/- \| 100\.0%/u);
 });
 
 test("loadingBudgetReport surfaces Analytics Engine error details on non-2xx responses", async () => {

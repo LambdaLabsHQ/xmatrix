@@ -16,6 +16,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   buildProductTailCacheEntry,
   decideProductTailCacheAdmission,
+  decideProvisionalTailCacheAdmission,
   type ProductTailCacheEntry,
   type ProductTailCacheMessage,
 } from "@/lib/relay-v2/product-tail-cache";
@@ -34,6 +35,7 @@ import {
 import {
   applyChannelOpenBundleToCaches,
   buildAdmittedOpenBundleFromDisk,
+  purgeProvisionalChannelSidecars,
   snapshotPersistedOpenBundleFromCaches,
 } from "./channel-open-bundle-cache";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
@@ -47,6 +49,14 @@ import {
   type OutgoingMessage,
 } from "./workspace-shell-modules";
 import type { ChannelMessage, ChannelSnapshot, PageDocument } from "@xmatrix/protocol";
+
+function knownPageHeadsFromBundle(pageSummaries?: Record<string, { headRevision?: number }>): Record<string, number> {
+  const knownHeads: Record<string, number> = {};
+  for (const [pageId, summary] of Object.entries(pageSummaries ?? {})) {
+    if (typeof summary?.headRevision === "number") knownHeads[pageId] = summary.headRevision;
+  }
+  return knownHeads;
+}
 
 function sharedToOutgoing(row: SharedOutgoingMessage): OutgoingMessage {
   return {
@@ -92,6 +102,7 @@ export function useWorkspaceShellTailCache(deps: {
   getChannel?: (channelId: string) => ChannelSnapshot | undefined;
   selectedChannelId?: string | null;
   openingChannelId?: string | null;
+  resolveOpeningChannelId?: (catalog: ChannelSnapshot[]) => string | null;
   hasAuthoritativeCatalog: boolean;
   setChannels: (updater: ChannelSnapshot[] | ((current: ChannelSnapshot[]) => ChannelSnapshot[])) => void;
   outgoingMessagesRef: React.MutableRefObject<OutgoingMessage[]>;
@@ -163,10 +174,13 @@ export function useWorkspaceShellTailCache(deps: {
   const broadcastRef = useRef<SharedWorkspaceBroadcastHandle | null>(null);
   // An exact address is known before the catalog can select a row. It can
   // prioritize a disk read but cannot satisfy the admission check below.
-  const openingChannelIdRef = useRef(deps.openingChannelId);
+  const openingChannelId = deps.openingChannelId;
+  const openingChannelIdRef = useRef(openingChannelId);
   useLayoutEffect(() => {
-    openingChannelIdRef.current = deps.openingChannelId;
-  }, [deps.openingChannelId]);
+    openingChannelIdRef.current = openingChannelId;
+  }, [openingChannelId]);
+  const resolveOpeningChannelIdRef = useRef(deps.resolveOpeningChannelId);
+  resolveOpeningChannelIdRef.current = deps.resolveOpeningChannelId;
   const requestedSpaceIdRef = useRef<string | null>(null);
 
   const lookupChannel = useCallback((channelId: string): ChannelSnapshot | undefined => {
@@ -177,6 +191,8 @@ export function useWorkspaceShellTailCache(deps: {
   lookupChannelRef.current = lookupChannel;
   // Presentation-only cold-start & per-Space switch catalog (disk rows shown before live catalog resolves).
   const [cachedCatalogChannels, setCachedCatalogChannels] = useState<ChannelSnapshot[]>([]);
+  const cachedCatalogChannelsRef = useRef(cachedCatalogChannels);
+  cachedCatalogChannelsRef.current = cachedCatalogChannels;
 
   const mergeCachedSpaceCatalog = useCallback((spaceId: string, rows: ChannelSnapshot[]) => {
     if (rows.length === 0) return;
@@ -388,6 +404,20 @@ export function useWorkspaceShellTailCache(deps: {
     }
   }, [persistQueue]);
 
+  /** Fail-closed eviction for a revoked or missing cached channel (memory, provisional view, sidecars, IDB, and sync mirror). */
+  const evictCachedCatalogChannel = useCallback((channelId: string, spaceId?: string | null) => {
+    if (!channelId) return;
+    purgeProductTailCacheChannel(channelId);
+    const removedRow = cachedCatalogChannelsRef.current.find((row) => row.id === channelId);
+    const resolvedSpaceId = spaceId ?? removedRow?.spaceId ?? null;
+    if (removedRow) {
+      setCachedCatalogChannels((current) => current.filter((row) => row.id !== channelId));
+    }
+    historyBook.deleteProvisional(channelId);
+    purgeProvisionalChannelSidecars(queryClient, productTailCacheUserIdRef.current, channelId, resolvedSpaceId);
+    void productTailCacheStoreRef.current?.deleteCatalogChannel(channelId, resolvedSpaceId);
+  }, [historyBook, purgeProductTailCacheChannel, queryClient]);
+
   // Boot: open the per-user durable store (strictly gated behind authenticated
   // catalog admission) AND open the same-origin BroadcastChannel so running
   // views share live Hub-authenticated state immediately without touching disk rules.
@@ -514,7 +544,10 @@ export function useWorkspaceShellTailCache(deps: {
       }
       productTailCacheStoreRef.current = store;
       const requestedSpaceId = requestedSpaceIdRef.current;
-      const activeChannelId = openingChannelIdRef.current ?? selectedChannelIdRef.current;
+      const activeChannelId = openingChannelIdRef.current
+        ?? selectedChannelIdRef.current
+        ?? resolveOpeningChannelIdRef.current?.(cachedCatalogChannelsRef.current)
+        ?? null;
       // Fast-path: read the active channel's single IDB key + catalog first so
       // cold start paints immediately without waiting for the full 8 MB getAll().
       const [activeEntry, cachedCatalog, requestedSpaceCatalog] = await Promise.all([
@@ -539,15 +572,11 @@ export function useWorkspaceShellTailCache(deps: {
           return;
         }
         if (productTailCachePageBundleCandidatesRef.current.has(entry.channelId)) return;
-        const knownHeads: Record<string, number> = {};
-        for (const [pageId, summary] of Object.entries(persistedBundle.pageSummaries ?? {})) {
-          if (typeof summary?.headRevision === "number") knownHeads[pageId] = summary.headRevision;
-        }
         const pageSnapshots = await store.readPageBundleSnapshots(
           persistedBundle.spaceId,
           persistedBundle.pageDocIds ?? [],
           persistedBundle.pageRevisionRefs ?? [],
-          knownHeads,
+          knownPageHeadsFromBundle(persistedBundle.pageSummaries),
         );
         if (life.signal.aborted) return;
         productTailCachePageBundleCandidatesRef.current.set(entry.channelId, pageSnapshots);
@@ -656,154 +685,211 @@ export function useWorkspaceShellTailCache(deps: {
   useLayoutEffect(() => {
     const store = productTailCacheStoreRef.current;
     const userId = productTailCacheUserIdRef.current;
-    if (!store || !userId || channels.length === 0) return;
+    if (!store || !userId) return;
     const hydratedStamps = productTailCacheHydratedStampsRef.current;
     const candidates = productTailCacheCandidatesRef.current;
-    if (hydratedStamps.size === 0 && candidates.size === 0) return;
     let fallbackById: Map<string, ChannelSnapshot> | null = null;
     const resolveChannel = (channelId: string): ChannelSnapshot | undefined => {
+      if (channels.length === 0 && !getChannel) return undefined;
       if (getChannel) return getChannel(channelId);
       fallbackById ??= new Map(channels.map((candidate) => [candidate.id, candidate]));
       return fallbackById.get(channelId);
     };
-    for (const [channelId, stamp] of Array.from(hydratedStamps)) {
-      const channel = resolveChannel(channelId);
-      const revision = channel ? channelCatalogContentRevision(channel) : undefined;
-      if (
-        channel &&
-        revision !== undefined &&
-        revision !== stamp.appliedContentRevision
-      ) {
-        invalidateStaleChannelHistory(channelId);
-      }
-    }
-    let hydrated = false;
-    for (const [channelId, entry] of Array.from(candidates)) {
-      const channel = resolveChannel(channelId);
-      if (!channel) continue;
-      const admission = decideProductTailCacheAdmission(
-        entry,
-        {
-          channelId,
-          historyHeadSequence: channel.historyHeadSequence,
-          contentRevision: channelCatalogContentRevision(channel),
-        },
+    const hydratePersistedOpenBundle = (
+      entry: ProductTailCacheEntry,
+      spaceId: string,
+      catalogRevision: number,
+      catalogHeadSeq: number,
+      preloadedPageSnapshots?: { pageDocuments: Record<string, PageDocument>; pageRevisions: Record<string, PageDocument> },
+    ) => {
+      const persistedBundle = entry.openBundle;
+      if (!persistedBundle) return;
+      const admittedBundle = buildAdmittedOpenBundleFromDisk({
         userId,
-      );
-      if (admission.decision === "closed") continue;
-      productTailCacheCandidatesRef.current.delete(channelId);
-      if (admission.decision === "purge") {
-        productTailCachePageBundleCandidatesRef.current.delete(channelId);
-        void store.delete(channelId);
-        continue;
-      }
-      if (historyBook.has(channelId)) {
-        productTailCachePageBundleCandidatesRef.current.delete(channelId);
-        continue;
-      }
-      const preloadedPageSnapshots = productTailCachePageBundleCandidatesRef.current.get(channelId);
-      productTailCachePageBundleCandidatesRef.current.delete(channelId);
-      const commitHydrated = () => {
-        if (historyBook.has(channelId) || productTailCacheUserIdRef.current !== userId) return false;
-        const currentChannel = lookupChannelRef.current(channelId);
-        const currentRevision = currentChannel ? channelCatalogContentRevision(currentChannel) : undefined;
-        if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
-          return false;
-        }
-        const persistedBundle = admission.entry.openBundle;
-        const catalogRevision = currentRevision ?? entry.appliedContentRevision;
-        const catalogHeadSeq = typeof currentChannel.historyHeadSequence === "number"
-          ? currentChannel.historyHeadSequence
-          : admission.entry.tailSequence;
-        if (persistedBundle) {
-          const admittedBundle = buildAdmittedOpenBundleFromDisk({
+        entryUserId: entry.userId,
+        channelId: entry.channelId,
+        entryChannelId: entry.channelId,
+        spaceId,
+        entryRevision: entry.appliedContentRevision,
+        catalogRevision,
+        entryTailSeq: entry.tailSequence,
+        catalogHeadSeq,
+        persisted: persistedBundle,
+        pageDocuments: preloadedPageSnapshots?.pageDocuments,
+        pageRevisions: preloadedPageSnapshots?.pageRevisions,
+      });
+      if (!admittedBundle) return;
+      applyChannelOpenBundleToCaches(queryClient, userId, admittedBundle, entry.appliedContentRevision);
+      if (
+        !preloadedPageSnapshots
+        && ((persistedBundle.pageDocIds?.length ?? 0) > 0 || (persistedBundle.pageRevisionRefs?.length ?? 0) > 0)
+      ) {
+        void store.readPageBundleSnapshots(
+          spaceId,
+          persistedBundle.pageDocIds ?? [],
+          persistedBundle.pageRevisionRefs ?? [],
+          knownPageHeadsFromBundle(persistedBundle.pageSummaries),
+        ).then((snapshots) => {
+          if (productTailCacheUserIdRef.current !== userId) return;
+          if (
+            Object.keys(snapshots.pageDocuments).length === 0
+            && Object.keys(snapshots.pageRevisions).length === 0
+          ) {
+            return;
+          }
+          applyChannelOpenBundleToCaches(
+            queryClient,
             userId,
-            entryUserId: admission.entry.userId,
-            channelId,
-            entryChannelId: admission.entry.channelId,
-            spaceId: currentChannel.spaceId,
-            entryRevision: admission.entry.appliedContentRevision,
-            catalogRevision,
-            entryTailSeq: admission.entry.tailSequence,
-            catalogHeadSeq,
-            persisted: persistedBundle,
-            pageDocuments: preloadedPageSnapshots?.pageDocuments,
-            pageRevisions: preloadedPageSnapshots?.pageRevisions,
-          });
-          if (admittedBundle) {
-            applyChannelOpenBundleToCaches(queryClient, userId, admittedBundle, admission.entry.appliedContentRevision);
-            if (
-              !preloadedPageSnapshots
-              && ((persistedBundle.pageDocIds?.length ?? 0) > 0 || (persistedBundle.pageRevisionRefs?.length ?? 0) > 0)
-            ) {
-              const knownHeads: Record<string, number> = {};
-              for (const [pageId, summary] of Object.entries(persistedBundle.pageSummaries ?? {})) {
-                if (typeof summary?.headRevision === "number") knownHeads[pageId] = summary.headRevision;
-              }
-              void store.readPageBundleSnapshots(
-                currentChannel.spaceId,
-                persistedBundle.pageDocIds ?? [],
-                persistedBundle.pageRevisionRefs ?? [],
-                knownHeads,
-              ).then((snapshots) => {
-                if (productTailCacheUserIdRef.current !== userId) return;
-                if (
-                  Object.keys(snapshots.pageDocuments).length === 0
-                  && Object.keys(snapshots.pageRevisions).length === 0
-                ) {
-                  return;
-                }
-                applyChannelOpenBundleToCaches(
-                  queryClient,
-                  userId,
-                  {
-                    channelId,
-                    spaceId: currentChannel.spaceId,
-                    pageDocuments: snapshots.pageDocuments,
-                    pageRevisions: snapshots.pageRevisions,
-                  },
-                  admission.entry.appliedContentRevision,
-                );
-              });
-            }
+            {
+              channelId: entry.channelId,
+              spaceId,
+              pageDocuments: snapshots.pageDocuments,
+              pageRevisions: snapshots.pageRevisions,
+            },
+            entry.appliedContentRevision,
+          );
+        });
+      }
+    };
+
+    let hydrated = false;
+    // Presentation-only optimistic hydration (P0#1 exception): while the Hub
+    // catalog has not yet confirmed the active cached channel, render its local
+    // IDB snapshot + openBundle in read-only mode so warm opens paint in ms.
+    // Keep the candidate in `candidates` so authoritative admission immediately
+    // promotes (on match) or purges + withdraws (on drift) once Hub responds.
+    const provisionalTargetId = selectedChannelId
+      ?? openingChannelId
+      ?? resolveOpeningChannelIdRef.current?.(cachedCatalogChannels)
+      ?? null;
+    if (provisionalTargetId && !resolveChannel(provisionalTargetId) && !historyBook.has(provisionalTargetId)) {
+      const cachedRow = cachedCatalogChannels.find((row) => row.id === provisionalTargetId);
+      const candidate = candidates.get(provisionalTargetId);
+      if (cachedRow && candidate) {
+        const provisional = decideProvisionalTailCacheAdmission(candidate, provisionalTargetId, userId);
+        if (provisional.decision === "purge") {
+          productTailCacheCandidatesRef.current.delete(provisionalTargetId);
+          productTailCachePageBundleCandidatesRef.current.delete(provisionalTargetId);
+          void store.delete(provisionalTargetId);
+        } else {
+          const preloaded = productTailCachePageBundleCandidatesRef.current.get(provisionalTargetId);
+          hydratePersistedOpenBundle(
+            provisional.entry,
+            cachedRow.spaceId,
+            provisional.entry.appliedContentRevision,
+            provisional.entry.tailSequence,
+            preloaded,
+          );
+          if (historyBook.hydrateProvisional(provisional)) {
+            hydrated = true;
           }
         }
-        // Preserve persisted authoritative `olderPositionCursor` and exact
-        // `historyHeadSequence` when the disk entry was not budget-trimmed,
-        // avoiding a second serial position-order history fetch or stale-head hold.
-        if (!historyBook.hydrate(admission)) return false;
-        productTailCacheHydratedStampsRef.current.set(channelId, {
-          appliedContentRevision: entry.appliedContentRevision,
-        });
-        // Appends never move the watermark, so an admitted window always
-        // revalidates its tail with one afterSequence fetch (empty when fresh).
-        productTailCacheGapRef.current.set(channelId, admission.revalidateAfterSequence);
-        return true;
-      };
-      if (commitHydrated()) {
-        const messages = historyBook.messages(channelId);
-        syncChannelSummaryFromHistory(channelId, messages);
-        hydrated = true;
-        if (token && hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages)) {
-          void prefetchChannelPrivateConnectorResults(queryClient, {
-            userId, token, channelId, messages,
+      }
+    }
+
+    if (channels.length > 0 && (hydratedStamps.size > 0 || candidates.size > 0)) {
+      for (const [channelId, stamp] of Array.from(hydratedStamps)) {
+        const channel = resolveChannel(channelId);
+        const revision = channel ? channelCatalogContentRevision(channel) : undefined;
+        if (
+          channel &&
+          revision !== undefined &&
+          revision !== stamp.appliedContentRevision
+        ) {
+          invalidateStaleChannelHistory(channelId);
+        }
+      }
+      for (const [channelId, entry] of Array.from(candidates)) {
+        const channel = resolveChannel(channelId);
+        if (!channel) continue;
+        const admission = decideProductTailCacheAdmission(
+          entry,
+          {
+            channelId,
+            historyHeadSequence: channel.historyHeadSequence,
+            contentRevision: channelCatalogContentRevision(channel),
+          },
+          userId,
+        );
+        if (admission.decision === "closed") continue;
+        productTailCacheCandidatesRef.current.delete(channelId);
+        if (admission.decision === "purge") {
+          productTailCachePageBundleCandidatesRef.current.delete(channelId);
+          void store.delete(channelId);
+          if (historyBook.deleteProvisional(channelId)) {
+            purgeProvisionalChannelSidecars(queryClient, userId, channelId, channel.spaceId);
+            hydrated = true;
+          }
+          continue;
+        }
+        const existing = historyBook.get(channelId);
+        if (existing && !existing.provisional) {
+          productTailCachePageBundleCandidatesRef.current.delete(channelId);
+          continue;
+        }
+        const preloadedPageSnapshots = productTailCachePageBundleCandidatesRef.current.get(channelId);
+        productTailCachePageBundleCandidatesRef.current.delete(channelId);
+        const commitHydrated = () => {
+          const currentHeld = historyBook.get(channelId);
+          if ((currentHeld && !currentHeld.provisional) || productTailCacheUserIdRef.current !== userId) return false;
+          const currentChannel = lookupChannelRef.current(channelId);
+          const currentRevision = currentChannel ? channelCatalogContentRevision(currentChannel) : undefined;
+          if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
+            return false;
+          }
+          const catalogRevision = currentRevision ?? entry.appliedContentRevision;
+          const catalogHeadSeq = typeof currentChannel.historyHeadSequence === "number"
+            ? currentChannel.historyHeadSequence
+            : admission.entry.tailSequence;
+          if (!currentHeld?.provisional) {
+            hydratePersistedOpenBundle(
+              admission.entry,
+              currentChannel.spaceId,
+              catalogRevision,
+              catalogHeadSeq,
+              preloadedPageSnapshots,
+            );
+          }
+          // Preserve persisted authoritative `olderPositionCursor` and exact
+          // `historyHeadSequence` when the disk entry was not budget-trimmed,
+          // avoiding a second serial position-order history fetch or stale-head hold.
+          if (!historyBook.hydrate(admission)) return false;
+          productTailCacheHydratedStampsRef.current.set(channelId, {
+            appliedContentRevision: entry.appliedContentRevision,
           });
+          // Appends never move the watermark, so an admitted window always
+          // revalidates its tail with one afterSequence fetch (empty when fresh).
+          productTailCacheGapRef.current.set(channelId, admission.revalidateAfterSequence);
+          return true;
+        };
+        if (commitHydrated()) {
+          const messages = historyBook.messages(channelId);
+          syncChannelSummaryFromHistory(channelId, messages);
+          hydrated = true;
+          if (token && hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages)) {
+            void prefetchChannelPrivateConnectorResults(queryClient, {
+              userId, token, channelId, messages,
+            });
+          }
         }
       }
     }
     if (!hydrated) return;
-    const selectedChannelId = selectedChannelIdRef.current;
-    if (selectedChannelId && historyChannelIdRef.current === selectedChannelId &&
-        historyBook.messages(selectedChannelId).length > 0) setLoadingHistory(false);
+    const currentSelectedId = selectedChannelIdRef.current;
+    if (currentSelectedId && (historyChannelIdRef.current === currentSelectedId || historyBook.get(currentSelectedId)?.provisional) &&
+        historyBook.messages(currentSelectedId).length > 0) setLoadingHistory(false);
     setProductTailCacheHydrationTick((current) => current + 1);
   }, [
+    cachedCatalogChannels,
     channels,
     getChannel,
     invalidateStaleChannelHistory,
     historyBook,
     historyChannelIdRef,
+    openingChannelId,
     productTailCacheAdmissionInput,
     queryClient,
+    selectedChannelId,
     selectedChannelIdRef,
     setLoadingHistory,
     syncChannelSummaryFromHistory,
@@ -830,6 +916,7 @@ export function useWorkspaceShellTailCache(deps: {
     broadcastOutgoingRemove,
     broadcastHistoryMessages,
     purgeProductTailCacheChannel,
+    evictCachedCatalogChannel,
     hydrateSpaceCatalog,
   };
 }

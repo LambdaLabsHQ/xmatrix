@@ -128,6 +128,7 @@ import {
 import {
   exactChannelIdFromRouteKey,
   channelAppPath,
+  resolveCachedSpaceIdForRouteKey,
   resolveChannelRouteKey,
   resolveSpaceRouteKey,
   routeChannelTarget,
@@ -1090,12 +1091,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     broadcastChannelUpsert, broadcastChannelDelete,
     broadcastOutgoingUpsert, broadcastOutgoingRemove, broadcastHistoryMessages,
     purgeProductTailCacheChannel,
+    evictCachedCatalogChannel,
     cachedCatalogChannels, setCachedCatalogChannels, hydrateSpaceCatalog,
   } = useWorkspaceShellTailCache({
     user, token, queryClient, mobileListFixture, channels, channelsRef,
     getChannel: realtimeChannels.get,
     selectedChannelId,
     openingChannelId: exactRouteHistoryId,
+    resolveOpeningChannelId: (catalog) => {
+      const channelKey = routeInfo.channelKey || routeInfo.legacyChannelId || routeInfo.conversationKey;
+      if (!channelKey) return null;
+      const spaceId = resolveCachedSpaceIdForRouteKey(catalog, routeInfo.spaceKey);
+      return resolveChannelRouteKey(catalog, channelKey, spaceId)?.id ?? null;
+    },
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
     setChannels,
     outgoingMessagesRef, setOutgoingMessages,
@@ -1252,12 +1260,61 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     [channels, routeInfo.channelKey, routeInfo.conversationKey, routeInfo.legacyChannelId, routeSpaceId]
   );
 
-  const selectedChannel = useMemo(
+  const cachedRouteChannel = useMemo(() => {
+    if (routeChannelId || !authenticatedUserId) return null;
+    const key = routeInfo.channelKey || routeInfo.legacyChannelId || routeInfo.conversationKey;
+    if (!key) return null;
+    const cachedSpaceId = routeSpaceId ?? resolveCachedSpaceIdForRouteKey(cachedCatalogChannels, routeInfo.spaceKey);
+    return resolveChannelRouteKey(cachedCatalogChannels, key, cachedSpaceId);
+  }, [
+    authenticatedUserId,
+    cachedCatalogChannels,
+    routeChannelId,
+    routeInfo.channelKey,
+    routeInfo.conversationKey,
+    routeInfo.legacyChannelId,
+    routeInfo.spaceKey,
+    routeSpaceId,
+  ]);
+
+  const authoritativeSelectedChannel = useMemo(
     () =>
       channels.find(channel => channel.id === selectedChannelId)
       ?? (selectedChannelId ? realtimeChannels.get(selectedChannelId) ?? null : null),
     [channels, realtimeChannels, selectedChannelId],
   );
+  const provisionalSelectedChannel = useMemo(
+    () => (
+      !authoritativeSelectedChannel && authenticatedUserId && selectedChannelId
+        ? cachedCatalogChannels.find(channel => channel.id === selectedChannelId) ?? null
+        : null
+    ),
+    [authenticatedUserId, authoritativeSelectedChannel, cachedCatalogChannels, selectedChannelId],
+  );
+  const selectedChannel = authoritativeSelectedChannel ?? provisionalSelectedChannel;
+  const selectedChannelProvisional = Boolean(provisionalSelectedChannel);
+
+  const openProvisionalChannel = useCallback((channelId: string) => {
+    if (!channelId) return;
+    setView("messages");
+    setComposingConversation(false);
+    setMobileChannelDetailsOpen(false);
+    setHistoryError(null);
+    setLoadingHistory(!historyBook.has(channelId));
+    setSelectedChannelId(channelId);
+  }, [historyBook]);
+
+  const revokeProvisionalChannel = useCallback((channelId: string, spaceId?: string | null) => {
+    if (!channelId) return;
+    evictCachedCatalogChannel(channelId, spaceId);
+    if (
+      selectedChannelIdRef.current === channelId
+      && !realtimeChannels.get(channelId)
+      && !channelsRef.current.some(channel => channel.id === channelId)
+    ) {
+      setSelectedChannelId(null);
+    }
+  }, [channelsRef, evictCachedCatalogChannel, realtimeChannels]);
 
   const resolvedSpaceId = resolveCurrentSpaceId({
     pendingExplicitSpaceId,
@@ -1886,14 +1943,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     // overlay, otherwise its stale boolean reappears over the next Channel.
     if (routeSelectionChanged) setMobileChannelDetailsOpen(false);
 
+    const effectiveRouteChannelId = routeChannelId ?? cachedRouteChannel?.id ?? null;
+    const effectiveChannels = routeChannelId || !cachedRouteChannel
+      ? channels
+      : [...channels, cachedRouteChannel];
     setSelectedChannelId((current) => selectedChannelIdAfterRouteChange({
-      channels,
+      channels: effectiveChannels,
       current,
-      routeChannelId,
+      routeChannelId: effectiveRouteChannelId,
       routeNamesChannel,
-      routeSelectionChanged,
+      routeSelectionChanged: routeSelectionChanged || Boolean(!current && cachedRouteChannel),
     }));
   }, [
+    cachedRouteChannel,
     channels,
     routeChannelId,
     routeInfo.channelKey,
@@ -1947,18 +2009,24 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       visitId: channelOpeningVisitRef.current.visitId + 1,
     };
   }
+  const selectedHistoryWindow = selectedChannelId ? historyBook.get(selectedChannelId) : undefined;
   const selectedRequiredFrameVersion = selectedChannelId
-    ? channelFrameRequiredVersion(mergeChannelHighWater(selectedChannelId, selectedChannel))
+    ? selectedChannelProvisional
+      ? {
+          headSequence: selectedHistoryWindow?.historyHeadSequence ?? null,
+          contentRevision: selectedHistoryWindow?.provisionalContentRevision ?? null,
+        }
+      : channelFrameRequiredVersion(mergeChannelHighWater(selectedChannelId, authoritativeSelectedChannel))
     : { headSequence: null, contentRevision: null };
   const requiredHeadSequence = selectedRequiredFrameVersion.headSequence;
   const requiredContentRevision = selectedRequiredFrameVersion.contentRevision;
-  const selectedHistoryWindow = selectedChannelId ? historyBook.get(selectedChannelId) : undefined;
   const enteringStaleCachedChannel = Boolean(
     selectedChannelId
+    && !selectedChannelProvisional
     && enteredChannelIdRef.current !== selectedChannelId
     && isCachedHistoryStaleForChannel(
       selectedHistoryWindow,
-      mergeChannelHighWater(selectedChannelId, selectedChannel),
+      mergeChannelHighWater(selectedChannelId, authoritativeSelectedChannel),
     ),
   );
   const historyRenderAuthorized = Boolean(
@@ -2008,9 +2076,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [mergeAndRememberChannelHistory, productTailCacheGapRef,
     productTailCacheHydratedStampsRef, recordHistoryTailBase]);
 
-  // Whether the catalog knows the selected channel; the read below needs only
-  // that, not every catalog update to the channel's row.
-  const selectedChannelKnown = Boolean(selectedChannel);
+  // Whether the authoritative catalog knows the selected channel; provisional
+  // local snapshots stay read-only and do not issue history reads until Hub confirms.
+  const selectedChannelKnown = Boolean(authoritativeSelectedChannel);
   useLayoutEffect(() => startChannelHistoryRead({
     mobileListFixture, selectedChannelId, historyChannelIdRef, historyBook, setHistoryError, setLoadingHistory,
     token, enteredChannelIdRef, tailContiguity, selectedChannelKnown, selectedChannelCreating,
@@ -2075,8 +2143,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       : null);
   }, [presentedChannelTail, presentedEntry, presentedHead]);
   useSelectedChannelHeadCatchUp({
-    channelId: token ? selectedChannelId : null,
-    knownHead: selectedChannel?.historyHeadSequence,
+    channelId: token && authoritativeSelectedChannel ? selectedChannelId : null,
+    knownHead: authoritativeSelectedChannel?.historyHeadSequence,
     presentedHead: effectivePresentedHead,
     catchUp: async (channelId, afterSequence) => {
       const accessToken = token;
@@ -2330,8 +2398,20 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [currentSpaceId, desktopBridge, desktopSetupStatus, selectedChannel, spaces, token]);
 
   const humanMemberId = user ? `user:${user.id}` : "";
-  // Authority rejects writes on archived channels; keep the composer non-writable.
-  const canUseSelectedChannel = Boolean(selectedChannel);
+  const spacesLoaded = spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId);
+  useEffect(() => {
+    if (
+      selectedChannelProvisional
+      && selectedChannel
+      && spacesLoaded
+      && !spaces.some((space) => space.id === selectedChannel.spaceId)
+    ) {
+      revokeProvisionalChannel(selectedChannel.id, selectedChannel.spaceId);
+    }
+  }, [revokeProvisionalChannel, selectedChannel, selectedChannelProvisional, spaces, spacesLoaded]);
+  // Provisional local snapshots and archived channels stay non-writable until
+  // the Hub confirms membership and current revision.
+  const canUseSelectedChannel = Boolean(authoritativeSelectedChannel);
   const agentStatusEvents = useMemo(
     () => [...events, ...agentTraceReplicas.flatMap((replica) => replica.events)],
     [agentTraceReplicas, events]
@@ -2622,6 +2702,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     markNativeMessageNotified,
     openWorkspaceSearch,
     selectedChannel,
+    selectedChannelProvisional,
+    openProvisionalChannel,
+    revokeProvisionalChannel,
     historyRenderAuthorized,
     openingFrameVersion,
     startupBackgroundReady,
@@ -2630,7 +2713,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     renderableHistory,
     currentSpaceId,
     currentSpace,
-    spacesLoaded: spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId),
+    spacesLoaded,
     humanMemberId,
     canUseSelectedChannel,
     agentStatusEvents,

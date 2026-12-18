@@ -1,6 +1,11 @@
 import { historyResolveHasOlder, historyShouldRetainWindow } from "@xmatrix/core-mbt";
 import type { ChannelMessage } from "@xmatrix/protocol";
-import { admittedHistoryEntry, type ProductTailCacheAdmission } from "../../lib/relay-v2/product-tail-cache";
+import {
+  admittedHistoryEntry,
+  provisionalHistoryEntry,
+  type ProductTailCacheAdmission,
+  type ProvisionalTailCacheAdmission,
+} from "../../lib/relay-v2/product-tail-cache";
 import { editFields, headFields, removalFields, snapshotFields, type HistoryEdit, type HistoryRemoval, type HistoryHead, type HistorySnapshot } from "./channel-history-input";
 import { isValidChannelMessage } from "./channel-message-shape";
 import { createFlowEditMemory, projectFlowChange, rebaseFlowBody, type FlowFailure, type FlowChange, type LocalFlowChange } from "./flow-edit-memory";
@@ -42,6 +47,10 @@ export type HistoryWindow = Readonly<WindowRevision & {
   historyHeadSequence?: number;
   /** True when an older page merged into this window omitted `contentAuthority` so start-of-channel coverage still needs verification. */
   olderBoundaryUnverified?: boolean;
+  /** True while holding unverified local-disk bytes rendered optimistically before Hub confirms membership/revision (P0#1 exception). */
+  provisional?: true;
+  /** Disk entry's revision used solely to match frame-0 sidecars while provisional; never an authoritative floor. */
+  provisionalContentRevision?: number;
 }>;
 
 type HistoryWindowWriteOptions = {
@@ -63,6 +72,9 @@ type HistoryWindowWriteOptions = {
   readonly historyHeadSequence?: number;
   /** Marks whether the merged older boundary lacked a server `contentRevision`. */
   readonly olderBoundaryUnverified?: boolean;
+  /** Marks a presentation-only provisional window (`true`) or clears it on authoritative promotion/replacement (`false`). */
+  readonly provisional?: boolean;
+  readonly provisionalContentRevision?: number;
 };
 
 export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number; accountId?: string | null; storage?: StorageLike | null };
@@ -244,6 +256,13 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       : replace
         ? false
         : (held?.olderBoundaryUnverified ?? false);
+    const nextProvisional = options?.provisional !== undefined
+      ? (options.provisional ? true : undefined)
+      : (replace || options?.contentRevision !== undefined ? undefined : held?.provisional);
+    const nextProvisionalContentRevision = nextProvisional
+      ? (options?.provisionalContentRevision ?? held?.provisionalContentRevision)
+      : undefined;
+    const rowsUnchanged = Boolean(held && sameRows(held.messages, rows));
     if (
       held
       && held.hasOlderMessages === older
@@ -251,8 +270,10 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       && held.pendingRevision === pendingRevision
       && held.historyHeadSequence === nextHistoryHeadSequence
       && Boolean(held.olderBoundaryUnverified) === nextOlderBoundaryUnverified
+      && Boolean(held.provisional) === Boolean(nextProvisional)
+      && held.provisionalContentRevision === nextProvisionalContentRevision
       && samePositionCursor(held.olderPositionCursor, nextCursor)
-      && sameRows(held.messages, rows)
+      && rowsUnchanged
     ) {
       return held;
     }
@@ -260,12 +281,14 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       : nextContentRevision !== undefined ? { contentRevision: nextContentRevision } : {};
     const window: HistoryWindow = {
       ...revision,
-      messages: rows,
+      messages: rowsUnchanged && held ? held.messages : rows,
       hasOlderMessages: older,
       cachedAt,
       ...(nextCursor ? { olderPositionCursor: nextCursor } : {}),
       ...(nextHistoryHeadSequence !== undefined ? { historyHeadSequence: nextHistoryHeadSequence } : {}),
       ...(nextOlderBoundaryUnverified ? { olderBoundaryUnverified: true } : {}),
+      ...(nextProvisional ? { provisional: true } : {}),
+      ...(nextProvisionalContentRevision !== undefined ? { provisionalContentRevision: nextProvisionalContentRevision } : {}),
     };
     if (edits.hasChanges(channelId)) {
       for (const row of rows) {
@@ -290,6 +313,20 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     return commit(channelId, merged, older, options);
   }
 
+  function commitDiskTail(
+    entry: ReturnType<typeof admittedHistoryEntry>,
+    options: Pick<HistoryWindowWriteOptions, "contentRevision" | "provisional" | "provisionalContentRevision">,
+  ): boolean {
+    const messages: readonly unknown[] = entry.messages;
+    if (!messages.every(isValidChannelMessage) || messages.some(row => row.channelId !== entry.channelId)) return false;
+    commit(entry.channelId, messages, entry.hasOlderMessages, {
+      olderPositionCursor: entry.olderPositionCursor,
+      historyHeadSequence: entry.tailSequence,
+      ...options,
+    }, undefined, entry.cachedAt);
+    return windows.has(entry.channelId);
+  }
+
   return {
     get: (channelId: string | null | undefined): HistoryWindow | undefined => channelId ? windows.get(channelId) : undefined,
     messages: (channelId: string | null | undefined): ChannelMessage[] =>
@@ -307,7 +344,8 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     hasLocalChanges: edits.hasChanges,
     /** Only the common checkpoint may be shared with other tabs. */
     snapshot(channelId: string): HistoryWindow | undefined {
-      return windows.get(channelId);
+      const held = windows.get(channelId);
+      return held?.provisional ? undefined : held;
     },
     has: (channelId: string) => windows.has(channelId),
     channelIds: () => [...windows.keys()],
@@ -328,8 +366,8 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
         olderPositionCursor, contentRevision: contentRevision ?? null,
         historyHeadSequence: historyHeadSequence ?? (coverage && Math.max(replaceThrough, coverage.catalog)),
       };
-      if (mode === "rebuild" || (held && contentRevision !== undefined
-        && (held.contentRevision === undefined || contentRevision > held.contentRevision))) {
+      if (mode === "rebuild" || (held && (held.provisional || (contentRevision !== undefined
+        && (held.contentRevision === undefined || contentRevision > held.contentRevision))))) {
         return commit(channelId, messages, hasMore, options, replaceThrough);
       }
       const older = resolveAppliedChannelHasOlder({
@@ -348,8 +386,8 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       const { channelId, messages, hasMore, contentRevision, historyHeadSequence } = snapshotFields(input);
       const held = windows.get(channelId);
       const options = { olderPositionCursor: earliestPositionCursor(messages), contentRevision, historyHeadSequence };
-      if (!held) {
-        commit(channelId, messages, hasMore, options);
+      if (!held || held.provisional) {
+        commit(channelId, messages, hasMore, { ...options, provisional: false });
         return windows.has(channelId);
       }
       if (held.contentRevision === undefined || held.contentRevision !== contentRevision
@@ -380,21 +418,48 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
         olderBoundaryUnverified: options?.olderBoundaryUnverified,
       });
     },
-    /** A catalog-admitted disk tail may seed an empty book exactly once. */
+    /** A catalog-admitted disk tail may seed an empty book or promote a provisional disk window in place. */
     hydrate(admission: Extract<ProductTailCacheAdmission, { decision: "open" }>): boolean {
       const entry = admittedHistoryEntry(admission);
+      const held = windows.get(entry.channelId);
+      if (held && !held.provisional) return false;
+      return commitDiskTail(entry, {
+        contentRevision: entry.appliedContentRevision,
+        provisional: false,
+      }) && !windows.get(entry.channelId)?.provisional;
+    },
+    /** A locally validated disk tail may seed an empty slot in read-only provisional mode before Hub confirms it. */
+    hydrateProvisional(admission: Extract<ProvisionalTailCacheAdmission, { decision: "provisional" }>): boolean {
+      const entry = provisionalHistoryEntry(admission);
       if (windows.has(entry.channelId)) return false;
-      const messages: readonly unknown[] = entry.messages;
-      if (!messages.every(isValidChannelMessage) || messages.some(row => row.channelId !== entry.channelId)) return false;
-      commit(entry.channelId, messages, entry.hasOlderMessages, {
-        olderPositionCursor: entry.olderPositionCursor,
-        contentRevision: entry.appliedContentRevision, historyHeadSequence: entry.tailSequence,
-      }, undefined, entry.cachedAt);
-      return windows.has(entry.channelId);
+      return commitDiskTail(entry, {
+        provisional: true,
+        provisionalContentRevision: entry.appliedContentRevision,
+      }) && Boolean(windows.get(entry.channelId)?.provisional);
+    },
+    /** Removes only provisional (unverified) disk windows, never authoritative history. */
+    deleteProvisional(channelId?: string): boolean {
+      if (channelId === undefined) {
+        let removed = false;
+        for (const [id, win] of Array.from(windows)) {
+          if (win.provisional) {
+            windows.delete(id);
+            removed = true;
+          }
+        }
+        if (removed) notify(null);
+        return removed;
+      }
+      const held = windows.get(channelId);
+      if (!held?.provisional) return false;
+      windows.delete(channelId);
+      notify(channelId);
+      return true;
     },
     /** A peer is a preview source, never proof of a revision, deletion or edit. */
     mergePeer(channelId: string, incoming: readonly ChannelMessage[], hasMore?: boolean): HistoryWindow | undefined {
       const held = windows.get(channelId);
+      if (held?.provisional) return held;
       const head = Math.max(held?.historyHeadSequence ?? 0, newestSequence(held?.messages ?? []));
       const appends = held ? incoming.filter(row => (row.sequence ?? 0) > head
         && !held.messages.some(existing => existing.messageId === row.messageId)) : incoming;
