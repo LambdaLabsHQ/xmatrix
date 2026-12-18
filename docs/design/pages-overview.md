@@ -288,3 +288,27 @@ card: it is the list's own row, flat on the list surface.
   top unhandled problems, recent waiting items, or freshly changed pages
   directly; when truly caught up, it reads `All caught up`. Tapping opens the
   full Overview board.
+
+
+## 6. Opt-in Live Overview & Personal Restricted Overlay
+
+Spaces may opt in to a **Live Overview** Flow (`liveOverviewEnabled` +
+`liveOverviewChannelId` + optional `liveOverviewRulesPageId` in Space metadata,
+disabled by default for all Spaces during internal validation):
+
+- `GET /api/spaces/:spaceId/pages/overview/live` (human-only): returns the
+  bound open Flow, official read-only baseline prompt
+  (`packages/hub/prompts/space-live-overview.md`), optional Space custom rules
+  page, deterministic mobile `digest` extracted from the Flow's top-level live
+  document blocks (`extractLiveOverviewDigest`), and `personalRestricted`
+  (recent closed Flows and restricted Memory Pages strictly authorized for the
+  caller on the server).
+- `PUT /api/spaces/:spaceId/pages/overview/live` (Space owner/admin): toggles
+  opt-in state or binds an open Flow / open custom rules page.
+- `POST /api/spaces/:spaceId/pages/overview/live/initialize` (Space owner/admin):
+  creates or reuses a deterministic open Flow (`createdBy: "xmatrix-live-overview"`),
+  subscribes it to Space live sources (`space:flows`, `space:pages`), persists
+  the binding, and launches a Space-routed resident Agent.
+- `POST /api/spaces/:spaceId/pages/overview/live/rotate` (Space owner/admin):
+  cleanly rotates or fails over the resident Agent via Space auto-routing
+  without losing document edits.
