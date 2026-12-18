@@ -1435,32 +1435,24 @@ export function InvocationChip({
     }
   }, [useRightRail, isInspected, inspector, inspectorEntry]);
 
-  const gluedPlainLabel = !labelContent
+  const plainLabel = !labelContent
+    ? `@${label}`
+    : typeof labelContent === "string"
+      ? labelContent
+      : null;
+  const gluedPlainLabel = plainLabel !== null
     ? (() => {
-        const full = `@${label}`;
-        const split = full.match(/^(\S+)([\s\S]*)$/u);
+        const split = plainLabel.match(/^(\S+)([\s\S]*)$/u);
         return split ? (
           <>
             <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{split[1]}</span>
             {split[2]}
           </>
         ) : (
-          <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{full}</span>
+          <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{plainLabel}</span>
         );
       })()
-    : typeof labelContent === "string"
-      ? (() => {
-          const split = labelContent.match(/^(\S+)([\s\S]*)$/u);
-          return split ? (
-            <>
-              <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{split[1]}</span>
-              {split[2]}
-            </>
-          ) : (
-            <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{labelContent}</span>
-          );
-        })()
-      : null;
+    : null;
 
   const chipBody = (
     <>

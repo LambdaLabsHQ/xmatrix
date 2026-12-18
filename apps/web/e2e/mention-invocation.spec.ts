@@ -675,7 +675,7 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
 
 test("wrapped summon highlights keep line separation and never orphan the leading avatar on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const longMention = "@codex machine:srv2006562 model:gpt-6.3-astra repo:LambdaLabsHQ/xmatrix effort:high";
+  const longMention = "@codex machine:build-host-1 model:gpt-6.3-astra repo:LambdaLabsHQ/xmatrix effort:high";
   const body = `一段很长的折行测试 ${longMention} 验证连续两行高亮之间不碰撞且头像不孤立。`;
   await installInvocationFixture(page, [{ ...codex, sourceMention: longMention, firstReplyAt: E2E_NOW }], body);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
