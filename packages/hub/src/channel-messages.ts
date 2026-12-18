@@ -1115,8 +1115,6 @@ export interface GitHubFactUpsertOutcome {
   appMetadata: Record<string, unknown>;
   unchanged?: boolean;
   terminal?: boolean;
-  shouldAlertFailure?: boolean;
-  failureAlertBody?: string;
 }
 
 const MAX_GITHUB_FACT_UPSERT_ATTEMPTS = 3;
@@ -1175,7 +1173,7 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
   const authorLogId = xmatrixAuthor ? XMATRIX_SYSTEM_AUTHOR_ID : (appAuthorId ?? "github");
   const subscribers = [...new Set(input.subscriberInstanceIds?.map(id => id.trim()).filter(Boolean))];
   const workFor = (outcome: TMerge): BlockWorkAudience =>
-    !outcome.terminal || outcome.shouldAlertFailure ? { mode: "none" }
+    !outcome.terminal ? { mode: "none" }
       : subscribers.length ? { mode: "targets", instanceIds: subscribers } : { mode: "all" };
   const deliver = async (outcome: TMerge, receipt: Record<string, unknown>, plan: BlockWorkAudience, wokenLiveInstanceIds: string[]) => {
     const resting = await wakeRestingAgentsForBlockChange(env, {

@@ -1,4 +1,4 @@
-import { EVENT_CARD_METADATA_KEY, genericConnectorEventCard, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, legacyConnectorEventCard, plainRecord } from "@xmatrix/protocol";
+import { EVENT_CARD_METADATA_KEY, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, plainRecord } from "@xmatrix/protocol";
 import { githubCommitCheckVerdict, githubRepositoryDelegated, type GitHubCommitCheckVerdict } from "./app-connectors";
 import { upsertChannelGitHubFact } from "./channel-messages";
 import { connectorFactMessageId } from "./connectors/event-ingress";
@@ -169,60 +169,6 @@ async function appendGitHubMessage(input: {
   return response.ok ? 1 : 0;
 }
 
-async function notifyFailureAlert(input: {
-  env: Env;
-  append: ProductGitHubWebhookDependencies["append"];
-  channelId: string;
-  principal: { kind: "user"; id: string };
-  blockMessageId: string;
-  alertKey: string;
-  subscribers: string[];
-  outcome: {
-    body: string;
-    shouldAlertFailure?: boolean;
-    failureAlertBody?: string;
-  };
-}): Promise<void> {
-  if (input.outcome.shouldAlertFailure && input.outcome.failureAlertBody) {
-    const alertMessageId = `app:github:alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
-    const alertCard = legacyConnectorEventCard("app:github", input.outcome.failureAlertBody)
-      ?? genericConnectorEventCard({
-        providerId: "github",
-        providerLabel: "GitHub",
-        feature: "failed",
-        title: input.outcome.failureAlertBody.split("\n", 1)[0] ?? "GitHub check failed",
-      });
-    const alertCommandId = `product:github-alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
-    const alertAppMetadata = { [EVENT_CARD_METADATA_KEY]: { ...alertCard, tone: "bad" } };
-    const alertBase = {
-      messageId: alertMessageId,
-      channelId: input.channelId,
-      body: input.outcome.failureAlertBody,
-      principal: input.principal,
-      appAuthorId: "github",
-      // Deliver failure alert as work ONLY to subscribing live Instances (peers
-      // receive context); legacy pre-rollout relations with no recorded
-      // subscribers omit this field to preserve wake-all compatibility.
-      ...(input.subscribers.length > 0 ? { wakeSubscriberInstanceIds: input.subscribers } : {}),
-    };
-    const alertResponse = await input.append(input.env, input.channelId, {
-      ...alertBase,
-      commandId: alertCommandId,
-      residual: {
-        replyToMessageId: input.blockMessageId,
-        appMetadata: alertAppMetadata,
-      },
-    });
-    if (await isInvalidReplyTargetResponse(alertResponse)) {
-      await input.append(input.env, input.channelId, {
-        ...alertBase,
-        commandId: `${alertCommandId}:no-reply`.slice(0, 200),
-        residual: { appMetadata: alertAppMetadata },
-      });
-    }
-  }
-}
-
 function upsertPullRequestStatusBlock(input: {
   env: Env;
   upsertFact: ProductGitHubWebhookDependencies["upsertFact"];
@@ -250,8 +196,6 @@ function upsertPullRequestStatusBlock(input: {
         appMetadata: pullRequestStatusBlockMetadata(merged.fact),
         unchanged: merged.unchanged,
         terminal: input.allowTerminal === false ? false : merged.terminal,
-        shouldAlertFailure: merged.shouldAlertFailure,
-        ...(merged.failureAlertBody ? { failureAlertBody: merged.failureAlertBody } : {}),
       };
     },
   });
@@ -262,8 +206,7 @@ function upsertPullRequestStatusBlock(input: {
  * or workflow run. PR and commit/workflow-run lifecycles edit one deterministic
  * block per PR / commit in place; terminal transitions wake ONLY explicitly
  * subscribing Agent Instances (live via targeted `work`, resting via
- * `targetInstanceId`), while CI/release failures also append one short alert
- * reply block (deduped per SHA / run attempt).
+ * `targetInstanceId`) in place without appending duplicate failure alert rows.
  */
 export async function dispatchProductGitHubWebhook(input: {
   env: Env;
@@ -379,7 +322,7 @@ export async function dispatchProductGitHubWebhook(input: {
               }
             }
           }
-          const upsertResult = await upsertFact(input.env, {
+          await upsertFact(input.env, {
             commandId: `product:github-webhook:run:${ctx.runId}:a${ctx.attempt}:${ctx.action}:${input.delivery}:${route.channelId}`.slice(0, 200),
             channelId: route.channelId,
             messageId: blockMessageId,
@@ -408,20 +351,8 @@ export async function dispatchProductGitHubWebhook(input: {
                 appMetadata: workflowRunGroupBlockMetadata(merged.fact),
                 unchanged: merged.unchanged,
                 terminal: merged.terminal,
-                shouldAlertFailure: merged.shouldAlertFailure,
-                ...(merged.failureAlertBody ? { failureAlertBody: merged.failureAlertBody } : {}),
               };
             },
-          });
-          await notifyFailureAlert({
-            env: input.env,
-            append,
-            channelId: route.channelId,
-            principal,
-            blockMessageId,
-            alertKey: `run:${ctx.runId}:a${ctx.attempt}`,
-            subscribers,
-            outcome: upsertResult.outcome,
           });
           return 1;
         } finally {
@@ -542,12 +473,12 @@ export async function dispatchProductGitHubWebhook(input: {
           return 1;
         }
 
-        // 2. Settled CI verdict -> in-place edit + targeted subscriber wake + short alert reply on failure (deduped by SHA).
+        // 2. Settled CI verdict -> in-place edit + targeted subscriber wake (failure wakes deduped by SHA).
         if (settledSha && verdict && verdict.state !== "pending") {
           const sha7 = settledSha.slice(0, 7);
           const shown = verdict.failed.slice(0, 10);
           const hidden = Math.max(0, verdict.failed.length - shown.length);
-          const upsertResult = await upsertPr(
+          await upsertPr(
             `product:github-pr:ci:${sha7}:${number!}:${verdict.settledAt}:${route.channelId}`,
             {
               ...prBase,
@@ -560,16 +491,6 @@ export async function dispatchProductGitHubWebhook(input: {
             },
             { subscriberInstanceIds: subscribers },
           );
-          await notifyFailureAlert({
-            env: input.env,
-            append,
-            channelId: route.channelId,
-            principal,
-            blockMessageId,
-            alertKey: `ci:${sha7}:${number!}`,
-            subscribers,
-            outcome: upsertResult.outcome,
-          });
           return 1;
         }
 

@@ -1,5 +1,34 @@
 # Release Updates
 
+## Unreleased — Stop appending separate GitHub CI/workflow failure alerts and fold historical alerts
+
+Removes duplicate trailing `app:github:alert:*` `EventCard` rows on GitHub PR CI
+and workflow-run failures, waking subscribers directly on the in-place fact
+block and reconciling already-stored alerts in the Web timeline:
+
+- **Hub (`packages/hub/src/channel-messages.ts`,
+  `packages/hub/src/github-fact-block-state.ts`,
+  `packages/hub/src/product-github-webhook-authority-adapter.ts`)**: removed
+  `notifyFailureAlert` and dropped the `outcome.shouldAlertFailure` suppression
+  in `upsertChannelAppFact`, so PR CI and workflow-run failures wake subscribing
+  live and resting Instances directly from the single in-place PR/run fact block
+  (matching `ci_passed`, while preserving SHA / `(runId, attempt)` wake
+  deduplication via `lastAlertedCiSha` and `lastAlertedFailureKey`).
+- **Web (`apps/web/src/components/dashboard/conversation-activity-rows.ts`)**:
+  added `collectAbsorbedGitHubFailureAlerts` in `buildConversationRows` to
+  suppress historical `app:github:alert:*` messages whenever their authoritative
+  PR/workflow/commit fact block is loaded (matched by `replyToMessageId`, PR
+  `repo#number`, or `runId`), ignore them in `collectAnchoredReplyTargets` so
+  they do not block inline prose absorption of the PR slip, and collapse orphan
+  alerts (outside the loaded window) to the latest entry per PR/run with
+  synthesized `xmatrixGitHubPullRequest` / `xmatrixGitHubWorkflowRun` metadata
+  so they fold inside `PullRequestSlip`. Alerts with direct replies, thread
+  comments, or reactions stay visible.
+
+Verify with `node --test packages/hub/test/github-fact-blocks-in-place.test.mjs packages/hub/test/github-workflow-run-subscription.test.mjs packages/hub/test/github-pull-request-subscription.test.mjs apps/web/src/components/dashboard/conversation-activity-rows.test.cjs`,
+`@xmatrix/hub` and `@xmatrix/web` typecheck/lint, and repository static checks.
+Hub and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased — Inline 1.6 KB native startup bootstrap, pre-React catalog prefetch, and protocol tree-shaking
 
 Eliminated a 718 KB JS waterfall blocking native session startup and cut the
