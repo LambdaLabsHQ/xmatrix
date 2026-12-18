@@ -671,6 +671,47 @@ export class ProductTailCacheStore {
     }
   }
 
+  /** Durably purges one channel's cached tail and removes it from persisted catalog snapshots and mirrors. */
+  async deleteCatalogChannel(channelId: string, spaceId?: string | null): Promise<void> {
+    if (!channelId) return;
+    try {
+      const tx = this.db.transaction([CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE], "readwrite");
+      tx.objectStore(CHANNELS_STORE).delete(channelId);
+      this.metadataByChannel?.delete(channelId);
+      const catalogStore = tx.objectStore(CATALOG_STORE);
+      const catalogRow = await request(catalogStore.get(CATALOG_KEY)) as ProductChannelCatalogSnapshot | undefined;
+      let nextCatalog: ChannelSnapshot[] | null = null;
+      if (catalogRow && catalogRow.userId === this.userId && Array.isArray(catalogRow.channels)) {
+        const filtered = catalogRow.channels.filter((row) => row.id !== channelId);
+        if (filtered.length !== catalogRow.channels.length) {
+          nextCatalog = filtered;
+          catalogStore.put({ ...catalogRow, channels: filtered });
+        }
+      }
+      const spaceStore = tx.objectStore(SPACE_CATALOGS_STORE);
+      const updatedSpaces: Array<{ spaceId: string; channels: ChannelSnapshot[] }> = [];
+      const spaceRows = spaceId
+        ? [await request(spaceStore.get(spaceId)) as ProductSpaceCatalogSnapshot | undefined]
+        : (await request(spaceStore.getAll()) as ProductSpaceCatalogSnapshot[]);
+      for (const spaceRow of spaceRows) {
+        if (!spaceRow || spaceRow.userId !== this.userId || !Array.isArray(spaceRow.channels)) continue;
+        const filtered = spaceRow.channels.filter((row) => row.id !== channelId);
+        if (filtered.length !== spaceRow.channels.length) {
+          updatedSpaces.push({ spaceId: spaceRow.spaceId, channels: filtered });
+          spaceStore.put({ ...spaceRow, channels: filtered });
+        }
+      }
+      await awaitTransaction(tx);
+      if (nextCatalog) writeSyncStartupCatalogMirror(this.userId, null, nextCatalog);
+      for (const updated of updatedSpaces) {
+        writeSyncStartupCatalogMirror(this.userId, updated.spaceId, updated.channels);
+      }
+    } catch {
+      this.metadataByChannel = null;
+      // In-memory withdrawal has already cleared the provisional presentation.
+    }
+  }
+
   async clear(): Promise<void> {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");

@@ -7,6 +7,7 @@ const {
   PRODUCT_TAIL_CACHE_CHANNEL_MESSAGE_LIMIT,
   buildProductTailCacheEntry,
   decideProductTailCacheAdmission,
+  decideProvisionalTailCacheAdmission,
   planProductTailCacheEviction,
 } = require("./product-tail-cache.ts");
 
@@ -261,4 +262,18 @@ test("build preserves revision-matched bounded openBundle and drops mismatched r
     },
   });
   assert.equal(mismatched?.openBundle, undefined);
+});
+
+test("decideProvisionalTailCacheAdmission admits locally valid user-scoped entries and purges mismatches", () => {
+  const entry = build({ contentRevision: 12, messages: [message(1), message(2)] });
+  const ok = decideProvisionalTailCacheAdmission(entry, "c1", "user-1");
+  assert.equal(ok.decision, "provisional");
+  assert.equal(ok.entry.appliedContentRevision, 12);
+  assert.deepEqual(decideProvisionalTailCacheAdmission(entry, "c1", "user-2"), { decision: "purge", reason: "user_mismatch" });
+  assert.deepEqual(decideProvisionalTailCacheAdmission(entry, "c2", "user-1"), { decision: "purge", reason: "channel_binding_changed" });
+  assert.deepEqual(decideProvisionalTailCacheAdmission({ ...entry, schemaVersion: 1 }, "c1", "user-1"), { decision: "purge", reason: "schema_version" });
+  assert.deepEqual(
+    decideProvisionalTailCacheAdmission({ ...entry, messages: [message(2), message(1)] }, "c1", "user-1"),
+    { decision: "purge", reason: "inconsistent_window" },
+  );
 });

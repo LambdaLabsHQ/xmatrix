@@ -3,7 +3,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { snapshot, rebuild, mergePage, edit: socketEdit, admitted } = require("./history-input-fixtures.cjs");
 const { decodeHistoryRemoval, decodeHistoryEdit, decodeHistoryHead, decodeHistorySnapshot, requireSnapshot, snapshotFields } = require("./channel-history-input.ts");
-const { createHistoryBook } = require("./channel-history-book.ts");
+const { createHistoryBook, historyRevisionFloor } = require("./channel-history-book.ts");
 
 const limits = { maxMessages: 3, maxChannels: 2, maxAgeMs: 1_000 };
 const row = (channelId, sequence) => ({
@@ -631,4 +631,60 @@ test("a filtered history page only extends the exact tail that requested the pre
   assert.deepEqual(received, [[1, 3, 4, 5]], "deletion applied with no intervening tail-only frame");
   assert.equal(book.get("a").hasOlderMessages, false);
   assert.equal(book.get("a").contentRevision, 4);
+});
+
+test("provisional disk hydration promotes in place without changing message refs and never blocks authoritative writes", () => {
+  const { buildProductTailCacheEntry, decideProvisionalTailCacheAdmission } = require("../../lib/relay-v2/product-tail-cache.ts");
+  const book = createHistoryBook({ ...limits, maxMessages: 10 }, () => 100);
+  const initialRows = rows("a", 1, 2);
+  const entry = buildProductTailCacheEntry({
+    userId: "reader",
+    channelId: "a",
+    messages: initialRows,
+    hasOlderMessages: false,
+    cachedAt: 100,
+    contentRevision: 5,
+  });
+  const prov = decideProvisionalTailCacheAdmission(entry, "a", "reader");
+  assert.equal(prov.decision, "provisional");
+  assert.equal(book.hydrateProvisional(prov), true);
+  assert.equal(book.get("a").provisional, true);
+  assert.equal(book.get("a").provisionalContentRevision, 5);
+  assert.equal(historyRevisionFloor(book.get("a")), undefined, "provisional window must never establish a revision floor");
+  assert.equal(book.snapshot("a"), undefined, "provisional window must never be shared via snapshot()");
+  const provisionalMessagesRef = book.messages("a");
+
+  // Authoritative admission at the same revision promotes in place and preserves message array identity.
+  assert.equal(book.hydrate(admitted("a", initialRows, 5)), true);
+  assert.equal(book.get("a").provisional, undefined);
+  assert.equal(book.get("a").contentRevision, 5);
+  assert.equal(book.messages("a"), provisionalMessagesRef);
+  assert.ok(book.snapshot("a"), "promoted authoritative window is shareable");
+  assert.equal(book.deleteProvisional("a"), false, "deleteProvisional must not delete authoritative windows");
+
+  // Provisional window on channel b can be deleted via deleteProvisional or replaced by a lower-revision authoritative page.
+  const bEntry = buildProductTailCacheEntry({
+    userId: "reader",
+    channelId: "b",
+    messages: rows("b", 1),
+    hasOlderMessages: false,
+    cachedAt: 100,
+    contentRevision: 9,
+  });
+  assert.equal(book.hydrateProvisional(decideProvisionalTailCacheAdmission(bEntry, "b", "reader")), true);
+  rebuild(book, "b", rows("b", 1, 2), false, { contentRevision: 2 });
+  assert.equal(book.get("b").provisional, undefined);
+  assert.equal(book.get("b").contentRevision, 2);
+
+  const cEntry = buildProductTailCacheEntry({
+    userId: "reader",
+    channelId: "c",
+    messages: rows("c", 1),
+    hasOlderMessages: false,
+    cachedAt: 100,
+    contentRevision: 3,
+  });
+  assert.equal(book.hydrateProvisional(decideProvisionalTailCacheAdmission(cEntry, "c", "reader")), true);
+  assert.equal(book.deleteProvisional("c"), true);
+  assert.equal(book.has("c"), false);
 });

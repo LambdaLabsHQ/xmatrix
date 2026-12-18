@@ -633,6 +633,29 @@ export function purgeStaleChannelPageEdits(
   });
 }
 
+/**
+ * Purges every channel-scoped React Query cache that a provisional disk openBundle
+ * may have seeded, used when Hub reports revision drift or revocation/removal.
+ */
+export function purgeProvisionalChannelSidecars(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  channelId: string,
+  spaceId?: string | null,
+): void {
+  purgeStaleChannelPageEdits(queryClient, userId, channelId);
+  if (!userId || !channelId) return;
+  const identity = { userId };
+  queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]) });
+  if (spaceId) {
+    queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]) });
+  }
+  queryClient.removeQueries({ queryKey: ["channel-outline", channelId] });
+  queryClient.removeQueries({ queryKey: ["channel-evaluation-traces", userId, channelId] });
+  queryClient.removeQueries({ queryKey: ["channel-pending-cross-space-reads", userId, channelId] });
+  queryClient.removeQueries({ queryKey: ["connector-action-approvals", userId, channelId] });
+}
+
 const MAX_FALLBACK_WINDOW_PAGE_PREFETCH = 8;
 
 function collectMissingEmbedPageIds(

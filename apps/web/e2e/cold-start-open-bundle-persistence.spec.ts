@@ -276,7 +276,7 @@ test("cold-start reload hydrates persisted openBundle, Memory slice, and PageEdi
     .some((url) => new URL(url).pathname.endsWith(`/pages/${PAGE_ID}/live`))).toBe(true);
 });
 
-test("cold-start reload fails closed with zero stale frames when contentRevision advances offline", async ({ page }) => {
+test("cold-start reload withdraws stale provisional rev5 snapshot once rev6 catalog arrives and renders rev6 on open", async ({ page }) => {
   await seedPersistedFlowInIdb(page);
 
   await installWorkspaceStubs(page, {
@@ -313,36 +313,49 @@ test("cold-start reload fails closed with zero stale frames when contentRevision
     },
   });
 
-  await page.addInitScript(() => {
-    const w = window as unknown as { __staleRev5Frames?: number };
-    w.__staleRev5Frames = 0;
-    const scan = () => {
-      const el = document.getElementById("message:cold-m2");
-      if (el && el.textContent?.includes("Updated the Release Handbook after patrol.")) {
-        const st = getComputedStyle(el);
-        const r = el.getBoundingClientRect();
-        if (st.visibility !== "hidden" && st.display !== "none" && r.height > 0) {
-          w.__staleRev5Frames = (w.__staleRev5Frames ?? 0) + 1;
-        }
-      }
-      requestAnimationFrame(scan);
-    };
-    requestAnimationFrame(scan);
-  });
-
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect.poll(async () => (await fixtureRequests(page, "rev6-open-deferred")).length).toBeGreaterThan(0);
-  await page.waitForTimeout(120);
-  const staleFramesBeforeRelease = await page.evaluate(
-    () => (window as unknown as { __staleRev5Frames?: number }).__staleRev5Frames ?? 0,
-  );
-  expect(staleFramesBeforeRelease).toBe(0);
+  // Once the authoritative rev 6 catalog row has arrived, any provisional rev 5 snapshot is withdrawn and purged.
+  await expect(page.locator('[id="message:cold-m2"]').getByText("Updated the Release Handbook after patrol.")).toHaveCount(0);
 
   await releaseFixture(page, "rev6-open-deferred");
   await expect(page.locator('[id="message:cold-m2"]').getByText("Authoritative revision 6 patrol summary.")).toBeVisible();
   await conversationOpened(page);
-  const staleFramesAfterRelease = await page.evaluate(
-    () => (window as unknown as { __staleRev5Frames?: number }).__staleRev5Frames ?? 0,
-  );
-  expect(staleFramesAfterRelease).toBe(0);
+  await expect(page.locator('[id="message:cold-m2"]').getByText("Updated the Release Handbook after patrol.")).toHaveCount(0);
+});
+
+test("cold-start reload paints persisted Flow in read-only provisional mode before Hub catalog resolves, then purges on empty resolve", async ({ page }) => {
+  await seedPersistedFlowInIdb(page);
+
+  await fixtureRule(page, {
+    id: "held-catalog-page",
+    pattern: "**/api/xmatrix/channels/page**",
+    responder: { kind: "channelCatalog", channels: [], held: true },
+  });
+  await fixtureRule(page, {
+    id: "held-catalog-resolve",
+    pattern: "**/api/xmatrix/channels/resolve",
+    responder: { kind: "channelCatalog", channels: [], held: true },
+  });
+  await fixtureRule(page, {
+    id: "held-open",
+    pattern: "**/api/xmatrix/channels/open",
+    method: "POST",
+    responder: { kind: "deferred", json: { history: { messages: [], hasMore: false } } },
+  });
+  await fixtureRule(page, {
+    id: "held-edits",
+    pattern: "**/api/xmatrix/channels/channel-general/page-message-edits**",
+    responder: { kind: "deferred", json: { edits: [] } },
+  });
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  // Renders from IDB while both catalog page and resolve are still held, with 0 sidecar edit HTTP waits.
+  await expectFlowContentVisible(page);
+  expect((await fixtureRequests(page, "held-edits")).length).toBe(0);
+
+  // Release resolve returning empty (revoked/deleted): provisional view must withdraw immediately.
+  await releaseFixture(page, "held-catalog-resolve");
+  await expect(page.locator('[id="message:cold-m2"]')).toHaveCount(0);
+  await releaseFixture(page, "held-catalog-page");
 });

@@ -16,6 +16,8 @@ const historyWriters = new Map([
   ["confirmHead", [relay]],
   ["applySocketUpdate", [relay]],
   ["hydrate", ["use-workspace-shell-tail-cache.ts"]],
+  ["hydrateProvisional", ["use-workspace-shell-tail-cache.ts"]],
+  ["deleteProvisional", ["use-workspace-shell-tail-cache.ts"]],
   ["mergePeer", [state]],
   ["merge", [state, actions, read]],
   ["document", [state, actions]],
@@ -51,6 +53,7 @@ const issuers = new Map([
   ["decodeHistoryHead", [relay]],
   ["decodeHistoryRemoval", [relay]],
   ["decideProductTailCacheAdmission", ["use-workspace-shell-tail-cache.ts"]],
+  ["decideProvisionalTailCacheAdmission", ["use-workspace-shell-tail-cache.ts"]],
 ]);
 const projections = new Set(["requireSnapshot", "snapshotFields", "editFields", "headFields"]);
 

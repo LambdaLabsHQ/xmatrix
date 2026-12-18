@@ -26,6 +26,7 @@ import {
 } from "@xmatrix/protocol";
 
 import { useAuth } from "@/lib/auth-context";
+import { XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
   fetchChannelCatalogPage,
@@ -284,6 +285,12 @@ export function useConversationCatalogStatus(catalog: SpaceChannelCatalog) {
   return useSyncExternalStore(catalog.subscribe, read, read);
 }
 
+/** True when a channel resolve HTTP error indicates missing access or removal (401/403/404). */
+export function isChannelRevokedOrMissingError(error: unknown): boolean {
+  return error instanceof XMatrixApiError
+    && (error.status === 401 || error.status === 403 || error.status === 404);
+}
+
 /**
  * Holds one Space's conversation list and counts open. Rendering nothing is the point:
  * it exists so each Space has its own live QueryObserver. Counts land in the
@@ -339,6 +346,8 @@ export function useChannelCatalogPaging(input: {
   /** What reads made for a reader have brought them (channel-message-summary.ts). */
   viewerReads?: (userId: string) => { has(channelId: string): boolean; settle: SettleViewerRead; outdated: OutdatedViewerRead };
   setSelectedChannelId: Dispatch<SetStateAction<string | null>>;
+  /** Called when an explicit route-channel resolve confirms the channel is missing or unauthorized (401/403/404). */
+  onRouteChannelMissing?: (channelId: string, spaceId?: string | null) => void;
 }): ChannelCatalogPagingModel {
   const {
     token,
@@ -353,6 +362,7 @@ export function useChannelCatalogPaging(input: {
     promoteCatalog,
     viewerReads,
     setSelectedChannelId,
+    onRouteChannelMissing,
   } = input;
   const auth = useAuth();
   const userId = auth.user?.id ?? "";
@@ -552,6 +562,8 @@ export function useChannelCatalogPaging(input: {
   }, [client, leaseOf, leases, outdatedViewerRead, setChannels, settleViewerRead, token, userId]);
 
   const resolvedRouteKeyRef = useRef<string | null>(null);
+  const onRouteChannelMissingRef = useRef(onRouteChannelMissing);
+  onRouteChannelMissingRef.current = onRouteChannelMissing;
 
   useEffect(() => {
     if (!userId || !token) return;
@@ -576,8 +588,17 @@ export function useChannelCatalogPaging(input: {
         ? result.pathsByChannelId[requestedChannelId]
         : result.pathsByRouteToken?.[routeToken!];
       const resolvedChannelId = path?.at(-1);
-      if (active && resolvedChannelId) setSelectedChannelId(resolvedChannelId);
-    }).catch(() => undefined);
+      if (!active) return;
+      if (resolvedChannelId) {
+        setSelectedChannelId(resolvedChannelId);
+      } else if (requestedChannelId && !result.channels.some((c) => c.id === requestedChannelId)) {
+        onRouteChannelMissingRef.current?.(requestedChannelId, routeSpaceId);
+      }
+    }).catch((error: unknown) => {
+      if (active && requestedChannelId && isChannelRevokedOrMissingError(error)) {
+        onRouteChannelMissingRef.current?.(requestedChannelId, routeSpaceId);
+      }
+    });
     return () => {
       active = false;
       if (resolvedRouteKeyRef.current === resolveKey) resolvedRouteKeyRef.current = null;
