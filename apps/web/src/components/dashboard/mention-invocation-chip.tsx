@@ -77,7 +77,10 @@ import {
   MENTION_INVOCATION_STATUS_CLASS,
   MENTION_INVOCATION_STEP_CLASS,
   MentionChipAvatar,
+  SUMMON_ADDRESS_CLASS,
   SUMMON_CONDITION_CLASS,
+  WrittenSummon,
+  type WrittenSummonText,
 } from "./mention-chip-face";
 import { formatZonedDateTime } from "./time-display";
 import { MentionReplyRecovery } from "./mention-reply-recovery";
@@ -285,7 +288,7 @@ export function MentionContinuationChip({
   unavailable,
   launch,
 }: {
-  declaration?: { label: string; content: ReactNode };
+  declaration?: WrittenSummonText;
   record: SerializedAgentContinuation;
   unavailable?: boolean;
   /** The successor's launch on a handoff, whose picks the card keeps showing. */
@@ -305,7 +308,8 @@ export function MentionContinuationChip({
       sourceMessageId={record.sourceMessageId}
       instanceId={record.targetInstanceId || record.sourceInstanceId}
       channelId={record.channelId}
-      label={declaration?.label ?? label}
+      label={declaration?.text.slice(1) ?? label}
+      avatarInLabel={Boolean(declaration)}
       name={declaration ? record.targetName : record.sourceName}
       variant={handoff ? "handoff" : undefined}
       labelContent={
@@ -320,7 +324,7 @@ export function MentionContinuationChip({
             view={handoffView(record, { auto: false, fresh: false, unavailable })}
             filled={written.filled}
           />
-        ) : declaration?.content
+        ) : declaration && <WrittenSummon mention={declaration} avatar={<MentionChipAvatar of={faces.successor} />} />
       }
       destinationName={record.kind === "handoff" ? record.targetName : undefined}
       face={faces.successor}
@@ -844,7 +848,7 @@ export function MentionTurnInterruptChip({
   );
 }
 
-/** A `/model` or `/effort` statement, highlighted whole like the `@` it starts
+/** A `/model` or `/effort` statement, led by the `@` it starts
  * with, its value marked where it sits, and the Instance's answer beside it:
  * the switch receipt is drawn here instead of as a message of its own. */
 export function MentionControlChip({
@@ -869,12 +873,13 @@ export function MentionControlChip({
   const view = controlView(invocation, outcome, notice, { fresh });
   const agentName = invocation.target.replace(/:[1-9]\d*$/u, "");
   const ordinal = invocation.target.match(/:([1-9]\d*)$/u)?.[1];
+  const face = addressedAgentFace({ name: agentName, address: `@${agentName}` });
   const value = invocation.value;
   const valueAt = value && invocation.text.endsWith(value) ? invocation.text.length - value.length : -1;
   const labelContent =
     valueAt > 0 ? (
       <>
-        {invocation.text.slice(0, valueAt)}
+        <WrittenSummon mention={{ text: invocation.text.slice(0, valueAt), conditions: [] }} avatar={<MentionChipAvatar of={face} />} />
         <span className={SUMMON_CONDITION_CLASS}>{value}</span>
       </>
     ) : (
@@ -899,9 +904,10 @@ export function MentionControlChip({
     <InvocationChip
       label={invocation.text.replace(/^[@＠]/u, "")}
       labelContent={labelContent}
+      avatarInLabel={valueAt > 0}
       name={agentName}
       instanceOrdinal={ordinal}
-      face={addressedAgentFace({ name: agentName, address: `@${agentName}` })}
+      face={face}
       sourceAddress={invocation.text}
       subtitle={invocation.kind === "model" ? "Model" : "Effort"}
       view={view}
@@ -1072,15 +1078,14 @@ export function MentionSummonPending({
   }, [starting, fillKey]);
   return (
     <span
-      className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]! data-[reading=true]:[--invocation-ink:oklch(0.45_0.14_285)]!`}
+      className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default!`}
       data-reading={starting ? "true" : undefined}
     >
       {face && !avatarInLabel && <MentionChipAvatar of={face} />}
       <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
       {starting && (
         <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
-          <span aria-hidden="true" className="opacity-40">·</span>
-          <span className="app-intent-reading-label font-semibold text-[var(--invocation-ink,var(--invocation-color))]">Starting</span>
+          <span className="app-intent-reading-label font-semibold">Starting</span>
         </span>
       )}
     </span>
@@ -1332,7 +1337,7 @@ export function InvocationChip({
   diagnosticId?: string;
   view: InvocationView;
   decision?: PresentedRoutingDecision;
-  /** When `:N` is bound into the declaration text itself, omit the redundant inline `· Started` suffix while keeping click provenance. */
+  /** When `:N` is bound into the declaration text itself, omit the redundant inline `Started` suffix while keeping click provenance. */
   hideSettledStatus?: boolean;
   lead?: ReactNode;
   context?: ReactNode;
@@ -1440,37 +1445,19 @@ export function InvocationChip({
     : typeof labelContent === "string"
       ? labelContent
       : null;
-  const gluedPlainLabel = plainLabel !== null
-    ? (() => {
-        const split = plainLabel.match(/^(\S+)([\s\S]*)$/u);
-        return split ? (
-          <>
-            <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{split[1]}</span>
-            {split[2]}
-          </>
-        ) : (
-          <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{plainLabel}</span>
-        );
-      })()
-    : null;
-
   const chipBody = (
     <>
-      {variant === "handoff" ? (
-        labelContent
-      ) : avatarInLabel ? (
-        <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
-      ) : gluedPlainLabel ? (
-        <span className={MENTION_CHIP_LABEL_CLASS}>{gluedPlainLabel}</span>
-      ) : (
-        <>
-          <MentionChipAvatar of={face} />
-          <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
-        </>
+      {variant === "handoff" ? labelContent : (
+        <span className={MENTION_CHIP_LABEL_CLASS}>
+          {avatarInLabel ? labelContent : plainLabel !== null ? (
+            <WrittenSummon mention={{ text: plainLabel, conditions: [] }} avatar={<MentionChipAvatar of={face} />} />
+          ) : (
+            <span className={SUMMON_ADDRESS_CLASS}><MentionChipAvatar of={face} />{labelContent}</span>
+          )}
+        </span>
       )}
       {variant !== "handoff" && !hideSettledStatus && (
         <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
-          <span aria-hidden="true" className="opacity-40">·</span>
           <AnimatedIcon
             icon={Icon}
             aria-hidden="true"

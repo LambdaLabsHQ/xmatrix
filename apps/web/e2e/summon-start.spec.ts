@@ -63,24 +63,22 @@ test("a machine the author must name is a card, not a failed launch", async ({ p
   await expect(card).not.toContainText("Failed");
 });
 
-test("a just-sent summon shows it starting, and the shimmer ends on its own", async ({ page }) => {
+test("the address keeps its paper highlight when the pending startup label expires", async ({ page }) => {
   await page.clock.install({ time: new Date(Date.parse(E2E_NOW) + 2_000) });
   await install(page, "@claude fix the flaky registration test", {});
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const pending = page.locator(".app-mention-summon-written");
   await expect(pending).toHaveAttribute("data-reading", "true");
   await expect(pending).toContainText("Starting");
-  const pendingStyle = await pending.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { backgroundImage: cs.backgroundImage, backgroundColor: cs.backgroundColor, boxShadow: cs.boxShadow };
-  });
-  expect(pendingStyle.backgroundImage).toBe("none");
-  expect(pendingStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-  expect(pendingStyle.boxShadow).toBe("none");
+  const address = pending.locator(".app-summon-address");
+  const paper = await address.evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(paper).not.toBe("rgba(0, 0, 0, 0)");
+  await expect(pending).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await page.screenshot({ path: "test-results/summon-starting.png", clip: { x: 0, y: 0, width: 1280, height: 900 } });
   await page.clock.runFor(31_000);
   await expect(pending).not.toHaveAttribute("data-reading", "true");
   await expect(pending).not.toContainText("Starting");
+  await expect(address).toHaveCSS("background-color", paper);
 });
 
 test("the composer asks every send to start the Agents it summons", async ({ page }) => {

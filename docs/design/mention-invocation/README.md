@@ -1,6 +1,6 @@
 # Inline Agent invocation status
 
-The invoking `@` owns its status. Each Agent in a message updates independently, with a compact status and a hover/click progress view. While startup is in progress the chip names that stage with one -ing word — Dispatching (Queuing when the machine is offline), Spawning, Connecting (Joining after relay registration), Initializing, Stopping, Creating, and Handing off when one word cannot say it — instead of the step's done label or a second "Starting" beside it. A settled chip says Started, Failed, or Stopped — whether the Agent started reasoning, not what the Run did afterwards. The popover keeps that overall answer, and its step ladder keeps the past-tense labels. The chip shows the whole `@` expression as the author wrote it, lifecycle and workspace included, wrapping rather than truncating; the address is repeated in details and message copy/export retains its original source.
+The invoking `@` owns its status. Each Agent in a message updates independently, with a compact status. Click the invocation or press Enter to see progress. While startup is in progress the chip names that stage with one -ing word — Dispatching (Queuing when the machine is offline), Spawning, Connecting (Joining after relay registration), Initializing, Stopping, Creating, and Handing off when one word cannot say it — instead of the step's done label or a second "Starting" beside it. A settled chip says Started, Failed, or Stopped — whether the Agent started reasoning, not what the Run did afterwards. Details keep that overall answer and show completed steps in the past tense. The chip shows the whole `@` expression as the author wrote it, lifecycle and workspace included, wrapping rather than truncating; the address is repeated in details and message copy/export retains its original source.
 
 A restart or handoff from the collaborator controls updates the original
 declaration chip in place. The Hub links a handoff launch to its predecessor
@@ -14,8 +14,15 @@ Explicit historical lifecycle commands keep their own chips.
 The Agent name and written/inferred parameters inherit the surrounding text's
 font, size and weight. The trailing status label uses the same font family at a
 compact scale (`0.82em`, weight `500`; active/failed stage `650`, pending
-`Starting` `600`) so it reads clearly beside the address. The avatar, tints and
-status icon distinguish the parts of the invocation.
+`Starting` `600`) so it reads clearly beside the address.
+
+In both the document and the live editor, the avatar and address share a
+solid blue paper highlight. Each written option sits on warm gray paper
+with a quieter key and darker value. Automatically filled options use pale
+violet. Leave the page visible between highlights, with no enclosing fill,
+divider or separator dot. The status uses colored ink directly on the page.
+In `@machine:Laptop` the gap after `@` is visual only. The entire invocation
+remains one target, and its options wrap as units when they fit on a line.
 
 When a Flow author lands a new summon and keeps typing, the chip stays mounted
 and sizes naturally to its current status text without reserving empty trailing
@@ -28,7 +35,7 @@ the declarations or recalling the message invalidates that preview.
 
 An `@` that calls an Agent from a page's text carries the same status. The call is the first message of the
 co-writing conversation it opens, so the page's `@` reads that message's invocation records with the same chip
-and popover, refreshed by the same `channel_invocations_changed` push. It shows Dispatching from the moment the
+and detail view, refreshed by the same `channel_invocations_changed` push. It shows Dispatching from the moment the
 Agent is picked, before that message is stored, and Failed with the cause when the call never went out. The chip
 follows its `@` by Yjs relative position through everyone's edits. It is the caller's: their device remembers
 their last 100 page calls, so the `@` keeps its status when they open the page again; other readers see the plain
