@@ -461,7 +461,10 @@ LEFT JOIN LATERAL (
   SELECT ${HEAD_MESSAGE_COLUMNS},message.edited_at
   FROM data.message_mutations change
   JOIN data.messages message ON message.space_id=change.space_id
-    AND message.channel_id=change.channel_id AND message.message_id=change.message_id
+    AND message.message_id=change.message_id
+    -- IS NOT DISTINCT FROM (both columns NOT NULL) keeps the EquivalenceClass
+    -- from swapping messages_pkey for a channel-wide scan.
+    AND message.channel_id IS NOT DISTINCT FROM change.channel_id
     AND message.edited_at=change.occurred_at
   WHERE change.space_id=channel.space_id AND change.channel_id=channel.channel_id
     AND change.occurred_at > COALESCE(preview_fallback.sent_at,head.sent_at)
@@ -768,7 +771,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v26`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v27`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -1002,7 +1005,7 @@ export class PostgresChannelCatalogRepository {
       requestId, "channel-catalog.resolve", spaceId, async (transaction, placement) => {
       activePlacement = placement;
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v25",
+        name: "channel_catalog_resolve_v26",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
