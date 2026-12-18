@@ -491,6 +491,174 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     expect(await fixtureRequestBodies(page, "patch-vid-1")).toEqual([]);
     expect(await fixtureRequests(page, "delete-txt-2")).toEqual([]);
   });
+
+  test("marquee drag-select highlights inline images and videos without opening lightbox and Backspace deletes them", async ({ page }) => {
+    const messages = [
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "media-single-1",
+        sequence: 1,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: E2E_NOW,
+        body: "![shot.png](attachment:1)![clip.mp4](attachment:2)",
+        attachments: [
+          { id: "img-1", name: "shot.png", mimeType: "image/png", kind: "image", url: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" },
+          { id: "vid-1", name: "clip.mp4", mimeType: "video/mp4", kind: "video" },
+        ],
+      },
+    ];
+    await openFlow(page, messages);
+
+    const row = page.locator('[id="message:media-single-1"]');
+    const mediaNodes = row.locator("[data-attachment-src]");
+    await expect(mediaNodes).toHaveCount(2);
+
+    const firstBox = (await mediaNodes.nth(0).boundingBox())!;
+    const secondBox = (await mediaNodes.nth(1).boundingBox())!;
+    expect(firstBox).toBeTruthy();
+    expect(secondBox).toBeTruthy();
+
+    // Drag across both the image and the video (marquee selection).
+    await page.mouse.move(firstBox.x + 12, firstBox.y + firstBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(secondBox.x + secondBox.width - 12, secondBox.y + secondBox.height / 2, { steps: 10 });
+    await expect(row.locator('[data-media-selected="true"]')).toHaveCount(2);
+    await page.mouse.up();
+
+    // Releasing the drag on the image/video must NOT open the lightbox.
+    await expect(page.locator(".app-attachment-lightbox")).toHaveCount(0);
+
+    // Backspace deletes both selected media nodes immediately, and blur recalls the emptied inline-media block.
+    await page.keyboard.press("Backspace");
+    await expect(mediaNodes).toHaveCount(0);
+    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+    await expect.poll(() => fixtureRequests(page, "delete-media-single-1")).toHaveLength(1);
+    expect(await fixtureRequestBodies(page, "patch-media-single-1")).toEqual([]);
+  });
+
+  test("hardware Backspace directly after an inline video/image deletes the media node instead of getting stuck", async ({ page }) => {
+    const messages = [
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "media-bs-1",
+        sequence: 1,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: E2E_NOW,
+        body: "![clip.mp4](attachment:1)",
+        attachments: [
+          { id: "vid-bs-1", name: "clip.mp4", mimeType: "video/mp4", kind: "video" },
+        ],
+      },
+    ];
+    await openFlow(page, messages);
+
+    const row = page.locator('[id="message:media-bs-1"]');
+    const editor = row.locator('[data-live-block-editor="edit"]');
+    const mediaNode = row.locator("[data-attachment-src]");
+    await expect(mediaNode).toHaveCount(1);
+
+    // Place caret at the end of the block (directly after the inline video node) and press Backspace.
+    await editor.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Backspace");
+    await expect(mediaNode).toHaveCount(0);
+
+    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+    await expect.poll(() => fixtureRequests(page, "delete-media-bs-1")).toHaveLength(1);
+    expect(await fixtureRequestBodies(page, "patch-media-bs-1")).toEqual([]);
+  });
+
+  test("cross-block marquee selection across text, inline media, and under-words video highlights media and Backspace deletes them", async ({ page }) => {
+    const messages = [
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "xm-1",
+        sequence: 1,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: E2E_NOW,
+        body: "Keep prefix drop-tail",
+      },
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "xm-2",
+        sequence: 2,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+        body: "![shot.png](attachment:1)",
+        attachments: [
+          { id: "xm-img", name: "shot.png", mimeType: "image/png", kind: "image", url: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" },
+        ],
+      },
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "xm-3",
+        sequence: 3,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: new Date(Date.parse(E2E_NOW) + 2000).toISOString(),
+        body: "",
+        attachments: [
+          { id: "xm-vid", name: "clip.mp4", mimeType: "video/mp4", kind: "video" },
+        ],
+      },
+    ];
+    await openFlow(page, messages, { patchBody: "Keep prefix " });
+
+    const start = await textPoint(page, "xm-1", "drop-tail", false);
+    const underVideo = page.locator('[id="message:xm-3"] .message-video-attachment').first();
+    await expect(underVideo).toBeVisible();
+    const videoBox = (await underVideo.boundingBox())!;
+
+    // Drag from "drop-tail" in xm-1 across xm-2 (inline image) into xm-3 (under-words video).
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(videoBox.x + 24, videoBox.y + 24, { steps: 10 });
+    await expect(page.locator('[id="message:xm-2"] [data-flow-media-selected="true"]')).toHaveCount(1);
+    await expect(page.locator('[id="message:xm-3"] [data-flow-media-selected="true"]')).toHaveCount(1);
+    await page.mouse.up();
+
+    await page.keyboard.press("Backspace");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-xm-1")).at(-1)?.body).toBe("Keep prefix ");
+    await expect.poll(() => fixtureRequests(page, "delete-xm-2")).toHaveLength(1);
+    await expect.poll(() => fixtureRequests(page, "delete-xm-3")).toHaveLength(1);
+  });
+
+  test("single-row marquee drag over an under-words video highlights it and Backspace recalls the block", async ({ page }) => {
+    const messages = [
+      {
+        channelId: E2E_CHANNEL.id,
+        messageId: "uw-video-1",
+        sequence: 1,
+        entityVersion: 1,
+        from: E2E_USER_SENDER,
+        sentAt: E2E_NOW,
+        body: "",
+        attachments: [
+          { id: "uw-vid", name: "solo.mp4", mimeType: "video/mp4", kind: "video" },
+        ],
+      },
+    ];
+    await openFlow(page, messages);
+
+    const videoTile = page.locator('[id="message:uw-video-1"] .message-video-attachment').first();
+    await expect(videoTile).toBeVisible();
+    const box = (await videoTile.boundingBox())!;
+
+    // Drag across the video surface (clear of the top-left fullscreen button and bottom transport bar).
+    await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.45);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.45, { steps: 8 });
+    await expect(page.locator('[id="message:uw-video-1"] [data-flow-media-selected="true"]')).toHaveCount(1);
+    await page.mouse.up();
+
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => fixtureRequests(page, "delete-uw-video-1")).toHaveLength(1);
+    expect(await fixtureRequestBodies(page, "patch-uw-video-1")).toEqual([]);
+  });
 });
 
 for (const save of ["accepted", "stale receipt", "refused"] as const) {

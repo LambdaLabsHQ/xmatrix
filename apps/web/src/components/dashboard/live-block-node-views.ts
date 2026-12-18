@@ -12,6 +12,7 @@ import { Plugin, TextSelection } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
 import { codeBlockFoldKey, type DocumentBlockFoldStore } from "@/components/document/block-fold-store";
+import { isFlowMediaDragClickSuppressed, isMediaControlHit } from "@/components/document/flow-media-selection";
 import {
   hydrateMermaidCanvasElement,
   isMermaidLanguage,
@@ -370,13 +371,10 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
             openBtn.className = "block h-full w-full cursor-zoom-in";
             openBtn.setAttribute("aria-label", `Open ${label}`);
             openBtn.dataset.lightboxOrigin = refId;
-            openBtn.addEventListener("mousedown", (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-            });
             openBtn.addEventListener("click", (event) => {
               event.preventDefault();
               event.stopPropagation();
+              if (isFlowMediaDragClickSuppressed()) return;
               this.getResolver().onOpen?.(String(this.node.attrs.src ?? ""));
             });
             openBtn.append(img);
@@ -614,6 +612,21 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   stopEvent(event: Event): boolean {
+    if (
+      event.type === "pointermove"
+      || event.type === "mousemove"
+      || event.type === "pointerup"
+      || event.type === "mouseup"
+      || event.type === "pointercancel"
+    ) {
+      return false;
+    }
+    if (event.type === "pointerdown" || event.type === "mousedown") {
+      const clientY = "clientY" in event && typeof (event as MouseEvent).clientY === "number"
+        ? (event as MouseEvent).clientY
+        : undefined;
+      return isMediaControlHit(event.target, clientY);
+    }
     if (this.portalKey !== null) {
       if (
         (typeof HTMLVideoElement !== "undefined" && event.target instanceof HTMLVideoElement)

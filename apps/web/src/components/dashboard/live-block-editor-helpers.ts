@@ -615,8 +615,19 @@ function walkMarkdownPlainAlignment(
     r += skipLeadingBlockSyntax(markdown.slice(r));
   }
   if (mode === "markdownToPlain" && r < markdown.length && markdown.charCodeAt(r) !== 10) {
-    while (v < plainText.length && plainText.charCodeAt(v) === 10) {
-      v += 1;
+    // An inline image `![alt](src)` maps to a single `\n` leaf token in `plainText`;
+    // never skip over it as if it were an extra paragraph-separator newline.
+    const startsInlineImage =
+      markdown.charAt(r) === "!"
+      && markdown.charAt(r + 1) === "["
+      && (() => {
+        const closeBracket = scanBalancedDelim(markdown, r + 1, "[", "]");
+        return closeBracket > 0 && scanBalancedDelim(markdown, closeBracket + 1, "(", ")") > 0;
+      })();
+    if (!startsInlineImage) {
+      while (v < plainText.length && plainText.charCodeAt(v) === 10) {
+        v += 1;
+      }
     }
   }
   const result = mode === "plainToMarkdown" ? r : v;
@@ -1063,6 +1074,12 @@ export function proseMirrorPosOfMarkdownOffset(
     const len = doc.textBetween(0, mid, "\n\n", "\n").length;
     if (len < plainTarget) lo = mid + 1;
     else hi = mid;
+  }
+  // When crossing a paragraph boundary into a new block (e.g. `<p>hello</p><p><image/></p>`),
+  // `textBetween` emits `\n\n` together with the first character/leaf (`+3`), so binary search
+  // lands one position past the start of that node. Step back before the node when overshot.
+  if (lo > 0 && doc.textBetween(0, lo, "\n\n", "\n").length > plainTarget) {
+    lo -= 1;
   }
   return TextSelection.near(doc.resolve(Math.min(lo, doc.content.size))).from;
 }
