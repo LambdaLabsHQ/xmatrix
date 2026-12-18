@@ -56,6 +56,7 @@ import {
 import {
   augmentPath as augmentCliPath,
   resolveCliExecutable as resolveCliExecutablePath,
+  resolveLauncherCandidates,
 } from "./cli-executable";
 import {
   desktopCliSeedPath,
@@ -88,6 +89,7 @@ import type {
   DesktopDaemonFailureStage,
   DesktopDaemonState,
   DesktopDaemonStatus,
+  DesktopLauncherProbeAttempt,
   DesktopSetupStatus,
   DesktopUpdateState,
   DesktopUpdateStatus,
@@ -1795,11 +1797,18 @@ async function installCliFromDesktopSeed(): Promise<DesktopCliInstallResult> {
   return result;
 }
 
-function augmentPath(value?: string) {
-  return augmentCliPath(value, {
+function desktopPathOptions() {
+  return {
     platform: process.platform,
     homeDir: app.getPath("home"),
-  });
+    localAppData: process.env.LOCALAPPDATA,
+    xdgDataHome: process.env.XDG_DATA_HOME,
+    programFiles: process.env.ProgramFiles,
+  };
+}
+
+function augmentPath(value?: string) {
+  return augmentCliPath(value, desktopPathOptions());
 }
 
 function daemonEnvironment() {
@@ -2883,50 +2892,124 @@ async function scanClassicWorkspacePaths(root: string): Promise<string[]> {
   return Array.from(new Set(valid)).sort((left, right) => left.localeCompare(right));
 }
 
-async function discoverAgentPresets(presets: DesktopAgentPresetInput[]): Promise<DesktopAgentPresetDiscovery[]> {
-  const knownPresets = Array.isArray(presets) ? presets.filter((preset) => preset.id !== "custom") : [];
-  const discoveries: DesktopAgentPresetDiscovery[] = [];
-  for (const preset of knownPresets) {
-    const configDirs: string[] = [];
-    for (const dir of preset.classicConfigDirs || []) {
-      const expanded = expandHomePath(dir);
-      const stat = await fs.promises.stat(expanded).catch(() => null);
-      if (stat?.isDirectory()) configDirs.push(expanded);
+// Matches the CLI's Windows probe budget and covers cold-start OS verification
+// of large standalone/npm agent binaries (e.g. macOS Gatekeeper/syspolicyd).
+const DISCOVERY_PROBE_TIMEOUT_MS = 15_000;
+const DISCOVERY_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = Array.from<R>({ length: items.length });
+  let nextIndex = 0;
+  async function runWorker() {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await worker(items[index]!);
     }
-    const workspacePaths = Array.from(new Set((await Promise.all(configDirs.map(scanClassicWorkspacePaths))).flat()));
-    const workspaces: DesktopWorkspaceCandidate[] = [];
-    for (const workspacePath of workspacePaths) {
-      try {
-        workspaces.push(await workspaceCandidateFromPath(workspacePath));
-      } catch {
-        // Ignore paths that disappeared or fail git/path inspection.
-      }
-    }
-    const runtimeAvailable =
-      Boolean(await execFileText(preset.runtime, ["--version"], { timeout: 3_000 })) ||
-      Boolean(await firstAvailableLauncher(preset.launcherNames || []));
-    discoveries.push({
-      presetId: preset.id,
-      displayName: preset.displayName,
-      runtime: preset.runtime,
-      backend: preset.backend,
-      runtimeAvailable,
-      configDirs,
-      workspaces,
-    });
   }
-  return discoveries;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => runWorker()));
+  return results;
 }
 
-async function firstAvailableLauncher(launcherNames: string[]): Promise<string | undefined> {
-  for (const launcher of launcherNames) {
-    if (!launcher.trim()) continue;
-    const result = await execFileText(launcher, ["--version"], {
-      timeout: 3_000,
-    });
-    if (result) return launcher;
+function compactProbeDetail(text: string): string | undefined {
+  const firstLine = text.split(/\r?\n/u).map((line) => line.trim()).find(Boolean);
+  if (!firstLine) return undefined;
+  return firstLine.length > 200 ? `${firstLine.slice(0, 197)}...` : firstLine;
+}
+
+async function probeLauncherCandidate(executable: string): Promise<DesktopLauncherProbeAttempt> {
+  const startedAt = Date.now();
+  const useShell = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(executable);
+  const { error, stdout, stderr } = await runExecFile(executable, ["--version"], {
+    timeout: DISCOVERY_PROBE_TIMEOUT_MS,
+    env: { ...process.env, PATH: augmentPath(process.env.PATH) },
+    shell: useShell,
+    windowsHide: true,
+  });
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const output = (stdout || stderr).trim();
+  if (!error && output) {
+    return { path: executable, status: "ok", durationMs, exitCode: 0 };
   }
-  return undefined;
+  if (!error) {
+    return {
+      path: executable,
+      status: "error",
+      durationMs,
+      exitCode: 0,
+      detail: "Command produced no version output",
+    };
+  }
+  const execError = error as Error & { killed?: boolean; code?: string | number | null };
+  const exitCode = typeof execError.code === "number" ? execError.code : null;
+  if (execError.killed || execError.code === "ETIMEDOUT") {
+    return {
+      path: executable,
+      status: "timeout",
+      durationMs,
+      exitCode,
+      detail: `Timed out after ${Math.round(DISCOVERY_PROBE_TIMEOUT_MS / 1_000)}s`,
+    };
+  }
+  return {
+    path: executable,
+    status: "error",
+    durationMs,
+    exitCode,
+    detail: compactProbeDetail(stderr || stdout || error.message),
+  };
+}
+
+async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promise<DesktopAgentPresetDiscovery> {
+  const configDirs: string[] = [];
+  for (const dir of preset.classicConfigDirs || []) {
+    const expanded = expandHomePath(dir);
+    const stat = await fs.promises.stat(expanded).catch(() => null);
+    if (stat?.isDirectory()) configDirs.push(expanded);
+  }
+  const workspacePaths = Array.from(new Set((await Promise.all(configDirs.map(scanClassicWorkspacePaths))).flat()));
+  const workspaces: DesktopWorkspaceCandidate[] = [];
+  for (const workspacePath of workspacePaths) {
+    try {
+      workspaces.push(await workspaceCandidateFromPath(workspacePath));
+    } catch {
+      // Ignore paths that disappeared or fail git/path inspection.
+    }
+  }
+  const candidates = resolveLauncherCandidates([preset.runtime, ...(preset.launcherNames || [])], {
+    ...desktopPathOptions(),
+    envPath: process.env.PATH,
+    desktopExecPath: process.execPath,
+  });
+  const runtimeProbes: DesktopLauncherProbeAttempt[] = [];
+  let runtimeAvailable = false;
+  for (const candidate of candidates) {
+    const attempt = await probeLauncherCandidate(candidate);
+    runtimeProbes.push(attempt);
+    if (attempt.status === "ok") {
+      runtimeAvailable = true;
+      break;
+    }
+  }
+  return {
+    presetId: preset.id,
+    displayName: preset.displayName,
+    runtime: preset.runtime,
+    backend: preset.backend,
+    runtimeAvailable,
+    configDirs,
+    workspaces,
+    runtimeProbes,
+  };
+}
+
+async function discoverAgentPresets(presets: DesktopAgentPresetInput[]): Promise<DesktopAgentPresetDiscovery[]> {
+  const knownPresets = Array.isArray(presets) ? presets.filter((preset) => preset.id !== "custom") : [];
+  return mapWithConcurrency(knownPresets, DISCOVERY_CONCURRENCY, discoverSingleAgentPreset);
 }
 
 async function chooseWorkspaceDirectory(): Promise<DesktopWorkspaceCandidate | null> {

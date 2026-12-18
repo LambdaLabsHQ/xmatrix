@@ -1,5 +1,18 @@
 # Release Updates
 
+## Unreleased — Align desktop agent discovery PATH order, timeout, and probe details
+
+Desktop local agent discovery now places `~/.local/bin` and `~/bin` ahead of
+toolchain managers and Homebrew (matching the CLI daemon's `common_user_bin_paths`),
+includes official native installer directories such as `~/.opencode/bin`, probes
+all matching executables in order instead of stopping at the first shadowed copy,
+raises the per-probe timeout to 15 seconds with bounded concurrency, and returns
+per-candidate `runtimeProbes` outcomes so the UI can transparently report
+timeouts, failures, or fallback choices.
+
+Verify with `pnpm --filter @xmatrix/desktop test` and `pnpm --filter @xmatrix/desktop build`.
+Ship Desktop (protocol change is type-only). Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Derive Agent Run Machine ID from the Run's own owner instead of disk session
 
 When a different account signed in or logged out on disk while an earlier owner's daemon remained active, daemon-started Agent Runs derived `runContext.machineId` from `session.json` instead of the Run's own `XMATRIX_OWNER_USER_ID`, causing Hub `agent_run_binding_mismatch` (`connect_message · machineId`) startup failures (XMATRIX-HUB-HT).
