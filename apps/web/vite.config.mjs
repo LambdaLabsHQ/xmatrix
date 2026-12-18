@@ -28,6 +28,6 @@ export default defineConfig({
     manifest: true,
     cssMinify: false,
     sourcemap: process.env.XMATRIX_WEB_SOURCE_MAPS === "1" ? "hidden" : false,
-    rolldownOptions: { input: { desktopStart: root + "src/web/desktop-start.ts", workspace: root + "src/web/main.tsx", reader: root + "src/web/reader-client.tsx" } },
+    rolldownOptions: { input: { workspace: root + "src/web/main.tsx", reader: root + "src/web/reader-client.tsx" } },
   },
 });
