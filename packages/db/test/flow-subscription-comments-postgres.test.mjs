@@ -40,9 +40,13 @@ integration("Space Flow subscriptions and comment lookup on the migrated schema"
       ...query, channelId: "feed", actorUserId: "owner",
     })).connections.flatMap(connection => connection.channelState.subscriptions);
     await t.test("migration, details, and delivery use the same relation and enforce access", async () => {
-      assert.deepEqual(await subscriptions(), [
-        { kind: "repository", source: "space:flows", features: ["updates"], updatedAt: at },
-      ]);
+      const current = await subscriptions();
+      assert.equal(current.length, 1);
+      assert.ok(typeof current[0].id === "string" && current[0].id.length > 0);
+      assert.deepEqual(
+        current.map(({ kind, source, features, updatedAt }) => ({ kind, source, features, updatedAt })),
+        [{ kind: "repository", source: "space:flows", features: ["updates"], updatedAt: at }],
+      );
       assert.deepEqual((await routes("source")).map(row => [row.channelId, row.authorityRootUserId]), [["feed", "owner"]]);
       for (const origin of ["private", "feed", "foreign"]) assert.deepEqual(await routes(origin), []);
       await f.run("UPDATE data.space_members SET role='viewer' WHERE space_id='space' AND user_id='owner'");
