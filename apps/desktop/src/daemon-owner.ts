@@ -15,32 +15,27 @@ export function parseDaemonLockPid(contents: string): number | null {
   return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
-function firstCommandToken(command: string) {
+function splitFirstCommandToken(command: string): { token: string; remainder: string } {
   const trimmed = command.trim();
   if (trimmed.startsWith('"')) {
     const end = trimmed.indexOf('"', 1);
     if (end > 1) {
-      return trimmed.slice(1, end);
-    }
-  }
-  return trimmed.split(/\s+/)[0]?.replace(/^"|"$/g, "") || "";
-}
-
-function executableBasename(command: string) {
-  const executable = firstCommandToken(command);
-  return executable.split(/[\\/]/).pop() || executable;
-}
-
-function firstCommandRemainder(command: string) {
-  const trimmed = command.trim();
-  if (trimmed.startsWith('"')) {
-    const end = trimmed.indexOf('"', 1);
-    if (end > 1) {
-      return trimmed.slice(end + 1).trim();
+      return { token: trimmed.slice(1, end), remainder: trimmed.slice(end + 1).trim() };
     }
   }
   const spaceIndex = trimmed.search(/\s/);
-  return spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
+  if (spaceIndex === -1) {
+    return { token: trimmed.replace(/^"|"$/g, ""), remainder: "" };
+  }
+  return {
+    token: trimmed.slice(0, spaceIndex).replace(/^"|"$/g, ""),
+    remainder: trimmed.slice(spaceIndex + 1).trim(),
+  };
+}
+
+function executableBasename(command: string) {
+  const { token: executable } = splitFirstCommandToken(command);
+  return executable.split(/[\\/]/).pop() || executable;
 }
 
 export function commandLooksLikeXmatrixDaemon(command: string) {
@@ -49,7 +44,7 @@ export function commandLooksLikeXmatrixDaemon(command: string) {
     return false;
   }
 
-  const remainder = firstCommandRemainder(command);
+  const { remainder } = splitFirstCommandToken(command);
   if (!remainder) return false;
   const firstSubcommand = remainder.split(/\s+/).find((token) => !token.startsWith("-"));
   return firstSubcommand === "daemon";

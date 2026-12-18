@@ -2186,17 +2186,25 @@ async function macDaemonLaunchAgentIsInstalled(): Promise<boolean> {
   return target ? !(await runExecFile("launchctl", ["print", target], { timeout: 5_000 })).error : false;
 }
 
-async function kickstartMacDaemonLaunchAgent(options: { force?: boolean } = {}): Promise<ManagedStart> {
-  const target = macDaemonLaunchAgentTarget();
-  if (!target) return { started: false, output: "" };
-  const args = ["kickstart", ...(options.force ? ["-k"] : []), target];
-  const { error, stdout, stderr } = await runExecFile("launchctl", args, { timeout: 5_000 });
+async function runManagedDaemonCommand(
+  file: string,
+  args: string[],
+  options: Parameters<typeof runExecFile>[2] = { timeout: 5_000 },
+): Promise<ManagedStart> {
+  const { error, stdout, stderr } = await runExecFile(file, args, options);
   const code: unknown = (error as { code?: unknown } | null)?.code;
   return {
     started: !error,
     output: `${stdout}${stderr}${error ? `\n${error.message}` : ""}`,
     ...(typeof code === "number" ? { exitCode: code } : {}),
   };
+}
+
+async function kickstartMacDaemonLaunchAgent(options: { force?: boolean } = {}): Promise<ManagedStart> {
+  const target = macDaemonLaunchAgentTarget();
+  if (!target) return { started: false, output: "" };
+  const args = ["kickstart", ...(options.force ? ["-k"] : []), target];
+  return runManagedDaemonCommand("launchctl", args, { timeout: 5_000 });
 }
 
 /** The managed service's own log, as far as it was written since `since`. */
@@ -2244,16 +2252,10 @@ function linuxDaemonSystemdIsInstalled(): boolean {
 async function startLinuxDaemonSystemd(options: { force?: boolean } = {}): Promise<ManagedStart> {
   if (process.platform !== "linux") return { started: false, output: "" };
   const args = ["--user", options.force ? "restart" : "start", LINUX_DAEMON_SYSTEMD_UNIT];
-  const { error, stdout, stderr } = await runExecFile("systemctl", args, {
+  return runManagedDaemonCommand("systemctl", args, {
     timeout: 5_000,
     env: stripAppImageEnv(process.env),
   });
-  const code: unknown = (error as { code?: unknown } | null)?.code;
-  return {
-    started: !error,
-    output: `${stdout}${stderr}${error ? `\n${error.message}` : ""}`,
-    ...(typeof code === "number" ? { exitCode: code } : {}),
-  };
 }
 
 async function startLinuxDaemonSystemdIfAvailable(options: { force?: boolean } = {}) {
