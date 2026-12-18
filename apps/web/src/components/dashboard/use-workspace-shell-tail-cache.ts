@@ -5,6 +5,7 @@ import {
   prefetchChannelPrivateConnectorResults,
 } from "@/lib/private-connector-result";
 import { createTailContiguity } from "./tail-contiguity";
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 // Product tail cache engine for the workspace shell (peeled by semantic
 // domain from use-workspace-shell-state.ts). Owns the durable bounded-tail
@@ -317,15 +318,26 @@ export function useWorkspaceShellTailCache(deps: {
 
   // Write-through persistence for the durable tail cache: focused channel
   // flushes leading-edge immediately; background channels coalesce into one
-  // multi-channel IDB transaction per debounce window and flush immediately on
-  // Flow switch, tab hide, or pagehide.
+  // multi-channel IDB transaction per debounce window, defer strictly
+  // post-paint across foreground Flow switches so IDB structured-clone never
+  // stalls Frame 0, and flush synchronously on tab hide or pagehide.
   const scheduleProductTailCachePersist = useCallback((channelId: string) => {
     persistQueue.schedule(channelId, selectedChannelIdRef.current === channelId);
   }, [persistQueue, selectedChannelIdRef]);
 
-  useEffect(() => () => {
+  const [postPaintPersistFlush] = useState(() => createPostPaintScheduler(() => {
     persistQueue.flushPending();
-  }, [persistQueue, selectedChannelId]);
+  }));
+
+  useLayoutEffect(() => {
+    if (persistQueue.holdTimersForPostPaintFlush()) {
+      postPaintPersistFlush.enqueue();
+    }
+  }, [persistQueue, postPaintPersistFlush, selectedChannelId]);
+
+  useEffect(() => () => {
+    postPaintPersistFlush.cancel();
+  }, [postPaintPersistFlush]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -668,7 +680,7 @@ export function useWorkspaceShellTailCache(deps: {
       }
     }, PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [channels, hasAuthoritativeCatalog]);
+  }, [channels, hasAuthoritativeCatalog, selectedChannelId]);
 
   // Admission: every authenticated channel row re-judges both directions — loaded
   // candidates may open as soon as their channel arrives (including a resolved

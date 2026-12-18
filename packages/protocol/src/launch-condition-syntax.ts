@@ -23,6 +23,7 @@ const CONDITION_SUMMON = new RegExp(`[@＠](?=(?:${CONDITION_FIELDS}):)`, "gu");
 export const BOUND_DECLARATION_HEAD_RE = /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]{0,63}):([1-9]\d{0,8})/u;
 
 export function launchHeads(body: string) {
+  if (!body || (!body.includes("@") && !body.includes("\uff20"))) return [];
   return [
     ...matchInteractionGrammar("launch.address.v1", body).map(match => ({
       start: match.start,

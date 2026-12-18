@@ -282,7 +282,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             });
         let replacement: { page: ChannelHistoryPage; mark: (id: string) => void } | undefined;
         let caughtUpRows: ChannelMessage[] = [];
-        let rebuildAuthoritativeWindow = Boolean((authoritativeRebuild || useOpeningWindow || (forceRefresh && afterSequence === undefined)) && held().length > 0);
+        let rebuildAuthoritativeWindow = Boolean((authoritativeRebuild || (openingReplica && hasPreload) || (forceRefresh && afterSequence === undefined)) && held().length > 0);
         if (afterSequence !== undefined && afterSequence > 0) {
           // The revision the held rows were read at: rows after the tail only
           // complete them while no held row has changed since.

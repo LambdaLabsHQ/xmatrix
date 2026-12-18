@@ -55,6 +55,7 @@ export function machineTagSelects(tag: string, machineId: string, machineName?: 
  * is not an Agent launch.
  */
 export function hasRetiredAgentLaunchMention(body: string): boolean {
+  if (!body || (!body.includes("@") && !body.includes("\uff20")) || !body.includes(":")) return false;
   const mentions = [...body.matchAll(createInstanceMentionScanner())]
     .filter(match => !CONNECTOR_MANIFESTS_BY_ID.has(match[1]!.split(":")[0]!.toLowerCase())).map(match => {
     const text = `@${match[1]}`;
@@ -280,6 +281,7 @@ export function parseAutoLaunchMentions(
   body: string,
   excludedRanges?: readonly NonOperationalMentionRange[],
 ): AutoLaunchMention[] {
+  if (!body || (!body.includes("@") && !body.includes("\uff20"))) return [];
   const mentions: AutoLaunchMention[] = [];
   /* `@auto[…]` was the shipped spelling and is no longer a mention at all: the
      close-boundary check refuses `[`, so such a body reads as the prose it looks

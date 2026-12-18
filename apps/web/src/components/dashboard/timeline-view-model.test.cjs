@@ -177,6 +177,31 @@ test("prose autosaves preserve launches only while the exact operational summons
   }
 });
 
+test("invocationRevisionOf keeps serialized TanStack queryKey compact while preserving lazy summon comparison on long prose", () => {
+  const longProse = " prose segment".repeat(1200);
+  const items = Array.from({ length: 24 }, (_, idx) => ({
+    id: `m-${idx}`,
+    messageId: `m-${idx}`,
+    body: `@antigravity model:Demo step ${idx}${longProse}`,
+    editedAt: "2026-12-18T16:00:00Z",
+  }));
+  const revisions = items.map(invocationRevisionOf);
+  const serialized = JSON.stringify(["agent-launches", "ch-1", "user:u1", items.map((m) => m.messageId), revisions]);
+  assert.ok(serialized.length < 3000, `expected compact queryKey (<3000 B), got ${serialized.length} B`);
+
+  const prior = new Map([[items[0].messageId, revisions[0]]]);
+  const editedSameSummon = new Map([[
+    items[0].messageId,
+    invocationRevisionOf({ ...items[0], body: `${items[0].body} trailing edit`, editedAt: "2026-12-18T16:01:00Z" }),
+  ]]);
+  const preserved = selectInvocationPlaceholderData(
+    { launches: [{ launchId: "l1", sourceMessageId: "m-0", sourceMention: "@antigravity model:Demo" }] },
+    prior,
+    editedSameSummon,
+  );
+  assert.equal(preserved?.launches.length, 1);
+});
+
 test("Law 8: shareMapValues preserves identical map and per-key references across refreshes", () => {
   const m1List = [{ id: "l1" }];
   const m2List = [{ id: "l2" }];
