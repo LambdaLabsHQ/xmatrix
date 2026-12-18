@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { useDesktopDaemonFailureDelivered } from "@/lib/desktop-daemon-failure-report";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
@@ -40,6 +41,8 @@ export function agentAddCommand(spaceId: string | null | undefined): string {
 
 export function SpaceAgentSetupCard({
   state,
+  localMachineId,
+  onReconnect,
   spaceId,
   token,
   userId,
@@ -57,6 +60,8 @@ export function SpaceAgentSetupCard({
   onReportDaemonFailure,
 }: {
   state: SpaceAgentSetupState;
+  localMachineId?: string;
+  onReconnect?: () => Promise<void>;
   spaceId: string | null;
   token: string | undefined;
   userId: string | undefined;
@@ -86,6 +91,12 @@ export function SpaceAgentSetupCard({
     <button type="button" onClick={onManageMachines} className={actionClass({ variant: "secondary", size: "md" }, "mt-4 ml-2")}>{copy.manageMachines}</button>
   </SetupCardShell>;
   if (state.kind === "hidden") return null;
+  // A live process can still belong to the previous account. Local discovery
+  // can stand in for a missing inventory only after this owner and Machine
+  // appear together in the Hub's directory.
+  const connected = fleet?.ready && localMachineId && fleet.daemons.data?.some(
+    daemon => daemon.userId === userId && daemon.machineId === localMachineId);
+  const canEnable = state.kind === "ready-to-bind" && connected && !busy;
   const daemonFailure = state.kind === "unreachable" || state.kind === "no-local-machine"
     ? null : shownDaemonFailure(daemonStatus);
 
@@ -114,8 +125,12 @@ export function SpaceAgentSetupCard({
           <>
             <SetupCardHeader
               title={copy.foundOn(describeCandidates(copy, state.candidates), hostLabel)}
-              body={copy.turnOnInstalled}
+              body={state.kind === "ready-to-bind" && !connected ? copy.waitingForMachine : copy.turnOnInstalled}
             />
+            {state.kind === "ready-to-bind" && !connected && fleet && (
+              <CheckMachineConnection copy={copy} refetch={fleet.daemons.refetch}
+                busy={Boolean(busy)} onReconnect={onReconnect} />
+            )}
             {state.kind === "daemon-stopped" && daemonFailure && (
               <DaemonFailureNotice copy={copy} failure={daemonFailure} starting={daemonStatus?.state === "starting"} onRetry={onStartDaemon}
                 onReport={onReportDaemonFailure ? () => onReportDaemonFailure(daemonFailure) : undefined} className="mt-4"
@@ -142,12 +157,12 @@ export function SpaceAgentSetupCard({
                   key={candidate.presetId}
                   candidate={candidate}
                   copy={copy}
-                  disabled={state.kind === "daemon-stopped" || Boolean(busy)}
+                  disabled={!canEnable}
                   onBind={() => onBindAgent(candidate)}
                 />
               ))}
             </div>
-            <button type="button" disabled={state.kind === "daemon-stopped" || Boolean(busy) || !fleet?.ready}
+            <button type="button" disabled={!canEnable}
               onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
               <Check className="size-4" /> {copy.bringThemIn}
             </button>
@@ -160,6 +175,27 @@ export function SpaceAgentSetupCard({
           <ErrorSlip className="mt-4" message={error} />
         )}
     </SetupCardShell>
+  );
+}
+
+/** A first connection may land just after the initial directory read. Recheck
+ * briefly while this card is visible. Never replay an add or an access choice. */
+function CheckMachineConnection({ copy, refetch, busy, onReconnect }: {
+  busy: boolean; onReconnect?: () => Promise<void>;
+  copy: OnboardingCopy; refetch: ReturnType<typeof useInstalledHarnesses>["daemons"]["refetch"];
+}) {
+  useEffect(() => {
+    if (busy) return;
+    const checks = [500, 1500, 3500, 7500, 15000].map(delay =>
+      window.setTimeout(() => void refetch({ cancelRefetch: false }), delay));
+    return () => checks.forEach(timer => window.clearTimeout(timer));
+  }, [refetch, busy]);
+  return (
+    <button type="button" disabled={busy} onClick={() => onReconnect ? void onReconnect() : void refetch({ cancelRefetch: false })}
+      className={actionClass({ variant: "secondary", size: "md" }, "mt-4")}>
+      <RefreshCw className="size-4" />
+      {busy ? copy.tryingAgain : onReconnect ? copy.reconnectMachine : copy.checkAgain}
+    </button>
   );
 }
 

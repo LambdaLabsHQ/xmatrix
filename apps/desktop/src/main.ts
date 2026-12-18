@@ -1952,7 +1952,9 @@ async function importCliSessionPayload(
   const outcome = await importCliSession({
     executable,
     profileId: explicitDesktopProfileId(),
-    payload,
+    // Only the App's sign-in sets up a new owner's Machine. A periodic
+    // refresh must never interrupt a profile or choose a Machine name.
+    payload: { ...payload, setupMachine: !requireDaemon },
     env: cliRunEnv(),
     run: defaultCliRunner,
   });

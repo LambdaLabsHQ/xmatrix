@@ -17,7 +17,13 @@ environment also restores that owner environment switch.
 The first-run card offers **Bring them in** to enable all detected installed
 pairs on the viewer's machines, sequentially, stopping on the first failure.
 It reports errors and keeps successful changes; retry continues with pairs
-still off. Desktop discovery is a fallback before daemon inventory arrives.
+still off. Desktop discovery can supply installed programs before the daemon reports
+inventory. Both the individual and bulk actions wait for the Hub directory
+to list the signed-in owner and this exact Machine together. A local process
+can be running for another owner. The card rechecks the directory for 15
+seconds and offers a reconnect that repeats the desktop sign-in handoff.
+Reconnecting alone never adds an agent or confirms access. A missing
+Machine and a Space creation restriction have separate recovery messages.
 No working folder is selected by this step.
 
 A successful install requested from Machines enables a previously unconfigured

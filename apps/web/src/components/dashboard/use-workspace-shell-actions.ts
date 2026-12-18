@@ -1500,6 +1500,27 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }
 
+  /** Retry the desktop sign-in handoff if the local process never connected
+   * as this user. Its process status alone cannot confirm the connection. */
+  async function reconnectDesktopMachine() {
+    const bridge = s.desktopBridge;
+    if (!bridge?.saveCliSession || !bridge.startDaemon || !s.token || !s.user || s.localActionBusy) return;
+    setLocalActionBusy("machine:connect");
+    setLocalActionError(null);
+    try {
+      const session = await exchangeDesktopCliSession(s.token);
+      if (session.user.id !== s.user.id) throw new UserFacingProblem("Your account changed. Sign in again.");
+      const saved = await bridge.saveCliSession(session);
+      if (!saved.ok) throw new UserFacingProblem("Update xMatrix to connect this computer.");
+      setDesktopDaemonStatus(await bridge.startDaemon());
+      setDesktopContext(await bridge.getContext());
+    } catch (error) {
+      setLocalActionError(userErrorMessage(error, "Couldn't refresh the local daemon session"));
+    } finally {
+      setLocalActionBusy(null);
+    }
+  }
+
   async function startDesktopDaemon() {
     if (!s.desktopBridge?.startDaemon) return;
     if (!localMachineName) { setLocalActionError("Name this machine before starting the daemon."); return; }
@@ -4235,6 +4256,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     checkDesktopUpdates,
     installDesktopUpdate,
     startDesktopDaemon,
+    reconnectDesktopMachine,
     installDesktopCli,
     stopDesktopDaemon,
     restartDesktopDaemon,
