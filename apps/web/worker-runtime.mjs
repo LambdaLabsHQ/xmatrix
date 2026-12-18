@@ -76,6 +76,10 @@ export async function withRuntimeReleaseMeta(response, env, method) {
   return new Response(bytes, { status: response.status, statusText: response.statusText, headers });
 }
 
+export function isVersionedStaticAssetPrefix(pathname) {
+  return /^\/(?:assets|_astro|static\/mermaid)\//u.test(pathname);
+}
+
 export function isImmutableStaticAssetPath(pathname) {
   const filename = pathname.split("/").at(-1) || "";
   if (
@@ -272,6 +276,15 @@ export function createWebWorker({
               return finalize(await withRuntimeReleaseMeta(asset, env, request.method));
             }
             await asset.body?.cancel();
+            if (isVersionedStaticAssetPrefix(url.pathname)) {
+              const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
+              const headers = new Headers({
+                "content-type": "text/plain; charset=utf-8",
+                "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+                ...(buildId ? { "x-xmatrix-build-id": buildId } : {}),
+              });
+              return finalize(new Response(request.method === "HEAD" ? null : "Not found", { status: 404, headers }));
+            }
           }
 
           if (isShellNav && settledAppShell && settledAppShell.origin === url.origin) {
