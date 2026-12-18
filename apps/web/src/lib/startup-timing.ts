@@ -2,12 +2,18 @@
 
 import {
   parseChannelSwitchTimingReport, parseStartupTimingReport, STARTUP_TIMING_MAX_MS, WEB_PROXY_ROUTES,
-  type ChannelSwitchCache, type StartupCache, type StartupTimingStage,
+  type ChannelSwitchCache, type ChannelSwitchScale, type StartupCache, type StartupTimingStage,
 } from "@xmatrix/protocol";
+import { admittedAppIdentity } from "@/lib/app-admission";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { diagnosticsMaySendNow } from "@/lib/diagnostics-preference";
 import { onboardingDevice } from "@/lib/onboarding-funnel";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { currentWebVersion } from "@/lib/web-release-meta";
+
+function currentReportedAppVersion(): string | undefined {
+  return currentWebVersion() || admittedAppIdentity()?.version || undefined;
+}
 
 /**
  * When this page load first reached each stage of opening the app, in ms
@@ -36,7 +42,13 @@ export function markStartup(stage: StartupTimingStage): void {
  */
 export function reportStartupTiming(token: string | null | undefined, cache: StartupCache): void {
   if (reported || !token) return;
-  const report = parseStartupTimingReport({ device: onboardingDevice(), cache, ...reached });
+  const appVersion = currentReportedAppVersion();
+  const report = parseStartupTimingReport({
+    device: onboardingDevice(),
+    cache,
+    ...(appVersion ? { appVersion } : {}),
+    ...reached,
+  });
   if (!report) return;
   reported = true;
   void diagnosticsMaySendNow().then(async (send) => {
@@ -56,9 +68,10 @@ export function reportStartupTiming(token: string | null | undefined, cache: Sta
  */
 export function reportChannelSwitchTiming(
   token: string | null | undefined,
-  input: { cache: ChannelSwitchCache; visibleMs: number; messagesMs?: number },
+  input: { cache: ChannelSwitchCache; visibleMs: number; messagesMs?: number; scale?: ChannelSwitchScale },
 ): void {
   if (!token) return;
+  const appVersion = currentReportedAppVersion();
   const report = parseChannelSwitchTimingReport({
     device: onboardingDevice(),
     cache: input.cache,
@@ -66,6 +79,8 @@ export function reportChannelSwitchTiming(
     ...(input.messagesMs !== undefined
       ? { messagesMs: Math.min(STARTUP_TIMING_MAX_MS, Math.max(0, input.messagesMs)) }
       : {}),
+    ...(appVersion ? { appVersion } : {}),
+    ...(input.scale ? { scale: input.scale } : {}),
   });
   if (!report) return;
   void diagnosticsMaySendNow().then((send) => {

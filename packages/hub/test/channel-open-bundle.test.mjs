@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Hono } from "hono";
-import { MAX_FOLD_EXPANDED_HISTORY_LIMIT } from "@xmatrix/protocol";
+import { MAX_FOLD_EXPANDED_HISTORY_LIMIT, sha256Hex } from "@xmatrix/protocol";
 
-import { editsMatchOpeningHistory, extractBundleWindowTargets, finishChannelOpenBundle, readBatchTailPageSummaries } from "../src/channel-open-bundle.ts";
+import {
+  editsMatchOpeningHistory,
+  extractBundleWindowTargets,
+  finishChannelOpenBundle,
+  readBatchTailPageSummaries,
+  startChannelOpenParallelReads,
+} from "../src/channel-open-bundle.ts";
+import { createChannelOpenPhaseMetrics } from "../src/channel-open-observability.ts";
+import { readConnectorPrivateResults } from "../src/connectors/private-result-content.ts";
 import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { committedChannelWithLiveHumanPresence } from "../src/channel-response-human-presence.ts";
 import { postgresBatchChannelHistoryTails, postgresMessageHistory } from "../src/postgres-message-authority.ts";
@@ -656,6 +664,34 @@ test("extractBundleWindowTargets prioritizes newest tail messages and inline Mem
   assert.equal(targets.inlineChipOnlyPageIds[0], "22222222-2222-2222-2222-000000000119");
 });
 
+test("extractBundleWindowTargets skips folded command receipts while keeping cross-page orphan and fix receipts", () => {
+  const makeReceipt = (messageId, replyToMessageId) => ({
+    messageId,
+    replyToMessageId,
+    from: { kind: "app", identityId: "app:gmail" },
+    body: "App connector command status:\n- Read mail: completed; Result: [hidden — private call].",
+    metadata: { xmatrixProvenance: "system_fact", xmatrixPrivateConnectorResultOwner: "u1" },
+  });
+  const messages = [
+    makeReceipt("orphan-receipt", "outside-window-cmd"),
+    {
+      messageId: "cmd-1",
+      from: { kind: "agent", identityId: "agent:a1" },
+      body: "@gmail:read:1a22e067b22ece51",
+      metadata: { xmatrixConnectorResultVisibility: "private" },
+    },
+    makeReceipt("folded-receipt-1", "cmd-1"),
+    {
+      messageId: "top-level-mail-card",
+      from: { kind: "app", identityId: "app:gmail" },
+      body: "A new Gmail message is available in u1@example.com.",
+      metadata: { xmatrixPrivateConnectorResultOwner: "u1" },
+    },
+  ];
+  const targets = extractBundleWindowTargets(messages, "u1");
+  assert.deepEqual(targets.ownedPrivateResultMessageIds, ["orphan-receipt", "top-level-mail-card"]);
+});
+
 test("postgresBatchChannelHistoryTails emits empty pageEdits only when DB proves has_page_edits=false", async () => {
   const env = { RELAY_POSTGRES_SHARD_ID: "shard-1" };
   const principal = { kind: "user", id: "u1" };
@@ -839,4 +875,245 @@ test("finishChannelOpenBundle executes edits, page docs, revisions, and summarie
   assert.equal(bundle?.pageRevisions?.["pg-handbook:429"]?.body.includes("Pending"), true);
   assert.equal(bundle?.pageSummaries?.[chipPageId]?.title, "Chip Page");
   assert.equal(bundle?.pageSummaries?.["pg-handbook"]?.sections?.status, "Status");
+});
+
+function createControlledClock() {
+  let current = 0;
+  const scheduled = [];
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const advanceBy = async (deltaMs) => {
+    const targetMs = current + deltaMs;
+    while (true) {
+      await flush();
+      scheduled.sort((a, b) => a.at - b.at);
+      if (scheduled.length === 0 || scheduled[0].at > targetMs) break;
+      const next = scheduled.shift();
+      current = next.at;
+      next.resolve();
+    }
+    current = targetMs;
+    await flush();
+  };
+  const runToCompletion = async (promise) => {
+    let settled = false;
+    promise.finally(() => { settled = true; });
+    while (!settled) {
+      await flush();
+      if (settled) break;
+      scheduled.sort((a, b) => a.at - b.at);
+      if (scheduled.length === 0) continue;
+      const next = scheduled.shift();
+      current = next.at;
+      next.resolve();
+    }
+    return promise;
+  };
+  const sleep = (delayMs) => new Promise((resolve) => {
+    scheduled.push({ at: current + delayMs, resolve });
+  });
+  return { now: () => current, sleep, advanceBy, runToCompletion };
+}
+
+test("startChannelOpenParallelReads + finishChannelOpenBundle measure full parallel memoryContextWallMs across history overlap", async () => {
+  const placement = {
+    spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1,
+    state: "active", planClass: "standard", fencingToken: "f1",
+    targetShardId: null, updatedAt: "2026-12-15T00:00:00.000Z",
+  };
+  for (const [memoryMs, historyMs, expectedMemoryMs] of [
+    [100, 180, 100],
+    [180, 100, 180],
+    [100, 100, 100],
+  ]) {
+    const clock = createControlledClock();
+    const metrics = createChannelOpenPhaseMetrics("initial");
+    const parallelReads = startChannelOpenParallelReads(
+      {},
+      { channelId: "ch-mem", actorUserId: "u1" },
+      {
+        route: Promise.resolve({ placement, fromCache: true }),
+        pageRepo: {
+          readConversationMemoryContext: async () => {
+            await clock.sleep(memoryMs);
+            return { entries: [], links: [] };
+          },
+        },
+        metrics,
+        now: clock.now,
+      },
+    );
+    await clock.advanceBy(historyMs);
+    const finishPromise = finishChannelOpenBundle(
+      {},
+      {
+        channelId: "ch-mem",
+        actorUserId: "u1",
+        historyMessages: [],
+        historyContentRevision: 1,
+        parallelReads,
+      },
+      {
+        pageRepo: {
+          readOpenBundleEditsAndPages: async () => ({
+            pageDocuments: {},
+            pageRevisions: {},
+            summaries: [],
+            pageEdits: undefined,
+          }),
+        },
+        metrics,
+        now: clock.now,
+      },
+    );
+    await clock.runToCompletion(finishPromise);
+    assert.equal(
+      metrics.memoryContextWallMs,
+      expectedMemoryMs,
+      `memory=${memoryMs}ms vs history=${historyMs}ms must record ${expectedMemoryMs}ms`,
+    );
+  }
+});
+
+test("readConnectorPrivateResults and finishChannelOpenBundle keep { results } shape while splitting ref vs parallel R2 object timings and reauthorization", async () => {
+  const encodePayload = async (detail) => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ version: 1, detail }));
+    const checksum = await sha256Hex(bytes);
+    return { bytes, checksum, encodedBytes: bytes.byteLength };
+  };
+  const p1 = await encodePayload("Mail body 1");
+  const p2 = await encodePayload("Mail body 2");
+
+  // 1. Direct readConnectorPrivateResults: parallel object reads (40 ms & 120 ms -> 120 ms batch wall),
+  //    two 80 ms ref queries, and return value preserves exact `{ results }` keys for `/connector-results/query`.
+  {
+    const clock = createControlledClock();
+    const timings = { firstRefsWallMs: 0, objectsWallMs: 0, reauthRefsWallMs: 0 };
+    const env = {
+      RELAY_PAYLOAD_BUCKET: {
+        get: async (key) => {
+          await clock.sleep(key === "obj-1" ? 40 : 120);
+          const src = key === "obj-1" ? p1 : p2;
+          return { size: src.encodedBytes, arrayBuffer: async () => src.bytes.buffer.slice(src.bytes.byteOffset, src.bytes.byteOffset + src.bytes.byteLength) };
+        },
+      },
+    };
+    const content = {
+      connectorResultRefs: async ({ messageIds }) => {
+        await clock.sleep(80);
+        const out = {};
+        for (const id of messageIds) {
+          if (id === "m1") out.m1 = { objectKey: "obj-1", encodedBytes: p1.encodedBytes, checksum: p1.checksum };
+          if (id === "m2") out.m2 = { objectKey: "obj-2", encodedBytes: p2.encodedBytes, checksum: p2.checksum };
+        }
+        return out;
+      },
+    };
+    const out = await clock.runToCompletion(readConnectorPrivateResults(
+      env,
+      { channelId: "ch-priv", messageIds: ["m1", "m2"], ownerUserId: "u1" },
+      { timings, content, now: clock.now },
+    ));
+    assert.deepEqual(Object.keys(out), ["results"]);
+    assert.deepEqual(out.results, { m1: "Mail body 1", m2: "Mail body 2" });
+    assert.equal(timings.firstRefsWallMs, 80);
+    assert.equal(timings.objectsWallMs, 120);
+    assert.equal(timings.reauthRefsWallMs, 80);
+  }
+
+  // 2. Partial checksum failure + post-R2 reauthorization invalidation + all-fail skip of 2nd ref query.
+  for (const mode of ["one_corrupt", "all_corrupt", "reauth_revoked"]) {
+    const clock = createControlledClock();
+    const metrics = createChannelOpenPhaseMetrics("initial");
+    let refCalls = 0;
+    const env = {
+      RELAY_PAYLOAD_BUCKET: {
+        get: async (key) => {
+          await clock.sleep(160);
+          const corrupt = mode === "all_corrupt" || (mode === "one_corrupt" && key === "obj-2");
+          const src = key === "obj-1" ? p1 : p2;
+          const bytes = corrupt ? new TextEncoder().encode("corrupt") : src.bytes;
+          return {
+            size: corrupt ? src.encodedBytes : bytes.byteLength,
+            arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+          };
+        },
+      },
+    };
+    const contentRepo = {
+      connectorResultRefs: async ({ messageIds }) => {
+        refCalls += 1;
+        await clock.sleep(15);
+        const out = {};
+        for (const id of messageIds) {
+          if (mode === "reauth_revoked" && refCalls === 2 && id === "m2") continue;
+          const src = id === "m1" ? p1 : p2;
+          out[id] = { objectKey: id === "m1" ? "obj-1" : "obj-2", encodedBytes: src.encodedBytes, checksum: src.checksum };
+        }
+        return out;
+      },
+    };
+    const placement = {
+      spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1,
+      state: "active", planClass: "standard", fencingToken: "f1",
+      targetShardId: null, updatedAt: "2026-12-15T00:00:00.000Z",
+    };
+    const parallelReads = startChannelOpenParallelReads(
+      {},
+      { channelId: "ch-priv", actorUserId: "u1" },
+      {
+        route: Promise.resolve({ placement, fromCache: true }),
+        pageRepo: { readConversationMemoryContext: async () => ({ entries: [], links: [] }) },
+        metrics,
+        now: clock.now,
+      },
+    );
+    const bundle = await clock.runToCompletion(finishChannelOpenBundle(
+      env,
+      {
+        channelId: "ch-priv",
+        actorUserId: "u1",
+        historyMessages: ["m1", "m2"].map((messageId) => ({
+          messageId,
+          from: { kind: "app", identityId: "app:gmail" },
+          body: "New mail",
+          metadata: { xmatrixPrivateConnectorResultOwner: "u1" },
+        })),
+        historyContentRevision: 1,
+        parallelReads,
+      },
+      {
+        pageRepo: {
+          readOpenBundleEditsAndPages: async () => ({
+            pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined,
+          }),
+        },
+        contentRepo,
+        metrics,
+        now: clock.now,
+      },
+    ));
+    assert.equal(metrics.privateRefsFirstWallMs, 15);
+    assert.equal(metrics.privateObjectsWallMs, 160);
+    if (mode === "all_corrupt") {
+      assert.equal(refCalls, 1);
+      assert.equal(metrics.privateRefsReauthWallMs, 0);
+      assert.equal(metrics.privateResultsWallMs, 175);
+      assert.deepEqual(bundle?.privateConnectorResults, {
+        m1: { status: "unavailable" },
+        m2: { status: "unavailable" },
+      });
+    } else {
+      assert.equal(refCalls, 2);
+      assert.equal(metrics.privateRefsReauthWallMs, 15);
+      assert.equal(metrics.privateResultsWallMs, 190);
+      assert.deepEqual(bundle?.privateConnectorResults, {
+        m1: { status: "ok", detail: "Mail body 1" },
+        m2: { status: "unavailable" },
+      });
+    }
+  }
 });

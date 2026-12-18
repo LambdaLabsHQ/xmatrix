@@ -40,6 +40,69 @@ export interface FoldableHistoryMessageLike {
   readonly commandResult?: { readonly connectorReceipts?: readonly { readonly fixes?: readonly unknown[] }[] } | null;
 }
 
+/**
+ * Returns the message IDs of non-recalled `app` messages in oldest-first `messages`
+ * whose retained private connector result belongs to `ownerUserId` AND renders as a
+ * visible top-level surface on Frame 0 (e.g. standalone incoming Gmail cards, fix
+ * receipts, or cross-page orphan receipts whose source command is outside `messages`).
+ *
+ * Receipts absorbed into an earlier unedited, non-recalled connector command in
+ * `messages` (`xmatrixProvenance === "system_fact"`, valid `parseConnectorReceipt`,
+ * and zero `connectorReceiptFixesOf`) live inside collapsed `ConnectorCallsFoldRow`
+ * groups or hover-only inline chips and are fetched on demand when inspected.
+ */
+export function visibleOwnedPrivateConnectorResultIds(
+  messages: readonly FoldableHistoryMessageLike[],
+  ownerUserId: string | null | undefined,
+  maxIds = Number.POSITIVE_INFINITY,
+): string[] {
+  if (!ownerUserId || messages.length === 0 || maxIds <= 0) return [];
+  const activeCommandIds = new Set<string>();
+  const visibleIds: string[] = [];
+  const seenVisible = new Set<string>();
+
+  for (const message of messages) {
+    const id = typeof message.messageId === "string" ? message.messageId.trim() : "";
+    const senderKind = message.from?.kind;
+    const recalled = Boolean(message.recalledAt);
+    const body = typeof message.body === "string" ? message.body : "";
+    const metadata = isRecord(message.metadata) ? message.metadata : undefined;
+
+    if (id && senderKind !== "app" && !recalled && !message.editedAt && parseConnectorInvocation(body) !== undefined) {
+      activeCommandIds.add(id);
+    }
+
+    if (
+      !id
+      || senderKind !== "app"
+      || recalled
+      || metadata?.xmatrixPrivateConnectorResultOwner !== ownerUserId
+      || seenVisible.has(id)
+    ) {
+      continue;
+    }
+
+    const replyToRaw = message.replyToMessageId ?? message.replyTo?.messageId;
+    const replyToId = typeof replyToRaw === "string" && replyToRaw.trim() ? replyToRaw.trim() : undefined;
+    const absorbedIntoCommand = Boolean(
+      replyToId
+      && activeCommandIds.has(replyToId)
+      && metadata?.xmatrixProvenance === "system_fact"
+      && parseConnectorReceipt(body) !== undefined
+      && connectorReceiptFixesOf(metadata).length === 0,
+    );
+    if (absorbedIntoCommand) continue;
+
+    seenVisible.add(id);
+    visibleIds.push(id);
+  }
+
+  if (Number.isFinite(maxIds) && visibleIds.length > maxIds) {
+    return visibleIds.slice(visibleIds.length - Math.floor(maxIds));
+  }
+  return visibleIds;
+}
+
 const FOLDABLE_PR_EVENTS = new Set([
   "status",
   "subscribed",
