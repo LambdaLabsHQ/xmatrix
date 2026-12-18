@@ -6,6 +6,7 @@ import {
 import {
   HUB_ROUTES,
   WEB_PROXY_ROUTES,
+  type BlockFold,
   type ChannelMessage,
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
@@ -109,6 +110,12 @@ export interface VoiceSessionTransport {
     voice?: string;
   }): Promise<void>;
   appendContext(role: CodexVoiceRole, text: string): Promise<void>;
+  /**
+   * Pushes background context strictly over the live WebRTC DataChannel using
+   * `channel: "commentary"`. Never falls back to sideband `append_context`
+   * (which can trigger unsolicited speech on older Codex v3 daemons).
+   */
+  appendSilentContext?(text: string): boolean;
   speakProactively(text: string, signal?: AbortSignal, kind?: AnnouncementKind): Promise<number | null>;
   sendDelegationResult(delegationItemId: string, text: string): void;
   sendToolResult(callId: string, success: boolean, text: string): Promise<void>;
@@ -259,6 +266,8 @@ export async function sendVoiceMessageToChannel(input: {
   token: string;
   underMessageId?: string;
   launch?: boolean;
+  metadata?: Record<string, unknown>;
+  fold?: BlockFold;
 }): Promise<{ messageId?: string; entityVersion?: number }> {
   const payload: Record<string, unknown> = {
     body: input.body,
@@ -266,6 +275,12 @@ export async function sendVoiceMessageToChannel(input: {
   };
   if (input.underMessageId && !input.underMessageId.startsWith("block-")) {
     payload.underMessageId = input.underMessageId;
+  }
+  if (input.metadata && Object.keys(input.metadata).length > 0) {
+    payload.metadata = input.metadata;
+  }
+  if (input.fold) {
+    payload.fold = input.fold;
   }
   const response = await xmatrixApiRequest<{
     message?: { messageId?: string; entityVersion?: number };
@@ -294,10 +309,12 @@ export async function patchVoiceChannelMessage(input: {
   body: string;
   baseBody?: string;
   expectedEntityVersion?: number;
+  fold?: BlockFold | null;
   token: string;
 }): Promise<{ entityVersion?: number }> {
   const payload: Record<string, unknown> = { voiceTranscript: input.body };
   if (typeof input.baseBody === "string") payload.baseBody = input.baseBody;
+  if (input.fold !== undefined) payload.fold = input.fold;
   if (
     typeof input.expectedEntityVersion === "number"
     && Number.isInteger(input.expectedEntityVersion)
@@ -995,6 +1012,15 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         // Best-effort context push; never tear down an active voice call.
       });
     return this.contextFlushChain;
+  }
+
+  appendSilentContext(text: string): boolean {
+    if (this.closed) return false;
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
+    if (chunks.length === 0) return false;
+    return this.trySendDataChannelContext("commentary", chunks);
   }
 
   async appendContext(role: CodexVoiceRole, text: string): Promise<void> {

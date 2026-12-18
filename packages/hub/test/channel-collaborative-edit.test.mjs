@@ -1262,8 +1262,14 @@ test("voice checkpoints cannot silence a manual edit or run a quoted summon", as
   const checkpoint = original + "\n- **Voice**: @codex";
   await write(1, { baseBody: original, voiceTranscript: checkpoint });
   assert.equal(mutations.at(-1).wakeMentionScope, null);
+  await write(2, {
+    baseBody: checkpoint,
+    voiceTranscript: checkpoint,
+    fold: { defaultCollapsed: true, summary: "Hello · 2 turns", kind: "voice" },
+  });
+  assert.equal(mutations.at(-1).wakeMentionScope, null);
   const edited = original + "!";
-  await write(2, { baseBody: checkpoint, body: edited });
+  await write(3, { baseBody: checkpoint, body: edited });
   assert.equal(mutations.at(-1).wakeBody, edited);
-  await assert.rejects(write(3, { baseBody: edited, voiceTranscript: "ordinary prose" }), { status: 409 });
+  await assert.rejects(write(4, { baseBody: edited, voiceTranscript: "ordinary prose" }), { status: 409 });
 });

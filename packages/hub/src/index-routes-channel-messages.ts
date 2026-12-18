@@ -805,7 +805,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     }
     if (body.voiceTranscript !== undefined && (
       principal.kind !== "user" || typeof body.voiceTranscript !== "string" || body.body !== undefined ||
-      body.fold !== undefined || body.invocationSelections !== undefined || expectedEntityVersion === undefined
+      body.invocationSelections !== undefined || expectedEntityVersion === undefined
     )) {
       return c.json({ error: "Invalid voice transcript checkpoint" }, 400);
     }

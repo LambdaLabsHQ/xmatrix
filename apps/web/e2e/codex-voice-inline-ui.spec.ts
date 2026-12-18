@@ -5,7 +5,9 @@ import {
   E2E_DESKTOP_CONTEXT,
   E2E_MOBILE_CONTEXT,
   E2E_SPACE,
+  E2E_USER_SENDER,
   installWorkspaceStubs,
+  openGeneralChannelWithHistory,
   routeHumanSocket,
 } from "./workspace-fixtures";
 
@@ -232,16 +234,30 @@ async function installVoiceApiFixtures(page: import("@playwright/test").Page) {
   });
   await fixtureJson(
     page,
+    "anchored-channel-post",
+    new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/messages$`, "u"),
+    { message: { messageId: "anchored-voice-msg-1", channelId: E2E_CHANNEL.id, entityVersion: 1 } },
+    { method: "POST", status: 201 },
+  );
+  await fixtureJson(
+    page,
+    "anchored-channel-patch",
+    new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/[^/]+$`, "u"),
+    { ok: true, message: { entityVersion: 2 } },
+    { method: "PATCH" },
+  );
+  await fixtureJson(
+    page,
     "voice-channel-post",
     /\/api\/xmatrix\/channels\/ch-voice-e2e\/messages$/u,
-    { message: { messageId: "voice-msg-1", channelId: "ch-voice-e2e" } },
+    { message: { messageId: "voice-msg-1", channelId: "ch-voice-e2e", entityVersion: 1 } },
     { method: "POST", status: 201 },
   );
   await fixtureJson(
     page,
     "voice-channel-patch",
     /\/api\/xmatrix\/channels\/ch-voice-e2e\/messages\/[^/]+$/u,
-    { ok: true },
+    { ok: true, message: { entityVersion: 2 } },
     { method: "PATCH" },
   );
   await fixtureJson(page, "voice-channel-history", /\/api\/xmatrix\/channels\/ch-voice-e2e\/history(?:\?.*)?$/u, {
@@ -291,12 +307,15 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(voiceBtn).toBeVisible();
     await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
 
-    // Start voice: status expands directly in place inside the top bar, with no bottom-right floating dock.
+    // Start channel voice from inside #general: expands in place inside the top bar AND shows
+    // an inline live Voice Block directly inside the channel document with no corner dock.
     await voiceBtn.click();
     const strip = header.getByTestId("codex-voice-control");
     await expect(strip).toBeVisible();
     await expect(strip).toHaveAttribute("data-voice-state", "live");
+    await expect(strip).toHaveAttribute("data-voice-mode", "channel");
     await expect(strip).toContainText("Live");
+    await expect(page.getByTestId("live-channel-voice-block")).toBeVisible();
     await expect(page.getByTestId("codex-voice-dock")).toHaveCount(0);
 
     // Call ringback cue stopped on connect, pickup chime mounted via CSP-safe blob URL,
@@ -412,27 +431,29 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(popover).toHaveCount(0);
     await expect(strip).toHaveAttribute("data-voice-state", "live");
 
-    // Navigate in-app to a Page and then Agents: exactly one live voice control stays visible in the top bar.
+    // Navigate in-app to a Page and then Agents: exactly one live voice control stays visible in the top bar
+    // and clearly stays anchored to #general.
     await page.locator(".app-sidebar").getByText("Voice UI Spec", { exact: true }).click();
     await expect(page.getByTestId("pages-view")).toBeVisible();
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(1);
     await expect(page.getByTestId("codex-voice-control")).toHaveAttribute("data-voice-state", "live");
+    await expect(page.getByTestId("codex-voice-anchored-badge")).toContainText("#general");
 
     await page.getByRole("button", { name: "Agents" }).click();
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(1);
     await expect(page.getByTestId("codex-voice-control")).toHaveAttribute("data-voice-state", "live");
 
-    // Emit a natural-language Space write delegation (create channel + page) via sideband -> lazily creates one
-    // open Voice channel, records transcript with launch:false, and hands off to real Agent with launch:true.
+    // Emit a task delegation via sideband -> channel mode stays anchored to #general (never creates
+    // a separate open Voice channel), records transcript block with voiceBlock metadata, and posts
+    // the delegated task with launch:true directly into #general.
     await emitSidebandVoiceEvents(page, "voice-sideband-delegation", 3, [
       { seq: 3, kind: "delegation", itemId: "del-write-1", text: "帮我新建一个叫语音测试的频道并新建文档" },
     ]);
-    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(1);
-    const createdBodies = (await fixtureRequestBodies(page, "voice-channel-create")) as Array<Record<string, unknown>>;
-    expect(createdBodies[0]?.mode).toBe("open");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-post")).length).toBe(2);
-    const postedBodies = (await fixtureRequestBodies(page, "voice-channel-post")) as Array<Record<string, unknown>>;
+    await expect.poll(async () => (await fixtureRequestBodies(page, "anchored-channel-post")).length).toBe(2);
+    expect((await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(0);
+    const postedBodies = (await fixtureRequestBodies(page, "anchored-channel-post")) as Array<Record<string, unknown>>;
     expect(postedBodies[0]?.launch).toBe(false);
+    expect((postedBodies[0]?.metadata as { voiceBlock?: { mode?: string } } | undefined)?.voiceBlock?.mode).toBe("channel");
     expect(postedBodies[1]?.launch).toBe(true);
     expect(String(postedBodies[1]?.body ?? "")).toContain("帮我新建一个叫语音测试的频道并新建文档");
     const activeStrip = page.getByTestId("codex-voice-control");
@@ -445,10 +466,10 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     expect(actions.filter((a) => a.action === "append_context").map((a) => a.text).join(" "))
       .not.toMatch(/View Switched|Live (Channel|Page) Update|xMatrix Viewport|Space Activity/u);
 
-    // Clicking the strip reveals the anchored PaperPopover with the Voice channel jump row.
+    // Clicking the strip reveals the anchored PaperPopover with the Anchored channel jump row.
     await activeStrip.getByTestId("codex-voice-button").click();
     const voiceChannelLink = page.getByTestId("codex-voice-popover").getByTestId("codex-voice-channel-link");
-    await expect(voiceChannelLink).toContainText("Voice channel · #voice-session");
+    await expect(voiceChannelLink).toContainText("Anchored channel · #general");
     const saving = page.waitForEvent("download");
     await page.getByRole("button", { name: "Save call diagnostics" }).click();
     const saved = await saving;
@@ -460,11 +481,89 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     expect(json).not.toMatch(/Voice UI is now live|Post an update|ch-voice-e2e|machine-studio|语音测试/u);
     await page.keyboard.press("Escape");
 
-    // End call directly from the in-place strip and verify the hangup cue element is mounted.
-    await page.getByTestId("codex-voice-control").getByRole("button", { name: "End Codex Voice" }).click();
+    // End call directly from the in-place strip: seals & folds the active voice block, and mounts hangup cue.
+    await page.getByTestId("codex-voice-control").getByRole("button", { name: "End call" }).click();
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(0);
     await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
     await expect(page.locator("audio[data-codex-voice-cue='ended']")).toHaveCount(1);
+    const sealedPatches = (await fixtureRequestBodies(page, "anchored-channel-patch")) as Array<{
+      fold?: { defaultCollapsed?: boolean; kind?: string };
+    }>;
+    expect(sealedPatches.some((p) => p.fold?.defaultCollapsed === true && p.fold?.kind === "voice")).toBe(true);
+  });
+
+  test("global voice from top bar lazily creates a standalone open voice channel on delegation", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await installVoiceApiFixtures(page);
+
+    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Agents" }).click();
+    const voiceBtn = page.getByTestId("codex-voice-button");
+    await expect(voiceBtn).toBeVisible();
+    await voiceBtn.click();
+
+    const strip = page.getByTestId("codex-voice-control");
+    await expect(strip).toHaveAttribute("data-voice-state", "live");
+    await expect(strip).toHaveAttribute("data-voice-mode", "global");
+
+    await emitSidebandVoiceEvents(page, "voice-global-delegation", 1, [
+      { seq: 1, kind: "delegation", itemId: "del-global-1", text: "帮我新建一个全局语音测试频道" },
+    ]);
+    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(1);
+    const createdBodies = (await fixtureRequestBodies(page, "voice-channel-create")) as Array<Record<string, unknown>>;
+    expect(createdBodies[0]?.mode).toBe("open");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-post")).length).toBe(2);
+    const postedBodies = (await fixtureRequestBodies(page, "voice-channel-post")) as Array<Record<string, unknown>>;
+    expect(postedBodies[0]?.launch).toBe(false);
+    expect(postedBodies[1]?.launch).toBe(true);
+
+    await strip.getByTestId("codex-voice-button").click();
+    await expect(page.getByTestId("codex-voice-popover").getByTestId("codex-voice-channel-link"))
+      .toContainText("Voice channel · #voice-session");
+  });
+
+  test("renders sealed Voice Transcript Blocks as 1-line collapsible blocks with structured turns on expand", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await routeHumanSocket(page);
+    await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+      {
+        messageId: "voice-sealed-1",
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        from: E2E_USER_SENDER,
+        body: "**Voice transcript**\n\n- **You**: 我们先看一下登录重构方案\n- **Voice**: 好的，我先梳理一下现有逻辑。",
+        sentAt: "2026-12-18T17:00:00.000Z",
+        metadata: {
+          voiceBlock: {
+            callId: "call-sealed-1",
+            mode: "channel",
+            segmentIndex: 1,
+            startedAt: "2026-12-18T17:00:00.000Z",
+          },
+          xmatrixFold: {
+            defaultCollapsed: true,
+            kind: "voice",
+            summary: "我们先看一下登录重构方案 · 2 turns",
+          },
+        },
+      },
+    ]);
+
+    const voiceBlock = page.getByTestId("voice-transcript-block");
+    await expect(voiceBlock).toBeVisible();
+    await expect(voiceBlock).toHaveAttribute("data-voice-block-state", "sealed");
+    await expect(voiceBlock).toHaveAttribute("data-fold-expanded", "false");
+    await expect(voiceBlock.getByTestId("voice-block-toggle")).toContainText("我们先看一下登录重构方案 · 2 turns");
+    await expect(voiceBlock.getByTestId("voice-block-body")).toHaveCount(0);
+
+    await voiceBlock.getByTestId("voice-block-toggle").click();
+    await expect(voiceBlock).toHaveAttribute("data-fold-expanded", "true");
+    const body = voiceBlock.getByTestId("voice-block-body");
+    await expect(body).toBeVisible();
+    await expect(body).toContainText("You");
+    await expect(body).toContainText("我们先看一下登录重构方案");
+    await expect(body).toContainText("Voice");
+    await expect(body).toContainText("好的，我先梳理一下现有逻辑。");
   });
 
   test("automatically fails over to the next candidate machine when the first machine fails voice start", async ({ page }) => {
@@ -654,7 +753,7 @@ test.describe("In-place Codex Voice UI — mobile", () => {
     expect(box!.x).toBeGreaterThanOrEqual(12);
     expect(box!.x + box!.width).toBeLessThanOrEqual(390 - 12);
 
-    await popover.getByRole("button", { name: "End Codex Voice" }).tap();
+    await popover.getByRole("button", { name: "End call" }).tap();
     await expect(popover).toHaveCount(0);
     await expect(voiceBtn).toHaveAttribute("data-voice-state", "idle");
   });

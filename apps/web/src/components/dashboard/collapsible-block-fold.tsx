@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, FileText, History, Layers, Radio } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronRight, FileText, History, Layers, Radio } from "lucide-react";
 import type { BlockFoldKind, ResolvedBlockFold } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
@@ -34,6 +34,8 @@ function FoldKindIcon({ kind }: { readonly kind?: BlockFoldKind }) {
       return <FileText aria-hidden="true" className={cls} />;
     case "superseded":
       return <History aria-hidden="true" className={cls} />;
+    case "voice":
+      return <AudioLines aria-hidden="true" className={cls} />;
     default:
       return <Layers aria-hidden="true" className={cls} />;
   }
