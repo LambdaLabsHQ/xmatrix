@@ -234,7 +234,7 @@ test("a started summon stays started whatever its Run does next", async ({ page 
   expect(chipStyle.backgroundImage).toBe("none");
   expect(chipStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   expect(chipStyle.boxShadow).toBe("none");
-  expect(chipStyle.borderRadius).toBe("5px");
+  expect(chipStyle.borderRadius).toBe("6px");
   await expect(chip.locator(".app-invocation-spinner")).toHaveCount(0);
   await openChip(chip);
   const panel = inspectorPanel(page);
@@ -642,20 +642,70 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
     };
     return els.map((el) => {
       const cs = getComputedStyle(el);
+      const chipRect = el.getBoundingClientRect();
+      const condEl = el.querySelector(".app-summon-condition");
+      const condRect = condEl?.getBoundingClientRect();
       return {
         inHandoff: Boolean(el.closest(".app-mention-handoff")),
         display: cs.display,
+        paddingTop: parseFloat(cs.paddingTop),
+        paddingBottom: parseFloat(cs.paddingBottom),
+        paddingLeft: parseFloat(cs.paddingLeft),
+        conditionInsetTop: condRect ? Number((condRect.top - chipRect.top).toFixed(2)) : null,
+        conditionInsetBottom: condRect ? Number((chipRect.bottom - condRect.bottom).toFixed(2)) : null,
         paragraph: font(el.closest("p")!),
-        runs: Array.from(el.querySelectorAll(".app-mention-chip-label, .app-summon-condition, .app-mention-invocation-status span"), font),
+        runs: Array.from(el.querySelectorAll(".app-mention-chip-label, .app-summon-condition, .app-summon-condition-key, .app-mention-invocation-status span"), font),
         borderTopLeftRadius: cs.borderTopLeftRadius,
       };
     });
   });
   for (const style of styles) {
     if (!style.inHandoff) expect(style.display).toBe("inline");
+    expect(style.paddingTop).toBeGreaterThanOrEqual(2);
+    expect(style.paddingBottom).toBeGreaterThanOrEqual(2);
+    expect(style.paddingLeft).toBeGreaterThanOrEqual(5);
+    if (style.conditionInsetTop !== null && style.conditionInsetBottom !== null) {
+      expect(style.conditionInsetTop).toBeGreaterThanOrEqual(1);
+      expect(style.conditionInsetBottom).toBeGreaterThanOrEqual(1);
+    }
     for (const run of style.runs) expect(run).toEqual(style.paragraph);
-    expect(style.borderTopLeftRadius).toBe("5px");
+    expect(style.borderTopLeftRadius).toBe("6px");
   }
+});
+
+test("wrapped summon highlights keep line separation and never orphan the leading avatar on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const longMention = "@codex machine:build-host-1 model:gpt-6.3-astra repo:LambdaLabsHQ/xmatrix effort:high";
+  const body = `一段很长的折行测试 ${longMention} 验证连续两行高亮之间不碰撞且头像不孤立。`;
+  await installInvocationFixture(page, [{ ...codex, sourceMention: longMention, firstReplyAt: E2E_NOW }], body);
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const chip = page.locator(".rich-message .app-mention-invocation").first();
+  await expect(chip).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const geometry = await chip.evaluate((el) => {
+    const rects = [...el.getClientRects()].map((r) => ({ top: r.top, bottom: r.bottom }));
+    const lineGaps: number[] = [];
+    for (let i = 1; i < rects.length; i++) {
+      if (rects[i]!.top > rects[i - 1]!.top + 5) {
+        lineGaps.push(Number((rects[i]!.top - rects[i - 1]!.bottom).toFixed(2)));
+      }
+    }
+    const avatar = el.querySelector(".app-mention-chip-avatar")!.getBoundingClientRect();
+    const walk = document.createTreeWalker(el.querySelector(".app-mention-chip-label")!, NodeFilter.SHOW_TEXT);
+    let firstText: Node | null = walk.nextNode();
+    while (firstText && !firstText.nodeValue?.trim()) firstText = walk.nextNode();
+    const range = document.createRange();
+    range.selectNodeContents(firstText!);
+    const headRect = range.getBoundingClientRect();
+    return {
+      lineGaps,
+      avatarToHeadTopDiff: Number(Math.abs(avatar.top - headRect.top).toFixed(2)),
+    };
+  });
+  expect(geometry.lineGaps.length).toBeGreaterThanOrEqual(2);
+  for (const gap of geometry.lineGaps) expect(gap).toBeGreaterThanOrEqual(1);
+  // Avatar stays on the exact same visual line as `@codex`.
+  expect(geometry.avatarToHeadTopDiff).toBeLessThanOrEqual(6);
 });
 
 
@@ -1357,6 +1407,18 @@ for (const spaced of [false, true]) test(`typing after a summon ${spaced ? "with
   });
   await push();
   await expect(chip).toContainText("Connecting");
+  const statusLayout = await chip.evaluate((el) => {
+    const labelRect = el.querySelector(".app-mention-chip-label")!.getBoundingClientRect();
+    const status = el.querySelector(".app-mention-invocation-status")!;
+    const dotRect = status.firstElementChild!.getBoundingClientRect();
+    return {
+      justifyContent: getComputedStyle(status).justifyContent,
+      gapPx: Number((dotRect.left - labelRect.right).toFixed(2)),
+    };
+  });
+  expect(statusLayout.justifyContent).toBe("flex-start");
+  expect(statusLayout.gapPx).toBeGreaterThanOrEqual(3);
+  expect(statusLayout.gapPx).toBeLessThanOrEqual(10);
   await expect(chip).toHaveAccessibleName(/machine:build-idle/);
   await compose("nihao");
   expect(await proseStart()).toEqual(origin);
