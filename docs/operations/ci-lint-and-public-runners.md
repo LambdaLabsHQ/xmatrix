@@ -225,7 +225,14 @@ queries and workspace `package.json` `"version"` stamps, and scopes
 namespace/default/dynamic imports, opaque filesystem/eval reads (`skipOpaqueIo`),
 non-barrel modules, global or unresolvable
 lockfile changes, or PostgreSQL migration changes so unrelated edits do not
-trigger full-suite cache misses. Release-stamped `ci.yml` runs
+trigger full-suite cache misses. Under `skipOpaqueIo` (`web-unit`), non-`fs`
+`readFile` identifiers are ignored, static `__dirname`/`import.meta.url`/
+`require.resolve` reads, literal-only reader helpers, static `readdirSync`
+directory scans, static `loadTypeScriptModule`/`require` targets, verified
+`workspace-shell-source-fixture.cjs`/`source-scan-fixture.cjs` callers, and
+pure `os.tmpdir()` fixture tests (such as `apps/web/scripts/run-check-ci.test.mjs`)
+are resolved fail-closed instead of unconditionally re-running on every Web PR.
+Release-stamped `ci.yml` runs
 (`inputs.ref != ''`) skip `test-pass-cache` altogether so version-bumped
 release checkouts never overwrite `refs/heads/beta`'s pass cache, while
 unstamped full-tier `ci.yml` jobs guard exact-SHA saves with `cache-hit != 'true'`

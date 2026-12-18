@@ -87,7 +87,12 @@ if (cliArgs[0] === "--pooled-worker") {
       "apps/web/tsconfig.json",
     ],
     skipOpaqueIo: true,
-    ignoreOpaqueFiles: ["apps/web/src/components/dashboard/typescript-require.cjs"],
+    ignoreOpaqueFiles: [
+      "apps/web/src/components/dashboard/typescript-require.cjs",
+      "apps/web/scripts/run-check-ci.mjs",
+      "scripts/check-unidirectional-ifc.mjs",
+      "scripts/check-history-book-ports.mjs",
+    ],
   });
   const filesToRun = cachePlan.enabled
     ? cachePlan.uncachedFiles.map((file) => file.slice("apps/web/".length))

@@ -91,7 +91,7 @@ test("browser call sites resolve to registered method/path pairs with an explici
     if (!/\.tsx?$/u.test(file) || relative.startsWith("app/api/") || boundaries.has(relative)) continue;
     const source = fs.readFileSync(path.join(src, file), "utf8");
     // Skip files containing neither a transport symbol nor a transport import.
-    if (/fetch|api-client|hub-read|use-query-fetch|xmatrixApiRequest|xmatrixHubRead|hubReadResponse|xmatrixRawResponse|postNornRequest/iu.test(source)) {
+    if (/\bfetch\b|fetchWithHubTransport|api-client|hub-read|hub-transport|use-query-fetch|useXMatrixQueryFetch|xmatrixApiRequest|xmatrixHubRead|hubReadResponse|xmatrixRawResponse|xmatrixQueryRawResponse|postNornRequest/u.test(source)) {
       files.set(relative, source);
     }
   }
