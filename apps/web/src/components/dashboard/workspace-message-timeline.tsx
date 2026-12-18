@@ -1645,16 +1645,17 @@ export const MessageTimeline = memo(function MessageTimeline({
   // Do not pessimistically hold Frame 0 behind `invisible` before `TimelineOpeningTail`
   // measures: its `useLayoutEffect` runs synchronously before paint and promotes
   // underfilled or `layoutPending` opens into a synchronous pre-paint hold only when needed.
+  const pinnedOpeningKey = `${openingVisitKey}:${provisional ? "p" : "a"}`;
   const pinnedOpeningReqRef = useRef<{ key: string; req: ChannelFrameVersion }>({
     key: "", req: { headSequence: null, contentRevision: null },
   });
   const pinnedOpeningRequired = pinOpeningRequiredVersion({
-    sameVisit: pinnedOpeningReqRef.current.key === openingVisitKey,
+    sameVisit: pinnedOpeningReqRef.current.key === pinnedOpeningKey,
     alreadyRevealed: openingAlreadyRevealed,
     pinned: pinnedOpeningReqRef.current.req,
     live: openingFrameVersion?.required ?? { headSequence: null, contentRevision: null },
   });
-  pinnedOpeningReqRef.current = { key: openingVisitKey, req: pinnedOpeningRequired };
+  pinnedOpeningReqRef.current = { key: pinnedOpeningKey, req: pinnedOpeningRequired };
   const openingFrameDecision = decideChannelFrame({
     required: pinnedOpeningRequired,
     history: openingFrameVersion

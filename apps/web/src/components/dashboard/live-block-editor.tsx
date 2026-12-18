@@ -1224,20 +1224,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!shouldDeferEmptyInsert) return;
     const focusRef = props.focusComposerRef;
     const seedRef = props.seedEarlyInputRef;
+    const deferredFocus = () => {
+      flushSync(() => setPromoted({ draftId: props.draftId }));
+    };
+    const deferredSeed = (text: string, focus?: boolean, appendAtEnd?: boolean) => {
+      pendingEarlySeedRef.current = { text, focus, appendAtEnd };
+      flushSync(() => setPromoted({ draftId: props.draftId }));
+    };
     if (focusRef) {
-      focusRef.current = () => {
-        flushSync(() => setPromoted({ draftId: props.draftId }));
-      };
+      focusRef.current = deferredFocus;
     }
     if (seedRef) {
-      seedRef.current = (text: string, focus?: boolean, appendAtEnd?: boolean) => {
-        pendingEarlySeedRef.current = { text, focus, appendAtEnd };
-        flushSync(() => setPromoted({ draftId: props.draftId }));
-      };
+      seedRef.current = deferredSeed;
     }
     return () => {
-      if (focusRef) focusRef.current = null;
-      if (seedRef) seedRef.current = null;
+      if (focusRef && focusRef.current === deferredFocus) focusRef.current = null;
+      if (seedRef && seedRef.current === deferredSeed) seedRef.current = null;
     };
   }, [props.draftId, props.focusComposerRef, props.seedEarlyInputRef, shouldDeferEmptyInsert]);
   useEffect(() => {

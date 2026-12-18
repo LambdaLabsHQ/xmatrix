@@ -118,7 +118,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   };
 
   const loc = new URL(
-    `https://beta.xmatrix.page/app/lambda-labs-s5xjaltgngp/channels/xmatrix-harness--${channelId}`,
+    `https://beta.xmatrix.page/app/lambda-labs-s5xjaltgngp/channels/xmatrix--harness--${channelId}`,
   );
   globalThis.localStorage = localStorageMock;
   globalThis.fetch = fetchMock;

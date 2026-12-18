@@ -70,7 +70,7 @@ function extractDeepLinkedChannelId(pathname: string): string | null {
     // Keep raw segment on malformed percent encoding.
   }
   const trimmed = decoded.trim();
-  const sep = trimmed.indexOf("--");
+  const sep = trimmed.lastIndexOf("--");
   const candidate = sep >= 0 ? trimmed.slice(sep + 2).trim() : trimmed;
   return UUID_RE.test(candidate) ? candidate : null;
 }
