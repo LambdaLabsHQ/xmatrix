@@ -1,8 +1,7 @@
 import { evalTraceAttachSlot } from "@xmatrix/core-mbt";
 import {
   channelActivityOf,
-  isNonDocumentRuntimeRecord,
-  isRetiredPlanActivity,
+  isDocumentBlockRecord,
 } from "./channel-activity.js";
 import { parseConnectorInvocation } from "./connector-command.js";
 import { connectorReceiptFixesOf, parseConnectorReceipt } from "./connector-receipt.js";
@@ -151,8 +150,7 @@ function explicitSubjectBlockIdOf(message: FoldableHistoryMessageLike): { readon
  */
 export function classifyFoldableHistoryRow(message: FoldableHistoryMessageLike): FoldableHistoryRowKind {
   const metadata = isRecord(message.metadata) ? message.metadata : undefined;
-  if (isRetiredPlanActivity(metadata)) return "zero";
-  if (isNonDocumentRuntimeRecord({ messageId: message.messageId, body: message.body, metadata })) return "zero";
+  if (!isDocumentBlockRecord({ messageId: message.messageId, body: message.body, metadata })) return "zero";
 
   const body = typeof message.body === "string" ? message.body : "";
   const recalled = Boolean(message.recalledAt);

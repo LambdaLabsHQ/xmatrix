@@ -1,7 +1,7 @@
 import {
   channelActivityOf,
   isChannelActivity,
-  isNonDocumentRuntimeRecord,
+  isDocumentBlockRecord,
   type ChannelMessage,
 } from "@xmatrix/protocol";
 import type { VoiceChannelMessageEntry } from "./space-voice-context";
@@ -88,7 +88,7 @@ export function publishSpaceLiveEvent(event: SpaceLiveEvent): void {
 export function shouldDeliverMessageToVoice(entry: ChannelMessage): boolean {
   if (entry.deletedAt || entry.recalledAt) return false;
   if (!(entry.body ?? "").trim()) return false;
-  if (isNonDocumentRuntimeRecord(entry)) {
+  if (!isDocumentBlockRecord(entry)) {
     return false;
   }
   const activity = channelActivityOf(entry.metadata);
