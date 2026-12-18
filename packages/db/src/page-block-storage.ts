@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import {
   PAGE_BODY_SAFETY_MAX_BYTES,
-  pagePositionBetween,
+  allocateBalancedPagePositions,
   PagePositionError,
   reassemblePageMarkdownFromBlocks,
   sha256Hex,
@@ -30,11 +30,8 @@ import type { DatabaseTransaction } from "./contracts.js";
 
 const MAX_BLOCK_BYTES = PAGE_BODY_SAFETY_MAX_BYTES;
 const MAX_PAGE_BLOCKS = 2_000;
-/** Per-page row budget for batch active-block reads; must keep `pages × budget ≤` client `MAX_RESULT_ROWS`. */
-const ACTIVE_BLOCKS_PER_PAGE_BUDGET = 500;
-/** Client query contract upper bound (`packages/db/src/client.ts`); batch so declared maxRows never exceeds it. */
-const MAX_RESULT_ROWS = 10_000;
-const PAGES_PER_ACTIVE_BLOCKS_BATCH = Math.floor(MAX_RESULT_ROWS / ACTIVE_BLOCKS_PER_PAGE_BUDGET);
+/** Both body and title reads return at most one row per requested page. */
+const PAGES_PER_ACTIVE_BLOCKS_BATCH = 20;
 
 export type PageBlockKind = "heading" | "program" | "prose";
 
@@ -281,16 +278,6 @@ function pairGapBlocks(
   return pairs;
 }
 
-function sequentialPositions(count: number): string[] {
-  const positions: string[] = [];
-  let prev: string | null = null;
-  for (let i = 0; i < count; i++) {
-    prev = pagePositionBetween(prev, null);
-    positions.push(prev);
-  }
-  return positions;
-}
-
 /**
  * Compute fractional positions for `desired` slots, reusing existing positions
  * when strictly increasing and allocating between neighbors for inserts/moves.
@@ -322,16 +309,13 @@ function assignPositions(existingPositions: ReadonlyArray<string | null>): strin
       while (i < n && result[i] === null) i++;
       const prev = start > 0 ? result[start - 1]! : null;
       const next = i < n ? result[i]! : null;
-      let cursor = prev;
-      for (let k = start; k < i; k++) {
-        cursor = pagePositionBetween(cursor, next);
-        result[k] = cursor;
-      }
+      const gap = allocateBalancedPagePositions(i - start, prev, next);
+      for (let k = start; k < i; k++) result[k] = gap[k - start]!;
     }
     return result as string[];
   } catch (error) {
     if (error instanceof PagePositionError) {
-      return sequentialPositions(n);
+      return allocateBalancedPagePositions(n, null);
     }
     throw error;
   }
@@ -602,7 +586,7 @@ export async function seedPageBlocks(
     now: string;
   },
 ): Promise<StoredPageBlock[]> {
-  const positions = sequentialPositions(input.blocks.length);
+  const positions = allocateBalancedPagePositions(input.blocks.length, null);
   const created: PlannedBlockCreate[] = input.blocks.map((block, index) => ({
     blockId: crypto.randomUUID(),
     body: block.body,
@@ -907,9 +891,8 @@ export async function assemblePageHeadBody(
 
 /**
  * Batch-assemble head bodies for multiple `storage_mode = 'blocks'` pages.
- * Queries in chunks so declared `maxRows` stays within the client contract
- * (HUB-FM: `pageIds.length * 200` alone exceeds 10_000 when a Space has >50
- * unmirrored block pages, e.g. page search).
+ * Group blocks in page order before applying the client row budget. A page
+ * can have up to 2,000 blocks even in a batch of mostly short pages.
  */
 export async function assemblePageHeadBodies(
   tx: DatabaseTransaction,
@@ -920,9 +903,10 @@ export async function assemblePageHeadBodies(
   const out = new Map<string, string>(pageIds.map((id) => [id, ""]));
   for (let start = 0; start < pageIds.length; start += PAGES_PER_ACTIVE_BLOCKS_BATCH) {
     const batch = pageIds.slice(start, start + PAGES_PER_ACTIVE_BLOCKS_BATCH);
-    const rows = await tx.query<QueryResultRow & { container_id: string; body: string | null }>({
-      name: "page_blocks_active_batch_read_v2",
-      text: `SELECT cb.container_id, br.body
+    const rows = await tx.query<QueryResultRow & { container_id: string; bodies: string[] }>({
+      name: "page_blocks_active_batch_read_v3",
+      text: `SELECT cb.container_id,
+          json_agg(COALESCE(br.body, '') ORDER BY cb.position COLLATE "C", cb.block_id COLLATE "C") AS bodies
         FROM data.container_blocks cb
         JOIN data.messages m
           ON m.space_id = cb.space_id AND m.message_id = cb.block_id
@@ -932,21 +916,12 @@ export async function assemblePageHeadBodies(
           AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
           AND cb.removed_at IS NULL
           AND m.container_kind = 'page' AND m.deleted_at IS NULL
-        ORDER BY cb.container_id, cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC`,
+        GROUP BY cb.container_id`,
       values: [spaceId, [...batch]],
-      maxRows: Math.min(MAX_RESULT_ROWS, Math.max(MAX_PAGE_BLOCKS, batch.length * ACTIVE_BLOCKS_PER_PAGE_BUDGET)),
+      maxRows: batch.length,
     });
-    const grouped = new Map<string, Array<{ body: string }>>();
     for (const row of rows) {
-      let list = grouped.get(row.container_id);
-      if (!list) {
-        list = [];
-        grouped.set(row.container_id, list);
-      }
-      list.push({ body: row.body ?? "" });
-    }
-    for (const [pageId, blocks] of grouped) {
-      out.set(pageId, reassemblePageMarkdownFromBlocks(blocks));
+      out.set(row.container_id, reassemblePageMarkdownFromBlocks(row.bodies.map(body => ({ body }))));
     }
   }
   return out;
@@ -961,14 +936,20 @@ export async function readBlockPageTitlesAtRevisions(
   const titles = new Map<string, string | null>();
   for (let start = 0; start < targets.length; start += PAGES_PER_ACTIVE_BLOCKS_BATCH) {
     const batch = targets.slice(start, start + PAGES_PER_ACTIVE_BLOCKS_BATCH);
+    // Expand the revision map once per page. Pair its keys with their order
+    // before the block lookup to avoid a nested scan of the layout for each body.
     const rows = await tx.query<QueryResultRow & { page_id: string; title: string | null }>({
       name: "page_block_titles_at_revision_v1",
       text: `SELECT w.page_id, (
+          WITH layout AS MATERIALIZED (
+            SELECT b.block_id, b.ord, v.value::bigint AS block_rev
+            FROM jsonb_array_elements_text(cr.order_checkpoint_json) WITH ORDINALITY AS b(block_id, ord)
+            JOIN jsonb_each_text(cr.block_revisions_json) v ON v.key = b.block_id
+          )
           SELECT data.page_title(string_agg(br.body, E'\\n\\n' ORDER BY b.ord))
-          FROM jsonb_array_elements_text(cr.order_checkpoint_json) WITH ORDINALITY AS b(block_id, ord)
+          FROM layout b
           JOIN data.block_revisions br
-            ON br.space_id = cr.space_id AND br.block_id = b.block_id
-            AND br.revision = (cr.block_revisions_json ->> b.block_id)::bigint
+            ON br.space_id = cr.space_id AND br.block_id = b.block_id AND br.revision = b.block_rev
         ) AS title
         FROM unnest($2::text[], $3::bigint[]) AS w(page_id, revision)
         JOIN data.container_revisions cr
