@@ -185,7 +185,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       // `"page-document-revision-body"` which caches markdown `string` bodies only.
       queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-document-revision",
         [spaceId, edit.pageId, revision]),
-      enabled: revision > 0, staleTime: Infinity, retry: false,
+      enabled: Boolean(token) && revision > 0, staleTime: Infinity, retry: false,
       ...flowLayoutRetention,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         pageApi.read(spaceId, edit.pageId, token, revision, signal).then((result) => result.page),

@@ -239,6 +239,12 @@ export function buildProductTailCacheEntry(
   return entry;
 }
 
+function freezeEntry(entry: ProductTailCacheEntry): ProductTailCacheEntry {
+  const messages = entry.messages.map(row => Object.freeze({ ...row }));
+  Object.freeze(messages);
+  return Object.freeze({ ...entry, messages });
+}
+
 // Only the successful catalog comparison below issues this capability.
 // Do not let a later mutation of the IDB candidate change the admitted bytes.
 const admissionKey = Symbol();
@@ -247,9 +253,7 @@ class AdmittedTail {
   readonly #entry: ProductTailCacheEntry;
   constructor(key: typeof admissionKey, entry: ProductTailCacheEntry) {
     if (key !== admissionKey) throw new TypeError("Missing tail admission");
-    const messages = entry.messages.map(row => Object.freeze({ ...row }));
-    Object.freeze(messages);
-    this.#entry = Object.freeze({ ...entry, messages });
+    this.#entry = freezeEntry(entry);
     Object.freeze(this);
   }
   get entry() { return this.#entry; }
@@ -262,6 +266,26 @@ export type ProductTailCacheAdmission =
   | AdmittedTail
   | { decision: "purge"; reason: string }
   | { decision: "closed"; reason: string };
+
+// Separate capability for presentation-only optimistic rendering (P0#1 exception):
+// proves only local structural integrity and user/channel scoping, never Hub authority.
+const provisionalKey = Symbol();
+class ProvisionalTail {
+  readonly decision = "provisional" as const;
+  readonly #entry: ProductTailCacheEntry;
+  constructor(key: typeof provisionalKey, entry: ProductTailCacheEntry) {
+    if (key !== provisionalKey) throw new TypeError("Missing provisional tail admission");
+    this.#entry = freezeEntry(entry);
+    Object.freeze(this);
+  }
+  get entry() { return this.#entry; }
+  static read(admission: ProvisionalTail) { return admission.#entry; }
+}
+
+export const provisionalHistoryEntry = ProvisionalTail.read;
+export type ProvisionalTailCacheAdmission =
+  | ProvisionalTail
+  | { decision: "purge"; reason: string };
 
 /** Current catalog facts for one channel. `contentRevision` comes from the
  * catalog row's `contentAuthority`; absent (older Hub, malformed) is no
@@ -283,9 +307,44 @@ function entryInternallyConsistent(entry: ProductTailCacheEntry): boolean {
   return entry.messages.length > 0 && previous === entry.tailSequence;
 }
 
+function validateLocalEntryIntegrity(
+  entry: ProductTailCacheEntry,
+  channelId: string,
+  userId: string,
+): { decision: "purge"; reason: string } | null {
+  if (entry.schemaVersion !== PRODUCT_TAIL_CACHE_SCHEMA_VERSION) {
+    return { decision: "purge", reason: "schema_version" };
+  }
+  if (!userId || entry.userId !== userId) return { decision: "purge", reason: "user_mismatch" };
+  if (!channelId || entry.channelId !== channelId) {
+    return { decision: "purge", reason: "channel_binding_changed" };
+  }
+  if (!safeCount(entry.appliedContentRevision)) {
+    return { decision: "purge", reason: "applied_revision_invalid" };
+  }
+  return null;
+}
+
+/**
+ * Presentation-only optimistic admission for a persisted entry before the
+ * authenticated Hub catalog confirms it (P0#1 exception). Verifies schema,
+ * user partition, channel id, revision integer shape, and monotonic sequence
+ * contiguity; never certifies current membership or revision against the Hub.
+ */
+export function decideProvisionalTailCacheAdmission(
+  entry: ProductTailCacheEntry,
+  channelId: string,
+  userId: string,
+): ProvisionalTailCacheAdmission {
+  const invalid = validateLocalEntryIntegrity(entry, channelId, userId);
+  if (invalid) return invalid;
+  if (!entryInternallyConsistent(entry)) return { decision: "purge", reason: "inconsistent_window" };
+  return new ProvisionalTail(provisionalKey, entry);
+}
+
 /**
  * Cold-start admission for one persisted entry against the current catalog
- * row. "open" is the only state that may render, and it always carries
+ * row. "open" is the only state that may render authoritatively, and it always carries
  * `revalidateAfterSequence`: appends never move the content revision, so the
  * caller must still reconcile the tail with one afterSequence fetch (a fresh
  * window simply gets an empty page back). "purge" requires durable deletion
@@ -297,16 +356,8 @@ export function decideProductTailCacheAdmission(
   binding: ProductTailCacheChannelBinding,
   userId: string,
 ): ProductTailCacheAdmission {
-  if (entry.schemaVersion !== PRODUCT_TAIL_CACHE_SCHEMA_VERSION) {
-    return { decision: "purge", reason: "schema_version" };
-  }
-  if (entry.userId !== userId) return { decision: "purge", reason: "user_mismatch" };
-  if (entry.channelId !== binding.channelId) {
-    return { decision: "purge", reason: "channel_binding_changed" };
-  }
-  if (!safeCount(entry.appliedContentRevision)) {
-    return { decision: "purge", reason: "applied_revision_invalid" };
-  }
+  const invalid = validateLocalEntryIntegrity(entry, binding.channelId, userId);
+  if (invalid) return invalid;
   const revision = binding.contentRevision;
   if (revision === undefined) return { decision: "closed", reason: "content_revision_unknown" };
   if (entry.appliedContentRevision > revision) {

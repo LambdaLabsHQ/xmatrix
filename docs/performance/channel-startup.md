@@ -81,14 +81,27 @@ history query. A newer known Channel head or changed identity discards it. Metad
 and existing render-authority checks still gate display; a speculative response
 never grants permission to render or installs a verified local replica.
 
-A restored exact address also prioritizes that account's single IndexedDB
-key before bulk hydration, even before the sidebar selects the Channel.
-An authenticated catalog row with matching revision is still required.
-If a full open is already in flight, the first disk verification consumes
-that window. Otherwise a verified sequence and revision can accompany one
-conditional open. The Hub returns an append delta or, on revision drift or
-overflow, a complete position window. The latter replaces held rows including
-deletions. Legacy responses retain the existing catch-up and rebuild path.
+A restored exact or cached short-token address also prioritizes that account's
+single IndexedDB key before bulk hydration, even before the sidebar selects the
+Channel. Under the maintainer-approved P0#1 presentation-only local snapshot
+exception (2026-12-18), once the signed-in `userId` is known, the active cached
+Channel and its matching persisted `openBundle`/Memory snapshots render
+immediately in **read-only provisional mode** (`hydrateProvisional`) while the
+Hub confirms membership and revision in parallel (covering both Open and Closed
+Channels). Provisional windows carry no authoritative revision floor, are
+excluded from `snapshot()` peer broadcasts and write-through persistence, and
+keep writes, edits, reactions, recalls, read-state updates, and sidecar HTTP
+reads locked until Hub confirms. When the authenticated catalog row arrives at
+the same `contentRevision`, `historyBook.hydrate` promotes the window in place
+while reusing the identical `messages` array reference (zero flash, zero
+remount, zero scroll jump), followed by a single conditional `afterSequence`
+open if needed (or consuming an already in-flight full open). When
+`contentRevision` drifted, the provisional window and sidecars are purged and
+replaced by the fresh authoritative position window. When an explicit resolve
+omits the Channel or returns `401`/`403`/`404`, or when the user loses access to
+the Space, the client fails closed by immediately withdrawing the provisional
+view and durably purging the Channel from IndexedDB (`channels`, `catalog`,
+`space_catalogs`) and the `localStorage` startup catalog mirror.
 
 The selected Channel keeps its in-flight open when the pointer moves on to
 another row. A second hover can supersede a speculative read. Only another
@@ -116,8 +129,10 @@ with its Memory context may fill a missing window while the foreground open
 continues. It cannot overwrite a window already supplied by another read.
 Authorization, content version and layout checks still gate display.
 
-Clicking a cached list row during startup asks the Hub to resolve that
-Channel alongside the pending catalog page. Only the authenticated list
+Clicking a cached list row during startup opens the cached Channel immediately
+in read-only provisional mode (painting its IndexedDB tail and `openBundle` when
+present) while asking the Hub to resolve that Channel alongside the pending
+catalog page. Only the authenticated list
 can complete the pending navigation. The row deduplicates pointer events
 on input so a fast resolution can finish the original click immediately.
 If resolution finds no match, a catalog refresh cannot trigger a duplicate

@@ -297,6 +297,20 @@ export function resolveSpaceRouteKey(spaces: SerializedSpace[], key: string | nu
   return spaces.find((space) => entityToken(space.id, "s") === token)?.id || null;
 }
 
+/** Resolves a route space key against cached channel rows before the Spaces query settles. */
+export function resolveCachedSpaceIdForRouteKey(
+  channels: readonly ChannelSnapshot[],
+  key: string | null,
+): string | null {
+  if (!key || channels.length === 0) return null;
+  const normalizedKey = normalizeRouteKey(key);
+  const direct = channels.find((channel) => channel.spaceId === key || normalizeRouteKey(channel.spaceId) === normalizedKey);
+  if (direct) return direct.spaceId;
+  const token = routeEntityTokenFromKey(normalizedKey, "s");
+  if (!token) return null;
+  return channels.find((channel) => entityToken(channel.spaceId, "s") === token)?.spaceId || null;
+}
+
 export function resolveChannelRouteKey(
   channels: ChannelSnapshot[],
   key: string | null,

@@ -60,14 +60,21 @@ export function channelFrameRequiredVersion(channel: ChannelCatalogVersion | nul
 export function channelFrameHistoryVersion(cached: {
   readonly messages: readonly { sequence?: number }[];
   readonly contentRevision?: number;
+  readonly provisional?: boolean;
+  readonly provisionalContentRevision?: number;
   readonly historyHeadSequence?: number;
 } | undefined): ChannelFrameVersion | null {
   // An explicit empty reply has a version to validate. Only the absence
   // of a reply is unknown (e.g. hover raced the first message).
   if (!cached) return null;
+  const contentRevision = typeof cached.contentRevision === "number"
+    ? cached.contentRevision
+    : (cached.provisional && typeof cached.provisionalContentRevision === "number"
+      ? cached.provisionalContentRevision
+      : null);
   return {
     headSequence: Math.max(newestSequence(cached.messages), cached.historyHeadSequence ?? 0),
-    contentRevision: typeof cached.contentRevision === "number" ? cached.contentRevision : null,
+    contentRevision,
   };
 }
 

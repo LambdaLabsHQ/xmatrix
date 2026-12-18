@@ -183,6 +183,9 @@ import {
   StartupShell,
 } from "./workspace-shell-modules";
 import { describeError, UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
+import { isChannelRevokedOrMissingError } from "./use-channel-catalog-paging";
+
+const noopMessageExposed = () => undefined;
 import { usePlatformAdminCapability } from "./use-platform-admin-capability";
 import { spaceAgentSetupState } from "./space-agent-setup";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
@@ -423,6 +426,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     routeChannelId,
     openWorkspaceSearch,
     selectedChannel,
+    selectedChannelProvisional,
+    openProvisionalChannel,
+    revokeProvisionalChannel,
     historyRenderAuthorized,
     openingFrameVersion,
     historyBook,
@@ -538,6 +544,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     promoteCatalog: model.realtimeChannels.promote,
     viewerReads: model.viewerReadsOf,
     setSelectedChannelId,
+    onRouteChannelMissing: revokeProvisionalChannel,
   });
   const currentSpaceCatalog = channelCatalogPaging.forSpace(currentSpaceId);
   const startupRootPage = useConversationCatalogStatus(currentSpaceCatalog);
@@ -564,7 +571,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (!currentSpaceId || currentSpaceCatalog.spaceId !== currentSpaceId) return;
     if (channelsRef.current.some((row) => row.id === id)) return;
     if (!cachedCatalogChannels.some((row) => row.id === id && row.spaceId === currentSpaceId)) return;
-    void currentSpaceCatalog.resolve([id]).catch(() => undefined);
+    const spaceId = currentSpaceId;
+    void currentSpaceCatalog.resolve([id]).then((result) => {
+      if (
+        !result.channels.some((row) => row.id === id)
+        && !channelsRef.current.some((row) => row.id === id)
+        && !model.realtimeChannels.get(id)
+      ) {
+        revokeProvisionalChannel(id, spaceId);
+      }
+    }).catch((err: unknown) => {
+      if (isChannelRevokedOrMissingError(err)) revokeProvisionalChannel(id, spaceId);
+    });
   });
   // Retry when the authenticated Space becomes available. Replacing the
   // list or its reader is not a new request to open a missing Channel.
@@ -716,7 +734,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const { ready: linkedConversationPages, pending: pendingConversationPages } = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
-    token: selectedChannel && !composingConversation
+    token: canUseSelectedChannel && selectedChannel && !composingConversation
       ? (token ?? null)
       : null,
   });
@@ -2630,7 +2648,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     channelId: string,
     messageId?: string,
     options?: { readonly sequence?: number; readonly includeUrlHash?: boolean },
-  ) => requestChannelNavigation(channelId, messageId, options));
+  ) => {
+    if (
+      !channelsRef.current.some((row) => row.id === channelId)
+      && cachedCatalogChannels.some((row) => row.id === channelId)
+    ) {
+      openProvisionalChannel(channelId);
+    }
+    requestChannelNavigation(channelId, messageId, options);
+  });
   const cancelDesktopUpdate = useStableCallback(() => setDesktopUpdateConfirmOpen(false));
   const confirmDesktopUpdate = useStableCallback(() => {
     setDesktopUpdateConfirmOpen(false);
@@ -2658,7 +2684,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (user) markStartup("signedIn");
   }, [user]);
-  const listReached = channels.length > 0;
+  const listReached = channels.length > 0 || cachedCatalogChannels.length > 0;
   useEffect(() => {
     if (listReached) markStartup("list");
   }, [listReached]);
@@ -3808,23 +3834,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           channel={selectedChannel}
           spaces={spaces}
           currentUserId={user.id}
-          onOpenHistory={openHistory}
+          onOpenHistory={canUseSelectedChannel ? openHistory : undefined}
           shareOpen={placement === "main" && Boolean(channelShareAnchor)}
-          onToggleShare={placement === "main" && token
+          onToggleShare={canUseSelectedChannel && placement === "main" && token
             ? (anchor) => setChannelShareAnchor((current) => (current ? null : anchor))
             : undefined}
           onOpenSearch={openWorkspaceSearch}
-          onRename={renameSelectedChannel}
-          onVisibilityChange={changeSelectedVisibility}
-          onDelete={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
+          onRename={canUseSelectedChannel ? renameSelectedChannel : undefined}
+          onVisibilityChange={canUseSelectedChannel ? changeSelectedVisibility : undefined}
+          onDelete={canUseSelectedChannel && canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
           renaming={renamingChannelId === selectedChannel.id}
           updatingVisibility={updatingChannelVisibilityId === selectedChannel.id}
           showVoice={!isMobileViewport && placement === "main"}
           showNavHistory={!isMobileViewport && placement === "main"}
-          onRunSpaceDream={!isMobileViewport && placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
+          onRunSpaceDream={canUseSelectedChannel && !isMobileViewport && placement === "main" && isSpaceDreamChannel(selectedChannel) ? () => void triggerSpaceDreamFlow() : undefined}
           dreamTriggering={dreamTriggering}
           dreamRulesOpen={placement === "main" && Boolean(dreamRulesAnchor)}
-          onToggleDreamRules={!isMobileViewport && placement === "main" && token && isSpaceDreamChannel(selectedChannel)
+          onToggleDreamRules={canUseSelectedChannel && !isMobileViewport && placement === "main" && token && isSpaceDreamChannel(selectedChannel)
             ? (anchor) => setDreamRulesAnchor((current) => (current ? null : anchor))
             : undefined}
           actions={placement === "beside-page" ? (
@@ -3894,9 +3920,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onHandoffCursorInstance={!isDraftSurface && canUseSelectedChannel ? handoffCursorInstance : undefined}
         onComposeMention={!isDraftSurface && canUseSelectedChannel ? handleDocumentComposeMention : undefined}
         space={currentSpace}
-        token={token ?? null}
+        token={canUseSelectedChannel ? (token ?? null) : null}
         localContext={localMentionContext}
         isJoined={isDraftSurface ? Boolean(currentSpace) : canUseSelectedChannel}
+        provisional={!isDraftSurface && selectedChannelProvisional}
         // Until the list has answered, "no conversations" would be a guess:
         // the empty pane waits on the skeleton instead. Once local cache or
         // live state already has rows for the selected channel, paint them at once.
@@ -3906,8 +3933,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         highlightMessageId={isDraftSurface ? undefined : (highlightedMessageId ?? undefined)}
         timeline={isDraftSurface ? EMPTY_TIMELINE : timeline}
         hasWorkDock={hasBottomDock}
-        hasChannels={channels.length > 0 || !channelsLoaded}
-        hasOlderMessages={!isDraftSurface && historyRenderAuthorized && hasOlderMessages}
+        hasChannels={channels.length > 0 || cachedCatalogChannels.length > 0 || !channelsLoaded}
+        hasOlderMessages={!isDraftSurface && canUseSelectedChannel && historyRenderAuthorized && hasOlderMessages}
         olderLoading={!isDraftSurface && olderLoading}
         olderLoadFailed={!isDraftSurface && olderLoadFailed}
         error={isDraftSurface ? null : historyError}
@@ -3936,7 +3963,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onOpenInternalAppLink={handleTimelineOpenInternalAppLink}
         onOpenPage={openPageAt}
         onJumpToMessage={handleTimelineJumpToMessage}
-        onMessageExposed={handleTimelineMessageExposed}
+        onMessageExposed={canUseSelectedChannel ? handleTimelineMessageExposed : noopMessageExposed}
         threadRootMessage={isDraftSurface ? undefined : selectedThreadRootContext?.message}
         threadRootChannel={isDraftSurface ? undefined : selectedThreadRootContext?.channel}
         compactLayout={Boolean(companion)}
@@ -3956,9 +3983,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         timelineEditBridgeRef={timelineEditBridgeRef}
         suppressedClientMessageIds={suppressedTailClientIds}
         renderTailSlot={renderTailSlot}
-        onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleOpenSelectedTailDraft : undefined}
+        onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && canUseSelectedChannel ? handleOpenSelectedTailDraft : undefined}
         onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
-        onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
+        onFocusTailComposer={unifiedDocumentTail && (canUseSelectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
         onPromoteCommentToChannel={!isDraftSurface && canUseSelectedChannel ? promoteCommentToChannel : undefined}
         onMarkDone={!isDraftSurface && canUseSelectedChannel ? markSidebarDone : undefined}
