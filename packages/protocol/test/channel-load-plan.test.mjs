@@ -97,3 +97,46 @@ test("verifyOpenBundleBatchRowCap enforces 16 x 2,000 active block non-truncatio
   assert.equal(verifyOpenBundleBatchRowCap({ sharedActiveBlockRowCap: 10_000 }), false);
   assert.equal(verifyOpenBundleBatchRowCap({ perPageActiveBlockLimit: 1_000 }), false);
 });
+
+test("CEGAR #188: warm startup list <= 50 ms and visible <= 100 ms verify, while post-entry auth/chunk serialization fails", () => {
+  const warmList = verifyChannelLoadPlanBudget("startup_warm_list", "startupListP95");
+  assert.equal(warmList.verdict, "verified", `startup_warm_list must verify: ${JSON.stringify(warmList)}`);
+  assert.ok(warmList.upperUs <= 50_000);
+
+  const warmVisible = verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95");
+  assert.equal(warmVisible.verdict, "verified", `startup_warm_visible must verify: ${JSON.stringify(warmVisible)}`);
+  assert.ok(warmVisible.upperUs <= 100_000);
+
+  // Counterexample 19:45:24 (#188): serializing list behind post-entry get-session / low-priority chunk wave blows 50 ms.
+  const serializedAuthList = verifyChannelLoadPlanBudget("startup_warm_list", "startupListP95", {
+    stageOverrides: {
+      startup_shell_list_commit: { minFixedUs: 55_000, baseUpperUs: 4_083_000 },
+    },
+  });
+  assert.equal(serializedAuthList.verdict, "infeasible");
+});
+
+test("CEGAR #188: asymmetric WS focus vs preload openBundle race eliminates 3s+ sidecar waterfall when preload is preserved", () => {
+  const proxyOverrides = {
+    network_edge_rtt: { minFixedUs: 450_000, baseUpperUs: 550_000 },
+    ws_focus_bare_messages: { minFixedUs: 380_000, baseUpperUs: 483_000 },
+    client_sidecar_waterfall_fallback: { minFixedUs: 1_650_000, baseUpperUs: 3_200_000 },
+  };
+  const droppedPreload = evaluateChannelLoadPlanDag("switch_ws_vs_preload_bundle_race", {
+    stageOverrides: proxyOverrides,
+    preservesCompleteBranchOverride: false,
+  });
+  const preservedPreload = evaluateChannelLoadPlanDag("switch_ws_vs_preload_bundle_race", {
+    stageOverrides: proxyOverrides,
+    preservesCompleteBranchOverride: true,
+  });
+  assert.ok(
+    droppedPreload.upperUs >= 3_500_000,
+    `orphaned preload must expose >= 3.5 s sidecar waterfall: ${droppedPreload.upperUs} us`,
+  );
+  assert.ok(
+    preservedPreload.upperUs <= 850_000,
+    `preserved preload must bound frame-ready latency by single openBundle RTT: ${preservedPreload.upperUs} us`,
+  );
+  assert.ok(preservedPreload.upperUs < droppedPreload.upperUs / 4);
+});

@@ -253,6 +253,90 @@ pub fn load_compose_parallel_race(
 }
 
 ///|
+/// Asymmetric race between a bare-messages branch `A` (e.g. WS `user_focus_channel`
+/// without `openBundle`, which requires a serial sidecar waterfall `F` if `B` is
+/// dropped) and a complete-bundle branch `B` (e.g. in-flight HTTP `preload` `/open`).
+/// When `preserves_complete_branch` is false (#188 pre-fix bug), winning `A` orphans
+/// `B` and incurs `A ; F`. When true, `B` stays claimed in `opening` and races `A ; F`,
+/// bounding latency by `B` even when `F` spans multiple cross-region round-trips.
+#export_name("load_compose_asymmetric_race")
+pub fn load_compose_asymmetric_race(
+  a_lower_us : Int64,
+  a_upper_us : Int64,
+  a_viol_bps : Int,
+  f_lower_us : Int64,
+  f_upper_us : Int64,
+  f_viol_bps : Int,
+  b_lower_us : Int64,
+  b_upper_us : Int64,
+  b_viol_bps : Int,
+  preserves_complete_branch : Bool,
+  max_viol_bps : Int,
+) -> LoadStageBound where {
+  proof_require: a_lower_us >= 0L &&
+    a_upper_us >= a_lower_us &&
+    a_upper_us <= LOAD_MAX_STAGE_US &&
+    f_lower_us >= 0L &&
+    f_upper_us >= f_lower_us &&
+    f_upper_us <= LOAD_MAX_STAGE_US &&
+    a_upper_us + f_upper_us <= LOAD_MAX_STAGE_US &&
+    b_lower_us >= 0L &&
+    b_upper_us >= b_lower_us &&
+    b_upper_us <= LOAD_MAX_STAGE_US &&
+    a_viol_bps >= 0 &&
+    a_viol_bps <= LOAD_MAX_BPS &&
+    f_viol_bps >= 0 &&
+    f_viol_bps <= LOAD_MAX_BPS &&
+    b_viol_bps >= 0 &&
+    b_viol_bps <= LOAD_MAX_BPS &&
+    max_viol_bps >= 0 &&
+    max_viol_bps <= LOAD_MAX_BPS,
+  proof_ensure: res => res.lower_us >= 0L &&
+    res.upper_us >= res.lower_us &&
+    res.tail_viol_bps >= 0 &&
+    res.tail_viol_bps <= LOAD_MAX_BPS,
+  proof_ensure: res => if !preserves_complete_branch {
+    res.lower_us == a_lower_us + f_lower_us &&
+    res.upper_us == a_upper_us + f_upper_us &&
+    res.tail_viol_bps ==
+    (if a_viol_bps + f_viol_bps > LOAD_MAX_BPS {
+      LOAD_MAX_BPS
+    } else {
+      a_viol_bps + f_viol_bps
+    })
+  } else {
+    res.lower_us ==
+    (if a_lower_us + f_lower_us <= b_lower_us {
+      a_lower_us + f_lower_us
+    } else {
+      b_lower_us
+    }) &&
+    (if b_viol_bps <= max_viol_bps {
+      res.upper_us <= b_upper_us && res.tail_viol_bps <= max_viol_bps
+    } else {
+      true
+    })
+  },
+} {
+  let serial_af = load_compose_serial(
+    a_lower_us, a_upper_us, a_viol_bps, f_lower_us, f_upper_us, f_viol_bps,
+  )
+  if !preserves_complete_branch {
+    serial_af
+  } else {
+    load_compose_parallel_race(
+      serial_af.lower_us,
+      serial_af.upper_us,
+      serial_af.tail_viol_bps,
+      b_lower_us,
+      b_upper_us,
+      b_viol_bps,
+      max_viol_bps,
+    )
+  }
+}
+
+///|
 /// Decides whether an end-to-end critical-path DAG satisfies a quantile latency
 /// target `(target_us, max_viol_bps)` (e.g. `50_000 us` at `500 bps` = P95 <= 50 ms):
 ///   - `LOAD_VERDICT_INFEASIBLE (2)`: iff necessary lower bound `dag_lower_us > target_us`.

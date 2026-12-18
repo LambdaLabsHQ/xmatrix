@@ -1,4 +1,5 @@
 import {
+  loadComposeAsymmetricRace,
   loadComposeParallelAll,
   loadComposeParallelRace,
   loadComposeSerial,
@@ -15,7 +16,10 @@ export type { LoadBudgetDecision, LoadStageBound };
 export type ChannelLoadPlanName =
   | "switch_hit"
   | "switch_preload_or_network_race"
+  | "switch_ws_vs_preload_bundle_race"
   | "switch_miss_network"
+  | "startup_warm_list"
+  | "startup_warm_visible"
   | "hub_channel_open";
 
 export type ChannelLoadTargetName =
@@ -26,6 +30,7 @@ export type ChannelLoadTargetName =
 
 export interface ChannelLoadWorkload {
   readonly openingRows?: number;
+  readonly catalogRows?: number;
   readonly historyRows?: number;
   readonly linkedPages?: number;
   readonly uniquePageBlocks?: number;
@@ -53,6 +58,13 @@ export type ChannelLoadDagNode =
     readonly op: "parallel_race";
     readonly left: ChannelLoadDagNode;
     readonly right: ChannelLoadDagNode;
+  }
+  | {
+    readonly op: "asymmetric_race";
+    readonly incomplete: ChannelLoadDagNode;
+    readonly fallback: ChannelLoadDagNode;
+    readonly complete: ChannelLoadDagNode;
+    readonly preservesCompleteBranch: boolean;
   };
 
 export const CHANNEL_LOAD_PLAN_SPEC = rawPlanSpec;
@@ -61,6 +73,8 @@ function resolveDimCount(workload: ChannelLoadWorkload, dim: string): number {
   switch (dim) {
     case "openingRows":
       return workload.openingRows ?? rawPlanSpec.envelope.maxVisibleOpeningRows;
+    case "catalogRows":
+      return workload.catalogRows ?? rawPlanSpec.envelope.maxStartupCatalogRows;
     case "historyRows":
       return workload.historyRows ?? rawPlanSpec.envelope.maxFoldedHistoryScan;
     case "linkedPages":
@@ -90,6 +104,7 @@ export function evaluateChannelLoadPlanDag(
     readonly workload?: ChannelLoadWorkload;
     readonly maxViolBps?: number;
     readonly stageOverrides?: Readonly<Record<string, ChannelLoadStageOverride>>;
+    readonly preservesCompleteBranchOverride?: boolean;
   },
 ): LoadStageBound {
   const workload = options?.workload ?? {};
@@ -144,6 +159,16 @@ export function evaluateChannelLoadPlanDag(
       }
       return acc;
     }
+    if (node.op === "asymmetric_race") {
+      return loadComposeAsymmetricRace({
+        incompleteBranch: evalNode(node.incomplete, seenRefs),
+        fallbackWaterfall: evalNode(node.fallback, seenRefs),
+        completeBranch: evalNode(node.complete, seenRefs),
+        preservesCompleteBranch:
+          options?.preservesCompleteBranchOverride ?? node.preservesCompleteBranch,
+        maxViolBps,
+      });
+    }
     return loadComposeParallelRace(
       evalNode(node.left, seenRefs),
       evalNode(node.right, seenRefs),
@@ -162,6 +187,7 @@ export function verifyChannelLoadPlanBudget(
   options?: {
     readonly workload?: ChannelLoadWorkload;
     readonly stageOverrides?: Readonly<Record<string, ChannelLoadStageOverride>>;
+    readonly preservesCompleteBranchOverride?: boolean;
     readonly missingSampleBps?: number;
     readonly observedTotalUs?: number;
     readonly modeledTotalUs?: number;
@@ -172,6 +198,7 @@ export function verifyChannelLoadPlanBudget(
     workload: options?.workload,
     maxViolBps: target.maxViolBps,
     stageOverrides: options?.stageOverrides,
+    preservesCompleteBranchOverride: options?.preservesCompleteBranchOverride,
   });
   return loadDecideQuantileBudget({
     dag,
