@@ -20,13 +20,12 @@ import { createContext, Fragment, memo, use, useContext, useEffect, useMemo, use
 
 import type { ConnectorInvocation, FaceOf, SerializedAgentInvocationRejection } from "@xmatrix/protocol";
 import {
-  MENTION_CHIP_BASE_CLASS,
   MENTION_CHIP_CLASS,
   MENTION_CHIP_LABEL_CLASS,
   MENTION_CHIP_SELF_CLASS,
   MentionChipAvatar,
-  SUMMON_CONDITION_CLASS,
-  SUMMON_CONDITION_KEY_CLASS,
+  SUMMON_GROUP_CLASS,
+  WrittenSummon,
 } from "./mention-chip-face";
 import {
   mentionChipLabel,
@@ -398,8 +397,7 @@ function renderInteractionSegment(
         ? <MentionRefusedLifecycleChip kind="reborn" text={segment.text} agentName={segment.agentName}
           ordinal={segment.ordinal} notices={segment.refused} />
         : <MentionContinuationChip record={segment.record} unavailable={scope?.launchStatusUnavailable}
-          declaration={segment.mention && { label: segment.mention.text.slice(1),
-            content: <SummonExpression mention={segment.mention} filled={[]} /> }} />;
+          declaration={segment.mention} />;
     case "handoff.v1":
       if ("refused" in segment) return <MentionRefusedLifecycleChip kind="handoff" text={segment.text}
         agentName={segment.agentName} ordinal={segment.ordinal} successor={segment.successor} notices={segment.refused} />;
@@ -418,7 +416,7 @@ function renderInteractionSegment(
       }
       /* The chip carries the whole `@` expression as written. Conditions the
          author typed are marked where they sit. What Jev and routing chose
-         afterwards is drawn in the same highlight, after that text. The stored
+         afterwards gets its own highlight after that text. The stored
          message is not edited: a quote, the CLI and the next Agent still read
          the original words. */
       const decision = parsePresentedRoutingDecision(segment.launch?.routingDecision ?? segment.rejection?.routingDecision);
@@ -473,7 +471,7 @@ function renderInteractionSegment(
           : `Reused ${targetLabel}`;
         return (
           <span
-            className={MENTION_CHIP_BASE_CLASS}
+            className={SUMMON_GROUP_CLASS}
             data-reused-instance={segment.reused.instanceId}
             data-reuse-mode={segment.reused.mode}
             title={`${segment.text} · ${statusTitle}`}
@@ -537,69 +535,13 @@ function renderInteractionSegment(
   }
 }
 
-/**
- * A summon drawn as the author wrote it, one highlight per condition, plus
- * the parameters Jev and routing filled after sending.
- *
- * Every character of the author's summon comes from the message: the grammar
- * reports where each `key:value` sits, and this only wraps those spans.
- * Nothing there is reordered, relabelled or left out, so a quote, the CLI and
- * the next Agent still read the original words. Filled choices are drawn after
- * that text, in summon order. They are a display of the decision, not an edit
- * of the message. Jev's choices and routing's Machine use the same grammar.
- *
- * A condition never breaks between its key and its value — `harness:` stranded
- * at the end of a line is the same phrase read twice — and the spaces between
- * conditions stay the break opportunities.
- */
 function SummonExpression({ mention, filled, fillKey, avatar }: {
   mention: AutoLaunchMention; filled: readonly JevFilledTag[]; fillKey?: string; avatar?: ReactNode;
 }) {
-  const slice = (from: number, to: number) => mention.text.slice(from - mention.start, to - mention.start);
-  const parts: ReactNode[] = [];
-  let cursor = mention.start;
-  let avatarPlaced = !avatar;
-  const pushPlain = (key: string, text: string) => {
-    if (!text) return;
-    if (!avatarPlaced) {
-      avatarPlaced = true;
-      const split = text.match(/^(\S+)([\s\S]*)$/u);
-      if (split) {
-        parts.push(<Fragment key={key}><span className="whitespace-nowrap">{avatar}{split[1]}</span>{split[2]}</Fragment>);
-        return;
-      }
-      parts.push(<Fragment key={key}>{avatar}{text}</Fragment>);
-      return;
-    }
-    parts.push(<Fragment key={key}>{text}</Fragment>);
-  };
-  for (const condition of mention.conditions) {
-    if (condition.start > cursor) pushPlain(`gap-${cursor}`, slice(cursor, condition.start));
-    const keySlice = slice(condition.start, condition.valueStart);
-    const valSlice = slice(condition.valueStart, condition.end);
-    if (!avatarPlaced) {
-      avatarPlaced = true;
-      parts.push(<span key={condition.start} className="whitespace-nowrap">
-        {avatar}
-        <span className={SUMMON_CONDITION_CLASS}>
-          <span className={SUMMON_CONDITION_KEY_CLASS}>{keySlice}</span>
-          {valSlice}
-        </span>
-      </span>);
-    } else {
-      parts.push(<span key={condition.start} className={SUMMON_CONDITION_CLASS}>
-        <span className={SUMMON_CONDITION_KEY_CLASS}>{keySlice}</span>
-        {valSlice}
-      </span>);
-    }
-    cursor = condition.end;
-  }
-  pushPlain("tail", slice(cursor, mention.end));
-  if (!avatarPlaced) parts.unshift(<Fragment key="lead-avatar">{avatar}</Fragment>);
-  if (filled.length) parts.push(
-    <span key="jev-filled" className="app-summon-fill"><JevFilledTagSpans tags={filled} fillKey={fillKey} /></span>,
-  );
-  return <>{parts}</>;
+  return <>
+    <WrittenSummon mention={mention} avatar={avatar} />
+    {filled.length > 0 && <span className="app-summon-fill"><JevFilledTagSpans tags={filled} fillKey={fillKey} /></span>}
+  </>;
 }
 
 export function MentionReadChip({

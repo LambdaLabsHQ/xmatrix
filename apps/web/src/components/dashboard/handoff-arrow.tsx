@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { parseHandoffInstanceMentions, parsePresentedRoutingDecision, type AutoLaunchCondition, type AutoLaunchTags, type FaceOf, type SerializedAgentLaunch } from "@xmatrix/protocol";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { jevFilledAnnouncement, jevFilledTagsForHandoff, launchMachineLabel, noteJevReading, type JevFilledTag } from "./jev-filled-tags";
@@ -10,8 +10,8 @@ import {
   MENTION_INVOCATION_STATUS_CLASS,
   MENTION_INVOCATION_STEP_CLASS,
   MentionChipAvatar,
-  SUMMON_CONDITION_CLASS,
-  SUMMON_CONDITION_KEY_CLASS,
+  WrittenSummon,
+  type WrittenSummonText,
 } from "./mention-chip-face";
 import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFace, summonView, type HandoffSide,
   type HandoffView } from "./mention-invocation-state";
@@ -19,35 +19,21 @@ import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFa
 /** One Agent of a handoff, drawn as the mention chip it is, in its own tone.
  *  Fills sit in the label, before the status, the same place a summon puts them. */
 function HandoffEnd({ name, ordinal, labelContent, face, auto, side, filled, fillKey }: {
-  name: string; ordinal?: number; labelContent?: ReactNode; face: FaceOf; auto?: boolean; side: HandoffSide;
+  name: string; ordinal?: number; labelContent?: WrittenSummonText; face: FaceOf; auto?: boolean; side: HandoffSide;
   filled?: readonly JevFilledTag[]; fillKey?: string;
 }) {
   return <span className={MENTION_INVOCATION_CLASS} data-tone={side.tone}>
-    <MentionChipAvatar of={face} />
-    <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{auto ? "auto" : name}{ordinal !== undefined && <>:{ordinal}</>}</>}
+    <span className={MENTION_CHIP_LABEL_CLASS}>
+      <WrittenSummon avatar={<MentionChipAvatar of={face} />} mention={labelContent ?? {
+        text: `@${auto ? "auto" : name}${ordinal !== undefined ? `:${ordinal}` : ""}`, conditions: [],
+      }} />
       {filled && <JevFilledTagSpans tags={filled} fillKey={fillKey} />}
     </span>
     {side.label && <span className={MENTION_INVOCATION_STATUS_CLASS}>
-      <span aria-hidden="true" className="opacity-40">·</span><span className={MENTION_INVOCATION_STEP_CLASS}
+      <span className={MENTION_INVOCATION_STEP_CLASS}
         data-state={side.tone === "active" ? "current" : side.tone === "error" ? "failed" : undefined}>{side.label}</span>
     </span>}
   </span>;
-}
-
-/** The written successor expression with each `key:value` condition highlighted where it sits. */
-function WrittenSuccessorLabel({ text, conditions }: { text: string; conditions: readonly AutoLaunchCondition[] }) {
-  const parts: ReactNode[] = [];
-  let cursor = 0;
-  for (const condition of conditions) {
-    if (condition.start > cursor) parts.push(<Fragment key={`gap-${cursor}`}>{text.slice(cursor, condition.start)}</Fragment>);
-    parts.push(<span key={condition.start} className={SUMMON_CONDITION_CLASS}>
-      <span className={SUMMON_CONDITION_KEY_CLASS}>{text.slice(condition.start, condition.valueStart)}</span>
-      {text.slice(condition.valueStart, condition.end)}
-    </span>);
-    cursor = condition.end;
-  }
-  if (cursor < text.length) parts.push(<Fragment key="tail">{text.slice(cursor)}</Fragment>);
-  return <>{parts}</>;
 }
 
 /** What a handoff's author wrote for its successor, read back from the stored
@@ -58,12 +44,9 @@ export function writtenHandoffSuccessor(mention: string, launch?: SerializedAgen
   const written = parseHandoffInstanceMentions(mention)[0];
   if (!written) return {};
   const text = mention.slice(written.successorStart, written.end);
-  const conditions = written.conditions.map(condition => ({ ...condition,
-    start: condition.start - written.successorStart, end: condition.end - written.successorStart,
-    valueStart: condition.valueStart - written.successorStart }));
   const decision = parsePresentedRoutingDecision(launch?.routingDecision);
   return {
-    label: conditions.length ? <WrittenSuccessorLabel text={text} conditions={conditions} /> : undefined,
+    label: written.conditions.length ? { text, start: written.successorStart, conditions: written.conditions } : undefined,
     filled: launch ? jevFilledTagsForHandoff(written.successorName, decision?.parameters,
       launchMachineLabel(decision, written.tags.machine), written.tags) : undefined,
   };
@@ -75,7 +58,7 @@ export function writtenHandoffSuccessor(mention: string, launch?: SerializedAgen
  *  until xMatrix picks). */
 export function HandoffArrowLabel({ sourceName, sourceOrdinal, sourceFace, successorName, successorLabel, successorFace,
   successorAuto, view, filled, fillKey }: {
-  sourceName: string; sourceOrdinal: number; sourceFace: FaceOf; successorName: string; successorLabel?: ReactNode;
+  sourceName: string; sourceOrdinal: number; sourceFace: FaceOf; successorName: string; successorLabel?: WrittenSummonText;
   successorFace: FaceOf; successorAuto?: boolean; view: HandoffView; filled?: readonly JevFilledTag[]; fillKey?: string;
 }) {
   const auto = successorAuto ?? (successorName.trim().toLowerCase() === "auto");
@@ -140,7 +123,7 @@ export function HandoffCard({ sourceName, sourceOrdinal, successorName, successo
     launchMachineLabel(decision, tags?.machine), tags);
   const announcement = jevFilledAnnouncement(filled);
   const successorLabel = successorText && conditions?.length
-    ? <WrittenSuccessorLabel text={successorText} conditions={conditions} />
+    ? { text: successorText, conditions }
     : undefined;
   useEffect(() => {
     // Only a reader who saw the choice still open gets the arrival. History
