@@ -153,5 +153,15 @@ integration("revocation persists exact stop obligations and settles ledger only 
     assert.equal(await stops.prepare("other"), 1);
     assert.deepEqual((await query(`SELECT reason_code FROM data.registration_stop_intents WHERE run_id='other-second'`)).rows,
       [{ reason_code: "registration_disabled" }]);
+    // A historical terminal Run whose instance and launch rows are both gone cannot
+    // receive a stop intent (instance_id is NOT NULL) and must not deadlock completion.
+    await addRun("orphan-terminal", "other", "stopped");
+    await query(`DELETE FROM data.instances WHERE run_id='orphan-terminal'`);
+    await query(`DELETE FROM data.agent_launches WHERE run_id='orphan-terminal'`);
+    await query(`UPDATE data.runs SET status='stopped' WHERE channel_id='other'`);
+    await query(`UPDATE data.registration_stop_intents SET next_attempt_at=now(), lease_owner=NULL, lease_until=NULL WHERE channel_id='other'`);
+    for (const stop of await stops.claim("other")) await stops.settle({ intent: stop, completed: true });
+    assert.equal(await stops.prepare("other"), 0);
+    assert.equal(await stops.completeChanges("other"), 1, "orphan terminal run without instance/launch must not block ledger completion");
   } finally { await client.query("ROLLBACK"); await client.end(); }
 });
