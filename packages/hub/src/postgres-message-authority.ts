@@ -1373,16 +1373,19 @@ export async function postgresBatchChannelHistoryTails(
     for (let i = decoded.length - 1; i >= 0; i -= 1) {
       const entry = decoded[i]!;
       const bytes = utf8ByteLength(JSON.stringify(entry)) + 256;
-      const isNewestRow = kept.length === 0;
-      if (!isNewestRow && (
-        channelBytes + bytes > BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET
+      const isNewestChannelRow = kept.length === 0;
+      if (
+        (!isNewestChannelRow && channelBytes + bytes > BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET)
         || totalBytes + bytes > BATCH_TAILS_TOTAL_BYTE_BUDGET
-      )) {
+      ) {
         break;
       }
       kept.push(entry);
       channelBytes += bytes;
       totalBytes += bytes;
+    }
+    if (decoded.length > 0 && kept.length === 0) {
+      continue;
     }
     kept.reverse();
     const agentMessageIds = resolved.hasPageEdits === false

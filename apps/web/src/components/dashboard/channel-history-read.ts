@@ -5,7 +5,8 @@ import {
   hasMissingPrivateConnectorResults,
   prefetchChannelPrivateConnectorResults,
 } from "@/lib/private-connector-result";
-import type { ChannelMessage, ChannelSwitchCache } from "@xmatrix/protocol";
+import type { ChannelMessage } from "@xmatrix/protocol";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import {
   earliestPositionCursor, resolveIncrementalCatchUpWatermark,
@@ -14,14 +15,14 @@ import { isMessageBeforePositionCursor } from "./older-history-prefetch";
 import { requireSnapshot, snapshotFields, type HistorySnapshot } from "./channel-history-input";
 import { historyRevisionFloor, type HistoryBook, type HistoryWindow } from "./channel-history-book";
 import { type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
-import { purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
+import { needsMoreOpeningRows, purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
 import type { MobileListFixture } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
 import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
-import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { userErrorMessage } from "../../lib/user-facing-error";
 import { listenForForegroundRefresh } from "./foreground-refresh";
 
@@ -76,7 +77,6 @@ export interface ChannelHistoryReadContext {
   token: string | null | undefined;
   userId: string | null | undefined;
   viewRef: React.RefObject<AppView>;
-  onChannelSwitchEnter?: (channelId: string, cache: ChannelSwitchCache) => void;
   onChannelSwitchMessages?: (channelId: string) => void;
 }
 
@@ -154,17 +154,6 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     const cachedStale = enteringChannel && isCachedHistoryStaleForChannel(cachedHistory, getCatalogChannel?.(channelId));
     const preserveEdits = cachedStale && historyBook.hasLocalChanges(channelId);
     if (enteringChannel) {
-      if (previousEnteredChannelId !== null && ctx.onChannelSwitchEnter) {
-        const cachedWindowReady = Boolean(
-          !cachedStale
-          && cachedHistory?.messages.length
-          && !(cachedHistory.hasOlderMessages && cachedHistory.messages.length < WARMUP_TAIL_HISTORY_LIMIT),
-        );
-        const switchCache: ChannelSwitchCache = cachedWindowReady
-          ? "hit"
-          : (historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)) ? "preload" : "miss");
-        ctx.onChannelSwitchEnter(channelId, switchCache);
-      }
       queueChannelTimelineScroll(channelId);
       if (cachedStale) {
         if (!preserveEdits) historyBook.delete(channelId);
@@ -191,7 +180,10 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     // rows and the loading state; the periodic and foreground reads retry.
     // Why the latest read last failed, until one succeeds.
     let historyFailure: unknown = null;
+    let initialEntryPreloadEligible = enteringChannel;
     async function bridgeLatestHistoryOnline(forceRefresh = false, authoritativeRebuild = false): Promise<boolean> {
+      const consumeEntryPreload = initialEntryPreloadEligible;
+      initialEntryPreloadEligible = false;
       const read = windowRead.signal;
       const focusAnswered = (): boolean => {
         const focusRequest = lastHumanFocusRequestRef.current;
@@ -227,19 +219,28 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // A confirmed watermark can outlive its window (eviction, or a
         // catalog advance on entry). An incremental reply cannot restore
         // the discarded prefix, even when its content revision is current.
-        return !current?.messages.length || (current.hasOlderMessages && current.messages.length < WARMUP_TAIL_HISTORY_LIMIT);
+        return !current?.messages.length || (current.hasOlderMessages && needsMoreOpeningRows(current.messages));
       };
       const isStaleAgainstCatalog = (): boolean => (
         isCachedHistoryStaleForChannel(historyBook.get(channelId), getCatalogChannel?.(channelId))
       );
       const manifestGap = productTailCacheGapRef.current.get(channelId);
       const hasPreload = historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId));
+      const canAdoptIncompletePreload = consumeEntryPreload && !historyBook.hasLocalChanges(channelId);
+      const preloadCompletesMemory = Boolean(
+        hasPreload
+        && canAdoptIncompletePreload
+        && userId
+        && queryClient.getQueryData(
+          xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [channelId]),
+        ) === undefined,
+      );
       const readPlan = decideChannelSwitchRead({
         forceRefresh,
         hasManifestGap: manifestGap !== undefined,
         focusAnswered: focusAnswered(),
         hasPreload,
-        hasPaintedWindow: !isSparseTail() && !isStaleAgainstCatalog() && held().length > 0,
+        hasPaintedWindow: !isSparseTail() && !preloadCompletesMemory && !isStaleAgainstCatalog() && held().length > 0,
         socketWillServe: socketWillServe(),
       });
       if (readPlan === "skip_already_fresh") return true;
@@ -267,7 +268,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // was reading. Consume that same window instead of racing it with a
         // second HTTP read. Only do this for the initial disk snapshot.
         const openingReplica = manifestGap !== undefined && productTailCacheHydratedStampsRef.current.has(channelId);
-        const useOpeningWindow = openingReplica && hasPreload;
+        const useOpeningWindow = hasPreload && (
+          openingReplica || (canAdoptIncompletePreload && (sparseTail || preloadCompletesMemory))
+        );
         const afterSequence = authoritativeRebuild || useOpeningWindow
           ? undefined
           : resolveIncrementalCatchUpWatermark({

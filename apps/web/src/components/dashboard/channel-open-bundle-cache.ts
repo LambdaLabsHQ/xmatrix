@@ -11,7 +11,9 @@ import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey }
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
+  selectFoldAwareHistoryWindow,
   type AgentInvocationQueryPage,
   type BlockEvaluationTraceRecord,
   type ChannelMessage,
@@ -21,6 +23,7 @@ import {
   type PageLink,
   type PageMessageEdit,
 } from "@xmatrix/protocol";
+import { WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import {
   hasMissingPrivateConnectorResults,
@@ -31,6 +34,19 @@ import {
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 
 const BUNDLE_SIDECAR_TTL_MS = 60_000;
+
+/**
+ * Whether an older-history Channel's cached slice still lacks enough visible
+ * blocks after connector/receipt folding and can gain more from `/open`.
+ */
+export function needsMoreOpeningRows(messages: readonly ChannelMessage[]): boolean {
+  if (messages.length < WARMUP_TAIL_HISTORY_LIMIT) return true;
+  if (messages.length >= MAX_FOLD_EXPANDED_HISTORY_LIMIT) return false;
+  return selectFoldAwareHistoryWindow(messages, {
+    targetVisibleBlocks: WARMUP_TAIL_HISTORY_LIMIT,
+    minRawRows: messages.length,
+  }).visibleBlocks < WARMUP_TAIL_HISTORY_LIMIT;
+}
 
 interface CachedBundledLaunches {
   readonly receivedAt: number;

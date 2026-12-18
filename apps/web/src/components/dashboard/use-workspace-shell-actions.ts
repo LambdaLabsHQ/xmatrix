@@ -1818,6 +1818,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     // Focus stamps the incoming history refs before send(), while the route
     // still shows the old screen. Decide whether to push before that stamp.
     const changingChannel = s.selectedChannelIdRef.current !== channelId;
+    if (changingChannel) {
+      s.noteChannelSwitchIntent(channelId);
+    }
     sendHumanChannelFocus({
       channelId,
       socket: s.relaySocketRef.current,
