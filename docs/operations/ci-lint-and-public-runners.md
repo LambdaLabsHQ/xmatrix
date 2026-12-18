@@ -196,12 +196,18 @@ incrementally warms `beta`'s `node-tests` (`turbo-Linux-node`,
 jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
 `turbo-Linux-web-check`, and `turbo-Linux-web-unit`, `web-check-cache-Linux-*`
 for parallel incremental TypeScript checking (persisting fail-closed `.d.ts`
-ABI hashes and resolved declaration dependencies in `tsconfig.tsbuildinfo` via
+ABI hashes, resolved declaration dependencies expanded through verified pure
+re-export `.d.ts` barrels such as `packages/protocol/dist/index.d.ts` per
+imported symbol, and barrel binding hashes in `tsconfig.tsbuildinfo` via
 in-memory `emitDeclarationOnly` with exact `tsc --noEmit` diagnostics parity,
-avoiding TypeScript 5.9's `isolatedModules` transitive cascade when direct
-importers' declarations do not change or reference the edited module),
+avoiding TypeScript 5.9's `isolatedModules` transitive cascade and unrelated
+global-augmentation fallbacks when direct importers' declarations do not change
+or reference the edited module),
 `eslint --cache --cache-strategy content`, and fail-closed watched-file
-`ifc-pass.json` (plus export-gated closed-port reachability) via
+`ifc-pass.json` (with export-symbol-level IFC activation, propagating-only
+`importRoots`/`importRootExports`, non-TS asset filtering, scoped
+`packages/protocol/dist/*.d.ts` tracking, and export-gated closed-port
+reachability) via
 `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
 for pure Web unit tests), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),

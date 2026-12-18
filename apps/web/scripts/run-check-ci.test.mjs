@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildCheckToolInvocations,
+  collectIfcProtocolDtsHashes,
   collectIfcWebSourceHashes,
   computeIfcBaseFingerprint,
   computeIfcInputFingerprint,
@@ -476,4 +477,155 @@ test("evaluateIfcPassCache hits on benign non-watched edits and misses fail-clos
 
   fs.writeFileSync(leafFile, 'import { w } from "./watched";\nexport const l = w + 1;\n');
   assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+
+  // When `importRootExports` narrows a root file to specific propagating exports,
+  // importing an unrelated named export hits scoped cache while importing a root
+  // export or using wildcard/namespace/default imports misses fail-closed.
+  const multiRootFile = path.join(srcDir, "multi-root.ts");
+  fs.writeFileSync(multiRootFile, "export const tainted = 1;\nexport const clean = 2;\n");
+  fs.writeFileSync(leafFile, "export const l = 1;\n");
+  const snapMulti = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  writeIfcPassCache(state, computeIfcInputFingerprint({ repoRoot: root, webDir }), "OK: gate passed", {
+    baseFingerprint: baseFp,
+    allWebHashes: snapMulti.hashes,
+    watchedHashes: {
+      "apps/web/src/components/dashboard/multi-root.ts": snapMulti.hashes["apps/web/src/components/dashboard/multi-root.ts"],
+    },
+    importRoots: ["apps/web/src/components/dashboard/multi-root.ts"],
+    importRootExports: {
+      "apps/web/src/components/dashboard/multi-root.ts": ["tainted"],
+    },
+  });
+  fs.writeFileSync(leafFile, 'import { clean } from "./multi-root";\nexport const l = clean + 1;\n');
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  for (const [label, content] of [
+    ["tainted named export", 'import { tainted } from "./multi-root";\nexport const l = tainted;\n'],
+    ["namespace import", 'import * as mr from "./multi-root";\nexport const l = mr.clean;\n'],
+    ["re-export star", 'export * from "./multi-root";\n'],
+  ]) {
+    fs.writeFileSync(leafFile, content);
+    assert.equal(await evalCurrentIfcCache(warm, ctx), null, `${label} must miss IFC pass cache`);
+  }
+
+  // Scoped protocol `.d.ts` invalidation: editing an unrelated protocol module
+  // hits scoped cache when watched files only import symbols from other modules,
+  // while editing a watched protocol module, adding/removing a `.d.ts`, or
+  // adding IFC/global markers misses fail-closed.
+  const protoDist = path.join(root, "packages", "protocol", "dist");
+  fs.mkdirSync(protoDist, { recursive: true });
+  const protoUsed = path.join(protoDist, "used.d.ts");
+  const protoUnused = path.join(protoDist, "unused.d.ts");
+  const protoIndex = path.join(protoDist, "index.d.ts");
+  fs.writeFileSync(protoUsed, "export type UsedType = string;\n");
+  fs.writeFileSync(protoUnused, "export type UnusedType = number;\n");
+  fs.writeFileSync(protoIndex, 'export * from "./used.js";\nexport * from "./unused.js";\n');
+  fs.writeFileSync(multiRootFile, 'import type { UsedType } from "@xmatrix/protocol";\nexport const u: UsedType = "ok";\n');
+  fs.writeFileSync(leafFile, "export const l = 1;\n");
+
+  const snapProtoWeb = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  const snapProtoDts = collectIfcProtocolDtsHashes({ repoRoot: root });
+  writeIfcPassCache(state, computeIfcInputFingerprint({ repoRoot: root, webDir }), "OK: gate passed", {
+    baseFingerprint: baseFp,
+    protocolDtsHashes: snapProtoDts.hashes,
+    allWebHashes: snapProtoWeb.hashes,
+    watchedHashes: {
+      "apps/web/src/components/dashboard/multi-root.ts": snapProtoWeb.hashes["apps/web/src/components/dashboard/multi-root.ts"],
+    },
+    importRoots: ["apps/web/src/components/dashboard/multi-root.ts"],
+    watchedProtocolDts: {
+      files: ["packages/protocol/dist/used.d.ts"],
+      bindingHash: (await import("node:crypto")).createHash("sha256").update("UsedType=packages/protocol/dist/used.d.ts").digest("hex"),
+    },
+  });
+
+  // Unrelated protocol `.d.ts` edit hits scoped cache.
+  fs.writeFileSync(protoUnused, "export type UnusedType = number | null;\n");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  // IFC/global marker added to unrelated protocol `.d.ts` misses fail-closed.
+  fs.writeFileSync(protoUnused, "export type UnusedType = HistorySnapshot;\n");
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+  fs.writeFileSync(protoUnused, "export type UnusedType = number;\n");
+
+  // Watched protocol `.d.ts` edit misses fail-closed.
+  fs.writeFileSync(protoUsed, "export type UsedType = string | number;\n");
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+  fs.writeFileSync(protoUsed, "export type UsedType = string;\n");
+
+  // Adding a new protocol `.d.ts` misses fail-closed.
+  const protoExtra = path.join(protoDist, "extra.d.ts");
+  fs.writeFileSync(protoExtra, "export type Extra = boolean;\n");
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+  fs.rmSync(protoExtra);
+});
+
+test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol without triggering unrelated global fallbacks", async (t) => {
+  const { root, webDir, srcDir, tsBuildInfoPath } = makeTsFixtureRepo(t, { isolatedModules: true });
+  const protoDist = path.join(root, "packages", "protocol", "dist");
+  fs.mkdirSync(protoDist, { recursive: true });
+  fs.writeFileSync(
+    path.join(webDir, "tsconfig.json"),
+    `${JSON.stringify({
+      extends: "../../tsconfig.base.json",
+      compilerOptions: {
+        noEmit: true,
+        incremental: true,
+        paths: { "@xmatrix/protocol": ["../../packages/protocol/dist/index.d.ts"] },
+      },
+      include: ["src/**/*.ts"],
+    }, null, 2)}\n`,
+  );
+
+  const aDts = path.join(protoDist, "a.d.ts");
+  const bDts = path.join(protoDist, "b.d.ts");
+  const indexDts = path.join(protoDist, "index.d.ts");
+  fs.writeFileSync(aDts, "export interface Alpha { a: string }\n");
+  fs.writeFileSync(bDts, "export interface Beta { b: number }\n");
+  fs.writeFileSync(indexDts, 'export * from "./a.js";\nexport * from "./b.js";\n');
+
+  const bridgePath = path.join(srcDir, "bridge.ts");
+  const useAPath = path.join(srcDir, "use-a.ts");
+  const useBPath = path.join(srcDir, "use-b.ts");
+  const useStarPath = path.join(srcDir, "use-star.ts");
+  fs.writeFileSync(
+    bridgePath,
+    'import type { Alpha } from "@xmatrix/protocol";\ndeclare global { interface Window { __alpha?: Alpha } }\nexport function readAlpha(): Alpha | undefined { return window.__alpha; }\n',
+  );
+  fs.writeFileSync(useAPath, 'import type { Alpha } from "@xmatrix/protocol";\nexport const aVal: Alpha = { a: "ok" };\n');
+  fs.writeFileSync(useBPath, 'import type { Beta } from "@xmatrix/protocol";\nexport const bVal: Beta = { b: 1 };\n');
+  fs.writeFileSync(useStarPath, 'import type * as Proto from "@xmatrix/protocol";\nexport const starVal: Proto.Alpha = { a: "ok" };\n');
+
+  let res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "full");
+
+  // 1. Changing b.d.ts must NOT trigger abi-global on bridge.ts or re-check use-a.ts;
+  //    only use-b.ts and namespace-importing use-star.ts should be checked.
+  fs.writeFileSync(bDts, "export interface Beta { b: number; extra?: string }\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "incremental", "unrelated barrel leaf edit must not fall back to full");
+  assert.equal(res.stats.checkedCount, 2, "must check only use-b.ts and opaque use-star.ts");
+
+  // 2. Breaking Beta in b.d.ts must still report TS2322 on use-b.ts.
+  fs.writeFileSync(bDts, "export interface Beta { b: string }\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /use-b\.ts.*TS2322/u);
+  fs.writeFileSync(bDts, "export interface Beta { b: number; extra?: string }\n");
+
+  // 3. Removing Beta from index.d.ts must re-check use-b.ts and report TS2305.
+  fs.writeFileSync(indexDts, 'export * from "./a.js";\n');
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /use-b\.ts.*TS2305/u);
+  fs.writeFileSync(indexDts, 'export * from "./a.js";\nexport * from "./b.js";\n');
+
+  // 4. Changing a.d.ts (which global-augmenting bridge.ts actually imports) MUST fail closed to full check.
+  fs.writeFileSync(aDts, "export interface Alpha { a: string; v?: number }\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "full");
+  assert.equal(res.stats.fullReason, "abi-global:src/bridge.ts");
 });

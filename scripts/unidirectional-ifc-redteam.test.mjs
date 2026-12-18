@@ -3108,3 +3108,78 @@ test("Structural AST gates reject DO transient tombstone rollback, unguarded ope
   ]);
   assert.deepEqual(good, [], `expected clean boundaries to pass with 0 violations, got ${JSON.stringify(good, null, 2)}`);
 });
+
+test("large-program demand-driven IFC isolates export-level propagation, ignores non-TS assets, and excludes leaf consumers from importRoots", () => {
+  const files = new Map();
+  for (let i = 0; i < 22; i += 1) {
+    files.set(`filler-${i}.ts`, `export const filler${i} = ${i};\n`);
+  }
+  files.set("seed.ts", `
+    export interface ReadOnlyProjection { readonly __ifcLevel: "L1"; readonly text: string; }
+    export declare function getProj(): ReadOnlyProjection;
+    export function cleanHelper(): string { return "ok"; }
+  `);
+  files.set("clean-importer.ts", `
+    import { cleanHelper } from "./seed";
+    export function formatLabel(): string { return cleanHelper(); }
+  `);
+  files.set("leaf-consumer.ts", `
+    import { getProj } from "./seed";
+    export function renderPreview(): void {
+      const p = getProj();
+      void p.text.length;
+    }
+    export function benignUtil(): number { return 42; }
+  `);
+  files.set("tainted-return.ts", `
+    import { getProj } from "./seed";
+    export function previewLength(): number {
+      const p = getProj();
+      return p.text.length;
+    }
+    export function unrelatedHelper(): number { return 7; }
+  `);
+  files.set("asset-importer.ts", `
+    import "./styles.css";
+    import guide from "./guide.md?raw";
+    export const text = guide;
+  `);
+  files.set("bad-consumer.ts", `
+    import { getProj } from "./seed";
+    declare function writeBody(s: string): void;
+    export function leak() { writeBody(getProj().text); }
+  `);
+
+  const depsCollector = new Set();
+  const importRootsCollector = new Set();
+  const importRootExportsCollector = new Map();
+  const { ifcViolations } = analyzeInMemoryTs(files, {
+    checkPurity: false,
+    depsCollector,
+    importRootsCollector,
+    importRootExportsCollector,
+  });
+
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "bad-consumer.ts"),
+    `expected violation in bad-consumer.ts, got ${JSON.stringify(ifcViolations)}`,
+  );
+
+  const rootBasenames = new Set([...importRootsCollector].map((f) => path.basename(f)));
+  const watchedBasenames = new Set([...depsCollector].map((f) => path.basename(f)));
+  assert.ok(rootBasenames.has("seed.ts"), "seed.ts exports downstream types and must be in importRoots");
+  assert.equal(rootBasenames.has("leaf-consumer.ts"), false, "non-propagating leaf consumer must not pollute importRoots");
+  assert.ok(rootBasenames.has("tainted-return.ts"), "tainted-return export must be recorded in importRoots");
+  assert.equal(rootBasenames.has("clean-importer.ts"), false, "importer of clean export only must not enter importRoots");
+  assert.equal(watchedBasenames.has("clean-importer.ts"), false, "importer of clean export only must not be activated");
+  assert.equal(rootBasenames.has("asset-importer.ts"), false, "non-TS asset imports must not seed importRoots");
+  assert.equal(watchedBasenames.has("asset-importer.ts"), false, "non-TS asset imports must not seed watchedFiles");
+  const seedExports = importRootExportsCollector.get(path.resolve("/virtual", "seed.ts"));
+  assert.ok(seedExports instanceof Set && seedExports.has("getProj") && !seedExports.has("cleanHelper"));
+  const taintedReturnExports = importRootExportsCollector.get(path.resolve("/virtual", "tainted-return.ts"));
+  assert.ok(
+    taintedReturnExports instanceof Set
+    && taintedReturnExports.has("previewLength")
+    && !taintedReturnExports.has("unrelatedHelper"),
+  );
+});
