@@ -4,9 +4,9 @@ const { markdownToPageDoc } = require("@xmatrix/protocol/page-document");
 const {
   computeRecentDiffHunks,
   resolveRecentDiffBaselineRevision,
-  shouldOpenPageInRecentChanges,
   stepRecentDiffIndex,
 } = require("./page-recent-changes-model.ts");
+const { shouldOpenPageInRecentChanges } = require("./page-open-source.ts");
 
 test("shouldOpenPageInRecentChanges opens inline diff only from Recent with revision history", () => {
   assert.equal(shouldOpenPageInRecentChanges("recent", 2), true);

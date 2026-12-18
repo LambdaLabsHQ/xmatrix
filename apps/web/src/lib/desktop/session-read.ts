@@ -27,7 +27,11 @@ function documentSessionRead() {
     },
     take(force = false) {
       consumed = true;
-      const first = pending;
+      const inlined = typeof window !== "undefined"
+        ? Reflect.get(window, "__xmatrixNativeSessionRead") as Promise<Response> | undefined
+        : undefined;
+      if (typeof window !== "undefined") Reflect.deleteProperty(window, "__xmatrixNativeSessionRead");
+      const first = pending ?? inlined;
       pending = undefined;
       return (!force && first) || read(force);
     },
