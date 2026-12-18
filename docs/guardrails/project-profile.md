@@ -154,10 +154,9 @@ Page links open with an ordinary click or tap while the document is editable,
 including bare URLs and Markdown labels. Drag selection and address editing
 remain available. See [live documents](../design/pages-live-document.md#42-surface).
 
-Agent Runs cannot configure the installation DaemonHost through setup commands,
-matching the existing host-start and Profile-registry boundary. Installer
-binary-only mode verifies and installs the published binary without shell,
-login or daemon setup. See [local connection Profiles](../operations/local-connection-profiles.md).
+Agent Runs cannot configure or start the installation daemon through setup commands.
+Installer binary-only mode verifies and installs the published binary without shell,
+login or daemon setup.
 
 Provider capability catalogs are derived from native model/effort/parameter
 and command observations. Claude has no static model or effort fallback;

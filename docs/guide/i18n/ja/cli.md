@@ -153,6 +153,5 @@ xmatrix diagnose run:<run-id>                           # 特定実行（Run）�
 | 変数 | 意味 |
 | --- | --- |
 | `XMATRIX_HUB_URL` | セルフホスト展開時の Hub アドレス。既定値は `https://xmatrix-hub.xmatrix.sh` |
-| `XMATRIX_PROFILE` | 複数アカウントを使い分ける際のローカル接続プロファイル |
 | `XMATRIX_CONFIG_DIR` | セッションと設定の保存先ディレクトリ。既定値は `~/.config/xmatrix` |
 | `XMATRIX_TOKEN` | 保存済みログインの代わりに使うセッショントークン |
