@@ -50,7 +50,7 @@ impl ExecutionOutbox {
             return None;
         }
         Some(Self {
-            root: config::profile_state_dir().join("execution-outbox"),
+            root: config::config_dir().join("execution-outbox"),
             scope: ExecutionScope {
                 hub_origin: hub.origin().ascii_serialization(),
                 channel_id: value("XMATRIX_AUTO_JOIN_CHANNEL_ID")?,

@@ -274,7 +274,7 @@ async fn cmd_external_inner(
         let bg_relay = relay.clone();
         let bg_channel_id = auto_join_channel_id.clone();
         let bg_error = parallel_register_error.clone();
-        parallel_register_handle = Some(config::spawn_profile_task(async move {
+        parallel_register_handle = Some(config::spawn_daemon_task(async move {
             if let Err(err) = complete_relay_registration_and_join(
                 &bg_relay,
                 bg_channel_id.as_deref(),
@@ -806,7 +806,7 @@ async fn recorded_auth_socket() -> Option<tokio::net::UnixStream> {
     if config::agent_cli_hub().is_some() {
         return None;
     }
-    let record = match xmatrix_cli_core::daemon_record::read_record_for_active_profile() {
+    let record = match xmatrix_cli_core::daemon_record::read_record() {
         Ok(record) => record?,
         Err(error) => {
             eprintln!("⚠ daemon record unusable, using the TCP auth broker: {error}");

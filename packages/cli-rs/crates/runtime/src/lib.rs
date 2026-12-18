@@ -69,12 +69,12 @@ mod runtime_daemon_codex_voice;
 mod runtime_daemon_harness_inventory;
 mod runtime_daemon_harness_login;
 mod runtime_daemon_harness_policy;
-mod runtime_daemon_host;
+mod runtime_daemon_control;
 mod runtime_daemon_idle_sleep;
 mod runtime_daemon_lease_retry;
 mod runtime_machine_network;
-use runtime_daemon_host::{
-    DaemonHostControlServer, DaemonHostProfileCommand, ProfileManager, ProfileRuntimeLifecycleState,
+use runtime_daemon_control::{
+    DaemonControlServer, DaemonLifecycleState, DaemonRestartCommand, DaemonStateTracker,
 };
 use runtime_daemon_lease_retry::{
     DaemonAdmissionOutcome, classify_socket_command_admission,

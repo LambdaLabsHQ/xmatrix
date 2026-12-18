@@ -315,42 +315,35 @@ mod channel_history_cache_tests {
     }
 
     #[tokio::test]
-    async fn blocking_cache_operations_keep_the_admitted_profile_root() {
+    async fn blocking_cache_operations_keep_the_configured_state_root() {
         let _guard = super::test_process_env_lock();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let config_dir = std::env::temp_dir().join(format!(
-            "xmatrix-history-profile-root-{}",
+            "xmatrix-history-state-root-{}",
             uuid::Uuid::new_v4()
         ));
+        let scoped_root = config_dir.join("scoped");
         unsafe {
             std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
         }
-        let store = xmatrix_cli_core::profile::ProfileStore::new(
-            xmatrix_cli_core::profile::InstallationRoot::new(config_dir.clone()),
-        );
-        let initial = store.load_or_bootstrap().expect("profile registry");
-        let registry = store
-            .create(initial.revision, "isolated", "https://example.com", true)
-            .expect("isolated profile");
-        let context = store
-            .context_for_selector(&registry, "isolated", false)
-            .expect("profile context");
-        let expected_root = context.state_root.as_path().to_path_buf();
         let hub = spawn_stub_hub().await;
         hub.total_messages.store(10, Ordering::SeqCst);
         let channel = uuid::Uuid::new_v4().to_string();
-        let results = xmatrix_cli_core::config::scope_profile_context(context, async {
-            let cold = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("cold profile read");
-            let warm = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("warm profile read");
-            (served_message_count(&cold), served_message_count(&warm))
-        })
-        .await;
+        let results =
+            xmatrix_cli_core::config::scope_config_dir_for_test(scoped_root.clone(), async {
+                let cold =
+                    serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
+                        .await
+                        .expect("cold cache read");
+                let warm =
+                    serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
+                        .await
+                        .expect("warm cache read");
+                (served_message_count(&cold), served_message_count(&warm))
+            })
+            .await;
         let relative = std::path::Path::new("history-cache").join(format!("{channel}.json"));
-        let isolated_cache_exists = expected_root.join(&relative).is_file();
+        let isolated_cache_exists = scoped_root.join(&relative).is_file();
         let fallback_cache_exists = config_dir.join(&relative).exists();
         unsafe {
             std::env::remove_var("XMATRIX_CONFIG_DIR");

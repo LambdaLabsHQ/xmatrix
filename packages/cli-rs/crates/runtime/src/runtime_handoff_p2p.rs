@@ -151,13 +151,13 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn inherited_handoff_dir(session_key: &str) -> PathBuf {
-    config::profile_state_dir()
+    config::config_dir()
         .join("handoff-inherited")
         .join(crate::resume_session_digest(session_key))
 }
 
 fn outgoing_transfers_dir() -> PathBuf {
-    config::profile_state_dir().join("handoff-transfers")
+    config::config_dir().join("handoff-transfers")
 }
 
 /// Load a session's locally saved inherited handoff state (if this session came

@@ -1,11 +1,9 @@
 use super::*;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::process::CommandExt;
-use xmatrix_cli_core::profile::{InstallationRoot, ProfileContext, ProfileId, ProfileStateKind};
 
 struct Fixture {
     root: PathBuf,
-    profile: ProfileContext,
     registry: DaemonRunRegistry,
     old_pid: u32,
     candidate_pid: u32,
@@ -16,15 +14,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("xmatrix-handoff-{}", uuid::Uuid::new_v4()));
-        let id = ProfileId::new();
-        let profile = ProfileContext {
-            state_root: InstallationRoot::new(root.clone()).profile_state_root(&id),
-            id,
-            name: "handoff-test".into(),
-            hub_origin: "https://example.invalid".into(),
-            registry_revision: 1,
-            state_kind: ProfileStateKind::Isolated,
-        };
+        std::fs::create_dir_all(&root).unwrap();
         let spawn = || {
             std::process::Command::new("powershell.exe")
                 .args([
@@ -85,7 +75,6 @@ impl Fixture {
         persist_daemon_run_status_marker_unlocked(&status_path, &marker(candidate_pid, None));
         Self {
             root,
-            profile,
             registry: Arc::new(AsyncMutex::new(HashMap::from([(
                 "run:handoff".into(),
                 managed,
@@ -159,7 +148,7 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
     // Repeated native startup/teardown exposed the original single-sweep flake.
     for _ in 0..50 {
         let fixture = Fixture::new();
-        config::scope_profile_context(fixture.profile.clone(), async {
+        config::scope_config_dir_for_test(fixture.root.clone(), async {
             {
                 let mut guard = fixture.registry.lock().await;
                 let run = guard.get_mut("run:handoff").unwrap();
@@ -262,7 +251,7 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
 #[tokio::test]
 async fn handoff_readiness_and_timeout_keep_the_old_process_until_proven_ready() {
     let fixture = Fixture::new();
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         assert!(
             collect_finished_daemon_children(&fixture.registry)
                 .await
@@ -309,7 +298,7 @@ async fn handoff_readiness_and_timeout_keep_the_old_process_until_proven_ready()
 #[tokio::test]
 async fn handoff_ready_candidate_commits_and_stops_only_the_old_tree() {
     let fixture = Fixture::new();
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         persist_daemon_run_status_marker_unlocked(
             &fixture.status_path,
             &marker(fixture.candidate_pid, Some(unix_millis_now())),
@@ -331,7 +320,7 @@ async fn handoff_ready_candidate_commits_and_stops_only_the_old_tree() {
 #[tokio::test]
 async fn handoff_daemon_restart_restores_original_after_candidate_failure() {
     let fixture = Fixture::new();
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         let persisted = {
             let mut guard = fixture.registry.lock().await;
             let run = guard.get_mut("run:handoff").unwrap();
@@ -373,7 +362,7 @@ async fn handoff_daemon_restart_restores_original_after_candidate_failure() {
 #[tokio::test]
 async fn handoff_stop_fences_other_executions_and_terminates_both_trees() {
     let fixture = Fixture::new();
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         // stop_daemon_child uses the registry's canonical Run key.
         let run = fixture.registry.lock().await.remove("run:handoff").unwrap();
         fixture

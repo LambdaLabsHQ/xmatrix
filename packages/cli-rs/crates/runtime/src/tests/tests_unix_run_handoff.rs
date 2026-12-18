@@ -1,12 +1,10 @@
 use super::*;
-use xmatrix_cli_core::profile::{InstallationRoot, ProfileContext, ProfileId, ProfileStateKind};
 
 const TEST_RUN_ID: &str = "run:unix-handoff";
 const TEST_EXECUTION_KEY: &str = "execution:unix-handoff";
 
 struct UnixHandoffFixture {
     root: PathBuf,
-    profile: ProfileContext,
     registry: DaemonRunRegistry,
     old_pid: u32,
     candidate_pid: u32,
@@ -43,15 +41,7 @@ impl UnixHandoffFixture {
     fn new() -> Self {
         let root =
             std::env::temp_dir().join(format!("xmatrix-unix-handoff-{}", uuid::Uuid::new_v4()));
-        let id = ProfileId::new();
-        let profile = ProfileContext {
-            state_root: InstallationRoot::new(root.clone()).profile_state_root(&id),
-            id,
-            name: "unix-handoff-test".into(),
-            hub_origin: "https://example.invalid".into(),
-            registry_revision: 1,
-            state_kind: ProfileStateKind::Isolated,
-        };
+        std::fs::create_dir_all(&root).unwrap();
         let processes = [spawn_sleep_process(), spawn_sleep_process()];
         let cleanup = processes
             .iter()
@@ -83,7 +73,6 @@ impl UnixHandoffFixture {
         );
         Self {
             root,
-            profile,
             registry: Arc::new(AsyncMutex::new(HashMap::from([(
                 TEST_RUN_ID.into(),
                 managed,
@@ -143,9 +132,9 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let fixture = UnixHandoffFixture::new();
-    let profile = fixture.profile.clone();
+    let state_root = fixture.root.clone();
     let candidate_pid = fixture.candidate_pid;
-    config::scope_profile_context(profile, async {
+    config::scope_config_dir_for_test(state_root, async {
         fixture.rebind_to(candidate_pid).await;
         body(fixture).await;
     })
@@ -377,7 +366,7 @@ async fn unix_handoff_commit_leaves_session_isolated_replacement_alive() {
     let candidate_pid = candidate_proc.id();
     tree_cleanup.push(process_tree::track_detached_std_child(&candidate_proc));
 
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         let status_path = fixture.root.join("session-isolation.status.json");
         let registry = single_run_handoff_registry(
             "run:session-isolation",
@@ -470,7 +459,7 @@ async fn unix_handoff_commit_sweeps_orphaned_descendants_after_rehydrated_wrappe
         process_tree::track_detached_std_child(&candidate_proc),
     ];
 
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         let status_path = fixture.root.join("rehydrated-commit.status.json");
         // Rehydrated row after a daemon restart: no Child or ProcessTreeGuard handle.
         let managed = daemon_run_child_from_persisted(
@@ -536,7 +525,7 @@ async fn unix_handoff_rollback_sweeps_orphaned_descendants_after_candidate_exits
     let candidate_pid = candidate_leader.id();
     let mut candidate_cleanup = process_tree::track_detached_std_child(&candidate_leader);
 
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         fixture.rebind_to(candidate_pid).await;
         // Candidate dies after spawning a child in its session.
         assert_eq!(
@@ -646,7 +635,7 @@ async fn unix_handoff_commit_preserves_replacement_spawned_inside_old_wrapper_tr
     assert!(crate::process_tree::process_alive(old_agent_pid));
     assert!(crate::process_tree::process_alive(candidate_pid));
 
-    config::scope_profile_context(fixture.profile.clone(), async {
+    config::scope_config_dir_for_test(fixture.root.clone(), async {
         let status_path = fixture.root.join("nested-handoff.status.json");
         let registry = single_run_handoff_registry(
             "run:nested-handoff",

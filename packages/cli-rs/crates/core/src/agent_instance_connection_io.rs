@@ -1362,7 +1362,7 @@ fn instance_resume_path(key: &str) -> PathBuf {
         digest ^= u64::from(*byte);
         digest = digest.wrapping_mul(0x100000001b3);
     }
-    config::profile_state_dir()
+    config::config_dir()
         .join("instance-resume")
         .join(format!("{digest:016x}.instance"))
 }

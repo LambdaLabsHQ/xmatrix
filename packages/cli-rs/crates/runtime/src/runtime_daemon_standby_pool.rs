@@ -861,9 +861,6 @@ fn build_warm_standby_command(
         .env("XMATRIX_AGENT_NAME_OVERRIDE", agent_name)
         .env("XMATRIX_AGENT_NAME", agent_name)
         .env("XMATRIX_SPAWN_RUNTIME", runtime);
-    if let Some(profile_id) = config::active_profile_context().map(|profile| profile.id) {
-        command.env("XMATRIX_RUN_PROFILE_ID", profile_id.as_str());
-    }
     apply_spawn_local_and_backend_env(
         &mut command,
         runtime,

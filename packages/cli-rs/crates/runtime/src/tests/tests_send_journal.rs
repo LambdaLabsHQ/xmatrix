@@ -29,7 +29,6 @@ impl Drop for Fixture {
 
 fn scope() -> SendScope {
     SendScope {
-        profile_id: Some("profile".into()),
         hub_origin: "https://hub.test".into(),
         channel_id: "channel".into(),
         message_id: "message".into(),
@@ -109,10 +108,9 @@ fn changed_content_or_identity_cannot_replace_the_original_operation() {
     drop(fixture.prepare("first").unwrap());
     let before = fs::read(fixture.record_path()).unwrap();
     assert!(fixture.prepare("different").is_err());
-    for field in ["profile", "agent", "instance", "run", "execution"] {
+    for field in ["agent", "instance", "run", "execution"] {
         let mut changed = scope();
         match field {
-            "profile" => changed.profile_id = Some("other".into()),
             "agent" => changed.agent_id = "other".into(),
             "instance" => changed.instance_id = "other".into(),
             "run" => changed.run_id = "other".into(),

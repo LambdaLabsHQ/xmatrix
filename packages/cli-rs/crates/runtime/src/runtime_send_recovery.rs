@@ -67,7 +67,7 @@ pub(super) async fn recover_with_policy(
     )
     .await?;
     let scope = authorization.scope.clone();
-    let root = config::profile_state_dir().join("send-operations-v1");
+    let root = config::config_dir().join("send-operations-v1");
     let lease_scope = scope.clone();
     let lease = tokio::task::spawn_blocking(move || SendLease::open(&root, &lease_scope))
         .await

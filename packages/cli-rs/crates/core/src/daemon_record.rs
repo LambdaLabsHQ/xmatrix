@@ -3,7 +3,7 @@
 //! The daemon rebinds ephemeral ports on every start, so "where is the daemon"
 //! is a fact that changes and must be recorded. Today it is recorded three
 //! times — `daemon-auth-broker.json`, `daemon-request-broker.json` and
-//! `daemon-host/control.json` — with three shapes and readers scattered across
+//! `daemon-control.json` — with three shapes and readers scattered across
 //! both crates. Nothing says which to believe when they disagree, and a Run
 //! that could not mint a token for hours traced back to two copies of the same
 //! logic where only one was wrong.
@@ -32,10 +32,6 @@ pub struct DaemonRecord {
     pub pid: u32,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub generation: Option<String>,
-    /// Present when the daemon runs under an explicit Profile. A record for
-    /// another Profile locates another daemon and must not be adopted.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub profile_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub auth_broker_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -104,7 +100,7 @@ pub(crate) fn record_path() -> Result<PathBuf> {
 
 /// Read the record. `Ok(None)` means no daemon has written one; every other
 /// failure is returned rather than folded into "absent".
-pub(crate) fn read_record() -> Result<Option<DaemonRecord>> {
+pub fn read_record() -> Result<Option<DaemonRecord>> {
     let path = record_path()?;
     let Some(metadata) = crate::fs::metadata_if_exists(&path).map_err(CliError::Io)? else {
         return Ok(None);
@@ -139,22 +135,6 @@ pub(crate) fn read_record() -> Result<Option<DaemonRecord>> {
     Ok(Some(record))
 }
 
-/// Read the record for the Profile this process runs under, reporting why a
-/// record was rejected instead of returning nothing.
-pub fn read_record_for_active_profile() -> Result<Option<DaemonRecord>> {
-    let Some(record) = read_record()? else {
-        return Ok(None);
-    };
-    let active = config::active_profile_context().map(|profile| profile.id.as_str().to_string());
-    if record.profile_id != active {
-        return Err(CliError::Launch(format!(
-            "Daemon record belongs to Profile {:?} but this process runs under {:?}",
-            record.profile_id, active,
-        )));
-    }
-    Ok(Some(record))
-}
-
 pub(crate) fn write_record(record: &DaemonRecord) -> Result<()> {
     let path = record_path()?;
     if let Some(parent) = path.parent() {
@@ -181,7 +161,6 @@ pub fn update_record(apply: impl FnOnce(&mut DaemonRecord)) -> Result<DaemonReco
     let mut record = read_record().unwrap_or(None).unwrap_or_default();
     record.schema_version = DAEMON_RECORD_SCHEMA_VERSION;
     record.pid = std::process::id();
-    record.profile_id = config::active_profile_context().map(|p| p.id.as_str().to_string());
     apply(&mut record);
     record.updated_at = config::unix_now_secs().to_string();
     write_record(&record)?;
@@ -212,7 +191,6 @@ mod tests {
             schema_version: DAEMON_RECORD_SCHEMA_VERSION,
             pid: 4242,
             generation: Some("gen-1".into()),
-            profile_id: Some("profile:one".into()),
             auth_broker_url: Some("http://127.0.0.1:54178".into()),
             request_broker_url: Some("http://127.0.0.1:54179".into()),
             host_control_url: Some("http://127.0.0.1:54165".into()),

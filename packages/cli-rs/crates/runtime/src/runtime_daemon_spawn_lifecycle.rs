@@ -1198,7 +1198,7 @@ async fn record_daemon_spawn_result(
                     .values()
                     .filter_map(|child| child.cwd.clone())
                     .collect();
-                config::spawn_profile_task(async move {
+                config::spawn_daemon_task(async move {
                     let outcome = run_worktree::gc_run_worktrees(live_cwds).await;
                     run_worktree::log_gc_outcome(&outcome);
                 });
@@ -2320,8 +2320,6 @@ fn clear_spawn_inherited_env(command: &mut std::process::Command) {
         "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
         "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
         "XMATRIX_RUN_ID",
-        "XMATRIX_PROFILE",
-        "XMATRIX_RUN_PROFILE_ID",
         run_worktree::RUN_WORKTREE_BASE_REF_ENV,
         run_worktree::SPAWN_WORKSPACE_MACHINE_ID_ENV,
         run_worktree::SPAWN_WORKSPACE_CWD_ENV,
@@ -2536,8 +2534,6 @@ async fn spawn_headless_agent(
             (Some(binding), Some(_claim), Some(files)) => Some(PersistedDaemonRun {
                 handoff: None,
                 pid: 0,
-                profile_id: config::active_profile_context()
-                    .map(|profile| profile.id.as_str().to_string()),
                 cwd: Some(PathBuf::from(&workspace.canonical_cwd)),
                 run_id: run_id.map(str::to_string),
                 execution_key: execution_key.map(str::to_string),
@@ -2608,9 +2604,7 @@ async fn spawn_headless_agent(
             command.env(key, path);
         }
     }
-    let active_profile_id = config::active_profile_context().map(|profile| profile.id);
     for (key, value) in [
-        ("XMATRIX_RUN_PROFILE_ID", active_profile_id.as_ref().map(|id| id.as_str())),
         ("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", identity_id),
         ("XMATRIX_AGENT_ID", identity_id),
         ("XMATRIX_AGENT_INSTANCE_ID", instance_id),

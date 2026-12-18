@@ -921,7 +921,7 @@ fn print_windows_continuity_doctor() {
     }
     println!(
         "  unconfirmed command results: {}",
-        DaemonCommandResults::new(config::profile_state_dir().join("daemon-command-results"))
+        DaemonCommandResults::new(config::config_dir().join("daemon-command-results"))
             .all_unconfirmed()
             .len()
     );

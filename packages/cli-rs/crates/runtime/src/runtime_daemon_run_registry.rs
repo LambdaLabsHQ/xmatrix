@@ -1303,7 +1303,7 @@ fn spawn_daemon_run_report_maintenance(
     if !try_begin_daemon_run_report_maintenance(&active) {
         return;
     }
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         let _active_guard = DaemonRunReportMaintenanceGuard(active);
         report_orphaned_terminal_daemon_runs(&registry, &relay).await;
         report_daemon_run_snapshot(
@@ -1324,7 +1324,7 @@ fn spawn_daemon_pool_sweep(registry: DaemonRunRegistry, active: Arc<AtomicBool>)
     if !try_begin_daemon_run_report_maintenance(&active) {
         return;
     }
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         let _active_guard = DaemonRunReportMaintenanceGuard(active);
         let live_cwds: HashSet<PathBuf> = registry
             .lock()
@@ -1796,7 +1796,7 @@ fn spawn_daemon_child_monitor(
     auth_broker: Option<DaemonAuthBroker>,
     request_broker: Option<DaemonRequestBroker>,
 ) -> tokio::task::JoinHandle<()> {
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         let mut progress = DaemonRunProgressReporter::default();
         let mut maintenance_at = Instant::now();

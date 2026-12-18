@@ -88,7 +88,6 @@ mod tests {
     #[test]
     fn unicode_and_attachment_submission_matches_the_shared_golden_vector() {
         let scope = SendScope {
-            profile_id: None,
             hub_origin: "https://hub.test".into(),
             channel_id: "channel:1".into(),
             message_id: "message:1".into(),

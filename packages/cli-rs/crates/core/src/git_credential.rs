@@ -332,7 +332,7 @@ async fn request_repository_token_from(
         "POST {GIT_CREDENTIAL_PATH} HTTP/1.1\r\nhost: {address}\r\n{GIT_CREDENTIAL_CAPABILITY_HEADER}: {capability}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
-    let Some(response) = crate::daemon_host::send_loopback_http(
+    let Some(response) = crate::daemon_control::send_loopback_http(
         address,
         request.as_bytes(),
         b"",
@@ -345,7 +345,7 @@ async fn request_repository_token_from(
     };
 
     let response = String::from_utf8_lossy(&response);
-    let status = crate::daemon_host::http_response_status(&response)
+    let status = crate::daemon_control::http_response_status(&response)
         .ok_or_else(|| CliError::Auth("Malformed local daemon credential response".into()))?;
     if !(200..300).contains(&status) {
         return Ok(None);

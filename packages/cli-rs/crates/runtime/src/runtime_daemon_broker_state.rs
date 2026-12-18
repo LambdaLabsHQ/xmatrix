@@ -1,24 +1,6 @@
 // Where owner clients find the local daemon broker and its owner capability.
 fn daemon_request_broker_state_path() -> PathBuf {
-    config::profile_state_dir().join("daemon-request-broker.json")
-}
-
-fn require_request_file_profile(persisted_profile_id: Option<&str>) -> error::Result<()> {
-    let Some(profile) = config::active_profile_context() else {
-        return Ok(());
-    };
-    if persisted_profile_id == Some(profile.id.as_str()) {
-        return Ok(());
-    }
-    if persisted_profile_id.is_none()
-        && profile.state_kind == xmatrix_cli_core::profile::ProfileStateKind::LegacyRoot
-    {
-        return Ok(());
-    }
-    Err(CliError::Launch(format!(
-        "daemon request state belongs to a different local profile than {}",
-        profile.id
-    )))
+    config::config_dir().join("daemon-request-broker.json")
 }
 
 fn persist_daemon_request_broker_state(url: &str, owner_capability: &str) {
@@ -37,7 +19,6 @@ fn persist_daemon_request_broker_state(url: &str, owner_capability: &str) {
             return;
         }
     let state = DaemonRequestBrokerState {
-        profile_id: config::active_profile_context().map(|profile| profile.id.as_str().to_string()),
         url: url.to_string(),
         owner_capability: owner_capability.to_string(),
         updated_at: config::unix_now_secs().to_string(),
@@ -52,7 +33,4 @@ fn read_daemon_request_broker_state() -> Option<DaemonRequestBrokerState> {
     std::fs::read_to_string(daemon_request_broker_state_path())
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .filter(|state: &DaemonRequestBrokerState| {
-            require_request_file_profile(state.profile_id.as_deref()).is_ok()
-        })
 }

@@ -87,7 +87,7 @@ fn resume_session_digest(key: &str) -> String {
 }
 
 fn resume_session_path(namespace: &str, key: &str) -> PathBuf {
-    config::profile_state_dir()
+    config::config_dir()
         .join(namespace)
         .join(format!("{}.session", resume_session_digest(key)))
 }
@@ -1350,7 +1350,7 @@ impl CodexAppSession {
         } = server;
 
         // Drain banner logs so the pipe cannot fill; readiness is polled over HTTP.
-        config::spawn_profile_task(async move {
+        config::spawn_daemon_task(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(_line)) = lines.next_line().await {}
         });

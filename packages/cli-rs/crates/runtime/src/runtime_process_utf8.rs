@@ -693,48 +693,17 @@ pub async fn run(cli: Cli) -> error::Result<()> {
     if matches!(&cli.command, Some(Commands::Daemon { command: None })) {
         if env_flag("XMATRIX_HEADLESS") || env_flag("XMATRIX_AGENT_SESSION") {
             return Err(CliError::Auth(
-                "Agent runs cannot start the installation daemon host".into(),
+                "Agent runs cannot start the installation daemon".into(),
             ));
         }
         return cmd_daemon_installation(cli.hub_url.as_deref(), cli.token.as_deref()).await;
     }
-    let agent_runtime = env_flag("XMATRIX_HEADLESS") || env_flag("XMATRIX_AGENT_SESSION");
     let hub_url = if env_flag("XMATRIX_AGENT_SESSION") && !env_flag("XMATRIX_HEADLESS") {
         admit_agent_cli_hub(&cli)?
+    } else if let Some(url) = cli.hub_url.as_deref() {
+        resolve_target_hub(url)?
     } else {
-        let pinned_profile_id = xmatrix_cli_core::run_env::var("XMATRIX_RUN_PROFILE_ID").ok();
-        let admitted_selector = agent_runtime
-            .then_some(pinned_profile_id.as_deref())
-            .flatten();
-        let (hub_url, profile_context) =
-            resolve_target_profile(admitted_selector, cli.hub_url.as_deref())
-                .await?;
-        let cross_hub_override = cli.hub_url.is_some() && hub_url != profile_context.hub_origin;
-        let long_lived_hub_runtime = matches!(
-            &cli.command,
-            Some(Commands::Daemon { .. }) | Some(Commands::External(_))
-        );
-        if cross_hub_override
-            && (agent_runtime
-                || profile_context.state_kind
-                    == xmatrix_cli_core::profile::ProfileStateKind::Isolated
-                || long_lived_hub_runtime)
-        {
-            return Err(CliError::Auth(format!(
-                "Profile `{}` is bound to {}; create or select a profile for {} instead of overriding its Hub",
-                profile_context.name, profile_context.hub_origin, hub_url
-            )));
-        }
-        validate_agent_profile_lineage(
-            agent_runtime,
-            pinned_profile_id.as_deref(),
-            &profile_context.id,
-            profile_context.state_kind,
-        )?;
-        xmatrix_cli_core::profile::ProfileStore::discover()
-            .prepare_context_state_root(&profile_context)?;
-        config::install_process_profile_context(profile_context)?;
-        hub_url
+        config::active_hub_url().await
     };
 
     match cli.command {
@@ -921,7 +890,7 @@ pub async fn run(cli: Cli) -> error::Result<()> {
                 println!("Warning: {WATCHDOG_RESTART_ABSENT}");
             }
             if config::load_session_for_hub(&hub_url).await.is_some() {
-                xmatrix_cli_account::report_daemon_connection().await;
+                xmatrix_cli_account::report_daemon_connection(&hub_url).await;
             }
             Ok(())
         }
@@ -1081,30 +1050,20 @@ fn print_daemon_environment(hub_url: &str) {
 }
 
 async fn cmd_daemon_installation(
-    legacy_hub_hint: Option<&str>,
+    hub_url_override: Option<&str>,
     token_override: Option<&str>,
 ) -> error::Result<()> {
+    let hub_origin = if let Some(url) = hub_url_override {
+        resolve_target_hub(url)?
+    } else {
+        config::active_hub_url().await
+    };
     #[cfg(windows)]
     if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
-        return cmd_daemon(token_override).await;
+        return cmd_daemon(&hub_origin, token_override).await;
     }
 
-    let store = xmatrix_cli_core::profile::ProfileStore::discover();
-    let registry = store.load_or_bootstrap()?;
-    let context = store.context_for_default(&registry)?;
-    store.prepare_context_state_root(&context)?;
-    if let Some(hint) = legacy_hub_hint {
-        let normalized = resolve_target_hub(hint)?;
-        if normalized != context.hub_origin {
-            eprintln!(
-                "{} ignoring legacy daemon Hub hint {}; registry default {} is authoritative",
-                "⚠".yellow().bold(),
-                normalized,
-                context.hub_origin
-            );
-        }
-    }
-    print_daemon_environment(&context.hub_origin);
+    print_daemon_environment(&hub_origin);
     #[cfg(unix)]
     if let Err(error) = crate::runtime_daemon_fd_limit::raise_daemon_open_file_limit() {
         eprintln!(
@@ -1112,26 +1071,7 @@ async fn cmd_daemon_installation(
             "⚠".yellow().bold()
         );
     }
-    cmd_daemon(token_override).await
-}
-
-async fn resolve_target_profile(
-    profile_selector: Option<&str>,
-    hub_url: Option<&str>,
-) -> error::Result<(String, xmatrix_cli_core::profile::ProfileContext)> {
-    let store = xmatrix_cli_core::profile::ProfileStore::discover();
-    let registry = store.load_or_bootstrap()?;
-    let context = if let Some(selector) = profile_selector {
-        store.context_for_selector(&registry, selector, false)?
-    } else {
-        store.context_for_default(&registry)?
-    };
-    let selected_hub = if let Some(hub_url) = hub_url {
-        resolve_target_hub(hub_url)?
-    } else {
-        context.hub_origin.clone()
-    };
-    Ok((selected_hub, context))
+    cmd_daemon(&hub_origin, token_override).await
 }
 
 fn resolve_target_hub(hub_url: &str) -> error::Result<String> {
@@ -1145,218 +1085,34 @@ fn resolve_target_hub(hub_url: &str) -> error::Result<String> {
 /// A variable's trimmed value, or `None` when it is unset or blank.
 use xmatrix_cli_core::config::{env_flag, non_empty_env};
 
-fn validate_agent_profile_lineage(
-    agent_runtime: bool,
-    pinned_profile_id: Option<&str>,
-    selected_profile_id: &xmatrix_cli_core::profile::ProfileId,
-    selected_state_kind: xmatrix_cli_core::profile::ProfileStateKind,
-) -> error::Result<()> {
-    if !agent_runtime {
-        return Ok(());
-    }
-    let Some(pinned_profile_id) = pinned_profile_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        // Historical wrappers have no profile lineage. They remain valid only
-        // while the migrated legacy-root runtime is the admitted profile.
-        if selected_state_kind != xmatrix_cli_core::profile::ProfileStateKind::LegacyRoot {
-            return Err(CliError::Auth(
-                "Agent run has no profile lineage for an isolated profile".into(),
-            ));
-        }
-        return Ok(());
-    };
-    let pinned = xmatrix_cli_core::profile::ProfileId::parse(pinned_profile_id)?;
-    if &pinned != selected_profile_id {
-        return Err(CliError::Auth(format!(
-            "Agent run is pinned to profile {pinned}, refusing selected sibling profile {selected_profile_id}"
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-mod profile_admission_tests {
-    use super::{
-        ProfileCompletionDisposition, ProfileManager, ProfileRuntimeExit,
-        collect_run_recovery_sidecars, persisted_profile_lineage_matches,
-        profile_completion_disposition, seal_daemon_host_update_recovery, select_update_authority,
-        validate_agent_profile_lineage,
-    };
-    use std::collections::HashSet;
-    use xmatrix_cli_core::profile::{InstallationRoot, ProfileId, ProfileStore};
+mod daemon_update_recovery_tests {
+    use super::{DaemonStateTracker, collect_run_recovery_sidecars, seal_daemon_update_recovery};
 
     #[test]
-    fn agent_profile_lineage_allows_exact_match_and_rejects_sibling() {
-        let selected = ProfileId::parse("profile:00000000-0000-0000-0000-000000000001").unwrap();
-        assert!(
-            validate_agent_profile_lineage(
-                true,
-                Some("profile:00000000-0000-0000-0000-000000000001"),
-                &selected,
-                xmatrix_cli_core::profile::ProfileStateKind::Isolated,
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_agent_profile_lineage(
-                true,
-                Some("profile:00000000-0000-0000-0000-000000000002"),
-                &selected,
-                xmatrix_cli_core::profile::ProfileStateKind::Isolated,
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("sibling profile")
-        );
-        assert!(
-            validate_agent_profile_lineage(
-                true,
-                None,
-                &selected,
-                xmatrix_cli_core::profile::ProfileStateKind::Isolated,
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("no profile lineage")
-        );
-    }
-
-    #[test]
-    fn ordinary_shell_does_not_trust_or_require_run_lineage() {
-        let selected = ProfileId::parse("profile:00000000-0000-0000-0000-000000000001").unwrap();
-        assert!(
-            validate_agent_profile_lineage(
-                false,
-                Some("malformed"),
-                &selected,
-                xmatrix_cli_core::profile::ProfileStateKind::Isolated,
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn persisted_run_lineage_allows_legacy_only_without_an_id() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-runtime-profile-lineage-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let store = ProfileStore::new(InstallationRoot::new(root.clone()));
-        let registry = store.load_or_bootstrap().unwrap();
-        let legacy = store.context_for_default(&registry).unwrap();
-        let created = store
-            .create(registry.revision, "isolated", "https://example.com", true)
-            .unwrap();
-        let isolated = store
-            .context_for_selector(&created, "isolated", false)
-            .unwrap();
-
-        assert!(persisted_profile_lineage_matches(None, Some(&legacy)));
-        assert!(!persisted_profile_lineage_matches(None, Some(&isolated)));
-        assert!(persisted_profile_lineage_matches(
-            Some(isolated.id.as_str()),
-            Some(&isolated),
-        ));
-        assert!(!persisted_profile_lineage_matches(
-            Some(legacy.id.as_str()),
-            Some(&isolated),
-        ));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn update_recovery_seal_covers_every_enabled_profile_by_immutable_id() {
+    fn update_recovery_seal_covers_config_and_run_registry() {
         let root = std::env::temp_dir().join(format!(
             "xmatrix-runtime-update-seal-{}",
             uuid::Uuid::new_v4()
         ));
-        let installation = InstallationRoot::new(root.clone());
-        let store = ProfileStore::new(installation.clone());
-        let initial = store.load_or_bootstrap().unwrap();
-        let registry = store
-            .create(initial.revision, "isolated", "https://example.com", true)
-            .unwrap();
-        let isolated = store
-            .context_for_selector(&registry, "isolated", false)
-            .unwrap();
-        store.prepare_context_state_root(&isolated).unwrap();
-        std::fs::write(
-            isolated.state_root.join("config.json"),
-            r#"{"machineId":"machine:isolated"}"#,
-        )
-        .unwrap();
-        std::fs::write(isolated.state_root.join("daemon-run-registry.json"), "[]").unwrap();
-        let manager = ProfileManager::load(installation).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("config.json"), r#"{"machineId":"machine:local"}"#).unwrap();
+        std::fs::write(root.join("daemon-run-registry.json"), "[]").unwrap();
+        let tracker = DaemonStateTracker::new(root.clone(), "https://example.com".into());
 
-        seal_daemon_host_update_recovery(&manager).unwrap();
+        seal_daemon_update_recovery(&tracker).unwrap();
         let value: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(root.join("daemon-host/update-recovery.json")).unwrap(),
+            &std::fs::read_to_string(root.join("daemon-update-recovery.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(value["registryRevision"], registry.revision);
-        assert!(value["profiles"].as_array().unwrap().iter().any(|profile| {
-            profile["profileId"] == isolated.id.as_str()
-                && profile["machineId"] == "machine:isolated"
-                && profile["runRegistry"]["sha256"]
-                    .as_str()
-                    .is_some_and(|digest| digest.len() == 64)
-        }));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn stopped_update_authority_is_replaced_when_a_profile_is_available() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-runtime-update-authority-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let store = ProfileStore::new(InstallationRoot::new(root.clone()));
-        let initial = store.load_or_bootstrap().unwrap();
-        let current = initial.default_profile_id.clone();
-        let registry = store
-            .create(initial.revision, "second", "https://example.com", true)
-            .unwrap();
-        let second = store
-            .context_for_selector(&registry, "second", false)
-            .unwrap()
-            .id;
-        let mut stopped = HashSet::from([current.clone()]);
-        let running = HashSet::from([second.clone()]);
-
-        assert_eq!(
-            select_update_authority(&registry, &stopped, &running, &current),
-            Some(second.clone())
-        );
-        stopped.clear();
-        assert_eq!(
-            select_update_authority(&registry, &stopped, &running, &current),
-            Some(second.clone())
-        );
-        stopped.insert(current.clone());
-        stopped.insert(second);
-        assert_eq!(
-            select_update_authority(&registry, &stopped, &running, &current),
-            None
+        assert_eq!(value["hubOrigin"], "https://example.com");
+        assert_eq!(value["machineId"], "machine:local");
+        assert!(
+            value["runRegistry"]["sha256"]
+                .as_str()
+                .is_some_and(|digest| digest.len() == 64)
         );
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn only_update_handoff_exits_the_shared_daemon_host() {
-        assert_eq!(
-            profile_completion_disposition(&Ok(ProfileRuntimeExit::UpdateHandoff)),
-            ProfileCompletionDisposition::ExitHost
-        );
-        assert_eq!(
-            profile_completion_disposition(&Ok(ProfileRuntimeExit::HubShutdown(None))),
-            ProfileCompletionDisposition::DisableProfile
-        );
-        assert_eq!(
-            profile_completion_disposition(&Err("connection ended".into())),
-            ProfileCompletionDisposition::ContinueSupervision
-        );
     }
 
     #[test]
@@ -1370,9 +1126,8 @@ mod profile_admission_tests {
         for name in ["one.log", "two.log", "three.log"] {
             std::fs::write(runs_root.join(name), "ignored").unwrap();
         }
-        let profile_id = ProfileId::parse("profile:00000000-0000-0000-0000-000000000001").unwrap();
 
-        let error = collect_run_recovery_sidecars(&runs_root, &profile_id, 1024, 2, 10)
+        let error = collect_run_recovery_sidecars(&runs_root, 1024, 2, 10)
             .unwrap_err()
             .to_string();
         assert!(error.contains("Too many Run recovery directory entries"));

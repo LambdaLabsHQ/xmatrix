@@ -1,5 +1,4 @@
 use xmatrix_cli_core::{
-    config,
     error::{CliError, Result},
     protocol::with_route,
 };
@@ -79,7 +78,6 @@ pub(super) async fn authorize_send(
         .origin()
         .ascii_serialization();
     let scope = SendScope {
-        profile_id: config::active_profile_context().map(|profile| profile.id.as_str().to_string()),
         hub_origin: origin,
         channel_id: channel_id.into(),
         message_id: message_id.into(),

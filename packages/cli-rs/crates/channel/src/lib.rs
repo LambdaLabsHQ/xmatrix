@@ -1425,7 +1425,7 @@ fn persisted_daemon_agent_run_pids() -> HashSet<u32> {
 }
 
 fn read_persisted_daemon_runs_for_send_guard() -> Vec<PersistedDaemonRunForSendGuard> {
-    let path = config::profile_state_dir().join("daemon-run-registry.json");
+    let path = config::config_dir().join("daemon-run-registry.json");
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
     };

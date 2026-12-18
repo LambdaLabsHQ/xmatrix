@@ -1,8 +1,8 @@
-//! Installation setup must obey the same Human boundary as the DaemonHost.
+//! Installation setup must obey the same Human boundary as the daemon.
 use std::process::Command;
 
 #[test]
-fn agent_setup_refuses_before_profile_admission_or_installation() {
+fn agent_setup_refuses_before_hub_admission_or_installation() {
     let dir = std::env::temp_dir().join(format!("xmatrix-agent-setup-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sentinel = dir.join("untouched");
@@ -20,7 +20,6 @@ fn agent_setup_refuses_before_profile_admission_or_installation() {
                 .env("XMATRIX_CONFIG_DIR", &dir)
                 // Deliberately unusable admission: setup must refuse even
                 // before it considers the caller's routing or installation.
-                .env("XMATRIX_RUN_PROFILE_ID", "profile:missing")
                 .env("XMATRIX_HUB_URL", "not-a-hub")
                 .output()
                 .unwrap();
@@ -28,7 +27,7 @@ fn agent_setup_refuses_before_profile_admission_or_installation() {
             assert!(!output.status.success());
             assert!(
                 error.contains("Agent runs cannot configure the installation daemon host"),
-                "{flag} {args:?} reached profile admission instead of refusing: {error}"
+                "{flag} {args:?} reached hub admission instead of refusing: {error}"
             );
             assert_eq!(
                 std::fs::read_to_string(&sentinel).unwrap(),

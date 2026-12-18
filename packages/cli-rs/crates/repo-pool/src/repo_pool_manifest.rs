@@ -652,7 +652,7 @@ pub struct RetainedLease {
 }
 
 pub fn default_repo_pools_root() -> Result<PathBuf, PoolError> {
-    let config_root = xmatrix_cli_core::config::profile_state_dir();
+    let config_root = xmatrix_cli_core::config::config_dir();
     if !config_root.is_absolute() {
         return Err(PoolError::new(
             PoolErrorCode::PathEscape,

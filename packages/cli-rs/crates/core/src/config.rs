@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use crate::error::{CliError, Result};
 use crate::hex::sha256_hex;
 use crate::human_connection::derive_connection_url as derive_human_connection_url;
-use crate::profile::ProfileContext;
 use crate::protocol::{AuthUser, DEFAULT_HUB_URL, normalize_hub_url};
 
 /// A configured text value, with surrounding whitespace removed and blanks absent.
@@ -176,6 +175,9 @@ pub async fn set_telemetry_enabled(enabled: bool) -> Result<()> {
 }
 
 pub fn config_dir() -> PathBuf {
+    if let Ok(dir) = TASK_CONFIG_DIR_OVERRIDE.try_with(Clone::clone) {
+        return dir;
+    }
     if let Ok(dir) = crate::run_env::var("XMATRIX_CONFIG_DIR") {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
@@ -188,17 +190,24 @@ pub fn config_dir() -> PathBuf {
         .join("xmatrix")
 }
 
-static PROCESS_PROFILE_CONTEXT: std::sync::OnceLock<ProfileContext> = std::sync::OnceLock::new();
+#[doc(hidden)]
+pub async fn scope_config_dir_for_test<F: std::future::Future>(
+    dir: PathBuf,
+    future: F,
+) -> F::Output {
+    TASK_CONFIG_DIR_OVERRIDE.scope(dir, future).await
+}
+
+#[doc(hidden)]
+pub fn has_scoped_config_dir_for_test() -> bool {
+    TASK_CONFIG_DIR_OVERRIDE.try_with(|_| ()).is_ok()
+}
+
 // Agent child commands route through their inherited Run brokers, not the Human
-// installation registry. This is routing only, never a credential or grant.
+// session store. This is routing only, never a credential or grant.
 static PROCESS_AGENT_CLI_HUB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 pub fn install_agent_cli_hub(hub: String) -> Result<()> {
-    if PROCESS_PROFILE_CONTEXT.get().is_some() {
-        return Err(CliError::Auth(
-            "Human profile context is already installed".into(),
-        ));
-    }
     match PROCESS_AGENT_CLI_HUB.get() {
         Some(current) if current == &hub => Ok(()),
         Some(_) => Err(CliError::Auth("Agent command Hub is already fixed".into())),
@@ -213,24 +222,24 @@ pub fn agent_cli_hub() -> Option<&'static str> {
 }
 
 tokio::task_local! {
-    static TASK_PROFILE_CONTEXT: ProfileContext;
-    static TASK_PROFILE_TASKS: ProfileTaskSet;
+    static TASK_CONFIG_DIR_OVERRIDE: PathBuf;
+    static TASK_DAEMON_TASKS: DaemonTaskSet;
 }
 
-/// Every task a Profile actor spawned, so the actor can take them down with it.
+/// Every task a daemon runtime spawned, so the runtime can take them down with it.
 ///
-/// `tokio::spawn` detaches. A Profile runtime that returned (restart, stop,
+/// `tokio::spawn` detaches. A daemon runtime that returned (restart,
 /// Hub shutdown) used to leave its broker accept loops, registry maintenance
 /// and report retries running: the replacement runtime found
 /// `auth-broker.sock` still served by the old one, fell back to a TCP port the
 /// daemon record never advertised, and two reconcilers fought over one
 /// registry file.
 #[derive(Clone, Default)]
-pub struct ProfileTaskSet {
+pub struct DaemonTaskSet {
     handles: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
 }
 
-impl ProfileTaskSet {
+impl DaemonTaskSet {
     pub fn new() -> Self {
         Self::default()
     }
@@ -278,70 +287,22 @@ impl ProfileTaskSet {
     }
 }
 
-pub async fn scope_profile_tasks<F: std::future::Future>(
-    tasks: ProfileTaskSet,
+pub async fn scope_daemon_tasks<F: std::future::Future>(
+    tasks: DaemonTaskSet,
     future: F,
 ) -> F::Output {
-    TASK_PROFILE_TASKS.scope(tasks, future).await
+    TASK_DAEMON_TASKS.scope(tasks, future).await
 }
 
-/// Installs the immutable profile selected at process admission.
-///
-/// A one-shot CLI invocation admits exactly one process profile. DaemonHost
-/// actors instead install their immutable context in task-local scope.
-pub fn install_process_profile_context(context: ProfileContext) -> Result<()> {
-    if PROCESS_AGENT_CLI_HUB.get().is_some() {
-        return Err(CliError::Auth(
-            "Agent command routing is already installed".into(),
-        ));
-    }
-    if let Some(current) = PROCESS_PROFILE_CONTEXT.get() {
-        if current == &context {
-            return Ok(());
-        }
-        return Err(CliError::Auth(
-            "The process profile context was already fixed at admission".into(),
-        ));
-    }
-    PROCESS_PROFILE_CONTEXT
-        .set(context)
-        .map_err(|_| CliError::Auth("Failed to fix the process profile context".into()))
-}
-
-pub fn process_profile_context() -> Option<&'static ProfileContext> {
-    PROCESS_PROFILE_CONTEXT.get()
-}
-
-/// Returns the immutable Profile context owned by the current actor or CLI.
-/// A daemon actor's task-local context takes precedence over the one-shot CLI
-/// process context so sibling actors never share a mutable selector.
-pub fn active_profile_context() -> Option<ProfileContext> {
-    TASK_PROFILE_CONTEXT
-        .try_with(Clone::clone)
-        .ok()
-        .or_else(|| process_profile_context().cloned())
-}
-
-pub async fn scope_profile_context<F: std::future::Future>(
-    context: ProfileContext,
-    future: F,
-) -> F::Output {
-    TASK_PROFILE_CONTEXT.scope(context, future).await
-}
-
-pub fn spawn_profile_task<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+pub fn spawn_daemon_task<F>(future: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let tasks = TASK_PROFILE_TASKS.try_with(Clone::clone).ok();
-    let handle = match (active_profile_context(), tasks.clone()) {
-        (Some(context), Some(tasks)) => tokio::spawn(
-            TASK_PROFILE_CONTEXT.scope(context, TASK_PROFILE_TASKS.scope(tasks, future)),
-        ),
-        (Some(context), None) => tokio::spawn(TASK_PROFILE_CONTEXT.scope(context, future)),
-        (None, Some(tasks)) => tokio::spawn(TASK_PROFILE_TASKS.scope(tasks, future)),
-        (None, None) => tokio::spawn(future),
+    let tasks = TASK_DAEMON_TASKS.try_with(Clone::clone).ok();
+    let handle = match tasks.clone() {
+        Some(tasks) => tokio::spawn(TASK_DAEMON_TASKS.scope(tasks, future)),
+        None => tokio::spawn(future),
     };
     if let Some(tasks) = tasks {
         tasks.track(handle.abort_handle());
@@ -356,7 +317,7 @@ pub fn daemon_run_log_dir() -> PathBuf {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| profile_state_dir().join("runs"))
+        .unwrap_or_else(|| config_dir().join("runs"))
 }
 
 /// Enumerate sidecar filenames; each consumer still validates its own records.
@@ -375,24 +336,16 @@ pub fn daemon_run_sidecar_paths(dir: &Path) -> impl Iterator<Item = PathBuf> {
         })
 }
 
-/// Profile-scoped state root for the admitted CLI invocation or daemon actor.
-/// Installation-scoped callers must continue using `config_dir()`.
-pub fn profile_state_dir() -> PathBuf {
-    active_profile_context()
-        .map(|context| context.state_root.as_path().to_path_buf())
-        .unwrap_or_else(config_dir)
-}
-
 pub fn config_path() -> PathBuf {
-    profile_state_dir().join("config.json")
+    config_dir().join("config.json")
 }
 
 pub(crate) fn session_path() -> PathBuf {
-    profile_state_dir().join("session.json")
+    config_dir().join("session.json")
 }
 
 pub(crate) fn sessions_dir() -> PathBuf {
-    profile_state_dir().join("sessions")
+    config_dir().join("sessions")
 }
 
 pub fn normalized_hub_origin(hub_url: &str) -> String {
@@ -528,8 +481,8 @@ pub async fn active_hub_url() -> String {
     if let Some(hub) = agent_cli_hub() {
         return hub.to_string();
     }
-    if let Some(context) = active_profile_context() {
-        return context.hub_origin;
+    if let Some(hub) = non_empty_env("XMATRIX_HUB_URL") {
+        return normalized_hub_origin(&hub);
     }
     DEFAULT_HUB_URL.to_string()
 }
@@ -604,7 +557,7 @@ pub async fn save_session(
         expires_at: expires_at.unwrap_or_else(default_session_expires_at),
     };
 
-    let dir = profile_state_dir();
+    let dir = config_dir();
     tokio::fs::create_dir_all(&dir).await?;
 
     write_session(&session).await?;
@@ -647,7 +600,7 @@ pub async fn sessions_in_state_root(state_root: &Path) -> Vec<CliSession> {
 }
 
 pub async fn clear_all_sessions() -> Result<()> {
-    clear_all_sessions_in_state_root(&profile_state_dir()).await
+    clear_all_sessions_in_state_root(&config_dir()).await
 }
 
 pub async fn clear_all_sessions_in_state_root(state_root: &Path) -> Result<()> {
@@ -1106,71 +1059,29 @@ fn parse_session(raw: &str) -> serde_json::Result<CliSession> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CliConfig, ProfileTaskSet, SESSION_MAX_AGE_SECS, config_path, derive_machine_id,
+        CliConfig, DaemonTaskSet, SESSION_MAX_AGE_SECS, config_path, derive_machine_id,
         forget_legacy_machine_ids, is_derived_machine_id, legacy_machine_ids, load_config,
         load_session_for_hub, parse_config, parse_machine_guid, pending_legacy_machine_ids,
-        profile_state_dir, renewed_session_expires_at, replace_file_atomically, save_session,
-        scope_profile_context, scope_profile_tasks, session_path_for_hub, spawn_profile_task,
-        stable_fingerprint_value, unique_temporary_path, unix_now_secs, valid_machine_id,
-        wsl_distro_from_unc,
+        renewed_session_expires_at, replace_file_atomically, save_session, scope_daemon_tasks,
+        session_path_for_hub, spawn_daemon_task, stable_fingerprint_value, unique_temporary_path,
+        unix_now_secs, valid_machine_id, wsl_distro_from_unc,
     };
-    use crate::profile::{InstallationRoot, ProfileStore};
     use crate::protocol::AuthUser;
     use xmatrix_test_support::{EnvGuard, TempDir};
 
     #[tokio::test]
-    async fn concurrent_actor_scopes_keep_distinct_profile_roots() {
-        let root = TempDir::new("config-profile-scopes");
-        let (store, created) = isolated_profile_store(&root);
-        let legacy = store.context_for_default(&created).unwrap();
-        let isolated = store
-            .context_for_selector(&created, "isolated", false)
-            .unwrap();
-        let expected_legacy = legacy.state_root.as_path().to_path_buf();
-        let expected_isolated = isolated.state_root.as_path().to_path_buf();
-
-        let (observed_legacy, observed_isolated) = tokio::join!(
-            scope_profile_context(legacy, async {
-                tokio::task::yield_now().await;
-                profile_state_dir()
-            }),
-            scope_profile_context(isolated, async {
-                tokio::task::yield_now().await;
-                profile_state_dir()
-            })
-        );
-        assert_eq!(observed_legacy, expected_legacy);
-        assert_eq!(observed_isolated, expected_isolated);
-    }
-
-    #[tokio::test]
-    async fn nested_profile_tasks_retain_the_actor_context() {
-        let root = TempDir::new("config-profile-nested-task");
-        let (store, created) = isolated_profile_store(&root);
-        let isolated = store
-            .context_for_selector(&created, "isolated", false)
-            .unwrap();
-        let expected = isolated.state_root.as_path().to_path_buf();
-
-        let observed = scope_profile_context(isolated, async {
-            spawn_profile_task(async { profile_state_dir() })
-                .await
-                .unwrap()
+    async fn nested_daemon_tasks_are_tracked_and_aborted() {
+        let tasks = DaemonTaskSet::new();
+        scope_daemon_tasks(tasks.clone(), async {
+            let _handle = spawn_daemon_task(async {
+                std::future::pending::<()>().await;
+            });
+            tokio::task::yield_now().await;
+            assert_eq!(tasks.live(), 1);
         })
         .await;
-
-        assert_eq!(observed, expected);
-    }
-
-    fn isolated_profile_store(
-        root: &std::path::Path,
-    ) -> (ProfileStore, crate::profile::ProfileRegistry) {
-        let store = ProfileStore::new(InstallationRoot::new(root.to_path_buf()));
-        let initial = store.load_or_bootstrap().unwrap();
-        let created = store
-            .create(initial.revision, "isolated", "https://example.com", true)
-            .unwrap();
-        (store, created)
+        assert_eq!(tasks.abort_all().await, 1);
+        assert_eq!(tasks.live(), 0);
     }
 
     fn temp_config_env(name: &str) -> (TempDir, EnvGuard) {
@@ -1507,14 +1418,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_profile_actor_takes_its_spawned_tasks_down_with_it() {
-        let tasks = ProfileTaskSet::new();
+        let tasks = DaemonTaskSet::new();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let scoped = tasks.clone();
-        scope_profile_tasks(scoped, async move {
+        scope_daemon_tasks(scoped, async move {
             // A broker accept loop and the task it hands each connection to:
             // the grandchild must be tracked through the inherited scope.
-            spawn_profile_task(async move {
-                spawn_profile_task(std::future::pending::<()>());
+            spawn_daemon_task(async move {
+                spawn_daemon_task(std::future::pending::<()>());
                 let _ = started_tx.send(());
                 std::future::pending::<()>().await;
             });
@@ -1531,7 +1442,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_untracked_profile_task_still_spawns() {
-        let handle = spawn_profile_task(async { 7 });
+        let handle = spawn_daemon_task(async { 7 });
         assert_eq!(handle.await.unwrap(), 7);
     }
 
