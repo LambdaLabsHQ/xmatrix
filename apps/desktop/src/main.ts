@@ -2934,7 +2934,7 @@ const SAFE_COMMAND_NAME = /^[a-zA-Z0-9._-]+$/u;
 function presetVersionArgs(preset: DesktopAgentPresetInput): string[] {
   const args = preset.management?.version?.args;
   if (Array.isArray(args) && args.length > 0 && args.length <= 2 && args.every((arg) => typeof arg === "string" && ALLOWED_VERSION_ARGS.has(arg))) {
-    return args;
+    return [...args];
   }
   return ["--version"];
 }

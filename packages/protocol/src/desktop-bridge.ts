@@ -98,9 +98,9 @@ export type DesktopAgentPresetInput = {
   management?: {
     version?: {
       command?: string;
-      args?: string[];
-    };
-  };
+      args?: readonly string[];
+    } | null;
+  } | null;
 };
 
 /** Result of installing the CLI from the App's bundled seed. */
