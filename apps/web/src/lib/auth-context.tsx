@@ -415,13 +415,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const verifyOtp = async (email: string, token: string) => {
     if (await verifyBetterAuthOtpWithRetry(email, token) === "two_factor") return "two_factor";
-    const next = await loadBetterAuthSessionAfterSignIn();
-    if (next.session && next.user) {
-      await handDesktopSessionToCli(getDesktopBridge(), next.session.access_token);
-      setState({ ...next, loading: false });
-    } else {
-      setState((prev) => ({ ...prev, loading: false }));
-    }
+    await adoptSignedInSession();
     return "signed_in";
   };
 
@@ -851,7 +845,10 @@ async function loadBetterAuthSessionAfterSignIn(): Promise<{
     delayMs = Math.min(delayMs === 0 ? 250 : delayMs * 1.5, 2_000);
   }
 
-  const error = new Error(sessionNotReadyMessage(gap, attempts, errorName)) as Error & { cause?: Error };
+  const error = new Error(sessionNotReadyMessage(gap, attempts, errorName)) as Error & { cause?: Error; code?: string };
+  if (gap === "empty_user") {
+    error.code = "session_cookie_blocked";
+  }
   if (lastError) {
     error.cause = lastError;
   }
