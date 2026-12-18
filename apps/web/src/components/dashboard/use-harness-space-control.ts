@@ -2,7 +2,8 @@
 
 import { useRef, useState } from "react";
 import { WEB_PROXY_ROUTES, type AgentAccessMode, type AgentPreset, type SpaceAgentRegistrationKey } from "@xmatrix/protocol";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { useOnboardingCopy } from "@/lib/onboarding-locale";
+import { XMatrixApiError, xmatrixApiRequest } from "@/lib/query/api-client";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { harnessSpaceCreateCommand, harnessSpaceRegistration, harnessSpaceSwitch } from "./harness-space-switch";
 import { useRegistrationCommand } from "./use-registration-command";
@@ -12,6 +13,7 @@ import { UserFacingProblem, userErrorMessage } from "../../lib/user-facing-error
 /** All owner switches use the same server commands. Inventory supplies candidates,
  * while the authenticated catalog and command boundary supply current grants. */
 export function useHarnessSpaceControl(spaceId?: string | null, token?: string | null, userId?: string) {
+  const copy = useOnboardingCopy(spaceId, token, userId);
   const ready = Boolean(spaceId && token && userId);
   const catalog = useAgentRegistrationCatalog(spaceId ?? "", token ?? "", ready);
   const command = useRegistrationCommand(spaceId ?? "", token ?? "", () => undefined);
@@ -20,11 +22,20 @@ export function useHarnessSpaceControl(spaceId?: string | null, token?: string |
   const [error, setError] = useState<string | null>(null);
   const registrationFor = (key: SpaceAgentRegistrationKey) => harnessSpaceRegistration(catalog.data?.registrations, key);
 
+  function showFailure(cause: unknown) {
+    const code = cause instanceof XMatrixApiError && cause.status === 403 ? cause.code : null;
+    setError(code === "registration_machine_not_owned" ? copy.machineNotConnected
+      : code === "registration_creation_restricted" ? copy.creationRestricted
+      : userErrorMessage(cause, "Couldn't save the harness switch"));
+  }
+
   /** Asks the machine's owner once for every harness about to be added whose
    * access they have not confirmed there. Null when they declined. */
   function confirmAdds(adds: ReadonlyArray<{ key: SpaceAgentRegistrationKey; preset: AgentPreset }>) {
+    setError(null);
     return confirmAccessForAdd(token!, adds.filter(add => harnessSpaceSwitch(registrationFor(add.key))?.create)
-      .map(add => ({ key: add.key, name: add.preset.displayName })));
+      .map(add => ({ key: add.key, name: add.preset.displayName })))
+      .catch(cause => { showFailure(cause); return null; });
   }
 
   /** `confirmed` carries the answer of a `confirmAdds` that already asked for this harness. */
@@ -55,7 +66,7 @@ export function useHarnessSpaceControl(spaceId?: string | null, token?: string |
       if (fresh.isError) throw fresh.error;
       return true;
     } catch (cause) {
-      setError(userErrorMessage(cause, "Couldn't save the harness switch"));
+      showFailure(cause);
       return false;
     } finally {
       locked.current = false;

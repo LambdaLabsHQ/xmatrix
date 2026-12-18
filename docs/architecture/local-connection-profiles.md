@@ -60,6 +60,22 @@ child tasks. Session, Machine, Agent preset, broker, Run, recovery, replica,
 cache, and log paths resolve from that context; daemon lock, control, ready,
 supervisor, and updater state remain installation-scoped.
 
+## Desktop sign-in on an existing installation
+
+Desktop sends `setupMachine: true` in the stdin payload of `session import`
+during sign-in and explicit reconnect. This applies the usual setup naming
+rule before enrollment, including when an existing service makes a seed
+install unnecessary. An existing Machine keeps its name. A refresh omits
+this request or sends false. Older CLIs ignore the extra field.
+
+Live session reload continues to reject a different account. A broker
+holding no Agent grants includes `idle_profile_owner_changed` with that
+refusal. Only a foreground setup whose saved login is still current can
+then request a restart of its selected profile through DaemonHost. Old
+brokers, other errors and profiles with active grants give no such signal.
+After existing work finishes, the person can reconnect from setup. The
+local process state never confirms enrollment in the Hub directory.
+
 ## CLI and default switching
 
 The management surface is `profile list`, `current`, `create`, `show`, `use`,

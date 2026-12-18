@@ -3012,10 +3012,7 @@ async fn reload_daemon_session_from_saved_session(
         ));
     }
     if saved.user.id != current.session.user.id {
-        return Err(CliError::Auth(
-            "Saved login belongs to a different user than the running daemon; restart the daemon to change owners"
-                .into(),
-        ));
+        return Err(CliError::DaemonOwnerChanged);
     }
     if !saved_daemon_session_source_is_newer(current.source.as_ref(), &candidate_source) {
         if let Err(err) = synchronize_daemon_relay_auth(relay, session_state).await {
@@ -3448,7 +3445,17 @@ async fn handle_daemon_auth_broker_request<
         let result = reload_daemon_session_from_saved_session(&hub_url, session_state, &relay)
             .await
             .map(|result| serde_json::json!({ "reloaded": result.reloaded() }));
-        write_daemon_json_result(&mut stream, result, "409 Conflict").await;
+        // A new owner cannot replace the running owner's credentials. Signal
+        // a profile restart only if this broker holds no Agent grants.
+        if matches!(result, Err(CliError::DaemonOwnerChanged))
+            && capabilities.lock().is_ok_and(|grants| grants.is_empty())
+        {
+            let body = serde_json::json!({ "code": daemon_auth::IDLE_OWNER_CHANGED,
+                "error": CliError::DaemonOwnerChanged.to_string() });
+            write_daemon_auth_broker_response(&mut stream, "409 Conflict", &body.to_string()).await;
+        } else {
+            write_daemon_json_result(&mut stream, result, "409 Conflict").await;
+        }
         return;
     }
 

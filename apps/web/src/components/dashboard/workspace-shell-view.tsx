@@ -3567,6 +3567,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         <div className="app-tool-paper app-tool-detail min-h-0 flex-1 overflow-y-auto">
           <SpaceAgentSetupCard
             state={spaceAgentSetup}
+            localMachineId={desktopContext?.machineId}
+            onReconnect={desktopBridge?.saveCliSession && desktopBridge.startDaemon ? model.reconnectDesktopMachine : undefined}
             spaceId={currentSpaceId ?? null}
             token={token ?? undefined}
             userId={user?.id}
