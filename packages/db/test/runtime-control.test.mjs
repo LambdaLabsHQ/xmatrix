@@ -867,7 +867,7 @@ for (const snapshotComplete of [false, true]) {
     const old = "2026-09-01T00:00:00.000Z";
     const db = lifecycleDatabase(undefined, {
       machine_lifecycle_snapshot_head_v2: [{ registry_sequence: 9 }],
-      machine_lifecycle_snapshot_runs_v4: ["run-1", "run-2"].map((runId, index) => ({
+      machine_lifecycle_snapshot_runs_v5: ["run-1", "run-2"].map((runId, index) => ({
         run_id: runId, status: "running", version: 3, updated_at: old, instance_id: `instance-${index + 1}`,
         instance_version: 2, instance_status: "online", channel_instance_id: `channel-1:${index + 1}`,
         metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: `execution-${index + 1}` } })),
@@ -912,7 +912,7 @@ test("machine_run_snapshot batches recent executions and multi-Run updates withi
     })));
   const db = lifecycleDatabase(undefined, {
     machine_lifecycle_snapshot_head_v2: [{ registry_sequence: 12 }],
-    machine_lifecycle_snapshot_runs_v4: [
+    machine_lifecycle_snapshot_runs_v5: [
       { run_id: "run-1", status: "running", version: 3, updated_at: old, instance_id: "instance-1",
         instance_version: 2, instance_status: "online", channel_instance_id: "channel-1:1", agent_name: "Codex",
         metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: "execution-1" } },
@@ -984,7 +984,7 @@ test("machine_run_snapshot batches recent executions and multi-Run updates withi
   const replayed = await new PostgresMachineLifecycleRepository(replayDb).apply(snapshotCommand);
   assert.equal(replayed.reused, true);
   assert.deepEqual(replayed.changedRunIds, ["run-3", "run-4", "run-5"]);
-  assert.equal(replayDb.calls.some(q => q.name === "machine_lifecycle_snapshot_runs_v4"), false);
+  assert.equal(replayDb.calls.some(q => q.name === "machine_lifecycle_snapshot_runs_v5"), false);
   await assert.rejects(() => new PostgresMachineLifecycleRepository(replayDb).apply(machineReport(
     "snapshot-batched", "machine_run_snapshot", { type: "machine_run_snapshot", snapshotComplete: false, runs: [] },
     { connectionEpoch: 4 })), error => error.code === "idempotency_mismatch");
