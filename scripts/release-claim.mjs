@@ -14,6 +14,7 @@
 // cancelled gates) is taken over, so a version can still be retried; two
 // simultaneous takeovers resolve to exactly one winner.
 import { gitOutput } from "./git-output.mjs";
+import { gitRemoteSync, isGitLeaseConflictError } from "./git-remote.mjs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -53,16 +54,17 @@ const RELEASE_IDENTITY = ["-c", "user.name=xMatrix Release", "-c", "user.email=r
 const git = (root, args) => gitOutput(root, args, { stdio: ["ignore", "pipe", "pipe"] });
 
 function remoteClaim(root, ref) {
-  const line = git(root, ["ls-remote", "origin", ref]);
+  const line = gitRemoteSync(["ls-remote", "origin", ref], { cwd: root }).trim();
   return line ? line.split(/\s+/u)[0] : null;
 }
 
 function casPush(root, object, ref, expected) {
   try {
-    git(root, ["push", "--no-verify", `--force-with-lease=${ref}:${expected ?? ""}`, "origin", `${object}:${ref}`]);
+    gitRemoteSync(["push", "--no-verify", `--force-with-lease=${ref}:${expected ?? ""}`, "origin", `${object}:${ref}`], { cwd: root });
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isGitLeaseConflictError(error)) return false;
+    throw error;
   }
 }
 
@@ -90,7 +92,7 @@ export async function claimRelease({ root, tag, runId, sha, readHolderRun }) {
     if (casPush(root, object, ref, null)) return { claimed: true };
     throw new Error(`Lost the race to claim ${tag}`);
   }
-  git(root, ["fetch", "--no-tags", "origin", `+${ref}:refs/claim-probe`]);
+  gitRemoteSync(["fetch", "--no-tags", "origin", `+${ref}:refs/claim-probe`], { cwd: root });
   const holder = claimHolder(git(root, ["cat-file", "-p", current]));
   const decision = claimDecision({
     runId,

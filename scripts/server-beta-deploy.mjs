@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { verifyWebDeployment } from "./web-postdeploy-smoke.mjs";
 import { argumentValue, runCliMain } from "./cli-entrypoint.mjs";
 import { currentLedgerKey, HUB_SUITE_LEDGER_JOB, ledgerRef, remoteCommits } from "./ci-ledger.mjs";
+import { gitRemoteSync } from "./git-remote.mjs";
 import { createCloudflareWorkersApi, extractUploadedVersionId } from "./cloudflare-workers-api.mjs";
 import { loadProfile, profileEnvironment, renderComponent, renderedConfigPath, resolveProfile } from "./deploy-config.mjs";
 import { createHealthChecker, createWranglerRunner, DEFAULT_HOLD_SECONDS, deployWithCanary } from "./hub-canary-deploy.mjs";
@@ -312,8 +313,8 @@ export async function claimAndTagServerBeta({
   };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const lsRaw = execFileSync("git", ["ls-remote", "origin", "refs/tags/*"], {
-      cwd: root, env: authEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    const lsRaw = gitRemoteSync(["ls-remote", "origin", "refs/tags/*"], {
+      cwd: root, env: authEnv,
     }).trim();
     const tagNames = lsRaw
       ? lsRaw.split("\n").map((line) => line.split(/\s+/u)[1]).filter((ref) => ref && !ref.endsWith("^{}"))
@@ -330,8 +331,8 @@ export async function claimAndTagServerBeta({
       execFileSync("git", [...RELEASE_IDENTITY, "tag", "--force", "--annotate", "--message", message, tag, tagCommitSha], {
         cwd: root, env: authEnv, stdio: ["ignore", "pipe", "pipe"],
       });
-      execFileSync("git", ["push", "--no-verify", "origin", `refs/tags/${tag}:refs/tags/${tag}`], {
-        cwd: root, env: authEnv, stdio: ["ignore", "pipe", "pipe"],
+      gitRemoteSync(["push", "--no-verify", "origin", `refs/tags/${tag}:refs/tags/${tag}`], {
+        cwd: root, env: authEnv,
       });
       return { tag, version, scope: components, sha, tagCommitSha };
     } catch (error) {
