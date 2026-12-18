@@ -1,0 +1,266 @@
+import type { PageBriefingTone } from "./pages.js";
+import { isQuietMessage } from "./block-fold.js";
+
+/** Marker in `channel.metadata.createdBy` for a Space's managed Live Overview Flow. */
+export const LIVE_OVERVIEW_CHANNEL_CREATED_BY = "xmatrix-live-overview" as const;
+export const LIVE_OVERVIEW_CHANNEL_TITLE = "Live Overview" as const;
+
+export interface LiveOverviewDigestItem {
+  readonly topic: string;
+  readonly tone: PageBriefingTone;
+  readonly figures: readonly string[];
+  readonly body: string;
+  readonly channelIds: readonly string[];
+  readonly pageIds: readonly string[];
+}
+
+export interface LiveOverviewDigestCall {
+  readonly title: string;
+  readonly text: string;
+  readonly channelId?: string;
+}
+
+export interface LiveOverviewDigest {
+  readonly lead: string | null;
+  readonly items: readonly LiveOverviewDigestItem[];
+  readonly topCall: LiveOverviewDigestCall | null;
+  readonly updatedAt: string;
+}
+
+export interface PersonalRestrictedOverviewFlow {
+  readonly channelId: string;
+  readonly name: string;
+  readonly summary: string | null;
+  readonly updatedAt: string;
+}
+
+export interface PersonalRestrictedOverviewPage {
+  readonly pageId: string;
+  readonly title: string;
+  readonly summary: string | null;
+  readonly updatedAt: string;
+  readonly headRevision: number;
+}
+
+export interface LiveOverviewDocumentBlock {
+  readonly messageId: string;
+  readonly body: string;
+  readonly updatedAt: string;
+}
+
+export interface SpaceLiveOverviewRead {
+  readonly enabled: boolean;
+  readonly channelId: string | null;
+  readonly channelName: string | null;
+  readonly channelExists: boolean;
+  readonly activeAgentCount: number;
+  readonly rulesPageId: string | null;
+  readonly rulesPageTitle: string | null;
+  readonly baselinePrompt: string;
+  readonly canManage: boolean;
+  readonly digest: LiveOverviewDigest | null;
+  readonly blocks: readonly LiveOverviewDocumentBlock[];
+  readonly personalRestricted: {
+    readonly flows: readonly PersonalRestrictedOverviewFlow[];
+    readonly pages: readonly PersonalRestrictedOverviewPage[];
+  };
+}
+
+export interface LiveOverviewSourceBlock {
+  readonly messageId?: string;
+  readonly body: string;
+  readonly metadata?: Record<string, unknown> | null;
+  readonly sentAt?: string;
+  readonly editedAt?: string;
+  readonly recalledAt?: string | null;
+  readonly parentMessageId?: string | null;
+  readonly senderKind?: string;
+}
+
+const CHANNEL_REF_RE = /\bchannel:([a-z0-9-]{8,64})\b/giu;
+const PAGE_REF_RE = /\bpage:([a-z0-9-]{8,64})(?:#[^\s)）]*)?/giu;
+const FIGURE_RE = /(?:~?\$[\d,.]+(?:[kKmM]|\/[a-z]+)?|\bv?\d+\.\d+\.\d+(?:-[a-z0-9.]+)?\b|\b\d+(?:\.\d+)?%|\b\d+\/\d+\b|\b\d{1,2}-\d{2}\b)/gu;
+
+const RISK_RE = /(?:待拍板|拍板|阻塞|告警|故障|异常|误拦|到期|风险|停续|耗尽|不可用|decision|blocker|risk|alert|outage|failed|critical)/iu;
+const WIN_RE = /(?:已落地|已上线|已发布|已通过|已修复|已验|闭环|全量上线|shipped|launched|merged|fixed|resolved|verified)/iu;
+const SHIFT_RE = /(?:推进中|进行中|待验|待审|待定|选型|排期|跟进|in progress|pending|review|planning)/iu;
+
+function stripMarkdownNoise(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/\*\*([^*]+)\*\*/gu, "$1")
+    .replace(/__([^_]+)__/gu, "$1")
+    .replace(CHANNEL_REF_RE, "")
+    .replace(PAGE_REF_RE, "")
+    .replace(/[（(][\s·,，、;；-]*[)）]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function extractMatches(re: RegExp, text: string, limit: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(re)) {
+    const val = (match[1] ?? match[0] ?? "").trim();
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    out.push(val);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function inferTone(sectionHeading: string, lineText: string): PageBriefingTone {
+  const combined = `${sectionHeading} ${lineText}`;
+  if (RISK_RE.test(combined)) return "risk";
+  if (WIN_RE.test(combined)) return "win";
+  if (SHIFT_RE.test(combined)) return "shift";
+  return "note";
+}
+
+function isDecisionHeading(heading: string): boolean {
+  return /(?:待拍板|拍板|待决策|decisions?|needs?\s+decision|action\s+items?)/iu.test(heading);
+}
+
+function truncateChars(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+const MAX_LIVE_OVERVIEW_DOCUMENT_BLOCKS = 12;
+
+function isLiveOverviewContentBlock(block: LiveOverviewSourceBlock): boolean {
+  if (!block.body || !block.body.trim()) return false;
+  if (block.recalledAt) return false;
+  if (block.parentMessageId) return false;
+  if (block.senderKind === "system") return false;
+  if (block.metadata && isQuietMessage(block.metadata)) return false;
+  if (block.body.trimStart().startsWith("```comment")) return false;
+  return true;
+}
+
+/** Projects top-level non-quiet Live Overview document blocks for direct rendering in Hybrid Overview. */
+export function extractLiveOverviewDocumentBlocks(
+  blocks: readonly LiveOverviewSourceBlock[],
+  fallbackUpdatedAt?: string,
+): LiveOverviewDocumentBlock[] {
+  return blocks
+    .filter(isLiveOverviewContentBlock)
+    .slice(0, MAX_LIVE_OVERVIEW_DOCUMENT_BLOCKS)
+    .map((block, index) => ({
+      messageId: block.messageId?.trim() || `block-${index + 1}`,
+      body: block.body,
+      updatedAt: block.editedAt ?? block.sentAt ?? fallbackUpdatedAt ?? "",
+    }));
+}
+
+/**
+ * Pure deterministic extractor that projects a Live Overview Flow's top-level
+ * live document blocks into a compact `LiveOverviewDigest` for mobile headers
+ * (`PhoneOverviewEntry`) and compact previews without any extra LLM call.
+ */
+export function extractLiveOverviewDigest(
+  blocks: readonly LiveOverviewSourceBlock[],
+  fallbackUpdatedAt?: string,
+): LiveOverviewDigest | null {
+  const contentBlocks = blocks.filter(isLiveOverviewContentBlock);
+  if (contentBlocks.length === 0) return null;
+
+  let latestMs = 0;
+  let updatedAt = fallbackUpdatedAt ?? "";
+  const items: LiveOverviewDigestItem[] = [];
+  let topCall: LiveOverviewDigestCall | null = null;
+  const sectionTitles: string[] = [];
+
+  for (const block of contentBlocks) {
+    const candidateAt = block.editedAt ?? block.sentAt;
+    if (candidateAt) {
+      const parsed = Date.parse(candidateAt);
+      if (Number.isFinite(parsed) && parsed >= latestMs) {
+        latestMs = parsed;
+        updatedAt = candidateAt;
+      }
+    }
+
+    let currentHeading = "";
+    for (const rawLine of block.body.split(/\r?\n/u)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const headingMatch = /^#{1,3}\s+(.+)$/u.exec(trimmed);
+      if (headingMatch) {
+        currentHeading = stripMarkdownNoise(headingMatch[1]!);
+        if (currentHeading && sectionTitles.length < 4 && !sectionTitles.includes(currentHeading)) {
+          sectionTitles.push(currentHeading);
+        }
+        continue;
+      }
+      const bulletMatch = /^[-*]\s+(.+)$/u.exec(trimmed);
+      if (!bulletMatch) continue;
+      const rawBullet = bulletMatch[1]!.trim();
+      const channelIds = extractMatches(CHANNEL_REF_RE, rawBullet, 3);
+      const pageIds = extractMatches(PAGE_REF_RE, rawBullet, 3);
+      const figures = extractMatches(FIGURE_RE, rawBullet, 2);
+
+      const boldTopicMatch = /^\*\*([^*]{1,80})\*\*(?:\s*[：:—–-]\s*|\s+)(.*)$/u.exec(rawBullet);
+      const colonTopicMatch = !boldTopicMatch ? /^([^：:]{2,48})[：:]\s*(.+)$/u.exec(stripMarkdownNoise(rawBullet)) : null;
+      const rawTopic = boldTopicMatch ? stripMarkdownNoise(boldTopicMatch[1]!)
+        : colonTopicMatch ? colonTopicMatch[1]!.trim()
+        : currentHeading || "Update";
+      const rawBody = boldTopicMatch ? stripMarkdownNoise(boldTopicMatch[2]!)
+        : colonTopicMatch ? colonTopicMatch[2]!.trim()
+        : stripMarkdownNoise(rawBullet);
+      const topic = truncateChars(rawTopic, 48);
+      const body = truncateChars(rawBody, 220);
+      if (!topic && !body) continue;
+
+      if (!topCall && isDecisionHeading(currentHeading)) {
+        topCall = {
+          title: topic || truncateChars(body, 48),
+          text: body || topic,
+          ...(channelIds[0] ? { channelId: channelIds[0] } : {}),
+        };
+      }
+      if (items.length < 4) {
+        items.push({
+          topic: topic || "Update",
+          tone: inferTone(currentHeading, rawBullet),
+          figures,
+          body: body || topic,
+          channelIds,
+          pageIds,
+        });
+      }
+    }
+  }
+
+  if (items.length === 0 && !topCall) {
+    const firstPlain = stripMarkdownNoise(contentBlocks[0]!.body);
+    if (!firstPlain) return null;
+    return {
+      lead: truncateChars(firstPlain, 180),
+      items: [],
+      topCall: null,
+      updatedAt: updatedAt || new Date().toISOString(),
+    };
+  }
+
+  const leadParts = items.slice(0, 2).map((item) =>
+    item.figures.length > 0 ? `${item.topic}（${item.figures[0]}）` : item.topic,
+  );
+  const lead = leadParts.length > 0
+    ? truncateChars(
+        topCall
+          ? `${topCall.title}：${topCall.text}`
+          : `${leadParts.join(" · ")} — ${items[0]!.body}`,
+        180,
+      )
+    : null;
+
+  return {
+    lead,
+    items: items.slice(0, 3),
+    topCall,
+    updatedAt: updatedAt || new Date().toISOString(),
+  };
+}

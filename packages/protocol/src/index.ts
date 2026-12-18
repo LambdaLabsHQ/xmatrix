@@ -44,6 +44,7 @@ export * from "./github-pull-request-fact.js";
 export * from "./github-workflow-run-fact.js";
 export * from "./channel-summary.js";
 export * from "./space-flow-subscription.js";
+export * from "./space-live-overview.js";
 export * from "./cross-channel-reply.js";
 export * from "./portable-name-key.js";
 export * from "./message-publication.js";
