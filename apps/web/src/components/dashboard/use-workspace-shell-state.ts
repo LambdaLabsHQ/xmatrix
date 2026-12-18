@@ -964,6 +964,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, []);
 
   const clearChannelHistory = useCallback((channelId?: string): void => {
+    const hadWindow = channelId !== undefined && historyBook.has(channelId);
     // Clear stale watermarks, revisions, disk cache, and query entries BEFORE
     // `historyBook.delete(...)`, because `delete()` synchronously notifies
     // `stopWindowWatch` to start the replacement history read.
@@ -995,11 +996,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       historyBook.delete();
     } else {
       historyBook.delete(channelId);
+      // When no window was held yet, `historyBook.delete` does not notify
+      // `stopWindowWatch`. If `removeQueries` just cancelled the active
+      // channel's in-flight initial read, trigger an authoritative replacement
+      // so the cancelled query neither reports a defect nor stalls empty.
+      if (!hadWindow && selectedChannelIdRef.current === channelId) {
+        void openChannelRevalidation.request(channelId);
+      }
     }
     // The tail cache below consumes this callback, so its generation map and
     // purge callback (both stable) are declared after it and cannot be listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticatedUserId, historyBook, queryClient]);
+  }, [authenticatedUserId, historyBook, openChannelRevalidation, queryClient]);
 
   const invalidateStaleChannelHistory = useCallback((
     channelId: string,
