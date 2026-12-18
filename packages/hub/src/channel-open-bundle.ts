@@ -21,7 +21,7 @@ import {
 import { channelMessageHistory, channelMessageOutline } from "./channel-messages";
 import { createChannelOpenPhaseMetrics, type ChannelOpenPhaseMetrics } from "./channel-open-observability";
 import { connectorActionRequestRepository } from "./connectors/credentials";
-import { readConnectorPrivateResults } from "./connectors/private-result-content";
+import { readConnectorPrivateResults, type PrivateConnectorResultsTimings } from "./connectors/private-result-content";
 import { pendingCrossSpaceReadsForChannel } from "./cross-space-read";
 import { pageDatabaseOptions } from "./index-routes-pages";
 import { pageRepositoryOptions } from "./page-blocks-flag";
@@ -31,6 +31,7 @@ import {
   postgresCachedMessageRoute,
   postgresListChannelEvaluationTraces,
 } from "./postgres-message-authority";
+import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { runtimeRepository } from "./runtime";
 import type { Env } from "./types";
 
@@ -67,6 +68,8 @@ export interface ChannelOpenParallelReads {
     readonly entries: readonly PageCursorTrailEntry[];
     readonly links: readonly PageLink[];
   } | undefined>;
+  readonly memoryContextStartedAt?: number;
+  readonly getMemoryContextWallMs?: () => number;
   readonly outline?: Promise<{ entries: unknown[] } | undefined>;
 }
 
@@ -91,12 +94,19 @@ export function startChannelOpenParallelReads(
     readonly includeOutline?: boolean;
     readonly regionOnly?: boolean;
   },
+  options?: {
+    readonly route?: ChannelOpenParallelReads["route"];
+    readonly pageRepo?: Pick<PostgresPageRepository, "readConversationMemoryContext">;
+    readonly metrics?: ChannelOpenPhaseMetrics;
+    readonly now?: () => number;
+  },
 ): ChannelOpenParallelReads {
   const { channelId, actorUserId } = input;
   const regionOnly = input.regionOnly === true;
   const principal = { kind: "user" as const, id: actorUserId };
-  const route = postgresCachedMessageRoute(env, channelId, `channel-open-route:${crypto.randomUUID()}`)
-    .catch(() => null);
+  const route = options?.route
+    ?? Promise.resolve().then(() => postgresCachedMessageRoute(env, channelId, `channel-open-route:${crypto.randomUUID()}`))
+      .catch(() => null);
   if (regionOnly) {
     return {
       route,
@@ -107,11 +117,14 @@ export function startChannelOpenParallelReads(
       memoryContext: Promise.resolve(undefined),
     };
   }
-  let cachedPageRepo: PostgresPageRepository | null = null;
+  const now = options?.now ?? (() => performance.now());
+  let cachedPageRepo: Pick<PostgresPageRepository, "readConversationMemoryContext"> | null = options?.pageRepo ?? null;
   const pageRepo = () => (cachedPageRepo ??= createPageRepository(env));
-  const evaluationTraces = postgresListChannelEvaluationTraces(env, { channelId, principal })
+  const evaluationTraces = Promise.resolve()
+    .then(() => postgresListChannelEvaluationTraces(env, { channelId, principal }))
     .catch(() => undefined);
-  const pendingCrossSpaceReads = pendingCrossSpaceReadsForChannel(env, channelId, actorUserId)
+  const pendingCrossSpaceReads = Promise.resolve()
+    .then(() => pendingCrossSpaceReadsForChannel(env, channelId, actorUserId))
     .catch(() => undefined);
   const connectorActionRequests = route.then(async (resolved) => {
     if (!resolved) return undefined;
@@ -126,7 +139,9 @@ export function startChannelOpenParallelReads(
       if (status === 403) return [];
       if (resolved.fromCache && status === 404) {
         evictCachedMessageRoute(env, channelId);
-        const fresh = await postgresCachedMessageRoute(env, channelId, `channel-open-approvals-retry:${crypto.randomUUID()}`).catch(() => null);
+        const fresh = await Promise.resolve()
+          .then(() => postgresCachedMessageRoute(env, channelId, `channel-open-approvals-retry:${crypto.randomUUID()}`))
+          .catch(() => null);
         if (!fresh) return undefined;
         try {
           return await connectorActionRequestRepository(env).pending({
@@ -143,8 +158,18 @@ export function startChannelOpenParallelReads(
   });
   // Read both cursor trail and conversation links in ONE single `readInSpace` session
   // instead of two separate sessions + speculative N+1 per-page reads.
+  // Start the phase clock immediately so parallel overlap with `history` is never lost.
+  const memoryStartedAt = now();
+  let measuredMemoryWallMs: number | undefined;
+  const finishMemoryTimer = () => {
+    measuredMemoryWallMs ??= Math.max(0, now() - memoryStartedAt);
+    if (options?.metrics) options.metrics.memoryContextWallMs = measuredMemoryWallMs;
+  };
   const memoryContext = route.then(async (resolved) => {
-    if (!resolved) return undefined;
+    if (!resolved) {
+      finishMemoryTimer();
+      return undefined;
+    }
     return pageRepo()
       .readConversationMemoryContext({
         requestId: crypto.randomUUID(),
@@ -153,11 +178,20 @@ export function startChannelOpenParallelReads(
         principal,
         resolvedPlacement: resolved.placement,
       })
-      .then((res) => ({ entries: res.entries, links: res.links }))
-      .catch(() => undefined);
+      .then(
+        (res) => {
+          finishMemoryTimer();
+          return { entries: res.entries, links: res.links };
+        },
+        () => {
+          finishMemoryTimer();
+          return undefined;
+        },
+      );
   });
   const outline = input.includeOutline
-    ? channelMessageOutline(env, { channelId, principal })
+    ? Promise.resolve()
+      .then(() => channelMessageOutline(env, { channelId, principal }))
       .then((res) => ({ entries: [...res.entries] }))
       .catch(() => undefined)
     : undefined;
@@ -168,6 +202,8 @@ export function startChannelOpenParallelReads(
     pendingCrossSpaceReads,
     connectorActionRequests,
     memoryContext,
+    memoryContextStartedAt: memoryStartedAt,
+    getMemoryContextWallMs: () => measuredMemoryWallMs ?? Math.max(0, now() - memoryStartedAt),
     ...(outline ? { outline } : {}),
   };
 }
@@ -296,10 +332,13 @@ export async function finishChannelOpenBundle(
   },
   options?: {
     readonly pageRepo?: Pick<PostgresPageRepository, "readOpenBundleEditsAndPages">;
+    readonly contentRepo?: Pick<ReturnType<typeof relayContentRepository>, "connectorResultRefs">;
     readonly metrics?: ChannelOpenPhaseMetrics;
+    readonly now?: () => number;
   },
 ): Promise<ChannelOpenBundle | null> {
-  const bundleStartedAt = performance.now();
+  const now = options?.now ?? (() => performance.now());
+  const bundleStartedAt = now();
   const resolvedRoute = await input.parallelReads.route;
   if (!resolvedRoute) return null;
   const { placement } = resolvedRoute;
@@ -317,30 +356,45 @@ export async function finishChannelOpenBundle(
   if (metrics) metrics.privateResultCount = ownedPrivateResultMessageIds.length;
 
   const emptyLaunchesPage: AgentInvocationQueryPage = { launches: [], nextCursor: null };
-  const launchesStartedAt = performance.now();
+  const launchesStartedAt = now();
   const launchesPromise: Promise<AgentInvocationQueryPage | undefined> = (launchQueryMessageIds.length > 0
-    ? runtimeRepository(env).queryAgentLaunches({
-      requestId: crypto.randomUUID(),
-      channelId: input.channelId,
-      sourceMessageIds: launchQueryMessageIds,
-      actorUserId: input.actorUserId,
-      resolvedPlacement: placement,
-    }).catch(() => undefined)
+    ? Promise.resolve()
+      .then(() => runtimeRepository(env).queryAgentLaunches({
+        requestId: crypto.randomUUID(),
+        channelId: input.channelId,
+        sourceMessageIds: launchQueryMessageIds,
+        actorUserId: input.actorUserId,
+        resolvedPlacement: placement,
+      }))
+      .catch(() => undefined)
     : launchSourceMessageIds.length > 0
       ? Promise.resolve(emptyLaunchesPage)
       : Promise.resolve(undefined)
   ).finally(() => {
-    if (metrics && launchQueryMessageIds.length > 0) metrics.launchesWallMs = performance.now() - launchesStartedAt;
+    if (metrics && launchQueryMessageIds.length > 0) metrics.launchesWallMs = Math.max(0, now() - launchesStartedAt);
   });
 
-  const privateStartedAt = performance.now();
+  const privateStartedAt = now();
+  const privateTimings: PrivateConnectorResultsTimings = {
+    firstRefsWallMs: 0,
+    objectsWallMs: 0,
+    reauthRefsWallMs: 0,
+  };
   const privateConnectorResultsPromise: Promise<Record<string, ChannelOpenBundlePrivateConnectorResult> | undefined> =
     (ownedPrivateResultMessageIds.length > 0
-      ? readConnectorPrivateResults(env, {
-        channelId: input.channelId,
-        messageIds: ownedPrivateResultMessageIds,
-        ownerUserId: input.actorUserId,
-      }).then(({ results }) => {
+      ? readConnectorPrivateResults(
+        env,
+        {
+          channelId: input.channelId,
+          messageIds: ownedPrivateResultMessageIds,
+          ownerUserId: input.actorUserId,
+        },
+        {
+          timings: privateTimings,
+          ...(options?.contentRepo ? { content: options.contentRepo } : {}),
+          ...(options?.now ? { now: options.now } : {}),
+        },
+      ).then(({ results }) => {
         const mapped: Record<string, ChannelOpenBundlePrivateConnectorResult> = {};
         for (const messageId of ownedPrivateResultMessageIds) {
           const detail = results[messageId];
@@ -353,7 +407,10 @@ export async function finishChannelOpenBundle(
       : Promise.resolve(undefined)
     ).finally(() => {
       if (metrics && ownedPrivateResultMessageIds.length > 0) {
-        metrics.privateResultsWallMs = performance.now() - privateStartedAt;
+        metrics.privateResultsWallMs = Math.max(0, now() - privateStartedAt);
+        metrics.privateRefsFirstWallMs = privateTimings.firstRefsWallMs;
+        metrics.privateObjectsWallMs = privateTimings.objectsWallMs;
+        metrics.privateRefsReauthWallMs = privateTimings.reauthRefsWallMs;
       }
     });
 
@@ -364,10 +421,12 @@ export async function finishChannelOpenBundle(
   // Merge pageEdits + PageDocuments + historical diff revisions + chip summaries
   // into ONE `readInConversation` PG session right after Wave-1 `memoryContext` lands,
   // running in parallel with `launchesPromise` and `privateConnectorResultsPromise`.
-  const memoryStartedAt = performance.now();
+  const memoryWaitStartedAt = input.parallelReads.memoryContextStartedAt ?? now();
   const editsAndPagesPromise = input.parallelReads.memoryContext.then((memoryContext) => {
     if (metrics && !input.parallelReads.regionOnly) {
-      metrics.memoryContextWallMs = performance.now() - memoryStartedAt;
+      metrics.memoryContextWallMs = input.parallelReads.getMemoryContextWallMs
+        ? input.parallelReads.getMemoryContextWallMs()
+        : Math.max(0, now() - memoryWaitStartedAt);
     }
     const trailBlockPageIds: string[] = [];
     const trailEditedPageIds: string[] = [];
@@ -393,7 +452,7 @@ export async function finishChannelOpenBundle(
     if (!hasAnyTarget) {
       return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined };
     }
-    const editsStartedAt = performance.now();
+      const editsStartedAt = now();
     return pageRepo.readOpenBundleEditsAndPages({
       requestId: crypto.randomUUID(),
       spaceId: placement.spaceId,
@@ -415,7 +474,7 @@ export async function finishChannelOpenBundle(
     })
       .catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined }))
       .finally(() => {
-        if (metrics) metrics.editsAndPagesWallMs = performance.now() - editsStartedAt;
+        if (metrics) metrics.editsAndPagesWallMs = Math.max(0, now() - editsStartedAt);
       });
   });
 
@@ -457,7 +516,7 @@ export async function finishChannelOpenBundle(
     pageSummaries[pageId] = pageSummaryOf(doc);
   }
 
-  if (metrics) metrics.bundleWallMs = performance.now() - bundleStartedAt;
+  if (metrics) metrics.bundleWallMs = Math.max(0, now() - bundleStartedAt);
   return {
     channelId: input.channelId,
     spaceId: placement.spaceId,
@@ -515,7 +574,7 @@ export async function openChannelBootstrap(
       actorUserId: input.actorUserId,
       includeOutline: input.includeOutline,
       regionOnly: isOlderRegion,
-    })
+    }, { metrics })
     : null;
   let history: Record<string, unknown>;
   let unchanged: boolean | undefined;

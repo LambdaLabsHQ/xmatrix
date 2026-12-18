@@ -295,9 +295,14 @@ export async function loadingBudgetReport({ account, token, hours = 24, appVersi
 }
 
 export function formatLoadingBudgetReport(report) {
-  const versionSuffix = report.appVersion ? ` (appVersion=${report.appVersion})` : "";
+  const versionHeader = report.appVersion
+    ? ` (client startup/switch appVersion=${report.appVersion}; server SQL spans all versions)`
+    : "";
+  const clientScopeNote = report.appVersion ? ` [appVersion=${report.appVersion}]` : "";
+  const sqlScopeNote = report.appVersion ? " [all versions in window]" : "";
   const lines = [
-    `Channel loading performance baseline, last ${report.hours} h${versionSuffix}`,
+    `Channel loading performance baseline, last ${report.hours} h${versionHeader}`,
+    ...(report.appVersion ? ["", `Client startup_timing${clientScopeNote}`] : []),
     "",
     "cache | samples | list p50/p95 ms | messages p50/p95 ms | visible p50/p95 ms | entry->list p50/p95 ms | entry->visible p50/p95 ms | missing visible",
     "--- | --- | --- | --- | --- | --- | --- | ---",
@@ -315,6 +320,7 @@ export function formatLoadingBudgetReport(report) {
 
   if (report.switches?.length) {
     lines.push(
+      ...(report.appVersion ? ["", `Client channel_switch_timing${clientScopeNote}`] : []),
       "",
       "switch cache | samples | visible p50/p95 ms | messages p50/p95 ms",
       "--- | --- | --- | ---",
@@ -329,6 +335,7 @@ export function formatLoadingBudgetReport(report) {
   }
 
   lines.push(
+    ...(report.appVersion ? ["", `Server PostgreSQL sessions & wire bytes${sqlScopeNote}`] : []),
     "",
     "operation | samples / estimated sessions | avg ms | over 1 s | round trips",
     "--- | --- | --- | --- | ---",

@@ -19,6 +19,9 @@ export interface ChannelOpenPhaseMetrics {
   historyWallMs: number;
   bundleWallMs: number;
   privateResultsWallMs: number;
+  privateRefsFirstWallMs: number;
+  privateObjectsWallMs: number;
+  privateRefsReauthWallMs: number;
   editsAndPagesWallMs: number;
   launchesWallMs: number;
   memoryContextWallMs: number;
@@ -32,6 +35,9 @@ export function createChannelOpenPhaseMetrics(mode: ChannelOpenMode = "initial")
     historyWallMs: 0,
     bundleWallMs: 0,
     privateResultsWallMs: 0,
+    privateRefsFirstWallMs: 0,
+    privateObjectsWallMs: 0,
+    privateRefsReauthWallMs: 0,
     editsAndPagesWallMs: 0,
     launchesWallMs: 0,
     memoryContextWallMs: 0,
@@ -74,6 +80,9 @@ export function recordChannelOpenObservation(
         clampWallMs(m.memoryContextWallMs),
         clampRowCount(m.historyRowCount),
         clampRowCount(m.privateResultCount),
+        clampWallMs(m.privateRefsFirstWallMs),
+        clampWallMs(m.privateObjectsWallMs),
+        clampWallMs(m.privateRefsReauthWallMs),
       ],
     });
   } catch {
