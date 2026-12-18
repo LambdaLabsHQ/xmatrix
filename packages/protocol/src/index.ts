@@ -332,6 +332,13 @@ export * from "./quota-handoff-consistency.js";
 export * from "./stripe-accounts.js";
 export * from "./markdown.js";
 export {
+  mathFromMarkdown,
+  mathMicromarkExtension,
+  parseMathMarkdownSource,
+  promoteStandaloneDisplayMath,
+  type ParsedMathMarkdown,
+} from "./markdown-math.js";
+export {
   extractParagraphExcerptAtOffset,
   markdownToPageJson,
   normalizeCursorAnchorExcerpt,

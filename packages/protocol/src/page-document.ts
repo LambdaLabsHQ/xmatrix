@@ -434,6 +434,8 @@ function mdBlock(node: DocNode): MdNode | null {
 }
 
 const FENCE_LINE = /^\s*(`{3,}|~{3,})/u;
+const MATH_FENCE_LINE = /^\s*\$\$\s*$/u;
+const SINGLE_LINE_MATH_BLOCK = /^\s*\$\$[^$][\s\S]*\$\$\s*$/u;
 const TABLE_DELIMITER = /^(\s*(?:>\s*)*)\|((?:\s*:?-+:?\s*\|)+)\s*$/u;
 
 /**
@@ -469,22 +471,25 @@ interface LineRun { start: number; end: number; doc?: DocNode; local?: boolean; 
  * punctuation below are text wherever they stand, so their escape is dropped
  * without parsing the line.
  */
-const MARKUP_ESCAPE = /\\[*_<>`#[\]|\\-]/u;
-const PLAIN_ESCAPED = new Set("!\"$%&'()+,./:;=?@^_{}~".split(""));
+const MARKUP_ESCAPE = /\\[*_<>`#[\]|\\$-]/u;
+const PLAIN_ESCAPED = new Set("!\"%&'()+,./:;=?@^_{}~".split(""));
 
-/** Runs of lines between blank lines outside code fences; a fence stays in one run. */
+/** Runs of lines between blank lines outside code/math fences; a fence stays in one run. */
 function lineRuns(lines: string[]): LineRun[] {
   const runs: LineRun[] = [];
   let fence: string | null = null;
+  let inMathFence = false;
   let start = 0;
   for (let index = 0; index <= lines.length; index++) {
     const line = lines[index];
-    const marker = line === undefined ? undefined : FENCE_LINE.exec(line)?.[1];
+    const marker = line === undefined || inMathFence ? undefined : FENCE_LINE.exec(line)?.[1];
     if (marker) {
       if (fence === null) fence = marker[0]!;
       else if (marker[0] === fence) fence = null;
+    } else if (fence === null && line !== undefined && MATH_FENCE_LINE.test(line)) {
+      inMathFence = !inMathFence;
     }
-    if (line === undefined || (fence === null && !line.trim())) {
+    if (line === undefined || (fence === null && !inMathFence && !line.trim())) {
       if (index > start) runs.push({ start, end: index });
       start = index + 1;
     }
@@ -493,27 +498,99 @@ function lineRuns(lines: string[]): LineRun[] {
 }
 
 /**
- * The line with escapes of non-markup characters removed outside inline code.
- * Inside code the backslash is text (`\.` in a Windows path), so it stays.
- * A fence opener is a run of unescaped backticks.
+ * Returns `[start, end)` ranges of inline code spans and inline math spans on
+ * `line` whose internal backslashes are literal content rather than Markdown escapes.
  */
-function dropPlainEscapes(line: string): string {
-  let out = "";
-  let code: string | null = null;
-  for (let at = 0; at < line.length; at++) {
-    if (code === null) {
-      const opener = /^`+/u.exec(line.slice(at));
-      if (opener) { code = opener[0]; out += opener[0]; at += opener[0].length - 1; continue; }
-    } else if (line.startsWith(code, at)) {
-      out += code; at += code.length - 1; code = null; continue;
+function protectedInlineSpans(line: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  let at = 0;
+  while (at < line.length) {
+    if (line[at] === "\\") {
+      at += 2;
+      continue;
     }
+    if (line[at] === "`") {
+      let endTicks = at;
+      while (endTicks < line.length && line[endTicks] === "`") endTicks += 1;
+      const ticks = line.slice(at, endTicks);
+      const close = line.indexOf(ticks, endTicks);
+      if (close >= 0) {
+        spans.push([at, close + ticks.length]);
+        at = close + ticks.length;
+        continue;
+      }
+      at = endTicks;
+      continue;
+    }
+    if (line[at] === "$") {
+      const isDouble = line[at + 1] === "$" && line[at + 2] !== "$";
+      const delimLen = isDouble ? 2 : 1;
+      if (!isDouble && line[at + 1] === "$") {
+        while (at < line.length && line[at] === "$") at += 1;
+        continue;
+      }
+      let cursor = at + delimLen;
+      let backslashes = 0;
+      let foundEnd = -1;
+      while (cursor < line.length) {
+        if (line[cursor] === "$" && backslashes % 2 === 0) {
+          if (isDouble) {
+            if (line[cursor + 1] === "$" && line[cursor + 2] !== "$") {
+              foundEnd = cursor + 2;
+              break;
+            }
+          } else {
+            foundEnd = cursor + 1;
+            break;
+          }
+        }
+        backslashes = line[cursor] === "\\" ? backslashes + 1 : 0;
+        cursor += 1;
+      }
+      if (foundEnd > at + delimLen) {
+        spans.push([at, foundEnd]);
+        at = foundEnd;
+        continue;
+      }
+    }
+    at += 1;
+  }
+  return spans;
+}
+
+function isOffsetProtected(spans: readonly [number, number][], offset: number): boolean {
+  for (const [start, end] of spans) {
+    if (offset >= start && offset < end) return true;
+    if (start > offset) break;
+  }
+  return false;
+}
+
+function stripUnprotectedEscapes(line: string, shouldDrop: (character: string) => boolean): string {
+  const spans = protectedInlineSpans(line);
+  let out = "";
+  for (let at = 0; at < line.length; at++) {
     const character = line[at + 1];
-    if (code === null && line[at] === "\\" && character && PLAIN_ESCAPED.has(character)) {
-      out += character; at++; continue;
+    if (!isOffsetProtected(spans, at) && line[at] === "\\" && character && shouldDrop(character)) {
+      out += character;
+      at++;
+      continue;
     }
     out += line[at];
   }
   return out;
+}
+
+/**
+ * The line with escapes of non-markup characters removed outside inline code and math.
+ * Inside code or math the backslash is literal content (`\.`, `\{`, `\;`), so it stays.
+ */
+function dropPlainEscapes(line: string): string {
+  return stripUnprotectedEscapes(line, (ch) => PLAIN_ESCAPED.has(ch));
+}
+
+function dropAllUnprotectedEscapes(line: string): string {
+  return stripUnprotectedEscapes(line, (ch) => /[!-/:-@[-`{-~]/u.test(ch));
 }
 
 /** The block marker a line would be parsed as. Two lines with the same key stay in one block. */
@@ -530,7 +607,7 @@ function blockKey(line: string): string {
 function runAllowsLocal(lines: string[], run: LineRun): boolean {
   for (let index = run.start; index < run.end; index++) {
     const line = lines[index]!;
-    if (FENCE_LINE.test(line)) return false;
+    if (FENCE_LINE.test(line) || MATH_FENCE_LINE.test(line)) return false;
     if (/^ {0,3}(?:\[[^\]]+\]|\[\^[^\]]+\])\s*:/u.test(line)) return false;
   }
   return true;
@@ -555,16 +632,22 @@ function spanStarts(lines: string[], run: LineRun): Uint32Array {
  */
 function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): { lines: string[]; hadEscapes: boolean } {
   let fence: string | null = null;
+  let inMathFence = false;
   const escaped: number[] = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
-    const marker = FENCE_LINE.exec(line)?.[1];
+    const marker = inMathFence ? undefined : FENCE_LINE.exec(line)?.[1];
     if (marker) {
       if (fence === null) fence = marker[0]!;
       else if (marker[0] === fence) fence = null;
       continue;
     }
     if (fence !== null) continue;
+    if (MATH_FENCE_LINE.test(line)) {
+      inMathFence = !inMathFence;
+      continue;
+    }
+    if (inMathFence || SINGLE_LINE_MATH_BLOCK.test(line)) continue;
     const delimiter = TABLE_DELIMITER.exec(line);
     if (delimiter) {
       lines[index] = `${delimiter[1]}|${delimiter[2]!.split("|").slice(0, -1)
@@ -603,11 +686,13 @@ function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): { line
   for (const index of escaped) {
     const run = runs.find((candidate) => candidate.start <= index && index < candidate.end)!;
     const line = dropPlainEscapes(lines[index]!);
-    const bare = line.replace(/\\([!-/:-@[-`{-~])/gu, "$1");
+    const bare = dropAllUnprotectedEscapes(line);
     if (line === bare || same(index, run, bare)) { lines[index] = bare; continue; }
-    // Some remaining escapes matter: drop the others one at a time.
+    // Some remaining escapes matter: drop the others one at a time outside code/math.
     let current = line;
     for (let at = current.indexOf("\\"); at >= 0; at = current.indexOf("\\", at + 1)) {
+      const spans = protectedInlineSpans(current);
+      if (isOffsetProtected(spans, at)) continue;
       if (!MARKUP_ESCAPE.test(current.slice(at, at + 2))) continue;
       const candidate = current.slice(0, at) + current.slice(at + 1);
       if (same(index, run, candidate)) current = candidate;
@@ -627,7 +712,10 @@ const TO_MARKDOWN_OPTIONS: NonNullable<Parameters<typeof toMarkdown>[1]> = {
   listItemIndent: "one",
   incrementListMarker: true,
   setext: false,
-  extensions: [gfmToMarkdown({ tablePipeAlign: false })],
+  extensions: [
+    gfmToMarkdown({ tablePipeAlign: false }),
+    { unsafe: [{ character: "$", inConstruct: "phrasing" }] },
+  ],
 };
 
 const pageDocMarkdownCache = new WeakMap<DocNode, string>();

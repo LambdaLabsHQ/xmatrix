@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { browserOptions, root, vendor } from "./scripts/web-bundler.mjs";
+import { browserOptions, katexVendor, root, vendor } from "./scripts/web-bundler.mjs";
 import { compileReact } from "./scripts/compile-react.mjs";
+import { copyKatexVendorAssets } from "./katex-vendor.mjs";
 import { copyMermaidVendorAssets } from "./mermaid-vendor.mjs";
 import { buildAgentFaceAvatarsModule } from "./scripts/agent-face-avatars-virtual.mjs";
 
@@ -42,6 +43,7 @@ export default defineConfig({
       },
       writeBundle() {
         copyMermaidVendorAssets(root + "dist/app", vendor);
+        copyKatexVendorAssets(root + "dist/app", katexVendor);
       },
     },
     react(),

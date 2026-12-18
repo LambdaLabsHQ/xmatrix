@@ -104,6 +104,9 @@ function isImmutableStaticPath(pathname) {
   if (/^\/static\/mermaid\/[0-9A-Za-z._-]+\/(?:mermaid\.esm\.min\.mjs|chunks\/mermaid\.esm\.min\/[^/]+\.mjs)$/.test(pathname)) {
     return true;
   }
+  if (/^\/static\/katex\/[0-9A-Za-z._-]+\/(?:katex\.mjs|katex-swap\.min\.css|fonts\/[^/]+\.woff2)$/.test(pathname)) {
+    return true;
+  }
   return /^\/(?:fonts|textures)\/[^/]+\.[0-9a-f]{10}\.(?:woff2|webp)$/.test(pathname);
 }
 
