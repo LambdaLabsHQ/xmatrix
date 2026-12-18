@@ -476,6 +476,55 @@ export function resolveInlineCommentThread(
 }
 
 /**
+ * Derives a deterministic canonical UUID for an inline-comment message write
+ * when the caller supplies `x-xmatrix-idempotency-key`, scoped by channel and
+ * command prefix so sub-writes sharing one request key never collide while
+ * retries of the same request resolve to the exact same `messageId`.
+ */
+export async function deriveInlineCommentMessageId(input: {
+  readonly channelId: string;
+  readonly commandPrefix: string;
+  readonly idempotencyKey?: string | null;
+}): Promise<string | null> {
+  const key = input.idempotencyKey?.trim();
+  if (!key) return null;
+  const seed = new TextEncoder().encode(
+    `xmatrix-inline-comment-msg-v1:${input.channelId}:${input.commandPrefix}:${key}`,
+  );
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", seed));
+  const bytes = hash.slice(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Detects an already-committed idempotent inline-comment write in the current
+ * channel window before re-appending, preventing both duplicate messages and
+ * `afterMessageId` drift conflicts when a gateway 502 drops an initial 201.
+ */
+export function findIdempotentInlineMessageReplay(
+  rows: readonly ChannelInlineCommentMessageRow[],
+  messageId: string,
+  expectedBody: string,
+):
+  | { readonly kind: "match"; readonly messageId: string; readonly sequence: number }
+  | { readonly kind: "conflict" }
+  | null {
+  const existing = rows.find(
+    (row) => row.messageId === messageId && !row.recalledAt && !row.deletedAt,
+  );
+  if (!existing) return null;
+  if (existing.body !== expectedBody) return { kind: "conflict" };
+  return {
+    kind: "match",
+    messageId: existing.messageId,
+    sequence: Number(existing.sequence ?? 0),
+  };
+}
+
+/**
  * Validates and resolves a Memory Page inline comment anchor (`quote` + optional
  * `blockId` / context) against the current Page markdown.
  * When `blockId` is omitted, locates the single section block containing `quote`

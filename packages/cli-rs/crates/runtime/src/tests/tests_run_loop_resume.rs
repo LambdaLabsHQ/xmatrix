@@ -837,3 +837,100 @@ async fn queued_self_reconfigure_continuation_resumes_once_when_applied_and_drop
             if channel_id == "channel" && prompt == "matched idle self-reconfigure"
     ));
 }
+
+#[tokio::test]
+async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_sync_supported() {
+    use std::sync::{Arc, Mutex};
+    use xmatrix_cli_core::page_co_write::PageCoWriteEvent;
+
+    struct RecordingInterrupter {
+        live_sync: bool,
+        parked_questions: bool,
+        steered: Arc<Mutex<Vec<String>>>,
+        interrupted: Arc<Mutex<bool>>,
+    }
+    impl crate::ActiveTurnInterrupter for RecordingInterrupter {
+        fn can_steer(&self) -> bool {
+            self.live_sync
+        }
+        fn has_parked_questions(&self) -> bool {
+            self.parked_questions
+        }
+        fn supports_live_sync_nudge(&self) -> bool {
+            self.live_sync
+        }
+        async fn answer_question(
+            &self,
+            _reply: &crate::runtime_harness_questions::QuestionnaireReply,
+        ) -> bool {
+            false
+        }
+        async fn cancel_questions_with_reason(&self, _reason: Option<&str>) {}
+        async fn steer_active_turn_blocks(
+            &self,
+            blocks: Vec<serde_json::Value>,
+        ) -> crate::error::Result<bool> {
+            let text = blocks
+                .first()
+                .and_then(|value| value["text"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            self.steered.lock().unwrap().push(text);
+            Ok(true)
+        }
+        async fn interrupt_active_turn(&self) -> crate::error::Result<()> {
+            *self.interrupted.lock().unwrap() = true;
+            Ok(())
+        }
+    }
+
+    let agent = test_serialized_agent("antigravity");
+    let runtime_state = crate::AgentRuntimeStateTracker::new("test");
+    let mut pending = std::collections::VecDeque::new();
+    let mut images = Vec::new();
+    let outcome = AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Outcome {
+        channel_id: "channel".into(),
+        prompt: "[Control] Your comment reply action failed: the Hub rejected the action (502 Bad Gateway).".into(),
+    });
+
+    for (live_sync, parked_questions, expect_consumed) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let steered = Arc::new(Mutex::new(Vec::new()));
+        let interrupted = Arc::new(Mutex::new(false));
+        let consumed = crate::handle_active_turn_event(
+            &outcome,
+            &RecordingInterrupter {
+                live_sync,
+                parked_questions,
+                steered: steered.clone(),
+                interrupted: interrupted.clone(),
+            },
+            None,
+            Some("channel"),
+            &agent,
+            &runtime_state,
+            &None,
+            false,
+            "agy ACP",
+            None,
+            None,
+            &mut pending,
+            &mut images,
+            |text, _, _| vec![serde_json::json!({ "type": "text", "text": text })],
+        )
+        .await;
+        assert_eq!(consumed, expect_consumed);
+        assert!(!*interrupted.lock().unwrap());
+        if expect_consumed {
+            assert_eq!(
+                steered.lock().unwrap().as_slice(),
+                &["[Control] Your comment reply action failed: the Hub rejected the action (502 Bad Gateway)."]
+            );
+        } else {
+            assert!(steered.lock().unwrap().is_empty());
+        }
+    }
+}

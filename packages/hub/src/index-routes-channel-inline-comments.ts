@@ -17,7 +17,9 @@ import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-laun
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import type { AuthUser } from "./auth";
 import {
+  deriveInlineCommentMessageId,
   evaluateCrystallizePlan,
+  findIdempotentInlineMessageReplay,
   inlineCommentAuthorLike,
   resolveInlineCommentTarget,
   resolveInlineCommentThread,
@@ -124,6 +126,7 @@ export async function commitChannelInlineMessage(
     readonly wait?: boolean;
     readonly finalForExecutionId?: string;
     readonly commandPrefix: string;
+    readonly existingRows?: readonly ChannelInlineCommentMessageRow[];
   },
 ): Promise<
   | {
@@ -187,7 +190,31 @@ export async function commitChannelInlineMessage(
     };
   }
 
-  const messageId = crypto.randomUUID();
+  const callerKey = c.req.raw.headers.get("x-xmatrix-idempotency-key")?.trim();
+  const deterministicMessageId = callerKey
+    ? await deriveInlineCommentMessageId({
+        channelId,
+        commandPrefix: input.commandPrefix,
+        idempotencyKey: callerKey,
+      })
+    : null;
+  if (deterministicMessageId && input.existingRows) {
+    const replay = findIdempotentInlineMessageReplay(
+      input.existingRows,
+      deterministicMessageId,
+      body,
+    );
+    if (replay?.kind === "conflict") {
+      return {
+        ok: false,
+        response: c.json({ error: "Command id was reused", code: "idempotency_conflict" }, 409),
+      };
+    }
+    if (replay?.kind === "match") {
+      return { ok: true, messageId: replay.messageId, sequence: replay.sequence };
+    }
+  }
+  const messageId = deterministicMessageId ?? crypto.randomUUID();
   const liveAgentSessions = principal
     ? (await Promise.all(
         relayRuntimeCellsForOwners(c.env, [principal.ownerUserId]).map((cell) =>
@@ -390,6 +417,7 @@ export async function commitCrystallizeTriggerMessage(
     readonly wait?: boolean;
     readonly finalForExecutionId?: string;
     readonly commandPrefix: string;
+    readonly existingRows?: readonly ChannelInlineCommentMessageRow[];
     readonly onFailure?: () => Promise<void>;
   },
 ) {
@@ -407,6 +435,7 @@ export async function commitCrystallizeTriggerMessage(
       ...(input.wait !== undefined ? { wait: input.wait } : {}),
       ...(scopedFinal ? { finalForExecutionId: scopedFinal } : {}),
       commandPrefix: input.commandPrefix,
+      ...(input.existingRows ? { existingRows: input.existingRows } : {}),
     });
     if (!committed.ok && input.onFailure) {
       await input.onFailure();
@@ -511,6 +540,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       ...(input.wait !== undefined ? { wait: input.wait } : {}),
       ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
       commandPrefix: "inline-comment-create",
+      existingRows: rows,
     });
     if (!committed.ok) return committed.response;
 
@@ -539,7 +569,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       "Invalid inline comment reply request (body is required)",
     );
     if (!ctx.ok) return ctx.response;
-    const { authUser, actor, channelId, input, thread } = ctx;
+    const { authUser, actor, channelId, input, rows, thread } = ctx;
 
     const committed = await commitChannelInlineMessage(c, {
       authUser,
@@ -551,6 +581,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       ...(input.wait !== undefined ? { wait: input.wait } : {}),
       ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
       commandPrefix: "inline-comment-reply",
+      existingRows: rows,
     });
     if (!committed.ok) return committed.response;
 
@@ -577,7 +608,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       "Invalid inline comment status update",
     );
     if (!ctx.ok) return ctx.response;
-    const { authUser, actor, channelId, input, thread } = ctx;
+    const { authUser, actor, channelId, input, rows, thread } = ctx;
 
     let noteReply: { readonly messageId: string; readonly sequence: number } | undefined;
     if (input.note) {
@@ -589,24 +620,27 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
         ...thread.replyPlacement,
         ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
         commandPrefix: "inline-comment-note",
+        existingRows: rows,
       });
       if (!committedNote.ok) return committedNote.response;
       noteReply = { messageId: committedNote.messageId, sequence: committedNote.sequence };
     }
 
     const nextBody = withInlineCommentStatus(thread.root.body, input.status);
-    const editResult = await editCommentRootBody(c, {
-      channelId,
-      messageId: thread.root.messageId,
-      actor,
-      commandId: productCommandId(c.req.raw, "inline-comment-status", thread.root.messageId),
-      body: nextBody,
-      baseBody: thread.root.body,
-    });
-    if (!editResult.ok) return editResult.response;
+    if (nextBody !== thread.root.body) {
+      const editResult = await editCommentRootBody(c, {
+        channelId,
+        messageId: thread.root.messageId,
+        actor,
+        commandId: productCommandId(c.req.raw, "inline-comment-status"),
+        body: nextBody,
+        baseBody: thread.root.body,
+      });
+      if (!editResult.ok) return editResult.response;
 
-    if (actor.run) {
-      recordChannelBlockAttention(c, actor.run, channelId, thread.root.messageId, "editing");
+      if (actor.run) {
+        recordChannelBlockAttention(c, actor.run, channelId, thread.root.messageId, "editing");
+      }
     }
 
     return c.json(
@@ -711,6 +745,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
             ...thread.replyPlacement,
             ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
             commandPrefix: "inline-comment-crystallize-note",
+            existingRows: rows,
           });
           if (!committedNote.ok) {
             await rollbackRootStatus();
@@ -741,6 +776,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       wait: input.wait,
       finalForExecutionId: input.finalForExecutionId,
       commandPrefix: "inline-comment-crystallize",
+      existingRows: rows,
       onFailure: rollbackRootStatus,
     });
     if (!committed.ok) return committed.response;
