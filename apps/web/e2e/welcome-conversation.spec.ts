@@ -17,8 +17,14 @@ const step = (sequence: number, stage: string, body: string) => ({
 const BRING = step(1, "bring-agents", "Bring your agents into xMatrix.");
 const IN = step(2, "agents-in", "@codex is in. Mention it here to give it work.");
 
-async function welcomeOnFirstOpen(page: import("@playwright/test").Page) {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE] });
+const laptop = () => ({
+  id: "daemon-laptop", userId: "e2e-user", email: "e2e@xmatrix.test", name: "Laptop", machineId: "machine:laptop",
+  machineName: "Laptop", hostId: "host-laptop", hostName: "Laptop", status: "online", connectedAt: E2E_NOW,
+  lastSeenAt: new Date().toISOString(), metadata: {},
+});
+
+async function welcomeOnFirstOpen(page: import("@playwright/test").Page, machineDaemons?: ReturnType<typeof laptop>[]) {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], machineDaemons });
   await fixtureRule(page, { id: "welcome", pattern: `**/api/xmatrix/spaces/${E2E_SPACE.id}/welcome`, method: "POST",
     responder: { kind: "deferred", json: { channelId: WELCOME.id } } });
   await page.goto("/app", { waitUntil: "domcontentloaded" });
@@ -141,9 +147,7 @@ test.describe("an agent too old for xMatrix", () => {
 
   test("is named with its version and updated in place, and nothing is sent to it before", async ({ page }) => {
     const daemon = {
-      id: "daemon-laptop", userId: "e2e-user", email: "e2e@xmatrix.test", name: "Laptop", machineId: "machine:laptop",
-      machineName: "Laptop", hostId: "host-laptop", hostName: "Laptop", status: "online", connectedAt: E2E_NOW,
-      lastSeenAt: new Date().toISOString(), daemonVersion: "1.0.515",
+      ...laptop(), daemonVersion: "1.0.515",
       metadata: { platform: "macos", capabilities: ["machine_harness_action_v1"], harnesses: { schemaVersion: 1, capturedAt: E2E_NOW,
         items: [{ id: "claude", installed: true, probeStatus: "ok", version: "2.1.302" },
           { id: "cursor", installed: true, probeStatus: "ok", version: "2025.09.12-4852336" }] } },
@@ -203,11 +207,12 @@ test.describe("desktop app", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
   async function openDesktopWelcome(page: import("@playwright/test").Page, discoveries: DesktopAgentPresetDiscovery[]) {
-    await page.addInitScript((presets) => {
+    const machine = laptop();
+    await page.addInitScript(({ presets, machineId }) => {
       const now = new Date().toISOString();
       (window as unknown as Record<string, unknown>).xmatrixDesktop = {
         client: "desktop", platform: "darwin",
-        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2", hostId: "Laptop",
+        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2", machineId, hostId: "host-laptop",
           hostName: "Laptop", isPackaged: true, startUrl: "" }),
         setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
         openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),
@@ -218,8 +223,8 @@ test.describe("desktop app", () => {
         getSetupStatus: async () => ({ setupVersion: 1, completedAt: now }),
         discoverAgentPresets: async () => presets,
       };
-    }, discoveries);
-    await welcomeOnFirstOpen(page);
+    }, { presets: discoveries, machineId: machine.machineId });
+    await welcomeOnFirstOpen(page, [machine]);
   }
 
   test("the desktop app keeps its own first screen, which finds this computer's agents", async ({ page }) => {
@@ -234,6 +239,7 @@ test.describe("desktop app", () => {
       runtimeAvailable: true, configDirs: [".codex"], workspaces: [] }]);
     await expect(page.getByText("Welcome to xMatrix", { exact: true }).first()).toBeVisible();
     const enable = page.getByRole("button", { name: "Enable", exact: true });
+    await expect(enable).toBeEnabled();
     await enable.focus();
     await fixtureRule(page, { id: "refresh-welcome", pattern: /\/api\/xmatrix\/channels\/page\?(?!.*countsOnly=).*view=flat/u,
       responder: { kind: "channelCatalog", channels: [{ ...WELCOME, name: "Updated welcome" }], held: true } });
