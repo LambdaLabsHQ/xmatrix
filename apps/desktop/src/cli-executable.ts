@@ -319,16 +319,35 @@ function isRunnableLauncherFile(
   }
 }
 
+function launcherStem(candidate: string, pathApi: typeof path.posix | typeof path.win32): string {
+  return pathApi.basename(candidate).toLowerCase().replace(/\.(?:exe|cmd|bat)$/u, "");
+}
+
+function hasSiblingCursorAgent(
+  candidate: string,
+  options: ResolveCliExecutableOptions,
+  pathApi: typeof path.posix | typeof path.win32,
+): boolean {
+  const dir = pathApi.dirname(candidate);
+  const base = pathApi.join(dir, "cursor-agent");
+  const variants = options.platform === "win32" ? windowsExecutableVariants(base) : [base];
+  return variants.some((variant) => isRunnableLauncherFile(variant, options));
+}
+
 /** Return every matching executable for `launcherNames` along the augmented
  * PATH in precedence order, deduplicated so a caller can fall back to the next
  * copy when an earlier binary fails or times out. */
 export function resolveLauncherCandidates(
   launcherNames: readonly string[],
-  options: ResolveCliExecutableOptions,
+  options: ResolveCliExecutableOptions & { presetId?: string },
 ): string[] {
   const platform = options.platform || process.platform;
   const pathApi = platformPath(platform);
   const delimiter = pathDelimiter(platform);
+  const isCursor = options.presetId === "cursor";
+  const orderedNames = isCursor
+    ? [...launcherNames].sort((a, b) => Number(launcherStem(a, pathApi) !== "cursor-agent") - Number(launcherStem(b, pathApi) !== "cursor-agent"))
+    : launcherNames;
   const searchDirs = augmentPath(options.envPath, options).split(delimiter).filter(Boolean);
   const seenNames = new Set<string>();
   const seenPaths = new Set<string>();
@@ -336,6 +355,9 @@ export function resolveLauncherCandidates(
 
   const pushIfRunnable = (candidate: string) => {
     if (!isRunnableLauncherFile(candidate, options)) return;
+    if (isCursor && launcherStem(candidate, pathApi) === "agent" && !hasSiblingCursorAgent(candidate, options, pathApi)) {
+      return;
+    }
     if (options.desktopExecPath && isDesktopExecutablePath(candidate, { platform, desktopExecPath: options.desktopExecPath })) {
       return;
     }
@@ -353,7 +375,7 @@ export function resolveLauncherCandidates(
     results.push(candidate);
   };
 
-  for (const raw of launcherNames) {
+  for (const raw of orderedNames) {
     const launcher = raw.trim();
     if (!launcher) continue;
     const nameKey = platform === "win32" ? launcher.toLowerCase() : launcher;
@@ -372,7 +394,8 @@ export function resolveLauncherCandidates(
   return results;
 }
 
-const PROBE_VERSION_TOKEN = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/u;
+// Matches the unified version regex across packages/protocol/src/agent-presets.json.
+const PROBE_VERSION_TOKEN = /\bv?(\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?)\b/u;
 
 /** Extract a strict semver-like version token from `--version` output without
  * leaking surrounding stdout/stderr text. */

@@ -166,7 +166,39 @@ test("extractProbeVersion returns strict version tokens without surrounding outp
   assert.equal(extractProbeVersion("codex-cli 0.177.3\n"), "0.177.3");
   assert.equal(extractProbeVersion("opencode v2.6.4"), "2.6.4");
   assert.equal(extractProbeVersion("2026.12.15-99da7c2"), "2026.12.15-99da7c2");
+  assert.equal(extractProbeVersion("tool 1.2+build.9"), "1.2+build.9");
+  assert.equal(extractProbeVersion("tool 1.2.3.4"), "1.2.3.4");
   assert.equal(extractProbeVersion("warning: something\nclaude 2.1.352 (Claude Code)"), "2.1.352");
   assert.equal(extractProbeVersion("no version here"), undefined);
   assert.equal(extractProbeVersion(`1.0.0-${"a".repeat(70)}`), undefined);
+});
+
+test("resolveLauncherCandidates prefers cursor-agent and ignores unrelated bare agent binaries", () => {
+  if (process.platform === "win32") return;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-desktop-cursor-"));
+  try {
+    const home = path.join(root, "home");
+    const otherBin = path.join(root, "other");
+    const cursorBin = path.join(root, "cursor");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(otherBin, { recursive: true });
+    fs.mkdirSync(cursorBin, { recursive: true });
+
+    const unrelatedAgent = path.join(otherBin, "agent");
+    const cursorAgent = path.join(cursorBin, "cursor-agent");
+    const cursorAlias = path.join(cursorBin, "agent");
+    fs.writeFileSync(unrelatedAgent, "#!/bin/sh\necho other\n", { mode: 0o755 });
+    fs.writeFileSync(cursorAgent, "#!/bin/sh\necho cursor\n", { mode: 0o755 });
+    fs.writeFileSync(cursorAlias, "#!/bin/sh\necho cursor-alias\n", { mode: 0o755 });
+
+    const candidates = resolveLauncherCandidates(["agent", "cursor-agent"], {
+      presetId: "cursor",
+      platform: "darwin",
+      homeDir: home,
+      envPath: `${otherBin}:${cursorBin}`,
+    });
+    assert.deepEqual(candidates, [cursorAgent, cursorAlias]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
