@@ -44,6 +44,8 @@ import {
   type CommentAttachmentResolver,
 } from "./comment-attachments";
 import { extractTransferFiles } from "./composer-attachment-drop";
+import { InlineCommentTextarea } from "./inline-comment-textarea";
+import { buildMentionReadMessageScope, MentionReadMessageScopeProvider, useChannelBlockInvocationScope } from "./mention-read-chip";
 import { MessagePicturesContext } from "./inline-pictures";
 import { attachmentSource } from "./workspace-shell-helpers";
 import {
@@ -237,31 +239,21 @@ function InlineCommentComposerCard({
             ? <Face of={viewerFace} size="xs" shape="circle" />
             : <CommentBubbleIcon className="mt-0.5 size-3.5" />}
         </span>
-        <textarea
-          ref={inputRef}
+        <InlineCommentTextarea
+          inputRef={inputRef}
           rows={2}
           value={text}
           disabled={submitting}
           onPaste={paste.handlePaste}
           onFocus={() => onPresenceChange?.("writing")}
           onBlur={() => onPresenceChange?.("idle")}
-          onChange={(event) => {
-            setText(event.target.value);
+          onText={(value) => {
+            setText(value);
             onPresenceChange?.("writing");
-            event.currentTarget.style.height = "auto";
-            event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 180)}px`;
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              onCancel();
-            } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              handleSubmit();
-            }
-          }}
+          onSubmit={handleSubmit}
+          onCancel={onCancel}
           placeholder="添加评论…"
-          className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground caret-current placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
         />
         {localCursor && (
           <LocalHumanInputCursor
@@ -390,6 +382,12 @@ function InlineCommentEntryBody({
   const effectiveBody = unifiedStream.text ?? rawBody;
   const isTyping = unifiedStream.advancing;
   const cursorBlockId = entry.messageId ?? commentId;
+  // The enclosing row owns a different message. Match receipts to this entry
+  // and offsets to its displayed Markdown, without the root's comment header.
+  const invocationScope = useChannelBlockInvocationScope(entry.messageId ?? null, effectiveBody ?? "");
+  const scope = useMemo(() => invocationScope ?? buildMentionReadMessageScope({
+    displayBody: effectiveBody ?? "", contextOnly: true,
+  }), [invocationScope, effectiveBody]);
 
   let cursorNodes: ReactNode = null;
   if (entryCursors && entryCursors.length > 0) {
@@ -432,9 +430,11 @@ function InlineCommentEntryBody({
       cursors={cursorNodes}
       className="mt-1.5 text-[13.5px] leading-[1.6] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.6] [&_.rich-message_p:not(:first-child)]:mt-1.5 [&_.rich-message_ul:not(:first-child)]:mt-1.5 [&_.rich-message_ul]:pl-[1.25em] [&_.rich-message_ol:not(:first-child)]:mt-1.5 [&_.rich-message_ol]:pl-[1.45em] [&_.rich-message_li+li]:mt-1 [&_.rich-message_li_ul]:mt-1 [&_.rich-message_li_ol]:mt-1 [&_.rich-message_blockquote:not(:first-child)]:mt-1.5 [&_.rich-message_pre:not(:first-child)]:mt-1.5"
     >
-      {renderBody && effectiveBody !== undefined
-        ? (effectiveBody ? renderBody(effectiveBody) : null)
-        : entry.renderedBody}
+      <MentionReadMessageScopeProvider scope={scope}>
+        {renderBody && effectiveBody !== undefined
+          ? (effectiveBody ? renderBody(effectiveBody) : null)
+          : entry.renderedBody}
+      </MentionReadMessageScopeProvider>
     </CollapsibleCommentBody>
   );
 }
@@ -539,7 +539,6 @@ export function InlineCommentThreadCard({
     // once inside the thread without duplicating text in the input box.
     setReplyText("");
     paste.clearAttachments();
-    if (replyInputRef.current) replyInputRef.current.style.height = "auto";
     void actions.run("reply", async () => {
       try {
         await onReply(bodyToSend, attachmentsToSend);
@@ -777,8 +776,8 @@ export function InlineCommentThreadCard({
                 <Face of={viewerFace} size="xs" shape="circle" />
               </span>
             )}
-            <textarea
-              ref={replyInputRef}
+            <InlineCommentTextarea
+              inputRef={replyInputRef}
               rows={1}
               value={replyText}
               disabled={submitting}
@@ -794,21 +793,13 @@ export function InlineCommentThreadCard({
                 );
                 onPresenceChange?.(stayedInsideCard ? "reading" : "idle");
               }}
-              onChange={(event) => {
-                setReplyText(event.target.value);
+              onText={(value) => {
+                setReplyText(value);
                 writingPresenceRef.current = true;
                 onPresenceChange?.("writing");
-                event.currentTarget.style.height = "auto";
-                event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 140)}px`;
               }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  handleReplySubmit();
-                }
-              }}
+              onSubmit={handleReplySubmit}
               placeholder="回复…"
-              className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground caret-current placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
             />
             {localCursor && (
               <LocalHumanInputCursor
