@@ -22,6 +22,9 @@ export interface PageJsonToHastOptions {
 /** Inline HAST tag emitted for compacted unchanged stretches in rich Memory diffs. */
 export const PAGE_DOC_DIFF_ELIDED_TAG = "xmatrix-diff-elided";
 
+/** Inline HAST tag emitted for collaborative cursors inside rich message prose. */
+export const PAGE_DOC_COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
+
 type AnyPageJsonNode = PageDocumentJsonNode | PageDiffJsonNode;
 type AnyPageMarkSpec = PageDocumentMarkSpec | PageDiffMarkSpec;
 
