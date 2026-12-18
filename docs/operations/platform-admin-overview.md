@@ -42,7 +42,15 @@ narrow screens without horizontal scrolling.
   messages per day for 30 days, and tables of their Spaces (role, members,
   their messages, plan and billing status), Agent registrations, Machines
   (status and timestamps), connectors they added (provider, status and activity), and
-  sessions (signed in, last active, expires).
+  sessions (signed in, last active, expires). Operators can also delete a
+  non-admin test account from the user detail (`GET /api/admin/users/:userId/deletion`
+  to preview live blockers/impacts, then `POST /api/admin/users/:userId/delete`
+  with exact email + `DELETE` + acknowledgement): it reuses the single
+  `PostgresAccountDeletionRepository` authority, automatically removes
+  non-owner Space memberships, closes only solo owned Spaces (enforced under
+  a `FOR UPDATE` Space lock), refuses self-deletion, platform admins, shared
+  owned Spaces, pinned Spaces, active paid subscriptions, pending checkouts,
+  and active executions, and frees the email immediately for onboarding tests.
 - **Spaces**: name, owner, members, Channels, Agents, messages, 7-day messages,
   created, last activity.
 - **Operations**: Machines and their runtimes, Runs, and Automations. It
@@ -102,7 +110,7 @@ Every admin read and action writes a row to `control.admin_audit_events`
 result is returned; a request whose row cannot be written is refused. Once
 authority is proven, a read writes its row while it reads, and answers only
 after the row is written; an action writes its row before it acts. Reading the
-trail is itself recorded, before the trail is listed. Actions: `overview.read`, `user.read`,
+trail is itself recorded, before the trail is listed. Actions: `overview.read`, `user.read`, `user.delete`,
 `audit.read`, `handles.backfill`, `agent-senders.repair`.
 
 ## Authority
@@ -130,7 +138,8 @@ Membership is resolved with the ordinary Space read authority — Relay authorit
 answers 404 for a non-member — so this adds no second authorization rule, and
 any non-success (including a Core failure) fails closed.
 
-- `GET /api/admin/overview`, `GET /api/admin/users/:userId`, and
+- `GET /api/admin/overview`, `GET /api/admin/users/:userId`,
+  `GET /api/admin/users/:userId/deletion`, `POST /api/admin/users/:userId/delete`, and
   `GET /api/admin/audit` re-check authority on every request and answer
   `403 platform_admin_required` otherwise.
 - `GET /api/auth/me` reports `capabilities.platformAdmin`. Clients use it only to

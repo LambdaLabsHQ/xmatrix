@@ -14,6 +14,8 @@ import {
   ADMIN_OPERATIONS_HUB_ROUTE,
   ADMIN_OVERVIEW_HUB_ROUTE,
   ADMIN_SPACE_DETAIL_HUB_ROUTE,
+  ADMIN_USER_DELETE_HUB_ROUTE,
+  ADMIN_USER_DELETION_HUB_ROUTE,
   ADMIN_USER_DETAIL_HUB_ROUTE,
   adminAuditLimit,
   adminHandleBackfillLimit,
@@ -48,6 +50,8 @@ import { readPostgresAdminOverview } from "./postgres-admin-overview";
 import { withSignups } from "./admin-overview-merge";
 import { readPostgresAdminSpaceDetail } from "./postgres-admin-space-detail";
 import { readPostgresAdminOperations } from "./postgres-admin-operations";
+import { executeAdminUserDeletion, previewAdminUserDeletion } from "./admin-user-deletion";
+import { readAccountDeletionInput } from "./index-routes-account-deletion";
 
 /** Bounded label lookup so one operator read cannot scan the whole directory. */
 const MAX_DIRECTORY_LOOKUPS = 200;
@@ -125,7 +129,7 @@ async function auditedPlatformAdminRead<T>(
   env: Env,
   action: AdminAuditAction,
   target: { kind: string; id: string } | undefined,
-  read: () => Promise<T>,
+  read: (authUser: Awaited<ReturnType<typeof requireAuth>>) => Promise<T>,
 ): Promise<T> {
   const authUser = await requirePlatformAdmin(request, env);
   const [, result] = await Promise.all([
@@ -135,7 +139,7 @@ async function auditedPlatformAdminRead<T>(
       action,
       ...(target ? { targetKind: target.kind, targetId: target.id } : {}),
     }),
-    read(),
+    read(authUser),
   ]);
   return result;
 }
@@ -224,6 +228,35 @@ export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
       ...shards,
     };
     return c.json({ detail }, 200, { "cache-control": "private, no-store" });
+  }));
+
+  app.get(ADMIN_USER_DELETION_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+    const userId = c.req.param("userId");
+    const preview = await auditedPlatformAdminRead(c.req.raw, c.env, "user.read",
+      { kind: "user", id: userId }, (authUser) => previewAdminUserDeletion(c.env, {
+        actorUserId: authUser.id,
+        targetUserId: userId,
+        isTargetPlatformAdmin: (target) => platformAdminForRequest({ id: target.id, email: target.email ?? "" }, c.env),
+      }));
+    if (!preview) return c.json({ error: "User not found" }, 404);
+    return c.json({ preview }, 200, { "cache-control": "private, no-store" });
+  }));
+
+  app.post(ADMIN_USER_DELETE_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+    const userId = c.req.param("userId");
+    const authUser = await auditedPlatformAdmin(c.req.raw, c.env, "user.delete",
+      { kind: "user", id: userId });
+    const body = await readAccountDeletionInput(c.req.raw);
+    const result = await executeAdminUserDeletion(c.env, {
+      actorUserId: authUser.id,
+      targetUserId: userId,
+      email: typeof body.email === "string" ? body.email : "",
+      confirmation: body.confirmation,
+      acknowledge: body.acknowledge === true,
+      isTargetPlatformAdmin: (target) => platformAdminForRequest({ id: target.id, email: target.email ?? "" }, c.env),
+      waitUntil: (work) => c.executionCtx.waitUntil(work),
+    });
+    return c.json({ result }, result.deleted ? 200 : 202, { "cache-control": "private, no-store" });
   }));
 
   app.get(ADMIN_SPACE_DETAIL_HUB_ROUTE, (c) => jsonErrors(c, async () => {

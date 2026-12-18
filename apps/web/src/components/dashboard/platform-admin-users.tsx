@@ -8,11 +8,13 @@
  * Hub records each open in the admin audit trail.
  */
 
-import type { AdminUserDetail, AdminUserSummary } from "@xmatrix/protocol";
+import { useState } from "react";
+import type { AdminUserDeletionResult, AdminUserDetail, AdminUserSummary } from "@xmatrix/protocol";
 import { ChevronLeft } from "lucide-react";
 
 import { AdminTable, type AdminColumn } from "./admin-table";
 import { AdminUserConnectors } from "./platform-admin-user-connectors";
+import { AdminUserDeleteSection } from "./platform-admin-user-delete";
 import { AdminPaperAction } from "./admin-paper";
 import { openAdminSpace, useAdminParam, useAdminUserDetail, usePlatformOverview } from "./platform-admin-data";
 import { useSystemBackDismiss } from "./use-system-back";
@@ -83,42 +85,105 @@ function userSearchText(user: AdminUserSummary): string {
   return [user.userId, user.name, user.handle, user.email, ...(user.providers ?? [])].filter(Boolean).join(" ");
 }
 
+function deletedAccountNotice(summary: { email?: string; result: AdminUserDeletionResult }): string {
+  const who = summary.email ?? summary.result.userId;
+  const closed = summary.result.closedSpaceIds.length;
+  const removed = summary.result.removedSpaceIds.length;
+  const details = [
+    closed ? `closed ${closed} solo ${closed === 1 ? "Space" : "Spaces"}` : "",
+    removed ? `removed ${removed} Space ${removed === 1 ? "membership" : "memberships"}` : "",
+  ].filter(Boolean);
+  const detailText = details.length ? ` (${details.join(", ")})` : "";
+  return summary.result.deleted
+    ? `Deleted ${who}${detailText}. The email can now sign up again.`
+    : `Deletion for ${who} is processing${detailText}.`;
+}
+
 export function PlatformAdminUsers({ token }: { token?: string }) {
   const [openUserId, setOpenUserId] = useAdminParam("user");
+  const [notice, setNotice] = useState<string | null>(null);
   // Back from a record is its list.
   useSystemBackDismiss(Boolean(openUserId), () => setOpenUserId(""));
   if (openUserId) {
-    return <AdminUserDetailView token={token} userId={openUserId} onBack={() => setOpenUserId("", { push: true })} />;
+    return (
+      <AdminUserDetailView
+        token={token}
+        userId={openUserId}
+        onBack={() => setOpenUserId("", { push: true })}
+        onDeleted={(summary) => {
+          setNotice(deletedAccountNotice(summary));
+          setOpenUserId("", { push: true });
+        }}
+      />
+    );
   }
-  return <UsersList token={token} onOpen={(userId) => setOpenUserId(userId, { push: true })} />;
+  return (
+    <UsersList
+      token={token}
+      notice={notice}
+      onDismissNotice={() => setNotice(null)}
+      onOpen={(userId) => {
+        setNotice(null);
+        setOpenUserId(userId, { push: true });
+      }}
+    />
+  );
 }
 
-function UsersList({ token, onOpen }: { token?: string; onOpen: (userId: string) => void }) {
+function UsersList({
+  token,
+  notice,
+  onDismissNotice,
+  onOpen,
+}: {
+  token?: string;
+  notice: string | null;
+  onDismissNotice: () => void;
+  onOpen: (userId: string) => void;
+}) {
   return (
     <AdminQueryView title="Users" skeleton="table" query={usePlatformOverview(token)} generatedAt={(overview) => overview.generatedAt}
       emptyTitle="No users yet" emptyBody="Registered users appear here once someone signs up.">
       {(overview) => (
-        <AdminTable
-          id="u"
-          label="Registered users"
-          rows={overview.users}
-          columns={USER_COLUMNS}
-          rowKey={(user) => user.userId}
-          search={userSearchText}
-          searchPlaceholder="Name, email, handle, id"
-          defaultSort="lastMessage"
-          onRowClick={(user) => onOpen(user.userId)}
-          empty="No user matches this search."
-          note={overview.truncated.users
-            ? "Showing the most recently registered users only; the Hub caps one read."
-            : undefined}
-        />
+        <div className="space-y-4">
+          {notice ? (
+            <div role="status" className="flex items-center justify-between gap-3 border-b border-border pb-3 text-xs text-foreground">
+              <span>{notice}</span>
+              <AdminPaperAction onClick={onDismissNotice}>Dismiss</AdminPaperAction>
+            </div>
+          ) : null}
+          <AdminTable
+            id="u"
+            label="Registered users"
+            rows={overview.users}
+            columns={USER_COLUMNS}
+            rowKey={(user) => user.userId}
+            search={userSearchText}
+            searchPlaceholder="Name, email, handle, id"
+            defaultSort="lastMessage"
+            onRowClick={(user) => onOpen(user.userId)}
+            empty="No user matches this search."
+            note={overview.truncated.users
+              ? "Showing the most recently registered users only; the Hub caps one read."
+              : undefined}
+          />
+        </div>
       )}
     </AdminQueryView>
   );
 }
 
-function AdminUserDetailView({ token, userId, onBack }: { token?: string; userId: string; onBack: () => void }) {
+function AdminUserDetailView({
+  token,
+  userId,
+  onBack,
+  onDeleted,
+}: {
+  token?: string;
+  userId: string;
+  onBack: () => void;
+  onDeleted: (summary: { email?: string; result: AdminUserDeletionResult }) => void;
+}) {
   return (
     <div className="app-admin-user-detail">
       <AdminQueryView query={useAdminUserDetail(token, userId)} generatedAt={(detail) => detail.generatedAt}
@@ -126,13 +191,21 @@ function AdminUserDetailView({ token, userId, onBack }: { token?: string; userId
           <ChevronLeft className="size-4" /> Users
         </AdminPaperAction>}
         emptyTitle="User not found" emptyBody="No registered user or Space member has this id.">
-        {(detail) => <div className="space-y-7"><UserDetailBody detail={detail} /></div>}
+        {(detail) => <div className="space-y-7"><UserDetailBody token={token} detail={detail} onDeleted={onDeleted} /></div>}
       </AdminQueryView>
     </div>
   );
 }
 
-function UserDetailBody({ detail }: { detail: AdminUserDetail }) {
+function UserDetailBody({
+  token,
+  detail,
+  onDeleted,
+}: {
+  token?: string;
+  detail: AdminUserDetail;
+  onDeleted: (summary: { email?: string; result: AdminUserDeletionResult }) => void;
+}) {
   const { user } = detail;
   const spaceNames = new Map(detail.spaces.map((space) => [space.spaceId, space.name]));
   const spaceName = (spaceId: string) => spaceNames.get(spaceId) ?? spaceId;
@@ -251,6 +324,13 @@ function UserDetailBody({ detail }: { detail: AdminUserDetail }) {
           Session addresses and devices are not shown to operators.
         </p>
       </ToolDetailSection>
+
+      <AdminUserDeleteSection
+        token={token}
+        userId={user.userId}
+        email={user.email}
+        onDeleted={onDeleted}
+      />
     </>
   );
 }
