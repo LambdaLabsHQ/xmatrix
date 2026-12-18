@@ -5,6 +5,7 @@ import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
   formatChannelDocumentHash,
+  parseChannelDocumentHash,
   WEB_PROXY_ROUTES,
   type ChannelAttachment,
   type LiveChannel,
@@ -351,6 +352,14 @@ export function useChannelInlineComments(options: {
   const messageByIdRef = useRef(messageById);
   messageByIdRef.current = messageById;
 
+  const openCommentLink = useMemo(() => {
+    if (!onOpenInternalAppLink) return undefined;
+    if (!inPageMargin || !channel?.id) return onOpenInternalAppLink;
+    const channelPrefix = `/channels/${encodeURIComponent(channel.id)}`;
+    return (href: string) =>
+      onOpenInternalAppLink(href.startsWith("#") && parseChannelDocumentHash(href) !== null ? `${channelPrefix}${href}` : href);
+  }, [channel?.id, inPageMargin, onOpenInternalAppLink]);
+
   const renderInlineCommentSlot = useCallback((
     commentIds: readonly string[],
     anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
@@ -366,7 +375,7 @@ export function useChannelInlineComments(options: {
       onCursorClick,
       onCommentPresenceChange: !inPageMargin ? handleCommentPresenceChange : undefined,
       canEdit: Boolean(isJoined && !inPageMargin),
-      renderBody: (markdown) => <RichMessageContent body={markdown} onOpenInternalAppLink={onOpenInternalAppLink} />,
+      renderBody: (markdown) => <RichMessageContent body={markdown} onOpenInternalAppLink={openCommentLink} />,
       onUploadImage: composeContext?.uploadInlineImage,
       resolveAttachment: resolveCommentAttachment,
       onCancelComposer: () => setActiveReductionComposer(null),
@@ -385,7 +394,7 @@ export function useChannelInlineComments(options: {
       canReply: Boolean(composeContext?.commitInlineBlock),
     }), [
     activeReductionComposer,
-    onOpenInternalAppLink,
+    openCommentLink,
     commitCommentReply,
     commitComposerDraft,
     composeContext?.commitInlineBlock,

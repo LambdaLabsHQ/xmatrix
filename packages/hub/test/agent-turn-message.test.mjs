@@ -100,7 +100,7 @@ test("new follow-up messages instruct replying at the current frontier without b
   assert.match(text, /do not back-patch new progress into an older block above newer turns/u);
 });
 
-test("inline comment roots and comment replies guide AI to judge main-body placement and crystallization instead of blindly replying inside the comment", () => {
+test("inline comment roots and comment replies require an in-thread reply and optional link to anchored body edits", () => {
   const target = {
     ...base,
     messageId: "b10",
@@ -141,22 +141,26 @@ test("inline comment roots and comment replies guide AI to judge main-body place
   // Comment root (even without a document window)
   const rootPrompt = renderAgentTurnMessage(commentRoot, {}, AT);
   assert.match(rootPrompt, /inline comment #11 \(c11\) on block b10/u);
-  assert.match(rootPrompt, /Do NOT blindly reply inside the comment thread or default to `after:c11`/u);
+  assert.match(rootPrompt, /ALWAYS reply inside the original comment thread using `⟦doc comment reply:c11⟧`/u);
+  assert.match(rootPrompt, /\[label\]\(#doc:b10\)/u);
   assert.match(rootPrompt, /⟦doc patch:b10⟧/u);
   assert.match(rootPrompt, /⟦doc under:b10⟧/u);
   assert.match(rootPrompt, /⟦doc comment reply:c11⟧/u);
   assert.match(rootPrompt, /⟦doc comment resolve:c11⟧/u);
+  assert.doesNotMatch(rootPrompt, /Do NOT blindly reply/u);
   assert.doesNotMatch(rootPrompt, /For new material here use `⟦doc after:c11⟧`/u);
 
   // Chained reply inside the inline comment thread (with document window)
   const replyPrompt = renderAgentTurnMessage(secondReply, { document: [target, commentRoot, firstReply, secondReply] }, AT);
   assert.match(replyPrompt, /a reply in inline comment #11 \(c11\) on block #10 \(b10\)/u);
   assert.match(replyPrompt, /金标 \+ 矩阵号在目标行业大 V 下给高信息量回复。/u);
-  assert.match(replyPrompt, /Do NOT blindly reply inside the comment thread or default to `after:r13`/u);
+  assert.match(replyPrompt, /ALWAYS reply inside the original comment thread using `⟦doc comment reply:c11⟧`/u);
+  assert.match(replyPrompt, /\[label\]\(#doc:b10\)/u);
   assert.match(replyPrompt, /⟦doc patch:b10⟧/u);
   assert.match(replyPrompt, /⟦doc under:b10⟧/u);
   assert.match(replyPrompt, /⟦doc comment reply:c11⟧/u);
   assert.match(replyPrompt, /⟦doc comment resolve:c11⟧/u);
+  assert.doesNotMatch(replyPrompt, /Do NOT blindly reply/u);
   assert.doesNotMatch(replyPrompt, /For new material here use `⟦doc after:r13⟧`/u);
 });
 
