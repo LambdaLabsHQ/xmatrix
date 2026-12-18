@@ -1378,6 +1378,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     };
   }, [authenticatedUserId, channelsRef, historyBook, historyPreloadKey, mergeChannelHighWater, queryClient, realtimeChannels, token]);
 
+  const onChannelSwitchMessages = useCallback((channelId: string) => {
+    const active = channelSwitchTimingRef.current;
+    if (!active || active.channelId !== channelId || active.messagesMs !== undefined || typeof performance === "undefined") return;
+    active.messagesMs = Math.max(0, performance.now() - active.startedAt);
+  }, []);
+
   const openProvisionalChannel = useCallback((channelId: string) => {
     if (!channelId) return;
     noteChannelSwitchIntent(channelId);
@@ -1740,6 +1746,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   applyRemoteDeleteRef.current = (channelId) => forgetDeletedChannel(channelId, { broadcast: false });
 
+  // A validated focus delta or full page can win the race with the HTTP
+  // history read. Both retire the disk barrier and mark the same first arrival.
+  const onFocusHistoryApplied = useCallback((channelId: string) => {
+    productTailCacheGapRef.current.delete(channelId);
+    productTailCacheHydratedStampsRef.current.delete(channelId);
+    onChannelSwitchMessages(channelId);
+  }, [onChannelSwitchMessages, productTailCacheGapRef, productTailCacheHydratedStampsRef]);
+
   // A full focus page at a newer revision supersedes the previous window.
   // Merging it would keep rows removed while the socket was away. Appends
   // after the page's sequence watermark still belong to the live window.
@@ -1758,10 +1772,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     } else {
       applyChannelHistory(snapshot, "merge");
     }
-    productTailCacheGapRef.current.delete(channelId);
-    productTailCacheHydratedStampsRef.current.delete(channelId);
-  }, [applyChannelHistory, authenticatedUserId, historyBook, openChannelRevalidation, productTailCacheGapRef, productTailCacheHydratedStampsRef,
-    queryClient]);
+    onFocusHistoryApplied(channelId);
+  }, [applyChannelHistory, authenticatedUserId, historyBook, onFocusHistoryApplied, openChannelRevalidation, queryClient]);
 
   const humanHistoryFallback = useHumanFocusHistoryHttpFallback({
     token,
@@ -1781,7 +1793,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useChannelLiveWatch(channelLive, selectedChannel, realtimeChannels);
 
   useEffect(() => startHumanRelay({
-    productTailCacheGapRef, productTailCacheHydratedStampsRef, channelLive,
+    onFocusHistoryApplied, productTailCacheHydratedStampsRef, channelLive,
     isWarmingFlow: (channelId) => recentFlowSyncPoolRef.current?.has(channelId) ?? false,
     hasToken, user, relayReconnectAttemptRef, queryClient, realtimeChannels, realtimeAgents,
     invalidateAgentTraceChannels, clearChannelHistory, invalidateStaleChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
@@ -1821,7 +1833,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     reconcileAgentTraceChannelAccess,
     humanHistoryFallback,
     tailContiguity,
-    productTailCacheGapRef,
+    onFocusHistoryApplied,
     productTailCacheHydratedStampsRef,
     queryClient,
     realtimeAgents,
@@ -2119,11 +2131,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   );
   const renderableHistory = historyRenderAuthorized ? history : EMPTY_CHANNEL_HISTORY;
   const currentVisitId = channelOpeningVisitRef.current.visitId;
-  const onChannelSwitchMessages = useCallback((channelId: string) => {
-    const active = channelSwitchTimingRef.current;
-    if (!active || active.channelId !== channelId || active.messagesMs !== undefined || typeof performance === "undefined") return;
-    active.messagesMs = Math.max(0, performance.now() - active.startedAt);
-  }, []);
   const completeChannelSwitchTiming = useCallback((channelId: string) => {
     const active = channelSwitchTimingRef.current;
     if (!active || active.channelId !== channelId || typeof performance === "undefined") return;
