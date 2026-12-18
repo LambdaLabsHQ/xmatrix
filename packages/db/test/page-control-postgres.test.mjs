@@ -2336,3 +2336,82 @@ integration("pages: delegated Hub Agent and system housekeeping principals prese
     await client.end();
   }
 });
+
+integration("open bundle preserves edit attribution, display priority, revision fences, and 2-query combined gate+edits budget", async () => {
+  const { client, ids, pages, owner, agent, viewer } = await pageTest("bundle-display");
+  try {
+    const request = () => ({ requestId: crypto.randomUUID(), spaceId: ids.space, principal: owner });
+    const make = async (title) => (await pages.create({ ...request(), title, body: `# ${title}\n\nDraft.\n` })).page;
+    const pair = [await make("North"), await make("South")].sort((a, b) => a.pageId.localeCompare(b.pageId));
+    const inline = await make("Inline");
+    const messageIds = ["first", "last"];
+    const time = Date.now();
+    for (const [i, { pageId, title }] of pair.entries()) {
+      await pages.edit({ ...request(), pageId, principal: agent, baseRevision: 1, conversationIds: [ids.open],
+        body: `# ${title}\n\nDone.\n` });
+      await client.query("UPDATE data.page_revisions SET created_at=$3 WHERE space_id=$1 AND page_id=$2 AND revision=2",
+        [ids.space, pageId, new Date(time + 60000 * i + 30000)]);
+      await client.query(`INSERT INTO data.messages
+        (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+         message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,legacy_body,created_at)
+        VALUES ($1,$2,$3,$4,1,'agent',$5,'xmatrix.message.text','hash','inline','inline',$6,$6,$3,'Done',$6)`,
+        [ids.space, ids.open, messageIds[i], i + 1, ids.instance, new Date(time + 60000 * (i + 1))]);
+    }
+    const reference = await pages.conversationPageEdits({ requestId: crypto.randomUUID(),
+      principal: owner, conversationId: ids.open, messageIds });
+    assert.equal(reference.edits.length, 2);
+    const revision = reference.contentAuthority.contentRevision;
+    const read = (overrides = {}) => pages.readOpenBundleEditsAndPages({
+      ...request(), conversationId: ids.open,
+      agentMessageIds: messageIds, expectedContentRevision: revision,
+      messageOrderIds: messageIds, inlineEmbedPageIds: [inline.pageId], inlineChipOnlyPageIds: pair.map(p => p.pageId),
+      trailBlockPageIds: [], trailEditedPageIds: [], linkedCandidates: [],
+      maxDocuments: 1, maxRevisions: 1, maxSummaries: 2, maxLinkedPages: 1, ...overrides,
+    });
+    for (const i of [1, 0]) {
+      const { pageId, title } = pair[i];
+      const queries = [];
+      const origQuery = client.query.bind(client);
+      client.query = async (q, ...rest) => {
+        const sql = typeof q === "string" ? q : (q && typeof q === "object" && "text" in q ? String(q.text) : "");
+        if (sql.includes("edit_rows_json")) queries.push("gate_and_edits");
+        else if (sql.includes(" AS rows_json")) queries.push("edits_only");
+        else if (sql.includes("tree_rows_json")) queries.push("gate_only");
+        else if (sql.includes("block_layouts_json")) queries.push("pages");
+        return origQuery(q, ...rest);
+      };
+      let result;
+      try {
+        result = await read({ messageOrderIds: [messageIds[1 - i], messageIds[i]] });
+      } finally {
+        client.query = origQuery;
+      }
+      assert.deepEqual(queries, ["gate_and_edits", "pages"]);
+      assert.deepEqual(result.pageEdits, reference);
+      assert.deepEqual(Object.keys(result.pageDocuments), [pageId]);
+      assert.equal(result.pageDocuments[pageId].body, `# ${title}\n\nDone.\n`);
+      const base = `${pageId}:1`;
+      assert.deepEqual(Object.keys(result.pageRevisions), [base]);
+      assert.equal(result.pageRevisions[base].body, `# ${title}\n\nDraft.\n`);
+      assert.deepEqual(result.summaries.map(s => s.pageId), [pair[1 - i].pageId]);
+    }
+    for (const expectedContentRevision of [revision + 1, null]) {
+      const result = await read({ expectedContentRevision });
+      assert.equal(Object.hasOwn(result, "pageEdits"), false);
+      assert.deepEqual(Object.keys(result.pageDocuments), [inline.pageId]);
+      assert.deepEqual(result.pageRevisions, {});
+    }
+    await assert.rejects(read({ principal: viewer, conversationId: ids.closed }), code("channel_not_found"));
+    for (const { pageId } of pair) {
+      const { removed } = await pages.unlinkPage({ ...request(), conversationId: ids.open, pageId });
+      assert.ok(removed > 0);
+    }
+    const unlinked = await read();
+    assert.deepEqual(unlinked.pageEdits, { ...reference, edits: [] });
+    assert.deepEqual(Object.keys(unlinked.pageDocuments), [inline.pageId]);
+    assert.deepEqual(unlinked.pageRevisions, {});
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});

@@ -1,8 +1,11 @@
 import type { QueryResultRow } from "pg";
 import {
+  isPlainRecord,
+  normalizeCursorAnchorExcerpt,
   reassemblePageMarkdownFromBlocks,
   type PageAuthor,
   type PageDocument,
+  type PageEditCursorAnchor,
   type PageLink,
   type PageLinkAnchor,
   type PageMessageEdit,
@@ -127,12 +130,163 @@ export interface HumanOpenBundleGate {
   readonly treeRows: RawOpenBundleTreeRow[];
 }
 
+export interface HumanOpenBundleGateAndEdits extends HumanOpenBundleGate {
+  readonly editRows: PageMessageEditRow[];
+}
+
 const HUMAN_READ_CAPABILITY_SQL = channelCapabilityPredicate({
   capability: "message_content_read",
   channelAlias: "c",
   principalKindSql: "'user'",
   principalIdSql: "$3",
 });
+
+const HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL = `member AS (
+        SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $3 LIMIT 1
+      ),
+      auth_channel AS (
+        SELECT EXISTS (
+          SELECT 1 FROM data.channels c
+          WHERE c.space_id = $1 AND c.channel_id = $2 AND ${HUMAN_READ_CAPABILITY_SQL}
+        ) AS ok
+      )`;
+
+const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
+        SELECT DISTINCT page_id FROM (
+          SELECT page_id, source FROM data.page_links
+          WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
+          ORDER BY last_seen_at DESC, link_id LIMIT $4
+        ) links WHERE source = 'edit' ORDER BY page_id
+      ),
+      target_ids AS MATERIALIZED (
+        SELECT page_id FROM edited
+        UNION
+        SELECT unnest($5::text[]) AS page_id WHERE (SELECT ok FROM auth_channel)
+      ),
+      chain AS (
+        SELECT page.page_id, page.parent_page_id FROM data.pages page
+        WHERE (SELECT ok FROM auth_channel) AND page.space_id = $1
+          AND page.page_id IN (SELECT page_id FROM target_ids)
+        UNION
+        SELECT parent.page_id, parent.parent_page_id FROM chain
+        JOIN data.pages parent ON parent.space_id = $1 AND parent.page_id = chain.parent_page_id
+      ),
+      tree_rows AS (
+        SELECT p.page_id, p.parent_page_id, p.access_mode, p.head_revision, p.agent_suggest_only, p.storage_mode,
+          CASE WHEN t.page_id IS NOT NULL THEN data.page_title(r.body) END AS title,
+          CASE WHEN t.page_id IS NOT NULL THEN COALESCE(r.body <> '', false) END AS has_mirrored_body,
+          CASE WHEN t.page_id IS NOT NULL THEN p.position END AS position,
+          CASE WHEN t.page_id IS NOT NULL THEN p.updated_at END AS updated_at,
+          CASE WHEN t.page_id IS NOT NULL THEN p.version END AS version,
+          CASE WHEN t.page_id IS NOT NULL THEN p.published_at END AS published_at,
+          CASE WHEN t.page_id IS NOT NULL THEN p.public_id END AS public_id,
+          CASE WHEN t.page_id IS NOT NULL THEN p.public_slug END AS public_slug,
+          CASE WHEN t.page_id IS NOT NULL THEN p.public_history_enabled END AS public_history_enabled,
+          CASE WHEN t.page_id IS NOT NULL THEN p.summary END AS summary,
+          CASE WHEN t.page_id IS NOT NULL THEN p.summary_revision END AS summary_revision,
+          CASE WHEN t.page_id IS NOT NULL THEN p.summary_at END AS summary_at,
+          (SELECT a.access FROM data.page_access a WHERE a.space_id = p.space_id AND a.page_id = p.page_id
+            AND a.subject_kind = 'user' AND a.subject_id = $3) AS actor_access,
+          COALESCE(p.page_id = (SELECT s.metadata_json->>'governancePageId' FROM data.spaces s WHERE s.space_id = $1),
+            false) AS is_governance
+        FROM data.pages p
+        JOIN chain ch ON ch.page_id = p.page_id
+        LEFT JOIN target_ids t ON t.page_id = p.page_id
+        LEFT JOIN data.page_revisions r
+          ON t.page_id IS NOT NULL
+          AND r.space_id = p.space_id AND r.page_id = p.page_id AND r.revision = p.head_revision
+        WHERE p.space_id = $1
+        ORDER BY p.parent_page_id NULLS FIRST, p.position, p.page_id
+        LIMIT $6
+      )`;
+
+function buildMessageEditsMatchedCtesSql(options: {
+  readonly messageIdsParam: string;
+  readonly pageIdsPredicateSql: string;
+  readonly limitParam: string;
+  readonly guardSql?: string;
+}): string {
+  const guard = options.guardSql ? `${options.guardSql} AND ` : "";
+  return `revs AS MATERIALIZED (
+        SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at,
+          r.authors_json, r.cursor_anchor_json
+        FROM data.page_revisions r
+        WHERE ${guard}cardinality(${options.messageIdsParam}::text[]) > 0
+          AND r.space_id = $1 AND ${options.pageIdsPredicateSql}
+          AND r.conversation_ids @> ARRAY[$2::text] AND r.kind IN ('edit', 'accepted', 'restore')
+      ),
+      sent AS (
+        SELECT m.message_id, m.author_id, m.sent_at, m.edited_at
+        FROM data.messages m
+        WHERE ${guard}EXISTS (SELECT 1 FROM revs)
+          AND m.space_id = $1 AND m.channel_id = $2
+          AND m.message_id = ANY(${options.messageIdsParam}::text[])
+          AND m.author_kind = 'agent' AND m.message_kind = 'xmatrix.message.text'
+          AND m.deleted_at IS NULL AND m.recalled_at IS NULL
+          AND EXISTS (
+            SELECT 1 FROM revs r
+            WHERE r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', m.author_id))
+          )
+      ),
+      spans AS MATERIALIZED (
+        SELECT sent.message_id, sent.author_id,
+          (SELECT LEAST(GREATEST(before.sent_at, COALESCE(before.edited_at, before.sent_at)), sent.sent_at)
+            FROM data.messages before
+            WHERE before.space_id = $1 AND before.author_kind = 'agent' AND before.author_id = sent.author_id
+              AND before.sent_at < sent.sent_at AND before.channel_id = $2
+              AND before.message_kind = 'xmatrix.message.text' AND before.deleted_at IS NULL
+            ORDER BY before.sent_at DESC LIMIT 1) AS since,
+          COALESCE(
+            (SELECT LEAST(GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at)), after.sent_at)
+              FROM data.messages after
+              WHERE after.space_id = $1 AND after.author_kind = 'agent' AND after.author_id = sent.author_id
+                AND after.sent_at > sent.sent_at AND after.channel_id = $2
+                AND after.message_kind = 'xmatrix.message.text' AND after.deleted_at IS NULL
+              ORDER BY after.sent_at ASC LIMIT 1),
+            GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at))
+          ) AS until
+        FROM sent
+      ),
+      matched AS (
+        SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
+          pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
+        FROM spans JOIN revs r
+          ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
+          AND (
+            (
+              r.cursor_anchor_json IS NOT NULL
+              AND r.cursor_anchor_json->>'blockId' = spans.message_id
+              AND EXISTS (
+                SELECT 1 FROM data.messages anchored
+                WHERE anchored.space_id = $1 AND anchored.channel_id = $2
+                  AND anchored.message_id = r.cursor_anchor_json->>'blockId'
+                  AND anchored.author_kind = 'agent' AND anchored.author_id = spans.author_id
+                  AND anchored.message_kind = 'xmatrix.message.text'
+                  AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
+              )
+            )
+            OR (
+              (
+                r.cursor_anchor_json IS NULL
+                OR r.cursor_anchor_json->>'blockId' IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM data.messages anchored
+                  WHERE anchored.space_id = $1 AND anchored.channel_id = $2
+                    AND anchored.message_id = r.cursor_anchor_json->>'blockId'
+                    AND anchored.author_kind = 'agent' AND anchored.author_id = spans.author_id
+                    AND anchored.message_kind = 'xmatrix.message.text'
+                    AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
+                )
+              )
+              AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
+            )
+          )
+          LEFT JOIN data.page_results pr
+            ON pr.space_id = r.space_id AND pr.page_id = r.page_id AND pr.revision = r.revision
+        ORDER BY spans.message_id, r.page_id, r.revision
+        LIMIT ${options.limitParam}
+      )`;
+}
 
 /**
  * Combines `pageActor` (`space_members`), `requireChannelCapability`,
@@ -198,93 +352,25 @@ export async function readHumanMemoryContextSeedInTx(
   };
 }
 
-/**
- * Combines `pageActor` (`space_members`), `requireChannelCapability`,
- * `readPageEditWindow`, and the ancestor-chain page tree rows for
- * `editedIds ∪ staticCandidateIds` into ONE single PostgreSQL round-trip for
- * human Wave-2 `ChannelOpenBundle` and `conversationPageEdits` reads.
- * Inherited access resolution stays in the caller's single `resolveAccessibleTreeRows` owner.
- */
-export async function readHumanOpenBundleGateInTx(
-  tx: DatabaseTransaction,
-  input: {
-    readonly spaceId: string;
-    readonly conversationId: string;
-    readonly userId: string;
-    readonly maxLinks: number;
-    readonly staticCandidateIds?: readonly string[];
-    readonly maxPages?: number;
-  },
-): Promise<HumanOpenBundleGate> {
-  const staticCandidateIds = input.staticCandidateIds ? [...input.staticCandidateIds] : [];
-  const maxPages = input.maxPages ?? 5_000;
-  const [row] = await tx.query<QueryResultRow & {
-    role: string | null;
-    channel_authorized: boolean;
-    content_revision: string | number | null;
-    edited_ids: string[] | null;
-    tree_rows_json: RawOpenBundleTreeRow[] | null;
-  }>({
-    name: "page_open_bundle_human_gate_v2",
-    text: `WITH RECURSIVE member AS (
-        SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $3 LIMIT 1
-      ),
-      auth_channel AS (
-        SELECT EXISTS (
-          SELECT 1 FROM data.channels c
-          WHERE c.space_id = $1 AND c.channel_id = $2 AND ${HUMAN_READ_CAPABILITY_SQL}
-        ) AS ok
-      ),
-      edited AS MATERIALIZED (
-        SELECT DISTINCT page_id FROM (
-          SELECT page_id, source FROM data.page_links
-          WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
-          ORDER BY last_seen_at DESC, link_id LIMIT $4
-        ) links WHERE source = 'edit' ORDER BY page_id
-      ),
-      target_ids AS MATERIALIZED (
-        SELECT page_id FROM edited
-        UNION
-        SELECT unnest($5::text[]) AS page_id WHERE (SELECT ok FROM auth_channel)
-      ),
-      chain AS (
-        SELECT page.page_id, page.parent_page_id FROM data.pages page
-        WHERE (SELECT ok FROM auth_channel) AND page.space_id = $1
-          AND page.page_id IN (SELECT page_id FROM target_ids)
-        UNION
-        SELECT parent.page_id, parent.parent_page_id FROM chain
-        JOIN data.pages parent ON parent.space_id = $1 AND parent.page_id = chain.parent_page_id
-      ),
-      tree_rows AS (
-        SELECT p.page_id, p.parent_page_id, p.access_mode, p.head_revision, p.agent_suggest_only, p.storage_mode,
-          CASE WHEN t.page_id IS NOT NULL THEN data.page_title(r.body) END AS title,
-          CASE WHEN t.page_id IS NOT NULL THEN COALESCE(r.body <> '', false) END AS has_mirrored_body,
-          CASE WHEN t.page_id IS NOT NULL THEN p.position END AS position,
-          CASE WHEN t.page_id IS NOT NULL THEN p.updated_at END AS updated_at,
-          CASE WHEN t.page_id IS NOT NULL THEN p.version END AS version,
-          CASE WHEN t.page_id IS NOT NULL THEN p.published_at END AS published_at,
-          CASE WHEN t.page_id IS NOT NULL THEN p.public_id END AS public_id,
-          CASE WHEN t.page_id IS NOT NULL THEN p.public_slug END AS public_slug,
-          CASE WHEN t.page_id IS NOT NULL THEN p.public_history_enabled END AS public_history_enabled,
-          CASE WHEN t.page_id IS NOT NULL THEN p.summary END AS summary,
-          CASE WHEN t.page_id IS NOT NULL THEN p.summary_revision END AS summary_revision,
-          CASE WHEN t.page_id IS NOT NULL THEN p.summary_at END AS summary_at,
-          (SELECT a.access FROM data.page_access a WHERE a.space_id = p.space_id AND a.page_id = p.page_id
-            AND a.subject_kind = 'user' AND a.subject_id = $3) AS actor_access,
-          COALESCE(p.page_id = (SELECT s.metadata_json->>'governancePageId' FROM data.spaces s WHERE s.space_id = $1),
-            false) AS is_governance
-        FROM data.pages p
-        JOIN chain ch ON ch.page_id = p.page_id
-        LEFT JOIN target_ids t ON t.page_id = p.page_id
-        LEFT JOIN data.page_revisions r
-          ON t.page_id IS NOT NULL
-          AND r.space_id = p.space_id AND r.page_id = p.page_id AND r.revision = p.head_revision
-        WHERE p.space_id = $1
-        ORDER BY p.parent_page_id NULLS FIRST, p.position, p.page_id
-        LIMIT $6
-      )
-      SELECT
-        (SELECT role FROM member) AS role,
+export interface HumanOpenBundleGateInput {
+  readonly spaceId: string;
+  readonly conversationId: string;
+  readonly userId: string;
+  readonly maxLinks: number;
+  readonly staticCandidateIds?: readonly string[];
+  readonly maxPages?: number;
+}
+
+interface RawHumanOpenBundleGateRow extends QueryResultRow {
+  readonly role: string | null;
+  readonly channel_authorized: boolean;
+  readonly content_revision: string | number | null;
+  readonly edited_ids: string[] | null;
+  readonly tree_rows_json: RawOpenBundleTreeRow[] | null;
+  readonly edit_rows_json?: PageMessageEditRow[] | null;
+}
+
+const HUMAN_OPEN_BUNDLE_GATE_SELECT_SQL = `(SELECT role FROM member) AS role,
         (SELECT ok FROM auth_channel) AS channel_authorized,
         CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
           SELECT content_revision FROM data.channel_content_counters
@@ -294,10 +380,9 @@ export async function readHumanOpenBundleGateInTx(
           ELSE ARRAY[]::text[] END AS edited_ids,
         CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
           SELECT json_agg(row_to_json(tr)) FROM tree_rows tr
-        ), '[]'::json) ELSE '[]'::json END AS tree_rows_json`,
-    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks, staticCandidateIds, maxPages + 1],
-    maxRows: 1,
-  });
+        ), '[]'::json) ELSE '[]'::json END AS tree_rows_json`;
+
+function parseHumanOpenBundleGateRow(row: RawHumanOpenBundleGateRow | undefined): HumanOpenBundleGate {
   const parsedRev = row?.content_revision == null ? null : Number(row.content_revision);
   return {
     role: row?.role ?? null,
@@ -305,6 +390,79 @@ export async function readHumanOpenBundleGateInTx(
     contentRevision: parsedRev !== null && Number.isSafeInteger(parsedRev) && parsedRev >= 0 ? parsedRev : null,
     editedIds: Array.isArray(row?.edited_ids) ? row.edited_ids : [],
     treeRows: Array.isArray(row?.tree_rows_json) ? row.tree_rows_json : [],
+  };
+}
+
+/**
+ * Combines `pageActor` (`space_members`), `requireChannelCapability`,
+ * `readPageEditWindow`, and the ancestor-chain page tree rows for
+ * `editedIds ∪ staticCandidateIds` into ONE single PostgreSQL round-trip for
+ * human Wave-2 `ChannelOpenBundle` and `conversationPageEdits` reads.
+ * Inherited access resolution stays in the caller's single `resolveAccessibleTreeRows` owner.
+ */
+export async function readHumanOpenBundleGateInTx(
+  tx: DatabaseTransaction,
+  input: HumanOpenBundleGateInput,
+): Promise<HumanOpenBundleGate> {
+  const staticCandidateIds = input.staticCandidateIds ? [...input.staticCandidateIds] : [];
+  const maxPages = input.maxPages ?? 5_000;
+  const [row] = await tx.query<RawHumanOpenBundleGateRow>({
+    name: "page_open_bundle_human_gate_v2",
+    text: `WITH RECURSIVE ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL},
+      ${HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL}
+      SELECT ${HUMAN_OPEN_BUNDLE_GATE_SELECT_SQL}`,
+    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks, staticCandidateIds, maxPages + 1],
+    maxRows: 1,
+  });
+  return parseHumanOpenBundleGateRow(row);
+}
+
+/**
+ * Combines `readHumanOpenBundleGateInTx` AND Agent message-to-page-edit
+ * attribution (`matched`) into ONE single PostgreSQL statement snapshot for
+ * human `readOpenBundleEditsAndPages` calls, cutting `page.open_bundle_edits_and_pages`
+ * from 3 round-trips down to 2 (and 1 when no page bodies are needed).
+ */
+export async function readHumanOpenBundleGateAndEditsInTx(
+  tx: DatabaseTransaction,
+  input: HumanOpenBundleGateInput & {
+    readonly agentMessageIds?: readonly string[];
+    readonly maxEditRevisions: number;
+  },
+): Promise<HumanOpenBundleGateAndEdits> {
+  const staticCandidateIds = input.staticCandidateIds ? [...input.staticCandidateIds] : [];
+  const agentMessageIds = input.agentMessageIds ? [...input.agentMessageIds] : [];
+  const maxPages = input.maxPages ?? 5_000;
+  const [row] = await tx.query<RawHumanOpenBundleGateRow>({
+    name: "page_open_bundle_human_gate_edits_v1",
+    text: `WITH RECURSIVE ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL},
+      ${HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL},
+      ${buildMessageEditsMatchedCtesSql({
+        messageIdsParam: "$7",
+        pageIdsPredicateSql: "r.page_id IN (SELECT page_id FROM edited)",
+        limitParam: "$8",
+        guardSql: "(SELECT ok FROM auth_channel)",
+      })}
+      SELECT
+        ${HUMAN_OPEN_BUNDLE_GATE_SELECT_SQL},
+        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
+          SELECT json_agg(row_to_json(matched)) FROM matched
+        ), '[]'::json) ELSE '[]'::json END AS edit_rows_json`,
+    values: [
+      input.spaceId,
+      input.conversationId,
+      input.userId,
+      input.maxLinks,
+      staticCandidateIds,
+      maxPages + 1,
+      agentMessageIds,
+      input.maxEditRevisions + 1,
+    ],
+    maxRows: 1,
+  });
+  return {
+    ...parseHumanOpenBundleGateRow(row),
+    editRows: Array.isArray(row?.edit_rows_json) ? row.edit_rows_json : [],
   };
 }
 
@@ -538,6 +696,65 @@ export interface PageMessageEditRow {
   readonly cursor_anchor_json: unknown;
 }
 
+/** Strictly sanitizes a commit-time Agent Channel cursor anchor before persistence or read projection. */
+export function sanitizePageEditCursorAnchor(raw: unknown): PageEditCursorAnchor | null {
+  if (!isPlainRecord(raw)) return null;
+  const blockId = typeof raw.blockId === "string" ? raw.blockId.trim() : "";
+  if (!blockId || blockId.length > 300) return null;
+  let charOffset: number | undefined;
+  if (raw.charOffset !== undefined && raw.charOffset !== null) {
+    if (
+      typeof raw.charOffset !== "number"
+      || !Number.isSafeInteger(raw.charOffset)
+      || raw.charOffset < 0
+      || raw.charOffset > 10_000_000
+    ) {
+      return null;
+    }
+    charOffset = raw.charOffset;
+  }
+  const paragraphExcerpt = normalizeCursorAnchorExcerpt(
+    typeof raw.paragraphExcerpt === "string" ? raw.paragraphExcerpt : undefined,
+  );
+  return {
+    blockId,
+    ...(charOffset !== undefined ? { charOffset } : {}),
+    ...(paragraphExcerpt ? { paragraphExcerpt } : {}),
+  };
+}
+
+export function assemblePageMessageEdits(
+  rows: readonly PageMessageEditRow[],
+  titleOf: (pageId: string) => string,
+): PageMessageEdit[] {
+  const edits = new Map<string, PageMessageEdit>();
+  for (const row of rows) {
+    const key = `${row.message_id}\u0000${row.page_id}`;
+    let edit = edits.get(key);
+    if (!edit) {
+      edit = {
+        messageId: row.message_id,
+        pageId: row.page_id,
+        title: titleOf(row.page_id),
+        revisions: [],
+      };
+      edits.set(key, edit);
+    }
+    edit.revisions.push({
+      revision: Number(row.revision),
+      basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision),
+    });
+    if (row.result_kind && row.result_text) {
+      edit.result = { kind: row.result_kind, text: row.result_text };
+    }
+    const anchor = sanitizePageEditCursorAnchor(row.cursor_anchor_json);
+    if (anchor && anchor.blockId === row.message_id) {
+      edit.cursorAnchor = anchor;
+    }
+  }
+  return [...edits.values()];
+}
+
 /**
  * Queries Agent message-to-page-edit attributions together with the channel's
  * bracketing `(content_revision, edited_ids)` window inside ONE single
@@ -560,73 +777,11 @@ export async function queryMessageEditsWithWindowInTx(
     rows_json: PageMessageEditRow[] | null;
   }>({
     name: "page_message_edits_v6",
-    text: `WITH sent AS (
-          SELECT message_id, author_id, sent_at, edited_at FROM data.messages
-          WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
-            AND message_kind='xmatrix.message.text' AND deleted_at IS NULL AND recalled_at IS NULL
-        ), spans AS MATERIALIZED (
-          SELECT sent.message_id, sent.author_id,
-            (SELECT LEAST(GREATEST(before.sent_at, COALESCE(before.edited_at, before.sent_at)), sent.sent_at)
-              FROM data.messages before
-              WHERE before.space_id=$1 AND before.author_kind='agent' AND before.author_id=sent.author_id
-                AND before.sent_at < sent.sent_at AND before.channel_id=$2
-                AND before.message_kind='xmatrix.message.text' AND before.deleted_at IS NULL
-              ORDER BY before.sent_at DESC LIMIT 1) AS since,
-            COALESCE(
-              (SELECT LEAST(GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at)), after.sent_at)
-                FROM data.messages after
-                WHERE after.space_id=$1 AND after.author_kind='agent' AND after.author_id=sent.author_id
-                  AND after.sent_at > sent.sent_at AND after.channel_id=$2
-                  AND after.message_kind='xmatrix.message.text' AND after.deleted_at IS NULL
-                ORDER BY after.sent_at ASC LIMIT 1),
-              GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at))
-            ) AS until
-          FROM sent
-        ), revs AS MATERIALIZED (
-          SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at,
-            r.authors_json, r.cursor_anchor_json
-          FROM data.page_revisions r
-          WHERE r.space_id=$1 AND r.page_id = ANY($4::text[])
-            AND r.conversation_ids @> ARRAY[$2::text] AND r.kind IN ('edit', 'accepted', 'restore')
-        ), matched AS (
-          SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
-            pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
-          FROM spans JOIN revs r
-            ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
-            AND (
-              (
-                r.cursor_anchor_json IS NOT NULL
-                AND r.cursor_anchor_json->>'blockId' = spans.message_id
-                AND EXISTS (
-                  SELECT 1 FROM data.messages anchored
-                  WHERE anchored.space_id=$1 AND anchored.channel_id=$2
-                    AND anchored.message_id = r.cursor_anchor_json->>'blockId'
-                    AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
-                    AND anchored.message_kind='xmatrix.message.text'
-                    AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
-                )
-              )
-              OR (
-                (
-                  r.cursor_anchor_json IS NULL
-                  OR r.cursor_anchor_json->>'blockId' IS NULL
-                  OR NOT EXISTS (
-                    SELECT 1 FROM data.messages anchored
-                    WHERE anchored.space_id=$1 AND anchored.channel_id=$2
-                      AND anchored.message_id = r.cursor_anchor_json->>'blockId'
-                      AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
-                      AND anchored.message_kind='xmatrix.message.text'
-                      AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
-                  )
-                )
-                AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
-              )
-            )
-            LEFT JOIN data.page_results pr
-              ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
-          ORDER BY spans.message_id, r.page_id, r.revision
-          LIMIT $5
-        )
+    text: `WITH ${buildMessageEditsMatchedCtesSql({
+      messageIdsParam: "$3",
+      pageIdsPredicateSql: "r.page_id = ANY($4::text[])",
+      limitParam: "$5",
+    })}
         SELECT
           COALESCE((SELECT content_revision FROM data.channel_content_counters
             WHERE space_id=$1 AND channel_id=$2), 0) AS content_revision,
@@ -783,33 +938,19 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     }
   }
 
-  // Heads that advanced since the tree read arrive as revision manifests.
+  // Both active heads and historical/superseded manifests arrive as integer-indexed layouts into `blocks_json`.
+  const sharedBlocks = Array.isArray(envelope?.blocks_json) ? envelope.blocks_json : [];
   const blockBodies = new Map<string, string>();
-  for (const group of Array.isArray(envelope?.active_blocks_json) ? envelope.active_blocks_json : []) {
-    const row = treeById.get(group.page_id);
-    if (row && Array.isArray(group.bodies)) {
-      blockBodies.set(`${group.page_id}:${Number(row.head_revision)}`,
-        reassemblePageMarkdownFromBlocks(group.bodies.map((body) => ({ body }))));
-    }
-  }
-
-  const histBlockByKey = new Map<string, string>();
-  for (const block of Array.isArray(envelope?.historical_blocks_json) ? envelope.historical_blocks_json : []) {
-    histBlockByKey.set(`${block.block_id}:${Number(block.revision)}`, block.body ?? "");
-  }
-  for (const manifest of Array.isArray(envelope?.manifests_json) ? envelope.manifests_json : []) {
-    if (!Array.isArray(manifest.order_checkpoint_json)) continue;
-    const revMap = (manifest.block_revisions_json && typeof manifest.block_revisions_json === "object"
-      ? manifest.block_revisions_json : {}) as Record<string, unknown>;
+  for (const layout of Array.isArray(envelope?.block_layouts_json) ? envelope.block_layouts_json : []) {
+    if (!Array.isArray(layout.indices)) continue;
     const bodies: Array<{ body: string }> = [];
-    for (const blockId of manifest.order_checkpoint_json) {
-      if (typeof blockId !== "string") continue;
-      const rev = Number(revMap[blockId]);
-      if (!Number.isSafeInteger(rev) || rev < 1) continue;
-      const body = histBlockByKey.get(`${blockId}:${rev}`);
-      if (body !== undefined) bodies.push({ body });
+    for (const idx of layout.indices) {
+      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 0 && idx < sharedBlocks.length) {
+        const blockBody = sharedBlocks[idx];
+        if (typeof blockBody === "string") bodies.push({ body: blockBody });
+      }
     }
-    blockBodies.set(`${manifest.container_id}:${Number(manifest.revision)}`, reassemblePageMarkdownFromBlocks(bodies));
+    blockBodies.set(`${layout.page_id}:${Number(layout.revision)}`, reassemblePageMarkdownFromBlocks(bodies));
   }
 
   const resolveBody = (row: Row, revision: number, revRow: BundleBatchRevisionRow): string => {

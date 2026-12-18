@@ -49,8 +49,12 @@ test("adoptTimelineRowHost toggles native media controls synchronously after mov
       return [audio, video, mutedVideo];
     },
   };
+  const virtuosoScroller = {};
   const slot = {
     isConnected: true,
+    closest(selector) {
+      return selector === "[data-virtuoso-scroller]" ? virtuosoScroller : null;
+    },
     ownerDocument: {
       defaultView: {
         getComputedStyle(target) {

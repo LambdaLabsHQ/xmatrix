@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, FileText, Hash } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
@@ -50,7 +50,32 @@ export function EmptyConversation({ title, body, nothingSaid = false }: { title:
   );
 }
 
-export { MessageTimelineSkeleton, OlderMessagesSkeleton } from "./message-timeline-skeleton";
+import { MessageTimelineSkeleton, OlderMessagesSkeleton } from "./message-timeline-skeleton";
+export { MessageTimelineSkeleton, OlderMessagesSkeleton };
+
+export function OlderMessagesSkeletonSlot({
+  visible,
+  compactLayout,
+  inPageMargin,
+  hostRef,
+  onLayoutCommit,
+}: {
+  visible: boolean;
+  compactLayout: boolean;
+  inPageMargin: boolean;
+  hostRef: RefObject<HTMLDivElement | null>;
+  onLayoutCommit: (visible: boolean) => void;
+}) {
+  useLayoutEffect(() => {
+    onLayoutCommit(visible);
+  }, [onLayoutCommit, visible]);
+  if (!visible) return null;
+  return (
+    <div ref={hostRef}>
+      <OlderMessagesSkeleton compactLayout={compactLayout} inPageMargin={inPageMargin} />
+    </div>
+  );
+}
 
 export function MessageTimestamp({ value, clock = false, className }: { value: string; clock?: boolean; className?: string }) {
   return (

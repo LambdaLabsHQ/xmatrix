@@ -1,0 +1,274 @@
+import {
+  loadComposeParallelAll,
+  loadComposeParallelRace,
+  loadComposeSerial,
+  loadDecideQuantileBudget,
+  loadStageLinearBound,
+  loadVerifyBatchRowCap,
+  type LoadBudgetDecision,
+  type LoadStageBound,
+} from "@xmatrix/core-mbt";
+import rawPlanSpec from "./channel-load-plan.json" with { type: "json" };
+
+export type { LoadBudgetDecision, LoadStageBound };
+
+export type ChannelLoadPlanName =
+  | "switch_hit"
+  | "switch_preload_or_network_race"
+  | "switch_miss_network"
+  | "hub_channel_open";
+
+export type ChannelLoadTargetName =
+  | "switchP50"
+  | "switchP95"
+  | "startupListP95"
+  | "startupVisibleP95";
+
+export interface ChannelLoadWorkload {
+  readonly openingRows?: number;
+  readonly historyRows?: number;
+  readonly linkedPages?: number;
+  readonly uniquePageBlocks?: number;
+  readonly launchMessages?: number;
+  readonly openWireKib?: number;
+  readonly historyWireKib?: number;
+  readonly pagesWireKib?: number;
+}
+
+export interface ChannelLoadStageOverride {
+  readonly minFixedUs?: number;
+  readonly baseUpperUs?: number;
+  readonly queueWaitUs?: number;
+  readonly perItemUs?: number;
+  readonly perKibUs?: number;
+  readonly tailViolBps?: number;
+}
+
+export type ChannelLoadDagNode =
+  | { readonly op: "stage"; readonly stage: string }
+  | { readonly op: "ref"; readonly plan: ChannelLoadPlanName }
+  | { readonly op: "serial"; readonly nodes: readonly ChannelLoadDagNode[] }
+  | { readonly op: "parallel_all"; readonly nodes: readonly ChannelLoadDagNode[] }
+  | {
+    readonly op: "parallel_race";
+    readonly left: ChannelLoadDagNode;
+    readonly right: ChannelLoadDagNode;
+  };
+
+export const CHANNEL_LOAD_PLAN_SPEC = rawPlanSpec;
+
+function resolveDimCount(workload: ChannelLoadWorkload, dim: string): number {
+  switch (dim) {
+    case "openingRows":
+      return workload.openingRows ?? rawPlanSpec.envelope.maxVisibleOpeningRows;
+    case "historyRows":
+      return workload.historyRows ?? rawPlanSpec.envelope.maxFoldedHistoryScan;
+    case "linkedPages":
+      return workload.linkedPages ?? rawPlanSpec.envelope.maxDocuments;
+    case "uniquePageBlocks":
+      return workload.uniquePageBlocks ?? 200;
+    case "launchMessages":
+      return workload.launchMessages ?? 12;
+    case "openWireKib":
+      return workload.openWireKib ?? 64;
+    case "historyWireKib":
+      return workload.historyWireKib ?? 48;
+    case "pagesWireKib":
+      return workload.pagesWireKib ?? 40;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Evaluates a declarative Critical-Path Load-Plan DAG using the Z3-proved
+ * `@xmatrix/core-mbt` correlation-free Union-Bound cost algebra.
+ */
+export function evaluateChannelLoadPlanDag(
+  planName: ChannelLoadPlanName,
+  options?: {
+    readonly workload?: ChannelLoadWorkload;
+    readonly maxViolBps?: number;
+    readonly stageOverrides?: Readonly<Record<string, ChannelLoadStageOverride>>;
+  },
+): LoadStageBound {
+  const workload = options?.workload ?? {};
+  const maxViolBps = options?.maxViolBps ?? rawPlanSpec.targets.switchP95.maxViolBps;
+  const overrides = options?.stageOverrides;
+  const stages = rawPlanSpec.stages as Record<string, {
+    minFixedUs: number;
+    baseUpperUs: number;
+    queueWaitUs: number;
+    perItemUs: number;
+    itemDim: string;
+    perKibUs: number;
+    wireDim: string;
+    tailViolBps: number;
+  }>;
+  const plans = rawPlanSpec.plans as Record<ChannelLoadPlanName, ChannelLoadDagNode>;
+
+  const evalNode = (node: ChannelLoadDagNode, seenRefs: ReadonlySet<string>): LoadStageBound => {
+    if (node.op === "stage") {
+      const base = stages[node.stage];
+      if (!base) throw new Error(`Unknown channel load stage: ${node.stage}`);
+      const ov = overrides?.[node.stage];
+      const minFixedUs = ov?.minFixedUs ?? base.minFixedUs;
+      const baseUpperUs = Math.max(minFixedUs, ov?.baseUpperUs ?? base.baseUpperUs);
+      return loadStageLinearBound({
+        minFixedUs,
+        baseUpperUs,
+        queueWaitUs: ov?.queueWaitUs ?? base.queueWaitUs,
+        perItemUs: ov?.perItemUs ?? base.perItemUs,
+        itemCount: resolveDimCount(workload, base.itemDim),
+        perKibUs: ov?.perKibUs ?? base.perKibUs,
+        wireKib: resolveDimCount(workload, base.wireDim),
+        tailViolBps: ov?.tailViolBps ?? base.tailViolBps,
+      });
+    }
+    if (node.op === "ref") {
+      if (seenRefs.has(node.plan)) throw new Error(`Cyclic channel load plan ref: ${node.plan}`);
+      const sub = plans[node.plan];
+      if (!sub) throw new Error(`Unknown referenced channel load plan: ${node.plan}`);
+      const nextSeen = new Set(seenRefs);
+      nextSeen.add(node.plan);
+      return evalNode(sub, nextSeen);
+    }
+    if (node.op === "serial" || node.op === "parallel_all") {
+      if (node.nodes.length === 0) {
+        return { lowerUs: 0, upperUs: 0, tailViolBps: 0 };
+      }
+      const combine = node.op === "serial" ? loadComposeSerial : loadComposeParallelAll;
+      let acc = evalNode(node.nodes[0]!, seenRefs);
+      for (let i = 1; i < node.nodes.length; i += 1) {
+        acc = combine(acc, evalNode(node.nodes[i]!, seenRefs));
+      }
+      return acc;
+    }
+    return loadComposeParallelRace(
+      evalNode(node.left, seenRefs),
+      evalNode(node.right, seenRefs),
+      maxViolBps,
+    );
+  };
+
+  const root = plans[planName];
+  if (!root) throw new Error(`Unknown channel load plan: ${planName}`);
+  return evalNode(root, new Set([planName]));
+}
+
+export function verifyChannelLoadPlanBudget(
+  planName: ChannelLoadPlanName,
+  targetName: ChannelLoadTargetName,
+  options?: {
+    readonly workload?: ChannelLoadWorkload;
+    readonly stageOverrides?: Readonly<Record<string, ChannelLoadStageOverride>>;
+    readonly missingSampleBps?: number;
+    readonly observedTotalUs?: number;
+    readonly modeledTotalUs?: number;
+  },
+): LoadBudgetDecision {
+  const target = rawPlanSpec.targets[targetName];
+  const dag = evaluateChannelLoadPlanDag(planName, {
+    workload: options?.workload,
+    maxViolBps: target.maxViolBps,
+    stageOverrides: options?.stageOverrides,
+  });
+  return loadDecideQuantileBudget({
+    dag,
+    missingSampleBps: options?.missingSampleBps ?? 0,
+    observedTotalUs: options?.observedTotalUs ?? dag.upperUs,
+    modeledTotalUs: options?.modeledTotalUs ?? dag.upperUs,
+    targetUs: target.targetUs,
+    maxViolBps: target.maxViolBps,
+  });
+}
+
+export interface HubOpenObservedPhaseTimingsMs {
+  readonly totalWallMs: number;
+  readonly authParseWallMs?: number;
+  readonly historyWallMs: number;
+  readonly memoryContextWallMs: number;
+  readonly editsAndPagesWallMs: number;
+  readonly launchesWallMs: number;
+  readonly privateResultsWallMs: number;
+  readonly sidecarsWallMs?: number;
+  readonly revocationWallMs?: number;
+}
+
+/**
+ * Evaluates a single observed `POST /api/channels/open` execution through the
+ * Z3-proved max-plus DAG algebra so any unmodeled gap (such as auth/revocation
+ * stalls outside `openChannelBootstrap`) surfaces explicitly as `unaccountedMs`.
+ */
+export function evaluateHubOpenObservedDag(timings: HubOpenObservedPhaseTimingsMs): {
+  readonly modeledWallMs: number;
+  readonly unaccountedWallMs: number;
+  readonly p95Decision: LoadBudgetDecision;
+} {
+  const point = (ms: number | undefined): LoadStageBound => {
+    const us = Math.max(0, Math.round((Number.isFinite(ms) && (ms ?? 0) > 0 ? (ms ?? 0) : 0) * 1_000));
+    return loadStageLinearBound({
+      minFixedUs: us,
+      baseUpperUs: us,
+      queueWaitUs: 0,
+      perItemUs: 0,
+      itemCount: 0,
+      perKibUs: 0,
+      wireKib: 0,
+      tailViolBps: 0,
+    });
+  };
+  const auth = point(timings.authParseWallMs);
+  const hist = point(timings.historyWallMs);
+  const mem = point(timings.memoryContextWallMs);
+  const edits = point(timings.editsAndPagesWallMs);
+  const launches = point(timings.launchesWallMs);
+  const priv = point(timings.privateResultsWallMs);
+  const sidecars = point(timings.sidecarsWallMs);
+  const revoc = point(timings.revocationWallMs);
+
+  const histAndMem = loadComposeParallelAll(hist, mem);
+  const editsBranch = loadComposeSerial(histAndMem, edits);
+  const launchesBranch = loadComposeSerial(hist, launches);
+  const privBranch = loadComposeSerial(hist, priv);
+  const coreWaves = loadComposeParallelAll(
+    loadComposeParallelAll(editsBranch, launchesBranch),
+    loadComposeParallelAll(privBranch, sidecars),
+  );
+  const fullDag = loadComposeSerial(loadComposeSerial(auth, coreWaves), revoc);
+  const observedTotalUs = Math.max(0, Math.round((Number.isFinite(timings.totalWallMs) ? timings.totalWallMs : 0) * 1_000));
+  const p95Decision = loadDecideQuantileBudget({
+    dag: fullDag,
+    missingSampleBps: 0,
+    observedTotalUs,
+    modeledTotalUs: fullDag.upperUs,
+    targetUs: rawPlanSpec.targets.switchP95.targetUs,
+    maxViolBps: rawPlanSpec.targets.switchP95.maxViolBps,
+  });
+  return {
+    modeledWallMs: fullDag.upperUs / 1_000,
+    unaccountedWallMs: p95Decision.unaccountedUs / 1_000,
+    p95Decision,
+  };
+}
+
+/**
+ * Verifies the declared protocol openBundle page/block row-cap envelope via Z3-proved
+ * `loadVerifyBatchRowCap`, preventing cross-page shared row-limit truncation.
+ */
+export function verifyOpenBundleBatchRowCap(overrides?: {
+  readonly maxDocuments?: number;
+  readonly maxBlocksPerPage?: number;
+  readonly perPageActiveBlockLimit?: number;
+  readonly sharedActiveBlockRowCap?: number | null;
+}): boolean {
+  const env = rawPlanSpec.envelope;
+  return loadVerifyBatchRowCap({
+    pageCount: overrides?.maxDocuments ?? env.maxDocuments,
+    maxBlocksPerPage: overrides?.maxBlocksPerPage ?? env.maxBlocksPerPage,
+    perPageLimit: overrides?.perPageActiveBlockLimit ?? env.perPageActiveBlockLimit,
+    sharedRowCap: overrides?.sharedActiveBlockRowCap !== undefined
+      ? overrides.sharedActiveBlockRowCap
+      : env.sharedActiveBlockRowCap,
+  });
+}

@@ -11,6 +11,7 @@ import { userErrorMessage } from "@/lib/user-facing-error";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
 import { CalendarEventPreview, calendarApprovalQuestion, calendarEventDraft, type CalendarEventDraft } from "./calendar-event-preview";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
+import { usePostPaintScopeReady } from "./use-post-paint-scope-ready";
 
 interface ActionApproval {
   requestId: string;
@@ -31,8 +32,9 @@ function queryKey(userId: string, channelId?: string) { return ["connector-actio
  */
 export function useConnectorActionApprovals(userId: string, channelId: string | undefined,
   token: string | null | undefined, enabled: boolean): ActionApproval[] {
+  const postPaintReady = usePostPaintScopeReady(channelId, Boolean(enabled && token && channelId && userId));
   const query = useQuery({
-    queryKey: queryKey(userId, channelId), enabled: Boolean(enabled && token && channelId && userId), staleTime: 60_000, retry: false,
+    queryKey: queryKey(userId, channelId), enabled: postPaintReady, staleTime: 60_000, retry: false,
     refetchInterval: () => refetchUnlessHumanPush(10_000),
     refetchOnWindowFocus: true,
     queryFn: ({ signal }) => xmatrixHubRead<{ requests: ActionApproval[] }>({

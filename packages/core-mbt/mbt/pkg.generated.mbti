@@ -2,6 +2,26 @@
 package "xmatrix/core"
 
 // Values
+pub const LOAD_MAX_BATCH_PAGES : Int32 = 10000
+
+pub const LOAD_MAX_BLOCKS_PER_PAGE : Int32 = 100000
+
+pub const LOAD_MAX_BPS : Int32 = 10000
+
+pub const LOAD_MAX_ROW_CAP : Int32 = 1000000000
+
+pub const LOAD_MAX_STAGE_US : Int64 = 600000000
+
+pub const LOAD_MAX_UNITS : Int64 = 1000000
+
+pub const LOAD_MAX_UNIT_COST_US : Int64 = 1000000
+
+pub const LOAD_VERDICT_INFEASIBLE : Int32 = 2
+
+pub const LOAD_VERDICT_UNVERIFIED_GAP : Int32 = 1
+
+pub const LOAD_VERDICT_VERIFIED : Int32 = 0
+
 pub fn activity_is_agent_context(Int32) -> Bool
 
 pub fn activity_work_diff_admits(Int32, Int32, Int32, Int32) -> Bool
@@ -407,6 +427,18 @@ pub fn live_media_rendered_copies(Int32, Bool, Bool) -> Int32
 pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
 
 pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
+
+pub fn load_compose_parallel_all(Int64, Int64, Int32, Int64, Int64, Int32) -> LoadStageBound
+
+pub fn load_compose_parallel_race(Int64, Int64, Int32, Int64, Int64, Int32, Int32) -> LoadStageBound
+
+pub fn load_compose_serial(Int64, Int64, Int32, Int64, Int64, Int32) -> LoadStageBound
+
+pub fn load_decide_quantile_budget(Int64, Int64, Int32, Int32, Int64, Int64, Int64, Int32) -> LoadBudgetDecision
+
+pub fn load_stage_linear_bound(Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int32) -> LoadStageBound
+
+pub fn load_verify_batch_row_cap(Int32, Int32, Int32, Bool, Int32) -> Bool
 
 pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
 
@@ -1016,6 +1048,20 @@ pub struct LiveInsertCommitPlan {
   dismiss_editor_now : Bool
   suppress_timeline_row : Bool
   silent_pending : Bool
+}
+
+pub(all) struct LoadBudgetDecision {
+  verdict : Int32
+  lower_us : Int64
+  upper_us : Int64
+  total_viol_bps : Int32
+  unaccounted_us : Int64
+}
+
+pub(all) struct LoadStageBound {
+  lower_us : Int64
+  upper_us : Int64
+  tail_viol_bps : Int32
 }
 
 pub struct LocalCursorLayoutX2 {

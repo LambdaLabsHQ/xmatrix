@@ -1636,9 +1636,26 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     delete view.dom.dataset.liveBlockFocused;
     // Destroy ProseMirror view BEFORE parking and before revoking preview URLs so
     // ySyncPlugin detaches cleanly and `<video>` NodeViews release hardware decoders first.
-    view.destroy();
-    if (view.dom.parentNode === host) {
-      host.removeChild(view.dom);
+    const canDeferViewDestroy =
+      typeof window !== "undefined"
+      && typeof window.requestAnimationFrame === "function"
+      && !crdtSession
+      && pendingPreviewUrlsToRevoke.length === 0
+      && !view.dom.querySelector("video, audio");
+    if (canDeferViewDestroy) {
+      if (view.dom.parentNode === host) {
+        host.removeChild(view.dom);
+      }
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          if (!view.isDestroyed) view.destroy();
+        }, 0);
+      });
+    } else {
+      view.destroy();
+      if (view.dom.parentNode === host) {
+        host.removeChild(view.dom);
+      }
     }
     for (const url of pendingPreviewUrlsToRevoke) {
       URL.revokeObjectURL(url);

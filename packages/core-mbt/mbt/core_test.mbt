@@ -2859,3 +2859,88 @@ test "native deletion preserves the target or a directional caret" {
   assert_eq(@core.ifc_native_delete_start(8, 9, 4, 4, true), -1)
   assert_eq(@core.ifc_native_delete_start(8, 4, 7, 9, true), -1)
 }
+
+///|
+test "channel_load_cost algebra enforces union-bound P95, correlation-free races, unaccounted gaps, and batch row caps" {
+  let stage_a = @core.load_stage_linear_bound(2000L, 4000L, 1000L, 250L, 20L, 10L, 30L, 150)
+  assert_eq(stage_a.lower_us, 2000L)
+  assert_eq(stage_a.upper_us, 10300L)
+  assert_eq(stage_a.tail_viol_bps, 150)
+
+  // Counterexample from #164: two serial stages each 10 ms at P95 (500 bps = 5% slow)
+  // have combined union-bound violation 1,000 bps (10% > 5% P95 budget) -> UNVERIFIED_GAP!
+  let serial_two_p95 = @core.load_compose_serial(5000L, 10000L, 500, 5000L, 10000L, 500)
+  assert_eq(serial_two_p95.lower_us, 10000L)
+  assert_eq(serial_two_p95.upper_us, 20000L)
+  assert_eq(serial_two_p95.tail_viol_bps, 1000)
+  let gap_from_tail = @core.load_decide_quantile_budget(
+    serial_two_p95.lower_us,
+    serial_two_p95.upper_us,
+    serial_two_p95.tail_viol_bps,
+    0,
+    20000L,
+    20000L,
+    50000L,
+    500,
+  )
+  assert_eq(gap_from_tail.verdict, 1)
+
+  // Saturation of union-bound bps at 10,000
+  let saturated = @core.load_compose_serial(1000L, 2000L, 7000, 1000L, 2000L, 6000)
+  assert_eq(saturated.tail_viol_bps, 10000)
+
+  // Parallel all-required composition
+  let par_all1 = @core.load_compose_parallel_all(10000L, 22000L, 100, 8000L, 18000L, 150)
+  assert_eq(par_all1.lower_us, 10000L)
+  assert_eq(par_all1.upper_us, 22000L)
+  assert_eq(par_all1.tail_viol_bps, 250)
+  let par_all2 = @core.load_compose_parallel_all(4000L, 9000L, 6000, 12000L, 25000L, 5500)
+  assert_eq(par_all2.lower_us, 12000L)
+  assert_eq(par_all2.upper_us, 25000L)
+  assert_eq(par_all2.tail_viol_bps, 10000)
+
+  // Parallel race (local cache ready vs slow network; tie-break; one-branch; neither-branch)
+  let race_cache_wins = @core.load_compose_parallel_race(3000L, 18000L, 100, 54000L, 160000L, 200, 500)
+  assert_eq(race_cache_wins.lower_us, 3000L)
+  assert_eq(race_cache_wins.upper_us, 18000L)
+  assert_eq(race_cache_wins.tail_viol_bps, 100)
+
+  let race_b_faster = @core.load_compose_parallel_race(20000L, 35000L, 200, 15000L, 25000L, 150, 500)
+  assert_eq(race_b_faster.upper_us, 25000L)
+  let race_tie_a = @core.load_compose_parallel_race(10000L, 20000L, 100, 10000L, 20000L, 200, 500)
+  assert_eq(race_tie_a.tail_viol_bps, 100)
+  let race_tie_b = @core.load_compose_parallel_race(10000L, 20000L, 300, 10000L, 20000L, 120, 500)
+  assert_eq(race_tie_b.tail_viol_bps, 120)
+  let race_only_a = @core.load_compose_parallel_race(5000L, 22000L, 200, 50000L, 90000L, 900, 500)
+  assert_eq(race_only_a.upper_us, 22000L)
+  let race_only_b = @core.load_compose_parallel_race(50000L, 90000L, 900, 5000L, 24000L, 250, 500)
+  assert_eq(race_only_b.upper_us, 24000L)
+  let race_neither1 = @core.load_compose_parallel_race(10000L, 80000L, 700, 12000L, 60000L, 900, 500)
+  assert_eq(race_neither1.upper_us, 80000L)
+  assert_eq(race_neither1.tail_viol_bps, 700)
+  let race_neither2 = @core.load_compose_parallel_race(15000L, 40000L, 950, 10000L, 95000L, 650, 500)
+  assert_eq(race_neither2.upper_us, 95000L)
+  assert_eq(race_neither2.tail_viol_bps, 650)
+
+  // Budget verdicts: Verified (0), UnverifiedGap from unaccounted 3,010 ms (#166) (1), Infeasible cold network (2)
+  let verified = @core.load_decide_quantile_budget(4000L, 28000L, 200, 50, 26000L, 26000L, 50000L, 500)
+  assert_eq(verified.verdict, 0)
+  assert_eq(verified.unaccounted_us, 0L)
+
+  let unmodeled_gap = @core.load_decide_quantile_budget(4000L, 25000L, 100, 0, 3224000L, 214000L, 50000L, 500)
+  assert_eq(unmodeled_gap.verdict, 1)
+  assert_eq(unmodeled_gap.unaccounted_us, 3010000L)
+
+  let over_bps = @core.load_decide_quantile_budget(4000L, 25000L, 6000, 6000, 20000L, 25000L, 50000L, 500)
+  assert_eq(over_bps.verdict, 1)
+  assert_eq(over_bps.total_viol_bps, 10000)
+
+  let infeasible_net = @core.load_decide_quantile_budget(54000L, 158000L, 200, 0, 158000L, 158000L, 50000L, 500)
+  assert_eq(infeasible_net.verdict, 2)
+
+  // Cross-component batch row-cap verification (kills 16 * 2000 > 10000 and per_page < 2000)
+  assert_eq(@core.load_verify_batch_row_cap(16, 2000, 2000, true, 10000), false)
+  assert_eq(@core.load_verify_batch_row_cap(16, 2000, 1000, false, 0), false)
+  assert_eq(@core.load_verify_batch_row_cap(16, 2000, 2000, false, 0), true)
+  assert_eq(@core.load_verify_batch_row_cap(16, 2000, 2000, true, 32000), true)
+}

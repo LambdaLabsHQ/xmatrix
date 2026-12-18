@@ -70,6 +70,7 @@ export interface ChannelOpenParallelReads {
   } | undefined>;
   readonly memoryContextStartedAt?: number;
   readonly getMemoryContextWallMs?: () => number;
+  readonly getSidecarsWallMs?: () => number;
   readonly outline?: Promise<{ entries: unknown[] } | undefined>;
 }
 
@@ -118,15 +119,27 @@ export function startChannelOpenParallelReads(
     };
   }
   const now = options?.now ?? (() => performance.now());
+  const sidecarsStartedAt = now();
+  let maxSidecarWallMs = 0;
+  const trackSidecar = <T>(p: Promise<T>): Promise<T> =>
+    p.finally(() => {
+      const elapsed = Math.max(0, now() - sidecarsStartedAt);
+      if (elapsed > maxSidecarWallMs) maxSidecarWallMs = elapsed;
+      if (options?.metrics) options.metrics.sidecarsWallMs = maxSidecarWallMs;
+    });
   let cachedPageRepo: Pick<PostgresPageRepository, "readConversationMemoryContext"> | null = options?.pageRepo ?? null;
   const pageRepo = () => (cachedPageRepo ??= createPageRepository(env));
-  const evaluationTraces = Promise.resolve()
-    .then(() => postgresListChannelEvaluationTraces(env, { channelId, principal }))
-    .catch(() => undefined);
-  const pendingCrossSpaceReads = Promise.resolve()
-    .then(() => pendingCrossSpaceReadsForChannel(env, channelId, actorUserId))
-    .catch(() => undefined);
-  const connectorActionRequests = route.then(async (resolved) => {
+  const evaluationTraces = trackSidecar(
+    Promise.resolve()
+      .then(() => postgresListChannelEvaluationTraces(env, { channelId, principal }))
+      .catch(() => undefined),
+  );
+  const pendingCrossSpaceReads = trackSidecar(
+    Promise.resolve()
+      .then(() => pendingCrossSpaceReadsForChannel(env, channelId, actorUserId))
+      .catch(() => undefined),
+  );
+  const connectorActionRequests = trackSidecar(route.then(async (resolved) => {
     if (!resolved) return undefined;
     try {
       return await connectorActionRequestRepository(env).pending({
@@ -155,7 +168,7 @@ export function startChannelOpenParallelReads(
       }
       return undefined;
     }
-  });
+  }));
   // Read both cursor trail and conversation links in ONE single `readInSpace` session
   // instead of two separate sessions + speculative N+1 per-page reads.
   // Start the phase clock immediately so parallel overlap with `history` is never lost.
@@ -190,10 +203,12 @@ export function startChannelOpenParallelReads(
       );
   });
   const outline = input.includeOutline
-    ? Promise.resolve()
-      .then(() => channelMessageOutline(env, { channelId, principal }))
-      .then((res) => ({ entries: [...res.entries] }))
-      .catch(() => undefined)
+    ? trackSidecar(
+      Promise.resolve()
+        .then(() => channelMessageOutline(env, { channelId, principal }))
+        .then((res) => ({ entries: [...res.entries] }))
+        .catch(() => undefined),
+    )
     : undefined;
   return {
     route,
@@ -204,6 +219,7 @@ export function startChannelOpenParallelReads(
     memoryContext,
     memoryContextStartedAt: memoryStartedAt,
     getMemoryContextWallMs: () => measuredMemoryWallMs ?? Math.max(0, now() - memoryStartedAt),
+    getSidecarsWallMs: () => maxSidecarWallMs,
     ...(outline ? { outline } : {}),
   };
 }
@@ -516,7 +532,12 @@ export async function finishChannelOpenBundle(
     pageSummaries[pageId] = pageSummaryOf(doc);
   }
 
-  if (metrics) metrics.bundleWallMs = Math.max(0, now() - bundleStartedAt);
+  if (metrics) {
+    if (input.parallelReads.getSidecarsWallMs) {
+      metrics.sidecarsWallMs = Math.max(metrics.sidecarsWallMs, input.parallelReads.getSidecarsWallMs());
+    }
+    metrics.bundleWallMs = Math.max(0, now() - bundleStartedAt);
+  }
   return {
     channelId: input.channelId,
     spaceId: placement.spaceId,

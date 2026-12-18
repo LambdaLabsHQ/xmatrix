@@ -1,6 +1,6 @@
 import { storedIso as iso } from "./stored-values.js";
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, derivePublicSlugFromTitle, extractParagraphExcerptAtOffset, isPlainRecord, listPageNornRunNames, normalizeCursorAnchorExcerpt, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, canonicalPublicShareSegment, derivePublicSlugFromTitle, extractParagraphExcerptAtOffset, listPageNornRunNames, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   assemblePageHeadBodies,
@@ -17,10 +17,13 @@ import {
   type StoredPageBlock,
 } from "./page-block-storage.js";
 import {
+  assemblePageMessageEdits,
   executeHumanMemoryContextInTx,
   executeOpenBundleEditsAndPagesInTx,
   queryMessageEditsWithWindowInTx,
+  readHumanOpenBundleGateAndEditsInTx,
   readHumanOpenBundleGateInTx,
+  sanitizePageEditCursorAnchor,
   type RawOpenBundleTreeRow,
   type ReadOpenBundleEditsAndPagesInput,
   type ReadOpenBundleEditsAndPagesResult,
@@ -171,33 +174,6 @@ export interface PageBriefingStanding { path: string[]; summary: string }
 
 /** The stretch of a page's revisions that falls in a stretch of time: what a briefing is kept by, without the text. */
 export type PageBriefingSpan = Pick<PageBriefingChange, "pageId" | "fromRevision" | "revision" | "at"> & { title: string };
-
-/** Strictly sanitizes a commit-time Agent Channel cursor anchor before persistence or read projection. */
-function sanitizePageEditCursorAnchor(raw: unknown): PageEditCursorAnchor | null {
-  if (!isPlainRecord(raw)) return null;
-  const blockId = typeof raw.blockId === "string" ? raw.blockId.trim() : "";
-  if (!blockId || blockId.length > 300) return null;
-  let charOffset: number | undefined;
-  if (raw.charOffset !== undefined && raw.charOffset !== null) {
-    if (
-      typeof raw.charOffset !== "number"
-      || !Number.isSafeInteger(raw.charOffset)
-      || raw.charOffset < 0
-      || raw.charOffset > 10_000_000
-    ) {
-      return null;
-    }
-    charOffset = raw.charOffset;
-  }
-  const paragraphExcerpt = normalizeCursorAnchorExcerpt(
-    typeof raw.paragraphExcerpt === "string" ? raw.paragraphExcerpt : undefined,
-  );
-  return {
-    blockId,
-    ...(charOffset !== undefined ? { charOffset } : {}),
-    ...(paragraphExcerpt ? { paragraphExcerpt } : {}),
-  };
-}
 
 /** A person who reads a Space's Overview, as far as their briefings are written in the background. */
 export interface PageBriefingReader { spaceId: string; userId: string; timeZone: string }
@@ -1015,27 +991,8 @@ export class PostgresPageRepository {
       maxEditRevisions: MAX_PAGE_EDIT_REVISIONS, maxLinks: MAX_LINKS,
     });
     if (contentRevision === null) throw new PageControlError("invalid_content_revision", 503);
-    const edits = new Map<string, PageMessageEdit>();
-    for (const row of rows) {
-      const key = `${row.message_id}\u0000${row.page_id}`;
-      let edit = edits.get(key);
-      if (!edit) {
-        edit = { messageId: row.message_id, pageId: row.page_id, title: this.summary(tree.get(row.page_id)!).title,
-          revisions: [] };
-        edits.set(key, edit);
-      }
-      edit.revisions.push({ revision: Number(row.revision),
-        basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision) });
-      if (row.result_kind && row.result_text) {
-        edit.result = { kind: row.result_kind, text: row.result_text };
-      }
-      const anchor = sanitizePageEditCursorAnchor(row.cursor_anchor_json);
-      if (anchor && anchor.blockId === row.message_id) {
-        edit.cursorAnchor = anchor;
-      }
-    }
     return {
-      edits: [...edits.values()],
+      edits: assemblePageMessageEdits(rows, (pageId) => this.summary(tree.get(pageId)!).title),
       window: { contentAuthority: { protocolVersion: 1, contentRevision }, editedIds: nextEditedIds },
     };
   }
@@ -1489,11 +1446,34 @@ export class PostgresPageRepository {
     }
     const runCombined = (tx: DatabaseTransaction, resolvedSpaceId: string, actor: Actor,
       initialWindow?: { contentAuthority: { protocolVersion: 1; contentRevision: number }; editedIds: string[] },
-      initialTree?: { treeById: Map<string, TreeRow>; checkedIds: ReadonlySet<string> }) =>
+      initialTree?: { treeById: Map<string, TreeRow>; checkedIds: ReadonlySet<string> },
+      prefetchedEditRows?: readonly import("./page-bundle-batch-read.js").PageMessageEditRow[]) =>
       executeOpenBundleEditsAndPagesInTx({
         ...input, tx, spaceId: resolvedSpaceId, conversationId, agentMessageIds, staticCandidateIds,
         initialTree,
         readEdits: async (extraTreeIds) => {
+          if (prefetchedEditRows && initialWindow && initialTree) {
+            const accessibleEdited = new Map<string, TreeRow>();
+            for (const pageId of initialWindow.editedIds) {
+              const row = initialTree.treeById.get(pageId);
+              if (row) accessibleEdited.set(pageId, row);
+            }
+            const truncatedWithInaccessible =
+              prefetchedEditRows.length > MAX_PAGE_EDIT_REVISIONS
+              && prefetchedEditRows.some((row) => !accessibleEdited.has(row.page_id));
+            if (!truncatedWithInaccessible) {
+              const kept = prefetchedEditRows
+                .filter((row) => accessibleEdited.has(row.page_id))
+                .slice(0, MAX_PAGE_EDIT_REVISIONS);
+              return {
+                spaceId: resolvedSpaceId,
+                edits: assemblePageMessageEdits(kept, (pageId) => this.summary(accessibleEdited.get(pageId)!).title),
+                contentAuthority: initialWindow.contentAuthority,
+                treeById: initialTree.treeById,
+                checkedIds: initialTree.checkedIds,
+              };
+            }
+          }
           try {
             return await this.readBracketedPageEditsInTx(tx, resolvedSpaceId, actor, conversationId, agentMessageIds, extraTreeIds, initialWindow, initialTree);
           } catch (error) {
@@ -1508,10 +1488,24 @@ export class PostgresPageRepository {
       });
     if (input.principal.kind === "user") {
       return this.readInSpace(bounded(input.requestId, "requestId"), "page.open_bundle_edits_and_pages", spaceId, async (tx) => {
-        const { actor, initialWindow, initialTree } = await this.resolveHumanGate(
-          tx, spaceId, conversationId, input.principal, staticCandidateIds,
+        const gate = await readHumanOpenBundleGateAndEditsInTx(tx, {
+          spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS,
+          staticCandidateIds, maxPages: MAX_PAGES, agentMessageIds, maxEditRevisions: MAX_PAGE_EDIT_REVISIONS,
+        });
+        const actor = this.humanReadActor(input.principal, gate.role, gate.channelAuthorized);
+        if (gate.contentRevision === null) throw new PageControlError("invalid_content_revision", 503);
+        const unionIds = [...new Set([...gate.editedIds, ...staticCandidateIds])];
+        const resolved = unionIds.length > 0
+          ? await resolveAccessibleTreeRows(tx, spaceId, actor, unionIds, gate.treeRows)
+          : [];
+        return runCombined(
+          tx,
+          spaceId,
+          actor,
+          { contentAuthority: { protocolVersion: 1 as const, contentRevision: gate.contentRevision }, editedIds: gate.editedIds },
+          { treeById: new Map(resolved.map((row) => [row.page_id, row])), checkedIds: new Set(unionIds) },
+          gate.editRows,
         );
-        return runCombined(tx, spaceId, actor, initialWindow, initialTree);
       }, input.resolvedPlacement);
     }
     return this.readInConversation(input, "page.open_bundle_edits_and_pages", (tx, resolvedSpaceId, actor) =>
