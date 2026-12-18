@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createAuthorityDatabase } from "../dist/client.js";
-import { PostgresPageRepository } from "../dist/page-control.js";
-import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
+import { accessibleTree, PostgresPageRepository } from "../dist/page-control.js";
+import { readBundlePagesInTx } from "../dist/page-bundle-batch-read.js";
+import { boundedPostgresTransaction, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
 async function seedPageSpace(client, spaceId, userId) {
   await client.query(
@@ -119,6 +120,27 @@ integration("Phase 3b PostgreSQL page block storage: create, diff edit, unmirror
     body: bodyR2,
   });
   assert.equal(commitR2.revision.revision, 2);
+
+  // A channel open can select r1 in its page tree, then read bodies after r2 commits.
+  // Pin both the document path and the explicit-revision path to the selected snapshot.
+  const bundle = (headRevision, asDocument) => readBundlePagesInTx({
+    tx: boundedPostgresTransaction(pg.client), spaceId,
+    treeById: new Map([[pageId, { page_id: pageId, storage_mode: "blocks", head_revision: headRevision }]]),
+    documentPageIds: asDocument ? [pageId] : [], summaryPageIds: [],
+    revisions: [{ pageId, revision: headRevision }], maxRevisions: 1,
+    alwaysPrevRevisionPageIds: new Set(),
+    summaryOf: row => ({ pageId: row.page_id, headRevision: row.head_revision }),
+    revisionInfoOf: rev => ({ revision: Number(rev.revision) }),
+  });
+  for (const [revision, body] of [[1, bodyR1], [2, bodyR2]]) {
+    const { pageDocuments, pageRevisions } = await bundle(revision, true);
+    assert.equal(pageDocuments[pageId].headRevision, revision);
+    assert.equal(pageDocuments[pageId].revisionInfo.revision, revision);
+    assert.equal(pageDocuments[pageId].body, body);
+    assert.deepEqual(pageRevisions, {});
+    const explicit = await bundle(revision, false);
+    assert.equal(explicit.pageRevisions[`${pageId}:${revision}`].body, body);
+  }
 
   const blocksAfterR2 = (await pg.client.query(
     `SELECT cb.block_id, m.entity_version
@@ -429,4 +451,25 @@ integration("mirrored block pages skip redundant batch block assembly while unmi
     mixedDream.pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.charLength,
     unmirroredBody.length,
   );
+
+  // The page tree and its unmirrored title can be read in different snapshots.
+  const pageId = unmirroredPage.page.pageId;
+  const tx = boundedPostgresTransaction(pg.client);
+  let renamed = false;
+  const treeAtRename = await accessibleTree({
+    async query(statement) {
+      const rows = await tx.query(statement);
+      if (!renamed) {
+        renamed = true;
+        await unmirroredRepo.edit({ requestId: "ms-rename", spaceId, principal, pageId,
+          baseRevision: 1, body: "Intro.\n\n```text\n# Not the title\n```\n\n# Renamed\n" });
+      }
+      return rows;
+    },
+  }, spaceId, { role: "owner", userId }, [pageId], [pageId]);
+  assert.equal(Number(treeAtRename[0].head_revision), 1);
+  assert.equal(treeAtRename[0].title, "Unmirrored Lib");
+  const fresh = await accessibleTree(tx, spaceId, { role: "owner", userId }, [pageId], [pageId]);
+  assert.equal(Number(fresh[0].head_revision), 2);
+  assert.equal(fresh[0].title, "Renamed");
 });

@@ -10,6 +10,7 @@ import {
   commitPageBlockDiff,
   purgePageBlocks,
   readActivePageBlocks,
+  readBlockPageTitlesAtRevisions,
   removePageBlocks,
   seedPageBlocks,
   splitAndVerifyPageBlocks,
@@ -678,31 +679,16 @@ async function resolveAccessibleTreeRows(
     const openToAll = resolveOpenToAll(row.page_id);
     return { ...(row as PageRow), ...view, governance, openToAll, canEdit: view.canEdit && (admin || !governance) };
   }).filter((row) => row.canRead);
-  // Pages stored in `storage_mode = 'blocks'` with revision mirroring disabled
-  // have an empty `page_revisions.body`; derive their titles from active blocks
-  // only when the head revision is unmirrored (`!row.has_mirrored_body`).
-  const detailSet = detail === "all" ? null : new Set(detail);
-  const needsBlockTitle = readable
-    .filter((row) =>
-      row.storage_mode === "blocks" && !row.title && !row.has_mirrored_body
-      && (!detailSet || detailSet.has(row.page_id)),
-    )
-    .map((row) => row.page_id);
-  if (needsBlockTitle.length > 0) {
-    const blockBodies = await assemblePageHeadBodies(tx, spaceId, needsBlockTitle);
-    for (const row of readable) {
-      if (row.storage_mode === "blocks" && !row.title) {
-        const body = blockBodies.get(row.page_id);
-        if (body !== undefined) row.title = pageTitleLine(body)?.title ?? null;
-      }
-    }
-  }
-  for (const row of readable) {
-    if (row.title !== null && row.title !== undefined) {
-      row.title = sanitizePageTitle(row.title);
-    }
-  }
+  await resolveTreeTitles(tx, spaceId, readable, detail);
   return readable;
+}
+
+async function resolveTreeTitles(tx: DatabaseTransaction, spaceId: string, rows: readonly ReaderRow[], detail: TreeDetail) {
+  const detailSet = detail === "all" ? null : new Set(detail);
+  const missing = rows.filter(row => row.storage_mode === "blocks" && !row.title && !row.has_mirrored_body
+    && (!detailSet || detailSet.has(row.page_id)));
+  const titles = await readBlockPageTitlesAtRevisions(tx, spaceId, missing);
+  for (const row of rows) row.title = sanitizePageTitle(titles.get(row.page_id) ?? row.title);
 }
 
 export interface PageRepositoryOptions {
@@ -4890,23 +4876,7 @@ export async function readerTree(tx: DatabaseTransaction, spaceId: string): Prom
       WHERE p.space_id=$1 ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`,
     values: [spaceId], maxRows: MAX_PAGES + 1,
   });
-  const missingTitles = rows
-    .filter((row) => row.storage_mode === "blocks" && !row.title && !row.has_mirrored_body)
-    .map((row) => row.page_id);
-  if (missingTitles.length > 0) {
-    const bodies = await assemblePageHeadBodies(tx, spaceId, missingTitles);
-    for (const row of rows) {
-      if (row.storage_mode === "blocks" && !row.title) {
-        const body = bodies.get(row.page_id);
-        if (body !== undefined) row.title = pageTitleLine(body)?.title ?? null;
-      }
-    }
-  }
-  for (const row of rows) {
-    if (row.title !== null && row.title !== undefined) {
-      row.title = sanitizePageTitle(row.title);
-    }
-  }
+  await resolveTreeTitles(tx, spaceId, rows, "all");
   return rows;
 }
 
