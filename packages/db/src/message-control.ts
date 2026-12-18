@@ -41,6 +41,8 @@ import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-repla
 import { checkedStoredIso } from "./stored-values.js";
 import { writeOutbox } from "./outbox.js";
 import {
+  catalogPrincipalContextCte,
+  catalogReadChannelPredicateFromContext,
   channelCapabilityCte,
   channelCapabilityPredicate,
   requireChannelCapability,
@@ -4594,12 +4596,20 @@ export class PostgresMessageRepository {
       requestId: input.requestId, operation: "message.search", statement: "single_read",
       placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
     }, (transaction) => transaction.query<QueryResultRow>({
-      name: channelId === null ? "message_search_candidates_v4" : "message_search_channel_candidates_v4",
-      text: `WITH readable AS MATERIALIZED (
+      name: channelId === null ? "message_search_candidates_v5" : "message_search_channel_candidates_v5",
+      text: `WITH search_input AS (
+          SELECT $1::text AS space_id, $2::text AS principal_kind, $3::text AS principal_id
+        ), ${catalogPrincipalContextCte("search_input")},
+        readable AS MATERIALIZED (
           SELECT c.channel_id FROM data.channels c
-          WHERE c.space_id=$1 AND ($6::text IS NULL OR c.channel_id=$6 OR (c.metadata_json->>'kind'='thread' AND c.metadata_json->>'threadRootChannelId'=$6))
-            AND ${channelCapabilityPredicate({ capability: "message_content_read",
-            channelAlias: "c", principalKindSql: "$2::text", principalIdSql: "$3::text" })}
+          CROSS JOIN search_input
+          CROSS JOIN principal_context context
+          WHERE c.space_id=search_input.space_id
+            AND ($6::text IS NULL OR c.channel_id=$6 OR (c.metadata_json->>'kind'='thread' AND c.metadata_json->>'threadRootChannelId'=$6))
+            AND ${catalogReadChannelPredicateFromContext({
+              channelAlias: "c", principalKindSql: "search_input.principal_kind",
+              principalIdSql: "search_input.principal_id", contextAlias: "context",
+            })}
         )
         SELECT m.message_id,m.channel_id,m.timeline_sequence,m.entity_version,m.search_rank_sequence,
           m.author_kind,m.author_id,m.payload_bundle_base64,m.legacy_body,m.attachments_json,m.sent_at
