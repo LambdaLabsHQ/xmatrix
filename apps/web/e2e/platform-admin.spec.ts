@@ -235,3 +235,59 @@ test("Billing lists subscriptions, webhooks, and platform paid calls", async ({ 
   await expect(page).toHaveURL(/section=spaces/);
   await expect(page.getByRole("heading", { name: "Lambda Labs" })).toBeVisible();
 });
+
+test("platform admin can preview blockers and confirm deleting an eligible user account", async ({ page }) => {
+  await openWorkspaceAs(page, true);
+  await fixtureJson(page, "admin-user-deletion-preview", /\/api\/xmatrix\/admin\/users\/[^/]+\/deletion$/, {
+    preview: {
+      userId: "user:1",
+      email: "owner@example.com",
+      eligible: false,
+      blockers: [{ kind: "shared_owned_space", spaceId: "space:lambda", name: "Lambda Labs", members: 4 }],
+      soloOwnedSpacesToClose: [],
+      membershipsToRemove: [],
+    },
+  });
+  await page.goto("/app/personal-sspaceperso/admin?section=users&user=user%3A1");
+
+  const actions = page.getByRole("region", { name: "Admin actions", exact: true });
+  await actions.getByRole("button", { name: "Delete account…" }).click();
+  await expect(actions.getByText(/Owns shared Space Lambda Labs \(4 members\)/)).toBeVisible();
+  await expect(actions.getByRole("button", { name: "Permanently delete account" })).toHaveCount(0);
+
+  await fixtureJson(page, "admin-user-deletion-preview", /\/api\/xmatrix\/admin\/users\/[^/]+\/deletion$/, {
+    preview: {
+      userId: "user:1",
+      email: "owner@example.com",
+      eligible: true,
+      blockers: [],
+      soloOwnedSpacesToClose: [{ spaceId: "space:solo", name: "Solo Space" }],
+      membershipsToRemove: [{ spaceId: "space:team", name: "Shared Team" }],
+    },
+  });
+  await fixtureJson(page, "admin-user-delete", /\/api\/xmatrix\/admin\/users\/[^/]+\/delete$/, {
+    result: {
+      deleted: true,
+      userId: "user:1",
+      state: "completed",
+      closedSpaceIds: ["space:solo"],
+      removedSpaceIds: ["space:team"],
+    },
+  });
+  await actions.getByRole("button", { name: "Check again" }).click();
+  await expect(actions.getByText("Solo Space")).toBeVisible();
+  await expect(actions.getByText(/Shared Team/)).toBeVisible();
+
+  const submit = actions.getByRole("button", { name: "Permanently delete account" });
+  await expect(submit).toBeDisabled();
+  await actions.getByLabel(/Account email/).fill("owner@example.com");
+  await actions.getByLabel("Type DELETE").fill("DELETE");
+  await actions.getByRole("checkbox").check();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+
+  await expect(page).not.toHaveURL(/user=/);
+  await expect(page.getByRole("status")).toContainText("Deleted owner@example.com (closed 1 solo Space, removed 1 Space membership). The email can now sign up again.");
+  const calls = await fixtureRequests(page, "admin-user-delete");
+  expect(calls).toHaveLength(1);
+});
