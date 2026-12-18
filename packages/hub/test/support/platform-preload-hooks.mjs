@@ -13,15 +13,19 @@ const packagesDir = fileURLToPath(new URL("../../..", import.meta.url));
 const hubSrcDir = fileURLToPath(new URL("../../src", import.meta.url));
 const dbSrcDir = fileURLToPath(new URL("../../../db/src", import.meta.url));
 const protocolSrcDir = fileURLToPath(new URL("../../../protocol/src", import.meta.url));
+const billingOfficialSrcDir = fileURLToPath(new URL("../../../billing-official/src", import.meta.url));
 const dbDistDir = path.join(packagesDir, "db", "dist");
 const protocolDistDir = path.join(packagesDir, "protocol", "dist");
+const billingOfficialDistDir = path.join(packagesDir, "billing-official", "dist");
 const pretranspiledSrc = process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() || "";
 const pretranspiledDbSrc = process.env.XMATRIX_HUB_PRETRANSPILED_DB_SRC?.trim() || "";
 const pretranspiledProtocolSrc = process.env.XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC?.trim() || "";
+const pretranspiledBillingOfficialSrc = process.env.XMATRIX_HUB_PRETRANSPILED_BILLING_OFFICIAL_SRC?.trim() || "";
 const pretranspiledRoots = [
   { srcDir: hubSrcDir, outDir: pretranspiledSrc },
   { srcDir: dbSrcDir, outDir: pretranspiledDbSrc },
   { srcDir: protocolSrcDir, outDir: pretranspiledProtocolSrc },
+  { srcDir: billingOfficialSrcDir, outDir: pretranspiledBillingOfficialSrc },
 ].filter((entry) => Boolean(entry.outDir)).map((entry) => ({
   srcDir: entry.srcDir,
   srcPrefix: `${entry.srcDir}${path.sep}`,
@@ -31,12 +35,22 @@ const pretranspiledRoots = [
 const distToPretranspiledRoots = [
   { distPrefix: `${dbDistDir}${path.sep}`, outDir: pretranspiledDbSrc },
   { distPrefix: `${protocolDistDir}${path.sep}`, outDir: pretranspiledProtocolSrc },
+  { distPrefix: `${billingOfficialDistDir}${path.sep}`, outDir: pretranspiledBillingOfficialSrc },
 ].filter((entry) => Boolean(entry.outDir));
 const pretranspiledDbIndex = pretranspiledDbSrc
   ? path.join(pretranspiledDbSrc, "index.js")
   : "";
 const hasPretranspiledDbIndex = Boolean(pretranspiledDbIndex && existsSync(pretranspiledDbIndex));
 const pretranspiledDbIndexUrl = hasPretranspiledDbIndex ? pathToFileURL(pretranspiledDbIndex).href : "";
+const pretranspiledBillingOfficialIndex = pretranspiledBillingOfficialSrc
+  ? path.join(pretranspiledBillingOfficialSrc, "index.js")
+  : "";
+const hasPretranspiledBillingOfficialIndex = Boolean(
+  pretranspiledBillingOfficialIndex && existsSync(pretranspiledBillingOfficialIndex),
+);
+const pretranspiledBillingOfficialIndexUrl = hasPretranspiledBillingOfficialIndex
+  ? pathToFileURL(pretranspiledBillingOfficialIndex).href
+  : "";
 
 export function readProtocolExportEntries(resolvedPackagesDir = packagesDir) {
   const pkgPath = path.join(resolvedPackagesDir, "protocol", "package.json");
@@ -157,6 +171,9 @@ export function resolveSync(specifier, context, nextResolve) {
   if (specifier.startsWith("cloudflare:")) return { shortCircuit: true, url: stub };
   if (specifier === "@xmatrix/db" && pretranspiledDbIndexUrl) {
     return { shortCircuit: true, url: pretranspiledDbIndexUrl, format: "module" };
+  }
+  if (specifier === "@xmatrix/billing-official" && pretranspiledBillingOfficialIndexUrl) {
+    return { shortCircuit: true, url: pretranspiledBillingOfficialIndexUrl, format: "module" };
   }
   const pretranspiledProtocolUrl = pretranspiledProtocolExportUrls.get(specifier);
   if (pretranspiledProtocolUrl) {

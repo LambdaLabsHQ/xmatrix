@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { HUB_ROUTES } from "../../../protocol/src/authority-foundation.ts";
+import { HUB_ROUTES } from "../../../protocol/src/authority-routes.ts";
 import { compileCommonJsSourceModule } from "./commonjs-source-module.mjs";
 
 const load = await compileCommonJsSourceModule(new URL("../../src/index-routes-observability-memory.ts", import.meta.url));

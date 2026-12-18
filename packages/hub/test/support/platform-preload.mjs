@@ -21,12 +21,19 @@ if (typeof registerHooks === "function") {
 // `createRequire(new URL("../src/...", import.meta.url))` to load sibling `.ts`
 // files (and workspace `@xmatrix/protocol` / `@xmatrix/db` TypeScript sources)
 // via CommonJS, while leaving `node_modules` (e.g. miniflare) untouched.
-if (process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() && !Module._extensions[".ts"]) {
+const hasPretranspiledWorkspace = Boolean(
+  process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim()
+  || process.env.XMATRIX_HUB_PRETRANSPILED_DB_SRC?.trim()
+  || process.env.XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC?.trim()
+  || process.env.XMATRIX_HUB_PRETRANSPILED_BILLING_OFFICIAL_SRC?.trim(),
+);
+if (hasPretranspiledWorkspace && !Module._extensions[".ts"]) {
   const packagesDir = fileURLToPath(new URL("../../..", import.meta.url));
   const workspaceSrcPrefixes = [
     `${path.join(packagesDir, "hub", "src")}${path.sep}`,
     `${path.join(packagesDir, "db", "src")}${path.sep}`,
     `${path.join(packagesDir, "protocol", "src")}${path.sep}`,
+    `${path.join(packagesDir, "billing-official", "src")}${path.sep}`,
   ];
   let cachedEsbuild;
   const loadEsbuild = () => {
@@ -42,19 +49,25 @@ if (process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() && !Module._extensions[".t
       return false;
     }
   };
-  const protocolCjsTargets = new Map();
+  const workspaceCjsTargets = new Map();
   if (process.env.XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC?.trim()) {
     for (const { specifier, relTs } of readProtocolExportEntries(packagesDir)) {
       const sourcePath = path.join(packagesDir, "protocol", "src", relTs);
       if (isFile(sourcePath)) {
-        protocolCjsTargets.set(specifier, sourcePath);
+        workspaceCjsTargets.set(specifier, sourcePath);
       }
+    }
+  }
+  if (process.env.XMATRIX_HUB_PRETRANSPILED_BILLING_OFFICIAL_SRC?.trim()) {
+    const billingOfficialEntry = path.join(packagesDir, "billing-official", "src", "index.ts");
+    if (isFile(billingOfficialEntry)) {
+      workspaceCjsTargets.set("@xmatrix/billing-official", billingOfficialEntry);
     }
   }
   const originalResolveFilename = Module._resolveFilename;
   Module._resolveFilename = function resolveHubTypeScript(request, parent, isMain, options) {
-    const protocolTarget = protocolCjsTargets.get(request);
-    if (protocolTarget) return protocolTarget;
+    const workspaceTarget = workspaceCjsTargets.get(request);
+    if (workspaceTarget) return workspaceTarget;
     try {
       return originalResolveFilename.call(this, request, parent, isMain, options);
     } catch (error) {
