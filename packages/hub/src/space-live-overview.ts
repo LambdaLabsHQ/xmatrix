@@ -2,7 +2,6 @@ import {
   PageControlError,
   PostgresPageRepository,
   PostgresSpaceControlRepository,
-  readDeletedConversations,
 } from "@xmatrix/db";
 import {
   extractLiveOverviewDigest,
@@ -25,6 +24,7 @@ import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS, postgresAuthorityShardId } from "./postgres-authority-http";
 import { postgresMessageHistory } from "./postgres-message-authority";
 import { SPACE_SUBSCRIPTIONS } from "./space-flow-subscription";
+import { resolveFirstUndeletedChannelId } from "./space-dream";
 import { canManageSpaceDreamRules, countActiveDreamAgents } from "./space-dream-policy";
 import { spaceLanguage, type SpaceLanguage } from "./space-language";
 import { getChannel, getSpace, updateSpace } from "./spaces";
@@ -70,7 +70,7 @@ export function withSpaceLiveOverviewConfig(
     readonly rulesPageId?: string | null;
   },
 ): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...(metadata ?? {}) };
+  const next: Record<string, unknown> = { ...metadata };
   if (patch.channelId !== undefined) {
     if (patch.channelId) next[LIVE_OVERVIEW_CHANNEL_ID_KEY] = patch.channelId;
     else delete next[LIVE_OVERVIEW_CHANNEL_ID_KEY];
@@ -151,13 +151,7 @@ async function resolveActiveLiveOverviewChannelId(env: Env, spaceId: string): Pr
   const candidates = await Promise.all(
     Array.from({ length: LIVE_OVERVIEW_CHANNEL_MAX_EPOCHS }, (_, epoch) => spaceLiveOverviewChannelId(spaceId, epoch)),
   );
-  const db = createPostgresAuthorityDatabase(env, pageDatabaseOptions);
-  const deleted = await readDeletedConversations(db, {
-    requestId: crypto.randomUUID(),
-    spaceId,
-    channelIds: candidates,
-  }).catch(() => new Set<string>());
-  return candidates.find((id) => !deleted.has(id)) ?? candidates[candidates.length - 1]!;
+  return resolveFirstUndeletedChannelId(env, spaceId, candidates);
 }
 
 interface LiveOverviewSpaceSnapshot {
@@ -171,6 +165,57 @@ async function loadSpaceForUser(env: Env, spaceId: string, userId: string): Prom
     spaceId,
     principal: { kind: "user", id: userId },
   }).catch(() => undefined) as LiveOverviewSpaceSnapshot | undefined;
+}
+
+async function requireManagedLiveOverviewSpace(
+  env: Env,
+  spaceId: string,
+  userId: string,
+  actionVerb: string,
+): Promise<LiveOverviewSpaceSnapshot | undefined> {
+  const spaceObj = await loadSpaceForUser(env, spaceId, userId);
+  if (!canManageSpaceDreamRules(spaceObj, userId)) {
+    throw new PageControlError(
+      "live_overview_manage_forbidden",
+      403,
+      `Only Space owners and admins can ${actionVerb} Live Overview.`,
+    );
+  }
+  return spaceObj;
+}
+
+async function isOpenSpaceChannel(
+  env: Env,
+  spaceId: string,
+  channelId: string,
+  userId: string,
+): Promise<boolean> {
+  const found = await getChannel(env, {
+    channelId,
+    spaceId,
+    principal: { kind: "user", id: userId },
+    includeQuota: false,
+  }).catch(() => null);
+  const channel = found?.channel as { mode?: string } | undefined;
+  return Boolean(channel && channel.mode === "open");
+}
+
+async function persistSpaceLiveOverviewMetadata(
+  env: Env,
+  input: {
+    readonly commandId: string;
+    readonly spaceId: string;
+    readonly userId: string;
+    readonly metadata: Record<string, unknown>;
+  },
+): Promise<void> {
+  await updateSpace(env, {
+    commandId: input.commandId,
+    actorUserId: input.userId,
+    at: new Date().toISOString(),
+    spaceId: input.spaceId,
+    metadata: input.metadata,
+  });
 }
 
 async function resolveOpenRulesPage(
@@ -326,20 +371,11 @@ export async function updateSpaceLiveOverview(
     readonly rulesPageId?: string | null;
   },
 ): Promise<SpaceLiveOverviewRead> {
-  const spaceObj = await loadSpaceForUser(env, input.spaceId, input.userId);
-  if (!canManageSpaceDreamRules(spaceObj, input.userId)) {
-    throw new PageControlError("live_overview_manage_forbidden", 403, "Only Space owners and admins can configure Live Overview.");
-  }
+  const spaceObj = await requireManagedLiveOverviewSpace(env, input.spaceId, input.userId, "configure");
 
   if (typeof input.channelId === "string" && input.channelId.trim()) {
-    const found = await getChannel(env, {
-      channelId: input.channelId.trim(),
-      spaceId: input.spaceId,
-      principal: { kind: "user", id: input.userId },
-      includeQuota: false,
-    }).catch(() => null);
-    const channel = found?.channel as { mode?: string } | undefined;
-    if (!channel || channel.mode !== "open") {
+    const valid = await isOpenSpaceChannel(env, input.spaceId, input.channelId.trim(), input.userId);
+    if (!valid) {
       throw new PageControlError("invalid_live_overview_channel", 400, "Live Overview must bind to an open Flow in this Space.");
     }
   }
@@ -357,11 +393,10 @@ export async function updateSpaceLiveOverview(
     ...(input.rulesPageId !== undefined ? { rulesPageId: input.rulesPageId?.trim() || null } : {}),
   });
 
-  await updateSpace(env, {
+  await persistSpaceLiveOverviewMetadata(env, {
     commandId: `live-overview-config:${input.spaceId}:${crypto.randomUUID()}`,
-    actorUserId: input.userId,
-    at: new Date().toISOString(),
     spaceId: input.spaceId,
+    userId: input.userId,
     metadata: nextMetadata,
   });
 
@@ -382,29 +417,17 @@ export async function initializeSpaceLiveOverview(
     readonly launchAgent?: boolean;
   },
 ): Promise<SpaceLiveOverviewRead> {
-  const spaceObj = await loadSpaceForUser(env, input.spaceId, input.userId);
-  if (!canManageSpaceDreamRules(spaceObj, input.userId)) {
-    throw new PageControlError("live_overview_manage_forbidden", 403, "Only Space owners and admins can initialize Live Overview.");
-  }
+  const spaceObj = await requireManagedLiveOverviewSpace(env, input.spaceId, input.userId, "initialize");
 
   const existingConfig = spaceLiveOverviewConfigOf(spaceObj?.metadata);
   const explicitChannelId = typeof input.channelId === "string" && input.channelId.trim() ? input.channelId.trim() : null;
   let targetChannelId = explicitChannelId ?? existingConfig.channelId;
 
-  if (targetChannelId) {
-    const found = await getChannel(env, {
-      channelId: targetChannelId,
-      spaceId: input.spaceId,
-      principal: { kind: "user", id: input.userId },
-      includeQuota: false,
-    }).catch(() => null);
-    const channel = found?.channel as { mode?: string } | undefined;
-    if (!channel || channel.mode !== "open") {
-      if (explicitChannelId) {
-        throw new PageControlError("invalid_live_overview_channel", 400, "Live Overview must bind to an open Flow in this Space.");
-      }
-      targetChannelId = null;
+  if (targetChannelId && !(await isOpenSpaceChannel(env, input.spaceId, targetChannelId, input.userId))) {
+    if (explicitChannelId) {
+      throw new PageControlError("invalid_live_overview_channel", 400, "Live Overview must bind to an open Flow in this Space.");
     }
+    targetChannelId = null;
   }
 
   if (!targetChannelId) {
@@ -437,11 +460,10 @@ export async function initializeSpaceLiveOverview(
     enabled: true,
     channelId: targetChannelId,
   });
-  await updateSpace(env, {
+  await persistSpaceLiveOverviewMetadata(env, {
     commandId: `live-overview-init:${input.spaceId}:${initKey}`,
-    actorUserId: input.userId,
-    at: new Date().toISOString(),
     spaceId: input.spaceId,
+    userId: input.userId,
     metadata: nextMetadata,
   });
 
@@ -470,10 +492,7 @@ export async function rotateSpaceLiveOverview(
   env: Env,
   input: { readonly spaceId: string; readonly userId: string },
 ): Promise<SpaceLiveOverviewRead> {
-  const spaceObj = await loadSpaceForUser(env, input.spaceId, input.userId);
-  if (!canManageSpaceDreamRules(spaceObj, input.userId)) {
-    throw new PageControlError("live_overview_manage_forbidden", 403, "Only Space owners and admins can rotate Live Overview.");
-  }
+  const spaceObj = await requireManagedLiveOverviewSpace(env, input.spaceId, input.userId, "rotate");
 
   const config = spaceLiveOverviewConfigOf(spaceObj?.metadata);
   if (!config.channelId) {

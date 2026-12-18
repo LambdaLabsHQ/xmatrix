@@ -80,18 +80,27 @@ function dreamPages(env: Env): PostgresPageRepository {
   );
 }
 
+/** Picks the first deterministic channel candidate that has not been deleted in this Space. */
+export async function resolveFirstUndeletedChannelId(
+  env: Env,
+  spaceId: string,
+  candidates: readonly string[],
+): Promise<string> {
+  const db = createPostgresAuthorityDatabase(env, pageDatabaseOptions);
+  const deleted = await readDeletedConversations(db, {
+    requestId: crypto.randomUUID(),
+    spaceId,
+    channelIds: [...candidates],
+  }).catch(() => new Set<string>());
+  return candidates.find((id) => !deleted.has(id)) ?? candidates[candidates.length - 1]!;
+}
+
 /** Resolves the Space's active reusable Memory Dream Flow ID, advancing past any deleted channel. */
 async function resolveActiveSpaceDreamChannelId(env: Env, spaceId: string): Promise<string> {
   const candidates = await Promise.all(
     Array.from({ length: DREAM_CHANNEL_MAX_EPOCHS }, (_, epoch) => spaceDreamChannelId(spaceId, epoch)),
   );
-  const db = createPostgresAuthorityDatabase(env, pageDatabaseOptions);
-  const deleted = await readDeletedConversations(db, {
-    requestId: crypto.randomUUID(),
-    spaceId,
-    channelIds: candidates,
-  }).catch(() => new Set<string>());
-  return candidates.find((id) => !deleted.has(id)) ?? candidates[candidates.length - 1]!;
+  return resolveFirstUndeletedChannelId(env, spaceId, candidates);
 }
 
 async function readDreamChannelState(

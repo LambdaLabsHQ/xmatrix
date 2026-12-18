@@ -79,6 +79,14 @@ export interface ChannelCatalogChangeAudience {
   recipientUserIds: string[];
 }
 
+interface SpaceChannelSummaryRow extends QueryResultRow {
+  channel_id: string;
+  name: string;
+  metadata_json: Record<string, unknown> | null;
+  activity_at: Date | string | null;
+  updated_at: Date | string;
+}
+
 export class SpaceControlError extends DetailedControlError {
   override name = "SpaceControlError";
 }
@@ -3026,6 +3034,10 @@ export class PostgresSpaceControlRepository {
     };
   }
 
+  private trimmedChannelSummary(metadata: Record<string, unknown> | null): string | null {
+    return typeof metadata?.summary === "string" && metadata.summary.trim() ? metadata.summary.trim() : null;
+  }
+
   /**
    * Recent open, non-subscriber Flows in `spaceId` used to seed a newly
    * subscribed Channel's Space Flow feed slip.
@@ -3038,13 +3050,7 @@ export class PostgresSpaceControlRepository {
   }): Promise<Array<{ channelId: string; name: string; summary?: string; updatedAt: string }>> {
     const { requestId, spaceId, excludeChannelId, limit } = this.normalizeSpaceFlowQuery(input);
     return this.inSpaceSingleRead(requestId, "channel.recent-open-space-flows", spaceId, async (transaction) => {
-      const rows = await transaction.query<QueryResultRow & {
-        channel_id: string;
-        name: string;
-        metadata_json: Record<string, unknown> | null;
-        activity_at: Date | string | null;
-        updated_at: Date | string;
-      }>({
+      const rows = await transaction.query<SpaceChannelSummaryRow>({
         name: "channel_list_recent_open_space_flows_v4",
         text: `SELECT channel_id, name, metadata_json, activity_at, updated_at
           FROM data.channels
@@ -3059,14 +3065,15 @@ export class PostgresSpaceControlRepository {
         values: [spaceId, excludeChannelId, limit, `${spaceId}:${SPACE_CONNECTOR.id}`, SPACE_FLOW_SOURCE],
         maxRows: limit,
       });
-      return rows.map((row) => ({
-        channelId: row.channel_id,
-        name: row.name,
-        ...(typeof row.metadata_json?.summary === "string" && row.metadata_json.summary.trim()
-          ? { summary: row.metadata_json.summary.trim() }
-          : {}),
-        updatedAt: iso(row.activity_at ?? row.updated_at),
-      }));
+      return rows.map((row) => {
+        const summary = this.trimmedChannelSummary(row.metadata_json);
+        return {
+          channelId: row.channel_id,
+          name: row.name,
+          ...(summary ? { summary } : {}),
+          updatedAt: iso(row.activity_at ?? row.updated_at),
+        };
+      });
     });
   }
 
@@ -3088,13 +3095,7 @@ export class PostgresSpaceControlRepository {
     const limit = Math.max(1, Math.min(20, Math.trunc(input.limit ?? 8) || 8));
     const sinceIso = Number.isFinite(Date.parse(input.sinceIso)) ? input.sinceIso : new Date(0).toISOString();
     return this.inSpaceSingleRead(requestId, "channel.personal-closed-overview", spaceId, async (transaction) => {
-      const rows = await transaction.query<QueryResultRow & {
-        channel_id: string;
-        name: string;
-        metadata_json: Record<string, unknown> | null;
-        activity_at: Date | string | null;
-        updated_at: Date | string;
-      }>({
+      const rows = await transaction.query<SpaceChannelSummaryRow>({
         name: "channel_list_personal_closed_overview_v1",
         text: `SELECT c.channel_id, c.name, c.metadata_json, c.activity_at, c.updated_at
           FROM data.channels c
@@ -3111,9 +3112,7 @@ export class PostgresSpaceControlRepository {
       return rows.map((row) => ({
         channelId: row.channel_id,
         name: row.name,
-        summary: typeof row.metadata_json?.summary === "string" && row.metadata_json.summary.trim()
-          ? row.metadata_json.summary.trim()
-          : null,
+        summary: this.trimmedChannelSummary(row.metadata_json),
         updatedAt: iso(row.activity_at ?? row.updated_at),
       }));
     });
