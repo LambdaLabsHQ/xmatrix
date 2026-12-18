@@ -874,18 +874,34 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       } catch (error) {
         if (this.dependencies.atomicInstanceConnect) this.dependencies.observeAgentLaunchStage?.(
           "instance_connect", "error", performance.now() - connectStarted);
+        if (error instanceof ControlError) {
+          if (error.code === "agent_run_not_live") {
+            throw new RuntimeClientOperationError("agent_run_not_live");
+          }
+          if (error.code === "agent_instance_not_live") {
+            throw new RuntimeClientOperationError("agent_instance_not_live");
+          }
+          // Explicit authority refusals (4xx other than a version/state conflict
+          // race) must never be masked by reading back the previous live row.
+          if (error.status >= 400 && error.status < 500 && error.code !== "conflict") {
+            throw error;
+          }
+        }
         const retry = await queryAgentInstanceRun(this.dependencies.runtime, {
           runId: principal.runId,
           ownerUserId: principal.ownerUserId,
         });
         const recovered = recordValue(retry.run, "run");
+        if (recovered.status !== "starting" && recovered.status !== "running") {
+          throw new RuntimeClientOperationError("agent_run_not_live");
+        }
         const recoveredStatus = recovered.instanceStatus;
         const recoveredVersion = recovered.instanceVersion;
         if (
           recovered.instanceId === value.instanceId &&
-          (recovered.status === "starting" || recovered.status === "running") &&
           isLiveAgentStatus(recoveredStatus) &&
-          Number.isSafeInteger(recoveredVersion) && Number(recoveredVersion) >= 1
+          Number.isSafeInteger(recoveredVersion) &&
+          Number(recoveredVersion) >= (this.dependencies.atomicInstanceConnect ? expectedVersion + 1 : 1)
         ) {
           instanceStatus = recoveredStatus;
           connectionVersion = Number(recoveredVersion);

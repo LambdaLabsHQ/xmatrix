@@ -206,6 +206,40 @@ test("instance_connect atomically promotes Instance, Run, and Launch", async () 
   }
 });
 
+test("XMATRIX-HUB-HR/HS: instance_connect rejects stopping/terminal Runs and non-connectable Instances with typed codes", async () => {
+  const connectDb = (lockRow) => database((query) => connectingInstanceRows(query) ?? (
+    query.name === "entity_space_route_resolve_v1"
+      ? [{ entity_kind: "instance", entity_id: "instance-1", space_id: "space-1",
+          shard_id: "shard-0", placement_epoch: 1, entity_version: 2, route_version: 8 }]
+      : query.name === "space_placement_resolve_v1" ? [activePlacementRow()]
+        : query.name === "runtime_instance_connect_lock_v2"
+          ? [{ instance_status: "online", instance_version: 2, run_id: "run-1", channel_id: "channel-1",
+              owner_user_id: "user-1", run_status: "running", run_version: 7,
+              metadata_json: {}, launch_id: "launch-1", launch_state: "connected", ...lockRow }]
+          : []));
+  for (const runStatus of ["stopping", "stopped", "failed", "cancelled"]) {
+    for (const expectedVersion of [2, 1]) {
+      await assert.rejects(
+        new PostgresRuntimeRepository(connectDb({ run_status: runStatus })).mutate({
+          commandId: `connect-${runStatus}-${expectedVersion}`, actorUserId: "user-1",
+          at: "2026-12-18T07:43:01.000Z", kind: "instance_connect",
+          instanceId: "instance-1", expectedVersion,
+        }),
+        (error) => error instanceof RuntimeControlError && error.code === "agent_run_not_live" && error.status === 409,
+        `run_status=${runStatus} expectedVersion=${expectedVersion} must throw typed agent_run_not_live`,
+      );
+    }
+  }
+  await assert.rejects(
+    new PostgresRuntimeRepository(connectDb({ instance_status: "deleted" })).mutate({
+      commandId: "connect-bad-instance", actorUserId: "user-1",
+      at: "2026-12-18T07:43:01.000Z", kind: "instance_connect",
+      instanceId: "instance-1", expectedVersion: 2,
+    }),
+    (error) => error instanceof RuntimeControlError && error.code === "agent_instance_not_live" && error.status === 409,
+  );
+});
+
 test("the first Agent reply is recorded once against its exact Launch", async () => {
   const db = database((query) => placedChannel(query) ?? (
     query.name === "channel_capability_runtime_check_v3" ? [channel]
