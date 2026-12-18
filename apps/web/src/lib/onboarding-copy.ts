@@ -35,6 +35,36 @@ const en = {
   /** Inside the App, which connects its own computer. */
   settingUpHere: "Setting up this computer",
   settingUpHereDoes: "xMatrix is connecting this computer and looking for your agents…",
+  desktopSetup: {
+    signInTitle: "Sign in on this computer",
+    serviceTitle: "Start the background service",
+    connectTitle: "Connect this computer to xMatrix",
+    scanTitle: "Look for installed agents",
+    savingSession: "Saving your sign-in to this computer…",
+    machineNameRequired: "Name this computer before continuing setup.",
+    checkingService: "Checking whether the background service is already running…",
+    installingCli: "Installing the xMatrix CLI and registering the background service…",
+    startingLaunchAgent: "Starting the background service via macOS LaunchAgent…",
+    startingWindowsTask: "Starting the background service via Windows Scheduled Task…",
+    startingSystemd: "Starting the background service via systemd…",
+    startingService: "Starting the background service…",
+    waitingForService: "Waiting for the background service to finish starting…",
+    spawningDaemon: "Launching the local background process…",
+    restartingService: "Restarting the background service…",
+    cliMissing: "The xMatrix CLI isn't installed on this computer yet.",
+    checkingConnection: "Checking whether this computer is online…",
+    connectingHost: (host: string | null) => host
+      ? `Background service is running; connecting ${host} to your account…`
+      : "Background service is running; connecting this computer to your account…",
+    connectingDelayed: (host: string | null) => host
+      ? `Background service is running locally, still waiting for ${host} to appear online. Check your network or reconnect.`
+      : "Background service is running locally, still waiting for this computer to appear online. Check your network or reconnect.",
+    scanningHost: (host: string | null) => host
+      ? `Connected as ${host}. Scanning for installed agents…`
+      : "Connected. Scanning for installed agents…",
+    details: "Details",
+    thisComputer: "this computer",
+  },
   signInOnComputer: `On your computer, open ${SITE_HOST} and sign in with this same email`,
   otherPlatform: (windows: boolean): string => windows ? "macOS or Linux?" : "Windows?",
   waitingForComputer: "Waiting for your computer…",
@@ -231,6 +261,36 @@ const zh: OnboardingCopy = {
   useTerminal: "改用终端",
   settingUpHere: "正在接上这台电脑",
   settingUpHereDoes: "xMatrix 正在接上这台电脑，并查找你的 Agent…",
+  desktopSetup: {
+    signInTitle: "同步本机登录",
+    serviceTitle: "启动后台服务",
+    connectTitle: "将这台电脑连接到 xMatrix",
+    scanTitle: "查找已安装的 Agent",
+    savingSession: "正在把登录状态同步到这台电脑…",
+    machineNameRequired: "需要先为这台电脑命名，才能继续连接。",
+    checkingService: "正在检查后台服务是否已在运行…",
+    installingCli: "正在安装 xMatrix CLI 并注册后台服务…",
+    startingLaunchAgent: "正在通过 macOS LaunchAgent 启动后台服务…",
+    startingWindowsTask: "正在通过 Windows 计划任务启动后台服务…",
+    startingSystemd: "正在通过 systemd 启动后台服务…",
+    startingService: "正在启动后台服务…",
+    waitingForService: "正在等待后台服务启动完成…",
+    spawningDaemon: "正在拉起本地后台进程…",
+    restartingService: "正在重启后台服务…",
+    cliMissing: "这台电脑还没有安装 xMatrix CLI。",
+    checkingConnection: "正在确认这台电脑是否已在线…",
+    connectingHost: (host) => host
+      ? `后台服务已运行，正在将 ${host} 连接到你的账号…`
+      : "后台服务已运行，正在将这台电脑连接到你的账号…",
+    connectingDelayed: (host) => host
+      ? `后台服务已在本地运行，仍在等待 ${host} 上线。请检查网络或重新连接。`
+      : "后台服务已在本地运行，仍在等待这台电脑上线。请检查网络或重新连接。",
+    scanningHost: (host) => host
+      ? `已连接（${host}），正在扫描本机已安装的 Agent…`
+      : "已连接，正在扫描本机已安装的 Agent…",
+    details: "详情",
+    thisComputer: "这台电脑",
+  },
   signInOnComputer: `在电脑上打开 ${SITE_HOST}，用同一个邮箱登录`,
   otherPlatform: (windows) => windows ? "用 macOS 或 Linux？" : "用 Windows？",
   waitingForComputer: "正在等你的电脑连上…",
