@@ -273,7 +273,12 @@ isolated databases under a PostgreSQL advisory lock in tens of milliseconds
 instead of re-running the full migration sequence per test (while `migrate: false`
 and `migrationFixture()` still exercise `migrate.mjs` directly). When every
 `hub-packages` test hits the content-addressed pass cache and no seed snapshot
-needs saving, the runner skips PostgreSQL bootstrap and Turbo build altogether.
+needs saving, the runner skips PostgreSQL bootstrap and Turbo build altogether;
+otherwise, `hub-packages` and `hub-files` both pre-transpile
+`packages/{db,protocol,billing-official}/src` (plus `packages/hub/src` when Hub
+tests run) via esbuild and `platform-preload.mjs`, running Turbo only for
+`@xmatrix/core-mbt` and `@xmatrix/billing` instead of repeating `tsc` builds
+already validated by `hub (static)` and `node-tests`.
 The throwaway
 test clusters in `scripts/run-auto-routing-repro.mjs` and
 `packages/db/scripts/test-dingtalk-crossdb.mjs` start in non-durable mode

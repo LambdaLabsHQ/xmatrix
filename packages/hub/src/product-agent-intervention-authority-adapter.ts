@@ -6,9 +6,7 @@ import {
   type ProductAgentInterventionPort,
   type ProductAgentKillTarget,
 } from "./product-agent-intervention";
-import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
 import { probeAuthorityUntilTerminal } from "./authority-probe-backoff";
-import { dispatchProductMessageAppend } from "./product-message-append";
 import type { AgentRunPrincipal } from "./auth";
 import type { Env } from "./types";
 import { finalizeConfirmedAgentStop } from "./product-agent-stop-finalization";
@@ -18,19 +16,6 @@ import { runtimeRepository } from "./runtime";
 
 const CHANNEL_AGENT_STOP_RESULT_TIMEOUT_MS = 20_000;
 const AGENT_INTERVENTION_AUTHORITY_RETRY_TIMEOUT_MS = 3_000;
-
-
-
-async function payload(response: Response): Promise<Record<string, unknown>> {
-  return record(await response.json().catch(() => ({}))) || {};
-}
-
-function responseError(operation: string, response: Response, value: Record<string, unknown>): Error {
-  const detail = typeof value.error === "string" && value.error.trim()
-    ? `: ${value.error.trim()}`
-    : "";
-  return new Error(`${operation} failed (${response.status})${detail}`);
-}
 
 function stableCommandId(family: string, value: string): string {
   return `product:${family}:${value}`.slice(0, 200);
@@ -55,34 +40,11 @@ async function retryTransient<T>(request: () => Promise<T>): Promise<T> {
   throw latestError instanceof Error ? latestError : new Error("Authority request failed");
 }
 
-async function retryTransientAuthorityResponse(
-  request: () => Promise<Response>,
-): Promise<Response> {
-  let latest: Response | undefined;
-  let latestError: unknown;
-  const terminal = await probeAuthorityUntilTerminal<Response>({
-    deadlineAtMs: Date.now() + AGENT_INTERVENTION_AUTHORITY_RETRY_TIMEOUT_MS,
-    probe: async () => {
-      try {
-        latest = await request();
-        return latest.status === 503 ? undefined : latest;
-      } catch (error) {
-        latestError = error;
-        return undefined;
-      }
-    },
-  });
-  if (terminal) return terminal;
-  if (latest) return latest;
-  throw latestError instanceof Error ? latestError : new Error("Authority request failed");
-}
-
 export function createProductAgentInterventionAuthorityPort(input: {
   env: Env;
   actorUserId: string;
   sourceMessageId: string;
 }): ProductAgentInterventionPort {
-  const principal = { kind: "user" as const, id: input.actorUserId };
   const runtime = () => runtimeRepository(input.env);
 
   // listKillTargets already authorized the Human against the Channel's Space
@@ -301,31 +263,6 @@ export function createProductAgentInterventionAuthorityPort(input: {
       });
     },
 
-    async publishSystemNotice(channelId, body) {
-      const messageId = `system:${input.sourceMessageId}:kill-all`.slice(0, 200);
-      const response = await retryTransientAuthorityResponse(() =>
-        dispatchProductMessageAppend(input.env, channelId, {
-          commandId: stableCommandId("kill-all-notice", messageId),
-          messageId,
-          channelId,
-          body,
-          messageKind: "xmatrix.system.stop-result",
-          principal,
-          senderSnapshot: productAgentSystemNoticeSenderSnapshot(input.actorUserId),
-          residual: {
-            appMetadata: {
-              // A control-plane fact. It must never become fresh Human work
-              // when history is replayed to an Agent.
-              xmatrixProvenance: "system_fact",
-              xmatrixSystemNotice: true,
-              sourceMessageId: input.sourceMessageId,
-            },
-          },
-        }));
-      const result = await payload(response);
-      if (!response.ok) throw responseError("kill-all notice", response, result);
-    },
-
     async recordResult(channelId, text, key, outcome) {
       await recordCommandResult(input.env, { channelId, messageId: input.sourceMessageId,
         key: key ?? "stop", entry: { note: { text, ...(outcome ? { stopOutcome: outcome } : {}) } } });
@@ -450,7 +387,6 @@ export async function stopAgentRunLeavingChannel(
     `@${target.mentionTarget} left the channel`,
     channelId,
   );
-  await port.publishSystemNotice(channelId, `@${target.mentionTarget} left the channel.`);
   return { status: 200, body: { ok: true, stopping: true, agent: target.mentionTarget } };
 }
 

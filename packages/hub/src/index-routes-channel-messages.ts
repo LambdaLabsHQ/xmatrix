@@ -70,6 +70,7 @@ import {
   committedWorkTarget,
 } from "./channel-messages";
 import { registerChannelInlineCommentRoutes } from "./index-routes-channel-inline-comments";
+import { registerChannelSubscriptionRoutes } from "./index-routes-channel-subscriptions";
 
 type MessageRouteContext = Context<{ Bindings: Env }, "/api/channels/:channelId/messages/:messageId/*">;
 
@@ -768,6 +769,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
   };
   app.post("/api/channels/:channelId/space-flows", (c) => jsonErrors(c, () => handleSpaceFlowSubscription(c)));
   app.delete("/api/channels/:channelId/space-flows", (c) => jsonErrors(c, () => handleSpaceFlowSubscription(c, false)));
+  registerChannelSubscriptionRoutes(app);
   app.patch("/api/channels/:channelId/messages/:messageId", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);
     if (mutation instanceof Response) return mutation;

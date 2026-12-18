@@ -117,7 +117,7 @@ let prebundle = null;
 let buildAndPrebundlePromise = null;
 let hubFilesAllCached = false;
 let hubContentCachePlanFile = "";
-const shouldPrebundle = hubSuiteFiles
+const shouldPrebundle = (hubSuiteFiles || hubSuitePackages)
   && process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY;
 const billingTestFile = "packages/billing-official/test/official-billing-postgres.test.mjs";
@@ -154,6 +154,9 @@ if (hubSuitePackages) {
       "scripts/run-auto-routing-repro.mjs",
       "packages/db/scripts/package-tests.mjs",
       "packages/db/scripts/test-dingtalk-crossdb.mjs",
+      "packages/hub/test/support/platform-preload.mjs",
+      "packages/hub/test/support/platform-preload-hooks.mjs",
+      "packages/hub/test/support/prebundle-worker.mjs",
     ],
     forcePostgres: true,
   });
@@ -205,36 +208,59 @@ if (hubSuiteFiles && shouldPrebundle && !process.env.XMATRIX_HUB_TEST_SHARD) {
   }
 }
 const skipBuildForCachedFiles = hubSuiteFiles && !hubSuitePackages && hubFilesAllCached;
+const skipBuildForCachedPackages = hubSuitePackages && !hubSuiteFiles && hubPackagesAllCached;
 const skipPostgresBootstrap = skipBootstrapForCachedPackages || (skipBuildForCachedFiles && !saveSeed);
-const skipBuildAndPrebundle = skipBootstrapForCachedPackages || skipBuildForCachedFiles;
-// When running `hub-files` with prebundling enabled, `prebundleHubTestWorkers`
-// transpiles `packages/{hub,db,protocol}/src/**/*.ts` with esbuild and aliases
-// `@xmatrix/protocol` (plus `packages/{db,protocol}/dist/*.js`) directly to those
+const skipBuildAndPrebundle = skipBuildForCachedPackages || skipBuildForCachedFiles;
+// When running `hub-files` or `hub-packages` with prebundling enabled,
+// `prebundleHubTestWorkers` transpiles `packages/{hub,db,protocol,billing-official}/src/**/*.ts`
+// with esbuild and aliases `@xmatrix/{db,protocol,billing-official}` plus
+// `packages/{db,protocol,billing-official}/dist/*.js` directly to those
 // pre-transpiled/source files. Skip redundant `tsc` builds of `@xmatrix/db`,
 // `@xmatrix/protocol`, and `@xmatrix/billing-official` here (`hub (static)` and
 // `node-tests` still run full `tsc` builds and typechecks on parallel runners).
-const hubFilesPrebundledOnly = hubSuiteFiles && !hubSuitePackages && shouldPrebundle;
+const hubPrebundledOnly = (hubSuiteFiles || hubSuitePackages) && shouldPrebundle;
+const needsPrebundle = shouldPrebundle && (
+  (hubSuiteFiles && !hubFilesAllCached)
+  || (hubSuitePackages && !hubPackagesAllCached)
+);
+const prebundleIncludeWorkers = Boolean(hubSuiteFiles && !hubFilesAllCached && hubPrebundleIncludeWorkers);
+const prebundleIncludeHubSrc = Boolean((hubSuiteFiles && !hubFilesAllCached) || (hubSuitePackages && runCrossClusterHub));
+const prebundleLogScope = hubSuitePackages && !hubSuiteFiles ? "hub-packages" : "hub-tests";
 try {
-  // Overlap workspace package builds (and Hub test worker prebundling once
-  // those dist artifacts are ready) with PostgreSQL bootstrap and migration
-  // so fresh CI runners never pay both setups serially.
+  // Overlap workspace package builds (and Hub/DB/Protocol/Billing source
+  // pretranspiling) with PostgreSQL bootstrap and migration so fresh CI runners
+  // never pay both setups serially.
   buildAndPrebundlePromise = skipBuildAndPrebundle ? Promise.resolve() : (async () => {
-    const turboFilters = hubFilesPrebundledOnly
+    const turboFilters = hubPrebundledOnly
       ? ["--filter=@xmatrix/core-mbt", "--filter=@xmatrix/billing"]
       : ["--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official"];
-    const buildResult = await spawnBuffered("pnpm", [
-      "exec", "turbo", "run", "build", ...turboFilters,
-      "--output-logs=new-only", ...turboCacheArgs(),
-    ]);
-    if (buildResult.output.length > 0) process.stdout.write(buildResult.output);
-    if (buildResult.status !== 0) {
-      throw new Error(`pnpm exited ${buildResult.status ?? buildResult.signal}`);
-    }
-    if (shouldPrebundle && !hubFilesAllCached) {
-      prebundle = await prebundleHubTestWorkers({
-        hubDir: join(root, "packages/hub"),
-        includeWorkers: hubPrebundleIncludeWorkers,
-      });
+    const runTurboBuild = async () => {
+      const buildResult = await spawnBuffered("pnpm", [
+        "exec", "turbo", "run", "build", ...turboFilters,
+        "--output-logs=new-only", ...turboCacheArgs(),
+      ]);
+      if (buildResult.output.length > 0) process.stdout.write(buildResult.output);
+      if (buildResult.status !== 0) {
+        throw new Error(`pnpm exited ${buildResult.status ?? buildResult.signal}`);
+      }
+    };
+    const runPrebundle = () => prebundleHubTestWorkers({
+      hubDir: join(root, "packages/hub"),
+      includeWorkers: prebundleIncludeWorkers,
+      includeHubSrc: prebundleIncludeHubSrc,
+      includeBillingOfficialSrc: true,
+      logScope: prebundleLogScope,
+    });
+    if (needsPrebundle && !prebundleIncludeWorkers) {
+      // Source-only esbuild pretranspiling reads only `src/**/*.ts`, so run it
+      // concurrently with Turbo's `@xmatrix/core-mbt` / `@xmatrix/billing` build.
+      const [, built] = await Promise.all([runTurboBuild(), runPrebundle()]);
+      prebundle = built;
+    } else {
+      await runTurboBuild();
+      if (needsPrebundle) {
+        prebundle = await runPrebundle();
+      }
     }
   })();
 
@@ -320,12 +346,16 @@ try {
   if (hubSuitePackages) {
     if (pkgCachePlan.uncachedFiles.length > 0) {
       const cpuCount = os.availableParallelism?.() || 4;
+      const preloadImportArgs = prebundle
+        ? ["--import", join(root, "packages/hub/test/support/platform-preload.mjs")]
+        : [];
+      const packagePreloadEnv = prebundle ? { ...packagePostgresEnv, ...prebundle.env } : packagePostgresEnv;
       const crossClusterEnv = {
-        ...packagePostgresEnv,
+        ...packagePreloadEnv,
         ...(effectiveSeededDir ? { XMATRIX_TEST_POSTGRES_SEEDED_DIR: effectiveSeededDir } : {}),
         XMATRIX_DINGTALK_CROSSDB_RUN_DB: runCrossClusterDb ? "1" : "0",
         XMATRIX_DINGTALK_CROSSDB_RUN_HUB: runCrossClusterHub ? "1" : "0",
-        ...(runCrossClusterDb && effectiveSeededDir && cpuCount <= 4 && parallelToRun.length <= 24
+        ...(runCrossClusterDb && effectiveSeededDir && cpuCount <= 4 && parallelToRun.length <= 48
           ? { XMATRIX_DINGTALK_CROSSDB_PAIRS: "2" }
           : {}),
       };
@@ -343,14 +373,13 @@ try {
           cpuCount <= 4 ? 5 : Math.min(10, cpuCount),
         );
         // Pack parallel PostgreSQL files onto lanes longest-first using measured
-        // hosted CI wall-clock durations (run 48863263804, 2026-12-11) so heavy
-        // migration/lock/launch suites spread evenly across all lanes instead
-        // of piling onto one 73s tail lane while another finishes in 34s.
+        // hosted CI wall-clock durations so heavy migration/lock/launch suites
+        // spread evenly across all lanes instead of piling onto one tail lane.
         const dbFileWeights = new Map([
+          ["agent-registration-launch-postgres.test.mjs", 25],
           ["client-postgres.test.mjs", 23],
-          ["migration-index-drift-postgres.test.mjs", 15],
+          ["migration-index-drift-postgres.test.mjs", 22],
           ["dingtalk-inbound-postgres.test.mjs", 15],
-          ["agent-registration-launch-postgres.test.mjs", 14],
           ["space-secret-postgres.test.mjs", 11],
           ["release-migrations-postgres.test.mjs", 10],
           ["machine-control-lock-postgres.test.mjs", 10],
@@ -416,19 +445,20 @@ try {
           : serialToRun.map((file) => [file]);
         const serialPromises = serialGroups.map((group, index) => {
           const dbUrl = cloneDatabaseUrl(`routing_repro_serial_${index}`);
-          return spawnBuffered("node", ["--test", "--test-concurrency=1", ...group], {
-            ...packagePostgresEnv,
+          return spawnBuffered("node", [...preloadImportArgs, "--test", "--test-concurrency=1", ...group], {
+            ...packagePreloadEnv,
             XMATRIX_TEST_POSTGRES_URL: dbUrl,
           }).then((result) => ({ label: group.join(", "), result }));
         });
-        // `@xmatrix/billing-official` was already built by `turbo run build`
-        // above, so run its PostgreSQL suite directly instead of re-invoking tsc.
+        // `@xmatrix/billing-official` is pretranspiled with esbuild (or built
+        // by Turbo when prebundling is disabled), so run its PostgreSQL suite
+        // directly instead of re-invoking tsc.
         const otherPackagesPromise = runBillingOfficial
           ? spawnBuffered(
               "node",
-              ["--test", billingTestFile],
+              [...preloadImportArgs, "--test", billingTestFile],
               {
-                ...packagePostgresEnv,
+                ...packagePreloadEnv,
                 XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
               },
             ).then((result) => ({ label: "billing-official test:postgres", result }))
@@ -436,9 +466,9 @@ try {
         const parallelPromises = parallelBuckets.map((bucket, index) =>
           spawnBuffered(
             "node",
-            [fileURLToPath(import.meta.url), "--shared-lane", ...bucket],
+            [...preloadImportArgs, fileURLToPath(import.meta.url), "--shared-lane", ...bucket],
             {
-              ...packagePostgresEnv,
+              ...packagePreloadEnv,
               XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE: laneTemplates[index],
             },
           ).then((result) => ({ label: `db parallel lane#${index + 1} (${bucket.length} files)`, result })));
@@ -471,7 +501,7 @@ try {
   }
 } finally {
   if (buildAndPrebundlePromise) await buildAndPrebundlePromise.catch(() => undefined);
-  if (prebundle) prebundle.cleanup();
+  if (prebundle) await prebundle.cleanup();
   if (started) run("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
   console.log(`Reproduction database and PostgreSQL log retained at ${directory}; no production data was used.`);
 }

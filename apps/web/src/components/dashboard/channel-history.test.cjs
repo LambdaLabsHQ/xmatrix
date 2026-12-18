@@ -159,6 +159,20 @@ test("a send's own reply never erases the answer the Hub already pushed for it",
   assert.equal(recalled.commandResult, undefined);
 });
 
+test("live questionnaire settlement updates the card block in place and survives later echoes without any extra message row", () => {
+  const card = { messageId: "message:card-1", channelId: "a", sequence: 7, sentAt: "2026-10-22T08:29:03.019Z", body: "1. Option A" };
+  const settled = commandResultHistoryMessage([card], {
+    messageId: "message:card-1",
+    annotationId: "questionnaire:message:card-1",
+    namespace: "xmatrix.questionnaire",
+    payload: { state: "cancelled", reason: "interrupted" },
+  });
+  assert.deepEqual(settled.questionnaireState, { state: "cancelled", reason: "interrupted" });
+  const held = mergeChannelHistory("a", [], [settled]);
+  const [merged] = mergeChannelHistory("a", held, [{ ...card }]);
+  assert.deepEqual(merged.questionnaireState, { state: "cancelled", reason: "interrupted" });
+});
+
 test("partial history and live command answers converge in either order without losing a Run's result", () => {
   const message = { messageId: "summon", channelId: "a", sentAt: "2026-10-22T00:00:00Z", body: "@auto" };
   const fallback = { id: "fallback", text: "Trying another Machine", at: "2026-10-22T00:00:01Z", runId: "first" };

@@ -9,7 +9,7 @@ import {
   randomUUID,
   test,
 } from "./agent-mention-spawn.fixture.mjs";
-import { createAuthorityDatabase } from "../../db/dist/index.js";
+import { createAuthorityDatabase, PostgresSpaceControlRepository } from "../../db/dist/index.js";
 import { Client } from "pg";
 import { POSTGRES_ADMIN_OVERVIEW_QUERY } from "../src/postgres-admin-overview-query.ts";
 import { rollUpAdminActivity } from "../src/postgres-admin-activity-rollup.ts";
@@ -18,11 +18,14 @@ import { ADMIN_EMAIL, adminFixture, createOpenChannel } from "./platform-admin-o
 const OVERVIEW_USER_ID = `platform-admin-e2e-${randomUUID()}`;
 const DETAIL_USER_ID = `platform-admin-detail-${randomUUID()}`;
 const SPACE_USER_ID = `platform-admin-space-${randomUUID()}`;
+const NON_ADMIN_USER_ID = `platform-non-admin-${randomUUID()}`;
 const OVERVIEW_TOKEN = `admin-overview-token-${randomUUID()}`;
 const DETAIL_TOKEN = `admin-detail-token-${randomUUID()}`;
 const SPACE_TOKEN = `admin-space-token-${randomUUID()}`;
+const NON_ADMIN_TOKEN = `non-admin-token-${randomUUID()}`;
 const DETAIL_EMAIL = "platform-admin-detail@example.com";
 const SPACE_EMAIL = "platform-admin-space@example.com";
+const NON_ADMIN_EMAIL = "platform-non-admin@example.com";
 
 const sharedAdminDetailWorker = createFileScopedHubWorker({}, () =>
   startPgHubWorker({
@@ -32,6 +35,7 @@ const sharedAdminDetailWorker = createFileScopedHubWorker({}, () =>
         [OVERVIEW_TOKEN]: { id: OVERVIEW_USER_ID, email: ADMIN_EMAIL, name: "Platform Admin E2E" },
         [DETAIL_TOKEN]: { id: DETAIL_USER_ID, email: DETAIL_EMAIL, name: "Platform Admin Detail" },
         [SPACE_TOKEN]: { id: SPACE_USER_ID, email: SPACE_EMAIL, name: "Platform Admin Space" },
+        [NON_ADMIN_TOKEN]: { id: NON_ADMIN_USER_ID, email: NON_ADMIN_EMAIL, name: "Non Admin User" },
       }),
     },
   }));
@@ -413,6 +417,134 @@ test("platform admin reads one Space's metadata-only detail and platform operati
     assert.ok(spaceRead, "the Space read is in the audit trail");
     assert.equal(spaceRead.targetKind, "space");
     assert.ok(events.some((event) => event.action === "operations.read"), "the operations read is audited");
+  }
+});
+
+test("platform admin deletes an onboarding test account with solo Space cleanup, refuses unsafe targets, and audits the action", async () => {
+  const worker = await sharedAdminDetailWorker.get();
+  const auth = { Authorization: `Bearer ${OVERVIEW_TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const testUserId = `onboarding-test-${randomUUID()}`;
+  const testEmail = `${testUserId}@example.test`;
+  const soloSpaceId = `solo-space-${randomUUID()}`;
+  const sharedSpace = await createSpace(worker, `Admin Shared ${randomUUID()}`, OVERVIEW_TOKEN);
+  const ownedSharedSpaceId = `owned-shared-${randomUUID()}`;
+
+  const client = new Client({ connectionString: worker.postgresUrl });
+  await client.connect();
+  const shardId = (await client.query("SELECT shard_id FROM control.postgres_shards WHERE state<>'retired' LIMIT 1")).rows[0].shard_id;
+  const authorityDb = createAuthorityDatabase({ connectionString: worker.postgresUrl, shardId });
+  const spaceControl = new PostgresSpaceControlRepository(authorityDb, shardId);
+  try {
+    // Seed a real registered test user with auth row, session, OAuth account, Machine, solo Space, and non-owner membership.
+    await client.query(`INSERT INTO control.auth_users(id,name,email,email_verified,created_at,updated_at,handle)
+      VALUES($1,'Onboarding Tester',$2,true,now(),now(),$3)`, [testUserId, testEmail, `tester${randomUUID().slice(0, 8)}`]);
+    await client.query(`INSERT INTO control.auth_sessions(id,token,user_id,expires_at,created_at,updated_at)
+      VALUES($1,$1,$2,now()+interval '1 day',now(),now())`, [`sess-${testUserId}`, testUserId]);
+    await client.query(`INSERT INTO control.auth_accounts(id,account_id,provider_id,user_id,created_at,updated_at)
+      VALUES($1,$1,'google',$2,now(),now())`, [`acct-${testUserId}`, testUserId]);
+    await client.query(`INSERT INTO data.machines(owner_user_id,machine_id,name)
+      VALUES($1,$2,'Onboarding Laptop')`, [testUserId, `machine-${testUserId}`]);
+    await spaceControl.createSpace({
+      requestId: randomUUID(), commandId: randomUUID(), spaceId: soloSpaceId,
+      ownerUserId: testUserId, name: "Personal Test Space",
+    });
+    await spaceControl.mutateMembership({
+      requestId: randomUUID(), commandId: randomUUID(), actorUserId: OVERVIEW_USER_ID,
+      spaceId: sharedSpace.id, userId: testUserId, kind: "space_member_put", role: "member",
+      at: new Date().toISOString(),
+    });
+    await client.query(`INSERT INTO control.auth_users(id,name,email,email_verified,created_at,updated_at)
+      VALUES($1,'Platform Admin E2E',$2,true,now(),now()) ON CONFLICT (id) DO NOTHING`, [OVERVIEW_USER_ID, ADMIN_EMAIL]);
+    await client.query(`INSERT INTO control.auth_users(id,name,email,email_verified,created_at,updated_at)
+      VALUES($1,'Platform Admin Detail',$2,true,now(),now()) ON CONFLICT (id) DO NOTHING`, [DETAIL_USER_ID, DETAIL_EMAIL]);
+
+    // Non-admin is refused.
+    assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/deletion`, {
+      headers: { Authorization: `Bearer ${NON_ADMIN_TOKEN}` },
+    })).status, 403);
+    assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/delete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${NON_ADMIN_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ email: testEmail, confirmation: "DELETE", acknowledge: true }),
+    })).status, 403);
+
+    // Self-deletion and deleting another platform admin are refused.
+    assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(OVERVIEW_USER_ID)}/delete`, {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ email: ADMIN_EMAIL, confirmation: "DELETE", acknowledge: true }),
+    })).status, 403);
+    assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(DETAIL_USER_ID)}/delete`, {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ email: DETAIL_EMAIL, confirmation: "DELETE", acknowledge: true }),
+    })).status, 403);
+
+    // Temporarily add a shared Space owned by testUserId: preview and execute must refuse.
+    await spaceControl.createSpace({
+      requestId: randomUUID(), commandId: randomUUID(), spaceId: ownedSharedSpaceId,
+      ownerUserId: testUserId, name: "Shared Owned Space",
+    });
+    await spaceControl.mutateMembership({
+      requestId: randomUUID(), commandId: randomUUID(), actorUserId: testUserId,
+      spaceId: ownedSharedSpaceId, userId: DETAIL_USER_ID, kind: "space_member_put", role: "member",
+      at: new Date().toISOString(),
+    });
+    const blockedPreview = await json(await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/deletion`, { headers: auth }));
+    assert.equal(blockedPreview.preview.eligible, false);
+    assert.ok(blockedPreview.preview.blockers.some((b) => b.kind === "shared_owned_space" && b.spaceId === ownedSharedSpaceId));
+    assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/delete`, {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ email: testEmail, confirmation: "DELETE", acknowledge: true }),
+    })).status, 409);
+
+    // Remove the other member so ownedSharedSpaceId becomes solo, then delete the account.
+    await spaceControl.mutateMembership({
+      requestId: randomUUID(), commandId: randomUUID(), actorUserId: testUserId,
+      spaceId: ownedSharedSpaceId, userId: DETAIL_USER_ID, kind: "space_member_remove",
+      at: new Date().toISOString(),
+    });
+
+    const { preview } = await json(await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/deletion`, { headers: auth }));
+    assert.equal(preview.eligible, true);
+    assert.equal(preview.soloOwnedSpacesToClose.length, 2);
+    assert.equal(preview.soloOwnedSpacesToClose.some((s) => s.spaceId === soloSpaceId), true);
+    assert.equal(preview.soloOwnedSpacesToClose.some((s) => s.spaceId === ownedSharedSpaceId), true);
+    assert.equal(preview.membershipsToRemove.some((m) => m.spaceId === sharedSpace.id), true);
+
+    // Wrong confirmation is refused without mutating.
+    assert.equal((await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/delete`, {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ email: "wrong@example.test", confirmation: "DELETE", acknowledge: true }),
+    })).status, 400);
+
+    // Valid confirmation deletes the account, closes its solo Spaces, removes its non-owner membership, and frees the email.
+    const { result } = await json(await worker.fetch(`/api/admin/users/${encodeURIComponent(testUserId)}/delete`, {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ email: testEmail, confirmation: "DELETE", acknowledge: true }),
+    }));
+    assert.equal(result.deleted, true);
+    assert.equal(result.userId, testUserId);
+    assert.equal(result.state, "completed");
+    assert.deepEqual([...result.closedSpaceIds].sort(), [ownedSharedSpaceId, soloSpaceId].sort());
+    assert.deepEqual(result.removedSpaceIds, [sharedSpace.id]);
+
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM control.auth_users WHERE id=$1", [testUserId])).rows[0].n, 0);
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM data.machines WHERE owner_user_id=$1", [testUserId])).rows[0].n, 0);
+    assert.equal((await client.query("SELECT state FROM data.space_deletions WHERE space_id=$1", [soloSpaceId])).rows[0]?.state, "scheduled");
+    assert.equal((await client.query("SELECT state FROM data.space_deletions WHERE space_id=$1", [ownedSharedSpaceId])).rows[0]?.state, "scheduled");
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM data.space_members WHERE space_id=$1 AND user_id=$2", [sharedSpace.id, testUserId])).rows[0].n, 0);
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM data.space_members WHERE space_id=$1 AND user_id=$2", [sharedSpace.id, OVERVIEW_USER_ID])).rows[0].n, 1);
+
+    // Audit trail records user.delete for this target user.
+    const { events } = await json(await worker.fetch("/api/admin/audit?limit=30", { headers: auth }));
+    assert.ok(events.some((event) => event.action === "user.delete" && event.targetKind === "user" && event.targetId === testUserId));
+  } finally {
+    await client.end();
   }
 });
 });

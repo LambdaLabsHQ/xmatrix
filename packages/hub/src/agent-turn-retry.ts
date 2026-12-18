@@ -1,5 +1,4 @@
 import { dispatchProductMessageAppend } from "./product-message-append";
-import { RuntimeAuthorityOperationError } from "./runtime-transport/runtime-operation-failure";
 import type { AuthorityDatabase, DatabaseTransaction } from "@xmatrix/db";
 import type { QueryResultRow } from "pg";
 import type { AgentInstanceServerMessage, AgentInstanceTurnRetryMessage, ChannelTurnRetry } from "@xmatrix/protocol/connections/agent-instance";
@@ -7,8 +6,7 @@ import type { AgentInstanceRuntimeSession } from "./runtime-transport/agent-inst
 import type { Env } from "./types";
 import { runtimeRepository } from "./runtime";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { runtimeMessages, runtimeCommandId } from "./runtime-transport/runtime-messages";
-import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
+import { runtimeCommandId } from "./runtime-transport/runtime-messages";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { advanceTurnRetry, parseHubTurnRetry, turnRetryNotice, CAPACITY_CONTINUATION,
   TURN_RETRY_DELIVERY_RECHECK_MS, TURN_RETRY_ERROR_MAX_CHARS, TURN_RETRY_RUNTIME_PATH, type HubTurnRetry } from "./agent-turn-retry-policy";
@@ -66,14 +64,15 @@ export async function reportAgentTurnRetry(env: Env, session: Readonly<AgentInst
     if (!next || next.operationId !== report.operationId) return;
     next = { ...next, agentLabel: previous?.operationId === next.operationId && previous.agentLabel
       ? previous.agentLabel : `${session.principal.agentName}${session.run.channelInstanceId ? `:${session.run.channelInstanceId}` : ""}` };
-    if (!mayContinue && active(next)) next = { ...next, state: "cancelled", notice: "cancelled", dueAt: now };
-    await save(tx, session.run.runId, next, next.notice ? now : active(next) ? next.dueAt : null);
+    if (!mayContinue && active(next)) next = { ...next, state: "cancelled", notice: "", dueAt: now };
+    else next = { ...next, notice: "" };
+    await save(tx, session.run.runId, next, active(next) ? next.dueAt : null);
     return next;
   });
   if (!state) return { type: "agent_turn_retry_decision", requestId: report.requestId!,
     operationId: report.operationId, threadId: "none", turnId: "none", attemptToken: "none", action: "stop", reason: "not_pending" };
   // Durable work is handed to its Channel before the report may acknowledge.
-  await wakeAgentLaunchCoordinator(env, session.run.channelId, ["turnRetry"]);
+  if (active(state)) await wakeAgentLaunchCoordinator(env, session.run.channelId, ["turnRetry"]);
   // An issued retry is replayed through its committed Channel message, never a private input.
   if (!active(state)) return { ...decision(state), requestId: report.requestId! };
 }
@@ -110,40 +109,23 @@ export async function reconcileAgentTurnRetries(env: Env, database: AuthorityDat
           values: [run.run_id], maxRows: 0 });
         return;
       }
-      if (!mayContinue && active(state)) state = { ...state, state: "cancelled", notice: "cancelled" };
-      else if (active(state) && now >= state.expiresAt) state = { ...state, state: "expired", notice: "expired" };
-      else if (state.state === "waiting" && !state.notice && now >= state.dueAt)
+      if (!mayContinue && active(state)) state = { ...state, state: "cancelled", notice: "" };
+      else if (active(state) && now >= state.expiresAt) state = { ...state, state: "expired", notice: "" };
+      else if (state.state === "waiting" && now >= state.dueAt)
         state = { ...state, state: "issued", notice: "" };
-      // A terminal notice whose audience disappeared has a finite lifetime.
-      // The final state still remains in the owning Run for diagnosis.
+      else if (state.notice) state = { ...state, notice: "" };
+      // A terminal retry decision whose audience disappeared has a finite delivery window.
+      // The final state still remains in the owning Run for diagnosis without appending
+      // separate `xmatrix.system.turn-retry` chat rows to `data.messages`.
       if (!active(state) && now > state.expiresAt + 30_000) {
-        await save(tx, String(run.run_id), { ...state, notice: "" }, null);
+        await save(tx, String(run.run_id), state, null);
         return;
       }
-      await save(tx, String(run.run_id), state, state.notice ? now + recheckMs
-        : active(state) ? Math.max(state.dueAt, now + recheckMs) : null);
+      await save(tx, String(run.run_id), state, active(state) ? Math.max(state.dueAt, now + recheckMs) : now + recheckMs);
       return { run, state };
     });
     if (!result) continue;
     const { run, state } = result;
-    if (state.notice) {
-      const id = runtimeCommandId("capacity-retry", `${run.run_id}:${state.operationId}:${state.notice}`);
-      await runtimeMessages(env).append({ commandId: runtimeCommandId("agent-append", id), messageId: id,
-        channelId, body: turnRetryNotice(state), messageKind: "xmatrix.system.turn-retry", principal: { kind: "user", id: String(run.owner_user_id) },
-        senderSnapshot: productAgentSystemNoticeSenderSnapshot(String(run.owner_user_id)),
-        residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
-          xmatrixTurnRetry: { instanceId: String(run.instance_id), state: state.state, attempt: state.attempt } } },
-      }, { actorUserId: String(run.owner_user_id) }).catch(error => {
-        if (!(error instanceof RuntimeAuthorityOperationError) || !error.committedIdentityConflict) throw error;
-      });
-      await runtimeRepository(env, database).capacityRetryTransaction({
-        requestId: crypto.randomUUID(), actorUserId: String(run.owner_user_id), runId: String(run.run_id), channelId,
-      }, async (tx, latest) => {
-        const current = parseHubTurnRetry(latest.capacity_retry_json);
-        if (current?.operationId === state.operationId && current.notice === state.notice)
-          await save(tx, String(run.run_id), { ...current, notice: "" }, current.state === "waiting" ? current.dueAt : active(current) ? now + recheckMs : null);
-      });
-    }
     if (state.state === "issued") {
       const id = runtimeCommandId("capacity-retry-message", `${run.run_id}:${state.attemptToken}`);
       // The instruction itself is a durable Channel message. Reusing this

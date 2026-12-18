@@ -1,5 +1,5 @@
 import {
-  channelActivityOf, commonAffixLengths, isAgentInstruction, isNornAskProgramMessage, isQuietMessage,
+  channelActivityOf, commonAffixLengths, isDocumentBlockRecord, isQuietMessage,
   type ChannelMessage, type ChannelSnapshot,
 } from "@xmatrix/protocol";
 
@@ -10,8 +10,7 @@ export function previewTime(value: PreviewTime): number {
 }
 
 function canPreview(message: ChannelMessage): boolean {
-  return !message.deletedAt && !isAgentInstruction(message.metadata)
-    && !isQuietMessage(message.metadata) && !isNornAskProgramMessage(message.messageId);
+  return !message.deletedAt && isDocumentBlockRecord(message) && !isQuietMessage(message.metadata);
 }
 
 /** Activity refreshes and recalls are not text edits, even when they carry editedAt. */

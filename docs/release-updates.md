@@ -1,5 +1,33 @@
 # Release Updates
 
+## Unreleased — Converge Live Document block-surface contracts, prompts, and structural CI boundary guards
+
+Added `@xmatrix/protocol`'s `classifyChannelRecordSurface` (`"document_block" | "agent_inbox_wake" | "settled_transition" | "execution_activity"`) and positive `isDocumentBlockRecord` predicate, wiring them through blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), Web timeline/preview filters, and Voice delivery. Updated `channel-contract-marked.md`, `docs/design/harness-questions.md`, and `docs/architecture/live-document-boundaries.md` to reflect targeted in-place block mutation (`edit:` / `patch:` / `under:` / `after:`) and in-place card settlement without standalone withdrawal notices, and wired `scripts/check-live-document-boundaries.mjs` into `pnpm check` to forbid reintroducing generic unanchored Hub system-notice appends, retired transition message kinds, or scattered client-side runtime blacklists.
+
+Verify with `pnpm check:live-doc`, `pnpm --filter @xmatrix/protocol test`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-core -p xmatrix-cli-runtime`, and `pnpm check`.
+Ship Hub, Web, and CLI. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Add `data.agent_inbox` storage and unify non-document runtime record isolation across Hub, Document API, and Web
+
+Added the expand-only `data.agent_inbox` table (`0328_expand_agent_inbox.sql`, `0329_expand_agent_inbox_indexes.sql`) and `PostgresAgentInboxRepository`, mirroring Agent runtime coordination wakes (`switch-continuation`, `capacity-retry`, `page-co-write`, `norn-end-wake`, `connector-receipt-wake`, `settings-ready`, and `collaborator-goal-sync`) at the single Hub append boundary (`mirrorAgentInboxWake`). Consolidated all scattered Web/adapter blacklists onto `@xmatrix/protocol`'s `isNonDocumentRuntimeRecord` and `isSettledSystemTransitionRecord`, excluding non-document runtime records from blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), human live WebSocket fanout and push notifications (`deliverChannelMessage`, `HumanPort.deliverChannelMessage`), and Web/Voice timeline views.
+
+Verify with `pnpm --filter @xmatrix/db migrations:check`, `pnpm --filter @xmatrix/protocol test`, `node packages/hub/test/run-suite.mjs test/agent-inbox-isolation.test.mjs`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship DB, Hub, and Web. Recovery is a CI-validated beta revert; `data.agent_inbox` is expand-only.
+
+## Unreleased — Eliminate standalone transition notices for settings-ready wakes, turn retries, clean stops, channel leaves, and recovered stalls
+
+Settings card completions (`answerSettingsCard`) now record in place on the settings card via `recordCommandResult` (`code: "settings_ready"`) and wake the requesting Agent Instance with a quiet instruction (`xmatrix.quiet` + `isAgentInstruction`) instead of posting a human-facing `xmatrix.system.settings-ready` prose row. Model-capacity retry polling (`reconcileAgentTurnRetries`) no longer appends unread-polluting `xmatrix.system.turn-retry` rows alongside the `xmatrix.capacity-retry` continuation wake; Agent channel-leave stops (`stopAgentRunLeavingChannel`) no longer post `@agent left the channel.` chat rows (`ProductAgentInterventionPort.publishSystemNotice` removed); unprompted routine clean stop confirmations (`publishMachineStopResultNotice`) no longer append standalone `xmatrix.system.stop-result` rows; and stalled-turn warning notices are updated in place with `xmatrixStallRecoveredAt` once the Instance resumes real progress.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `node packages/hub/test/run-suite.mjs`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Settle withdrawn harness questions and parameter controls in place and seal collaborator goal instruction leaks
+
+Withdrawing a harness questionnaire card (`withdrawQuestion`) and reporting `/config` or `/fast` runtime parameter outcomes (`reportParameterControl`) no longer append separate `xmatrix.questionnaire.withdrawn` or `xmatrix.system.parameter-control` message rows to `data.messages`. Questionnaire settlements (`settleQuestionnaireInPlace`) now broadcast `questionnaireState` directly onto the card block over `channel_message_interactions_updated`, parameter control results record in place on `sourceMessageId` via `recordCommandResult` (`code: "parameter_control"`), and `PostgresAgentInstancePort`'s generic `appendHubNotice` helper is removed. Collaborator goal sync instructions (`xmatrix.agent.instruction` / `xmatrixCollaboratorGoalSync`) are now registered in `AGENT_INSTRUCTION_MESSAGE_KINDS` and `isAgentInstruction`, and historical `xmatrixQuestionnaireState` and `parameter-control:` rows fold onto their target blocks and are excluded from catalog previews and unread counts.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `pnpm --filter @xmatrix/hub test`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Remove internal multi-profile store and `DaemonHost` machinery from `cli-rs`
 
 Removed the internal multi-profile modules (`crates/core/src/profile.rs`, `crates/core/src/daemon_host.rs`, `crates/runtime/src/runtime_daemon_host.rs`), `ProfileContext` / `ProfileStore` / `ProfileManager` / `XMATRIX_RUN_PROFILE_ID`, and `profiles.json` registry reconciliation from `packages/cli-rs`. The daemon now runs a single actor directly under `~/.config/xmatrix` with a minimal loopback control server (`GET /daemon/status`, `POST /daemon/restart` via `daemon-control.json`), keeping live single-machine state, `daemon-ready.json`, update recovery sealing, and account-switch restarts working with zero migration.

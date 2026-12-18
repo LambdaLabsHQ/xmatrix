@@ -16,10 +16,10 @@ export interface ChannelConnectorCommand {
 
 const REPOSITORY_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 
-/* What a row names: `owner/repo` for a repository, `owner/repo#7` for the
-   pull request a Run opened here. */
+/* What a row names: `owner/repo` for a repository, `owner/repo#7` for a pull
+   request or issue, `owner/repo#12345` for a workflow run. */
 export function githubSubscriptionRepository(source: string): string {
-  return source.replace(/^github:(?:repo|issue):/iu, "");
+  return source.replace(/^github:(?:repo|issue|run):/iu, "");
 }
 
 export function githubSubscriptionSource(repository: string): string {

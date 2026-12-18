@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HUB_ROUTES } from "../../protocol/src/authority-foundation.ts";
+import { HUB_ROUTES } from "../../protocol/src/authority-routes.ts";
 import { createObservabilityMemoryApp } from "./support/observability-memory-routes.mjs";
 
 const env = { RELAY_POSTGRES: { connectionString: "postgres://test" }, RELAY_POSTGRES_SHARD_ID: "shard-test",

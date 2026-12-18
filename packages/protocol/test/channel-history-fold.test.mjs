@@ -5,7 +5,10 @@ import {
   CHANNEL_ACTIVITY_PROVENANCE,
   GITHUB_PULL_REQUEST_FACT_METADATA_KEY,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  classifyChannelRecordSurface,
   classifyFoldableHistoryRow,
+  isDocumentBlockRecord,
+  isNonDocumentRuntimeRecord,
   selectFoldAwareHistoryWindow,
 } from "../dist/index.js";
 
@@ -137,6 +140,24 @@ test("classifyFoldableHistoryRow distinguishes zero-row receipts, work traces, r
     ...connectorCall("c-thread"),
     thread: { replyCount: 2 },
   }), "block");
+  // Non-document runtime wakes and Norn ask program carriers classify as "zero" so fold-aware pagination skips them.
+  assert.equal(classifyFoldableHistoryRow({
+    messageId: "norn-ask:1",
+    body: "program",
+    from: agentSender(),
+  }), "zero");
+  assert.equal(classifyFoldableHistoryRow({
+    messageId: "settings-ready:card-1",
+    body: "settings in",
+    from: agentSender(),
+    metadata: { xmatrixSystemNotice: true, xmatrixQuiet: true, xmatrixSettingsReady: { cardMessageId: "card-1" } },
+  }), "zero");
+  assert.equal(classifyFoldableHistoryRow({
+    messageId: "collab-goal:1",
+    body: "@codex:1 /goal ship",
+    from: agentSender(),
+    metadata: { xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: "ship" },
+  }), "zero");
 });
 
 test("selectFoldAwareHistoryWindow matches Web Pass-2 trace attachment for alternating same-author prose and read-only connector calls", () => {
@@ -207,4 +228,46 @@ test("selectFoldAwareHistoryWindow absorbs a small head prefix when Phase 2 alre
     [bounded.messages.length, bounded.visibleBlocks, bounded.hasMoreFromScan, bounded.messages[0].messageId],
     [46, 10, true, "lp-17"],
   );
+});
+
+test("classifyChannelRecordSurface and isDocumentBlockRecord partition Document Blocks, execution traces, inbox wakes, and settled transitions", () => {
+  const docBlock = prose("b-1");
+  assert.equal(classifyChannelRecordSurface(docBlock), "document_block");
+  assert.equal(isDocumentBlockRecord(docBlock), true);
+  assert.equal(isNonDocumentRuntimeRecord(docBlock), false);
+
+  const workTrace = {
+    messageId: "act-1",
+    body: "✓ Run tests",
+    metadata: {
+      xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE,
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-18T20:00:00.000Z",
+        endedAt: "2026-12-18T20:00:02.000Z",
+        inProgress: true,
+        steps: [],
+      },
+    },
+  };
+  assert.equal(classifyChannelRecordSurface(workTrace), "execution_activity");
+  assert.equal(isDocumentBlockRecord(workTrace), true);
+
+  const inboxWake = {
+    messageId: "collab-1",
+    body: "@codex:1 /goal ship",
+    metadata: { xmatrixQuiet: true, xmatrixCollaboratorGoalSync: true, target: "codex:1" },
+  };
+  assert.equal(classifyChannelRecordSurface(inboxWake), "agent_inbox_wake");
+  assert.equal(isDocumentBlockRecord(inboxWake), false);
+  assert.equal(classifyFoldableHistoryRow(inboxWake), "zero");
+
+  const retiredWithdrawn = {
+    messageId: "questionnaire-withdrawn:q-1",
+    body: "withdrew this question",
+    metadata: { xmatrixSystemNotice: true, xmatrixQuestionnaireState: { messageId: "q-1", state: "cancelled" } },
+  };
+  assert.equal(classifyChannelRecordSurface(retiredWithdrawn), "settled_transition");
+  assert.equal(isDocumentBlockRecord(retiredWithdrawn), false);
+  assert.equal(classifyFoldableHistoryRow(retiredWithdrawn), "zero");
 });

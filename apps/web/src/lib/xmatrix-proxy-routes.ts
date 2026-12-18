@@ -6,6 +6,8 @@ import {
   HUB_ROUTES,
   SUPPORT_HANDOFF_PARTS,
   adminSpaceDetailHubRoute,
+  adminUserDeleteHubRoute,
+  adminUserDeletionHubRoute,
   adminUserDetailHubRoute,
   type AppConnectorCompletionDynamicSource,
   type SupportHandoffPart,
@@ -121,6 +123,8 @@ export const ROUTES: readonly RouteSpec[] = [
   ["admin/overview", G, picked(ADMIN_OVERVIEW_HUB_ROUTE, ["spaceLimit", "userLimit", "activityDays"]), { GET: "administration" }],
   ["admin/spaces/:spaceId", G, (p) => adminSpaceDetailHubRoute(p.spaceId), { GET: "administration" }],
   ["admin/users/:userId", G, (p) => adminUserDetailHubRoute(p.userId), { GET: "administration" }],
+  ["admin/users/:userId/deletion", G, (p) => adminUserDeletionHubRoute(p.userId), { GET: "administration" }],
+  ["admin/users/:userId/delete", P, (p) => adminUserDeleteHubRoute(p.userId), { POST: "administration" }],
 
   // Agents, launches & traces
   ["agent-environments/commands", P, HUB_ROUTES.agent_environment_command, WEB_POST],
@@ -201,7 +205,9 @@ export const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/evaluation-traces", G, (p) => HUB_ROUTES.channel_evaluation_traces(p.channelId)],
   ["channels/:channelId/join", PNoBody, (p) => HUB_ROUTES.channel_join(p.channelId), WEB_POST],
   ["channels/:channelId/leave", PNoBody, (p) => HUB_ROUTES.channel_leave(p.channelId), WEB_POST],
-  ["channels/:channelId/space-flows", P, (p) => HUB_ROUTES.channel_space_flows(p.channelId), WEB_POST],
+  ["channels/:channelId/space-flows", { POST: true, DELETE: { body: true } }, (p) => HUB_ROUTES.channel_space_flows(p.channelId), { POST: "submission", DELETE: "submission" }],
+  ["channels/:channelId/subscriptions", { GET: true, DELETE: { body: true } }, (p) => HUB_ROUTES.channel_subscriptions(p.channelId), WEB_DELETE],
+  ["channels/:channelId/subscriptions/:relationId", D, (p) => HUB_ROUTES.channel_subscription(p.channelId, p.relationId), WEB_DELETE],
   ["channels/:channelId/messages", P, (p) => HUB_ROUTES.channel_messages(p.channelId)],
   ["channels/:channelId/messages/:messageId", {
     PATCH: { requestHeaders: ["x-xmatrix-idempotency-key"] },

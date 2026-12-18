@@ -539,7 +539,7 @@ test("an `@` calling a live Instance names its conversation, since Instance name
     .toMatch(/^@grok:1 page:p-relay/u);
   await editor.getByText("none").click();
   const call = editor.getByRole("button", { name: /^@grok:1: Replied/u });
-  await expect(call).toHaveText(/^@grok:1# Daily costs·Replied$/u);
+  await expect(call).toHaveText(/^@grok:1# Daily costsReplied$/u);
   await expect(editor.getByTestId("channel-reference-chip")).toHaveCount(0);
   await expect(editor.getByText(costs.id)).toBeHidden();
   // Once it has answered, its `@` says so, and opens the reply: there is no conversation under the page to show it.

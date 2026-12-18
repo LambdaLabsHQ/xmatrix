@@ -11,7 +11,6 @@ function fixture() {
   const input = { actorUserId: "owner", channelId: "channel", instanceId: "instance", expectedRunId: "run:old",
     requestId, sourceMessageId: "instance-reborn:stable", instance, port: {
       prepareRegisteredReborn: async (reborn) => { reborns.push(reborn); return { intentId: "intent", state: "waiting" }; },
-      publishSystemNotice: async () => assert.fail("control requests cannot post messages"),
     } };
   return { input, instance, reborns };
 }

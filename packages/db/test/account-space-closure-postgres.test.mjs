@@ -80,6 +80,45 @@ integration("a valid account closure retains the pending-checkout guard and rema
  }finally{await f.close();}
 });
 
+integration("admin solo Space closure refuses shared or paid Spaces, closes solo Spaces, and frees the email for re-signup",async()=>{
+  const f=await fixture();try{
+    // Shared owned Space (>1 member) must be rejected transactionally even with an admin_solo grant.
+    await f.spaces.mutateMembership({requestId:randomUUID(),commandId:randomUUID(),actorUserId:"owner",userId:"other",spaceId:"owned",kind:"space_member_put",role:"member",at:new Date().toISOString()});
+    const inspectedShared=await f.accounts.adminInspect("owner");
+    assert.equal(inspectedShared.ownedSpaces[0]?.members,2);
+    const sharedGrant=await f.accounts.authorizeAdminSoloSpaceClosure({targetUserId:"owner",spaceId:"owned",name:"My work"});
+    await assert.rejects(f.closeSpace(sharedGrant),{code:"admin_delete_shared_owned_space"});
+
+    // Remove the other member so it becomes solo, then verify active paid Stripe subscription still blocks admin_solo.
+    await f.spaces.mutateMembership({requestId:randomUUID(),commandId:randomUUID(),actorUserId:"owner",userId:"other",spaceId:"owned",kind:"space_member_remove",at:new Date().toISOString()});
+    await f.run(`INSERT INTO data.space_billing_subscriptions(space_id,billing_owner_user_id,billing_provider,provider_customer_id,provider_subscription_id,provider_price_id,plan,status,seat_quantity,provider_event_created_at,version,created_at,updated_at)
+      VALUES('owned','owner','stripe','customer','subscription','price','pro','active',1,now(),1,now(),now())`);
+    assert.equal((await f.accounts.adminInspect("owner")).ownedSpaces[0]?.hasPaidSubscription,true);
+    await assert.rejects(f.closeSpace(await f.accounts.authorizeAdminSoloSpaceClosure({targetUserId:"owner",spaceId:"owned",name:"My work"})),/Cancel the Space subscription/);
+
+    // Complimentary grant on a solo Space is allowed to close, and beginAdmin does not need a fresh user session.
+    await f.run("UPDATE data.space_billing_subscriptions SET billing_provider='grant' WHERE space_id='owned'");
+    await f.run("UPDATE control.auth_sessions SET created_at=now()-interval '2 hours' WHERE user_id='owner'");
+    assert.equal((await f.accounts.adminInspect("owner")).ownedSpaces[0]?.hasPaidSubscription,false);
+    const soloResult=await f.closeSpace(await f.accounts.authorizeAdminSoloSpaceClosure({targetUserId:"owner",spaceId:"owned",name:"My work"}));
+    assert.equal(soloResult.deletion.state,"scheduled");
+
+    const requestId=randomUUID();
+    const receiptHash="c".repeat(64);
+    await assert.rejects(f.accounts.beginAdmin({userId:"owner",email:"wrong@example.test",requestId,receiptHash}),{code:"account_deletion_confirmation"});
+    await f.accounts.beginAdmin({userId:"owner",email:"owner@example.test",requestId,receiptHash});
+    await f.accounts.advance("owner",async()=>true);
+    assert.deepEqual(await f.accounts.status(requestId,receiptHash),{state:"completed"});
+    assert.equal(await f.accounts.revoked("owner"),true);
+    assert.equal((await f.run("SELECT count(*)::int n FROM control.auth_users WHERE id='owner'"))[0].n,0);
+
+    // A brand-new identity can immediately register with the same email for onboarding testing.
+    await f.run(`INSERT INTO control.auth_users(id,name,email,email_verified,created_at,updated_at)
+      VALUES('owner-reborn','Owner Reborn','owner@example.test',true,now(),now())`);
+    assert.equal((await f.run("SELECT id FROM control.auth_users WHERE lower(email)='owner@example.test'"))[0].id,"owner-reborn");
+  }finally{await f.close();}
+});
+
 integration("a concurrently admitted account deletion fence prevents a previously authorized Space closure",async()=>{
  const f=await fixture();try{
   const authorization=await f.accounts.authorizeSpaceClosure(f.confirmation);

@@ -5,7 +5,7 @@ import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
-import { agentProblemOf, attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
+import { agentProblemOf, attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isDocumentBlockRecord, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
 import { isValidChannelMessage, isValidMessageSender } from "./channel-message-shape";
@@ -697,8 +697,7 @@ export function buildTimeline(
   // An instruction to one Agent Instance is its input, not anything said to people. A question an Agent asked
   // with a command is read on its card, which names the asker and how it was answered.
   const messageItems = safeChannelHistory.filter((message) => !isAgentSpawnStatusMessage(message) &&
-    !commandNotices.folded.has(message.messageId) && !isAgentInstruction(message.metadata) &&
-    !isNornAskProgramMessage(message.messageId)).map((message) => {
+    !commandNotices.folded.has(message.messageId) && isDocumentBlockRecord(message)).map((message) => {
     const senderEmail = message.from.email.trim().toLowerCase();
     const senderLabel = message.from.label.trim().toLowerCase();
     const senderIdentityId = message.from.identityId;
@@ -898,7 +897,9 @@ export function buildTimeline(
       ...(message.previousBody !== undefined ? { previousBody: message.previousBody } : {}),
       ...(message.entityVersion !== undefined ? { entityVersion: message.entityVersion } : {}),
       recalledAt: message.recalledAt,
-      ...(message.questionnaireState && !message.recalledAt ? { questionnaireState: message.questionnaireState } : {}),
+      ...((message.questionnaireState ?? commandNotices.questionnaireStatesByCard.get(message.messageId)) && !message.recalledAt
+        ? { questionnaireState: message.questionnaireState ?? commandNotices.questionnaireStatesByCard.get(message.messageId) }
+        : {}),
       ...(message.commandResult?.interrupts?.length && !message.recalledAt
         ? { interruptedInstances: message.commandResult.interrupts } : {}),
       ...(message.commandResult?.reusedInstances?.length && !message.recalledAt

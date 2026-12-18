@@ -1436,13 +1436,26 @@ export async function executeAppConnectorProviderAction(
         comment: result.comment,
       };
     }
+    if (action === "unsubscribe") {
+      return {
+        type: "github_unsubscribe_issue",
+        issue: {
+          ref: issueRef,
+          kind: "issue",
+          title: "",
+          state: "unknown",
+          htmlUrl: issueRef.htmlUrl,
+          labels: [],
+          comments: [],
+        },
+        capabilities: [],
+      };
+    }
     const fetched = await fetchGitHubIssueSnapshot(context.env, context.connection, issueRef);
     return {
       type: action === "subscribe"
         ? "github_subscribe_issue"
-        : action === "unsubscribe"
-          ? "github_unsubscribe_issue"
-          : action === "issue_to_thread"
+        : action === "issue_to_thread"
           ? "github_issue_to_thread"
           : "github_issue_to_channel",
       issue: fetched.issue,

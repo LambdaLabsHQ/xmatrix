@@ -5,6 +5,7 @@ import {
   type SettingDescriptor, type SettingsCardEntry,
 } from "@xmatrix/protocol";
 import { channelMessageHistory } from "./channel-messages";
+import { recordCommandResult } from "./command-result";
 import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -13,8 +14,6 @@ import type { Env } from "./types";
 
 /** The card an Agent posts to ask for settings (`xmatrix settings ask`). */
 export const SETTINGS_REQUEST_MESSAGE_KIND = "xmatrix.system.settings-request";
-/** xMatrix's answer under a card once every setting on it is in. */
-export const SETTINGS_READY_MESSAGE_KIND = "xmatrix.system.settings-ready";
 
 /** Who asked, as the Hub wrote it on its own card: the Run's owner, the Run, its Channel and its Instance. */
 export interface SettingsCardAsker extends SettingsAsker {
@@ -143,10 +142,10 @@ export async function readSettingsCard(env: Env, input: { channelId: string; mes
 }
 
 /**
- * Once every setting on an Agent's card is in, xMatrix answers the card once:
- * the answer wakes the Instance that asked, and that is the only way it
- * learns. The answer's id is the card's, so any number of evaluations post it
- * once. A receipt needs none: its read runs again and that receipt wakes it.
+ * Once every setting on an Agent's card is in, xMatrix settles the card in
+ * place (`recordCommandResult`) and emits a single quiet Agent-only wake
+ * (`xmatrix.quiet` + `xmatrixSettingsReady`) aimed at the asking Instance,
+ * never adding a human-facing prose row to the Channel document.
  */
 export async function answerSettingsCard(env: Env, card: SettingsCardRead, descriptors: readonly SettingDescriptor[]):
   Promise<string | undefined> {
@@ -156,11 +155,23 @@ export async function answerSettingsCard(env: Env, card: SettingsCardRead, descr
   if (await withPostgresMessageRequestScope(env, (scope) => postgresMessageExists(env, { channelId: card.channelId, messageId,
     principal: { kind: "user", id: card.asker!.userId } }, scope))) return messageId;
   const done = descriptors.map((descriptor) => `\`${descriptor.address}\``).join(", ");
+  await recordCommandResult(env, {
+    channelId: card.channelId,
+    messageId: card.messageId,
+    key: "settings-ready",
+    entry: {
+      note: {
+        text: `Settings ready: ${done}`,
+        code: "settings_ready",
+      },
+    },
+  }).catch(() => undefined);
   await appendHubCard(env, card.channelId, {
     commandId: `product:${messageId}`.slice(0, 200), messageId, channelId: card.channelId,
     body: `**${card.asker.agentName || "The Agent"}**, the settings you asked for are in: ${done}. Go on with what needed them.`,
-    messageKind: SETTINGS_READY_MESSAGE_KIND, principal: { kind: "user", id: card.asker.userId }, xmatrixAuthor: true,
+    messageKind: "xmatrix.quiet", principal: { kind: "user", id: card.asker.userId }, xmatrixAuthor: true,
     residual: { replyToMessageId: card.messageId, appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
+      xmatrixQuiet: true,
       [REQUESTER_INSTANCE_KEY]: card.asker.instanceId,
       xmatrixSettingsReady: { cardMessageId: card.messageId, settings: descriptors.map((descriptor) => descriptor.address) } } },
   });

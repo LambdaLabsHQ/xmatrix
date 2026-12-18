@@ -1,4 +1,5 @@
 import {
+  isSettledSystemTransitionRecord,
   parseHandoffInstanceMentions,
   parseMessageInteraction,
   parseNornMessageProgramId,
@@ -7,6 +8,7 @@ import {
   type ChannelMessage,
   type CommandResultTurnInterruptOutcome,
   type NornRequestResolution,
+  type QuestionnaireState,
 } from "@xmatrix/protocol";
 
 const NORN_RUN_BLOCK_FENCE = /^(?:`{3,}|~{3,})[ \t]*norn(?:[ \t][^\n]*)?$/mu;
@@ -61,47 +63,12 @@ function controlOutcomes(value: unknown): AgentControlOutcomeRecord[] | undefine
 
 /**
  * Which loaded system notices answer a command in a loaded message, keyed by
- * that message. A notice whose command is not loaded, edited or recalled
- * keeps its own row: there is nothing on screen to draw it on. A switch's
- * continuation is the Instance's instruction to resume, not news for anyone
- * reading: it folds away with the switch it follows. Historical routine stop
- * confirmations are redundant with Instance state even without a loaded command.
+ * that message. Settled transition records are classified by the single
+ * protocol-owned `isSettledSystemTransitionRecord` predicate (`@xmatrix/protocol`).
  */
-/**
- * Routine system transition logs that are already reflected in place on their
- * target card or Agent collaborator state (e.g. settled `norn-end:` receipts,
- * `settings-ready:` wakes, withdrawn questionnaire logs, switch continuations,
- * transient retry notices, and routine stop confirmations). Folding them out
- * keeps the live document free of append-only chat-room receipt tails while
- * preserving Hub wake delivery semantics.
- */
-function isSettledSystemTransitionLog(message: ChannelMessage): boolean {
-  if (message.messageId.startsWith("norn-end:") && /\bThe program finished:\s*Answered\(/u.test(message.body)) {
-    return true;
-  }
-  const metadata = message.metadata ?? {};
-  if (metadata.xmatrixSystemNotice !== true) return false;
-  if (metadata.source === "machine_stop_result" &&
-      metadata.stopOutcome === "completed" && metadata.startupFailed !== true && !metadata.stopCause) {
-    return true;
-  }
-  if (metadata.xmatrixSettingsReady !== undefined || message.messageId.startsWith("settings-ready:")) {
-    return true;
-  }
-  if (metadata.xmatrixSwitchContinuation !== undefined) {
-    return true;
-  }
-  if (metadata.xmatrixTurnRetry !== undefined) {
-    return true;
-  }
-  if (metadata.kind === "xmatrix.questionnaire.withdrawn") {
-    return true;
-  }
-  return false;
-}
-
 export function foldCommandNotices(history: readonly ChannelMessage[]): {
   noticesBySource: Map<string, CommandNotice[]>;
+  questionnaireStatesByCard: Map<string, QuestionnaireState>;
   folded: Set<string>;
 } {
   const byId = new Map(history.map((message) => [message.messageId, message]));
@@ -115,6 +82,7 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
   }
   const interactions = new Map<string, ReturnType<typeof parseMessageInteraction>>();
   const noticesBySource = new Map<string, CommandNotice[]>();
+  const questionnaireStatesByCard = new Map<string, QuestionnaireState>();
   const folded = new Set<string>();
   for (const message of history) {
     if (message.recalledAt) continue;
@@ -123,7 +91,19 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
   }
   for (const message of history) {
     const metadata = message.metadata ?? {};
-    if (isSettledSystemTransitionLog(message)) {
+    if (!message.recalledAt && metadata.xmatrixSystemNotice === true) {
+      const withdrawn = metadata.xmatrixQuestionnaireState as
+        | { messageId?: unknown; state?: unknown; reason?: unknown }
+        | undefined;
+      const cardId = typeof withdrawn?.messageId === "string" ? withdrawn.messageId.trim() : "";
+      if (cardId && withdrawn?.state === "cancelled" && !questionnaireStatesByCard.has(cardId)) {
+        questionnaireStatesByCard.set(cardId, {
+          state: "cancelled",
+          ...(withdrawn.reason === "interrupted" ? { reason: "interrupted" } : {}),
+        });
+      }
+    }
+    if (isSettledSystemTransitionRecord(message)) {
       folded.add(message.messageId);
       continue;
     }
@@ -152,9 +132,27 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
         continue;
       }
     }
-    const sourceId = noticeSource(message);
+    const isHistoricalParameterControl =
+      !message.recalledAt &&
+      metadata.xmatrixSystemNotice === true &&
+      message.messageId.startsWith("parameter-control:");
+    const sourceId = isHistoricalParameterControl
+      ? (noticeSource(message) ?? message.replyToMessageId ?? message.replyTo?.messageId)
+      : noticeSource(message);
     const source = sourceId ? byId.get(sourceId) : undefined;
     if (!source || source.recalledAt || source.editedAt || message.recalledAt) continue;
+    if (isHistoricalParameterControl) {
+      folded.add(message.messageId);
+      const notices = noticesBySource.get(source.messageId) ?? [];
+      notices.push({
+        messageId: message.messageId,
+        body: message.body,
+        sentAt: message.sentAt,
+        code: "parameter_control",
+      });
+      noticesBySource.set(source.messageId, notices);
+      continue;
+    }
     let interaction = interactions.get(source.messageId);
     if (!interaction) interactions.set(source.messageId, interaction = parseMessageInteraction(source.body));
     const retiredKind = interaction.retiredControl;
@@ -180,7 +178,7 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
       ...(outcomes ? { controlOutcomes: outcomes } : {}), ...(stopOutcome ? { stopOutcome } : {}) });
     noticesBySource.set(source.messageId, notices);
   }
-  return { noticesBySource, folded };
+  return { noticesBySource, questionnaireStatesByCard, folded };
 }
 
 /** The result the Hub recorded on a command message, as the notices a chip reads. */

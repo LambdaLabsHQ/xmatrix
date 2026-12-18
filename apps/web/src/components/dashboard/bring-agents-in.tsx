@@ -8,7 +8,7 @@ import { actionClass } from "@/components/ui/action-tone";
 import { quickStartRunbookUrl, quickStartSeedPrompt } from "@/lib/quick-start";
 import { ONBOARDING_COPY, type OnboardingCopy } from "@/lib/onboarding-copy";
 import { onboardingDevice, useOnboardingSteps } from "@/lib/onboarding-funnel";
-import { useOnboardingCopy } from "@/lib/onboarding-locale";
+import { useOnboardingCopy, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { useCopyToClipboard } from "@/lib/use-copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { CommandBlock } from "./command-block";
@@ -22,6 +22,7 @@ import { signedOutRegistrations } from "./harness-sign-in";
 import { SignedOutAgents } from "./signed-out-agents";
 import { AgentInstallPicker, AgentsLine } from "./supported-agents";
 import { CandidateUpdateButton } from "./harness-update-button";
+import { DesktopSetupSteps, useDesktopSetupProgress } from "./desktop-setup-steps";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
 import { useSetupIntent } from "./use-setup-intent";
 
@@ -71,6 +72,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
     if (detected === "macOS") void detectIntelMac().then(setIntelMac, () => undefined);
   }, []);
   const fleet = useInstalledHarnesses(spaceId, token, userId);
+  const locale = useOnboardingLocale(spaceId, token, userId);
   const copy = useOnboardingCopy(spaceId, token, userId);
   const { listNames } = copy;
   const [platform, setPlatform] = useState<InstallPlatform>(() =>
@@ -99,10 +101,32 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
   const now = useNow(1_000, Boolean(intent.status && (another || (enabled.length === 0 && !found))));
   const command = intent.intentId ? setupInstallCommand(intent.intentId, platform) : null;
   const step = intent.status ? connectStep(intent.status, now - intent.shownAt) : null;
-  const stage: Stage = another ? connectStage(step) : enabled.length > 0 ? 4 : found ? 3 : connectStage(step);
+  const inAppWaiting = Boolean(inApp && !another && !useTerminal && enabled.length === 0 && !found);
+  const desktopSetup = useDesktopSetupProgress({
+    active: inAppWaiting,
+    token,
+    userId,
+    daemons: fleet.daemons.data,
+    daemonsLoaded: fleet.daemons.isSuccess,
+    refetchDaemons: () => fleet.daemons.refetch({ cancelRefetch: false }),
+    copy,
+    locale,
+  });
+  const desktopNoAgents = inAppWaiting ? desktopSetup.progress?.noAgentsMachineName ?? null : null;
+  const stage: Stage = another
+    ? connectStage(step)
+    : enabled.length > 0
+      ? 4
+      : found || Boolean(desktopNoAgents)
+        ? 3
+        : connectStage(step);
   const state = (n: number): StepState => stage > n ? "done" : stage === n ? "active" : "pending";
   const spinner = <AnimatedIcon icon={Loader2} className="size-3.5 shrink-0 animate-spin" />;
-  const machines = listNames([...new Set([...enabled, ...fleet.candidates].map((item) => item.machineName))]);
+  const machines = listNames([...new Set([
+    ...enabled.map((item) => item.machineName),
+    ...fleet.candidates.map((item) => item.machineName),
+    ...(desktopSetup.progress?.machineName ? [desktopSetup.progress.machineName] : []),
+  ])]);
   const counted = useOnboardingSteps(token, surface);
   const count = useMemo<typeof counted>(() => another ? () => undefined : counted, [another, counted]);
   useEffect(() => { if (stage === 1 && command && !appFirst) count("command_shown"); }, [stage, command, count, appFirst]);
@@ -126,15 +150,24 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
           aside={stage > 1 && machines ? machines : null}>
           {stage === 1 && <>
             {inApp
-              ? <p role="status" className="flex items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
-                {spinner} {copy.settingUpHereDoes}</p>
+              ? desktopSetup.progress
+                ? <DesktopSetupSteps
+                    progress={desktopSetup.progress}
+                    copy={copy}
+                    locale={locale}
+                    busy={desktopSetup.actionBusy}
+                    error={desktopSetup.actionError}
+                    onAction={(action) => void desktopSetup.runAction(action)}
+                  />
+                : <p role="status" className="flex items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
+                    {spinner} {copy.settingUpHereDoes}</p>
               : <>
                 <a href={app!.href} onClick={() => count("download_clicked")}
                   className={actionClass({ variant: "primary", size: "sm" })}>{app!.label}</a>
                 <p className="mt-1.5 text-[13px] leading-5 text-muted-foreground">{copy.appDoes}</p>
               </>}
             <button type="button" onClick={() => setUseTerminal(true)}
-              className="mt-1 text-[13px] leading-5 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+              className="mt-2 text-[13px] leading-5 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
               {copy.useTerminal}</button>
           </>}
         </SetupRow>}
@@ -202,9 +235,9 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
           {stage === 3 && !found && step?.kind === "found" && (
             <p role="status">{copy.found(listNames(step.harnesses.map((harness) => harness.name)))}</p>
           )}
-          {stage === 3 && !found && step?.kind === "none-installed" && (
+          {stage === 3 && !found && (step?.kind === "none-installed" || desktopNoAgents) && (
             <div role="status">
-              <p>{copy.noAgentYet(step.machineName)}</p>
+              <p>{copy.noAgentYet(step?.kind === "none-installed" ? step.machineName : desktopNoAgents!)}</p>
               <AgentInstallPicker className="mt-2" copy={copy}
                 platform={terminalInstallPlatform(intent.status?.terminal?.platform) ?? platform} />
             </div>

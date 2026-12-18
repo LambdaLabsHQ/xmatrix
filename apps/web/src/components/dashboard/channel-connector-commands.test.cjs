@@ -14,6 +14,7 @@ test("a subscription source round-trips to the repository the command names", ()
   assert.equal(githubSubscriptionRepository("github:repo:Owner/Repo"), "Owner/Repo");
   // The pull request a Run opened here reads as GitHub names it.
   assert.equal(githubSubscriptionRepository("github:issue:owner/repo#42"), "owner/repo#42");
+  assert.equal(githubSubscriptionRepository("github:run:owner/repo#987654"), "owner/repo#987654");
   // Not a GitHub source: leave unrecognised values alone rather than guess.
   assert.equal(githubSubscriptionRepository("sentry:web"), "sentry:web");
 });

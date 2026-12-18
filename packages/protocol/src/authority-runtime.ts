@@ -247,6 +247,8 @@ export interface SerializedAppConnectorConnection {
 }
 
 export interface SerializedAppConnectorChannelSubscription {
+  /** Stable relation id in `data.app_source_relations` when returned by the Hub. */
+  id?: string;
   kind: "repository" | "issue" | "workflow_run";
   source: string;
   features: string[];
@@ -878,8 +880,6 @@ export function parseLlmQuotaAccount(value: unknown): LlmQuotaAccount | undefine
 // --- Agent Skills ---
 
 export type AgentSkill = "spec" | "plan" | "build" | "test" | "review" | "ship";
-
-export { deriveHumanConnectionUrl, normalizeHubUrl, withRoute } from "./authority-routes.js";
 
 // --- Observability Events ---
 

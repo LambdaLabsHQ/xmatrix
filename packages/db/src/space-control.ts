@@ -18,7 +18,12 @@ import {
   sha256Hex,
 } from "@xmatrix/protocol";
 import { spaceBilling, type BillingRejection, type SpaceBillingPolicy } from "@xmatrix/billing";
-import { assertAccountSpaceActionAdmitted, assertAccountSpaceClosureAuthorization, type AccountSpaceClosureAuthorization } from "./account-space-closure-authorization.js";
+import {
+  assertAccountSpaceActionAdmitted,
+  assertAccountSpaceClosureAuthorization,
+  type AccountSpaceClosureAuthorization,
+  type AccountSpaceClosureMode,
+} from "./account-space-closure-authorization.js";
 import { commandDigest as digest } from "./command-digest.js";
 import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
@@ -690,6 +695,7 @@ function uniqueViolation(error: unknown): boolean {
 
 const CHANNEL_MOVE_FACT_STEPS: ReadonlyArray<readonly [name: string, table: string, kind: "update" | "delete"]> = [
   ["channel_move_messages_v2", "messages", "update"],
+  ["channel_move_agent_inbox_v1", "agent_inbox", "update"],
   ["channel_move_block_evaluation_traces_v1", "block_evaluation_traces", "update"],
   ["channel_move_message_reactions_v1", "message_reactions", "update"],
   ["channel_move_message_annotations_v1", "message_annotations", "update"],
@@ -1145,7 +1151,8 @@ export class PostgresSpaceControlRepository {
   async mutateSpace(input: PostgresSpaceMutation): Promise<Record<string, unknown>> {
     const { requestId, commandId, actorUserId, spaceId } = actorCommand(input);
     const closure = input.kind === "space_delete" ? input.accountClosure : undefined;
-    if (closure) assertAccountSpaceClosureAuthorization(closure,actorUserId,spaceId);
+    let closureMode: AccountSpaceClosureMode | undefined;
+    if (closure) closureMode = assertAccountSpaceClosureAuthorization(closure, actorUserId, spaceId);
     const at = iso(input.at);
     requireExpectedVersion(input.expectedVersion, 1);
     const requestDigest = await digest(input);
@@ -1166,8 +1173,23 @@ export class PostgresSpaceControlRepository {
       });
       const current = requireSpaceRow(spaces);
       if (closure) {
-        assertAccountSpaceClosureAuthorization(closure,actorUserId,spaceId,current.name);
-        if(current.owner_user_id!==actorUserId)throw new SpaceControlError("forbidden",403,"Space owner required");
+        closureMode = assertAccountSpaceClosureAuthorization(closure, actorUserId, spaceId, current.name);
+        if (current.owner_user_id !== actorUserId) throw new SpaceControlError("forbidden", 403, "Space owner required");
+        if (closureMode === "admin_solo") {
+          const others = await transaction.query({
+            name: "space_delete_admin_solo_check_v1",
+            text: "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id <> $2 LIMIT 1",
+            values: [spaceId, actorUserId],
+            maxRows: 1,
+          });
+          if (others.length > 0) {
+            throw new SpaceControlError(
+              "admin_delete_shared_owned_space",
+              409,
+              "Cannot close a Space that has other members during admin account deletion",
+            );
+          }
+        }
       }
       if (input.kind === "space_delete") {
         // Its owner asking again gets the scheduled deletion back, so a client
@@ -1218,8 +1240,11 @@ export class PostgresSpaceControlRepository {
         });
         if (!updated[0]) throw new SpaceControlError("conflict", 409, "Space changed");
       } else {
-        rejectBilling(await this.billing.spaceDeletion(transaction, { spaceId, now: at,
-          ...(closure ? { intent: "account-deletion" as const } : {}) }));
+        rejectBilling(await this.billing.spaceDeletion(transaction, {
+          spaceId,
+          now: at,
+          ...(closureMode === "self" ? { intent: "account-deletion" as const } : {}),
+        }));
         const advanced = await transaction.query({
           name: "space_delete_advance_v1",
           text: `UPDATE data.spaces SET version=$2, updated_at=$3

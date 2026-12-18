@@ -40,9 +40,11 @@ test("platform-preload-hooks redirects @xmatrix/protocol and packages/{db,protoc
   const hubOut = path.join(tmpDir, "hub");
   const dbOut = path.join(tmpDir, "db");
   const protocolOut = path.join(tmpDir, "protocol");
+  const billingOfficialOut = path.join(tmpDir, "billing-official");
   fs.mkdirSync(hubOut, { recursive: true });
   fs.mkdirSync(dbOut, { recursive: true });
   fs.mkdirSync(path.join(protocolOut, "connections"), { recursive: true });
+  fs.mkdirSync(billingOfficialOut, { recursive: true });
 
   fs.writeFileSync(path.join(dbOut, "index.js"), "export const dbSentinel = 'pretranspiled-db';\n", "utf8");
   fs.writeFileSync(path.join(dbOut, "channel-stop-fence.js"), "export const fenceSentinel = 'pretranspiled-fence';\n", "utf8");
@@ -53,10 +55,16 @@ test("platform-preload-hooks redirects @xmatrix/protocol and packages/{db,protoc
     "export const humanSentinel = 'pretranspiled-human';\n",
     "utf8",
   );
+  fs.writeFileSync(
+    path.join(billingOfficialOut, "index.js"),
+    "export const billingOfficialSentinel = 'pretranspiled-billing-official';\n",
+    "utf8",
+  );
 
   const hooksUrl = pathToFileURL(path.join(packagesDir, "hub", "test", "support", "platform-preload-hooks.mjs")).href;
   const hubTestParentUrl = pathToFileURL(path.join(packagesDir, "hub", "test", "synthetic.test.mjs")).href;
   const dbFixtureParentUrl = pathToFileURL(path.join(packagesDir, "db", "test", "postgres-database.fixture.mjs")).href;
+  const billingTestParentUrl = pathToFileURL(path.join(packagesDir, "billing-official", "test", "official-billing-postgres.test.mjs")).href;
   const probeScript = `
     import assert from "node:assert/strict";
     import { pathToFileURL } from "node:url";
@@ -65,6 +73,10 @@ test("platform-preload-hooks redirects @xmatrix/protocol and packages/{db,protoc
     assert.equal(
       resolveSync("@xmatrix/db", { parentURL: ${JSON.stringify(hubTestParentUrl)} }, fallback).url,
       pathToFileURL(${JSON.stringify(path.join(dbOut, "index.js"))}).href,
+    );
+    assert.equal(
+      resolveSync("@xmatrix/billing-official", { parentURL: ${JSON.stringify(hubTestParentUrl)} }, fallback).url,
+      pathToFileURL(${JSON.stringify(path.join(billingOfficialOut, "index.js"))}).href,
     );
     assert.equal(
       resolveSync("@xmatrix/protocol", { parentURL: ${JSON.stringify(hubTestParentUrl)} }, fallback).url,
@@ -91,6 +103,14 @@ test("platform-preload-hooks redirects @xmatrix/protocol and packages/{db,protoc
       pathToFileURL(${JSON.stringify(path.join(dbOut, "index.js"))}).href,
     );
     assert.equal(
+      resolveSync("../../billing-official/dist/index.js", { parentURL: ${JSON.stringify(dbFixtureParentUrl)} }, fallback).url,
+      pathToFileURL(${JSON.stringify(path.join(billingOfficialOut, "index.js"))}).href,
+    );
+    assert.equal(
+      resolveSync("../dist/index.js", { parentURL: ${JSON.stringify(billingTestParentUrl)} }, fallback).url,
+      pathToFileURL(${JSON.stringify(path.join(billingOfficialOut, "index.js"))}).href,
+    );
+    assert.equal(
       resolveSync("../../protocol/dist/index.js", { parentURL: ${JSON.stringify(hubTestParentUrl)} }, fallback).url,
       pathToFileURL(${JSON.stringify(path.join(protocolOut, "index.js"))}).href,
     );
@@ -102,8 +122,23 @@ test("platform-preload-hooks redirects @xmatrix/protocol and packages/{db,protoc
       XMATRIX_HUB_PRETRANSPILED_SRC: hubOut,
       XMATRIX_HUB_PRETRANSPILED_DB_SRC: dbOut,
       XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC: protocolOut,
+      XMATRIX_HUB_PRETRANSPILED_BILLING_OFFICIAL_SRC: billingOfficialOut,
     },
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  // Also verify hub-packages mode where Hub sources are not pretranspiled (`XMATRIX_HUB_PRETRANSPILED_SRC` unset).
+  const dbOnlyResult = spawnSync(process.execPath, ["--input-type=module", "-e", probeScript], {
+    cwd: rootDir,
+    env: {
+      ...process.env,
+      XMATRIX_HUB_PRETRANSPILED_SRC: "",
+      XMATRIX_HUB_PRETRANSPILED_DB_SRC: dbOut,
+      XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC: protocolOut,
+      XMATRIX_HUB_PRETRANSPILED_BILLING_OFFICIAL_SRC: billingOfficialOut,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(dbOnlyResult.status, 0, dbOnlyResult.stderr || dbOnlyResult.stdout);
 });

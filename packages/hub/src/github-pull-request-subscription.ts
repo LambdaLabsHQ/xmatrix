@@ -17,6 +17,7 @@ import {
   type PullRequestPendingReviewEvent,
 } from "./github-fact-block-state";
 import {
+  githubIssueSourceRef,
   githubSubscriptionPlacementFields, record, text, withGitHubSubscriptionAnchor, withGitHubSubscriptionSubscribers,
   type GitHubRepositoryFeature,
 } from "./github-subscription-domain";
@@ -36,9 +37,7 @@ export const PULL_REQUEST_SUBSCRIPTION_FEATURES: GitHubRepositoryFeature[] = ["p
 /** At most this many pull requests one check suite reports are followed. */
 const MAX_EVENT_ISSUES = 5;
 
-export function githubIssueSourceRef(repository: string, number: number): string {
-  return `github:issue:${repository}#${number}`.toLowerCase();
-}
+export { githubIssueSourceRef };
 
 function issueNumber(value: unknown): number | undefined {
   const number = Number(record(value).number);

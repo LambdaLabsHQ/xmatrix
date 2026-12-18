@@ -4,7 +4,7 @@ import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NORN_END_WAKE_MESSAGE_KIND, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { markCardAnswered } from "./channel-messages";
-import { recordCommandResult } from "./command-result";
+import { recordCommandResult, settleQuestionnaireInPlace } from "./command-result";
 import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
@@ -13,7 +13,6 @@ import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAn
   nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornRequestResolution, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
   type NornRequestCard } from "./norn-host";
 import { parseNornCardPresentation, parseNornFormAnswers, type NornRequestFormQuestion, type NornRequestResolution } from "@xmatrix/protocol";
-import { postgresSettleQuestionnaire } from "./postgres-message-authority";
 import { loadSpaceLibraryCatalog } from "./norn-page-programs";
 import { nornEventDeliveryAllowed, parseNornEventDeliveryPayload } from "./norn-events";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
@@ -800,7 +799,7 @@ async function bridgeHarnessAnswerIfNeeded(env: Env, input: {
   const bridge = presentation?.harnessBridge;
   if (!bridge?.requestKey || !bridge.cardMessageId) return;
   const answers = parseNornFormAnswers(input.answerText, presentation?.questions ?? [], input.explicitAnswers);
-  await postgresSettleQuestionnaire(env, {
+  await settleQuestionnaireInPlace(env, {
     channelId: input.channelId,
     messageId: bridge.cardMessageId,
     settlement: { state: "answered", answers },

@@ -23,9 +23,8 @@ import { collapsedMessagePreview } from "./workspace-shell-formatters";
 import { ConnectorCommandChip, MarkdownSourceBaseOffsetProvider, MentionRichText } from "./mention-read-chip";
 import { RICH_MESSAGE_CLASS_NAME, RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { cn } from "@/lib/utils";
-import { pageJsonToHast } from "./page-doc-hast";
+import { PAGE_DOC_COLLABORATIVE_CURSOR_TAG, pageJsonToHast } from "./page-doc-hast";
 import {
-  PAGE_DOC_COLLABORATIVE_CURSOR_TAG,
   renderPageHastToReact,
   type PageHastRenderOptions,
 } from "./page-doc-react-renderer";

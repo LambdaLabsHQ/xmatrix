@@ -10,6 +10,7 @@ export type GlassSelectOption = {
   label: string;
   /** Secondary text on the same row (status, version, path). */
   hint?: string;
+  title?: string;
   disabled?: boolean;
 };
 
@@ -34,10 +35,12 @@ export function GlassSelect({
   disabled = false,
   autoFocus = false,
   id,
+  title,
   className,
   listClassName,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
+  "data-testid": dataTestId,
 }: {
   value: string;
   options: GlassSelectOption[];
@@ -47,10 +50,12 @@ export function GlassSelect({
   /** Mirrors the native control's `autoFocus`, so this is a drop-in for one. */
   autoFocus?: boolean;
   id?: string;
+  title?: string;
   className?: string;
   listClassName?: string;
   "aria-label"?: string;
   "aria-labelledby"?: string;
+  "data-testid"?: string;
 }) {
   const generatedId = useId();
   const listId = `${id ?? generatedId}-listbox`;
@@ -157,12 +162,14 @@ export function GlassSelect({
         aria-activedescendant={open ? `${listId}-${activeIndex}` : undefined}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
+        title={title}
         disabled={disabled}
         autoFocus={autoFocus}
         /* A native `<select>` exposed its current value; this has to as well,
            or the only way to read the selection is the label text — which is
            display copy and changes for reasons the selection did not. */
         data-value={value}
+        data-testid={dataTestId}
         onClick={() => (open ? setOpen(false) : openList(selectedIndex < 0 ? 0 : selectedIndex))}
         onKeyDown={handleKeyDown}
         className={cn(
@@ -184,11 +191,18 @@ export function GlassSelect({
           id={listId}
           role="listbox"
           aria-label={ariaLabel}
+          /* Clicking inside the in-flow list (rows, padding, or scrollbar) must
+             never bubble into a wrapping `<label>` and synthetically click the
+             trigger button. */
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
           /* `app-dialog-inset` is the glass block every fact and option on
              these surfaces already wears, so the open list is built from the
              page's own parts rather than from a panel of its own. */
           className={cn(
-            "app-dialog-inset app-glass-select-list rounded-[12px] bg-popover shadow-[inset_0_0_0_1px_var(--border),0_10px_28px_-12px_oklch(0.2_0.04_55/0.35)] mt-2 max-h-64 overflow-y-auto p-1",
+            "app-dialog-inset app-glass-select-list rounded-[12px] bg-popover shadow-[inset_0_0_0_1px_var(--border),0_10px_28px_-12px_oklch(0.2_0.04_55/0.35)] mt-2 max-h-64 overflow-y-auto! p-1",
             listClassName
           )}
         >
@@ -197,6 +211,7 @@ export function GlassSelect({
               key={option.value}
               id={`${listId}-${index}`}
               role="option"
+              title={option.title}
               aria-selected={option.value === value}
               aria-disabled={option.disabled || undefined}
               data-active={index === activeIndex ? "true" : "false"}
@@ -205,10 +220,14 @@ export function GlassSelect({
               /* Keep the trigger focused so the keyboard model stays on one
                  element; without this the click steals focus first. */
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => commit(index)}
-              className="app-glass-select-option flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-sm data-[active=true]:bg-muted aria-selected:font-extrabold data-[disabled=true]:cursor-default data-[disabled=true]:opacity-50"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                commit(index);
+              }}
+              className="app-glass-select-option flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-sm font-normal data-[active=true]:bg-foreground/[0.06] aria-selected:font-semibold data-[disabled=true]:cursor-default data-[disabled=true]:opacity-50"
             >
-              <span className="min-w-0 flex-1 truncate font-semibold">{option.label}</span>
+              <span className="min-w-0 flex-1 truncate">{option.label}</span>
               {option.hint && (
                 <span className="shrink-0 truncate text-xs text-muted-foreground">{option.hint}</span>
               )}

@@ -461,7 +461,13 @@ export { PostgresAccountDeletionRepository, AccountDeletionError, accountIdentit
 export { CHANNEL_PURGE_STEPS, channelPurgeObjects, purgeChannelRows, recordChannelPurgeObjects } from "./channel-deletion.js";
 export { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
 export type { AccountMessageProfileRow, PrepareErasedMessageProfile } from "./account-message-profile-erasure.js";
-export type { AccountDeletionBlocker, AccountDeletionState } from "./account-deletion.js";
+export type {
+  AccountDeletionBlocker,
+  AccountDeletionState,
+  AdminAccountDeletionInspection,
+  AdminAccountDeletionMembership,
+  AdminAccountDeletionOwnedSpace,
+} from "./account-deletion.js";
 export type { AccountSpaceClosureAuthorization } from "./account-space-closure-authorization.js";
 
 export { PostgresAppActionRequestRepository, type AppActionRequestPayload,
@@ -512,6 +518,11 @@ export {
   type PageBlockKind,
   type StoredPageBlock,
 } from "./page-block-storage.js";
+export {
+  PostgresAgentInboxRepository,
+  type AgentInboxEntry,
+  type EnqueueAgentInboxInput,
+} from "./agent-inbox.js";
 export {
   BlockPlacementError,
   PostgresBlockPlacementRepository,
