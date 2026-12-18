@@ -7,6 +7,8 @@
  * only, so operating the platform does not require a content-read authority.
  */
 
+import type { AccountDeletionState } from "./account-deletion.js";
+
 /**
  * Hub and web-proxy routes for the admin overview. They live with the rest of
  * the admin contract instead of the shared route maps so the operator surface
@@ -212,6 +214,8 @@ function boundedAdminNumber(value: unknown, fallback: number, min: number, max: 
  */
 export const ADMIN_USER_DETAIL_HUB_ROUTE = "/api/admin/users/:userId";
 export const ADMIN_USER_DETAIL_WEB_ROUTE = "/api/xmatrix/admin/users";
+export const ADMIN_USER_DELETION_HUB_ROUTE = "/api/admin/users/:userId/deletion";
+export const ADMIN_USER_DELETE_HUB_ROUTE = "/api/admin/users/:userId/delete";
 
 export function adminUserDetailHubRoute(userId: string): string {
   return ADMIN_USER_DETAIL_HUB_ROUTE.replace(":userId", encodeURIComponent(userId));
@@ -219,6 +223,65 @@ export function adminUserDetailHubRoute(userId: string): string {
 
 export function adminUserDetailWebRoute(userId: string): string {
   return `${ADMIN_USER_DETAIL_WEB_ROUTE}/${encodeURIComponent(userId)}`;
+}
+
+export function adminUserDeletionHubRoute(userId: string): string {
+  return ADMIN_USER_DELETION_HUB_ROUTE.replace(":userId", encodeURIComponent(userId));
+}
+
+export function adminUserDeletionWebRoute(userId: string): string {
+  return `${ADMIN_USER_DETAIL_WEB_ROUTE}/${encodeURIComponent(userId)}/deletion`;
+}
+
+export function adminUserDeleteHubRoute(userId: string): string {
+  return ADMIN_USER_DELETE_HUB_ROUTE.replace(":userId", encodeURIComponent(userId));
+}
+
+export function adminUserDeleteWebRoute(userId: string): string {
+  return `${ADMIN_USER_DETAIL_WEB_ROUTE}/${encodeURIComponent(userId)}/delete`;
+}
+
+export type AdminUserDeletionBlockerKind =
+  | "self"
+  | "platform_admin"
+  | "pinned_space"
+  | "shared_owned_space"
+  | "paid_subscription"
+  | "pending_checkout"
+  | "active_execution"
+  | "capacity"
+  | "already_deleted"
+  | "in_progress";
+
+export interface AdminUserDeletionBlocker {
+  kind: AdminUserDeletionBlockerKind;
+  spaceId?: string;
+  name?: string;
+  members?: number;
+}
+
+export interface AdminUserDeletionSpaceImpact {
+  spaceId: string;
+  name: string;
+}
+
+export interface AdminUserDeletionPreview {
+  userId: string;
+  email?: string;
+  eligible: boolean;
+  blockers: AdminUserDeletionBlocker[];
+  /** Solo Spaces owned by this user that will be closed before deleting the account. */
+  soloOwnedSpacesToClose: AdminUserDeletionSpaceImpact[];
+  /** Non-owner Space memberships that will be removed without affecting other members. */
+  membershipsToRemove: AdminUserDeletionSpaceImpact[];
+}
+
+export interface AdminUserDeletionResult {
+  deleted: boolean;
+  userId: string;
+  state: AccountDeletionState;
+  closedSpaceIds: string[];
+  removedSpaceIds: string[];
 }
 
 /** Days of per-user daily activity in the detail. */
@@ -339,6 +402,7 @@ export const ADMIN_AUDIT_MAX_ROWS = 500;
 export type AdminAuditAction =
   | "overview.read"
   | "user.read"
+  | "user.delete"
   | "space.read"
   | "operations.read"
   | "audit.read"

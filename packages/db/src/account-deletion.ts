@@ -13,6 +13,30 @@ import type { AccountDeletionState, AccountDeletionBlocker } from "@xmatrix/prot
 export type { AccountDeletionState, AccountDeletionBlocker } from "@xmatrix/protocol";
 const LIMIT = 50;
 
+export interface AdminAccountDeletionOwnedSpace {
+  spaceId: string;
+  name: string;
+  members: number;
+  hasPaidSubscription: boolean;
+  hasPendingCheckout: boolean;
+}
+
+export interface AdminAccountDeletionMembership {
+  spaceId: string;
+  name: string;
+}
+
+export interface AdminAccountDeletionInspection {
+  authUser: { id: string; email: string } | null;
+  requestState: AccountDeletionState | null;
+  fencesCleared: boolean;
+  credentialCapacityExceeded: boolean;
+  ownedSpaces: AdminAccountDeletionOwnedSpace[];
+  memberships: AdminAccountDeletionMembership[];
+  activeExecutions: number;
+  overflow: boolean;
+}
+
 /**
  * Whether the account a user id expression names was deleted: the directory's
  * request reached commit. Every reader of that fact (sign-in, daemons, Apple
@@ -92,6 +116,128 @@ export class PostgresAccountDeletionRepository {
     return { blockers: results.flat() };
   }
 
+  /** Authoritative cross-shard inspection for a platform-admin account deletion. */
+  async adminInspect(userId: string): Promise<AdminAccountDeletionInspection> {
+    await this.assertFleet();
+    const [directoryState, shardStates] = await Promise.all([
+      this.directory.transaction({ requestId: crypto.randomUUID(), operation: "account-deletion.admin-inspect" }, async (tx) => {
+        const users = await tx.query<{ id: string; email: string }>({
+          name: "account_deletion_admin_user_v1",
+          text: "SELECT id, email FROM control.auth_users WHERE id = $1 LIMIT 1",
+          values: [userId],
+          maxRows: 1,
+        });
+        const requests = await tx.query<{ state: AccountDeletionState; fences_cleared: boolean }>({
+          name: "account_deletion_admin_request_v1",
+          text: "SELECT state, fences_cleared FROM control.account_deletion_requests WHERE user_id = $1 LIMIT 1",
+          values: [userId],
+          maxRows: 1,
+        });
+        const counts = await readAuthCredentialCounts(tx, userId);
+        return {
+          authUser: users[0] ?? null,
+          requestState: requests[0]?.state ?? null,
+          fencesCleared: requests[0]?.fences_cleared ?? true,
+          credentialCapacityExceeded: counts.sessions > 500 || counts.accounts > 50 || counts.sessions + counts.accounts > 550,
+        };
+      }),
+      Promise.all(this.shards.map((db) => db.transaction(
+        { requestId: crypto.randomUUID(), operation: "account-deletion.admin-inspect-shard" },
+        async (tx) => {
+          const owned = await tx.query<QueryResultRow & AdminAccountDeletionOwnedSpace>({
+            name: "account_deletion_admin_owned_spaces_v1",
+            text: `SELECT s.space_id AS "spaceId", s.name,
+                (SELECT count(*)::int FROM data.space_members m WHERE m.space_id = s.space_id) AS members,
+                EXISTS (
+                  SELECT 1 FROM data.space_billing_subscriptions sub
+                  WHERE sub.space_id = s.space_id
+                    AND COALESCE(sub.billing_provider, '') <> 'grant'
+                    AND sub.status NOT IN ('canceled', 'incomplete_expired')
+                ) AS "hasPaidSubscription",
+                (EXISTS (
+                  SELECT 1 FROM data.space_billing_checkout_intents ci
+                  WHERE ci.space_id = s.space_id AND ci.status IN ('pending', 'created') AND ci.expires_at > clock_timestamp()
+                ) OR EXISTS (
+                  SELECT 1 FROM data.space_credit_purchases cp
+                  WHERE cp.space_id = s.space_id AND cp.status IN ('pending', 'created') AND cp.expires_at > clock_timestamp()
+                )) AS "hasPendingCheckout"
+              FROM data.spaces s
+              WHERE s.owner_user_id = $1
+                AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id = s.space_id)
+              LIMIT $2`,
+            values: [userId, LIMIT + 1],
+            maxRows: LIMIT + 1,
+          });
+          const memberships = await tx.query<QueryResultRow & AdminAccountDeletionMembership>({
+            name: "account_deletion_admin_memberships_v1",
+            text: `SELECT s.space_id AS "spaceId", s.name
+              FROM data.space_members m
+              JOIN data.spaces s ON s.space_id = m.space_id
+              WHERE m.user_id = $1 AND m.role <> 'owner'
+              LIMIT $2`,
+            values: [userId, LIMIT + 1],
+            maxRows: LIMIT + 1,
+          });
+          const active = await tx.query<{ count: number }>({
+            name: "account_deletion_admin_active_exec_v1",
+            text: `SELECT count(*)::int AS count FROM (
+              SELECT 1 FROM data.runs r WHERE r.owner_user_id = $1 AND r.status IN ('starting', 'running')
+              UNION ALL
+              SELECT 1 FROM control.registration_execution_allocations a WHERE a.owner_user_id = $1 AND a.state <> 'released'
+              UNION ALL
+              SELECT 1 FROM data.machine_daemon_commands m WHERE m.owner_user_id = $1
+                AND m.status IN ('pending', 'leased')
+                AND m.command_type IN ('spawn', 'harness_action', 'worktree_action', 'request_resolve')
+              LIMIT 1
+            ) active`,
+            values: [userId],
+            maxRows: 1,
+          });
+          return {
+            ownedSpaces: owned.slice(0, LIMIT).map((row) => ({
+              spaceId: row.spaceId,
+              name: row.name,
+              members: Number(row.members),
+              hasPaidSubscription: row.hasPaidSubscription === true,
+              hasPendingCheckout: row.hasPendingCheckout === true,
+            })),
+            memberships: memberships.slice(0, LIMIT).map((row) => ({
+              spaceId: row.spaceId,
+              name: row.name,
+            })),
+            activeExecutions: Number(active[0]?.count ?? 0),
+            overflow: owned.length > LIMIT || memberships.length > LIMIT,
+          };
+        },
+      ))),
+    ]);
+    return {
+      ...directoryState,
+      ownedSpaces: shardStates.flatMap((state) => state.ownedSpaces),
+      memberships: shardStates.flatMap((state) => state.memberships),
+      activeExecutions: shardStates.reduce((sum, state) => sum + state.activeExecutions, 0),
+      overflow: shardStates.some((state) => state.overflow),
+    };
+  }
+
+  /** Issues a solo-Space closure grant for an already-authorized platform-admin account deletion. */
+  async authorizeAdminSoloSpaceClosure(input: { targetUserId: string; spaceId: string; name: string }) {
+    if (!input.spaceId || input.spaceId.length > 300 || !input.name || input.name.length > 200)
+      throw new AccountDeletionError("account_space_confirmation", 400, "Confirm the Space name");
+    await this.directory.transaction({ requestId: crypto.randomUUID(), operation: "account-deletion.admin-close-space" }, async (tx) => {
+      await lockAccountDeletion(tx, input.targetUserId);
+      const pending = await tx.query({
+        name: "account_space_closure_pending_v1",
+        text: `SELECT user_id FROM control.account_deletion_requests
+          WHERE user_id=$1 AND (state<>'blocked' OR NOT fences_cleared) LIMIT 1`,
+        values: [input.targetUserId],
+        maxRows: 1,
+      });
+      if (pending.length) throw new AccountDeletionError("account_deletion_in_progress", 409, "Resolve the current deletion request first");
+    });
+    return issueAccountSpaceClosureAuthorization(input.targetUserId, input.spaceId, input.name, "admin_solo");
+  }
+
   async authorizeSpaceClosure(input: { userId: string; sessionId: string; email: string; spaceId: string; name: string }) {
     if (!input.spaceId || input.spaceId.length > 300 || !input.name || input.name.length > 200)
       throw new AccountDeletionError("account_space_confirmation",400,"Confirm the Space name");
@@ -106,6 +252,18 @@ export class PostgresAccountDeletionRepository {
   }
 
   async begin(input: { userId: string; sessionId: string; email: string; requestId: string; receiptHash: string }) {
+    await this.beginWithVerification(input, (tx) => assertDeletionSession(tx, input.userId, input.sessionId, input.email));
+  }
+
+  /** Begins deletion on behalf of an already-authorized platform admin (target user need not hold a fresh session). */
+  async beginAdmin(input: { userId: string; email: string; requestId: string; receiptHash: string }) {
+    await this.beginWithVerification(input, (tx) => assertAdminDeletionTarget(tx, input.userId, input.email));
+  }
+
+  private async beginWithVerification(
+    input: { userId: string; requestId: string; receiptHash: string },
+    verifyTarget: (tx: DatabaseTransaction) => Promise<void>,
+  ) {
     if (!/^[a-zA-Z0-9_-]{1,300}$/.test(input.userId) || !/^[0-9a-f]{64}$/.test(input.receiptHash) ||
         !/^[0-9a-f-]{36}$/.test(input.requestId)) throw new AccountDeletionError("invalid_deletion_request", 400, "Invalid deletion request");
     await this.directory.transaction({ requestId: input.requestId, operation: "account-deletion.begin" }, async (tx) => {
@@ -119,7 +277,7 @@ export class PostgresAccountDeletionRepository {
       }
       if (previous[0]?.state === "blocked" && !previous[0].fences_cleared) throw new AccountDeletionError(
         "account_deletion_retry",503,"The previous attempt is recovering. Try again shortly.",true);
-      await assertDeletionSession(tx, input.userId, input.sessionId, input.email);
+      await verifyTarget(tx);
       await tx.query({ name: "account_deletion_begin_v1", text: `INSERT INTO control.account_deletion_requests
         (user_id,request_id,state,receipt_hash) VALUES ($1,$2,'preparing',$3)
         ON CONFLICT (user_id) DO UPDATE SET request_id=EXCLUDED.request_id,state='preparing',
@@ -261,6 +419,23 @@ export class PostgresAccountDeletionRepository {
   }
 }
 
+async function readAuthCredentialCounts(tx: DatabaseTransaction, userId: string): Promise<{ sessions: number; accounts: number }> {
+  const count = await tx.query<{ sessions: number; accounts: number }>({
+    name: "account_deletion_auth_size_v1",
+    text: `SELECT (SELECT count(*)::int FROM (SELECT 1 FROM control.auth_sessions WHERE user_id=$1 LIMIT 501) s) sessions,
+      (SELECT count(*)::int FROM (SELECT 1 FROM control.auth_accounts WHERE user_id=$1 LIMIT 51) a) accounts`,
+    values: [userId],
+    maxRows: 1,
+  });
+  return { sessions: Number(count[0]?.sessions ?? 0), accounts: Number(count[0]?.accounts ?? 0) };
+}
+
+async function assertDeletionAuthCapacity(tx: DatabaseTransaction, userId: string): Promise<void> {
+  const count = await readAuthCredentialCounts(tx, userId);
+  if (count.sessions > 500 || count.accounts > 50) throw new AccountDeletionError(
+    "account_deletion_capacity", 409, "Revoke unused sign-in sessions before deleting your account");
+}
+
 /** A fresh login is required; merely refreshing a JWT never makes a session fresh. */
 async function assertDeletionSession(tx: DatabaseTransaction, userId: string, sessionId: string, email: string): Promise<void> {
   const rows = await tx.query<{ email: string }>({ name: "account_deletion_fresh_session_v1",
@@ -271,10 +446,18 @@ async function assertDeletionSession(tx: DatabaseTransaction, userId: string, se
   if (!rows[0]) throw new AccountDeletionError("account_deletion_reauthenticate", 409, "Sign out and sign in again before deleting your account");
   if (rows[0].email.toLowerCase() !== email.trim().toLowerCase()) throw new AccountDeletionError(
     "account_deletion_confirmation", 400, "Enter your account email and DELETE to confirm");
-  const count = await tx.query<{ sessions: number; accounts: number }>({ name: "account_deletion_auth_size_v1",
-    text: `SELECT (SELECT count(*)::int FROM (SELECT 1 FROM control.auth_sessions WHERE user_id=$1 LIMIT 501) s) sessions,
-      (SELECT count(*)::int FROM (SELECT 1 FROM control.auth_accounts WHERE user_id=$1 LIMIT 51) a) accounts`,
-    values: [userId], maxRows: 1 });
-  if (count[0].sessions > 500 || count[0].accounts > 50) throw new AccountDeletionError(
-    "account_deletion_capacity", 409, "Revoke unused sign-in sessions before deleting your account");
+  await assertDeletionAuthCapacity(tx, userId);
+}
+
+async function assertAdminDeletionTarget(tx: DatabaseTransaction, userId: string, email: string): Promise<void> {
+  const rows = await tx.query<{ email: string }>({
+    name: "account_deletion_admin_target_v1",
+    text: "SELECT email FROM control.auth_users WHERE id=$1 FOR UPDATE",
+    values: [userId],
+    maxRows: 1,
+  });
+  if (!rows[0]) throw new AccountDeletionError("not_found", 404, "User not found");
+  if (rows[0].email.toLowerCase() !== email.trim().toLowerCase()) throw new AccountDeletionError(
+    "account_deletion_confirmation", 400, "Enter the account email and DELETE to confirm");
+  await assertDeletionAuthCapacity(tx, userId);
 }
