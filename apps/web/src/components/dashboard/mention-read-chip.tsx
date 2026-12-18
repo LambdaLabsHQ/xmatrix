@@ -26,6 +26,7 @@ import {
   MENTION_CHIP_SELF_CLASS,
   MentionChipAvatar,
   SUMMON_CONDITION_CLASS,
+  SUMMON_CONDITION_KEY_CLASS,
 } from "./mention-chip-face";
 import {
   mentionChipLabel,
@@ -40,7 +41,7 @@ import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuat
   MentionOnlyChip, MentionLaunchHintChip, MentionStopChip, MentionTurnInterruptChip, MentionSummonPending, MentionControlChip,
   MentionRefusedLifecycleChip } from "./mention-invocation-chip";
 import { mentionOnly, summonStartingUntil } from "./summon-start";
-import { addressedAgentFace, handoffSuccessorLaunch, type InteractionSegment } from "./mention-invocation-state";
+import { addressedAgentFace, handoffSuccessorLaunch, launchFace, type InteractionSegment } from "./mention-invocation-state";
 import { HandoffCard } from "./handoff-arrow";
 import { type AutoLaunchMention, isLaunchHintRejection, nonOperationalMentionRanges, parsePresentedRoutingDecision } from "@xmatrix/protocol";
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
@@ -146,8 +147,8 @@ export function useSummonStarting(sentAt: string | undefined): boolean {
   return until !== undefined;
 }
 
-function RecordedRejectionChip({ rejection, labelContent, announcement, scope }: {
-  rejection: SerializedAgentInvocationRejection; labelContent?: ReactNode; announcement?: string; scope: MentionReadMessageScope | null;
+function RecordedRejectionChip({ rejection, labelContent, avatarInLabel, announcement, scope }: {
+  rejection: SerializedAgentInvocationRejection; labelContent?: ReactNode; avatarInLabel?: boolean; announcement?: string; scope: MentionReadMessageScope | null;
 }) {
   if (mentionOnly(rejection.code)) {
     const launchAnyway = scope?.onLaunchAnyway;
@@ -158,7 +159,7 @@ function RecordedRejectionChip({ rejection, labelContent, announcement, scope }:
   if (isLaunchHintRejection(rejection.code)) {
     return <MentionLaunchHintChip rejection={rejection} labelContent={labelContent} />;
   }
-  return <MentionInvocationRejectionChip rejection={rejection} labelContent={labelContent} announcement={announcement} unavailable={scope?.launchStatusUnavailable} />;
+  return <MentionInvocationRejectionChip rejection={rejection} labelContent={labelContent} avatarInLabel={avatarInLabel} announcement={announcement} unavailable={scope?.launchStatusUnavailable} />;
 }
 
 /* The Channel scope reaches its readers in two parts. Every text run of every
@@ -424,7 +425,6 @@ function renderInteractionSegment(
       const filled = jevFilledTags(segment.mention, decision?.parameters,
         launchMachineLabel(decision, segment.mention.tags.machine));
       const fillKey = scope?.sequence !== undefined ? `${scope.sequence}:${segment.mention.start}` : undefined;
-      const expression = <SummonExpression mention={segment.mention} filled={filled} fillKey={fillKey} />;
       const announcement = jevFilledAnnouncement(filled);
       // What the Hub said about any Run this summon started: a failed start, a fallback.
       const runIds = new Set([
@@ -433,45 +433,63 @@ function renderInteractionSegment(
           .map(item => item.runId),
       ]);
       const notes = scope?.notices?.filter(notice => notice.runId && runIds.has(notice.runId));
-      return segment.launch
-        ? <MentionInvocationChip label={segment.mention.text.replace(/^[@＠]/u, "")} labelContent={expression}
-          announcement={announcement} notes={notes}
+      if (segment.launch) {
+        const launchName = segment.launch.targetName || segment.launch.sourceMention?.replace(/^[@＠]/u, "") || "agent";
+        const face = launchFace({ ...segment.launch, sourceMention: segment.launch.sourceMention || `@${launchName}` }, launchName);
+        return <MentionInvocationChip label={segment.mention.text.replace(/^[@＠]/u, "")}
+          labelContent={<SummonExpression mention={segment.mention} filled={filled} fillKey={fillKey} avatar={<MentionChipAvatar of={face} />} />}
+          avatarInLabel announcement={announcement} notes={notes}
           launch={segment.launch} shared={false}
           boundOrdinal={segment.boundOrdinal}
           onRetry={scope?.onRetryLaunch}
-          unavailable={scope?.launchStatusUnavailable} executions={scope?.executions ?? []} />
-        : segment.rejection ? <RecordedRejectionChip rejection={segment.rejection} labelContent={expression} announcement={announcement} scope={scope} />
-        : segment.reused ? (() => {
-          const targetLabel = segment.reused.channelInstanceId
-            ? `@${segment.reused.agentName}:${segment.reused.channelInstanceId}`
-            : `@${segment.reused.agentName}`;
-          const reusedFace: FaceOf = segment.reused.harness
-            ? { kind: "agent", name: segment.reused.agentName, harness: segment.reused.harness }
-            : addressedAgentFace({
-                name: segment.reused.agentName,
-                instanceId: segment.reused.instanceId,
-                address: targetLabel,
-              });
-          const statusTitle = segment.reused.mode === "resting"
-            ? `Waking ${targetLabel}`
-            : `Reused ${targetLabel}`;
-          return (
-            <span
-              className={MENTION_CHIP_BASE_CLASS}
-              data-reused-instance={segment.reused.instanceId}
-              data-reuse-mode={segment.reused.mode}
-              title={`${segment.text} · ${statusTitle}`}
-            >
-              <MentionChipAvatar of={reusedFace} />
-              <span className={MENTION_CHIP_LABEL_CLASS}>
-                {expression}
-                <span className="ml-1 opacity-70">→ {targetLabel}</span>
-              </span>
+          unavailable={scope?.launchStatusUnavailable} executions={scope?.executions ?? []} />;
+      }
+      if (segment.rejection) {
+        const showAvatar = !mentionOnly(segment.rejection.code) && !isLaunchHintRejection(segment.rejection.code);
+        const rejFace = showAvatar
+          ? addressedAgentFace({
+              name: segment.rejection.targetRef,
+              address: segment.rejection.sourceMention,
+              routingDecision: segment.rejection.routingDecision,
+            })
+          : undefined;
+        return <RecordedRejectionChip rejection={segment.rejection}
+          labelContent={<SummonExpression mention={segment.mention} filled={filled} fillKey={fillKey} avatar={rejFace ? <MentionChipAvatar of={rejFace} /> : undefined} />}
+          avatarInLabel={showAvatar} announcement={announcement} scope={scope} />;
+      }
+      if (segment.reused) {
+        const targetLabel = segment.reused.channelInstanceId
+          ? `@${segment.reused.agentName}:${segment.reused.channelInstanceId}`
+          : `@${segment.reused.agentName}`;
+        const reusedFace: FaceOf = segment.reused.harness
+          ? { kind: "agent", name: segment.reused.agentName, harness: segment.reused.harness }
+          : addressedAgentFace({
+              name: segment.reused.agentName,
+              instanceId: segment.reused.instanceId,
+              address: targetLabel,
+            });
+        const statusTitle = segment.reused.mode === "resting"
+          ? `Waking ${targetLabel}`
+          : `Reused ${targetLabel}`;
+        return (
+          <span
+            className={MENTION_CHIP_BASE_CLASS}
+            data-reused-instance={segment.reused.instanceId}
+            data-reuse-mode={segment.reused.mode}
+            title={`${segment.text} · ${statusTitle}`}
+          >
+            <span className={MENTION_CHIP_LABEL_CLASS}>
+              <SummonExpression mention={segment.mention} filled={filled} fillKey={fillKey} avatar={<MentionChipAvatar of={reusedFace} />} />
+              <span className="ml-1 opacity-70">→ {targetLabel}</span>
             </span>
-          );
-        })()
-        : <MentionSummonPending labelContent={expression} face={pendingSummonFace(segment.mention, mentionIndex)} fillKey={fillKey}
-          starting={starting && !segment.mention.error && segment.boundOrdinal === undefined} />;
+          </span>
+        );
+      }
+      const pendingFace = pendingSummonFace(segment.mention, mentionIndex);
+      return <MentionSummonPending
+        labelContent={<SummonExpression mention={segment.mention} filled={filled} fillKey={fillKey} avatar={<MentionChipAvatar of={pendingFace} />} />}
+        avatarInLabel face={pendingFace} fillKey={fillKey}
+        starting={starting && !segment.mention.error && segment.boundOrdinal === undefined} />;
     }
     case "stop.v1":
       return <MentionStopChip invocation={segment.invocation} receipts={segment.receipts}
@@ -534,21 +552,50 @@ function renderInteractionSegment(
  * at the end of a line is the same phrase read twice — and the spaces between
  * conditions stay the break opportunities.
  */
-function SummonExpression({ mention, filled, fillKey }: {
-  mention: AutoLaunchMention; filled: readonly JevFilledTag[]; fillKey?: string;
+function SummonExpression({ mention, filled, fillKey, avatar }: {
+  mention: AutoLaunchMention; filled: readonly JevFilledTag[]; fillKey?: string; avatar?: ReactNode;
 }) {
   const slice = (from: number, to: number) => mention.text.slice(from - mention.start, to - mention.start);
   const parts: ReactNode[] = [];
   let cursor = mention.start;
+  let avatarPlaced = !avatar;
+  const pushPlain = (key: string, text: string) => {
+    if (!text) return;
+    if (!avatarPlaced) {
+      avatarPlaced = true;
+      const split = text.match(/^(\S+)([\s\S]*)$/u);
+      if (split) {
+        parts.push(<Fragment key={key}><span className="whitespace-nowrap">{avatar}{split[1]}</span>{split[2]}</Fragment>);
+        return;
+      }
+      parts.push(<Fragment key={key}>{avatar}{text}</Fragment>);
+      return;
+    }
+    parts.push(<Fragment key={key}>{text}</Fragment>);
+  };
   for (const condition of mention.conditions) {
-    if (condition.start > cursor) parts.push(<Fragment key={`gap-${cursor}`}>{slice(cursor, condition.start)}</Fragment>);
-    parts.push(<span key={condition.start} className={SUMMON_CONDITION_CLASS}>
-      {slice(condition.start, condition.valueStart)}
-      {slice(condition.valueStart, condition.end)}
-    </span>);
+    if (condition.start > cursor) pushPlain(`gap-${cursor}`, slice(cursor, condition.start));
+    const keySlice = slice(condition.start, condition.valueStart);
+    const valSlice = slice(condition.valueStart, condition.end);
+    if (!avatarPlaced) {
+      avatarPlaced = true;
+      parts.push(<span key={condition.start} className="whitespace-nowrap">
+        {avatar}
+        <span className={SUMMON_CONDITION_CLASS}>
+          <span className={SUMMON_CONDITION_KEY_CLASS}>{keySlice}</span>
+          {valSlice}
+        </span>
+      </span>);
+    } else {
+      parts.push(<span key={condition.start} className={SUMMON_CONDITION_CLASS}>
+        <span className={SUMMON_CONDITION_KEY_CLASS}>{keySlice}</span>
+        {valSlice}
+      </span>);
+    }
     cursor = condition.end;
   }
-  parts.push(<Fragment key="tail">{slice(cursor, mention.end)}</Fragment>);
+  pushPlain("tail", slice(cursor, mention.end));
+  if (!avatarPlaced) parts.unshift(<Fragment key="lead-avatar">{avatar}</Fragment>);
   if (filled.length) parts.push(
     <span key="jev-filled" className="app-summon-fill"><JevFilledTagSpans tags={filled} fillKey={fillKey} /></span>,
   );
@@ -622,8 +669,9 @@ export function MentionReadChip({
           setReceiptOpen((current) => !current);
         }}
       >
-        <MentionChipAvatar of={target.face} />
-        <span className={MENTION_CHIP_LABEL_CLASS}>@{label}</span>
+        <span className={MENTION_CHIP_LABEL_CLASS}>
+          <span className="whitespace-nowrap"><MentionChipAvatar of={target.face} />@{label}</span>
+        </span>
       </button>
       {receiptOpen && (
         <span
