@@ -1,6 +1,7 @@
 "use client";
 
-import { staticFace, type FaceOf } from "@xmatrix/protocol";
+import { Fragment, type ReactNode } from "react";
+import { staticFace, type AutoLaunchCondition, type FaceOf } from "@xmatrix/protocol";
 import { LoadingImage } from "@/components/dashboard/content-skeleton";
 import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
@@ -19,15 +20,53 @@ export const MENTION_CHIP_INITIAL_CLASS =
   "app-mention-chip-initial text-[0.62em] font-black leading-none text-primary-foreground before:content-[attr(data-initial)]";
 export const MENTION_CHIP_LABEL_CLASS =
   "app-mention-chip-label min-w-0 [overflow-wrap:anywhere]";
+// The whole expression is one inline hit target. Only its individual parts
+// paint paper, including when the details panel is open or the text wraps.
+export const SUMMON_GROUP_CLASS =
+  "app-mention-chip group/mention inline align-baseline leading-[inherit] whitespace-normal";
 export const MENTION_INVOCATION_CLASS =
-  `${MENTION_CHIP_BASE_CLASS} app-mention-invocation [--invocation-color:var(--primary)] [--invocation-ink:var(--primary)] [--mention-chip-color:var(--invocation-color)] data-[tone=active]:[--invocation-color:oklch(0.58_0.12_245)] data-[tone=active]:[--invocation-ink:oklch(0.42_0.10_245)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=waiting]:[--invocation-ink:oklch(0.45_0.11_72)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=error]:[--invocation-ink:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.58_0.13_155)] data-[tone=success]:[--invocation-ink:oklch(0.39_0.10_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)] data-[tone=neutral]:[--invocation-ink:var(--muted-foreground)] max-w-full border-0 text-start cursor-pointer transition-colors duration-160 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--invocation-color)_19%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--invocation-color)_20%,transparent)] data-[inspector-open=true]:shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--invocation-color)_38%,transparent)] focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]`;
+  `${SUMMON_GROUP_CLASS} app-mention-invocation [--invocation-ink:#345e7a] data-[tone=waiting]:[--invocation-ink:#865514] data-[tone=error]:[--invocation-ink:var(--destructive)] data-[tone=success]:[--invocation-ink:#246749] data-[tone=neutral]:[--invocation-ink:var(--muted-foreground)] max-w-full border-0 text-start cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[3px]`;
 export const MENTION_INVOCATION_STATUS_CLASS =
-  "app-mention-invocation-status inline-flex gap-[0.26em] items-center align-baseline whitespace-nowrap ms-[0.36em] text-[0.82em] font-medium text-[var(--invocation-ink,var(--invocation-color))] select-none [&_svg]:size-[0.9em] [&_svg]:shrink-0 [&_svg]:self-center";
+  "app-mention-invocation-status inline-flex gap-[0.26em] items-center align-baseline whitespace-nowrap ms-[0.5em] text-[0.82em] font-medium text-[var(--invocation-ink)] select-none [&_svg]:size-[0.9em] [&_svg]:shrink-0 [&_svg]:self-center";
 export const MENTION_INVOCATION_STEP_CLASS =
-  "app-mention-invocation-step data-[state=current]:text-[var(--invocation-ink,var(--invocation-color))] data-[state=current]:font-[650] data-[state=failed]:text-destructive data-[state=failed]:font-[650]";
+  "app-mention-invocation-step data-[state=current]:font-[650] data-[state=failed]:text-destructive data-[state=failed]:font-[650]";
+const SUMMON_PAPER_CLASS =
+  "py-[0.12em] px-[0.38em] rounded-[5px]";
+export const SUMMON_ADDRESS_CLASS =
+  `${SUMMON_PAPER_CLASS} app-summon-address inline box-decoration-clone bg-[#e1ebf2] text-[#254c68] [&_.app-mention-chip-avatar-face]:bg-[#52728a] [&_.app-mention-chip-avatar-face]:shadow-none group-hover/mention:bg-[#d5e4ee] group-data-[popup-open]/mention:bg-[#c8deec] group-data-[inspector-open=true]/mention:text-[#163e5a]`;
 export const SUMMON_CONDITION_CLASS =
-  "app-summon-condition inline py-0 px-[0.3em] rounded-[4px] bg-[color-mix(in_oklab,var(--app-panel-paper,var(--background))_62%,transparent)] text-[color-mix(in_oklch,currentColor_88%,transparent)] break-words data-[jev=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_14%,transparent)] data-[routing=true]:bg-[color-mix(in_oklab,oklch(0.62_0.16_285)_14%,transparent)] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none";
-export const SUMMON_CONDITION_KEY_CLASS = "app-summon-condition-key opacity-60";
+  `${SUMMON_PAPER_CLASS} app-summon-condition inline-block max-w-full align-baseline leading-[1.25] bg-[#edeae4] text-[#35332e] [overflow-wrap:anywhere] data-[jev=true]:bg-[#ece9f4] data-[routing=true]:bg-[#ece9f4] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none`;
+export const SUMMON_CONDITION_KEY_CLASS = "app-summon-condition-key text-[#6c665e]";
+
+export type WrittenSummonText = { text: string; start?: number; conditions: readonly AutoLaunchCondition[] };
+
+/** Keep the exact source spacing. In `@machine:Laptop` the first condition
+ * touches the address, so only the painted address adds a visual gap. */
+export function WrittenSummon({ mention, avatar }: { mention: WrittenSummonText; avatar?: ReactNode }) {
+  const { text, start = 0, conditions } = mention;
+  const prefix = text.slice(0, conditions[0] ? conditions[0].start - start : text.length);
+  const head = prefix.match(/^\S+/u)?.[0] ?? "";
+  const attached = conditions[0]?.start === start + head.length;
+  const parts: ReactNode[] = [
+    avatar ? (
+      <span key="address" className={attached ? `${SUMMON_ADDRESS_CLASS} me-[0.28em]` : SUMMON_ADDRESS_CLASS}>
+        <span className="whitespace-nowrap">{avatar}{head}</span>
+      </span>
+    ) : head,
+  ];
+  let cursor = start + head.length;
+  for (const { start: from, valueStart, end } of conditions) {
+    parts.push(<Fragment key={from}>
+      {text.slice(cursor - start, from - start)}
+      <span className={SUMMON_CONDITION_CLASS}>
+        <span className={SUMMON_CONDITION_KEY_CLASS}>{text.slice(from - start, valueStart - start)}</span>
+        {text.slice(valueStart - start, end - start)}
+      </span>
+    </Fragment>);
+    cursor = end;
+  }
+  return <>{parts}{text.slice(cursor - start)}</>;
+}
 
 /** Stable key for a `FaceOf`, used to keep ProseMirror avatar widgets mounted across keystrokes. */
 export function faceIdentityKey(of: FaceOf): string {

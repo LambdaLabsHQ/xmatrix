@@ -3445,9 +3445,8 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 @keyframes composer-hint-soften { from { opacity: 1; } to { opacity: 0; } }
 @keyframes composer-hint-summon { from { transform: translateX(0); } to { transform: translateX(140%); } }
 @keyframes jev-fill-arrive {
-  0% { opacity: 0; background: transparent; }
-  40% { opacity: 1; background: color-mix(in oklab, oklch(0.62 0.16 285) 46%, transparent); }
-  100% { opacity: 1; background: color-mix(in oklab, oklch(0.62 0.16 285) 18%, transparent); }
+  from { background-color: #dcd5ee; }
+  to { background-color: #ece9f4; }
 }
 
 /* ============================================================

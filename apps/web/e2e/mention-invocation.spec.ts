@@ -227,16 +227,13 @@ test("a started summon stays started whatever its Run does next", async ({ page 
   const chip = page.locator(".app-mention-invocation").first();
   await expect(chip).toContainText("Started");
   await expect(chip).toHaveAttribute("data-tone", "success");
-  const chipStyle = await chip.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { backgroundImage: cs.backgroundImage, backgroundColor: cs.backgroundColor, boxShadow: cs.boxShadow, borderRadius: cs.borderRadius };
-  });
-  expect(chipStyle.backgroundImage).toBe("none");
-  expect(chipStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-  expect(chipStyle.boxShadow).toBe("none");
-  expect(chipStyle.borderRadius).toBe("6px");
   await expect(chip.locator(".app-invocation-spinner")).toHaveCount(0);
-  await openChip(chip);
+  // An open inspector highlights only the address. The gaps stay on the page.
+  await chip.locator(".app-summon-condition").click();
+  await expect(chip).toHaveAttribute("aria-expanded", "true");
+  await expect(chip).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(chip).toHaveCSS("background-image", "none");
+  await expect(chip).toHaveCSS("box-shadow", "none");
   const panel = inspectorPanel(page);
   await expect(panel.getByRole("button", { name: "Retry startup" })).toHaveCount(0);
   // Nothing about the reply or the Run's end: the summon's question is answered.
@@ -626,6 +623,40 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
   for (const measured of offsets) expect(measured).toMatchObject({ offset: 0 });
 });
 
+test("a condition-first summon separates the address, options and status with whitespace", async ({ page }) => {
+  await page.clock.install({ time: new Date(Date.parse(E2E_NOW) + 2_000) });
+  const sourceMention = "@machine:Laptop model:gpt-6.3-astra";
+  await installInvocationFixture(page, [], sourceMention);
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const chip = page.locator(".rich-message .app-mention-summon-written");
+  const status = chip.getByRole("status");
+  await expect(status).toContainText("Starting");
+  await expect(chip.locator(".app-mention-chip-label")).toHaveText(sourceMention);
+  await page.evaluate(() => document.fonts.ready);
+  const spacing = await chip.evaluate((el) => {
+    const pieces = Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition"));
+    const rects = [...pieces, el.querySelector('[role="status"]')!].map(node => node.getBoundingClientRect());
+    return {
+      background: getComputedStyle(el).backgroundColor,
+      fills: pieces.map(node => {
+        const { backgroundColor, backgroundImage, boxShadow } = getComputedStyle(node);
+        return { backgroundColor, backgroundImage, boxShadow };
+      }),
+      gaps: rects.slice(1).map((rect, index) => rect.left - rects[index]!.right),
+    };
+  });
+  expect(spacing.background).toBe("rgba(0, 0, 0, 0)");
+  expect(spacing.fills).toHaveLength(3);
+  for (const fill of spacing.fills) {
+    expect(fill.backgroundColor).toMatch(/^rgb\(/);
+    expect(fill.backgroundImage).toBe("none");
+    expect(fill.boxShadow).toBe("none");
+  }
+  expect(spacing.fills[0]).not.toEqual(spacing.fills[1]);
+  for (const gap of spacing.gaps) expect(gap).toBeGreaterThanOrEqual(3);
+  await expect(status).toHaveText("Starting");
+});
+
 test("invocations keep the paragraph's typography alongside their avatars and highlights", async ({ page }) => {
   await installInvocationFixture(page, [claude],
     `${claude.sourceMention} check; ${reborn.sourceMention} restart; ${handoff.sourceMention} continue.`, [reborn, handoff]);
@@ -641,36 +672,29 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
       return { fontFamily, fontSize, fontWeight };
     };
     return els.map((el) => {
+      const address = el.querySelector(".app-summon-address")!;
+      const condition = el.querySelector(".app-summon-condition");
       const cs = getComputedStyle(el);
-      const chipRect = el.getBoundingClientRect();
-      const condEl = el.querySelector(".app-summon-condition");
-      const condRect = condEl?.getBoundingClientRect();
       return {
         inHandoff: Boolean(el.closest(".app-mention-handoff")),
         display: cs.display,
-        paddingTop: parseFloat(cs.paddingTop),
-        paddingBottom: parseFloat(cs.paddingBottom),
-        paddingLeft: parseFloat(cs.paddingLeft),
-        conditionInsetTop: condRect ? Number((condRect.top - chipRect.top).toFixed(2)) : null,
-        conditionInsetBottom: condRect ? Number((chipRect.bottom - condRect.bottom).toFixed(2)) : null,
+        background: cs.backgroundColor,
+        addressHeight: address.getBoundingClientRect().height,
+        conditionHeight: condition?.getBoundingClientRect().height,
         paragraph: font(el.closest("p")!),
-        runs: Array.from(el.querySelectorAll(".app-mention-chip-label, .app-summon-condition, .app-summon-condition-key"), font),
+        runs: Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition, .app-summon-condition-key"), font),
         status: el.querySelector(".app-mention-invocation-status") ? font(el.querySelector(".app-mention-invocation-status")!) : null,
         statusStep: el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")
           ? font(el.querySelector(".app-mention-invocation-step[data-state='current'], .app-mention-invocation-step[data-state='failed']")!)
           : null,
-        borderTopLeftRadius: cs.borderTopLeftRadius,
       };
     });
   });
   for (const style of styles) {
     if (!style.inHandoff) expect(style.display).toBe("inline");
-    expect(style.paddingTop).toBeGreaterThanOrEqual(2);
-    expect(style.paddingBottom).toBeGreaterThanOrEqual(2);
-    expect(style.paddingLeft).toBeGreaterThanOrEqual(5);
-    if (style.conditionInsetTop !== null && style.conditionInsetBottom !== null) {
-      expect(style.conditionInsetTop).toBeGreaterThanOrEqual(1);
-      expect(style.conditionInsetBottom).toBeGreaterThanOrEqual(1);
+    expect(style.background).toBe("rgba(0, 0, 0, 0)");
+    if (style.conditionHeight !== undefined) {
+      expect(Math.abs(style.addressHeight - style.conditionHeight)).toBeLessThanOrEqual(1);
     }
     for (const run of style.runs) expect(run).toEqual(style.paragraph);
     if (style.status) {
@@ -681,7 +705,6 @@ test("invocations keep the paragraph's typography alongside their avatars and hi
     if (style.statusStep) {
       expect(style.statusStep.fontWeight).toBe("650");
     }
-    expect(style.borderTopLeftRadius).toBe("6px");
   }
 });
 
@@ -695,7 +718,8 @@ test("wrapped summon highlights keep line separation and never orphan the leadin
   await expect(chip).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   const geometry = await chip.evaluate((el) => {
-    const rects = [...el.getClientRects()].map((r) => ({ top: r.top, bottom: r.bottom }));
+    const rects = Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition"),
+      (node) => node.getBoundingClientRect());
     const lineGaps: number[] = [];
     for (let i = 1; i < rects.length; i++) {
       if (rects[i]!.top > rects[i - 1]!.top + 5) {
@@ -1442,9 +1466,9 @@ for (const spaced of [false, true]) test(`typing after a summon ${spaced ? "with
   const statusLayout = await chip.evaluate((el) => {
     const labelRect = el.querySelector(".app-mention-chip-label")!.getBoundingClientRect();
     const status = el.querySelector(".app-mention-invocation-status")!;
-    const dotRect = status.firstElementChild!.getBoundingClientRect();
+    const iconRect = status.firstElementChild!.getBoundingClientRect();
     return {
-      gapPx: Number((dotRect.left - labelRect.right).toFixed(2)),
+      gapPx: Number((iconRect.left - labelRect.right).toFixed(2)),
     };
   });
   expect(statusLayout.gapPx).toBeGreaterThanOrEqual(3);
