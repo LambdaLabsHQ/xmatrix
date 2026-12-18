@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, ExternalLink, Loader2, LogIn, LogOut } from "lucide-react";
 import {
-  MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY,
+  MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY,
+  MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY,
   agentPresetById, harnessTooOld, parseHarnessInventory,
   type AgentRegistrationSummary, type HarnessAction, type HarnessActionStatus,
 } from "@xmatrix/protocol";
@@ -391,16 +392,25 @@ export function useOwnerDaemons(token: string, userId: string) {
     queryFn: ({ signal }) => fetchMachineDaemons(token, signal), staleTime: 15_000 });
 }
 
-/** Starts the machine's check of its harnesses again and answers whether this
- * one can take work now. */
-async function checkHarnessAgain(token: string, daemon: { machineId?: string; hostId?: string }, harness: string) {
+/** Checks this one harness on demand (falling back to a full refresh only on
+ * older daemons that predate `machine_harness_check_v1`) and answers whether
+ * it can take work now. */
+async function checkHarnessAgain(
+  token: string,
+  daemon: { machineId?: string; hostId?: string; metadata?: Record<string, unknown> },
+  harness: string,
+) {
   if (!daemon.machineId) throw new UserFacingProblem("This machine is offline.", true);
-  const { controlId } = await refreshHarnessInventory(token, daemon.machineId, daemon.hostId, AbortSignal.timeout(30_000));
+  const capabilities = daemon.metadata?.capabilities;
+  const canCheckOne = Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_CHECK_CAPABILITY);
+  const { controlId } = canCheckOne
+    ? await queueHarnessAction(token, daemon.machineId, daemon.hostId, harness, "check", AbortSignal.timeout(30_000))
+    : await refreshHarnessInventory(token, daemon.machineId, daemon.hostId, AbortSignal.timeout(30_000));
   for (const started = Date.now(); Date.now() - started < 2 * 60_000;) {
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     const status = await readHarnessAction(token, controlId);
     if (!SETTLED(status.status)) continue;
-    const item = status.result?.inventory?.items.find((entry) => entry.id === harness);
+    const item = status.result?.item ?? status.result?.inventory?.items.find((entry) => entry.id === harness);
     return item?.login === "signed_in";
   }
   return false;
