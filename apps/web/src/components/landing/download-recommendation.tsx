@@ -28,9 +28,9 @@ export { detectIntelMac };
 
 type DownloadLinksCopy = Pick<
   DownloadPageCopy,
-  "appleSiliconDetail" | "intelDetail" | "windowsDetail" | "androidDetail"
+  "appleSiliconDetail" | "intelDetail" | "windowsDetail" | "linuxDetail" | "androidDetail"
 > & {
-  downloadFor: (platform: "macOS" | "Windows" | "Android") => string;
+  downloadFor: (platform: "macOS" | "Windows" | "Linux" | "Android") => string;
 };
 
 export const macDownloads = (copy: DownloadLinksCopy, channel: Channel = "stable") => ({
@@ -40,6 +40,7 @@ export const macDownloads = (copy: DownloadLinksCopy, channel: Channel = "stable
 
 export const downloads = (copy: DownloadLinksCopy, channel: Channel = "stable") => ({
   Windows: { href: `/api/desktop/releases/${channel}/latest-x64.exe`, label: copy.downloadFor("Windows"), detail: copy.windowsDetail },
+  Linux: { href: `/api/desktop/releases/${channel}/latest-x64.AppImage`, label: copy.downloadFor("Linux"), detail: copy.linuxDetail },
   Android: { href: `/api/android/releases/${channel}/latest.apk`, label: copy.downloadFor("Android"), detail: copy.androidDetail },
 });
 
@@ -57,7 +58,7 @@ export const webApp = (channel: Channel) => channel === "stable" ? appHref("/app
 /**
  * The App build for this device, once it is known: `platform` stays "unknown"
  * until the browser has been asked, and `download` is null where there is no
- * native App (Linux, unknown).
+ * native App (unknown).
  */
 export function useDeviceDownload(copy: DownloadPageCopy, channel: Channel = "stable") {
   const [platform, setPlatform] = useState<Platform>("unknown");
@@ -69,6 +70,7 @@ export function useDeviceDownload(copy: DownloadPageCopy, channel: Channel = "st
   }, []);
   const download = platform === "macOS" ? macDownloads(copy, channel)[intelMac ? "x64" : "arm64"]
     : platform === "Windows" ? downloads(copy, channel).Windows
+    : platform === "Linux" ? downloads(copy, channel).Linux
     : platform === "iOS" || platform === "Android" ? phoneDownloads(copy, channel)[platform] : null;
   const otherMac = platform === "macOS" ? macDownloads(copy, channel)[intelMac ? "arm64" : "x64"] : null;
   return { platform, download, otherMac };

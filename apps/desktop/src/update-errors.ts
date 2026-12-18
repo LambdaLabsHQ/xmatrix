@@ -1,7 +1,9 @@
 export function readableUpdateErrorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : String(error || "Unknown update error.");
   if (
-    (message.includes("latest-mac.yml") || message.includes("latest.yml")) &&
+    (message.includes("latest-mac.yml") ||
+      message.includes("latest.yml") ||
+      message.includes("latest-linux.yml")) &&
     (message.includes("404") || message.includes("Release asset not found"))
   ) {
     return "The desktop update feed is missing its platform manifest. Re-publish the desktop release assets, then try again.";

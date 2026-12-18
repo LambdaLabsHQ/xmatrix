@@ -35,6 +35,15 @@ import {
 } from "./media-permissions";
 import { configureDesktopWebRtcAudioFlags } from "./webrtc-audio-flags";
 import {
+  LINUX_DAEMON_SYSTEMD_UNIT,
+  configureLinuxWaylandFlags,
+  findColdLaunchDeepLink,
+  linuxPlatformSupportsUpdateChecks,
+  linuxSystemdUnitPath,
+  posixPsDaemonArgs,
+  stripAppImageEnv,
+} from "./linux-platform";
+import {
   commandLooksLikeXmatrixDaemon,
   daemonLockReadRefused,
   daemonStatusChanged,
@@ -228,6 +237,14 @@ if (!singleInstanceLock) {
 
 app.setName("xMatrix");
 configureDesktopWebRtcAudioFlags(app.commandLine);
+configureLinuxWaylandFlags(app.commandLine, { platform: process.platform, env: process.env });
+
+if (singleInstanceLock && process.platform !== "darwin") {
+  const initialDeepLink = findColdLaunchDeepLink(process.argv, APP_PROTOCOL);
+  if (initialDeepLink) {
+    pendingDeepLink = initialDeepLink;
+  }
+}
 
 /** The page a window opens: this build's channel's Web, unless a development override names another. */
 function getStartUrl(): string {
@@ -381,12 +398,21 @@ function preconnectStartupOrigins(startUrl: string): void {
   }
 }
 
+function resolveLinuxWindowIcon(): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, "icon.png")]
+    : [path.join(__dirname, "..", "build", "icon-source.png"), path.join(process.resourcesPath, "icon.png")];
+  return candidates.find((candidate) => fs.existsSync(candidate));
+}
+
 function createWindow(targetUrl?: string): BrowserWindow {
   applyDesktopNativeTheme();
   const startUrl = targetUrl || getStartUrl();
   preconnectStartupOrigins(startUrl);
   const openedFrom = primaryWindow();
   const { x, y } = newWindowPosition(openedFrom);
+  const linuxIcon = resolveLinuxWindowIcon();
   const window = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -396,6 +422,7 @@ function createWindow(targetUrl?: string): BrowserWindow {
     minHeight: 680,
     show: false,
     title: "xMatrix",
+    ...(linuxIcon ? { icon: linuxIcon } : {}),
     ...desktopTitleBarOptions(process.platform, MAC_TRAFFIC_LIGHT_POSITION),
     backgroundColor: DEFAULT_SHELL_BACKGROUND_COLOR,
     webPreferences: {
@@ -937,12 +964,18 @@ function updateChecksEnabled() {
 }
 
 function platformSupportsUpdateChecks() {
-  return process.platform === "darwin" || process.platform === "win32";
+  if (process.platform === "darwin" || process.platform === "win32") return true;
+  if (process.platform === "linux") return linuxPlatformSupportsUpdateChecks(process.env);
+  return false;
 }
 
 function automaticUpdateUnavailableMessage() {
   if (!app.isPackaged) {
     return "Build and install the packaged xMatrix app to use automatic updates.";
+  }
+
+  if (process.platform === "linux" && !linuxPlatformSupportsUpdateChecks(process.env)) {
+    return "Automatic updates are only available for AppImage builds. Update xMatrix with your package manager or download the latest release.";
   }
 
   if (!platformSupportsUpdateChecks()) {
@@ -1743,10 +1776,11 @@ async function checkCliInstalled(): Promise<{ installed: boolean; version?: stri
  * daemon; the App then adopts that daemon like any other start.
  */
 async function installCliFromDesktopSeed(): Promise<DesktopCliInstallResult> {
+  const cleanEnv = stripAppImageEnv(process.env);
   const result = await installCliFromSeed({
     seedPath: desktopCliSeedPath({ resourcesPath: process.resourcesPath, platform: process.platform }),
     platform: process.platform,
-    env: { ...process.env, PATH: augmentPath(process.env.PATH) },
+    env: { ...cleanEnv, PATH: augmentPath(cleanEnv.PATH) },
   });
   if (result.ok) {
     seedInstallFailure = null;
@@ -1769,9 +1803,10 @@ function augmentPath(value?: string) {
 }
 
 function daemonEnvironment() {
+  const baseEnv = stripAppImageEnv(process.env);
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    PATH: augmentPath(process.env.PATH),
+    ...baseEnv,
+    PATH: augmentPath(baseEnv.PATH),
     XMATRIX_APP_VERSION: app.getVersion(),
   };
   if (process.env.XMATRIX_HUB_URL || process.env.XMATRIX_DESKTOP_HUB_URL) {
@@ -2018,7 +2053,8 @@ async function findExistingDaemonProcess(): Promise<ExistingDaemonProcess | null
     }
   }
 
-  const { error, stdout } = await runExecFile("ps", ["-axo", "pid=,command="], { timeout: DAEMON_PROCESS_SCAN_TIMEOUT_MS }, true);
+  const psArgs = posixPsDaemonArgs(typeof process.getuid === "function" ? process.getuid() : undefined);
+  const { error, stdout } = await runExecFile("ps", psArgs, { timeout: DAEMON_PROCESS_SCAN_TIMEOUT_MS }, true);
   return error ? null : (parsePsDaemonProcesses(stdout, process.pid)[0] || null);
 }
 
@@ -2200,6 +2236,43 @@ async function startMacDaemonLaunchAgentIfAvailable(options: { force?: boolean }
   );
 }
 
+function linuxDaemonSystemdIsInstalled(): boolean {
+  if (process.platform !== "linux") return false;
+  return fs.existsSync(linuxSystemdUnitPath(app.getPath("home"), process.env));
+}
+
+async function startLinuxDaemonSystemd(options: { force?: boolean } = {}): Promise<ManagedStart> {
+  if (process.platform !== "linux") return { started: false, output: "" };
+  const args = ["--user", options.force ? "restart" : "start", LINUX_DAEMON_SYSTEMD_UNIT];
+  const { error, stdout, stderr } = await runExecFile("systemctl", args, {
+    timeout: 5_000,
+    env: stripAppImageEnv(process.env),
+  });
+  const code: unknown = (error as { code?: unknown } | null)?.code;
+  return {
+    started: !error,
+    output: `${stdout}${stderr}${error ? `\n${error.message}` : ""}`,
+    ...(typeof code === "number" ? { exitCode: code } : {}),
+  };
+}
+
+async function startLinuxDaemonSystemdIfAvailable(options: { force?: boolean } = {}) {
+  if (!linuxDaemonSystemdIsInstalled()) {
+    return null;
+  }
+
+  daemonProcess = null;
+  setDaemonStatus("starting", {
+    message: "Starting xMatrix daemon through systemd...",
+  });
+
+  const started = await startLinuxDaemonSystemd(options);
+  return finishInstalledDaemonStartup(started,
+    "xMatrix daemon systemd service is installed, but systemd could not start it.",
+    "systemd started the xMatrix daemon service, but the daemon did not come up.",
+  );
+}
+
 function startDaemonBestEffort() {
   if (process.env.XMATRIX_DESKTOP_DISABLE_DAEMON === "1" && !app.isPackaged) {
     // Dev-only: leave the installed app's daemon supervision alone entirely.
@@ -2244,6 +2317,11 @@ async function startDaemonBestEffortInner() {
     return windowsManagedStatus;
   }
 
+  const linuxManagedStatus = await startLinuxDaemonSystemdIfAvailable();
+  if (linuxManagedStatus) {
+    return linuxManagedStatus;
+  }
+
   const executable = resolveCliExecutable();
   if (!executable || !path.isAbsolute(executable) || machineNameRequired) {
     const seeded = await installSeedCliForDaemon();
@@ -2268,10 +2346,11 @@ async function installSeedCliForDaemon(): Promise<DesktopDaemonStatus | null> {
   if (!selectedCliContext?.session || !fs.existsSync(seedPath)) return null;
   if (seedInstallFailure) return setDaemonStatus("error", seedInstallFailure);
   setDaemonStatus("starting", { message: "Installing the xMatrix CLI from this App..." });
+  const cleanEnv = stripAppImageEnv(process.env);
   const result = await installCliFromSeed({
     seedPath,
     platform: process.platform,
-    env: { ...process.env, PATH: augmentPath(process.env.PATH) },
+    env: { ...cleanEnv, PATH: augmentPath(cleanEnv.PATH) },
   });
   if (!result.ok) {
     seedInstallFailure = { message: result.message, failure: daemonFailure("cli_install", result.message, result.exitCode) };
@@ -2286,6 +2365,7 @@ async function installSeedCliForDaemon(): Promise<DesktopDaemonStatus | null> {
   }
   return (await startMacDaemonLaunchAgentIfAvailable())
     ?? (await startWindowsDaemonTaskIfAvailable())
+    ?? (await startLinuxDaemonSystemdIfAvailable())
     ?? (await findExistingDaemonProcess().then((found) => found ? runningLocalDaemonStatus(found.pid, true) : null))
     ?? spawnDaemon(result.installedPath);
 }
@@ -2446,6 +2526,18 @@ async function restartDaemon() {
     daemonProcess = null;
 
     const managedStatus = await startMacDaemonLaunchAgentIfAvailable({ force: true });
+    if (managedStatus) {
+      return managedStatus;
+    }
+  }
+
+  if (linuxDaemonSystemdIsInstalled()) {
+    if (isDaemonProcessAlive(daemonProcess)) {
+      daemonProcess.kill();
+    }
+    daemonProcess = null;
+
+    const managedStatus = await startLinuxDaemonSystemdIfAvailable({ force: true });
     if (managedStatus) {
       return managedStatus;
     }
@@ -2868,6 +2960,12 @@ async function validateWorkspacePath(value: string): Promise<DesktopPathValidati
 async function revealWorkspacePath(value: string): Promise<boolean> {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed || !path.isAbsolute(trimmed)) return false;
+  try {
+    const info = await fs.promises.stat(trimmed);
+    if (!info.isDirectory()) return false;
+  } catch {
+    return false;
+  }
   const error = await shell.openPath(trimmed);
   return !error;
 }

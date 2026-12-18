@@ -143,7 +143,11 @@ jobs:
               "latest-mac.yml" \
               "xMatrix-$RELEASE_VERSION-x64.exe" \
               "xMatrix-$RELEASE_VERSION-x64.exe.blockmap" \
-              "latest.yml"
+              "latest.yml" \
+              "xMatrix-$RELEASE_VERSION-x64.AppImage" \
+              "xMatrix-$RELEASE_VERSION-x64.AppImage.blockmap" \
+              "xMatrix-$RELEASE_VERSION-x64.tar.gz" \
+              "latest-linux.yml"
             do
               if ! grep -Fxq "$asset" "$release_assets"; then
                 complete=false
@@ -807,18 +811,177 @@ jobs:
             --directory $env:WINDOWS_RELEASE_STAGE_DIR
           if ($LASTEXITCODE -ne 0) { throw 'Windows desktop R2 release part upload failed' }
 
+  linux-release:
+    needs:
+      - plan
+      - preflight
+    environment: production
+    runs-on: *release_runner
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    outputs:
+      tarball_sha256: ${{ steps.stage.outputs.tarball_sha256 }}
+    steps:
+      - *configure_linux_proxy
+
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      - *restore_desktop_checkout
+
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          electron-binary: "true"
+
+      - name: Check version consistency
+        run: node scripts/version.mjs check
+
+      - name: Build protocol package
+        run: pnpm --filter @xmatrix/protocol build
+
+      - name: Typecheck desktop
+        run: pnpm --filter @xmatrix/desktop build
+
+      - name: Fetch the signed CLI seed for the App
+        timeout-minutes: 10
+        env: *release_credentials_3
+        run: |
+          set -euo pipefail
+          seed_dir="apps/desktop/resources/cli"
+          download_dir="$RUNNER_TEMP/xmatrix-cli-seed"
+          rm -rf "$seed_dir" "$download_dir"
+          mkdir -p "$seed_dir" "$download_dir"
+          node scripts/r2-release-store.mjs download-directory \
+            --bucket xmatrix-release-assets \
+            --prefix "releases/cli-v${DESKTOP_VERSION}" \
+            --directory "$download_dir" \
+            --exclude-manifest \
+            --only xmatrix-linux-x64
+          cp "$download_dir/xmatrix-linux-x64" "$seed_dir/xmatrix"
+          chmod +x "$seed_dir/xmatrix"
+          reported="$("$seed_dir/xmatrix" --version | head -n 1)"
+          if [ "$reported" != "xmatrix ${DESKTOP_VERSION}" ]; then
+            echo "CLI seed reports '$reported'; expected 'xmatrix ${DESKTOP_VERSION}'." >&2
+            exit 1
+          fi
+
+      - name: Build Linux packages
+        timeout-minutes: 25
+        env:
+          DESKTOP_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf apps/desktop/release
+          (
+            cd apps/desktop
+            pnpm exec electron-builder --linux AppImage tar.gz --x64 --publish never --config.directories.output=release/build-linux-x64
+          )
+          node scripts/desktop-app-version.mjs apps/desktop/release/build-linux-x64/linux-unpacked/resources/app.asar "$DESKTOP_VERSION"
+
+      - name: Stage Linux release assets
+        id: stage
+        env:
+          DESKTOP_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          stage_dir="$RUNNER_TEMP/xmatrix-desktop-linux-release"
+          node scripts/prepare-linux-desktop-release.mjs \
+            apps/desktop/release/build-linux-x64 \
+            "$stage_dir" \
+            "$DESKTOP_VERSION"
+          tarball="$stage_dir/xMatrix-${DESKTOP_VERSION}-x64.tar.gz"
+          tarball_sha256="$(sha256sum "$tarball" | awk '{print $1}')"
+          echo "tarball_sha256=$tarball_sha256" >> "$GITHUB_OUTPUT"
+          echo "LINUX_RELEASE_STAGE_DIR=$stage_dir" >> "$GITHUB_ENV"
+          ls -lh "$stage_dir"
+
+      - name: Upload Linux release part to R2
+        env: *release_credentials_7
+        run: >-
+          node scripts/r2-release-store.mjs upload-release-part
+          --bucket xmatrix-release-assets
+          --prefix releases/${{ needs.plan.outputs.tag }}
+          --part linux
+          --directory "$LINUX_RELEASE_STAGE_DIR"
+
   publish-desktop-release:
     needs:
       - plan
       - release
       - windows-release
+      - linux-release
     uses: ./.github/workflows/client-publish.yml
     permissions:
       contents: read
     with:
       component: desktop
       tag: ${{ needs.plan.outputs.tag }}
-      parts: macos,windows
+      parts: macos,windows,linux
+      checksums: true
       # Installed Apps update from stable and new people download it: the
       # train moves it, as it moves dev. Nothing promotes it later.
     secrets: inherit
+
+  publish-aur:
+    if: ${{ !contains(needs.plan.outputs.version, '-') }}
+    needs:
+      - plan
+      - linux-release
+      - publish-desktop-release
+    environment: production
+    runs-on: *release_runner
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Publish xmatrix-bin to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          DESKTOP_VERSION: ${{ needs.plan.outputs.version }}
+          TARBALL_SHA256: ${{ needs.linux-release.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AUR_SSH_PRIVATE_KEY:-}" ]; then
+            echo "Skipping AUR publish: AUR_SSH_PRIVATE_KEY is not configured."
+            exit 0
+          fi
+          ssh_dir="$RUNNER_TEMP/aur-ssh"
+          aur_repo="$RUNNER_TEMP/aur-xmatrix-bin"
+          trap 'rm -rf "$ssh_dir" "$aur_repo"' EXIT
+          rm -rf "$ssh_dir" "$aur_repo"
+          mkdir -p "$ssh_dir"
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$ssh_dir/id_aur"
+          chmod 600 "$ssh_dir/id_aur"
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/id_aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$ssh_dir/known_hosts"
+          git clone ssh://aur@aur.archlinux.org/xmatrix-bin.git "$aur_repo"
+          node scripts/render-aur-pkgbuild.mjs \
+            --out "$aur_repo" \
+            --version "$DESKTOP_VERSION" \
+            --sha256 "$TARBALL_SHA256"
+          cd "$aur_repo"
+          git config user.name "xMatrix Release Bot"
+          git config user.email "support@xmatrix.page"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR xmatrix-bin is already at $DESKTOP_VERSION."
+            exit 0
+          fi
+          git commit -m "Update xmatrix-bin to $DESKTOP_VERSION"
+          git push origin master
+          # Verify the AUR RPC index reflects the published version (best-effort short retry).
+          for attempt in 1 2 3 4 5; do
+            rpc_version="$(curl -fsSL "https://aur.archlinux.org/rpc/v5/info?arg[]=xmatrix-bin" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.results?.[0]?.Version ?? '');")"
+            if [ "$rpc_version" = "${DESKTOP_VERSION}-1" ]; then
+              echo "Verified AUR RPC version: $rpc_version"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "AUR RPC version did not reflect ${DESKTOP_VERSION}-1 within retry window (last: ${rpc_version:-none})." >&2
+          exit 1

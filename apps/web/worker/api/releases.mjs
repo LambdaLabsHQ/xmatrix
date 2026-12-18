@@ -94,6 +94,17 @@ export function hasCompleteDesktopWindowsReleaseAssets(release) {
   ]);
 }
 
+export function hasCompleteDesktopLinuxReleaseAssets(release) {
+  const version = release.tag_name.slice("desktop-v".length);
+  if (!version) return false;
+  return hasReleaseAssets(release, [
+    `xMatrix-${version}-x64.AppImage`,
+    `xMatrix-${version}-x64.AppImage.blockmap`,
+    `xMatrix-${version}-x64.tar.gz`,
+    "latest-linux.yml",
+  ]);
+}
+
 async function fetchR2ChannelRelease(env, component, channel) {
   const bucket = env?.RELEASE_ASSETS;
   if (!bucket || typeof bucket.get !== "function") {
@@ -152,6 +163,12 @@ function fetchLatestStableDesktopMacRelease(env, fetchImpl) {
 function fetchLatestStableDesktopWindowsRelease(env, fetchImpl) {
   return fetchLatestStableRelease(env, "desktop", () =>
     fetchLatestPublishedGitHubRelease(env, "desktop-v", fetchImpl, hasCompleteDesktopWindowsReleaseAssets),
+  );
+}
+
+function fetchLatestStableDesktopLinuxRelease(env, fetchImpl) {
+  return fetchLatestStableRelease(env, "desktop", () =>
+    fetchLatestPublishedGitHubRelease(env, "desktop-v", fetchImpl, hasCompleteDesktopLinuxReleaseAssets),
   );
 }
 
@@ -327,6 +344,23 @@ function isWindowsDesktopLegacyAsset(assetName) {
   return assetName.endsWith(".exe") || assetName.endsWith(".exe.blockmap");
 }
 
+function isLinuxDesktopStableAsset(assetName) {
+  return (
+    assetName === "latest-linux.yml" ||
+    assetName.endsWith(".AppImage") ||
+    assetName.endsWith(".AppImage.blockmap") ||
+    assetName.endsWith(".tar.gz")
+  );
+}
+
+function isLinuxDesktopLegacyAsset(assetName) {
+  return (
+    assetName.endsWith(".AppImage") ||
+    assetName.endsWith(".AppImage.blockmap") ||
+    assetName.endsWith(".tar.gz")
+  );
+}
+
 function decodeSegment(segment) {
   try {
     return decodeURIComponent(segment);
@@ -453,7 +487,9 @@ export async function tryHandleReleaseApiRoute(request, url, env, options = {}) 
       resolveRelease: () =>
         isWindowsDesktopStableAsset(assetName)
           ? fetchLatestStableDesktopWindowsRelease(env, fetchImpl)
-          : fetchLatestStableDesktopMacRelease(env, fetchImpl),
+          : isLinuxDesktopStableAsset(assetName)
+            ? fetchLatestStableDesktopLinuxRelease(env, fetchImpl)
+            : fetchLatestStableDesktopMacRelease(env, fetchImpl),
       unavailableMessage: "xMatrix desktop stable release download is unavailable right now.",
       findAlias: findDesktopReleaseAssetByAlias,
       githubMode: "redirect",
@@ -484,7 +520,9 @@ export async function tryHandleReleaseApiRoute(request, url, env, options = {}) 
         if (!isStableVersionedDesktopAsset(assetName)) return fetchR2ChannelRelease(env, "desktop", "dev");
         return isWindowsDesktopLegacyAsset(assetName)
           ? fetchLatestStableDesktopWindowsRelease(env, fetchImpl)
-          : fetchLatestStableDesktopMacRelease(env, fetchImpl);
+          : isLinuxDesktopLegacyAsset(assetName)
+            ? fetchLatestStableDesktopLinuxRelease(env, fetchImpl)
+            : fetchLatestStableDesktopMacRelease(env, fetchImpl);
       },
       unavailableMessage: "xMatrix desktop release download is unavailable right now.",
       githubMode: "redirect",
