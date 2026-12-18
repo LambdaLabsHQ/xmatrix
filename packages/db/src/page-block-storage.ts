@@ -1047,31 +1047,158 @@ async function assembleBodiesFromManifests(
   return out;
 }
 
-/** Batch-reconstruct exact `(pageId, revision)` bodies from `container_revisions` + deduplicated `block_revisions`. */
-export async function assemblePageRevisionTargetsBatch(
+export interface BundlePagesEnvelopeRow extends QueryResultRow {
+  readonly revisions_json: Array<Record<string, unknown>> | null;
+  readonly active_blocks_json: Array<{ page_id: string; bodies: string[] }> | null;
+  readonly manifests_json: ContainerRevisionManifestRow[] | null;
+  readonly historical_blocks_json: Array<{ block_id: string; revision: string | number; body: string }> | null;
+}
+
+/**
+ * Single-round-trip batch read of `page_revisions`, active `container_blocks`
+ * heads (home-scoped), historical `container_revisions` manifests, and
+ * deduplicated `block_revisions` for a caller-authorized `treeById` set.
+ * Omits discarded mirrored `page_revisions.body` on block-backed pages and
+ * `head - 1` baselines for pages not edited in `autoDiffConversationId`.
+ */
+export async function queryBundlePagesEnvelopeInTx(
   tx: DatabaseTransaction,
-  input: { spaceId: string; targets: ReadonlyArray<{ readonly pageId: string; readonly revision: number }> },
-): Promise<Map<string, string>> {
-  const { spaceId } = input;
-  const unique = new Map<string, { pageId: string; revision: number }>();
-  for (const target of input.targets) {
-    if (!target.pageId || !Number.isSafeInteger(target.revision) || target.revision < 1) continue;
-    unique.set(`${target.pageId}:${target.revision}`, { pageId: target.pageId, revision: target.revision });
-  }
-  if (unique.size === 0) return new Map();
-  const pairs = [...unique.values()];
-  const manifests = await tx.query<ContainerRevisionManifestRow>({
-    name: "page_container_revision_targets_batch_read_v1",
-    text: `SELECT cr.container_id, cr.revision, cr.order_checkpoint_json, cr.block_revisions_json
-      FROM unnest($2::text[], $3::bigint[]) AS want(container_id, revision)
-      JOIN data.container_revisions cr
-        ON cr.space_id = $1 AND cr.container_id = want.container_id
-        AND cr.revision = want.revision AND cr.container_kind = 'page'
-      WHERE cr.order_checkpoint_json IS NOT NULL`,
-    values: [spaceId, pairs.map((p) => p.pageId), pairs.map((p) => String(p.revision))],
-    maxRows: pairs.length,
+  input: {
+    readonly spaceId: string;
+    readonly pairs: ReadonlyArray<{
+      readonly pageId: string;
+      readonly revision: number;
+      readonly isBlocks: boolean;
+      readonly isHead: boolean;
+      readonly isExplicit: boolean;
+      readonly isAlwaysPrev: boolean;
+    }>;
+    readonly autoDiffConversationId?: string;
+  },
+): Promise<BundlePagesEnvelopeRow | undefined> {
+  const { spaceId, pairs, autoDiffConversationId } = input;
+  const [envelope] = await tx.query<BundlePagesEnvelopeRow>({
+    name: "page_bundle_pages_batch_read_v1",
+    text: `WITH want AS (
+        SELECT w.page_id, w.revision, w.is_blocks, w.is_head, w.is_explicit, w.is_always_prev
+        FROM unnest(
+          $2::text[], $3::bigint[], $4::boolean[], $5::boolean[], $6::boolean[], $7::boolean[]
+        ) AS w(page_id, revision, is_blocks, is_head, is_explicit, is_always_prev)
+      ),
+      head_flow AS (
+        SELECT r.page_id,
+          ($8::text IS NOT NULL AND r.conversation_ids @> ARRAY[$8::text]) AS in_flow
+        FROM want w
+        JOIN data.page_revisions r
+          ON r.space_id = $1 AND r.page_id = w.page_id AND r.revision = w.revision
+        WHERE w.is_head
+      ),
+      revs AS MATERIALIZED (
+        SELECT
+          r.page_id, r.revision, r.kind, r.authors_json, r.conversation_ids,
+          r.based_on_revision, r.created_at,
+          pr.kind AS result_kind, pr.text AS result_text,
+          w.is_blocks, w.is_head,
+          cr.order_checkpoint_json, cr.block_revisions_json,
+          (w.is_head OR w.is_explicit OR w.is_always_prev OR COALESCE(hf.in_flow, false)) AS should_keep,
+          CASE
+            WHEN NOT (w.is_head OR w.is_explicit OR w.is_always_prev OR COALESCE(hf.in_flow, false)) THEN NULL
+            WHEN NOT w.is_blocks OR r.kind = 'suggestion' THEN r.body
+            WHEN NOT w.is_head AND cr.order_checkpoint_json IS NULL THEN r.body
+            ELSE NULL
+          END AS body
+        FROM want w
+        JOIN data.page_revisions r
+          ON r.space_id = $1 AND r.page_id = w.page_id AND r.revision = w.revision
+        LEFT JOIN head_flow hf ON hf.page_id = w.page_id
+        LEFT JOIN data.page_results pr
+          ON pr.space_id = r.space_id AND pr.page_id = r.page_id AND pr.revision = r.revision
+        LEFT JOIN data.container_revisions cr
+          ON w.is_blocks AND NOT w.is_head AND r.kind <> 'suggestion'
+          AND cr.space_id = $1 AND cr.container_id = r.page_id
+          AND cr.revision = r.revision AND cr.container_kind = 'page'
+      ),
+      block_head_pages AS (
+        SELECT DISTINCT page_id FROM revs
+        WHERE should_keep AND is_blocks AND is_head AND kind <> 'suggestion'
+      ),
+      active_blocks AS (
+        SELECT cb.container_id AS page_id, COALESCE(br.body, '') AS body, cb.position, cb.block_id
+        FROM data.container_blocks cb
+        JOIN data.messages m
+          ON m.space_id = cb.space_id AND m.message_id = cb.block_id
+        JOIN data.block_revisions br
+          ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+        WHERE cb.space_id = $1 AND cb.container_id IN (SELECT page_id FROM block_head_pages)
+          AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
+          AND cb.removed_at IS NULL
+          AND m.container_kind = 'page' AND m.deleted_at IS NULL
+        ORDER BY cb.container_id, cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
+        LIMIT 10000
+      ),
+      hist_manifests AS (
+        SELECT page_id, revision, order_checkpoint_json, block_revisions_json
+        FROM revs
+        WHERE should_keep AND is_blocks AND NOT is_head AND kind <> 'suggestion'
+          AND order_checkpoint_json IS NOT NULL
+      ),
+      needed_hist_blocks AS (
+        SELECT DISTINCT
+          elem.block_id,
+          (hm.block_revisions_json ->> elem.block_id)::bigint AS block_rev
+        FROM hist_manifests hm
+        CROSS JOIN LATERAL jsonb_array_elements_text(hm.order_checkpoint_json) AS elem(block_id)
+        WHERE (hm.block_revisions_json ->> elem.block_id) ~ '^[1-9][0-9]*$'
+      ),
+      hist_blocks AS (
+        SELECT br.block_id, br.revision, COALESCE(br.body, '') AS body
+        FROM needed_hist_blocks nb
+        JOIN data.block_revisions br
+          ON br.space_id = $1 AND br.block_id = nb.block_id AND br.revision = nb.block_rev
+      )
+      SELECT
+        COALESCE((
+          SELECT json_agg(json_build_object(
+            'page_id', r.page_id, 'revision', r.revision::text, 'kind', r.kind, 'body', r.body,
+            'authors_json', r.authors_json, 'conversation_ids', r.conversation_ids,
+            'based_on_revision', r.based_on_revision::text, 'created_at', r.created_at,
+            'result_kind', r.result_kind, 'result_text', r.result_text
+          )) FROM revs r WHERE r.should_keep
+        ), '[]'::json) AS revisions_json,
+        COALESCE((
+          SELECT json_agg(json_build_object('page_id', g.page_id, 'bodies', g.bodies))
+          FROM (
+            SELECT ab.page_id,
+              json_agg(ab.body ORDER BY ab.position COLLATE "C" ASC, ab.block_id COLLATE "C" ASC) AS bodies
+            FROM active_blocks ab
+            GROUP BY ab.page_id
+          ) g
+        ), '[]'::json) AS active_blocks_json,
+        COALESCE((
+          SELECT json_agg(json_build_object(
+            'container_id', hm.page_id, 'revision', hm.revision::text,
+            'order_checkpoint_json', hm.order_checkpoint_json,
+            'block_revisions_json', hm.block_revisions_json
+          )) FROM hist_manifests hm
+        ), '[]'::json) AS manifests_json,
+        COALESCE((
+          SELECT json_agg(json_build_object(
+            'block_id', hb.block_id, 'revision', hb.revision::text, 'body', hb.body
+          )) FROM hist_blocks hb
+        ), '[]'::json) AS historical_blocks_json`,
+    values: [
+      spaceId,
+      pairs.map((p) => p.pageId),
+      pairs.map((p) => String(p.revision)),
+      pairs.map((p) => p.isBlocks),
+      pairs.map((p) => p.isHead),
+      pairs.map((p) => p.isExplicit),
+      pairs.map((p) => p.isAlwaysPrev),
+      autoDiffConversationId ?? null,
+    ],
+    maxRows: 1,
   });
-  return assembleBodiesFromManifests(tx, spaceId, manifests);
+  return envelope;
 }
 
 /** Batch-reconstruct multiple `(pageId, revision)` bodies from `container_revisions` (e.g. Git view). */

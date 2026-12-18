@@ -18,7 +18,9 @@ import {
 import {
   executeHumanMemoryContextInTx,
   executeOpenBundleEditsAndPagesInTx,
+  queryMessageEditsWithWindowInTx,
   readHumanOpenBundleGateInTx,
+  type RawOpenBundleTreeRow,
   type ReadOpenBundleEditsAndPagesInput,
   type ReadOpenBundleEditsAndPagesResult,
 } from "./page-bundle-batch-read.js";
@@ -674,6 +676,16 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
     values: [spaceId, actor.userId, detail === "all" ? null : detail, ...(chainIds ? [chainIds] : [])],
     maxRows: MAX_PAGES + 1,
   });
+  return resolveAccessibleTreeRows(tx, spaceId, actor, detail, rows);
+}
+
+async function resolveAccessibleTreeRows(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  actor: Actor,
+  detail: TreeDetail,
+  rows: ReadonlyArray<RawOpenBundleTreeRow>,
+): Promise<TreeRow[]> {
   if (rows.length > MAX_PAGES) throw new PageControlError("page_tree_too_large", 409);
   const byId = new Map(rows.map((row) => [row.page_id, row]));
   const admin = actor.role === "owner" || actor.role === "admin";
@@ -706,10 +718,10 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
     return open;
   };
   // The Space's governance page is its maintainers' to edit (open-project-governance.md §4).
-  const readable = rows.map(({ actor_access: _access, is_governance: governance, ...row }) => {
+  const readable: TreeRow[] = rows.map(({ actor_access: _access, is_governance: governance, ...row }) => {
     const view = resolve(row.page_id);
     const openToAll = resolveOpenToAll(row.page_id);
-    return { ...row, ...view, governance, openToAll, canEdit: view.canEdit && (admin || !governance) };
+    return { ...(row as PageRow), ...view, governance, openToAll, canEdit: view.canEdit && (admin || !governance) };
   }).filter((row) => row.canRead);
   // Pages stored in `storage_mode = 'blocks'` with revision mirroring disabled
   // have an empty `page_revisions.body`; derive their titles from active blocks
@@ -948,31 +960,69 @@ export class PostgresPageRepository {
     messageIds: string[],
     extraTreeIds: readonly string[] = [],
     initialWindow?: { contentAuthority: { protocolVersion: 1; contentRevision: number }; editedIds: string[] },
+    initialTree?: { treeById: Map<string, TreeRow>; checkedIds: ReadonlySet<string> },
   ): Promise<{
     spaceId: string;
     edits: PageMessageEdit[];
     contentAuthority: { protocolVersion: 1; contentRevision: number };
     treeById?: Map<string, TreeRow>;
+    checkedIds?: ReadonlySet<string>;
   }> {
     // Each statement has its own snapshot. Bracket the multi-statement
     // path and discard all cards if either the channel or link set changed.
     let window = initialWindow ?? await readPageEditWindow(tx, spaceId, conversationId);
     let treeById: Map<string, TreeRow> | undefined;
+    let checkedIds: ReadonlySet<string> | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       const { contentAuthority, editedIds } = window;
-      if (!messageIds.length || !editedIds.length) return { spaceId, edits: [], contentAuthority };
+      if (!messageIds.length || !editedIds.length) {
+        return {
+          spaceId, edits: [], contentAuthority,
+          ...(attempt === 0 && initialTree ? initialTree : {}),
+        };
+      }
       const unionIds = extraTreeIds.length > 0 ? [...new Set([...editedIds, ...extraTreeIds])] : editedIds;
-      treeById = new Map((await this.accessibleTree(tx, spaceId, actor, unionIds, unionIds))
-        .map((row) => [row.page_id, row]));
-      const edits = await this.readMessageEdits(tx, spaceId, conversationId, messageIds, editedIds, treeById);
-      window = await readPageEditWindow(tx, spaceId, conversationId);
+      if (attempt === 0 && initialTree && unionIds.every((id) => initialTree.checkedIds.has(id))) {
+        treeById = initialTree.treeById;
+        checkedIds = initialTree.checkedIds;
+      } else {
+        treeById = new Map((await this.accessibleTree(tx, spaceId, actor, unionIds, unionIds))
+          .map((row) => [row.page_id, row]));
+        checkedIds = new Set(unionIds);
+      }
+      const read = await this.readMessageEditsWithWindow(tx, spaceId, conversationId, messageIds, editedIds, treeById);
+      window = read.window;
       if (window.contentAuthority.contentRevision === contentAuthority.contentRevision
         && window.editedIds.length === editedIds.length
         && window.editedIds.every((id, i) => id === editedIds[i])) {
-        return { spaceId, edits, contentAuthority, treeById };
+        return { spaceId, edits: read.edits, contentAuthority, treeById, checkedIds };
       }
     }
     throw new PageControlError("page_edit_window_changed", 409);
+  }
+
+  private async resolveHumanGate(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    conversationId: string,
+    principal: PagePrincipal,
+    staticCandidateIds: readonly string[],
+  ) {
+    const gate = await readHumanOpenBundleGateInTx(tx, {
+      spaceId, conversationId, userId: principal.id, maxLinks: MAX_LINKS,
+      staticCandidateIds, maxPages: MAX_PAGES,
+    });
+    const actor = this.humanReadActor(principal, gate.role, gate.channelAuthorized);
+    if (gate.contentRevision === null) throw new PageControlError("invalid_content_revision", 503);
+    const unionIds = [...new Set([...gate.editedIds, ...staticCandidateIds])];
+    const resolved = unionIds.length > 0
+      ? await resolveAccessibleTreeRows(tx, spaceId, actor, unionIds, gate.treeRows)
+      : [];
+    return {
+      actor,
+      initialWindow: { contentAuthority: { protocolVersion: 1 as const, contentRevision: gate.contentRevision }, editedIds: gate.editedIds },
+      initialTree: { treeById: new Map(resolved.map((row) => [row.page_id, row])), checkedIds: new Set(unionIds) },
+    };
   }
 
   async conversationPageEdits(input: { requestId: string; conversationId: string; messageIds: readonly string[];
@@ -985,6 +1035,19 @@ export class PostgresPageRepository {
     if (messageIds.length > MAX_PAGE_EDIT_MESSAGES) {
       throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     }
+    if (input.principal.kind === "user" && input.spaceId) {
+      const spaceId = bounded(input.spaceId, "spaceId");
+      const conversationId = bounded(input.conversationId, "conversationId");
+      return this.readInSpace(bounded(input.requestId, "requestId"), "page.conversation.edits", spaceId, async (tx) => {
+        const { actor, initialWindow, initialTree } = await this.resolveHumanGate(
+          tx, spaceId, conversationId, input.principal, [],
+        );
+        const { edits, contentAuthority } = await this.readBracketedPageEditsInTx(
+          tx, spaceId, actor, conversationId, messageIds, [], initialWindow, initialTree,
+        );
+        return { spaceId, edits, contentAuthority };
+      });
+    }
     return this.readInConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
       const { edits, contentAuthority } = await this.readBracketedPageEditsInTx(
         tx, spaceId, actor, input.conversationId, messageIds,
@@ -993,87 +1056,24 @@ export class PostgresPageRepository {
     });
   }
 
-  private async readMessageEdits(tx: DatabaseTransaction, spaceId: string, conversationId: string,
-    messageIds: string[], editedIds: string[], treeById: ReadonlyMap<string, TreeRow>): Promise<PageMessageEdit[]> {
+  private async readMessageEditsWithWindow(tx: DatabaseTransaction, spaceId: string, conversationId: string,
+    messageIds: string[], editedIds: string[], treeById: ReadonlyMap<string, TreeRow>): Promise<{
+      edits: PageMessageEdit[];
+      window: { contentAuthority: { protocolVersion: 1; contentRevision: number }; editedIds: string[] };
+    }> {
     const tree = new Map<string, TreeRow>();
     for (const pageId of editedIds) {
       const row = treeById.get(pageId);
       if (row) tree.set(pageId, row);
     }
-    if (tree.size === 0) return [];
-    const rows = await tx.query<QueryResultRow & { message_id: string; page_id: string; revision: string;
-      based_on_revision: string | null; result_kind: PageResultKind | null; result_text: string | null;
-      cursor_anchor_json: unknown }>({
-      name: "page_message_edits_v5",
-      text: `WITH sent AS (
-            SELECT message_id, author_id, sent_at, edited_at FROM data.messages
-            WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
-              AND message_kind='xmatrix.message.text' AND deleted_at IS NULL AND recalled_at IS NULL
-          ), spans AS MATERIALIZED (
-            SELECT sent.message_id, sent.author_id,
-              (SELECT LEAST(GREATEST(before.sent_at, COALESCE(before.edited_at, before.sent_at)), sent.sent_at)
-                FROM data.messages before
-                WHERE before.space_id=$1 AND before.author_kind='agent' AND before.author_id=sent.author_id
-                  AND before.sent_at < sent.sent_at AND before.channel_id=$2
-                  AND before.message_kind='xmatrix.message.text' AND before.deleted_at IS NULL
-                ORDER BY before.sent_at DESC LIMIT 1) AS since,
-              COALESCE(
-                (SELECT LEAST(GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at)), after.sent_at)
-                  FROM data.messages after
-                  WHERE after.space_id=$1 AND after.author_kind='agent' AND after.author_id=sent.author_id
-                    AND after.sent_at > sent.sent_at AND after.channel_id=$2
-                    AND after.message_kind='xmatrix.message.text' AND after.deleted_at IS NULL
-                  ORDER BY after.sent_at ASC LIMIT 1),
-                GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at))
-              ) AS until
-            FROM sent
-          ), revs AS MATERIALIZED (
-            SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at,
-              r.authors_json, r.cursor_anchor_json
-            FROM data.page_revisions r
-            WHERE r.space_id=$1 AND r.page_id = ANY($4::text[])
-              AND r.conversation_ids @> ARRAY[$2::text] AND r.kind IN ('edit', 'accepted', 'restore')
-          )
-          SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
-            pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
-          FROM spans JOIN revs r
-            ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
-            AND (
-              (
-                r.cursor_anchor_json IS NOT NULL
-                AND r.cursor_anchor_json->>'blockId' = spans.message_id
-                AND EXISTS (
-                  SELECT 1 FROM data.messages anchored
-                  WHERE anchored.space_id=$1 AND anchored.channel_id=$2
-                    AND anchored.message_id = r.cursor_anchor_json->>'blockId'
-                    AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
-                    AND anchored.message_kind='xmatrix.message.text'
-                    AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
-                )
-              )
-              OR (
-                (
-                  r.cursor_anchor_json IS NULL
-                  OR r.cursor_anchor_json->>'blockId' IS NULL
-                  OR NOT EXISTS (
-                    SELECT 1 FROM data.messages anchored
-                    WHERE anchored.space_id=$1 AND anchored.channel_id=$2
-                      AND anchored.message_id = r.cursor_anchor_json->>'blockId'
-                      AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
-                      AND anchored.message_kind='xmatrix.message.text'
-                      AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
-                  )
-                )
-                AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
-              )
-            )
-            LEFT JOIN data.page_results pr
-              ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
-          ORDER BY spans.message_id, r.page_id, r.revision
-          LIMIT ${MAX_PAGE_EDIT_REVISIONS}`,
-      values: [spaceId, conversationId, messageIds, [...tree.keys()]],
-      maxRows: MAX_PAGE_EDIT_REVISIONS,
+    if (tree.size === 0) {
+      return { edits: [], window: await readPageEditWindow(tx, spaceId, conversationId) };
+    }
+    const { contentRevision, editedIds: nextEditedIds, rows } = await queryMessageEditsWithWindowInTx(tx, {
+      spaceId, conversationId, messageIds, pageIds: [...tree.keys()],
+      maxEditRevisions: MAX_PAGE_EDIT_REVISIONS, maxLinks: MAX_LINKS,
     });
+    if (contentRevision === null) throw new PageControlError("invalid_content_revision", 503);
     const edits = new Map<string, PageMessageEdit>();
     for (const row of rows) {
       const key = `${row.message_id}\u0000${row.page_id}`;
@@ -1093,7 +1093,10 @@ export class PostgresPageRepository {
         edit.cursorAnchor = anchor;
       }
     }
-    return [...edits.values()];
+    return {
+      edits: [...edits.values()],
+      window: { contentAuthority: { protocolVersion: 1, contentRevision }, editedIds: nextEditedIds },
+    };
   }
 
   private async readConversationTrailInTx(
@@ -1544,12 +1547,14 @@ export class PostgresPageRepository {
       return { pageDocuments: {}, pageRevisions: {}, summaries: [] };
     }
     const runCombined = (tx: DatabaseTransaction, resolvedSpaceId: string, actor: Actor,
-      initialWindow?: { contentAuthority: { protocolVersion: 1; contentRevision: number }; editedIds: string[] }) =>
+      initialWindow?: { contentAuthority: { protocolVersion: 1; contentRevision: number }; editedIds: string[] },
+      initialTree?: { treeById: Map<string, TreeRow>; checkedIds: ReadonlySet<string> }) =>
       executeOpenBundleEditsAndPagesInTx({
         ...input, tx, spaceId: resolvedSpaceId, conversationId, agentMessageIds, staticCandidateIds,
+        initialTree,
         readEdits: async (extraTreeIds) => {
           try {
-            return await this.readBracketedPageEditsInTx(tx, resolvedSpaceId, actor, conversationId, agentMessageIds, extraTreeIds, initialWindow);
+            return await this.readBracketedPageEditsInTx(tx, resolvedSpaceId, actor, conversationId, agentMessageIds, extraTreeIds, initialWindow, initialTree);
           } catch (error) {
             if (error instanceof PageControlError && error.code === "page_edit_window_changed") return undefined;
             throw error;
@@ -1562,12 +1567,10 @@ export class PostgresPageRepository {
       });
     if (input.principal.kind === "user") {
       return this.readInSpace(bounded(input.requestId, "requestId"), "page.open_bundle_edits_and_pages", spaceId, async (tx) => {
-        const gate = await readHumanOpenBundleGateInTx(tx, { spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS });
-        const actor = this.humanReadActor(input.principal, gate.role, gate.channelAuthorized);
-        if (gate.contentRevision === null) throw new PageControlError("invalid_content_revision", 503);
-        return runCombined(tx, spaceId, actor, {
-          contentAuthority: { protocolVersion: 1, contentRevision: gate.contentRevision }, editedIds: gate.editedIds,
-        });
+        const { actor, initialWindow, initialTree } = await this.resolveHumanGate(
+          tx, spaceId, conversationId, input.principal, staticCandidateIds,
+        );
+        return runCombined(tx, spaceId, actor, initialWindow, initialTree);
       }, input.resolvedPlacement);
     }
     return this.readInConversation(input, "page.open_bundle_edits_and_pages", (tx, resolvedSpaceId, actor) =>

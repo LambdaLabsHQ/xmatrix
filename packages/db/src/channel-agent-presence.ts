@@ -300,22 +300,28 @@ export async function loadChannelInstanceRecords(
   const includeLiveCatalogs = options.includeCatalogs !== false;
   const includeRestingCatalogs = options.includeCatalogs === undefined || options.includeCatalogs === true;
   const liveSql = liveWindowSql(includeLiveCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false), "ANY($2::text[])");
-  const liveRows = await transaction.query<InstanceRecordRow>({
-    name: includeLiveCatalogs ? "channel_agent_presence_v13" : "channel_agent_presence_compact_v1",
-    text: includeLiveCatalogs ? sharingCatalogs(liveSql) : liveSql,
-    values: [spaceId, selected],
-    maxRows: MAX_ACTIVE_AGENT_INSTANCES + 1,
-  });
-  const live = includeLiveCatalogs ? withSharedCatalogs(liveRows) : liveRows;
-  placeLive(byChannel, live);
   const restingSql = restingWindowSql(includeRestingCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false),
     "ANY($2::text[])", "$3");
-  const restingRows = await transaction.query<InstanceRecordRow>({
-    name: includeRestingCatalogs ? "channel_agent_resting_presence_v10" : "channel_agent_resting_presence_compact_v2",
-    text: includeRestingCatalogs ? sharingCatalogs(restingSql) : restingSql,
+  const liveQuery = includeLiveCatalogs ? sharingCatalogs(liveSql) : liveSql;
+  const restingQuery = includeRestingCatalogs ? sharingCatalogs(restingSql) : restingSql;
+  const queryName = includeLiveCatalogs
+    ? (includeRestingCatalogs ? "channel_agent_presence_window_v1" : "channel_agent_presence_window_live_only_v1")
+    : (includeRestingCatalogs ? "channel_agent_presence_window_resting_only_v1" : "channel_agent_presence_window_compact_v1");
+  const [envelope] = await transaction.query<QueryResultRow & {
+    live_rows: InstanceRecordRow[] | null;
+    resting_rows: InstanceRecordRow[] | null;
+  }>({
+    name: queryName,
+    text: `SELECT
+      COALESCE((SELECT json_agg(t) FROM (${liveQuery}) t), '[]'::json) AS live_rows,
+      COALESCE((SELECT json_agg(t) FROM (${restingQuery}) t), '[]'::json) AS resting_rows`,
     values: [spaceId, selected, MAX_RESTING_INSTANCES_PER_CHANNEL],
-    maxRows: MAX_RESTING_AGENT_INSTANCES,
+    maxRows: 1,
   });
+  const liveRows = Array.isArray(envelope?.live_rows) ? envelope.live_rows : [];
+  const restingRows = Array.isArray(envelope?.resting_rows) ? envelope.resting_rows : [];
+  const live = includeLiveCatalogs ? withSharedCatalogs(liveRows) : liveRows;
+  placeLive(byChannel, live);
   const resting = includeRestingCatalogs ? withSharedCatalogs(restingRows) : restingRows;
   placeResting(byChannel, resting);
   return byChannel;

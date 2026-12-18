@@ -1,5 +1,36 @@
 # Release Updates
 
+## Unreleased — Collapse channel-open PostgreSQL round trips and overlap mobile native session startup
+
+Opening a channel's Memory bundle and conversation edits now performs fewer
+PostgreSQL round trips and transfers substantially fewer discarded bytes:
+
+- `readBundlePagesInTx` combines revision metadata, active head blocks,
+  historical container manifests, and deduplicated block revisions into one
+  query (`page_bundle_pages_batch_read_v1`), omitting discarded mirrored
+  `page_revisions.body` for `storage_mode = 'blocks'` pages and `head - 1`
+  baselines for pages not edited in the opened Flow.
+- `readHumanOpenBundleGateInTx` (`page_open_bundle_human_gate_v2`) fetches the
+  ancestor-chain page tree rows alongside role, channel capability, and
+  `content_revision` / `edited_ids`, while `readMessageEditsWithWindow`
+  (`page_message_edits_v6`) returns the bracketing edit window from the same
+  PostgreSQL statement snapshot. `executeOpenBundleEditsAndPagesInTx` also
+  tracks checked candidate IDs so missing or restricted pages do not trigger a
+  redundant second `accessibleTree` query. Both `readOpenBundleEditsAndPages`
+  and `conversationPageEdits` share this path.
+- `loadChannelInstanceRecords` merges live and resting Agent Instance reads
+  into a single SQL round trip (`channel_agent_presence_window_*`).
+- `apps/web/src/web/desktop-start.ts` now starts the one-shot `native-session`
+  read during JS download on iOS and Android native shells as well as desktop.
+
+Verify with `@xmatrix/db` unit and PostgreSQL 17 integration tests
+(`page-bundle-batch-read`, `page-conversation-edits-authority`,
+`channel-agent-presence`, `instance-records-postgres`, `page-control-postgres`,
+`channel-catalog-postgres`, `channel-loading-baseline-postgres`),
+`sql:prepare-audit`, and `@xmatrix/hub` / `apps/web` checks. Hub and Web. No
+schema or protocol changes. Roll back with a verified beta reverting this
+change.
+
 ## Unreleased — Keep Flow Memory edit cards stable during live updates
 
 Once a Flow has confirmed its Memory edit cards, live message arrivals and
