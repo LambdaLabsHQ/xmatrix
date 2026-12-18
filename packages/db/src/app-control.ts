@@ -17,6 +17,7 @@ import { readsOnly } from "./space-roles.js";
 import { readScopedCommandReplay, storeScopedCommandReplay, COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS } from "./command-replay.js";
 import { DatabaseCommitUnknownError } from "./errors.js";
 import { linkDatabaseFailures } from "./database-failure-evidence.js";
+import { singleReadStatements } from "./single-read-statements.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 
@@ -109,7 +110,7 @@ async function requireSpace(tx: DatabaseTransaction, spaceId: string, userId: st
 
 async function appChannelCapability(tx: DatabaseTransaction, channelId: string,
   principal: { kind: "user" | "agent"; id: string },
-  capability: "app_history_read" | "app_new_work" | "app_terminalize",
+  capability: "app_history_read" | "app_new_work_preflight" | "app_new_work" | "app_terminalize",
 ): Promise<ChannelCapabilityGrant> {
   return requireChannelCapability(tx, { channelId, principal, capability,
     error: (failure) => new AppControlError(failure.code, failure.status, failure.message) });
@@ -117,9 +118,9 @@ async function appChannelCapability(tx: DatabaseTransaction, channelId: string,
 
 /** The Channel a Human reads a Space's connections in, or acts with them in (`use`). */
 async function connectionChannel(tx: DatabaseTransaction, channelId: string, userId: string, spaceId: string,
-  use: boolean | undefined): Promise<void> {
+  use: boolean | undefined, lock = true): Promise<void> {
   const grant = await appChannelCapability(tx, channelId, { kind: "user", id: userId },
-    use ? "app_new_work" : "app_history_read");
+    use ? (lock ? "app_new_work" : "app_new_work_preflight") : "app_history_read");
   if (use && grant.spaceId !== spaceId) throw new AppControlError("channel_not_found", 404, "Channel not found");
 }
 
@@ -381,6 +382,22 @@ export class PostgresAppRepository {
     );
   }
 
+  /**
+   * Lock-free multi-statement reads share one request-local session and keep
+   * READ COMMITTED's per-statement snapshots without enclosing BEGIN/COMMIT,
+   * so an origin disconnect never surfaces as DatabaseCommitUnknownError and
+   * each SELECT keeps the client's bounded single-retry recovery.
+   */
+  private async read<T>(context: { requestId: string; operation: string },
+    callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    try {
+      return await callback(singleReadStatements(session ?? this.database, context));
+    } finally {
+      await session?.close();
+    }
+  }
+
   /** `use` lists them for acting with, in the Space or its Channel, which needs a member, not a reader. */
   async listConnections(input: { requestId: string; spaceId: string; actorUserId: string;
     channelId?: string; use?: boolean; cursor?: string | null; limit: number }) {
@@ -391,9 +408,9 @@ export class PostgresAppRepository {
     const limit = Number(input.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new AppControlError(
       "invalid_app_request", 400, "limit is invalid");
-    return this.database.transaction({ requestId, operation: "app.connections.list" }, async (tx) => {
+    return this.read({ requestId, operation: "app.connections.list" }, async (tx) => {
       await requireSpace(tx, spaceId, actorUserId, false, input.use);
-      if (input.channelId) await connectionChannel(tx, input.channelId, actorUserId, spaceId, input.use);
+      if (input.channelId) await connectionChannel(tx, input.channelId, actorUserId, spaceId, input.use, false);
       const rows = await tx.query<QueryResultRow>({ name: "app_connections_list_v1", text: `SELECT *
         FROM data.app_connector_connections WHERE space_id=$1
           AND ($2::text IS NULL OR (provider_id,connection_id)>($2,$3))
@@ -411,7 +428,7 @@ export class PostgresAppRepository {
     const requestId = text(input.requestId, "requestId", 200);
     const connectionId = text(input.connectionId, "connectionId", 300);
     const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    return this.database.transaction({ requestId, operation: "app.connection.get" }, async (tx) => {
+    return this.read({ requestId, operation: "app.connection.get" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "app_connection_get_v1", text: `SELECT *
         FROM data.app_connector_connections WHERE connection_id=$1 LIMIT 1`,
       values: [connectionId], maxRows: 1 });
@@ -420,7 +437,7 @@ export class PostgresAppRepository {
         throw new AppControlError("app_connection_not_found", 404, "App connection not found");
       }
       await requireSpace(tx, String(rows[0].space_id), actorUserId, false, input.use);
-      if (input.channelId) await connectionChannel(tx, input.channelId, actorUserId, String(rows[0].space_id), input.use);
+      if (input.channelId) await connectionChannel(tx, input.channelId, actorUserId, String(rows[0].space_id), input.use, false);
       return { connection: await connection(tx, rows[0], input.channelId) };
     });
   }
@@ -500,7 +517,7 @@ export class PostgresAppRepository {
     cursor?: string | null; limit: number }) {
     const after = pageCursor(input.cursor, 2);
     const limit = Number(input.limit);
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
+    return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.executions.list" }, async (tx) => {
       await requireSpace(tx, text(input.spaceId, "spaceId", 300),
         text(input.actorUserId, "actorUserId", 300), false);
@@ -520,7 +537,7 @@ export class PostgresAppRepository {
 
   /** What a read needs to run again: its command, visibility, Channel and requester. Space members only. */
   async executionRetry(input: { requestId: string; spaceId: string; executionId: string; actorUserId: string }) {
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
+    return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.executions.retry" }, async (tx) => {
       // Running a read is using the Space's apps, which a participant or viewer may not.
       await requireSpace(tx, text(input.spaceId, "spaceId", 300), text(input.actorUserId, "actorUserId", 300), false, true);
@@ -540,7 +557,7 @@ export class PostgresAppRepository {
     cursor?: string | null; limit: number }) {
     const after = pageCursor(input.cursor, 4);
     const limit = Number(input.limit);
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
+    return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.relations.list" }, async (tx) => {
       await appChannelCapability(tx, text(input.channelId, "channelId", 300),
         input.principal, "app_history_read");
@@ -614,7 +631,7 @@ export class PostgresAppRepository {
       throw new AppControlError("invalid_app_request", 400, "limit is invalid");
     }
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "app.github-subscribed-sources" }, async (tx) => {
+      operation: "app.github-subscribed-sources", statement: "single_read" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "app_github_subscribed_sources_v2", text: `SELECT
         DISTINCT r.source_kind,lower(r.source_ref) AS source_ref,feature.value AS feature
         FROM data.app_source_relations r JOIN data.app_connector_connections c
@@ -639,7 +656,7 @@ export class PostgresAppRepository {
     if (!["slack", "linear"].includes(providerId) || !Number.isSafeInteger(input.limit) ||
         input.limit < 1 || input.limit > 100) throw new AppControlError("invalid_app_request", 400, "Invalid OAuth event route");
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "app.oauth-event-connections" }, async (tx) => {
+      operation: "app.oauth-event-connections", statement: "single_read" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "app_oauth_event_connections_v3", text: `SELECT
         i.connection_id,i.space_id,i.credential_version,i.grant_generation,c.status,
         (i.provider_id<>'slack' OR ${SLACK_WORKSPACE_OWNED_SQL("i", "$5::timestamptz")}) AS owned
@@ -668,7 +685,7 @@ export class PostgresAppRepository {
     if (!/^(team|user)_[A-Za-z0-9_-]{1,80}$/u.test(scope) || !Number.isSafeInteger(input.limit) ||
         input.limit < 1 || input.limit > 100) throw new AppControlError("invalid_app_request", 400, "Invalid Vercel event route");
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "app.vercel-event-connections" }, async (tx) => {
+      operation: "app.vercel-event-connections", statement: "single_read" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "app_vercel_event_connections_v1", text: `SELECT
         i.connection_id,i.space_id,i.installation_id,i.credential_version
         FROM data.app_connector_oauth_installations i
@@ -827,7 +844,7 @@ export class PostgresAppRepository {
           AND g.connection_generation=c.search_rank_sequence${extraWhere}
           AND NOT EXISTS (SELECT 1 FROM data.app_connector_credentials v WHERE v.connection_id=c.connection_id)))`;
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "app.connector-event-routes" }, async (tx) => {
+      operation: "app.connector-event-routes", statement: "single_read" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "app_connector_event_routes_v14", text: `SELECT
         r.space_id,r.channel_id,r.created_by,r.features_json,
         (SELECT s.metadata_json FROM data.spaces s WHERE s.space_id=r.space_id) AS space_metadata_json

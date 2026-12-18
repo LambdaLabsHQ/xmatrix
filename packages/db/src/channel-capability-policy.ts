@@ -38,6 +38,9 @@ export const CHANNEL_CAPABILITY_POLICIES = Object.freeze({
   secret_new_work: userPolicy("non_viewer", "share"),
   secret_terminalize: userPolicy("non_viewer", "share"),
   app_history_read: policy("all", "none"),
+  // Preflight/read check for whether a principal may use the Space's connected
+  // apps in this Channel without creating work or locking the Channel row.
+  app_new_work_preflight: policy("contributor", "none"),
   // Connected apps act with the Space's own credentials. Like its secrets, they
   // are for members: a participant writes in their intake but cannot use them.
   app_new_work: policy("contributor", "share"),
