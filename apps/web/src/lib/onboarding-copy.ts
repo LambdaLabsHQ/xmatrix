@@ -103,6 +103,10 @@ const en = {
   andMore: (first: string, more: number) => `${first} and ${more} more`,
   anAgent: "an agent",
   turnOnInstalled: "Turn on the installed agents so they can take work.",
+  reconnectMachine: "Reconnect this computer",
+  waitingForMachine: "Waiting for this computer to connect to your account. If it stays offline, check its connection in Machines.",
+  machineNotConnected: "This computer isn't connected to your account. Open Machines to check its connection, then try again.",
+  creationRestricted: "Only Space owners and admins can add agents here. Ask an admin to allow members to add agents.",
   serviceStopped: "The background service that launches agents on this machine is not running yet.",
   startIt: "Start it",
   /* The App could not start its background service, said as what it means
@@ -249,6 +253,10 @@ const zh: OnboardingCopy = {
   andMore: (first, more) => `${first} 等 ${more + 1} 个`,
   anAgent: "Agent",
   turnOnInstalled: "开启已安装的 Agent，它们就能接活。",
+  reconnectMachine: "重新连接这台电脑",
+  waitingForMachine: "正在等这台电脑连到你的账号。如果一直没连上，请在「Machines」中检查连接。",
+  machineNotConnected: "这台电脑还没连到你的账号。请在「Machines」中检查连接，然后重试。",
+  creationRestricted: "这个 Space 只允许所有者和管理员添加 Agent。请联系管理员开放成员添加权限。",
   serviceStopped: "这台电脑上负责启动 Agent 的后台服务还没运行。",
   startIt: "启动",
   daemonFailure: (stage) => stage === "cli_install"

@@ -1,5 +1,18 @@
 # Release Updates
 
+## Unreleased — Connect a new desktop account before adding its first agent
+
+Desktop and CLI now set up the signed-in owner's Machine even when the
+background service started earlier. An idle profile for an earlier owner
+can reconnect at sign-in. A profile with active Agent grants stays in place.
+Web waits for the matching account and Machine, offers reconnect, and
+distinguishes a missing connection from an admin-only Space policy.
+The Hub still checks every registration.
+
+Verify with the CLI runtime session tests and the desktop setup and installed
+harness Playwright suites. Release Web, CLI and Desktop together. Recovery is
+a CI-validated beta reverting these changes. No migration is required.
+
 ## Unreleased — Active goals stay visible in Collaborators
 
 On Web, an Agent's active goal appears first below its name in the desktop

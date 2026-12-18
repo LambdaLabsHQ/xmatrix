@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::config;
 use crate::error::{CliError, Result};
 
+pub const IDLE_OWNER_CHANGED: &str = "idle_profile_owner_changed";
 pub const SESSION_RELOAD_PATH: &str = "/auth/session/reload";
 pub const ENVIRONMENT_SWITCH_STOP_PATH: &str = "/auth/environment-switch/stop";
 pub const SESSION_RELOAD_CAPABILITY_HEADER: &str = "x-xmatrix-session-reload-capability";
@@ -34,6 +35,7 @@ struct SessionReloadResponse {
 
 #[derive(Deserialize)]
 struct ErrorResponse {
+    code: Option<String>,
     error: Option<String>,
 }
 
@@ -124,6 +126,11 @@ async fn reload_saved_session_from_broker_state(
     }
     if !(200..300).contains(&status) {
         let payload = serde_json::from_str::<ErrorResponse>(&body).ok();
+        if status == 409
+            && payload.as_ref().and_then(|p| p.code.as_deref()) == Some(IDLE_OWNER_CHANGED)
+        {
+            return Err(CliError::DaemonOwnerChanged);
+        }
         return Err(CliError::Auth(
             payload
                 .and_then(|value| value.error)
