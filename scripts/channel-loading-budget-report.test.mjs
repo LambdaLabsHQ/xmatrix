@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import {
@@ -11,6 +12,7 @@ import {
 test("startup, switch, session, and query-byte measurements inside every budget pass with zero failures", () => {
   const result = assessLoadingReport({
     startup: [
+      { cache: "cold", samples: 20, list_p95: 700, messages_p95: 1200, visible_p95: 1400, with_list: 20, with_messages: 20, with_visible: 20, missing_visible: 0 },
       {
         cache: "warm",
         samples: 24,
@@ -34,20 +36,23 @@ test("startup, switch, session, and query-byte measurements inside every budget 
     ],
     switches: [
       { cache: "hit", samples: 30, visible_p50: 18, visible_p95: 42, messages_p50: 0, messages_p95: 0, with_visible: 30, with_messages: 30 },
-      { cache: "preload", samples: 12, visible_p50: 95, visible_p95: 280, messages_p50: 60, messages_p95: 210, with_visible: 12, with_messages: 12 },
+      { cache: "preload", samples: 12, visible_p50: 30, visible_p95: 50, messages_p50: 10, messages_p95: 20, with_visible: 12, with_messages: 12 },
+      { cache: "miss", samples: 6, visible_p50: 23, visible_p95: 45, with_visible: 6 },
     ],
     operations: [
-      { operation: "message.batch-tails", sessions: 50, avg_ms: 190, over_1s: 1, round_trips: 1.0 },
-      { operation: "message.history", sessions: 120, avg_ms: 110, over_1s: 2, round_trips: 1.0 },
-      { operation: "channel-catalog.page", sessions: 40, avg_ms: 180, over_1s: 1, round_trips: 2.0 },
+      { operation: "page.open_bundle_edits_and_pages", samples: 50, sessions: 50, avg_ms: 125, over_1s: 1, round_trips: 3 },
+      { operation: "message.batch-tails", samples: 50, sessions: 50, avg_ms: 190, over_1s: 1, round_trips: 1.0 },
+      { operation: "message.history", samples: 120, sessions: 120, avg_ms: 110, over_1s: 2, round_trips: 1.0 },
+      { operation: "channel-catalog.page", samples: 40, sessions: 40, avg_ms: 180, over_1s: 1, round_trips: 2.0 },
     ],
     queryBytes: [
-      { operation: "message.batch-tails", queries: 50, avg_bytes: 420_000, p95_bytes: 760_000, max_bytes: 980_000 },
-      { operation: "message.history", queries: 120, avg_bytes: 140_000, p95_bytes: 410_000, max_bytes: 720_000 },
+      { operation: "message.batch-tails", samples: 50, queries: 50, avg_bytes: 420_000, p95_bytes: 760_000, max_bytes: 980_000 },
+      { operation: "message.history", samples: 120, queries: 120, avg_bytes: 140_000, p95_bytes: 410_000, max_bytes: 720_000 },
     ],
   });
   assert.deepEqual(result.failures, []);
   assert.deepEqual(result.insufficientSamples, []);
+  assert.match(formatLoadingBudgetReport(result), /Within budget\./u);
 });
 
 test("catches warm startup stalls, slow hit switches, unrecorded visible timeline, and oversized batch-tails payloads", () => {
@@ -62,18 +67,20 @@ test("catches warm startup stalls, slow hit switches, unrecorded visible timelin
         messages_p95: 11_490,
         visible_p50: 4_500,
         visible_p95: 12_000,
+        with_list: 10,
+        with_visible: 10,
         with_messages: 10,
         missing_visible: 4,
       },
     ],
     switches: [
-      { cache: "hit", samples: 15, visible_p50: 60, visible_p95: 240, with_visible: 15 },
+      { cache: "hit", samples: 15, visible_p50: 30, visible_p95: 240, with_visible: 15 },
     ],
     operations: [
-      { operation: "message.batch-tails", sessions: 20, avg_ms: 2_400, over_1s: 12, round_trips: 2.0 },
+      { operation: "message.batch-tails", samples: 20, sessions: 20, avg_ms: 2_400, over_1s: 12, round_trips: 2.0 },
     ],
     queryBytes: [
-      { operation: "message.batch-tails", queries: 20, avg_bytes: 2_400_000, p95_bytes: 3_215_584, max_bytes: 4_133_694 },
+      { operation: "message.batch-tails", samples: 20, queries: 20, avg_bytes: 2_400_000, p95_bytes: 3_215_584, max_bytes: 4_133_694 },
     ],
   });
   assert.equal(result.failures.length, 9);
@@ -97,15 +104,15 @@ test("skips noisy buckets below minSamples while explicitly recording INSUFFICIE
       { cache: "hit", samples: 3, visible_p95: 999, with_visible: 3 },
     ],
     operations: [
-      { operation: "message.batch-tails", sessions: 2, avg_ms: 5_820, over_1s: 2, round_trips: 2.0 },
+      { operation: "message.batch-tails", samples: 2, sessions: 2, avg_ms: 5_820, over_1s: 2, round_trips: 2.0 },
     ],
     queryBytes: [
-      { operation: "message.batch-tails", queries: 4, avg_bytes: 3_000_000, max_bytes: 4_000_000 },
+      { operation: "message.batch-tails", samples: 4, queries: 4, avg_bytes: 3_000_000, max_bytes: 4_000_000 },
     ],
   });
   assert.deepEqual(result.failures, []);
-  assert.equal(result.insufficientSamples.length, 4);
   const text = formatLoadingBudgetReport({ hours: 4, ...result });
+  assert.match(text, /INCONCLUSIVE/u);
   assert.match(text, /INSUFFICIENT SAMPLES/);
   assert.match(text, /warm startup has 2 sample\(s\)/);
   assert.match(text, /channel_switch_timing\(hit\) has 3 sample\(s\)/);
@@ -148,23 +155,47 @@ test("loadingBudgetReport queries Analytics Engine datasets for startup, switche
       });
     }
     if (sql.includes("blob1 = 'query'")) {
-      return Response.json({
-        data: [{ operation: "message.batch-tails", queries: 20, avg_bytes: 512_000, p95_bytes: 768_000, max_bytes: 900_000 }],
-      });
+      // Run the production grouping and predicates, adapting only the time
+      // expression and output format to SQLite. A checkout shares the same
+      // operation as its statement and would dominate the mean if included.
+      const db = new DatabaseSync(":memory:");
+      try {
+        db.exec(`CREATE TABLE xmatrix_relay_authority_observability (
+          timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'query', blob11 TEXT DEFAULT 'message.batch-tails',
+          blob3 TEXT, double5 INTEGER, double4 REAL, _sample_interval INTEGER
+        );
+        INSERT INTO xmatrix_relay_authority_observability (blob3, double5, double4, _sample_interval)
+          VALUES ('phase.pool_checkout', 0, 10, 50), ('message.sql', 3000000, 1, 1),
+            ('message.sql', 100000, 10, 2), ('message.sql', 100000, 10, 2),
+            ('message.sql', 100000, 1, 5), ('message.sql', 100000, 1, 5);
+        INSERT INTO xmatrix_relay_authority_observability (blob11, blob3, double5, double4, _sample_interval)
+          VALUES ('message.history', 'history.sql', 1024, 1, 1);`);
+        const query = sql.replace("NOW() - INTERVAL '24' HOUR", "0").replace(" FORMAT JSON", "");
+        return Response.json({ data: db.prepare(query).all() });
+      } finally {
+        db.close();
+      }
     }
     return Response.json({
-      data: [{ operation: "message.batch-tails", sessions: 20, avg_ms: 210, over_1s: 0, round_trips: 1.0 }],
+      data: [{ operation: "message.batch-tails", samples: 20, sessions: 20, avg_ms: 210, over_1s: 0, round_trips: 1.0 }],
     });
   };
   const report = await loadingBudgetReport({ account: "a".repeat(32), token: "t", hours: 24 }, fetchImpl);
   assert.equal(queries.length, 4);
+  const [batch, history] = report.queryBytes;
+  assert.equal(history.avg_bytes, 1024);
+  assert.equal(batch.samples, 5);
+  assert.equal(batch.queries, 51);
+  assert.equal(batch.avg_bytes, 8_000_000 / 51);
+  assert.equal(batch.p95_bytes, 100_000);
+  assert.equal(batch.max_bytes, 3_000_000);
   assert.equal(report.failures.length, 1);
   const text = formatLoadingBudgetReport(report);
   assert.match(text, /Channel loading performance baseline, last 24 h/);
   assert.match(text, /entry->list p50\/p95 ms/);
   assert.match(text, /32\/78 \| 70\/140/);
   assert.match(text, /switch cache \| samples \| visible p50\/p95 ms/);
-  assert.match(text, /query op \| queries \| avg KiB \| p95 KiB \| peak KiB/);
+  assert.match(text, /query op \| samples \/ estimated queries \| avg KiB \| p95 KiB \| peak KiB/);
   assert.match(text, /OVER BUDGET:\n- warm startup list p95 is 1400 ms/);
 });
 
@@ -219,4 +250,36 @@ test("loadingBudgetReport surfaces Analytics Engine error details on non-2xx res
     () => loadingBudgetReport({ account: "a".repeat(32), token: "t", hours: 24 }, fetchImpl),
     /Analytics Engine answered 422: type mismatch in if\(double8 >= 0, double8, NULL\)/u,
   );
+});
+
+test("no data and partially missing metrics never produce an all-clear", () => {
+  const empty = assessLoadingReport({ startup: [], operations: [] });
+  const text = formatLoadingBudgetReport(empty);
+  assert.match(text, /channel_switch_timing\(hit\) has 0 sample/u);
+  assert.match(text, /message\.history query-bytes.*0/u);
+  assert.doesNotMatch(text, /Within budget/u);
+  const report = assessLoadingReport({
+    startup: [{ cache: "warm", samples: 25, with_visible: 1, visible_p95: 12000 }],
+    switches: [{ cache: "hit", samples: 30, with_visible: 30, visible_p50: null, visible_p95: 25 }],
+    operations: [{ operation: "message.history", sessions: 50, samples: 2, avg_ms: 2000 }],
+    queryBytes: [{ operation: "message.batch-tails", queries: 100, samples: 1, avg_bytes: 3000000 }],
+  });
+  assert.deepEqual(report.failures, []);
+  assert.match(report.insufficientSamples.join("\n"), /warm startup visible.*1 sample/u);
+  assert.match(report.insufficientSamples.join("\n"), /hit.*p50/u);
+});
+
+test("enforces the full switch target independently for warm, in-flight, and uncached opens", () => {
+  const report = assessLoadingReport({
+    startup: [], operations: [],
+    switches: [
+      { cache: "hit", samples: 30, with_visible: 30, visible_p50: 31, visible_p95: 49 },
+      { cache: "preload", samples: 30, with_visible: 30, visible_p50: 29, visible_p95: 51 },
+      { cache: "miss", samples: 30, with_visible: 30, visible_p50: 3000, visible_p95: 5000 },
+    ],
+  });
+  assert.equal(report.failures.length, 4);
+  assert.match(report.failures[0], /hit.*p50.*31 ms.*30 ms/u);
+  assert.match(report.failures[1], /preload.*p95.*51 ms.*50 ms/u);
+  assert.match(report.failures[3], /miss.*p95.*5000 ms/u);
 });
