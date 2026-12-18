@@ -17,7 +17,7 @@ import { SearchGlyph } from "@/components/ui/search-glyph";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { isImeKeyDown } from "@/lib/ime-keydown";
 import { cn } from "@/lib/utils";
-import { searchPanelPlacement, visibleSearchAnchor } from "@/components/dashboard/workspace-search-panel";
+import { documentFindPlacement } from "@/components/dashboard/workspace-search-panel";
 import { DOCUMENT_MOUNT_SELECTOR } from "../document/document-prose-dom";
 import { pageFindFirstFrom, pageFindMatches, pageFindStep } from "./page-find-model";
 
@@ -172,16 +172,12 @@ export function PageFind({ scope }: { scope: RefObject<HTMLElement | null> }) {
       setPlacement(null);
       return undefined;
     }
-    document.body.dataset.pageFindOpen = "1";
     const place = () => {
-      const at = searchPanelPlacement(visibleSearchAnchor(), { width: window.innerWidth, height: window.innerHeight });
-      const width = Math.min(WIDTH, at.width);
-      setPlacement({ top: at.top, right: at.right, width, row: at.row, column: at.column });
+      setPlacement(documentFindPlacement({ width: window.innerWidth, height: window.innerHeight }, WIDTH));
     };
     place();
     window.addEventListener("resize", place);
     return () => {
-      delete document.body.dataset.pageFindOpen;
       window.removeEventListener("resize", place);
     };
   }, [open]);
