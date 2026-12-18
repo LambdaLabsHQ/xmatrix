@@ -2829,7 +2829,7 @@ export class PostgresSpaceControlRepository {
       const role = await requireSpacePrincipal(transaction, "channel_list", spaceId, input.principal.kind,
         principalId);
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_list_v13",
+        name: "channel_list_v14",
         text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.public_id, c.public_slug, c.published_at,
             c.metadata_json, c.version, c.created_at, c.updated_at,
             $3::text AS creator_role, s.owner_user_id AS created_by_fallback,
@@ -2852,7 +2852,7 @@ export class PostgresSpaceControlRepository {
           FROM data.channels c JOIN data.spaces s ON s.space_id = c.space_id
           LEFT JOIN LATERAL (
             SELECT message.timeline_sequence, message.sent_at FROM data.messages message
-            WHERE message.space_id = c.space_id AND message.channel_id = c.channel_id
+            WHERE message.space_id = $1 AND message.channel_id = c.channel_id
               AND message.container_kind = 'channel'
               AND message.deleted_at IS NULL
             ORDER BY message.timeline_sequence DESC LIMIT 1

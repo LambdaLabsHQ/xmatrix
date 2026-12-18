@@ -2444,12 +2444,12 @@ export class PostgresPageRepository {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const rows = await tx.query<QueryResultRow & { message_id: string; timeline_sequence: string | number }>({
-        name: "page_revision_moment_v1",
+        name: "page_revision_moment_v2",
         text: `SELECT m.message_id, m.timeline_sequence
           FROM data.page_revisions r
           JOIN data.channels c ON c.space_id=r.space_id AND c.channel_id=$4
           CROSS JOIN LATERAL (SELECT message_id, timeline_sequence FROM data.messages m
-            WHERE m.space_id=c.space_id AND m.channel_id=c.channel_id AND m.deleted_at IS NULL AND m.sent_at <= r.created_at
+            WHERE m.space_id=$1 AND m.channel_id=$4 AND m.deleted_at IS NULL AND m.sent_at <= r.created_at
             ORDER BY m.timeline_sequence DESC LIMIT 1) m
           WHERE r.space_id=$1 AND r.page_id=$2 AND r.revision=$3 AND $4 = ANY(r.conversation_ids)
             AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
