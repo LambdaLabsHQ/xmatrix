@@ -130,7 +130,7 @@ fn replying_to_an_edited_child_uses_its_position_in_the_document() {
 }
 
 #[test]
-fn inline_comment_turns_avoid_trapping_default_reply_anchor_inside_comment_thread() {
+fn inline_comment_turns_keep_default_reply_anchor_inside_comment_thread() {
     let mut comment_root = test_channel_message(
         "c11",
         "chan-comment",
@@ -141,16 +141,28 @@ fn inline_comment_turns_avoid_trapping_default_reply_anchor_inside_comment_threa
         inbound_channel_message_from_event(channel_live_event(comment_root, None, None)).unwrap();
     assert_eq!(
         root_msg.reply_anchor(),
-        Some(crate::runtime_live_output::ReplyAnchor::Append)
+        Some(crate::runtime_live_output::ReplyAnchor::After("c11"))
     );
     let fallback_prompt = inbound_channel_batch_prompt(&[root_msg], &test_agent_record());
+    assert!(
+        fallback_prompt.contains("ALWAYS reply inside the original comment thread"),
+        "{fallback_prompt}"
+    );
+    assert!(
+        fallback_prompt.contains("⟦doc comment reply:c11⟧"),
+        "{fallback_prompt}"
+    );
+    assert!(
+        fallback_prompt.contains("[label](#doc:b10)"),
+        "{fallback_prompt}"
+    );
     assert!(fallback_prompt.contains("⟦doc patch:b10⟧"), "{fallback_prompt}");
     assert!(
         fallback_prompt.contains("⟦doc comment resolve:c11⟧"),
         "{fallback_prompt}"
     );
     assert!(
-        !fallback_prompt.contains("For new material here use ⟦doc after:c11⟧"),
+        !fallback_prompt.contains("Do NOT blindly reply"),
         "{fallback_prompt}"
     );
 
@@ -166,7 +178,7 @@ fn inline_comment_turns_avoid_trapping_default_reply_anchor_inside_comment_threa
     );
     assert_eq!(
         reply_msg.reply_anchor(),
-        Some(crate::runtime_live_output::ReplyAnchor::Append)
+        Some(crate::runtime_live_output::ReplyAnchor::After("r13"))
     );
 }
 

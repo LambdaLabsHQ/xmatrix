@@ -89,15 +89,13 @@ enum DraftPlacement {
 pub(crate) enum ReplyAnchor<'a> {
     After(&'a str),
     Under(&'a str),
-    Append,
 }
 
 impl<'a> ReplyAnchor<'a> {
-    pub(crate) fn marker(self) -> Option<(&'static str, &'a str)> {
+    pub(crate) fn marker(self) -> (&'static str, &'a str) {
         match self {
-            Self::After(id) => Some(("after", id)),
-            Self::Under(id) => Some(("under", id)),
-            Self::Append => None,
+            Self::After(id) => ("after", id),
+            Self::Under(id) => ("under", id),
         }
     }
 }
@@ -2288,7 +2286,6 @@ pub(crate) fn set_default_reply_anchor(channel_id: Option<&str>, anchor: Option<
     let placement = anchor.map(|anchor| match anchor {
         ReplyAnchor::After(id) => DraftPlacement::After(id.to_owned()),
         ReplyAnchor::Under(id) => DraftPlacement::Under(id.to_owned()),
-        ReplyAnchor::Append => DraftPlacement::Append,
     });
     update_channel_slot(
         &DEFAULT_REPLY_PLACEMENTS,

@@ -128,12 +128,10 @@ impl InboundChannelMessage {
         if id.is_empty() {
             return None;
         }
-        if self.is_inline_comment_turn() {
-            // Never trap first `edit:self` inside an inline comment thread via `after:<id>`.
-            return Some(ReplyAnchor::Append);
-        }
-        if self.parent_message_id.is_some() {
-            // `under` on a child appends to its parent's entire group.
+        if self.is_inline_comment_turn() || self.parent_message_id.is_some() {
+            // `under` on a child appends to its parent's entire group; for inline
+            // comments, `after:<id>` keeps a default `edit:self` inside the thread
+            // instead of dumping it at the Channel tail.
             Some(ReplyAnchor::After(id))
         } else {
             Some(ReplyAnchor::Under(id))
@@ -213,10 +211,11 @@ impl InboundChannelMessage {
         {
             if let Some(target_id) = parse_inline_comment_target(&self.body) {
                 text.push_str(&format!(
-                    "\n\n[xMatrix document placement] This message is inline comment {} on block {target_id}. Do NOT blindly reply inside the comment thread or default to `after:{}`. Judge where your response belongs and whether to crystallize/resolve it: write substantive answers/examples/revisions into the main body (`⟦doc patch:{target_id}⟧` / `⟦doc edit:{target_id}⟧`, `⟦doc under:{target_id}⟧`, or `⟦doc append⟧`) and mark `⟦doc comment resolve:{}⟧` when fulfilled; use `⟦doc comment reply:{}⟧` only for side-thread discussion. Check `xmatrix channel history {} --order position` if uncertain.",
-                    self.message_id, self.message_id, self.message_id, self.message_id, self.channel_id
+                    "\n\n[xMatrix document placement] This message is inline comment {} on block {target_id}. ALWAYS reply inside the original comment thread using `⟦doc comment reply:{}⟧`, even when you also edit the main body or resolve it. Only update the main body when needed, and only at the relevant anchored spot (`⟦doc patch:{target_id}⟧` / `⟦doc edit:{target_id}⟧` or `⟦doc under:{target_id}⟧` — never `⟦doc append⟧` to unrelated body). If you changed the body, include a link to the changed location (`[label](#doc:{target_id})`, `#section:<slug>`, or `page:<id>#<section>`) in your comment reply; mark `⟦doc comment resolve:{}⟧` after replying when fulfilled. Check `xmatrix channel history {} --order position` if uncertain.",
+                    self.message_id, self.message_id, self.message_id, self.channel_id
                 ));
-            } else if let Some((placement, source)) = anchor.marker() {
+            } else {
+                let (placement, source) = anchor.marker();
                 text.push_str(&format!(
                     "\n\n[xMatrix document placement] Check current passages with xmatrix channel history {} --order position. Update affected passages in place when an earlier block changed. For new material here use ⟦doc {placement}:{source}⟧ (or append at the tail if newer turns already follow it); do not back-patch above newer turns.",
                     self.channel_id
