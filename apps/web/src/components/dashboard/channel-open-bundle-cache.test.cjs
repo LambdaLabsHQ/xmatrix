@@ -610,3 +610,55 @@ test("applyChannelOpenBundleToCaches guards all channel-scoped sidecars monotoni
   assert.equal(readBundledAgentLaunches(queryClient, "user-1", "ch-1", ["m6"])?.launches[0]?.launchId, "l-v6");
   queryClient.clear();
 });
+
+test("hydrateMissingWindowLayoutDeps does not block opening reads on private connector results while prepends still wait", async (t) => {
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  globalThis.window = { location: { origin: "http://127.0.0.1:3001" }, dispatchEvent: () => true };
+  let fetchCount = 0;
+  let pending = Promise.withResolvers();
+  globalThis.fetch = async () => {
+    fetchCount += 1;
+    return pending.promise;
+  };
+  t.after(() => {
+    pending.resolve(new Response(JSON.stringify({ detail: "ok" }), { status: 200 }));
+    globalThis.fetch = prevFetch;
+    globalThis.window = prevWindow;
+  });
+
+  const queryClient = new QueryClient();
+  const messages = [{
+    channelId: "ch-mail",
+    messageId: "m-priv-1",
+    sequence: 1,
+    from: { kind: "app" },
+    body: "Masked",
+    metadata: { xmatrixPrivateConnectorResultOwner: "user-1" },
+  }];
+  const input = { queryClient, userId: "user-1", spaceId: "sp-1", channelId: "ch-mail", token: "tok", messages };
+
+  // Opening read resolves immediately while the private result fetch is still pending.
+  await hydrateMissingWindowLayoutDeps(input);
+  assert.equal(fetchCount, 1);
+
+  pending.resolve(new Response(JSON.stringify({ detail: "decrypted-1" }), { status: 200 }));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Prepend read awaits a pending uncached private result before returning.
+  pending = Promise.withResolvers();
+  const prependMessages = [{
+    ...messages[0],
+    messageId: "m-priv-2",
+  }];
+  let prependDone = false;
+  const prependPromise = hydrateMissingWindowLayoutDeps({ ...input, messages: prependMessages, prepending: true })
+    .then(() => { prependDone = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(prependDone, false);
+  pending.resolve(new Response(JSON.stringify({ detail: "decrypted-2" }), { status: 200 }));
+  await prependPromise;
+  assert.equal(prependDone, true);
+  assert.equal(fetchCount, 2);
+  queryClient.clear();
+});
