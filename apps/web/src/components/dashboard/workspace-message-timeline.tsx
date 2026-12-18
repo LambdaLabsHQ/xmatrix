@@ -26,6 +26,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ErrorSlip } from "@/components/ui/error-notice";
+import { LiveChannelVoiceBlock } from "@/components/voice/voice-transcript-block";
 import { Virtuoso, type Components as VirtuosoComponents, type ListItem, type VirtuosoHandle } from "react-virtuoso";
 import {
   channelPresenceInstances,
@@ -4559,6 +4560,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         );
       })}
       {tailAttentionElement}
+      <LiveChannelVoiceBlock channelId={channel?.id ?? null} compactLayout={compactLayout} inPageMargin={inPageMargin} />
       {showUnjoinedTailNotice && (
         <div
           className={cn(
@@ -4571,7 +4573,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         </div>
       )}
     </>
-  ), [editorReplies, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, showUnjoinedTailNotice]);
+  ), [editorReplies, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, channel?.id, showUnjoinedTailNotice]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingIncludesHeader
@@ -4742,6 +4744,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     )}
                     <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
                     {tailAttentionElement}
+      <LiveChannelVoiceBlock channelId={channel?.id ?? null} compactLayout={compactLayout} inPageMargin={inPageMargin} />
                     {tailTriggerElement}
                     {showUnjoinedTailNotice && (
                       <div

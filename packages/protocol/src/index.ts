@@ -44,6 +44,7 @@ export * from "./channel-document-address.js";
 export * from "./comment-anchor-reanchor.js";
 export * from "./superseded-block.js";
 export * from "./block-fold.js";
+export * from "./voice-block.js";
 export * from "./fresh-ink-read-state.js";
 export * from "./collaborator-declaration.js";
 export * from "./channel-activity.js";

@@ -12,6 +12,8 @@ const {
   formatAgentReplyForSpeech,
   formatVoiceChannelTaskBody,
   formatVoiceTranscriptBlock,
+  selectChannelActiveAgentSummon,
+  selectChannelVoiceAgentSummon,
   selectVoiceBackingAgentSummon,
 } = require("./voice-session-channel.ts");
 
@@ -443,6 +445,145 @@ test("superseding a task while its final is loading cannot announce it or stop t
     assert.equal(replies.length, 1);
     await bridge.delegateTask("再查一项");
     assert.equal(replies[0].signal.aborted, true, "cancel speech still waiting for a quiet gap");
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("channel voice mode anchors strictly to the originating channel (including restricted), seals & folds on external AI writes, and syncs doc updates", async () => {
+  let clock = 1_700_000_000_000;
+  const activeBlocks = [];
+  const docUpdates = [];
+  const { bridge, createdCalls, posted, patched } = createBridgeHarness({
+    mode: "channel",
+    callId: "call-ch-1",
+    anchoredChannel: { id: "ch-priv-1", name: "login-refactor", isRestricted: true },
+    canWriteToOpenChannel: () => false,
+    now: () => clock,
+    getActiveSurface: () => ({ kind: "channel", id: "ch-priv-1", title: "login-refactor", isRestricted: true }),
+    getChannelActiveAgentSummon: () => "@antigravity:1",
+    onActiveVoiceBlockChange: (id) => activeBlocks.push(id),
+    onChannelDocumentUpdate: (msg) => docUpdates.push(msg),
+  });
+
+  try {
+    // Opening greeting buffers without persisting an empty block.
+    await bridge.recordTranscript("assistant", "已接通，想先聊哪部分？");
+    assert.equal(createdCalls.length, 0);
+    assert.equal(posted.length, 0);
+
+    // First user turn persists Voice Block #1 directly inside ch-priv-1 (never creates a new channel).
+    await bridge.recordTranscript("user", "我们先看登录重构方案");
+    assert.equal(createdCalls.length, 0, "channel mode must never create a standalone voice channel");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].channelId, "ch-priv-1");
+    assert.equal(posted[0].launch, false);
+    assert.equal(posted[0].metadata.voiceBlock.callId, "call-ch-1");
+    assert.equal(posted[0].metadata.voiceBlock.mode, "channel");
+    assert.equal(posted[0].metadata.voiceBlock.segmentIndex, 1);
+    assert.equal(activeBlocks.at(-1), "msg-1");
+
+    // Another AI writes a document block into the anchored channel -> synced silently & triggers causal split.
+    clock += 10_000;
+    bridge.handleLiveEvent({
+      kind: "channel_message",
+      change: "created",
+      spaceId: "sp-1",
+      channelId: "ch-priv-1",
+      channelName: "login-refactor",
+      isOwnMessage: false,
+      at: clock,
+      message: {
+        id: "ai-doc-1",
+        author: "antigravity",
+        agentName: "antigravity",
+        instanceId: "ch-priv-1:1",
+        kind: "agent",
+        body: "这是初版登录重构方案，token 有效期 15 分钟。",
+      },
+    });
+    assert.equal(docUpdates.length, 1);
+    assert.equal(docUpdates[0].id, "ai-doc-1");
+
+    // Next spoken turn seals & folds msg-1 at its causal position and creates continuation Voice Block #2 below ai-doc-1.
+    clock += 5_000;
+    await bridge.recordTranscript("user", "把 token 刷新逻辑改成静默续期");
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].messageId, "msg-1");
+    assert.equal(patched[0].fold.defaultCollapsed, true);
+    assert.equal(patched[0].fold.kind, "voice");
+    assert.match(patched[0].fold.summary, /我们先看登录重构方案/u);
+
+    assert.equal(posted.length, 2);
+    assert.equal(posted[1].channelId, "ch-priv-1");
+    assert.equal(posted[1].metadata.voiceBlock.callId, "call-ch-1");
+    assert.equal(posted[1].metadata.voiceBlock.segmentIndex, 2);
+    assert.match(posted[1].body, /把 token 刷新逻辑改成静默续期/u);
+    assert.doesNotMatch(posted[1].body, /我们先看登录重构方案/u);
+    assert.equal(activeBlocks.at(-1), "msg-2");
+
+    // Delegating a task in channel mode routes to the channel's active Agent (@antigravity:1) inside ch-priv-1.
+    const delegated = await bridge.delegateTask("把上面方案里的刷新逻辑改成静默续期");
+    assert.equal(delegated.dispatched, true);
+    assert.equal(posted.length, 3);
+    assert.equal(posted[2].channelId, "ch-priv-1");
+    assert.equal(posted[2].launch, true);
+    assert.match(posted[2].body, /^@antigravity:1/u);
+    assert.match(posted[2].body, /Anchored Channel #login-refactor/u);
+
+    // Hangup seals & folds the active voice block cleanly.
+    clock += 20_000;
+    await bridge.sealActiveTranscriptBlock();
+    assert.equal(patched.length, 2);
+    assert.equal(patched[1].messageId, "msg-2");
+    assert.equal(patched[1].fold.defaultCollapsed, true);
+    assert.equal(patched[1].fold.kind, "voice");
+    assert.match(patched[1].fold.summary, /^Part 2 · 把 token 刷新逻辑改成静默续期/u);
+    assert.equal(activeBlocks.at(-1), null);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("channel voice explicit anchor places continuation under target block and routes explicit @mentions untouched", async () => {
+  let clock = 1_700_000_100_000;
+  const { bridge, posted, patched } = createBridgeHarness({
+    mode: "channel",
+    anchoredChannel: { id: "ch-open-1", name: "architecture", isRestricted: false },
+    now: () => clock,
+    getChannelActiveAgentSummon: () => "@antigravity:1",
+  });
+
+  try {
+    await bridge.recordTranscript("user", "先过一遍整体结构");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].underMessageId, undefined);
+
+    // Explicit anchor under a specific historical block seals #1 and places #2 under that block.
+    clock += 5_000;
+    bridge.setAnchorMessageId("doc-block-7");
+    await bridge.recordTranscript("user", "这段缓存失效策略有问题");
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].fold.kind, "voice");
+    assert.equal(posted.length, 2);
+    assert.equal(posted[1].underMessageId, "doc-block-7");
+    assert.equal(posted[1].metadata.voiceBlock.anchorMessageId, "doc-block-7");
+
+    // Explicit @mention in task is not overridden by channelActiveAgentSummon.
+    assert.equal(
+      selectChannelVoiceAgentSummon({
+        task: "让 @codex 来写压测脚本",
+        channelActiveAgentSummon: "@antigravity:1",
+      }),
+      null,
+    );
+    assert.equal(
+      selectChannelActiveAgentSummon([
+        { id: "m1", author: "Daniel", kind: "user", body: "hi" },
+        { id: "m2", author: "codex", agentName: "codex", instanceId: "ch-open-1:2", kind: "agent", body: "done" },
+      ]),
+      "@codex:2",
+    );
   } finally {
     bridge.dispose();
   }
