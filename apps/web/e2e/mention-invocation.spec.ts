@@ -1560,45 +1560,34 @@ for (const trailingSpace of [false, true]) test(`local human cursor tracks inlin
     };
   });
 
-  await expect.poll(async () => (await measure()).barLeft).toBeGreaterThanOrEqual((await measure()).chipRight - 2);
-  const atStarting = await measure();
-  expect(atStarting.barLeft).toBeGreaterThanOrEqual(atStarting.chipRight - 2);
-  expect(atStarting.barLeft).toBeLessThanOrEqual(atStarting.chipRight + 14);
-  expect(atStarting.flagVisible).toBe(true);
-  expect(atStarting.flagLeft).toBeGreaterThan(atStarting.barLeft);
+  const waitForEdgeAt = async (stageText: string) => {
+    await expect(chip).toContainText(stageText);
+    await expect.poll(async () => {
+      const m = await measure();
+      return m.barLeft >= m.chipRight - 2 && m.barLeft <= m.chipRight + 14 && m.flagVisible && m.flagLeft > m.barLeft;
+    }).toBe(true);
+    return measure();
+  };
 
-  const pattern = "**/api/xmatrix/channels/channel-general/agent-launches/query";
-  const started = {
+  const atStarting = await waitForEdgeAt("Starting");
+  const queryPattern = "**/api/xmatrix/channels/channel-general/agent-launches/query";
+  const startedLaunch = {
     ...boundAntigravityLaunch("launch:cursor-track", committedId, nowIso),
     sourceMention: "@antigravity",
     routingDecision: { source: "jev", machine: { id: "m-idle", name: "build-idle" }, rows: [] },
   };
-  await fixtureJson(page, "connecting-cursor", pattern, {
-    launches: [{ ...started, firstReplyAt: undefined, activity: codex.activity }],
-  });
-  await push();
-  await expect(chip).toContainText("Connecting");
-  await expect.poll(async () => {
-    const m = await measure();
-    return m.barLeft >= m.chipRight - 2 && m.barLeft <= m.chipRight + 14;
-  }).toBe(true);
-  const atConnecting = await measure();
+  const pushStage = async (ruleId: string, record: typeof startedLaunch, stageText: string) => {
+    await fixtureJson(page, ruleId, queryPattern, { launches: [record] });
+    await push();
+    return waitForEdgeAt(stageText);
+  };
+
+  const atConnecting = await pushStage("connecting-cursor", { ...startedLaunch, firstReplyAt: undefined, activity: codex.activity }, "Connecting");
   expect(atConnecting.chipRight).toBeGreaterThan(atStarting.chipRight + 15);
   expect(atConnecting.barLeft).toBeGreaterThan(atStarting.barLeft + 15);
-  expect(atConnecting.flagVisible).toBe(true);
-  expect(atConnecting.flagLeft).toBeGreaterThan(atConnecting.barLeft);
 
-  await fixtureJson(page, "started-cursor", pattern, { launches: [started] });
-  await push();
-  await expect(chip).toContainText("Started");
-  await expect.poll(async () => {
-    const m = await measure();
-    return m.barLeft >= m.chipRight - 2 && m.barLeft <= m.chipRight + 14;
-  }).toBe(true);
-  const atStarted = await measure();
+  const atStarted = await pushStage("started-cursor", startedLaunch, "Started");
   expect(atStarted.barLeft).toBeLessThan(atConnecting.barLeft - 10);
-  expect(atStarted.flagVisible).toBe(true);
-  expect(atStarted.flagLeft).toBeGreaterThan(atStarted.barLeft);
 
   // Continuing to type after the chip advances the cursor cleanly from the chip's right edge.
   await page.keyboard.type(trailingSpace ? "ok" : " ok");
