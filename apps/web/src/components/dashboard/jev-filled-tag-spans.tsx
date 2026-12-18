@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { consumeJevFillArrival, formatDecisionTag, jevFillShouldArrive, noteJevReading, type JevFilledTag } from "./jev-filled-tags";
-import { SUMMON_CONDITION_CLASS } from "./mention-chip-face";
+import { SUMMON_CONDITION_CLASS, SUMMON_CONDITION_KEY_CLASS } from "./mention-chip-face";
 
 /** Time between two parameters entering the mention. */
 const JEV_FILL_BEAT_MS = 260;
@@ -52,12 +52,19 @@ export function JevFilledTagSpans({ tags, fillKey }: { tags: readonly JevFilledT
       parts.push(<span key={`filled-${source}-${index}`} className="sr-only">{source === "routing" ? " Routing filled" : " xMatrix filled"}</span>);
       announced = source;
     }
+    const formatted = formatDecisionTag(tag.field, tag.value);
+    const colon = formatted.indexOf(":");
     parts.push(<Fragment key={`filled-gap-${tag.field}`}>{" "}</Fragment>);
     parts.push(<span key={`filled-${tag.field}`} className={SUMMON_CONDITION_CLASS}
       data-jev={source === "jev" ? "true" : undefined}
       data-routing={source === "routing" ? "true" : undefined}
       data-jev-arriving={arriving ? "true" : undefined}>
-      {formatDecisionTag(tag.field, tag.value)}
+      {colon >= 0 ? (
+        <>
+          <span className={SUMMON_CONDITION_KEY_CLASS}>{formatted.slice(0, colon + 1)}</span>
+          {formatted.slice(colon + 1)}
+        </>
+      ) : formatted}
     </span>);
   }
   return <>{parts}</>;

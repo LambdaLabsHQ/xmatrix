@@ -47,7 +47,7 @@ export const INVOCATION_CODE_CLASS =
   "app-invocation-code mt-1.5 mb-0 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]";
 
 const TONE_VARS_CLASS =
-  "[--invocation-color:var(--primary)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.6_0.12_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)]";
+  "[--invocation-color:var(--primary)] data-[tone=active]:[--invocation-color:oklch(0.46_0.11_245)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.44_0.11_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)]";
 
 const ACTION_PILL_CLASS =
   "inline-flex h-7 items-center gap-1 rounded-[7px] bg-foreground/[0.05] px-2 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring";

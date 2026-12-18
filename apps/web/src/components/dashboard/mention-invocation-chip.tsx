@@ -351,6 +351,7 @@ export function MentionContinuationChip({
 export function MentionInvocationChip({
   label,
   labelContent,
+  avatarInLabel,
   announcement,
   launch,
   shared,
@@ -363,6 +364,8 @@ export function MentionInvocationChip({
   label: string;
   /** The address drawn with its own parts marked up; `label` still carries the plain text. */
   labelContent?: ReactNode;
+  /** True when `labelContent` already glues the leading avatar to its opening token so narrow lines never orphan the icon. */
+  avatarInLabel?: boolean;
   /** Parameters Jev filled, spoken with the address. The stored message is unchanged. */
   announcement?: string;
   launch: SerializedAgentLaunch;
@@ -393,6 +396,7 @@ export function MentionInvocationChip({
       channelId={launch.channelId}
       label={label}
       labelContent={labelContent}
+      avatarInLabel={avatarInLabel}
       announcement={announcement}
       name={launch.targetName || label}
       instanceOrdinal={boundOrdinal !== undefined ? String(boundOrdinal) : undefined}
@@ -417,11 +421,13 @@ export function MentionInvocationRejectionChip({
   rejection,
   unavailable,
   labelContent,
+  avatarInLabel,
   announcement,
 }: {
   rejection: SerializedAgentInvocationRejection;
   unavailable?: boolean;
   labelContent?: ReactNode;
+  avatarInLabel?: boolean;
   announcement?: string;
 }) {
   const decision = parsePresentedRoutingDecision(rejection.routingDecision);
@@ -446,6 +452,7 @@ export function MentionInvocationRejectionChip({
       label={rejection.sourceMention.replace(/^[@＠]/u, "")}
       name={rejection.targetRef}
       labelContent={labelContent}
+      avatarInLabel={avatarInLabel}
       announcement={announcement}
       sourceAddress={rejection.sourceMention}
       face={addressedAgentFace({
@@ -1049,11 +1056,13 @@ export function MentionLaunchHintChip({
  *  parameters that arrive afterwards highlight once inside the same mention. */
 export function MentionSummonPending({
   labelContent,
+  avatarInLabel,
   face,
   starting,
   fillKey,
 }: {
   labelContent: ReactNode;
+  avatarInLabel?: boolean;
   face?: FaceOf;
   starting: boolean;
   fillKey?: string;
@@ -1063,15 +1072,15 @@ export function MentionSummonPending({
   }, [starting, fillKey]);
   return (
     <span
-      className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]!`}
+      className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]! data-[reading=true]:[--invocation-ink:oklch(0.45_0.14_285)]!`}
       data-reading={starting ? "true" : undefined}
     >
-      {face && <MentionChipAvatar of={face} />}
+      {face && !avatarInLabel && <MentionChipAvatar of={face} />}
       <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
       {starting && (
         <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
-          <span aria-hidden="true">·</span>
-          <span className="app-intent-reading-label text-[var(--invocation-color)]">Starting</span>
+          <span aria-hidden="true" className="opacity-40">·</span>
+          <span className="app-intent-reading-label text-[var(--invocation-ink,var(--invocation-color))]">Starting</span>
         </span>
       )}
     </span>
@@ -1190,18 +1199,18 @@ function InlineDeclarationControls() {
       <span
         contentEditable={false}
         data-testid="live-block-chip-delete-confirm"
-        className="app-mention-delete-confirm absolute left-0 top-full z-30 pt-1 select-none"
+        className="app-mention-delete-confirm absolute left-0 top-full z-30 pt-1.5 select-none"
         onMouseDown={(event) => event.preventDefault()}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
       >
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-background/95 px-2 py-1 text-[11.5px] font-medium leading-tight text-destructive shadow-sm ring-1 ring-destructive/30 backdrop-blur-xs">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[color-mix(in_oklch,var(--destructive)_10%,var(--app-panel-paper,var(--background)))] px-2.5 py-1 text-[11.5px] font-medium leading-tight text-destructive shadow-[0_2px_10px_color-mix(in_oklab,var(--foreground)_10%,transparent)]">
           <span>{promptText}</span>
           <button
             type="button"
             data-testid="live-block-chip-delete-confirm-btn"
             onClick={actions.onConfirmDelete}
-            className="cursor-pointer rounded bg-destructive px-1.5 py-0.5 text-[11px] font-semibold text-destructive-foreground transition-opacity hover:opacity-90"
+            className="cursor-pointer rounded-[5px] bg-destructive px-2 py-0.5 text-[11px] font-semibold text-destructive-foreground transition-opacity hover:opacity-90"
           >
             {locale === "zh" ? "确认" : "Confirm"}
           </button>
@@ -1209,7 +1218,7 @@ function InlineDeclarationControls() {
             type="button"
             data-testid="live-block-chip-delete-cancel-btn"
             onClick={actions.onCancelDelete}
-            className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+            className="cursor-pointer rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
           >
             {locale === "zh" ? "取消" : "Cancel"}
           </button>
@@ -1221,19 +1230,19 @@ function InlineDeclarationControls() {
   return (
     <span
       contentEditable={false}
-      className="app-mention-inline-actions pointer-events-none absolute right-0 bottom-full z-30 pb-[3px] opacity-0 transition-opacity duration-150 group-hover/inv:pointer-events-auto group-hover/inv:opacity-100 group-focus-within/inv:pointer-events-auto group-focus-within/inv:opacity-100 select-none"
+      className="app-mention-inline-actions pointer-events-none absolute right-0 bottom-full z-30 pb-[4px] opacity-0 transition-opacity duration-150 group-hover/inv:pointer-events-auto group-hover/inv:opacity-100 group-focus-within/inv:pointer-events-auto group-focus-within/inv:opacity-100 select-none"
       onMouseDown={(event) => event.preventDefault()}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
-      <span className="inline-flex items-center gap-0.5 rounded-full bg-background/95 px-1 py-0.5 shadow-xs ring-1 ring-border/70 backdrop-blur-xs">
+      <span className="inline-flex items-center gap-0.5 rounded-[7px] bg-[var(--app-panel-paper,var(--background))] px-1 py-0.5 shadow-[0_2px_8px_color-mix(in_oklab,var(--foreground)_10%,transparent),inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_8%,transparent)]">
         <button
           type="button"
           data-testid="live-block-chip-edit"
           title={locale === "zh" ? "编辑声明" : "Edit declaration"}
           aria-label={locale === "zh" ? `编辑 ${actions.targetLabel}` : `Edit ${actions.targetLabel}`}
           onClick={actions.onEdit}
-          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <Pencil className="size-3" aria-hidden="true" />
         </button>
@@ -1259,7 +1268,7 @@ function InlineDeclarationControls() {
                 : `Remove ${actions.targetLabel}`
           }
           onClick={actions.onArmDelete}
-          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring"
         >
           <X className="size-3.5" aria-hidden="true" />
         </button>
@@ -1271,6 +1280,7 @@ function InlineDeclarationControls() {
 export function InvocationChip({
   label,
   labelContent,
+  avatarInLabel,
   announcement,
   name,
   instanceOrdinal,
@@ -1308,6 +1318,7 @@ export function InvocationChip({
   channelId?: string;
   label: string;
   labelContent?: ReactNode;
+  avatarInLabel?: boolean;
   announcement?: string;
   name: string;
   instanceOrdinal?: string;
@@ -1424,26 +1435,49 @@ export function InvocationChip({
     }
   }, [useRightRail, isInspected, inspector, inspectorEntry]);
 
+  const plainLabel = !labelContent
+    ? `@${label}`
+    : typeof labelContent === "string"
+      ? labelContent
+      : null;
+  const gluedPlainLabel = plainLabel !== null
+    ? (() => {
+        const split = plainLabel.match(/^(\S+)([\s\S]*)$/u);
+        return split ? (
+          <>
+            <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{split[1]}</span>
+            {split[2]}
+          </>
+        ) : (
+          <span className="whitespace-nowrap"><MentionChipAvatar of={face} />{plainLabel}</span>
+        );
+      })()
+    : null;
+
   const chipBody = (
     <>
       {variant === "handoff" ? (
         labelContent
+      ) : avatarInLabel ? (
+        <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
+      ) : gluedPlainLabel ? (
+        <span className={MENTION_CHIP_LABEL_CLASS}>{gluedPlainLabel}</span>
       ) : (
         <>
           <MentionChipAvatar of={face} />
-          <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{label}</>}</span>
+          <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
         </>
       )}
       {variant !== "handoff" && !hideSettledStatus && (
         <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
-          <span aria-hidden="true">·</span>
+          <span aria-hidden="true" className="opacity-40">·</span>
           <AnimatedIcon
             icon={Icon}
             aria-hidden="true"
             className={
               view.animate
-                ? "size-[.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none"
-                : "size-[.9em]"
+                ? "size-[0.86em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none"
+                : "size-[0.86em]"
             }
           />
           {liveStage ? (
