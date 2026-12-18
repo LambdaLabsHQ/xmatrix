@@ -159,3 +159,28 @@ test("a fence keeps the info string nornRunBlock reads, and a space does not end
   assert.equal(prose.doc.firstChild.type.name, "paragraph");
   assert.equal(openFence(prose, () => { throw new Error("dispatched"); }), false);
 });
+
+test("inline math input rule, typora backspace unwrap, and $$ display block shortcut", () => {
+  const plugin = markdownShortcuts();
+  const inline = type(plugin, "Graph $G_m$");
+  const paragraph = inline.doc.firstChild;
+  assert.equal(paragraph.childCount, 2);
+  assert.equal(paragraph.child(1).type.name, "markdown_inline");
+  assert.equal(paragraph.child(1).attrs.source, "$G_m$");
+
+  // Backspace right after an inline math atom unwraps it back to editable raw text without closing `$`.
+  const unwrapped = apply(inline, typoraBackspace);
+  assert.equal(unwrapped.doc.firstChild.textContent, "Graph $G_m");
+
+  // Bare `$$` + Enter opens a multi-line display math block with caret on the inner blank line.
+  const opened = apply(type(plugin, "$$"), openFence);
+  assert.equal(opened.doc.firstChild.type.name, "markdown");
+  assert.equal(opened.doc.firstChild.textContent, "$$\n\n$$");
+  assert.equal(opened.selection.from, 4);
+
+  // Single-line `$$x^2$$` + Enter converts to a display math block and advances caret to the next paragraph.
+  const single = apply(type(plugin, "$$x^2$$"), openFence);
+  assert.equal(single.doc.firstChild.type.name, "markdown");
+  assert.equal(single.doc.firstChild.textContent, "$$x^2$$");
+  assert.equal(single.doc.childCount, 2);
+});

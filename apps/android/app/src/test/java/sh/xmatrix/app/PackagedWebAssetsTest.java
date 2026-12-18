@@ -18,7 +18,13 @@ public final class PackagedWebAssetsTest {
       )
     );
 
-    for (String path : new String[] {"_astro/site.Ab12Cd34.js", "static/mermaid/12.4.1/mermaid.esm.min.mjs"}) {
+    for (String path : new String[] {
+      "_astro/site.Ab12Cd34.js",
+      "static/mermaid/12.4.1/mermaid.esm.min.mjs",
+      "static/katex/0.19.1/katex.mjs",
+      "static/katex/0.19.1/katex-swap.min.css",
+      "static/katex/0.19.1/fonts/KaTeX_Main-Regular.woff2"
+    }) {
       assertEquals(path, PackagedWebAssets.immutableStaticRelativePath("https", AppConfiguration.WEB_HOST, "/" + path, "GET"));
     }
     // Non-GET, non-HTTPS, untrusted host, non-static path, and traversal must fall through.

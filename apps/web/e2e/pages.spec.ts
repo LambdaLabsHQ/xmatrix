@@ -2531,6 +2531,41 @@ test("a page's mermaid code block renders as an SVG diagram with Diagram/Code to
   await expect(canvas.locator("svg")).toBeVisible();
 });
 
+test("a page renders inline and display LaTeX formulas and allows click-to-edit in the live editor", async ({ page: browser }) => {
+  await openLiveCodePage(
+    browser,
+    "p-math",
+    "Latency Model",
+    "# Latency Model\n\nGraph $G_m = (V_m, E_m)$.\n\n$$T_{\\max}(m, e) \\;:=\\; \\sum_{v \\in \\pi} c_0(v)$$\n",
+  );
+
+  const editor = browser.locator(".ProseMirror.page-document[contenteditable]");
+  const inlineMath = editor.locator('[data-math-formula="inline"]');
+  await expect(inlineMath).toHaveCount(1);
+  await expect(inlineMath).toHaveAttribute("data-math-state", "ready", { timeout: 15_000 });
+  await expect(inlineMath.locator(".katex")).toBeVisible();
+
+  const blockMath = editor.locator('[data-math-block-view="true"]');
+  await expect(blockMath).toHaveCount(1);
+  const blockPreview = blockMath.locator('[data-math-formula="block"]');
+  await expect(blockPreview).toHaveAttribute("data-math-state", "ready", { timeout: 15_000 });
+  await expect(blockPreview.locator(".katex-display")).toBeVisible();
+  await expect(blockMath.locator("pre[data-markdown]")).toBeHidden();
+
+  // Clicking the inline formula opens its inline TeX input and commits edits on Enter.
+  await inlineMath.click();
+  const input = editor.getByRole("textbox", { name: "Edit math formula" });
+  await expect(input).toBeVisible();
+  await input.fill("x^2 + y^2");
+  await input.press("Enter");
+  await expect(inlineMath).toHaveAttribute("data-math-state", "ready", { timeout: 15_000 });
+  await expect(inlineMath.locator("annotation")).toHaveText("x^2 + y^2");
+
+  // Clicking the display formula reveals the editable TeX source block.
+  await blockPreview.click();
+  await expect(blockMath.locator("pre[data-markdown]")).toBeVisible();
+});
+
 test("a title typed through an IME hides \"Untitled\" while the text is composed, before the editor reads any in", async ({ page: browser }) => {
   await stubPages(browser, [page("p-untitled", null, "Untitled", "V")]);
   await fixtureJson(browser, "page-doc-untitled", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-untitled$/u, {

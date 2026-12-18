@@ -25,6 +25,7 @@ import {
   loneMessageReference,
   parseChannelDocumentHash,
   parseGitHubFileReference,
+  parseMathMarkdownSource,
 } from "@xmatrix/protocol";
 import {
   ArrowUpRight,
@@ -99,6 +100,7 @@ import {
 import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan-card";
 import { MermaidDiagram } from "../document/mermaid-diagram";
 import { isMermaidLanguage } from "../document/mermaid-renderer";
+import { MathFormula } from "../document/math-formula";
 import { DocumentCalloutCard, extractHastBlockquoteCallout } from "../document/callout-card";
 import {
   ATTRIBUTED_QUOTE_BODY_CLASS,
@@ -991,7 +993,16 @@ function renderHastNode(
     }
     case "pre": {
       if (props.dataMarkdown === "") {
-        return <pre key={key} data-markdown="">{hastTextContent(node)}</pre>;
+        const raw = hastTextContent(node);
+        const math = parseMathMarkdownSource(raw, true);
+        if (math) {
+          return (
+            <CommentPassage key={key} as="div" node={node} data-change={change}>
+              <MathFormula tex={math.tex} displayMode raw={raw} />
+            </CommentPassage>
+          );
+        }
+        return <pre key={key} data-markdown="">{raw}</pre>;
       }
       const language = typeof props.dataLanguage === "string" ? props.dataLanguage : "";
       const rawRunIndex = typeof props.dataNornRunIndex === "string" ? props.dataNornRunIndex : "";
@@ -1009,24 +1020,20 @@ function renderHastNode(
     }
     case "code": {
       const text = hastTextContent(node);
-      if (props.dataMarkdown === "") {
-        return <code key={key} data-markdown="">{text}</code>;
-      }
-      const span = loneMessageReference(text);
-      if (span) {
+      const renderAtomicInline = (content: ReactNode): ReactNode => {
         const selectionWrappers = collectSelectionSpanDomProps(node.children);
-        const atomicChip = (
+        const atomic = (
           <span
             key={selectionWrappers.length === 0 ? key : undefined}
             data-hast-len={text.length}
             data-comment-raw-text={text}
             className="inline"
           >
-            <MessageReferenceChip span={span} />
+            {content}
           </span>
         );
-        if (selectionWrappers.length === 0) return atomicChip;
-        let wrapped: ReactNode = atomicChip;
+        if (selectionWrappers.length === 0) return atomic;
+        let wrapped: ReactNode = atomic;
         for (let i = selectionWrappers.length - 1; i >= 0; i -= 1) {
           const domProps = selectionWrappers[i]!;
           wrapped = (
@@ -1036,6 +1043,17 @@ function renderHastNode(
           );
         }
         return wrapped;
+      };
+      if (props.dataMarkdown === "") {
+        const math = parseMathMarkdownSource(text, false);
+        if (math) {
+          return renderAtomicInline(<MathFormula tex={math.tex} displayMode={false} raw={text} />);
+        }
+        return <code key={key} data-markdown="">{text}</code>;
+      }
+      const span = loneMessageReference(text);
+      if (span) {
+        return renderAtomicInline(<MessageReferenceChip span={span} />);
       }
       return <code key={key}>{renderHastChildren(node.children, options, false)}</code>;
     }

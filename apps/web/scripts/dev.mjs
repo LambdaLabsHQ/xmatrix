@@ -1,6 +1,7 @@
 // Astro runs its Vite server for all site routes. App and API requests use
 // the production Worker entry, loaded from source by that same dev server.
 import { dev } from "astro";
+import { copyKatexVendorAssets } from "../katex-vendor.mjs";
 import { copyMermaidVendorAssets } from "../mermaid-vendor.mjs";
 import { serveRequest } from "./serve-request.mjs";
 
@@ -8,6 +9,7 @@ const index = process.argv.indexOf("-p");
 const port = Number(index < 0 ? process.env.PORT || 3000 : process.argv[index + 1]);
 const entry = js => ({ js, preload: [], css: [] });
 copyMermaidVendorAssets(".cache/dev");
+copyKatexVendorAssets(".cache/dev");
 await dev({
   server: { port, host: "127.0.0.1" },
   publicDir: "./public",
@@ -23,7 +25,7 @@ await dev({
       configureServer(server) {
         server.middlewares.use(async (incoming, outgoing, next) => {
           const path = new URL(incoming.url, "http://localhost").pathname;
-          if (path.startsWith("/static/mermaid/")) {
+          if (path.startsWith("/static/mermaid/") || path.startsWith("/static/katex/")) {
             incoming.url = "/.cache/dev" + incoming.url;
             return next();
           }

@@ -26,6 +26,7 @@ export interface MdNodeLike {
   readonly align?: readonly ("left" | "right" | "center" | null)[] | null;
   readonly identifier?: string;
   readonly referenceType?: string;
+  readonly data?: { readonly hProperties?: Record<string, unknown> };
   readonly position?: { readonly start?: { readonly offset?: number }; readonly end?: { readonly offset?: number } };
 }
 
@@ -177,6 +178,20 @@ function inlinesFrom(
         }
         break;
       }
+      case "inlineMath": {
+        ctx.onSourceAtom?.(node);
+        const rawMath = typeof node.data?.hProperties?.["data-math-raw"] === "string"
+          ? node.data.hProperties["data-math-raw"]
+          : sourceSlice(markdown, node);
+        out.push(
+          withMarks({
+            type: "markdown_inline",
+            attrs: { source: rawMath },
+            ...nodeSourceSpan(node, includeSpans),
+          }),
+        );
+        break;
+      }
       default:
         ctx.onSourceAtom?.(node);
         out.push(
@@ -284,6 +299,18 @@ function blocksFrom(ctx: AstBuildContext, nodes: readonly MdNodeLike[]): PageDoc
         });
         break;
       }
+      case "math": {
+        const rawMath = typeof node.data?.hProperties?.["data-math-raw"] === "string"
+          ? node.data.hProperties["data-math-raw"]
+          : sourceSlice(markdown, node);
+        ctx.onSourceText?.(markdown, node, rawMath, false);
+        out.push({
+          type: "markdown",
+          ...(rawMath ? { content: [{ type: "text", text: rawMath }] } : {}),
+          ...nodeSourceSpan(node, includeSpans),
+        });
+        break;
+      }
       case "definition":
         break; // References are resolved into their links and images.
       default: {
@@ -312,7 +339,7 @@ function collectDefinitions(node: MdNodeLike, into: Map<string, MdNodeLike>): Ma
  * by `markdownToPageDoc` for ProseMirror editing.
  */
 const NON_PLAIN_SINGLE_LINE_CHAR_RE = /[^\p{L}\p{N}\p{M}\p{P}\p{S} ]/u;
-const PLAIN_SINGLE_LINE_MARKDOWN_SYNTAX_RE = /[*_`~[\]!<>&\\|:@]|^(?:[#>\-+=]|\d+[.)](?:\s|$))/u;
+const PLAIN_SINGLE_LINE_MARKDOWN_SYNTAX_RE = /[*_`~$[\]!<>&\\|:@]|^(?:[#>\-+=]|\d+[.)](?:\s|$))/u;
 const GFM_WWW_AUTOLINK_RE = /www\./iu;
 
 function canBuildPlainParagraphFast(

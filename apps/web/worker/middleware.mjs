@@ -8,6 +8,7 @@ const SKIP_MIDDLEWARE_PREFIXES = [
   "/assets/",
   "/_astro/",
   "/static/mermaid/",
+  "/static/katex/",
   "/p/",
   "/f/",
   "/api/",
