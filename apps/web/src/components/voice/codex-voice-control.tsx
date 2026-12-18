@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, Mic, MicOff, PhoneOff, X } from "lucide-react";
+import { AlertCircle, Mic, MicOff, Phone, PhoneOff, X } from "lucide-react";
 import { useAuthToken } from "@/lib/auth-context";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -26,6 +26,9 @@ const ERROR_STRIP_BG =
 
 export const CodexVoiceControl = memo(function CodexVoiceControl({
   spaceId,
+  containerKind,
+  containerId,
+  containerTitle,
   variant = "header",
   onlyWhenEngaged = false,
 }: {
@@ -126,15 +129,27 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     hasPendingSend: voice.pendingSend !== null,
   });
 
+  const isChannelEntry = containerKind === "channel" && Boolean(containerId);
+  const anchoredElsewhere =
+    isEngaged &&
+    voice.voiceMode === "channel" &&
+    Boolean(voice.anchoredChannel) &&
+    voice.anchoredChannel?.id !== containerId;
+
   const hasAttentionBadge = voice.pendingSend !== null || voice.activeWatches.length > 0;
   const idleTitle = isAvailable
-    ? `Start live Codex Voice (${availability.machineName})`
+    ? isChannelEntry
+      ? `Call #${containerTitle || "Channel"} (${availability.machineName})`
+      : `Start global call (${availability.machineName})`
     : availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE;
   const activeTitle = voice.detail ?? status.label;
 
   const handleStart = () => {
     setPopoverMode("closed");
-    void voice.startVoice().then((started) => {
+    const startOpts = isChannelEntry && containerId
+      ? { mode: "channel" as const, channelId: containerId, channelTitle: containerTitle || "Channel" }
+      : { mode: "global" as const };
+    void voice.startVoice(startOpts).then((started) => {
       if (!started) setPopoverMode("unavailable");
     });
   };
@@ -157,6 +172,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         popoverRef={popoverRef}
         pos={popoverPos}
         uiState={uiState}
+        voiceMode={voice.voiceMode}
         detail={voice.detail}
         lastAction={voice.lastAction}
         surfaceLabel={voice.surfaceLabel}
@@ -200,6 +216,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
           }}
           data-testid="codex-voice-control"
           data-voice-state={uiState}
+          data-voice-mode={voice.voiceMode}
           className={cn(
             "relative inline-flex h-8 shrink-0 items-center gap-0.5 rounded-lg px-1 text-xs",
             stripBg,
@@ -225,6 +242,14 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
               <VoiceLevelMeter uiState={uiState} />
             )}
             <span className={statusInkClass(status.tone, "max-w-[7.5rem] truncate")}>{status.label}</span>
+            {anchoredElsewhere && voice.anchoredChannel && (
+              <span
+                data-testid="codex-voice-anchored-badge"
+                className="max-w-[6.5rem] truncate font-normal text-muted-foreground"
+              >
+                · #{voice.anchoredChannel.name}
+              </span>
+            )}
             {voice.pendingSend && (
               <span
                 aria-hidden="true"
@@ -273,8 +298,8 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
 
           <button
             type="button"
-            title={uiState === "error" ? "Dismiss voice error" : "End Codex Voice"}
-            aria-label={uiState === "error" ? "Dismiss voice error" : "End Codex Voice"}
+            title={uiState === "error" ? "Dismiss call error" : "End call"}
+            aria-label={uiState === "error" ? "Dismiss call error" : "End call"}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -369,9 +394,9 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         ) : isActive ? (
           <VoiceLevelMeter uiState={uiState} compact />
         ) : (
-          <Mic className={iconClass} aria-hidden="true" />
+          <Phone className={iconClass} aria-hidden="true" />
         )}
-        {variant === "header" && <span className="hidden sm:inline">Voice</span>}
+        {variant === "header" && <span className="hidden sm:inline">Call</span>}
         {variant === "compact" && isEngaged && (
           <span className={statusInkClass(status.tone, "max-w-[5.5rem] truncate")}>{status.label}</span>
         )}

@@ -150,6 +150,7 @@ export function CodexVoiceUnavailablePopover({
 type VoiceStatusFields = Pick<
   CodexVoiceContextValue,
   | "uiState"
+  | "voiceMode"
   | "detail"
   | "lastAction"
   | "surfaceLabel"
@@ -165,6 +166,7 @@ export function CodexVoiceStatusPopover({
   popoverRef,
   pos,
   uiState,
+  voiceMode,
   detail,
   lastAction,
   surfaceLabel,
@@ -249,7 +251,9 @@ export function CodexVoiceStatusPopover({
               aria-hidden="true"
             />
             <p className="min-w-0 flex-1 truncate text-muted-foreground">
-              <span className="font-semibold text-foreground">Voice channel · </span>
+              <span className="font-semibold text-foreground">
+                {voiceMode === "channel" ? "Anchored channel · " : "Voice channel · "}
+              </span>
               #{voiceChannel.name}
             </p>
             <button
@@ -402,7 +406,7 @@ export function CodexVoiceStatusPopover({
             )}
             <button
               type="button"
-              aria-label="End Codex Voice"
+              aria-label="End call"
               onClick={onStop}
               className={cn(DANGER_PILL_BUTTON_CLASS, uiState === "connecting" ? "w-full" : "flex-1")}
             >

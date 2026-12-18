@@ -36,6 +36,7 @@ import {
   connectorReceiptFixesOf,
   deriveDefaultBlockFoldSummary,
   eventCardOf,
+  isVoiceTranscriptBlock,
   resolveBlockFold,
   spaceFlowFeedFactOf,
   spacePageFeedFactOf,
@@ -222,6 +223,7 @@ collaborativeInkRange,resolveWorkingCursorColor
 } from "./working-cursor-state";
 import { extractCoEditInsertedRanges,isPendingHumanCoEdit } from "./coedit-inline-trace";
 import { blockFoldGroupId, CollapsibleBlockFold } from "./collapsible-block-fold";
+import { VoiceTranscriptBlock } from "@/components/voice/voice-transcript-block";
 import { SupersededBlockFold } from "./superseded-block-fold";
 import { evaluateSwipeCommentGesture } from "./swipe-comment-gesture";
 import {
@@ -2180,6 +2182,12 @@ function FullMessageRow({
       : null),
     [displayBody, hasCardBody, message.metadata, parsedReductionRequest, recalled],
   );
+  const isVoiceBlock = Boolean(
+    !recalled
+    && !hasCardBody
+    && !parsedReductionRequest
+    && isVoiceTranscriptBlock({ body: displayBody, metadata: message.metadata }),
+  );
   const isMetadataFoldedBlock = Boolean(blockFoldOf(message.metadata));
   const isLegacySupersededFold = resolvedBlockFold?.source === "legacy_superseded_fence";
   // A comment added while editing must not unmount the editor under the user.
@@ -2189,6 +2197,7 @@ function FullMessageRow({
     && !contextOnly
     && !parsedReductionRequest
     && !resolvedBlockFold
+    && !isVoiceBlock
     // Keep reader-only affordances until explicit edit. The persistent
     // editor does not render passage splits, reference previews or media controls.
     && displayBody.length <= PLAIN_TEXT_MESSAGE_LENGTH
@@ -2272,7 +2281,7 @@ function FullMessageRow({
     if (event.target instanceof Element && event.target.matches("[data-task-checkbox]") && ownsTaskBox(event.target)) {
       rememberTaskPress(event.target, committedDisplayBody);
     }
-    if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
+    if (!canCoEditBlock || editing || isVoiceBlock || !message.messageId || event.button !== 0) return;
     if (
       isInlineEditBypassTarget(event.target)
       || (event.target instanceof Element && Boolean(event.target.closest(FOREIGN_EDITOR_UI_SELECTOR)))
@@ -2303,7 +2312,7 @@ function FullMessageRow({
   };
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
+    if (!canCoEditBlock || editing || isVoiceBlock || !message.messageId || event.button !== 0) return;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
     if (taskBox) {
       if (!ownsTaskBox(taskBox)) return;
@@ -2655,27 +2664,39 @@ function FullMessageRow({
   const presentedBody = cardBody ?? (
     orphanCommentId && renderInlineCommentSlot
       ? (renderInlineCommentSlot([orphanCommentId]) ?? renderedProseContent)
-      : resolvedBlockFold
-        ? isLegacySupersededFold && parsedSupersededBlock
-          ? (
-              <SupersededBlockFold
-                parsed={parsedSupersededBlock}
-                expanded={isBlockFoldOpen}
-                onToggle={blockFoldToggleHandler}
-              >
-                {renderedProseContent}
-              </SupersededBlockFold>
-            )
-          : (
-              <CollapsibleBlockFold
-                fold={resolvedBlockFold}
-                expanded={isBlockFoldOpen}
-                onToggle={blockFoldToggleHandler}
-              >
-                {renderedProseContent}
-              </CollapsibleBlockFold>
-            )
-        : renderedProseContent
+      : isVoiceBlock
+        ? (
+            <VoiceTranscriptBlock
+              messageId={message.messageId}
+              body={displayBody}
+              metadata={message.metadata}
+              fold={resolvedBlockFold}
+              sentAt={message.sentAt}
+              expanded={resolvedBlockFold ? isBlockFoldOpen : undefined}
+              onToggle={resolvedBlockFold ? blockFoldToggleHandler : undefined}
+            />
+          )
+        : resolvedBlockFold
+          ? isLegacySupersededFold && parsedSupersededBlock
+            ? (
+                <SupersededBlockFold
+                  parsed={parsedSupersededBlock}
+                  expanded={isBlockFoldOpen}
+                  onToggle={blockFoldToggleHandler}
+                >
+                  {renderedProseContent}
+                </SupersededBlockFold>
+              )
+            : (
+                <CollapsibleBlockFold
+                  fold={resolvedBlockFold}
+                  expanded={isBlockFoldOpen}
+                  onToggle={blockFoldToggleHandler}
+                >
+                  {renderedProseContent}
+                </CollapsibleBlockFold>
+              )
+          : renderedProseContent
   );
   const canToggleDefaultBlockFold = Boolean(
     canEditMessage
