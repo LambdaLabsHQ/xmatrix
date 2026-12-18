@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased — Report parsed version and unprobed duplicate copies in desktop discovery
+
+Desktop local agent discovery now attaches a strict parsed `version` token to
+successful `runtimeProbes` entries (no raw command output) and lists any
+remaining matching executables discovered after the first working copy with
+`status: "not_probed"` so Web can flag duplicate installations or outdated
+versions without running cold-start probes on unused copies.
+
+Verify with `pnpm --filter @xmatrix/desktop test` and `pnpm --filter @xmatrix/desktop build`.
+Ship Desktop (protocol change is type-only). Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Align desktop agent discovery PATH order, timeout, and probe details
 
 Desktop local agent discovery now places `~/.local/bin` and `~/bin` ahead of

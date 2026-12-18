@@ -372,6 +372,17 @@ export function resolveLauncherCandidates(
   return results;
 }
 
+const PROBE_VERSION_TOKEN = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/u;
+
+/** Extract a strict semver-like version token from `--version` output without
+ * leaking surrounding stdout/stderr text. */
+export function extractProbeVersion(output: string): string | undefined {
+  const match = PROBE_VERSION_TOKEN.exec(output);
+  const version = match?.[1];
+  if (!version || version.length > 64) return undefined;
+  return version;
+}
+
 export function resolveCliExecutable(options: ResolveCliExecutableOptions): string | null {
   const platform = options.platform || process.platform;
   for (const candidate of cliPathCandidates(options)) {
