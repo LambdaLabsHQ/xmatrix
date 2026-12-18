@@ -3566,6 +3566,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const renderSpaceAgentSetup = () => (
         <div className="app-tool-paper app-tool-detail min-h-0 flex-1 overflow-y-auto">
           <SpaceAgentSetupCard
+            key={user?.id}
             state={spaceAgentSetup}
             localMachineId={desktopContext?.machineId}
             canRestart={Boolean(desktopBridge?.restartDaemon)}

@@ -19,10 +19,27 @@ async function openDesktopSetup(page: Parameters<typeof openWorkspaceWithStubs>[
     const context = { client: "desktop", platform: longList ? "darwin" : "win32", version: "5.0.2", machineId: "machine:pc",
       hostname: "PC", isPackaged: true, startUrl: "" };
     const daemon = { state: failure ? "error" : "running", failure, updatedAt: now };
+    const statusListeners = new Set<(status: typeof daemon) => void>();
+    async function start(action: string) {
+      calls.push(action);
+      // Electron reports starting while it looks for an existing Mac service.
+      // Do not batch that notification with running in the same render.
+      for (const notify of statusListeners) notify({ ...daemon, state: "starting" });
+      if (document.body.hasAttribute("data-pause-desktop-start") && action === "start") {
+        await new Promise<void>(resolve => window.addEventListener("finish-desktop-start", () => resolve(), { once: true }));
+      } else {
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      }
+      for (const notify of statusListeners) notify(daemon);
+      return daemon;
+    }
     (window as unknown as Record<string, unknown>).xmatrixDesktop = {
       client: context.client, platform: context.platform, getContext: async () => context,
-      getDaemonStatus: async () => daemon, startDaemon: async () => { calls.push("start"); return daemon; },
-      restartDaemon: async () => { calls.push("restart"); return daemon; },
+      getDaemonStatus: async () => daemon, startDaemon: () => start("start"), restartDaemon: () => start("restart"),
+      onDaemonStatus: (listener: (status: typeof daemon) => void) => {
+        statusListeners.add(listener);
+        return () => statusListeners.delete(listener);
+      },
       saveCliSession: async () => {
         calls.push("save");
         context.machineId = "machine:new";
@@ -41,6 +58,8 @@ async function openDesktopSetup(page: Parameters<typeof openWorkspaceWithStubs>[
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [] });
   await fixtureJson(page, "machine-name", "**/api/xmatrix/machines/*/name", { machineId: "machine:pc", name: "PC" });
   if (!failure) {
+    await fixtureJson(page, "exchange", "**/api/xmatrix/**/exchange-session", { token: "fixture", refreshToken: "refresh",
+      user: { id: "e2e-user", email: "e2e@xmatrix.test" }, hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test" });
     // The local process outlives a sign-in. Neither a previous owner nor another computer counts.
     await fixtureJson(page, "old-machines", "**/api/xmatrix/machine-daemons", {
       daemons: [{ ...pc, userId: "old-user" }, { ...pc, machineId: "machine:other" }],
@@ -57,8 +76,9 @@ test("first desktop add waits for this account's Machine before offering Codex, 
   const enable = page.getByRole("button", { name: "Enable", exact: true });
   const bring = page.getByRole("button", { name: "Bring them in" });
   await expect(page.getByText("Codex", { exact: true }).first()).toBeVisible();
-  await expect(enable).toBeDisabled();
-  await expect(bring).toBeDisabled();
+  await expect(enable).toHaveCount(0);
+  await expect(bring).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
   await expect(page.getByText(/waiting for this computer to connect/i)).toBeVisible();
   await fixtureUnconfirmedAccess(page, "codex");
   await fixtureRule(page, { id: "registration", pattern: "**/api/xmatrix/spaces/*/agent-registrations/commands",
@@ -75,14 +95,17 @@ test("first desktop add waits for this account's Machine before offering Codex, 
   })]);
 });
 
-test("reconnecting an already signed-in desktop picks up the new account's Machine without auto-adding", async ({ page }) => {
+async function openDesktopWithNewLogin(page: Parameters<typeof openDesktopSetup>[0]) {
   await openDesktopSetup(page);
   const reconnect = page.getByRole("button", { name: "Reconnect this computer" });
   await expect(reconnect).toBeVisible();
-  await fixtureJson(page, "exchange", "**/api/xmatrix/**/exchange-session", { token: "fixture", refreshToken: "refresh",
-    user: { id: "e2e-user", email: "e2e@xmatrix.test" }, hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test" });
   const machineId = "machine:new";
   await fixtureJson(page, "new-name", "**/api/xmatrix/machines/*/name", { machineId, name: "Office" });
+  return { reconnect, machineId };
+}
+
+test("reconnecting an already signed-in desktop picks up the new account's Machine without auto-adding", async ({ page }) => {
+  const { reconnect, machineId } = await openDesktopWithNewLogin(page);
   await fixtureJson(page, "new-owner", "**/api/xmatrix/machine-daemons", { daemons: [{ ...pc, machineId }] });
   const key = { spaceId: E2E_SPACE.id, ownerUserId: pc.userId, machineId, harness: "codex" };
   await fixtureJson(page, "add", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
@@ -99,28 +122,66 @@ test("reconnecting an already signed-in desktop picks up the new account's Machi
   expect(await fixtureRequestBodies(page, "add")).toEqual([expect.objectContaining({ action: "create", key })]);
 });
 
+test("losing the Machine after a successful reconnect starts a fresh wait without offering a stale restart", async ({ page }) => {
+  await page.clock.install();
+  const { reconnect, machineId } = await openDesktopWithNewLogin(page);
+  await reconnect.click();
+  await expect(page.getByRole("button", { name: "Restart background service" })).toBeVisible();
+  await fixtureJson(page, "new-owner", "**/api/xmatrix/machine-daemons", { daemons: [{ ...pc, machineId }] });
+  await expect(page.getByRole("button", { name: "Enable", exact: true })).toBeEnabled();
+  // A network reconnect refreshes a stale Machine directory in the same card.
+  await fixtureJson(page, "missing", "**/api/xmatrix/machine-daemons", { daemons: [] });
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await page.clock.fastForward(16_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(reconnect).toBeEnabled();
+  await expect(page.getByText(/waiting for this computer to connect/i)).toBeVisible();
+  await expect(page.getByText(/choose reconnect this computer/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Restart background service" })).toHaveCount(0);
+});
+
+test("an unconnected desktop stops saying it is waiting and shows the next action without touching its service", async ({ page }) => {
+  await openDesktopSetup(page);
+  await expect(page.getByText(/waiting for this computer to connect/i)).toBeVisible();
+  await expect(page.getByText(/choose reconnect this computer/i)).toBeVisible();
+  await expect(page.getByText(/waiting for this computer to connect/i)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Manage machines" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Restart background service" })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions)).toEqual([]);
+});
+
 test("an older app names the signed-in Machine and only restarts after explicit confirmation", async ({ page }) => {
   await openDesktopSetup(page, undefined, true);
   const actions = () => page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions);
   const search = page.getByRole("searchbox", { name: "Find an agent" });
-  await expect(page.getByRole("button", { name: "Enable", exact: true })).toHaveCount(9);
+  const connect = page.getByRole("button", { name: "Connect computer", exact: true });
+  await expect(connect).toHaveCount(9);
   await search.fill("coDeX");
   await expect(page.getByText("Codex", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Bring them in" })).toHaveCount(0);
   const enable = page.getByRole("button", { name: "Enable", exact: true });
-  await expect(enable).toBeDisabled();
+  await expect(enable).toHaveCount(0);
   const machineId = "machine:new";
-  await fixtureJson(page, "exchange", "**/api/xmatrix/**/exchange-session", { token: "fixture", refreshToken: "refresh",
-    user: { id: "e2e-user", email: "e2e@xmatrix.test" }, hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test" });
   const route = "**/api/xmatrix/machines/*/name";
   await fixtureJson(page, "no-name", route, { machineId, name: null }, { method: "GET" });
   await fixtureJson(page, "name-pc", route, { machineId, name: "PC" }, { method: "POST" });
-  await page.getByRole("button", { name: "Reconnect this computer" }).click();
+  await expect(connect).toBeEnabled();
+  await page.evaluate(() => document.body.setAttribute("data-pause-desktop-start", ""));
+  await connect.click();
   await expect.poll(actions).toEqual(["save", "save", "start"]);
+  // During startup both the header and row should still refer to the connection.
+  await expect(connect).toBeDisabled();
+  await expect(page.getByText("Trying again…", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  await expect(enable).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Bring them in" })).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-desktop-start")));
   expect(await fixtureRequestBodies(page, "name-pc")).toEqual([{ name: "PC" }]);
   const restart = page.getByRole("button", { name: "Restart background service" });
   await expect(restart).toBeVisible();
-  await expect(enable).toBeDisabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText(/waiting for this computer to connect/i)).toHaveCount(0);
+  await expect(enable).toHaveCount(0);
   page.once("dialog", dialog => dialog.dismiss());
   await restart.click();
   expect(await actions()).not.toContain("restart");
