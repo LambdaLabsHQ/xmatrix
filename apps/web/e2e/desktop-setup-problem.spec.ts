@@ -1,3 +1,4 @@
+import type { DesktopLauncherProbeAttempt } from "@xmatrix/protocol";
 import { expect, test } from "./fixtures";
 import { E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, fixtureRequestBodies, fixtureRule, fixtureUnconfirmedAccess, openWorkspaceWithStubs } from "./workspace-fixtures";
 
@@ -217,6 +218,107 @@ test("missing Codex shows its probe, and a changed login cannot name or restart 
   expect(await page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions)).toEqual([]);
 });
 
+async function reportCodexScan(page: Parameters<typeof openDesktopSetup>[0],
+  runtimeProbes: (DesktopLauncherProbeAttempt & { detail?: string })[], onlyCodex = false) {
+  await page.evaluate(({ runtimeProbes, onlyCodex }) => {
+    const app = (window as unknown as { xmatrixDesktop: { discoverAgentPresets: () => Promise<{ presetId: string }[]> } }).xmatrixDesktop;
+    const previous = app.discoverAgentPresets;
+    app.discoverAgentPresets = async () => (await previous()).filter(row => !onlyCodex || row.presetId === "codex")
+      .map(row => row.presetId === "codex" ? { ...row, runtimeProbes, runtimeAvailable: runtimeProbes.some(probe => probe.status === "ok") } : row);
+  }, { runtimeProbes, onlyCodex });
+  await page.getByRole("button", { name: /^(Scan again|重新扫描)$/ }).click();
+}
+const timeout = { path: "/opt/homebrew/bin/codex", status: "timeout", durationMs: 15004 } as const;
+
+async function findTimedOutCodex(page: Parameters<typeof openDesktopSetup>[0]) {
+  await openDesktopSetup(page, undefined, true);
+  const search = page.getByRole("searchbox", { name: "Find an agent" });
+  await search.fill("codex");
+  await reportCodexScan(page, [timeout, timeout]);
+  return search;
+}
+
+test("a timed-out command stays visible and a successful fallback explains what changed", async ({ page }) => {
+  const search = await findTimedOutCodex(page);
+  await expect(page.getByText(/Codex.*timed out.*automatic retry.*macOS.*Scan again/i)).toBeVisible();
+  await expect(page.getByText("No matching agent detected", { exact: false })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toHaveCount(0);
+  await search.fill("grok");
+  await expect(page.getByText(/Codex.*timed out/i)).toHaveCount(0);
+  await search.fill("codex");
+  await reportCodexScan(page, [timeout, { path: "~/.local/bin/codex", status: "ok", durationMs: 9 }]);
+  await expect(page.getByText(/more than one copy of Codex/i)).toBeVisible();
+  await expect(page.getByText(/another copy/i)).toBeHidden();
+  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
+  await page.getByText("Codex scan details", { exact: true }).click();
+  await expect(page.getByText(/another copy/i)).toBeVisible();
+  await expect(page.getByText(timeout.path, { exact: true })).toBeVisible();
+  await expect(page.getByText("~/.local/bin/codex", { exact: true })).toBeVisible();
+  await expect(page.getByText(/15004 ms/)).toBeVisible();
+});
+
+test("local timeouts stay actionable until this Machine reports Codex installed", async ({ page }) => {
+  const search = await findTimedOutCodex(page);
+  const message = page.getByText(/Codex.*timed out.*automatic retry/i);
+  await expect(message).toBeVisible();
+  const report = (ids: string[]) => fixtureJson(page, "installed-" + ids.length, "**/api/xmatrix/machine-daemons",
+    { daemons: [{ ...pc, metadata: { platform: "darwin", harnesses: { schemaVersion: 1, capturedAt: E2E_NOW,
+      items: ids.map(id => ({ id, installed: true, version: "1.0.0", probeStatus: "ok", autoUpdate: "unknown" })) } } }] });
+  await report(["claude"]);
+  const installed = page.getByTestId("installed-harness-switches");
+  await expect(installed).toBeAttached();
+  await expect(message).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan again" })).toBeEnabled();
+  await report(["claude", "codex"]);
+  await page.getByRole("button", { name: "Scan again" }).click();
+  await expect(installed.getByRole("switch")).toBeEnabled();
+  await expect(installed.getByRole("switch")).not.toBeChecked();
+  await expect(message).toHaveCount(0);
+  await expect(search).toHaveValue("codex");
+});
+
+test("a failed version check with no runnable candidates offers a rescan and keeps process output private", async ({ page }) => {
+  await openDesktopSetup(page, undefined, true);
+  await reportCodexScan(page, [{ ...timeout, status: "error", durationMs: 50, exitCode: 12, detail: "private process output" }], true);
+  await expect(page.getByText(/Found Codex, but its version check failed/i)).toBeVisible();
+  await expect(page.getByText(/No agent runtime found/i)).toHaveCount(0);
+  await page.getByText("Codex scan details", { exact: true }).click();
+  await expect(page.getByText(/exit code 12/i)).toBeVisible();
+  await expect(page.getByText("private process output")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Scan again" })).toBeEnabled();
+});
+
+test("an automatic retry of the same file leaves the agent usable without a duplicate warning", async ({ page }) => {
+  await openDesktopSetup(page);
+  await reportCodexScan(page, [timeout, { ...timeout, status: "ok", durationMs: 11 }]);
+  const details = page.getByText("Codex scan details", { exact: true });
+  await expect(details).toBeVisible();
+  await expect(page.getByText(/version check timed out/i)).toBeHidden();
+  await expect(page.getByText(/more than one copy/i)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
+  await details.click();
+  await expect(page.getByText(/automatic retry succeeded/i)).toBeVisible();
+  await expect(page.getByText(timeout.path, { exact: true })).toHaveCount(2);
+  await expect(page.getByText(/macOS/)).toHaveCount(0);
+});
+
+test("one compatible older installation needs no advice, a duplicate or unsupported one does", async ({ page }) => {
+  await openDesktopSetup(page, undefined, true);
+  const older = { path: "~/.local/bin/codex", status: "ok", durationMs: 9, version: "0.177.3" } as const;
+  const details = page.getByText("Codex scan details", { exact: true });
+  await reportCodexScan(page, [{ ...older, version: "0.100.0" }]);
+  await expect(page.getByText(/Codex CLI.*too old.*Update to the latest/i)).toBeVisible();
+  await reportCodexScan(page, [older]);
+  await expect(details).toHaveCount(0);
+  await expect(page.getByText(/Update to the latest/i)).toHaveCount(0);
+  await reportCodexScan(page, [older, { ...timeout, status: "not_probed", durationMs: 0 }]);
+  await expect(page.getByText(/different copies.*removing the older one/i)).toBeVisible();
+  await details.click();
+  await expect(page.getByText(/Passed.*0.177.3/)).toBeVisible();
+  await expect(page.getByText("Not checked", { exact: true })).toBeVisible();
+  await expect(page.getByText(/timed out|Update to the latest/i)).toHaveCount(0);
+});
+
 test("Windows refusing the background task says why and how to get past it, with its own words folded away", async ({ page }) => {
   await openDesktopSetup(page, { stage: "cli_install", detail: DENIED, exitCode: 1 });
   const card = page.getByRole("group", { name: "Windows didn't let xMatrix register its background service" });
@@ -246,6 +348,15 @@ test("a failure with no known cause says what it means and keeps its own words",
 
 test.describe("for a Chinese reader", () => {
   test.use({ locale: "zh-CN" });
+  test("explains an unresolved timeout without assuming macOS on Windows", async ({ page }) => {
+    await openDesktopSetup(page);
+    const stalled = { ...timeout, path: "C:\\Tools\\codex.exe" };
+    await reportCodexScan(page, [stalled, stalled]);
+    await expect(page.getByText(/找到了 Codex.*15 秒.*初始化.*重新扫描/)).toBeVisible();
+    await expect(page.getByText(/macOS|卸载旧版|建议升级/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "重新扫描" })).toBeEnabled();
+  });
+
   test("a file an older xMatrix still holds is explained in Chinese", async ({ page }) => {
     await openDesktopSetup(page, { stage: "cli_install", detail: IN_USE, exitCode: 1 });
     await expect(page.getByRole("group", { name: "旧版 xMatrix 还在运行，挡住了更新" }))

@@ -12,6 +12,7 @@ import type { OnboardingCopy } from "@/lib/onboarding-copy";
 import { useOnboardingCopy, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { ProblemCard } from "./problem-card";
+import { ScanResults } from "./agent-scan-results";
 import { SetupCardHeader, SetupCardShell } from "./space-setup-card-chrome";
 import { Face } from "./face";
 import { defaultInstallPlatform, type InstallPlatform } from "./connect-machine";
@@ -42,6 +43,7 @@ export function agentAddCommand(spaceId: string | null | undefined): string {
 
 export function SpaceAgentSetupCard({
   state,
+  platform,
   localMachineId,
   canRestart,
   scanning,
@@ -63,6 +65,7 @@ export function SpaceAgentSetupCard({
   onReportDaemonFailure,
 }: {
   state: SpaceAgentSetupState;
+  platform?: string;
   localMachineId?: string;
   canRestart?: boolean;
   scanning?: boolean;
@@ -99,12 +102,32 @@ export function SpaceAgentSetupCard({
     onChange={event => setSearch(event.target.value)}
     className="min-w-0 flex-1 rounded-lg border border-border bg-transparent px-3 py-2 text-sm" />;
   const matchesQuery = (...values: string[]) => values.some(value => value.toLowerCase().includes(query));
+  const scanButton = (
+    <button type="button" disabled={Boolean(busy) || scanning} onClick={() => {
+      onRefresh();
+      // A connected Machine can now report a command the local scan missed.
+      if (connected) void fleet?.daemons.refetch({ cancelRefetch: false });
+    }}
+      className={actionClass({ variant: "secondary", size: "md" })}>
+      <RefreshCw className="size-4" /> {scanning ? copy.discoveringTitle : copy.scanAgain}
+    </button>
+  );
+  const notices = "notices" in state ? state.notices.filter(item =>
+    matchesQuery(item.displayName, item.runtime, item.presetId)) : [];
   if (fleet && ((fleet.ready && fleet.candidates.length > 0) || fleet.enablingAll)) {
     const candidates = fleet.candidates.filter(({ preset }) => matchesQuery(preset.displayName, preset.runtime, preset.id));
+    const reportedHere = (presetId: string) => candidates.some(c => c.key.machineId === localMachineId && c.preset.id === presetId);
+    const missing = connected ? notices.filter(n => !n.runtimeAvailable && !reportedHere(n.presetId)) : [];
     return <SetupCardShell>
       <SetupCardHeader title={copy.installedTitle} body={copy.installedBody} />
-      {(fleet.candidates.length > 4 || search) && <div className="mt-4 flex">{findAgent}</div>}
-      {query && candidates.length === 0 && <p role="status" className="mt-4 text-sm">{copy.noReportedMatch}</p>}
+      {(fleet.candidates.length > 4 || search || missing.length > 0) && <div className="mt-4 flex flex-wrap items-center gap-2">
+        {findAgent}{missing.length > 0 && scanButton}
+      </div>}
+      {query && candidates.length === 0 && !missing.length && <p role="status" className="mt-4 text-sm">{copy.noReportedMatch}</p>}
+      {error && !fleet.error && <ErrorSlip className="mt-4" message={error} />}
+      {!scanning && <ScanResults copy={copy} mac={platform === "darwin"} notices={missing} />}
+      {connected && !scanning && <ScanResults copy={copy} mac={platform === "darwin"}
+        notices={notices.filter(n => n.multiple && reportedHere(n.presetId))} inventory />}
       <InstalledHarnessSwitchList fleet={{ ...fleet, candidates }} />
       {!query && <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll}
         onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
@@ -117,6 +140,9 @@ export function SpaceAgentSetupCard({
   if (state.kind === "hidden") return null;
   const matches = state.kind === "ready-to-bind" || state.kind === "daemon-stopped"
     ? state.candidates.filter(candidate => matchesQuery(candidate.displayName, candidate.runtime, candidate.presetId)) : [];
+  const scanResults = !scanning && "notices" in state && (
+    <ScanResults notices={state.kind === "checks-failed" ? state.notices : notices} copy={copy} mac={platform === "darwin"} />
+  );
   const probe = agentPresetById(query)?.management?.version;
   const connectFirst = waiting && Boolean(onReconnect);
   const canEnable = state.kind === "ready-to-bind" && connected && !busy;
@@ -142,9 +168,12 @@ export function SpaceAgentSetupCard({
             body={copy.discoveringBody}
           />
         )}
-        {state.kind === "no-runtime" && (
-          <NoRuntimePanel copy={copy} hostLabel={hostLabel} onRefresh={onRefresh} />
-        )}
+        {state.kind === "checks-failed" && <>
+          <SetupCardHeader title={copy.checkFailedTitle} body={copy.checkFailedBody} />
+          {scanResults}
+          <div className="mt-4">{scanButton}</div>
+        </>}
+        {state.kind === "no-runtime" && <NoRuntimePanel copy={copy} hostLabel={hostLabel} onRefresh={onRefresh} />}
         {(state.kind === "daemon-stopped" || state.kind === "ready-to-bind") && (
           <>
             <div ref={connection.header} aria-live="polite">
@@ -185,13 +214,11 @@ export function SpaceAgentSetupCard({
             {error && <ErrorSlip className="mt-4" message={error} />}
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {findAgent}
-              <button type="button" disabled={Boolean(busy) || scanning} onClick={onRefresh}
-                className={actionClass({ variant: "secondary", size: "md" })}>
-                <RefreshCw className="size-4" /> {scanning ? copy.discoveringTitle : copy.scanAgain}
-              </button>
+              {scanButton}
             </div>
             <div className="mt-4">
-              {matches.length === 0 && !scanning && <p role="status" className="text-sm">
+              {scanResults}
+              {matches.length === 0 && !scanning && !notices.length && <p role="status" className="text-sm">
                 {copy.noAgentMatch}
                 {probe && <code className="mt-2 block">{[probe.command, ...probe.args].join(" ")}</code>}
               </p>}

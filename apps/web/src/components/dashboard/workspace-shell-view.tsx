@@ -3568,6 +3568,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           <SpaceAgentSetupCard
             key={user?.id}
             state={spaceAgentSetup}
+            platform={desktopBridge?.platform}
             localMachineId={desktopContext?.machineId}
             canRestart={Boolean(desktopBridge?.restartDaemon)}
             scanning={loadingAgentPresetDiscoveries}
