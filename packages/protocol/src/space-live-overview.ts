@@ -1,10 +1,38 @@
 import type { PageBriefingTone } from "./pages.js";
 import { isQuietMessage } from "./block-fold.js";
 import { unwrapMarkdownLinks } from "./conversation-name.js";
+import { isSpaceLiveSourceMetadata } from "./space-flow-subscription.js";
 
 /** Marker in `channel.metadata.createdBy` for a Space's managed Live Overview Flow. */
 export const LIVE_OVERVIEW_CHANNEL_CREATED_BY = "xmatrix-live-overview" as const;
 export const LIVE_OVERVIEW_CHANNEL_TITLE = "Live Overview" as const;
+export const LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY = "liveOverviewChannelId" as const;
+
+/** True when a channel is a Space's managed or bound Live Overview Flow. */
+export function isLiveOverviewChannel(
+  channel: { readonly id?: string | null; readonly metadata?: Record<string, unknown> | null } | null | undefined,
+  spaceMetadata?: Record<string, unknown> | null,
+): boolean {
+  if (!channel) return false;
+  if (channel.metadata?.createdBy === LIVE_OVERVIEW_CHANNEL_CREATED_BY) return true;
+  const boundId = typeof spaceMetadata?.[LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY] === "string"
+    ? spaceMetadata[LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY].trim()
+    : "";
+  return Boolean(channel.id && boundId && channel.id === boundId);
+}
+
+/**
+ * True when a Flow timeline belongs to a Live Overview channel (managed, Space-bound,
+ * or carrying persisted Space live-source blocks such as `space:flows` / `space:pages`).
+ */
+export function isLiveOverviewTimeline(
+  channel: { readonly id?: string | null; readonly metadata?: Record<string, unknown> | null } | null | undefined,
+  spaceMetadata: Record<string, unknown> | null | undefined,
+  messages: ReadonlyArray<{ readonly metadata?: Record<string, unknown> | null }>,
+): boolean {
+  if (isLiveOverviewChannel(channel, spaceMetadata)) return true;
+  return messages.some((message) => isSpaceLiveSourceMetadata(message.metadata));
+}
 
 export interface LiveOverviewDigestItem {
   readonly topic: string;
@@ -82,9 +110,9 @@ const CHANNEL_REF_RE = /\bchannel:([a-z0-9-]{8,64})\b/giu;
 const PAGE_REF_RE = /\bpage:([a-z0-9-]{8,64})(?:#[^\s)）]*)?/giu;
 const FIGURE_RE = /(?:~?\$[\d,.]+(?:[kKmM]|\/[a-z]+)?|\bv?\d+\.\d+\.\d+(?:-[a-z0-9.]+)?\b|\b\d+(?:\.\d+)?%|\b\d+\/\d+\b|\b\d{1,2}-\d{2}\b)/gu;
 
-const RISK_RE = /(?:待拍板|拍板|阻塞|告警|故障|异常|误拦|到期|风险|停续|耗尽|不可用|decision|blocker|risk|alert|outage|failed|critical)/iu;
-const WIN_RE = /(?:已落地|已上线|已发布|已通过|已修复|已验|闭环|全量上线|shipped|launched|merged|fixed|resolved|verified)/iu;
-const SHIFT_RE = /(?:推进中|进行中|待验|待审|待定|选型|排期|跟进|in progress|pending|review|planning)/iu;
+const RISK_RE = /(?:需要你决定|需要你确认|待决定|待确认|待处理|待决策|待拍板|拍板|安全核实|截止|尽快|阻塞|告警|故障|异常|误拦|到期|风险|停续|耗尽|不可用|decision|needs?\s+your\s+(?:decision|call|input)|blocker|risk|alert|outage|failed|critical)/iu;
+const WIN_RE = /(?:已落地|已上线|已发布|已通过|已修复|已验|已就绪|闭环|全量上线|shipped|launched|merged|fixed|resolved|verified)/iu;
+const SHIFT_RE = /(?:推进中|近期进展|进行中|待验|待审|待定|选型|排期|跟进|in progress|recent progress|pending|review|planning)/iu;
 
 const BOLD_TOPIC_SEPARATORS = new Set(["：", ":", "—", "–", "-"]);
 
@@ -95,10 +123,28 @@ function isJsWhitespace(ch: string): boolean {
 function extractHeadingText(trimmed: string): string | null {
   let hashes = 0;
   while (hashes < 3 && hashes < trimmed.length && trimmed[hashes] === "#") hashes += 1;
-  if (hashes === 0 || hashes >= trimmed.length || !isJsWhitespace(trimmed[hashes]!)) return null;
-  let start = hashes + 1;
-  while (start < trimmed.length && isJsWhitespace(trimmed[start]!)) start += 1;
-  return start < trimmed.length ? trimmed.slice(start) : null;
+  if (hashes > 0 && hashes < trimmed.length && isJsWhitespace(trimmed[hashes]!)) {
+    let start = hashes + 1;
+    while (start < trimmed.length && isJsWhitespace(trimmed[start]!)) start += 1;
+    return start < trimmed.length ? trimmed.slice(start) : null;
+  }
+  if (trimmed.startsWith("**") && trimmed.endsWith("**") && trimmed.length > 4 && trimmed.length <= 64) {
+    const inner = trimmed.slice(2, -2).trim();
+    if (inner.length > 0 && !inner.includes("*")) return inner;
+  }
+  return null;
+}
+
+function extractLeadLine(trimmed: string): string | null {
+  if (trimmed.startsWith(">")) {
+    const rest = trimmed.replace(/^>+\s*/u, "").trim();
+    return rest.length > 0 ? stripMarkdownNoise(rest) : null;
+  }
+  if (trimmed.startsWith("#") || trimmed.startsWith("```") || trimmed === "---" || trimmed === "***") {
+    return null;
+  }
+  const plain = stripMarkdownNoise(trimmed);
+  return plain.length >= 8 ? plain : null;
 }
 
 function extractBulletText(trimmed: string): string | null {
@@ -173,7 +219,7 @@ function inferTone(sectionHeading: string, lineText: string): PageBriefingTone {
 }
 
 function isDecisionHeading(heading: string): boolean {
-  return /(?:待拍板|拍板|待决策|decisions?|needs?\s+decision|action\s+items?)/iu.test(heading);
+  return /(?:需要你决定|需要你确认|待决定|待确认|待处理|待决策|待拍板|拍板|decisions?|needs?\s+(?:your\s+)?(?:decision|call|input)|action\s+(?:items?|needed))/iu.test(heading);
 }
 
 function truncateChars(text: string, max: number): string {
@@ -222,6 +268,7 @@ export function extractLiveOverviewDigest(
 
   let latestMs = 0;
   let updatedAt = fallbackUpdatedAt ?? "";
+  let explicitLead: string | null = null;
   const items: LiveOverviewDigestItem[] = [];
   let topCall: LiveOverviewDigestCall | null = null;
   const sectionTitles: string[] = [];
@@ -249,7 +296,13 @@ export function extractLiveOverviewDigest(
         continue;
       }
       const rawBullet = extractBulletText(trimmed);
-      if (rawBullet === null) continue;
+      if (rawBullet === null) {
+        if (!explicitLead && items.length === 0 && !topCall) {
+          const candidateLead = extractLeadLine(trimmed);
+          if (candidateLead) explicitLead = truncateChars(candidateLead, 180);
+        }
+        continue;
+      }
       const channelIds = extractMatches(CHANNEL_REF_RE, rawBullet, 3);
       const pageIds = extractMatches(PAGE_REF_RE, rawBullet, 3);
       const figures = extractMatches(FIGURE_RE, rawBullet, 2);
@@ -301,14 +354,15 @@ export function extractLiveOverviewDigest(
   const leadParts = items.slice(0, 2).map((item) =>
     item.figures.length > 0 ? `${item.topic}（${item.figures[0]}）` : item.topic,
   );
-  const lead = leadParts.length > 0
-    ? truncateChars(
-        topCall
-          ? `${topCall.title}：${topCall.text}`
-          : `${leadParts.join(" · ")} — ${items[0]!.body}`,
-        180,
-      )
-    : null;
+  const lead = explicitLead
+    ?? (leadParts.length > 0
+      ? truncateChars(
+          topCall
+            ? `${topCall.title}：${topCall.text}`
+            : `${leadParts.join(" · ")} — ${items[0]!.body}`,
+          180,
+        )
+      : null);
 
   return {
     lead,

@@ -504,7 +504,15 @@ export function LiveOverviewDocumentPanel({
               data-briefing-selectable="true"
               data-briefing-part="live"
               data-testid="live-overview-block"
-              className={cn(RICH_MESSAGE_CLASS_NAME, "min-w-0 text-[14.5px] leading-relaxed")}
+              className={cn(
+                RICH_MESSAGE_CLASS_NAME,
+                "min-w-0 text-[14.5px] leading-relaxed",
+                "[&_blockquote]:my-0 [&_blockquote]:mb-3 [&_blockquote]:rounded-2xl [&_blockquote]:border-l-0 [&_blockquote]:bg-foreground/[0.045] [&_blockquote]:px-4 [&_blockquote]:py-3 [&_blockquote]:not-italic [&_blockquote]:text-[15px] [&_blockquote]:font-medium [&_blockquote]:leading-relaxed [&_blockquote]:text-foreground",
+                "[&_h1]:mt-0 [&_h1]:mb-2 [&_h1]:text-[16px] [&_h1]:font-extrabold [&_h1]:tracking-tight",
+                "[&_h2]:mt-4 [&_h2]:mb-2 [&_h2]:first:mt-0 [&_h2]:text-[15px] [&_h2]:font-extrabold [&_h2]:tracking-tight",
+                "[&_h3]:mt-3.5 [&_h3]:mb-1.5 [&_h3]:text-[14px] [&_h3]:font-bold [&_h3]:tracking-tight",
+                "[&_ul]:space-y-2 [&_ol]:space-y-2 [&_li]:leading-relaxed",
+              )}
             >
               {block.content}
             </article>

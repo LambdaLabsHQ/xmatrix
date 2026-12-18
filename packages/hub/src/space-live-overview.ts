@@ -7,6 +7,7 @@ import {
   extractLiveOverviewDigest,
   extractLiveOverviewDocumentBlocks,
   LIVE_OVERVIEW_CHANNEL_CREATED_BY,
+  LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY,
   LIVE_OVERVIEW_CHANNEL_TITLE,
   SPACE_CONNECTOR,
   type ChannelMemberPresence,
@@ -38,7 +39,7 @@ const PERSONAL_RESTRICTED_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const PERSONAL_RESTRICTED_LIMIT = 8;
 
 const LIVE_OVERVIEW_ENABLED_KEY = "liveOverviewEnabled" as const;
-const LIVE_OVERVIEW_CHANNEL_ID_KEY = "liveOverviewChannelId" as const;
+const LIVE_OVERVIEW_CHANNEL_ID_KEY = LIVE_OVERVIEW_CHANNEL_ID_METADATA_KEY;
 const LIVE_OVERVIEW_RULES_PAGE_ID_KEY = "liveOverviewRulesPageId" as const;
 
 export interface SpaceLiveOverviewConfig {
@@ -107,7 +108,7 @@ export function buildSpaceLiveOverviewPrompt(input: {
     : "- Write all overview sections and bullets in English.";
   const actionRule = input.action === "rotate"
     ? "You are taking over as the fresh resident maintainer of this Space's Live Overview Flow after a context rotation or failover. Read the existing overview blocks and live source blocks first, preserve human edits, and keep only concise current truth in place."
-    : "You are initializing this Space's Live Overview Flow. Read the subscribed live source blocks and recent open work, then write a concise 4-section Live Overview in place.";
+    : "You are initializing this Space's Live Overview Flow. Read the subscribed live source blocks and recent open work, then write a concise executive Live Overview briefing in place.";
   const customRulesSection = input.rulesPage
     ? [
         "## Space Custom Live Overview Rules (Additive Layer)",
