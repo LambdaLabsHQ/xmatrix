@@ -268,14 +268,17 @@ test.describe("mobile", () => {
   });
 });
 
-test.describe("a Chinese browser", () => {
-  test.use({ ...E2E_DESKTOP_CONTEXT, locale: "zh-CN" });
+test.describe("a Linux browser in Chinese", () => {
+  test.use({ ...E2E_DESKTOP_CONTEXT, locale: "zh-CN",
+    userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36" });
 
   test("is welcomed and set up in Chinese", async ({ page }) => {
     await welcomeOnFirstOpen(page);
     await expect.poll(() => fixtureRequestBodies(page, "welcome")).toEqual([{ locale: "zh" }]);
     const welcome = page.getByTestId("connect-machine");
     await expect(welcome).toContainText("把你的 Agent 带进 xMatrix。", { timeout: 20_000 });
+    await expect(welcome.getByRole("link", { name: "下载 Linux 版" })).toHaveAttribute("href", /latest-x64\.AppImage$/u);
+    await welcome.getByRole("button", { name: "改用终端" }).click();
     await expect(welcome).toContainText("在你的电脑上运行这条命令");
     await expect(welcome).toContainText("在这里批准");
     await expect(welcome).toContainText("下载桌面 App");

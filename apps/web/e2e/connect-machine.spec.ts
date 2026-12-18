@@ -11,7 +11,7 @@ const terminal = { userCode: "WDJB-MJHT", hostname: "daniel-laptop", platform: "
 
 type Rule = Parameters<typeof fixtureRule>[1];
 
-async function openWithIntent(page: import("@playwright/test").Page, state: Record<string, unknown>, rules: Rule[] = []) {
+async function openSetup(page: import("@playwright/test").Page, state: Record<string, unknown>, rules: Rule[] = []) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE] });
   // An explicit opt-in on the account, answered by the Hub.
   await fixtureJson(page, "diagnostics-consent", /\/me\/diagnostics(?:\?|$)/u,
@@ -25,6 +25,12 @@ async function openWithIntent(page: import("@playwright/test").Page, state: Reco
     responder: { kind: "static", status: 202, json: {} } });
   await page.goto("/app", { waitUntil: "domcontentloaded" });
   return page.getByTestId("connect-machine");
+}
+
+async function openWithIntent(page: import("@playwright/test").Page, state: Record<string, unknown>, rules: Rule[] = []) {
+  const connect = await openSetup(page, state, rules);
+  await connect.getByRole("button", { name: "Use a terminal instead" }).click();
+  return connect;
 }
 
 /** The steps counted so far, as the Hub received them. */
@@ -160,7 +166,7 @@ test.describe("macOS desktop browser", () => {
   });
 
   test("app-first setup does not create or poll a setup intent until the terminal path is chosen", async ({ page }) => {
-    const connect = await openWithIntent(page, { ...base, phase: "waiting" });
+    const connect = await openSetup(page, { ...base, phase: "waiting" });
     await expect(connect).toContainText("Get the xMatrix app on this computer");
     expect(await fixtureRequests(page, "intent-create")).toHaveLength(0);
     expect(await fixtureRequests(page, "intent-read")).toHaveLength(0);
