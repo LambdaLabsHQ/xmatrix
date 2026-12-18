@@ -1,5 +1,32 @@
 # Release Updates
 
+## Unreleased — Inline 1.6 KB native startup bootstrap, pre-React catalog prefetch, and protocol tree-shaking
+
+Eliminated a 718 KB JS waterfall blocking native session startup and cut the
+`0 -> entry` workspace bootstrap graph by 24.8% gzip:
+
+- Inlined `apps/web/src/web/desktop-start.ts` as a `<head>` IIFE via
+  `apps/web/scripts/build-worker.mjs` with zero `@xmatrix/protocol` or
+  `api-client` imports (**717.8 KB → 1.6 KB raw / 0.86 KB gzip**), starting
+  `/api/xmatrix/native-session` during HTML parse on desktop, iOS, and Android.
+- Chained a one-shot pre-React `/api/xmatrix/channels/page` prefetch once
+  `native-session` returns a token and a cached `xmatrix:working-space:<userId>`
+  exists, claimed once without duplicate requests by `channel-catalog-query.ts`
+  (while `nativeSessionRead.take()` claims the session read once).
+- Marked `packages/protocol` and `packages/core-mbt` as `"sideEffects": false`
+  and extracted `message-timeline-skeleton.tsx` (out of `message-row-chrome.tsx`)
+  and `page-open-source.ts` (out of `page-recent-changes-model.ts`), cutting the
+  `workspace` (`main.tsx`) bootstrap from **1,166.4 KB → 881.8 KB raw**
+  (**365.5 KB → 275.0 KB gzip**).
+- Expanded `loadTimeline()` preloading during sign-in from desktop-only to all
+  native shells (desktop, iOS, Android) and deep-linked browser message routes.
+
+Verify with `pnpm --filter @xmatrix/protocol build && pnpm --filter @xmatrix/protocol test`,
+`@xmatrix/web` `typecheck`, `lint`, `test`, repository static checks
+(`check:duplicates`, `check:unused-imports`, `check:reachability`,
+`check:line-limit`, `check:lifecycle`, `check:unidirectional-ifc`), and
+Playwright `channel-startup.spec.ts`. Web and protocol only.
+
 ## Unreleased — Optimistic read-only local-first channel startup and millisecond-level warm budgets
 
 Warm startup and cached sidebar channel switches now paint immediately from the

@@ -177,7 +177,7 @@ import { mobileChatTimeLabel } from "./time-display";
 import { channelTitle, spaceAppPath } from "@/components/dashboard/channel-links";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelListSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
-import { MessageTimelineSkeleton } from "./message-row-chrome";
+import { MessageTimelineSkeleton } from "./message-timeline-skeleton";
 import { subscribeToNetwork } from "./connection-status";
 import { channelRowsForPaint } from "./channel-list-paint";
 import {

@@ -1088,7 +1088,7 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   //    inline/remote insert slots, tail editor slot, and tail trigger (no author/continuation/focus branching).
   const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
   const connectorFoldSrc = readFile("apps/web/src/components/dashboard/connector-calls-fold-row.tsx");
-  const rowChromeSrc = readFile("apps/web/src/components/dashboard/message-row-chrome.tsx");
+  const skeletonSrc = readFile("apps/web/src/components/dashboard/message-timeline-skeleton.tsx");
   const liveSlotsSrc = readFile("apps/web/src/components/dashboard/live-block-slots.tsx");
   const layoutContractSrc = readFile("apps/web/src/components/document/document-layout-contract.ts");
   assert.ok(
@@ -1117,7 +1117,7 @@ test("source structural wiring: timeline, shell, and editor enforce proved layou
   for (const [label, src] of [
     ["workspace-message-row.tsx", messageRowSrc],
     ["connector-calls-fold-row.tsx", connectorFoldSrc],
-    ["message-row-chrome.tsx", rowChromeSrc],
+    ["message-timeline-skeleton.tsx", skeletonSrc],
     ["workspace-shell-view.tsx", shellSrc],
     ["workspace-message-timeline.tsx", timelineSrc],
     ["live-block-slots.tsx", liveSlotsSrc],

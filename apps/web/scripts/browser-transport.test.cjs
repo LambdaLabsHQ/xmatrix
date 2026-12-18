@@ -80,6 +80,8 @@ const boundaries = new Set([
   "lib/query/api-client.ts", "lib/query/hub-read.ts", "lib/query/hub-transport.ts", "lib/query/use-query-fetch.ts",
   "lib/github-release.ts", "lib/pages/public-page.ts", "lib/pages/public-page-load.ts", "lib/xmatrix-proxy.ts", "lib/native-session.ts",
   "lib/relay-v2/message-attachment-upload-proxy.ts", "extension-app/local-api.ts", "extension-app/hub-proxy.ts",
+  // Inlined < 2 KB pre-bundle `<head>` bootstrap; importing `api-client` would pull ~716 KB before native-session fires.
+  "web/desktop-start.ts",
 ]);
 
 test("browser call sites resolve to registered method/path pairs with an explicit session for bearer routes", () => {

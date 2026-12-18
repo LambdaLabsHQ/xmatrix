@@ -31,11 +31,18 @@ The router retires that frame on its first committed screen, including a route
 error. App HTML preloads the workspace layout and its static imports alongside
 the entry script. Login, OAuth and public readers keep their own smaller graph.
 
-On a native app route (desktop, iOS, and Android), a small independent entry
-starts the usual native session read while the workspace downloads. The first
-session check can take that response once. Forced renewal, sign-out, a later
-load and embedded clients cannot reuse it. The browser account fallback runs
-only if needed. The renderer
+On a native app route (desktop, iOS, and Android), `src/web/desktop-start.ts`
+is bundled by `scripts/build-worker.mjs` into a tiny (< 2 KB) inline IIFE in
+`<head>` (free of `@xmatrix/protocol` and `api-client` imports) so it starts the
+usual `/api/xmatrix/native-session` read during HTML parse before React or the
+workspace chunks download. Once that response arrives, it clones the body to
+read `session.token` / `session.user.id` and, when a cached `workingSpaceId`
+exists, immediately prefetches the first `/api/xmatrix/channels/page` in
+parallel. `nativeSessionRead.take()` and `channel-catalog-query.ts` each claim
+their in-flight response once and clear the window slot. Forced renewal,
+sign-out, a later load and embedded clients cannot reuse it. The browser account
+fallback runs only if needed. All native shells (desktop, iOS, Android) and
+deep-linked browser message routes overlap `loadTimeline()` with sign-in. The renderer
 can prepare the reading surface while sign-in is pending. ProseMirror decoration
 plugins load with the editor. History replay, onboarding and file previews
 load when requested.

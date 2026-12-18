@@ -71,13 +71,24 @@ async function requestCatalogPage(input: {
     throw error;
   };
   const query = `?${input.params}`;
-  const response = await hubReadResponse({
+  const webUrl = `${WEB_PROXY_ROUTES.channel_catalog_page}${query}`;
+  let prestarted: Promise<Response> | undefined;
+  if (!input.params.has("countsOnly") && !input.params.has("cursor") && typeof window !== "undefined") {
+    const slot = Reflect.get(window, "__xmatrixStartupCatalogRead") as
+      | { url?: string; token?: string; promise?: Promise<Response> }
+      | undefined;
+    if (slot && slot.url === webUrl && slot.token === input.token && slot.promise) {
+      Reflect.deleteProperty(window, "__xmatrixStartupCatalogRead");
+      prestarted = slot.promise;
+    }
+  }
+  const response = await (prestarted ?? hubReadResponse({
     hubPath: `${HUB_ROUTES.channel_catalog_page}${query}`,
-    webUrl: `${WEB_PROXY_ROUTES.channel_catalog_page}${query}`,
+    webUrl,
     token: input.token,
     priority: input.params.has("countsOnly") ? "low" : input.params.has("cursor") ? "auto" : "high",
     signal,
-  }).catch(unanswered);
+  })).catch(unanswered);
   if (response.status === 404 || response.status === 426) {
     const legacy = await fetchChannelCatalog(input.token, { spaceId: input.spaceId });
     const rows = legacyRows(legacy.channels, input.legacyQuery);

@@ -226,7 +226,7 @@ import { DREAM_PAGE_ID, DREAM_TITLE, isVirtualPageId, OVERVIEW_PAGE_ID, OVERVIEW
 import { DreamRulesDialog, findSpaceDreamChannel, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
 import { spacePreferredLanguage } from "./workspace-shell-formatters";
 import { pageApi } from "@/lib/pages/page-client";
-import { shouldOpenPageInRecentChanges } from "@/components/pages/page-recent-changes-model";
+import { shouldOpenPageInRecentChanges } from "@/components/pages/page-open-source";
 import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { searchWorkspacePages } from "./workspace-message-search";
@@ -2691,13 +2691,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (timeline.length > 0) markStartup("messages");
   }, [timeline.length]);
-  // Overlap a returning desktop's reading surface with sign-in. Keep the
-  // editor below the initial read unless a draft already needs it.
+  // Overlap returning native shells and deep-linked browser routes with sign-in.
+  // Keep the editor below the initial read unless a draft already needs it.
   useEffect(() => {
-    if (loading && desktopBridge?.client === "desktop" && routeInfo.view === "messages") {
+    if (loading && routeInfo.view === "messages" && (desktopBridge || routeInfo.channelKey || routeInfo.legacyChannelId)) {
       void loadTimeline().catch(() => undefined);
     }
-  }, [loading, desktopBridge, routeInfo.view]);
+  }, [loading, desktopBridge, routeInfo.channelKey, routeInfo.legacyChannelId, routeInfo.view]);
   // Warm the lazy ProseMirror/Yjs editor chunks once an interactive conversation
   // is open, or during desktop idle after startup settles so clicking `+` /
   // opening a brand-new or empty channel mounts the editor in 0ms.
