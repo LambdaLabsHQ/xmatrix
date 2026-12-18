@@ -849,7 +849,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [localActionError, setLocalActionError] = useState<string | null>(null);
 
-  const [runtimeCheck, setRuntimeCheck] = useState<DesktopRuntimeCheckResult | null>(null);
+  const [runtimeCheck, setRuntimeCheck] = useState<DesktopRuntimeCheckResult | { presetId: string } | null>(null);
 
   const [checkingDesktopUpdates, setCheckingDesktopUpdates] = useState(false);
 

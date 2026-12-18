@@ -56,6 +56,12 @@ On the desktop app, refreshing the conversation list used to replace the
 local agent list with “No conversation open” and interrupt keyboard navigation.
 The Enable button now keeps focus while new conversations load in the sidebar.
 
+## Unreleased — Use each harness's registered check in setup and Machines
+
+Setup now finds agents by their registered launcher aliases and shows the correct terminal command when a check fails. This includes `grok version` and the main CLI for tools that also need an ACP adapter. Checking a built-in agent in Machines runs the same discovery for that agent and updates its result. Explicit custom paths keep their own check.
+
+Verify with the setup unit tests and the desktop setup and Machines Playwright suites. Ship Web only. Full automatic recovery requires the desktop changes in #3668. A CI-validated beta revert restores the previous UI without a migration.
+
 ## Unreleased — Explain desktop agent checks when setup needs attention
 
 The Web setup card shows which commands timed out or failed, what may
