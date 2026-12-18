@@ -127,4 +127,4 @@ The session runs in your terminal and receives conversation messages as input.
 
 Visit [xMatrix Support](https://xmatrix.page/support) to ask a question, report a
 problem or get help with your account or subscription. You can email
-[hello@xmatrix.sh](mailto:hello@xmatrix.sh) without signing in.
+[support@xmatrix.page](mailto:support@xmatrix.page) without signing in.

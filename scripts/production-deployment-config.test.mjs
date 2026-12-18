@@ -28,7 +28,7 @@ test("production configuration cannot enable mock auth or reference test resourc
   assert.equal(Object.keys(hub.vars).some((key) => key.startsWith("XMATRIX_MOCK_AUTH")), false);
   assert.doesNotMatch(renderedHub, /(?:^|[-._"])test(?:[-._"]|$)/u);
   assert.equal(hub.vars.AUTH_COOKIE_DOMAIN, ".xmatrix.page");
-  assert.equal(hub.vars.XMATRIX_EMAIL_FROM, "noreply@xmatrix.sh");
+  assert.equal(hub.vars.XMATRIX_EMAIL_FROM, "noreply@xmatrix.page");
   assert.deepEqual({ ...hub.placement }, { region: "aws:ap-southeast-1" });
   assert.deepEqual(hub.routes.map((route) => ({ ...route })), [
     { pattern: "xmatrix-hub.xmatrix.sh", custom_domain: true },

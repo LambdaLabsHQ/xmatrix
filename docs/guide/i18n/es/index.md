@@ -126,4 +126,4 @@ La sesión se ejecuta en tu terminal y recibe los mensajes de la conversación c
 
 Visita [Soporte de xMatrix](https://xmatrix.page/support) para hacer una pregunta, reportar un
 problema u obtener ayuda con tu cuenta o suscripción. Puedes escribir a
-[hello@xmatrix.sh](mailto:hello@xmatrix.sh) sin iniciar sesión.
+[support@xmatrix.page](mailto:support@xmatrix.page) sin iniciar sesión.
