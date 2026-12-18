@@ -10,13 +10,14 @@ integration("Norn due checks and abandonment probes use channel and instance ind
     await f.client.query(`
       INSERT INTO data.norn_programs (
         space_id, program_id, channel_id, page_id, page_name,
-        author_kind, author_id, authority_user_id, source, state, ledger_json, created_at, updated_at
+        author_kind, author_id, authority_user_id, source, state, waits_json, ledger_json, created_at, updated_at
       )
       SELECT 'sp-1', 'prog-' || g, 'ch-bg-' || (g % 200),
         CASE WHEN g % 3 = 0 THEN 'page-' || (g % 80) ELSE NULL END,
         CASE WHEN g % 3 = 0 THEN 'patrol' ELSE NULL END,
         'user', 'u-1', 'u-1', 'run(@auto, "x")',
         CASE WHEN g % 10 = 0 THEN 'running' ELSE 'completed' END,
+        CASE WHEN g <= 10 THEN '[{"kind":"event"}]'::jsonb ELSE NULL END,
         jsonb_build_object(
           'requests', jsonb_build_object('req-' || g, jsonb_build_object('reply', jsonb_build_object('tag', 'Answered'))),
           'pad', repeat('x', 800)
@@ -24,14 +25,34 @@ integration("Norn due checks and abandonment probes use channel and instance ind
         now() - (g || ' minutes')::interval, now() - (g || ' minutes')::interval
       FROM generate_series(1, 750) g
     `);
+    // Add 4 tiny unrelated Spaces matching production skew (n_distinct=5, >99% in sp-1)
+    // so generic plans would BitmapAnd norn_requests_space_id_request_ref_key without 0327.
+    await f.client.query(`
+      INSERT INTO data.norn_programs (
+        space_id, program_id, channel_id, author_kind, author_id, authority_user_id,
+        source, state, ledger_json, created_at, updated_at
+      )
+      SELECT 'sp-other-' || s, 'prog-other-' || s, 'ch-other-' || s, 'user', 'u-1', 'u-1',
+        'run(@auto, "x")', 'completed', '{}'::jsonb, now(), now()
+      FROM generate_series(1, 4) s
+    `);
+    await f.client.query(`
+      INSERT INTO data.norn_requests (
+        space_id, program_id, request_id, request_ref, channel_id, epoch, holder,
+        delivery_message_id, delivered_at, settled_at, created_at
+      )
+      SELECT 'sp-other-' || s, 'prog-other-' || s, 'req-other-' || s, 'ref-other-' || s,
+        'ch-other-' || s, 1, '@auto', 'norn-msg-other-' || s, now(), now(), now()
+      FROM generate_series(1, 4) s
+    `);
     await f.client.query(`
       INSERT INTO data.norn_programs (
         space_id, program_id, channel_id, page_id, page_name,
-        author_kind, author_id, authority_user_id, source, state, ledger_json, created_at, updated_at
+        author_kind, author_id, authority_user_id, source, state, waits_json, ledger_json, created_at, updated_at
       )
       VALUES (
         'sp-1', 'prog-target', 'ch-target', 'page-target', 'patrol',
-        'user', 'u-1', 'u-1', 'run(@auto, "x")', 'running',
+        'user', 'u-1', 'u-1', 'run(@auto, "x")', 'running', NULL,
         jsonb_build_object('requests', jsonb_build_object(
           'req-target-unreleased', jsonb_build_object('reply', jsonb_build_object('tag', 'Answered'))
         )),
@@ -139,7 +160,14 @@ integration("Norn due checks and abandonment probes use channel and instance ind
       const dueIndexes = new Set(duePlan.nodes.map((node) => node["Index Name"]).filter(Boolean));
       assert.ok(dueIndexes.has("norn_requests_channel_unreleased_idx"), `${mode}: expected norn_requests_channel_unreleased_idx`);
       assert.ok(dueIndexes.has("norn_requests_channel_delegated_away_idx"), `${mode}: expected norn_requests_channel_delegated_away_idx`);
-      assert.ok(dueIndexes.has("norn_requests_channel_settled_idx"), `${mode}: expected norn_requests_channel_settled_idx`);
+      assert.ok(
+        dueIndexes.has("norn_requests_space_channel_settled_idx"),
+        `${mode}: expected norn_requests_space_channel_settled_idx (found ${JSON.stringify([...dueIndexes])})`,
+      );
+      assert.ok(
+        !dueIndexes.has("norn_requests_space_id_request_ref_key"),
+        `${mode}: NORN_CHANNEL_DUE_SQL must not BitmapAnd norn_requests_space_id_request_ref_key`,
+      );
       assert.ok(
         dueIndexes.has("agent_message_executions_instance_started_idx"),
         `${mode}: expected agent_message_executions_instance_started_idx`,
@@ -165,6 +193,60 @@ integration("Norn due checks and abandonment probes use channel and instance ind
       );
       const abandonBuffers = (abandonPlan.root["Shared Hit Blocks"] ?? 0) + (abandonPlan.root["Shared Read Blocks"] ?? 0);
       assert.ok(abandonBuffers <= 25, `${mode}: expected bounded buffers <= 25, got ${abandonBuffers}`);
+
+      const waitingPlan = await explainPlanNodes(
+        f.client,
+        `SELECT p.space_id, p.channel_id, p.program_id
+         FROM data.norn_programs p
+         WHERE p.state='running' AND p.stop_reason IS NULL AND p.waits_json IS NOT NULL
+           AND ($1::text IS NULL OR p.space_id=$1)
+         ORDER BY p.program_id LIMIT 200`,
+        ["sp-1"],
+        { generic, statementName: generic ? "test_norn_waiting_generic" : "test_norn_waiting_auto" },
+      );
+      const waitingIndexes = new Set(waitingPlan.nodes.map((node) => node["Index Name"]).filter(Boolean));
+      assert.ok(
+        waitingIndexes.has("norn_programs_waiting_active_idx"),
+        `${mode}: expected norn_programs_waiting_active_idx (found ${JSON.stringify([...waitingIndexes])})`,
+      );
+    }
+
+    await f.client.query(`
+      INSERT INTO data.messages (
+        space_id, channel_id, message_id, timeline_sequence, entity_version, author_kind, author_id,
+        message_kind, content_hash, payload_kind, payload_ref, sent_at, edited_at, updated_at,
+        search_rank_sequence, created_at
+      )
+      SELECT 'sp-1', 'ch-target', 'msg-agent-' || g, g, 1,
+        CASE WHEN g % 3 = 0 THEN 'user' ELSE 'agent' END,
+        CASE WHEN g % 3 = 0 THEN 'u-1' WHEN g % 5 = 0 THEN 'ch-target:2' ELSE 'ch-target:1' END,
+        'xmatrix.message.text', 'h', 'inline', 'inline',
+        now() - ((1000 - g) || ' seconds')::interval,
+        now() - ((1000 - g) || ' seconds')::interval,
+        now(), 'sr-' || lpad(g::text, 8, '0'), now()
+      FROM generate_series(1, 800) g
+    `);
+    await f.client.query("VACUUM ANALYZE data.messages");
+    for (const generic of [false, true]) {
+      const mode = generic ? "force_generic_plan" : "auto";
+      const spanPlan = await explainPlanNodes(
+        f.client,
+        `SELECT sent_at, edited_at FROM data.messages
+         WHERE space_id=$1 AND channel_id=$2 AND author_kind='agent' AND author_id=$3
+           AND sent_at < now() AND message_kind='xmatrix.message.text' AND deleted_at IS NULL
+         ORDER BY sent_at DESC LIMIT 1`,
+        ["sp-1", "ch-target", "ch-target:2"],
+        { generic, statementName: generic ? "test_agent_span_generic" : "test_agent_span_auto" },
+      );
+      const spanIndexes = new Set(spanPlan.nodes.map((node) => node["Index Name"]).filter(Boolean));
+      assert.ok(
+        spanIndexes.has("messages_channel_agent_text_sent_idx"),
+        `${mode}: expected messages_channel_agent_text_sent_idx (found ${JSON.stringify([...spanIndexes])})`,
+      );
+      assert.ok(
+        !spanIndexes.has("messages_channel_history_idx") && !spanIndexes.has("messages_admin_metadata_idx"),
+        `${mode}: agent message span probe must not BitmapAnd history/admin indexes (found ${JSON.stringify([...spanIndexes])})`,
+      );
     }
   } finally {
     await f.close();

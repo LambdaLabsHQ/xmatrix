@@ -144,7 +144,7 @@ integration("0326 online indexes keep live timeline heads and hot probes bounded
     assert.ok(convSpy.captured);
 
     // 2. completeRegistrationAccessChanges on unrelated targetChannel short-circuits without scanning machine-other's 300 runs.
-    const revSpy = captureQuery(db, "registration_revocation_changes_complete_channel_v4");
+    const revSpy = captureQuery(db, "registration_revocation_changes_complete_channel_v5");
     const settledCount = await new PostgresRegistrationRevocationRepository(revSpy.database).completeChanges(targetChannel);
     assert.equal(settledCount, 0);
     assert.ok(revSpy.captured);
@@ -240,7 +240,7 @@ integration("0326 online indexes keep live timeline heads and hot probes bounded
       }
     }
 
-    // 3. registration_revocation_changes_complete_channel_v4 starts from touched_keys (runs_channel_status_idx) and stays tiny.
+    // 3. registration_revocation_changes_complete_channel_v5 starts from touched_keys (runs_channel_status_idx) and stays tiny.
     const revPlan = await explainPlanNodes(client, revSpy.captured.text, revSpy.captured.values, {
       generic: false,
       statementName: "t0326_rev_complete_auto",
@@ -249,10 +249,10 @@ integration("0326 online indexes keep live timeline heads and hot probes bounded
     const revIndexes = new Set(revPlan.nodes.map((n) => n["Index Name"]).filter(Boolean));
     assert.ok(
       !revIndexes.has("run_agent_registrations_scope_idx"),
-      `registration_revocation_changes_complete_channel_v4 must not walk scope idx: ${JSON.stringify([...revIndexes])}`,
+      `registration_revocation_changes_complete_channel_v5 must not walk scope idx: ${JSON.stringify([...revIndexes])}`,
     );
     const revBuffers = planBuffers(revPlan.root);
-    assert.ok(revBuffers <= 120, `registration_revocation_changes_complete_channel_v4 buffers ${revBuffers} > 120`);
+    assert.ok(revBuffers <= 120, `registration_revocation_changes_complete_channel_v5 buffers ${revBuffers} > 120`);
   } finally {
     await f.close();
   }
