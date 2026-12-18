@@ -243,7 +243,34 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         hasPaintedWindow: !isSparseTail() && !preloadCompletesMemory && !isStaleAgainstCatalog() && held().length > 0,
         socketWillServe: socketWillServe(),
       });
-      if (readPlan === "skip_already_fresh") return true;
+      if (readPlan === "skip_already_fresh") {
+        // WebSocket `user_focus_channel` carries bare messages without `openBundle`.
+        // Still promote any in-flight hover/pointerdown preload from `pending` into
+        // `opening` so moving the pointer over another sidebar row cannot abort it
+        // and collapse opening into standalone `page.links` / `page.read` waterfalls.
+        if (hasPreload && typeof historyPreloadRef.current.take === "function") {
+          const key = historyPreloadKey(accessToken, channelId);
+          void historyPreloadRef.current.take(key, () => getCatalogChannel?.(channelId)).then((preloaded) => {
+            if (!preloaded || !readStillCurrent(read)) return;
+            if (hasMissingPrivateConnectorResults(queryClient, userId, channelId, preloaded.messages)) {
+              void prefetchChannelPrivateConnectorResults(queryClient, {
+                userId, token: accessToken, channelId, messages: preloaded.messages, signal: read,
+              });
+            }
+            if (!canAdoptIncompletePreload || historyBook.hasLocalChanges(channelId) || !preloaded.snapshot) return;
+            const floor = historyRevisionFloor(historyBook.get(channelId));
+            if (floor !== undefined && (preloaded.contentRevision === undefined || preloaded.contentRevision < floor)) {
+              return;
+            }
+            if (isSparseTail() || !historyBook.get(channelId)?.messages.length) {
+              const snapshot = requireSnapshot(preloaded);
+              const base = historyBook.baseAtRead(channelId, getCatalogChannel?.(channelId));
+              applyChannelHistory(snapshot, "merge", base);
+            }
+          });
+        }
+        return true;
+      }
       if (readPlan === "wait_socket_painted_grace") {
         const deadline = performance.now() + HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS;
         while (readStillCurrent(read) && performance.now() < deadline && socketWillServe()) {
