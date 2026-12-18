@@ -137,6 +137,24 @@ test("classifyFoldableHistoryRow distinguishes zero-row receipts, work traces, r
     ...connectorCall("c-thread"),
     thread: { replyCount: 2 },
   }), "block");
+  // Non-document runtime wakes and Norn ask program carriers classify as "zero" so fold-aware pagination skips them.
+  assert.equal(classifyFoldableHistoryRow({
+    messageId: "norn-ask:1",
+    body: "program",
+    from: agentSender(),
+  }), "zero");
+  assert.equal(classifyFoldableHistoryRow({
+    messageId: "settings-ready:card-1",
+    body: "settings in",
+    from: agentSender(),
+    metadata: { xmatrixSystemNotice: true, xmatrixQuiet: true, xmatrixSettingsReady: { cardMessageId: "card-1" } },
+  }), "zero");
+  assert.equal(classifyFoldableHistoryRow({
+    messageId: "collab-goal:1",
+    body: "@codex:1 /goal ship",
+    from: agentSender(),
+    metadata: { xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: "ship" },
+  }), "zero");
 });
 
 test("selectFoldAwareHistoryWindow matches Web Pass-2 trace attachment for alternating same-author prose and read-only connector calls", () => {

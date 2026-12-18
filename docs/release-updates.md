@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Add `data.agent_inbox` storage and unify non-document runtime record isolation across Hub, Document API, and Web
+
+Added the expand-only `data.agent_inbox` table (`0328_expand_agent_inbox.sql`, `0329_expand_agent_inbox_indexes.sql`) and `PostgresAgentInboxRepository`, mirroring Agent runtime coordination wakes (`switch-continuation`, `capacity-retry`, `page-co-write`, `norn-end-wake`, `connector-receipt-wake`, `settings-ready`, and `collaborator-goal-sync`) at the single Hub append boundary (`mirrorAgentInboxWake`). Consolidated all scattered Web/adapter blacklists onto `@xmatrix/protocol`'s `isNonDocumentRuntimeRecord` and `isSettledSystemTransitionRecord`, excluding non-document runtime records from blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), human live WebSocket fanout and push notifications (`deliverChannelMessage`, `HumanPort.deliverChannelMessage`), and Web/Voice timeline views.
+
+Verify with `pnpm --filter @xmatrix/db migrations:check`, `pnpm --filter @xmatrix/protocol test`, `node packages/hub/test/run-suite.mjs test/agent-inbox-isolation.test.mjs`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship DB, Hub, and Web. Recovery is a CI-validated beta revert; `data.agent_inbox` is expand-only.
+
 ## Unreleased — Eliminate standalone transition notices for settings-ready wakes, turn retries, clean stops, channel leaves, and recovered stalls
 
 Settings card completions (`answerSettingsCard`) now record in place on the settings card via `recordCommandResult` (`code: "settings_ready"`) and wake the requesting Agent Instance with a quiet instruction (`xmatrix.quiet` + `isAgentInstruction`) instead of posting a human-facing `xmatrix.system.settings-ready` prose row. Model-capacity retry polling (`reconcileAgentTurnRetries`) no longer appends unread-polluting `xmatrix.system.turn-retry` rows alongside the `xmatrix.capacity-retry` continuation wake; Agent channel-leave stops (`stopAgentRunLeavingChannel`) no longer post `@agent left the channel.` chat rows (`ProductAgentInterventionPort.publishSystemNotice` removed); unprompted routine clean stop confirmations (`publishMachineStopResultNotice`) no longer append standalone `xmatrix.system.stop-result` rows; and stalled-turn warning notices are updated in place with `xmatrixStallRecoveredAt` once the Instance resumes real progress.
