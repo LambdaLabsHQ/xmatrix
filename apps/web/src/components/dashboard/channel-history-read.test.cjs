@@ -383,3 +383,90 @@ test("XMATRIX-WEB-1Q: cancelling an in-flight initial read via removeQueries sta
     restore();
   }
 });
+
+test("WS focusAnswered promotes an in-flight preload out of pending so hover cannot abort openBundle and sparse tails merge", async () => {
+  const restore = installWindowStubs();
+  const { ChannelHistoryPreload } = require("./channel-history-preload.ts");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
+  // Simulate WS focus answering first with a sparse tail (2 rows while older history exists).
+  rebuild(historyBook, "ch-1", [row("ch-1", 49, "ws-49"), row("ch-1", 50, "ws-50")], true, { contentRevision: 5 });
+
+  const preload = new ChannelHistoryPreload();
+  let resolvePreload;
+  let preloadAborted = false;
+  preload.start("ch-1", (signal) => {
+    signal.addEventListener("abort", () => { preloadAborted = true; });
+    return new Promise((resolve) => { resolvePreload = resolve; });
+  });
+
+  let httpCalls = 0;
+  const now = performance.now();
+  const openSocket = { readyState: 1 };
+  const prevWebSocket = global.WebSocket;
+  global.WebSocket = { OPEN: 1 };
+  let cleanup;
+  try {
+    cleanup = startChannelHistoryRead({
+      adoptIncrementalHistory: (cid, messages) => historyBook.merge(cid, messages, false),
+      applyChannelHistory: (input, mode, base) => historyBook.applyPage(input, mode, base),
+      getAuthoritativeHistoryHead: () => 50,
+      getCatalogChannel: () => ({ historyHeadSequence: 50, contentAuthority: { contentRevision: 5 } }),
+      beginHistoryTailRead: () => () => {},
+      enteredChannelIdRef: { current: "ch-prev" },
+      fetchChannelHistoryQuery: async () => {
+        httpCalls += 1;
+        return { messages: [], hasMore: false };
+      },
+      historyBook,
+      historyChannelIdRef: { current: "ch-1" },
+      historyPreloadKey: (_token, cid) => cid,
+      historyPreloadRef: { current: preload },
+      historyRefreshInFlightRef: { current: false },
+      tailContiguity: createTailContiguity(() => true),
+      historyTailContiguous: () => true,
+      lastHumanFocusRequestRef: { current: { socket: openSocket, channelId: "ch-1", sentAt: now - 10 } },
+      lastHumanHistoryResponseRef: { current: { channelId: "ch-1", receivedAt: now } },
+      mobileListFixture: null,
+      preloadChannelHistory: () => {},
+      productTailCacheGapRef: { current: new Map() },
+      productTailCacheHydratedStampsRef: { current: new Map() },
+      queryClient,
+      queueChannelTimelineScroll: () => {},
+      relaySocketLive: () => true,
+      selectedChannelCreating: false,
+      selectedChannelId: "ch-1",
+      selectedChannelIdRef: { current: "ch-1" },
+      selectedChannelKnown: true,
+      setHistoryError: () => {},
+      setLoadingHistory: () => {},
+      token: "tok",
+      userId: "u1",
+      viewRef: { current: "messages" },
+    });
+
+    // Moving across another sidebar row immediately after click must NOT abort ch-1's preload.
+    preload.start("ch-other", async () => ({ messages: [row("ch-other", 1)] }));
+    assert.equal(preloadAborted, false, "promoted preload is protected from subsequent sidebar hover");
+
+    const expandedRows = Array.from({ length: 30 }, (_, idx) => row("ch-1", 21 + idx, `open-${21 + idx}`));
+    resolvePreload({
+      messages: expandedRows,
+      hasMore: true,
+      contentRevision: 5,
+      historyHeadSequence: 50,
+      snapshot: snapshot("ch-1", expandedRows, true, { contentRevision: 5, historyHeadSequence: 50 }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(httpCalls, 0, "did not issue a duplicate foreground HTTP read");
+    assert.equal(historyBook.messages("ch-1").length, 30, "merged fuller preloaded tail into sparse WS window");
+  } finally {
+    cleanup?.();
+    preload.clear();
+    queryClient.clear();
+    if (prevWebSocket === undefined) delete global.WebSocket;
+    else global.WebSocket = prevWebSocket;
+    restore();
+  }
+});

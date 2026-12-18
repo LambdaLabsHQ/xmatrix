@@ -29,7 +29,7 @@ function documentHtml(meta: Metadata, reader?: ReaderDocument, startup = "") {
     {entry.css.map(href => <link key={href} rel="stylesheet" href={href} />)}
     {entry.preload.map(href => <link key={href} rel="modulepreload" href={href} />)}
     <script type="module" src={entry.js} />
-    {startup && __WEB_ENTRIES__.appPreload.map(href => <link key={href} rel="modulepreload" fetchPriority="low" href={href} />)}
+    {startup && __WEB_ENTRIES__.appPreload.map(href => <link key={href} rel="modulepreload" href={href} />)}
   </>);
   const body = reader ? renderToString(<Reader initial={reader.data} />) : "";
   const frame = startup ? `<div id="startup-frame">${startup}</div>` : "";

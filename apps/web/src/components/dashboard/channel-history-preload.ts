@@ -43,25 +43,35 @@ export class ChannelHistoryPreload<T extends {
   }
 
   has(key: string, now = Date.now()): boolean {
-    return this.pending?.key === key && this.pending.expiresAt > now;
+    return (
+      (this.pending?.key === key && this.pending.expiresAt > now)
+      || (this.opening?.key === key && this.opening.expiresAt > now)
+    );
   }
 
   async take(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): Promise<T | undefined> {
-    const entry = this.pending;
-    if (!entry || entry.key !== key) return undefined;
-    this.pending = undefined;
-    if (entry.expiresAt <= now) {
-      cancel(entry);
-      return undefined;
+    const joinedOpening = this.opening?.key === key && this.opening.expiresAt > now ? this.opening : undefined;
+    let entry: Preload<T> | undefined = joinedOpening;
+    if (!entry) {
+      const candidate = this.pending;
+      if (!candidate || candidate.key !== key) return undefined;
+      this.pending = undefined;
+      if (candidate.expiresAt <= now) {
+        cancel(candidate);
+        return undefined;
+      }
+      // Moving across the sidebar may replace the next hover, never the
+      // network read the active history query is already waiting on.
+      cancel(this.opening);
+      this.opening = candidate;
+      entry = candidate;
     }
-    // Moving across the sidebar may replace the next hover, never the
-    // network read the active history query is already waiting on.
-    cancel(this.opening);
-    this.opening = entry;
     const page = await entry.promise;
-    if (this.opening !== entry) return undefined;
-    clearTimeout(entry.timer);
-    this.opening = undefined;
+    if (entry.controller.signal.aborted) return undefined;
+    if (this.opening === entry) {
+      clearTimeout(entry.timer);
+      this.opening = undefined;
+    }
     // Read the bound after awaiting hover, since the directory can advance
     // while the page is in flight. The same verified predicate admits a
     // position tail with sequence evidence but no explicit head field.

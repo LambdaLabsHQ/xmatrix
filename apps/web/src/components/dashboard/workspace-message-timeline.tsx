@@ -5,6 +5,7 @@ import { markStartup } from "@/lib/startup-timing";
 import {
   decideChannelFrame,
   liveInsertScopeEditAction,
+  pinOpeningRequiredVersion,
   type ChannelFrameVersion,
 } from "@xmatrix/core-mbt";
 import {
@@ -636,34 +637,19 @@ export const MessageTimeline = memo(function MessageTimeline({
     targets: new Map(),
     evidence: new Map(),
   });
-  const agentLaunchesByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.launches = shareMapValues(heldInvocationMapsRef.current.launches, groupBySourceMessageId(invocationQueryData?.launches))),
-    [invocationQueryData],
-  );
-  const invocationRejectionsByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.rejections = shareMapValues(heldInvocationMapsRef.current.rejections, groupBySourceMessageId(invocationQueryData?.rejections))),
-    [invocationQueryData],
-  );
-  const stopsByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.stops = shareMapValues(heldInvocationMapsRef.current.stops, groupBySourceMessageId(invocationQueryData?.stops))),
-    [invocationQueryData],
-  );
-  const continuationsByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.continuations = shareMapValues(heldInvocationMapsRef.current.continuations, groupBySourceMessageId(invocationQueryData?.continuations))),
-    [invocationQueryData],
-  );
-  const invocationTargetsByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.targets = shareMapValues(heldInvocationMapsRef.current.targets,
-      groupBySourceMessageId(invocationQueryData?.targets))),
-    [invocationQueryData],
-  );
+  const heldInv = heldInvocationMapsRef.current;
+  const syncInvMap = <T extends { sourceMessageId: string }>(prev: Map<string, T[]>, items: readonly T[] | undefined) =>
+    !items?.length ? (prev.size === 0 ? prev : new Map<string, T[]>()) : shareMapValues(prev, groupBySourceMessageId(items));
+  const agentLaunchesByMessage = useMemo(() => (heldInv.launches = syncInvMap(heldInv.launches, invocationQueryData?.launches)), [heldInv, invocationQueryData]);
+  const invocationRejectionsByMessage = useMemo(() => (heldInv.rejections = syncInvMap(heldInv.rejections, invocationQueryData?.rejections)), [heldInv, invocationQueryData]);
+  const stopsByMessage = useMemo(() => (heldInv.stops = syncInvMap(heldInv.stops, invocationQueryData?.stops)), [heldInv, invocationQueryData]);
+  const continuationsByMessage = useMemo(() => (heldInv.continuations = syncInvMap(heldInv.continuations, invocationQueryData?.continuations)), [heldInv, invocationQueryData]);
+  const invocationTargetsByMessage = useMemo(() => (heldInv.targets = syncInvMap(heldInv.targets, invocationQueryData?.targets)), [heldInv, invocationQueryData]);
   const messageTargetEvidence = useMemo(() => {
-    const byMsg = groupBySourceMessageId(invocationQueryData?.executions);
-    return (heldInvocationMapsRef.current.evidence = shareMapValues(
-      heldInvocationMapsRef.current.evidence,
-      new Map([...byMsg].map(([k, executions]) => [k, { executions }] as const)),
-    ));
-  }, [invocationQueryData]);
+    if (!invocationQueryData?.executions?.length) return (heldInv.evidence = heldInv.evidence.size === 0 ? heldInv.evidence : new Map());
+    const byMsg = groupBySourceMessageId(invocationQueryData.executions);
+    return (heldInv.evidence = shareMapValues(heldInv.evidence, new Map([...byMsg].map(([k, executions]) => [k, { executions }] as const))));
+  }, [heldInv, invocationQueryData]);
 
   const channelId = channel?.id;
   const channelSpaceId = channel?.spaceId;
@@ -1659,8 +1645,19 @@ export const MessageTimeline = memo(function MessageTimeline({
   // Do not pessimistically hold Frame 0 behind `invisible` before `TimelineOpeningTail`
   // measures: its `useLayoutEffect` runs synchronously before paint and promotes
   // underfilled or `layoutPending` opens into a synchronous pre-paint hold only when needed.
+  const pinnedOpeningKey = `${openingVisitKey}:${provisional ? "p" : "a"}`;
+  const pinnedOpeningReqRef = useRef<{ key: string; req: ChannelFrameVersion }>({
+    key: "", req: { headSequence: null, contentRevision: null },
+  });
+  const pinnedOpeningRequired = pinOpeningRequiredVersion({
+    sameVisit: pinnedOpeningReqRef.current.key === pinnedOpeningKey,
+    alreadyRevealed: openingAlreadyRevealed,
+    pinned: pinnedOpeningReqRef.current.req,
+    live: openingFrameVersion?.required ?? { headSequence: null, contentRevision: null },
+  });
+  pinnedOpeningReqRef.current = { key: pinnedOpeningKey, req: pinnedOpeningRequired };
   const openingFrameDecision = decideChannelFrame({
-    required: openingFrameVersion?.required ?? { headSequence: null, contentRevision: null },
+    required: pinnedOpeningRequired,
     history: openingFrameVersion
       ? openingFrameVersion.history
       : (hasTimelineContent ? { headSequence: null, contentRevision: null } : null),

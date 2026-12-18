@@ -29,6 +29,7 @@ import { createPresentedChannelTail } from "./presented-channel-tail";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
 import {
+  advanceOpeningFrameVisit,
   applyChannelOpenBundleToCaches,
   hasVerifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
@@ -36,6 +37,7 @@ import {
   needsMoreOpeningRows,
   seedBundledPageEdits,
   seedEmptyConversationMemory,
+  type PinnedOpeningFrameVisit,
 } from "./channel-open-bundle-cache";
 import { clearCachedPinRecordsForUser } from "./channel-pins-client";
 import { ChannelHistoryPreload } from "./channel-history-preload";
@@ -377,6 +379,25 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const historyPreloadKey = useCallback((accessToken: string, channelId: string) =>
     JSON.stringify([authenticatedUserId, accessToken, channelId]), [authenticatedUserId]);
 
+  const applyFetchedChannelSidecars = useCallback((
+    channelId: string,
+    page: Awaited<ReturnType<typeof fetchChannelHistory>>,
+    fallbackSpaceId: string | null | undefined,
+  ): string | null | undefined => {
+    const spaceId = page.openBundle?.spaceId ?? fallbackSpaceId;
+    if (!authenticatedUserId) return spaceId;
+    if (page.openBundle) {
+      applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
+    }
+    if (page.emptyMemoryContext && spaceId) {
+      seedEmptyConversationMemory(queryClient, authenticatedUserId, spaceId, channelId);
+    }
+    if (page.pageEdits && typeof page.contentRevision === "number") {
+      seedBundledPageEdits(queryClient, authenticatedUserId, channelId, page.pageEdits, undefined, page.contentRevision);
+    }
+    return spaceId;
+  }, [authenticatedUserId, queryClient]);
+
   /**
    * Starts reading a Channel's latest page before its timeline asks for it.
    * The history read takes this page instead of waiting on the socket, so an
@@ -442,18 +463,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       // The catalog may have advanced since hover. Do not install an older
       // speculative bundle while the selected window is being rebuilt.
       if (isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined))) return page;
-      const spaceId = page.openBundle?.spaceId
-        ?? realtimeChannels.get(channelId)?.spaceId
-        ?? routeSpaceIdRef.current;
-      if (page.openBundle) {
-        applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
-      }
-      if (page.emptyMemoryContext && spaceId) {
-        seedEmptyConversationMemory(queryClient, authenticatedUserId, spaceId, channelId);
-      }
-      if (page.pageEdits && typeof page.contentRevision === "number") {
-        seedBundledPageEdits(queryClient, authenticatedUserId, channelId, page.pageEdits, undefined, page.contentRevision);
-      }
+      const spaceId = applyFetchedChannelSidecars(
+        channelId,
+        page,
+        realtimeChannels.get(channelId)?.spaceId ?? routeSpaceIdRef.current,
+      );
       await hydrateMissingWindowLayoutDeps({
         queryClient,
         userId: authenticatedUserId,
@@ -465,7 +479,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       });
       return page;
     });
-  }, [realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, queryClient, token]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, queryClient, token]);
 
   const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
   const noteAuthoritativeHistoryHead = useCallback((channelId: string, headSequence: number | undefined) => {
@@ -554,10 +568,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           ...((isInitialTail || isPositionOlderQuery) ? { includeOpenBundle: true } : {}),
           signal,
         });
-        if (page.openBundle && authenticatedUserId) {
-          applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
-        }
-        const spaceId = page.openBundle?.spaceId ?? channelSnapshot?.spaceId ?? routeSpaceIdRef.current;
+        const spaceId = applyFetchedChannelSidecars(
+          channelId,
+          page,
+          channelSnapshot?.spaceId ?? routeSpaceIdRef.current,
+        );
         await hydrateMissingWindowLayoutDeps({
           queryClient,
           userId: authenticatedUserId,
@@ -606,7 +621,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ));
     }
     return page;
-  }, [realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
 
   const timelineActiveRef = useRef(true);
 
@@ -2096,18 +2111,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // When entering a Channel whose cached prewarm window is already known to lag
   // behind the catalog's head sequence or `contentRevision`, withhold stale rows
   // before `startChannelHistoryRead` clears them so Frame 0 never shows old content.
-  const channelOpeningVisitRef = useRef<{ channelId: string | null; visitId: number }>({
-    channelId: null,
-    visitId: 0,
-  });
-  if (channelOpeningVisitRef.current.channelId !== selectedChannelId) {
-    channelOpeningVisitRef.current = {
-      channelId: selectedChannelId,
-      visitId: channelOpeningVisitRef.current.visitId + 1,
-    };
-  }
   const selectedHistoryWindow = selectedChannelId ? historyBook.get(selectedChannelId) : undefined;
-  const selectedRequiredFrameVersion = selectedChannelId
+  const liveRequiredFrameVersion = selectedChannelId
     ? selectedChannelProvisional
       ? {
           headSequence: selectedHistoryWindow?.historyHeadSequence ?? null,
@@ -2115,8 +2120,20 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         }
       : channelFrameRequiredVersion(mergeChannelHighWater(selectedChannelId, authoritativeSelectedChannel))
     : { headSequence: null, contentRevision: null };
-  const requiredHeadSequence = selectedRequiredFrameVersion.headSequence;
-  const requiredContentRevision = selectedRequiredFrameVersion.contentRevision;
+  const channelOpeningVisitRef = useRef<PinnedOpeningFrameVisit>({
+    channelId: null,
+    visitId: 0,
+    wasProvisional: false,
+    pinned: { headSequence: null, contentRevision: null },
+  });
+  channelOpeningVisitRef.current = advanceOpeningFrameVisit(
+    channelOpeningVisitRef.current,
+    selectedChannelId,
+    selectedChannelProvisional,
+    liveRequiredFrameVersion,
+  );
+  const requiredHeadSequence = channelOpeningVisitRef.current.pinned.headSequence;
+  const requiredContentRevision = channelOpeningVisitRef.current.pinned.contentRevision;
   const enteringStaleCachedChannel = Boolean(
     selectedChannelId
     && !selectedChannelProvisional
