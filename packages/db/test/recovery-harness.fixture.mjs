@@ -134,3 +134,11 @@ export function createRecoveryHarness(answer, { applicationName = "xmatrix-recov
   });
   return { database, executed, checkouts };
 }
+
+export function assertNoExplicitTransaction(executed, label) {
+  assert.equal(
+    executed.some((entry) => entry.text.startsWith("BEGIN;") || entry.text === "BEGIN" || entry.text === "COMMIT"),
+    false,
+    `${label} must skip BEGIN/COMMIT`,
+  );
+}
