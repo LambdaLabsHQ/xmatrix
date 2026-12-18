@@ -61,6 +61,12 @@ function browserErrorDiagnostics(extra: Record<string, unknown>): string[] {
   if (Number.isSafeInteger(extra.buildCheckStatus) && (extra.buildCheckStatus as number) >= 100 && (extra.buildCheckStatus as number) <= 599) {
     facts.push(`buildCheckStatus=${extra.buildCheckStatus}`);
   }
+  if (extra.assetCheck === "http_error" || extra.assetCheck === "bad_mime") {
+    facts.push(`assetCheck=${extra.assetCheck}`);
+  }
+  if (Number.isSafeInteger(extra.assetCheckStatus) && (extra.assetCheckStatus as number) >= 100 && (extra.assetCheckStatus as number) <= 599) {
+    facts.push(`assetCheckStatus=${extra.assetCheckStatus}`);
+  }
   for (const key of ["errorName", "causeName"] as const) {
     const value = extra[key];
     if (typeof value === "string" && BROWSER_ERROR_CLASS.test(value)) facts.push(`${key}=${value}`);

@@ -221,6 +221,10 @@ function analyzeCalls(sources, operations) {
       return ts.isTemplateExpression(arg) && arg.templateSpans[0].expression.getText() === "direct.origin"
         || ts.isCallExpression(arg) && name(arg.expression) === "webProxyPath";
     }
+    if (file === "lib/browser-error-reporting.ts" && owner === "probeVersionedResourceAsset") {
+      // Probe a failed same-origin versioned static asset (/assets/, /_astro/, /static/mermaid/).
+      return arg.getText() === "assetUrl" && prop(node.arguments[1], "method")?.text === "HEAD";
+    }
     return false;
   }
   function visit(node) {

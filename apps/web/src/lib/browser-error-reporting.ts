@@ -13,7 +13,7 @@ import {
   rejectionEventFacts,
   screenFailureEventFacts,
 } from "./error-noise";
-import { XMatrixApiError, xmatrixApiRequest } from "./query/api-client";
+import { XMatrixApiError, xmatrixApiRequest, xmatrixRawResponse } from "./query/api-client";
 import { currentWebBuildId, currentWebRelease } from "./web-release-meta";
 
 export { isSignedInAppRoute };
@@ -49,6 +49,13 @@ export type LiveBuildCheckResult =
   | { status: "http_error"; httpStatus: number }
   | { status: "network_error" };
 
+export type ResourceAssetCheckResult =
+  | { status: "ok" }
+  | { status: "stale" }
+  | { status: "bad_mime"; httpStatus: number }
+  | { status: "http_error"; httpStatus: number }
+  | { status: "network_error" };
+
 function isResourceLoadError(error: unknown): error is Error {
   return error instanceof Error && error.name === "ResourceLoadError";
 }
@@ -60,6 +67,71 @@ function isVersionedStaticAsset(script: unknown): boolean {
     return /^\/(?:assets|_astro|static\/mermaid)\//u.test(pathname);
   } catch {
     return false;
+  }
+}
+
+function hasExpectedStaticAssetMime(pathname: string, contentType: string | null): boolean {
+  const mime = (contentType ?? "").split(";", 1)[0].trim().toLowerCase();
+  if (pathname.endsWith(".css")) return mime === "text/css";
+  if (pathname.endsWith(".js") || pathname.endsWith(".mjs")) {
+    return mime === "text/javascript" || mime === "application/javascript" || mime === "application/x-javascript";
+  }
+  return mime !== "text/html";
+}
+
+/**
+ * Probes a failed versioned static asset directly via `HEAD` (bypassing browser
+ * HTTP cache and GET-only Service Worker interception) to distinguish genuine
+ * live-build defects from transient transport/preload aborts and split-version
+ * edge propagation where `/api/web-build` still hits the previous Worker isolate
+ * (XMATRIX-WEB-1R).
+ */
+export async function probeVersionedResourceAsset(
+  script: string,
+  currentBuildId: string,
+  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+): Promise<ResourceAssetCheckResult> {
+  let pathname = "";
+  try {
+    pathname = script.startsWith("/") ? script : new URL(script).pathname;
+  } catch {
+    return { status: "network_error" };
+  }
+  if (!isVersionedStaticAsset(pathname)) {
+    return { status: "network_error" };
+  }
+  const assetUrl = script;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIVE_BUILD_CHECK_TIMEOUT_MS);
+  try {
+    const response = fetchImpl
+      ? await fetchImpl(assetUrl, {
+        method: "HEAD",
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      })
+      : await xmatrixRawResponse(assetUrl, {
+        method: "HEAD",
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+    const responseBuildId = response.headers.get("x-xmatrix-build-id")?.trim() ?? "";
+    if (response.status === 404 && currentBuildId && responseBuildId && responseBuildId !== currentBuildId) {
+      return { status: "stale" };
+    }
+    if (!response.ok) {
+      return { status: "http_error", httpStatus: response.status };
+    }
+    if (!hasExpectedStaticAssetMime(pathname, response.headers.get("content-type"))) {
+      return { status: "bad_mime", httpStatus: response.status };
+    }
+    return { status: "ok" };
+  } catch {
+    return { status: "network_error" };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -146,6 +218,7 @@ export interface BrowserErrorReportingDeps {
   release?: () => string | undefined;
   buildId?: () => string;
   checkLiveBuild?: (currentBuildId: string) => Promise<LiveBuildCheckResult>;
+  probeResourceAsset?: (script: string, currentBuildId: string) => Promise<ResourceAssetCheckResult>;
   isSignedInRoute?: () => boolean;
   isEnabled?: () => boolean;
   maySendNow?: () => Promise<boolean>;
@@ -173,6 +246,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
   const release = deps.release ?? (() => currentWebRelease() || undefined);
   const currentBuildId = deps.buildId ?? currentWebBuildId;
   const checkLiveBuild = deps.checkLiveBuild ?? defaultCheckLiveBuild;
+  const probeResourceAsset = deps.probeResourceAsset ?? probeVersionedResourceAsset;
   const isSignedInRoute = deps.isSignedInRoute ?? (() => isSignedInAppRoute());
   const isEnabled = deps.isEnabled ?? isDiagnosticsEnabled;
   const maySendNow = deps.maySendNow ?? diagnosticsMaySendNow;
@@ -431,20 +505,21 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
             }
             // A stale build's `/assets/` chunks disappear on the next deploy,
             // and page unload / offline drops abort in-flight `<script>`/`<link>` loads
-            // without being a live-build defect (XMATRIX-WEB-1M).
+            // without being a live-build defect (XMATRIX-WEB-1M, XMATRIX-WEB-1R).
             if (isResourceLoadError(hint.originalException)) {
               if (unloading || !isOnline()) {
                 if (eventId) settleDelivery(eventId, "policy-dropped");
                 return null;
               }
+              const resourceScript = typeof event.extra?.script === "string"
+                ? event.extra.script
+                : resourceErrorScripts.get(hint.originalException);
+              const versionedAsset = isVersionedStaticAsset(resourceScript);
               const buildResult = await verifyLiveBuild();
               if (buildResult) {
-                const resourceScript = typeof event.extra?.script === "string"
-                  ? event.extra.script
-                  : resourceErrorScripts.get(hint.originalException);
                 if (
                   buildResult.status === "network_error" ||
-                  (buildResult.status === "stale" && isVersionedStaticAsset(resourceScript))
+                  (buildResult.status === "stale" && versionedAsset)
                 ) {
                   if (eventId) settleDelivery(eventId, "policy-dropped");
                   return null;
@@ -453,6 +528,26 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
                   ...event.extra,
                   buildCheck: buildResult.status,
                   ...(buildResult.status === "http_error" ? { buildCheckStatus: buildResult.httpStatus } : {}),
+                };
+              }
+              if (versionedAsset && buildResult?.status === "current" && typeof resourceScript === "string" && resourceScript) {
+                const embedded = currentBuildId().trim();
+                const assetResult = await Promise.resolve()
+                  .then(() => probeResourceAsset(resourceScript, embedded))
+                  .catch((): ResourceAssetCheckResult => ({ status: "network_error" }));
+                if (assetResult.status === "stale") {
+                  confirmedStaleBuild = true;
+                  if (eventId) settleDelivery(eventId, "policy-dropped");
+                  return null;
+                }
+                if (assetResult.status === "ok" || assetResult.status === "network_error") {
+                  if (eventId) settleDelivery(eventId, "policy-dropped");
+                  return null;
+                }
+                event.extra = {
+                  ...event.extra,
+                  assetCheck: assetResult.status,
+                  assetCheckStatus: assetResult.httpStatus,
                 };
               }
             }
