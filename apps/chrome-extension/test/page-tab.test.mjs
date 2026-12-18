@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
+import {
+  OWN_SERVICE_ORIGINS,
+  OWN_WEB_APP_EXCLUDE_MATCHES,
+  WEB_APP_ORIGINS,
+  WEB_APP_PATH_PREFIXES,
+  isOwnWebAppUrl,
+} from "../src/own-web-app.js";
 import { clearAllTabThreads, clearTabThread, continuableThreads, conversationTabs, findConversationTab, findTabForPage, isTrustedWebAppOrigin, migrateTabThread, pageKey, pruneClosedTabThreads, selectBrowserReadTab, setTabThread, showWebPage, tabPageThread } from "../src/page-tab.js";
 
 function mockChrome({ tabs = [], session = {}, local = {} } = {}) {
@@ -302,4 +312,114 @@ test("conversationTabs names only the open tabs joined to that conversation", as
   });
   assert.deepEqual((await conversationTabs(api, "c1")).map((tab) => tab.id), [1, 2]);
   assert.deepEqual(await conversationTabs(api, ""), []);
+});
+
+test("isOwnWebAppUrl excludes xMatrix Web App and Auth/Hub routes while preserving public reading pages", () => {
+  for (const excluded of [
+    "https://xmatrix.page/app",
+    "https://xmatrix.page/app/",
+    "https://xmatrix.page/app/space-1/channels/ch-1",
+    "https://xmatrix.page/app?view=messages",
+    "https://beta.xmatrix.page/app/space-1/pages/p-1",
+    "https://xmatrix.sh/app",
+    "https://beta.xmatrix.sh/workspace",
+    "https://xmatrix.page/login",
+    "https://xmatrix.page/login?extension_auth=1",
+    "https://xmatrix.page/login/password",
+    "https://xmatrix.page/reset-password",
+    "https://xmatrix.page/upgrade-required",
+    "https://xmatrix.page/billing",
+    "https://xmatrix.page/console",
+    "https://xmatrix.page/account/delete",
+    "https://xmatrix.page/oauth/authorize",
+    "https://xmatrix.page/connect/github",
+    "https://xmatrix.page/spaces/invite/tok",
+    "https://xmatrix.page/spaces/join/sp",
+    "https://xmatrix.page/channels/c1",
+    "https://auth.xmatrix.page/api/auth/session",
+    "https://xmatrix-hub.xmatrix.sh/api/health",
+    "https://hub.xmatrix.page/",
+    "https://beta-hub.xmatrix.page/status",
+  ]) {
+    assert.equal(isOwnWebAppUrl(excluded), true, `expected excluded: ${excluded}`);
+  }
+
+  for (const allowed of [
+    "",
+    "not a url",
+    "https://xmatrix.page/",
+    "https://xmatrix.page/docs/getting-started",
+    "https://xmatrix.page/zh/docs/cli",
+    "https://xmatrix.page/p/public-page-id",
+    "https://xmatrix.page/f/public-flow-id",
+    "https://xmatrix.page/releases/5.1.28",
+    "https://xmatrix.page/models",
+    "https://xmatrix.page/apple",
+    "https://beta.xmatrix.page/docs/api",
+    "https://example.com/app/space-1/channels/ch-1",
+    "http://localhost:3000/app",
+    "http://127.0.0.1:4173/app",
+  ]) {
+    assert.equal(isOwnWebAppUrl(allowed), false, `expected allowed: ${allowed}`);
+  }
+});
+
+test("OWN_WEB_APP_EXCLUDE_MATCHES and selection.js inline Web App rules stay in lockstep with own-web-app.js", () => {
+  for (const origin of WEB_APP_ORIGINS) {
+    for (const prefix of WEB_APP_PATH_PREFIXES) {
+      assert.ok(OWN_WEB_APP_EXCLUDE_MATCHES.includes(`${origin}${prefix}`), `missing exact match ${origin}${prefix}`);
+      assert.ok(OWN_WEB_APP_EXCLUDE_MATCHES.includes(`${origin}${prefix}?*`), `missing query match ${origin}${prefix}?*`);
+      assert.ok(OWN_WEB_APP_EXCLUDE_MATCHES.includes(`${origin}${prefix}/*`), `missing subpath match ${origin}${prefix}/*`);
+    }
+  }
+  for (const origin of OWN_SERVICE_ORIGINS) {
+    assert.ok(OWN_WEB_APP_EXCLUDE_MATCHES.includes(`${origin}/*`), `missing service match ${origin}/*`);
+  }
+  for (const pattern of OWN_WEB_APP_EXCLUDE_MATCHES) {
+    assert.match(pattern, /^https:\/\/[^/]+\/.+$/u, `valid Chrome match pattern: ${pattern}`);
+  }
+
+  const selectionSrc = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/selection.js"),
+    "utf8",
+  );
+  for (const origin of [...WEB_APP_ORIGINS, ...OWN_SERVICE_ORIGINS]) {
+    assert.ok(selectionSrc.includes(`"${origin}"`), `selection.js missing origin ${origin}`);
+  }
+  for (const prefix of WEB_APP_PATH_PREFIXES) {
+    assert.ok(selectionSrc.includes(`"${prefix}"`), `selection.js missing path prefix ${prefix}`);
+  }
+});
+
+test("xMatrix Web App tabs are excluded from conversationTabs, continuableThreads, and selectBrowserReadTab", async () => {
+  const thread = (channelId) => ({ page: "https://example.test/doc", spaceId: "s1", channelId, title: "Doc", snapshot: null });
+  const { api } = mockChrome({
+    tabs: [
+      { id: 1, active: false, url: "https://example.test/doc", title: "Doc", lastAccessed: 100 },
+      { id: 2, active: true, url: "https://xmatrix.page/app/s1/channels/c1", title: "xMatrix", lastAccessed: 200 },
+      { id: 3, active: false, url: "https://beta.xmatrix.page/app/s1/pages/p1", title: "Beta", lastAccessed: 300 },
+    ],
+    local: {
+      "askThread:1": thread("c1"),
+      "askThread:2": { page: "https://xmatrix.page/app/s1/channels/c1", spaceId: "s1", channelId: "c2", title: "App", snapshot: null },
+      "askThread:3": thread("c1"),
+    },
+  });
+
+  // Tab 3 navigated into xMatrix Web App, so only tab 1 counts as a conversation tab for c1.
+  assert.deepEqual((await conversationTabs(api, "c1")).map((t) => t.id), [1]);
+  // Tab 2 is on xMatrix Web App, so Ask-in offers nothing on it, and tab 2 is not offered to others.
+  assert.deepEqual(await continuableThreads(api, await api.tabs.get(2), "s1"), []);
+  const extTab = { id: 4, url: "https://other.test/page" };
+  assert.deepEqual((await continuableThreads(api, extTab, "s1")).map((o) => o.channelId), ["c1"]);
+  // Foreground Web App tab is refused by xmatrix browse even if its panel ID was open.
+  assert.deepEqual(
+    await selectBrowserReadTab(api, { channelId: "unbound", openPanelTabIds: new Set([2]) }),
+    { tab: null, refusal: "no-page" },
+  );
+  // A conversation bound only to a Web App tab is refused.
+  assert.deepEqual(
+    await selectBrowserReadTab(api, { channelId: "c2", openPanelTabIds: new Set([2]) }),
+    { tab: null, refusal: "not-open" },
+  );
 });

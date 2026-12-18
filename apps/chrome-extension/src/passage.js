@@ -1,6 +1,8 @@
 // What the person picks on a page, as the side panel hands it to the app
 // (apps/web src/lib/extension-embed.ts validates the same bounds).
 
+import { isOwnWebAppUrl } from "./own-web-app.js";
+
 const MAX_TEXT = 20_000;
 const MAX_LABEL = 300;
 
@@ -12,6 +14,12 @@ export function capturableUrl(url) {
   } catch {
     return null;
   }
+}
+
+/** Web pages the extension may attach, quote, bind, or read — excludes xMatrix's own Web App. */
+export function askablePageUrl(url) {
+  const href = capturableUrl(url);
+  return href && !isOwnWebAppUrl(href) ? href : null;
 }
 
 function clip(value, max) {
@@ -27,7 +35,7 @@ function clip(value, max) {
  * is not on the web.
  */
 export function pagePassage({ text, title, url, target }) {
-  const href = capturableUrl(url);
+  const href = askablePageUrl(url);
   if (!href || (target !== "current" && target !== "new")) return null;
   return { text: clip(text, MAX_TEXT), label: pageTitle(title), href, target };
 }
