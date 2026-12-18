@@ -2915,13 +2915,19 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-function compactProbeDetail(text: string): string | undefined {
-  const firstLine = text.split(/\r?\n/u).map((line) => line.trim()).find(Boolean);
-  if (!firstLine) return undefined;
-  return firstLine.length > 200 ? `${firstLine.slice(0, 197)}...` : firstLine;
+function displayProbePath(candidate: string, homeDir: string): string {
+  const trimmedHome = homeDir.replace(/[\\/]+$/u, "");
+  if (!trimmedHome) return candidate;
+  const normalizedCandidate = process.platform === "win32" ? candidate.toLowerCase() : candidate;
+  const normalizedHome = process.platform === "win32" ? trimmedHome.toLowerCase() : trimmedHome;
+  if (normalizedCandidate === normalizedHome) return "~";
+  if (normalizedCandidate.startsWith(`${normalizedHome}/`) || normalizedCandidate.startsWith(`${normalizedHome}\\`)) {
+    return `~${candidate.slice(trimmedHome.length)}`;
+  }
+  return candidate;
 }
 
-async function probeLauncherCandidate(executable: string): Promise<DesktopLauncherProbeAttempt> {
+async function probeLauncherCandidate(executable: string, homeDir: string): Promise<DesktopLauncherProbeAttempt> {
   const startedAt = Date.now();
   const useShell = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(executable);
   const { error, stdout, stderr } = await runExecFile(executable, ["--version"], {
@@ -2931,37 +2937,14 @@ async function probeLauncherCandidate(executable: string): Promise<DesktopLaunch
     windowsHide: true,
   });
   const durationMs = Math.max(0, Date.now() - startedAt);
-  const output = (stdout || stderr).trim();
-  if (!error && output) {
-    return { path: executable, status: "ok", durationMs, exitCode: 0 };
+  const reportedPath = displayProbePath(executable, homeDir);
+  if (!error && (stdout || stderr).trim()) {
+    return { path: reportedPath, status: "ok", durationMs, exitCode: 0 };
   }
-  if (!error) {
-    return {
-      path: executable,
-      status: "error",
-      durationMs,
-      exitCode: 0,
-      detail: "Command produced no version output",
-    };
-  }
-  const execError = error as Error & { killed?: boolean; code?: string | number | null };
-  const exitCode = typeof execError.code === "number" ? execError.code : null;
-  if (execError.killed || execError.code === "ETIMEDOUT") {
-    return {
-      path: executable,
-      status: "timeout",
-      durationMs,
-      exitCode,
-      detail: `Timed out after ${Math.round(DISCOVERY_PROBE_TIMEOUT_MS / 1_000)}s`,
-    };
-  }
-  return {
-    path: executable,
-    status: "error",
-    durationMs,
-    exitCode,
-    detail: compactProbeDetail(stderr || stdout || error.message),
-  };
+  const execError = error as (Error & { killed?: boolean; code?: string | number | null }) | null;
+  const exitCode = !error ? 0 : typeof execError?.code === "number" ? execError.code : null;
+  const status = execError && (execError.killed || execError.code === "ETIMEDOUT") ? "timeout" : "error";
+  return { path: reportedPath, status, durationMs, exitCode };
 }
 
 async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promise<DesktopAgentPresetDiscovery> {
@@ -2980,15 +2963,16 @@ async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promi
       // Ignore paths that disappeared or fail git/path inspection.
     }
   }
+  const pathOptions = desktopPathOptions();
   const candidates = resolveLauncherCandidates([preset.runtime, ...(preset.launcherNames || [])], {
-    ...desktopPathOptions(),
+    ...pathOptions,
     envPath: process.env.PATH,
     desktopExecPath: process.execPath,
   });
   const runtimeProbes: DesktopLauncherProbeAttempt[] = [];
   let runtimeAvailable = false;
   for (const candidate of candidates) {
-    const attempt = await probeLauncherCandidate(candidate);
+    const attempt = await probeLauncherCandidate(candidate, pathOptions.homeDir);
     runtimeProbes.push(attempt);
     if (attempt.status === "ok") {
       runtimeAvailable = true;

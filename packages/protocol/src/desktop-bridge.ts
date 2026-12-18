@@ -162,7 +162,6 @@ export type DesktopLauncherProbeAttempt = {
   status: "ok" | "timeout" | "error";
   durationMs: number;
   exitCode?: number | null;
-  detail?: string;
 };
 
 export type DesktopAgentPresetDiscoveryShape<Workspace> = {
