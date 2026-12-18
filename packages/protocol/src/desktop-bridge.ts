@@ -95,6 +95,12 @@ export type DesktopAgentPresetInput = {
   backend: string;
   launcherNames?: string[];
   classicConfigDirs?: string[];
+  management?: {
+    version?: {
+      command?: string;
+      args?: readonly string[];
+    } | null;
+  } | null;
 };
 
 /** Result of installing the CLI from the App's bundled seed. */
