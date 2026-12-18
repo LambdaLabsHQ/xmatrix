@@ -16,6 +16,7 @@ import type { ChannelAttachment, FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor";
 import { LocalHumanInputCursor } from "@/components/pages/local-human-input-cursor";
+import { actionClass } from "@/components/ui/action-tone";
 import {
   CollapsibleCommentBody,
   CommentAuthorMeta,
@@ -77,9 +78,7 @@ export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment
   const resolved = alignment ?? DEFAULT_INLINE_COMMENT_ALIGNMENT;
   const cardLeft = resolved.cardLeft > 0 ? resolved.cardLeft : 0;
   return {
-    className: resolved.showPointer
-      ? "relative mt-1.5 mb-2 w-full max-w-[28rem] min-w-0 px-3.5 py-3"
-      : "relative my-2 w-full max-w-[28rem] min-w-0 px-3.5 py-3",
+    className: `app-paper-card relative w-full max-w-[28rem] min-w-0 px-3.5 py-3 ${resolved.showPointer ? "mt-1.5 mb-2" : "my-2"}`,
     style: cardLeft > 0
       ? { marginLeft: `${cardLeft}px`, maxWidth: `min(28rem, calc(100% - ${cardLeft}px))` }
       : undefined,
@@ -285,7 +284,7 @@ function InlineCommentComposerCard({
           type="button"
           disabled={submitting}
           onClick={onCancel}
-          className="cursor-pointer rounded-full px-3 py-1 text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground"
+          className="h-7 cursor-pointer rounded-lg px-3 text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground"
         >
           取消
         </button>
@@ -294,9 +293,9 @@ function InlineCommentComposerCard({
           data-action="submit-reduction-request"
           disabled={!canSend}
           onClick={handleSubmit}
-          className="inline-flex cursor-pointer items-center rounded-full bg-foreground px-3.5 py-1 font-medium text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          className={actionClass({ variant: "primary", size: "sm" }, "cursor-pointer")}
         >
-          <span>{submitting ? "发送中…" : "发送"}</span>
+          {submitting ? "发送中…" : "发送"}
         </button>
       </div>
     </PaperPopover>
@@ -818,7 +817,7 @@ export function InlineCommentThreadCard({
               disabled={!canReply}
               onClick={handleReplySubmit}
               aria-label="发送回复"
-              className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+              className={actionClass({ variant: "primary", size: "icon-sm" }, "cursor-pointer")}
             >
               <ArrowUp aria-hidden="true" className="size-3.5" />
             </button>

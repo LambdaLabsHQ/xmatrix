@@ -142,7 +142,7 @@ export function PageCommentBox({
           title="Comment"
           aria-label="Send comment"
           onClick={submit}
-          className={actionClass({ variant: "primary", size: "icon-sm" }, "mb-0.5 rounded-full")}
+          className={actionClass({ variant: "primary", size: "icon-sm" }, "mb-0.5 cursor-pointer")}
         >
           <ArrowUp className="size-4" aria-hidden="true" />
         </button>
