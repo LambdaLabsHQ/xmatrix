@@ -868,6 +868,44 @@ export class PostgresAppRepository {
     });
   }
 
+  /** Bounded list of active Space live-source subscriptions on this shard for minute-pass wake flushing. */
+  async listSpaceFeedRoutes(input: {
+    requestId: string;
+    sourceRefs: readonly string[];
+    limit: number;
+  }): Promise<Array<{ spaceId: string; channelId: string; sourceRef: string; authorityRootUserId: string; features: string[] }>> {
+    const sourceRefs = [...new Set(input.sourceRefs.map((ref) => ref.trim().toLowerCase()).filter(Boolean))];
+    if (sourceRefs.length === 0) return [];
+    const limit = Math.max(1, Math.min(200, Math.trunc(input.limit) || 50));
+    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
+      operation: "app.space-feed-routes", statement: "single_read" }, async (tx) => {
+      const rows = await tx.query<QueryResultRow>({
+        name: "app_space_feed_routes_v1",
+        text: `SELECT r.space_id, r.channel_id, lower(r.source_ref) AS source_ref, r.created_by, r.features_json
+          FROM data.app_source_relations r
+          JOIN data.app_connector_connections c
+            ON c.connection_id = r.connection_id AND c.space_id = r.space_id
+          JOIN data.channels channel
+            ON channel.channel_id = r.channel_id AND channel.space_id = r.space_id
+          WHERE c.provider_id = $1
+            AND ${LIVE_SOURCE_RELATION_SQL}
+            AND r.source_kind = 'repository'
+            AND lower(r.source_ref) = ANY($2::text[])
+          ORDER BY r.updated_at DESC, r.channel_id
+          LIMIT $3`,
+        values: [SPACE_CONNECTOR.id, sourceRefs, limit],
+        maxRows: limit,
+      });
+      return rows.map((row) => ({
+        spaceId: String(row.space_id),
+        channelId: String(row.channel_id),
+        sourceRef: String(row.source_ref),
+        authorityRootUserId: String(row.created_by),
+        features: Array.isArray(row.features_json) ? (row.features_json as unknown[]).map(String) : [],
+      }));
+    });
+  }
+
   /** Only the database mutation and its receipt run here. Provider calls and notifications stay outside. */
   private async applyCommand(scopeId: string, commandId: string, commandKind: string, requestDigest: string,
     at: string, apply: (tx: DatabaseTransaction) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {

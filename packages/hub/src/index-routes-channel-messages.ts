@@ -734,6 +734,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (actor instanceof Response) return actor;
     const body = (await c.req.json().catch(() => ({}))) as {
       enabled?: unknown;
+      source?: unknown;
     };
     const enabled = forcedEnabled !== undefined
       ? forcedEnabled
@@ -743,12 +744,17 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (typeof enabled !== "boolean") {
       return c.json({ error: "enabled must be a boolean", code: "invalid_space_flow_subscription" }, 400);
     }
+    const rawSource = typeof body.source === "string" ? body.source.trim().toLowerCase() : "";
+    const source = rawSource === "" ? SPACE_CONNECTOR.events!.singleSource! : rawSource;
+    if (source !== "flows" && source !== "pages") {
+      return c.json({ error: "source must be flows or pages", code: "invalid_space_flow_subscription" }, 400);
+    }
     const ownerUserId = actor.run ? actor.run.ownerUserId : authUser.id;
     // Older clients submit a boolean. The connector owns both operations.
     const action = enabled ? "subscribe" : "unsubscribe";
     const input = { env: c.env, channelId, actorUserId: ownerUserId,
-      messageId: productCommandId(c.req.raw, `space-flows-${action}`),
-      body: `@${SPACE_CONNECTOR.id}:${action}:${SPACE_CONNECTOR.events!.singleSource}` };
+      messageId: productCommandId(c.req.raw, `space-${source}-${action}`),
+      body: `@${SPACE_CONNECTOR.id}:${action}:${source}` };
     const statement = parseConnectorSubscription(SPACE_CONNECTOR, input.body);
     if (!statement?.ok) throw new Error("Invalid built-in subscription");
     const scope = await commandScope(SPACE_CONNECTOR, input);

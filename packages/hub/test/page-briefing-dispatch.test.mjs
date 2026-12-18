@@ -30,7 +30,9 @@ integration("a briefing is written once for what its reader may read, on a Machi
     const { pageSummaryAnswered } = await loadCommonJsSourceModule(new URL("../src/page-summary-answer.ts", import.meta.url),
       name => name === "./page-summary" ? summary : name === "./page-briefing" ? briefing
         : name === "./page-session-id" ? { pageSessionId: () => "session" }
-          : name === "@xmatrix/protocol/error-reporting" ? { reportError: error => { throw error; } } : resolve(name));
+          : name === "./apps" ? { appRepository: () => ({ connectorEventRoutes: async () => [] }) }
+            : name === "./space-flow-subscription" ? { fanoutSpacePageSummaryEvent: async () => ({ notifiedChannelIds: [], wokenInstanceIds: [] }) }
+              : name === "@xmatrix/protocol/error-reporting" ? { reportError: error => { throw error; } } : resolve(name));
     // The Overview's stretches, as the reader's Web asks for them and as the background writes them.
     const zone = "Asia/Shanghai";
     const day = { ...pageBriefingWindow(Date.now(), "day"), offsetMinutes: 480 };

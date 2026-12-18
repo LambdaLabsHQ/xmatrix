@@ -141,6 +141,13 @@ const BRIEFING_ATTEMPTS = 2;
 /** The most pages one briefing is written from: the most recently changed. */
 const MAX_BRIEFING_PAGES = 200;
 
+import {
+  listRecentOpenSpacePagesInTx,
+  readOpenSpacePageSummaryEventInTx,
+  type OpenSpacePageSummaryEvent,
+} from "./page-live-overview.js";
+export type { OpenSpacePageSummaryEvent } from "./page-live-overview.js";
+
 /** One page's change over a stretch of time, as a briefing's writer is shown it. */
 export interface PageBriefingChange {
   pageId: string;
@@ -2788,6 +2795,22 @@ export class PostgresPageRepository {
           block ? block.title.slice(0, 300) || block.id : null, iso(head.created_at)], maxRows: 0 });
       return { recorded: true };
     });
+  }
+
+  /** Reads an open (non-restricted) page's settled summary/result payload for `space:pages` fanout. */
+  async readOpenPageSummaryEvent(input: { requestId: string; spaceId: string; pageId: string; revision: number }): Promise<OpenSpacePageSummaryEvent | null> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.open-summary-event", spaceId, (tx) =>
+      readOpenSpacePageSummaryEventInTx(tx, { spaceId, pageId, revision: input.revision, maxDepth: MAX_DEPTH, unnamedTitle: UNNAMED_PAGE }));
+  }
+
+  /** Recent open Memory pages in `spaceId` used to seed a subscribed `space:pages` feed. */
+  async listRecentOpenSpacePages(input: { requestId: string; spaceId: string; limit: number }): Promise<OpenSpacePageSummaryEvent[]> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const limit = Math.max(1, Math.min(50, Math.trunc(input.limit) || 12));
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.recent-open-space-pages", spaceId, (tx) =>
+      listRecentOpenSpacePagesInTx(tx, { spaceId, limit, maxPages: MAX_PAGES, unnamedTitle: UNNAMED_PAGE }));
   }
 
   /**

@@ -35,7 +35,7 @@ export interface ConnectorProvider {
  */
 export interface ConnectorSubscriptionSync {
   /** An event source can seed the Channel once its relation is committed. */
-  seed?(env: Env, input: { commandId: string; spaceId: string; channelId: string; actorUserId: string; at: string }):
+  seed?(env: Env, input: { commandId: string; spaceId: string; channelId: string; actorUserId: string; at: string; sourceRef?: string }):
     Promise<{ wokenInstanceIds: string[] }>;
   sync?(input: { env: Env; spaceId: string; credentials: Readonly<Record<string, string>>; source: string; subscribed: boolean;
     /** The Human the command acts for: its writer, or the owner of the Agent's Run. */

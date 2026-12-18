@@ -10,10 +10,13 @@ test("SpaceFlowFeedSlip uses chromeless left-rule disclosure and workspace-messa
   const row = read("./workspace-message-row.tsx");
   const proxy = read("../../lib/xmatrix-proxy-routes.ts");
 
-  assert.match(slip, /data-testid="space-flow-feed-slip"/u);
+  assert.match(slip, /space-flow-feed-slip/u);
+  assert.match(slip, /space-page-feed-slip/u);
   assert.match(slip, /before:w-\[2px\]/u);
   assert.doesNotMatch(slip, /\bbackdrop-blur\b|\bshadow-\b/u);
   assert.match(row, /spaceFlowFeedFactOf\(message\.metadata\)/u);
+  assert.match(row, /spacePageFeedFactOf\(message\.metadata\)/u);
   assert.match(row, /<SpaceFlowFeedSlip/u);
+  assert.match(row, /<SpacePageFeedSlip/u);
   assert.match(proxy, /channels\/:channelId\/space-flows/u);
 });

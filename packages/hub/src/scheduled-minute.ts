@@ -14,6 +14,7 @@ import { maintainMachineResourceHistoryOnSchedule } from "./index-routes-machine
 import { writeDueBriefings } from "./page-briefing";
 import { retireCompletedPageNornPrograms } from "./norn-page-retire";
 import { runDueSpaceDreams } from "./space-dream";
+import { flushDueSpaceFeedWakes } from "./space-flow-subscription";
 import { rollUpAdminActivityOnSchedule } from "./postgres-admin-activity-rollup";
 import { redeliverOwedQuotaWakes } from "./quota-waits";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
@@ -63,6 +64,8 @@ export async function runMinutePasses(env: Env, scheduledTime: number, inCell: b
     { name: "CLI release notice", work: () => noticeCliReleases(env, { latest }) },
     // The Overview's briefings that are due: each is handed to a Machine's daemon, which answers in its own time.
     { name: "Page briefings due", work: () => writeDueBriefings(env) },
+    // Coalesced `space:flows` / `space:pages` live-source wakes whose cooldown window has elapsed.
+    { name: "Space live source wakes due", work: () => flushDueSpaceFeedWakes(env) },
     // Space-wide Memory Dream consolidation: runs once an hour for active Spaces whose open Memory tree changed.
     { name: "Space Memory dreams due", hourlyAtMinute: 17, work: () => runDueSpaceDreams(env) },
     // Completed one-shot page Norn fences: strip after 24h grace (Z3 auto-retire gate).
