@@ -49,37 +49,19 @@ test("REMOTE_CHANGE_MS keeps remote edit tint transient (4s) with no 5-minute pe
 });
 
 test("deleteAdjacentInlineAtom deletes inline image/video nodes on hardware Backspace and Delete while leaving text untouched", () => {
-  const doc = markdownToPageDoc("![clip.mp4](attachment:1)");
-  // Caret directly after the inline image node (pos 2)
-  let state = EditorState.create({
-    schema: pageSchema,
-    doc,
-    selection: TextSelection.create(doc, 2),
-  });
-  let dispatched = null;
-  assert.equal(deleteAdjacentInlineAtom(true)(state, (tr) => { dispatched = tr; }), true);
-  assert.ok(dispatched);
-  state = state.apply(dispatched);
-  assert.equal(state.doc.child(0).content.size, 0);
+  const runDelete = (markdown, pos, backward) => {
+    const doc = markdownToPageDoc(markdown);
+    const state = EditorState.create({
+      schema: pageSchema,
+      doc,
+      selection: TextSelection.create(doc, pos),
+    });
+    let dispatched = null;
+    const handled = deleteAdjacentInlineAtom(backward)(state, (tr) => { dispatched = tr; });
+    return { handled, nextSize: dispatched ? state.apply(dispatched).doc.child(0).content.size : null };
+  };
 
-  // Forward Delete with caret directly before the inline image node (pos 1)
-  state = EditorState.create({
-    schema: pageSchema,
-    doc,
-    selection: TextSelection.create(doc, 1),
-  });
-  dispatched = null;
-  assert.equal(deleteAdjacentInlineAtom(false)(state, (tr) => { dispatched = tr; }), true);
-  assert.ok(dispatched);
-  state = state.apply(dispatched);
-  assert.equal(state.doc.child(0).content.size, 0);
-
-  // Caret directly after plain text returns false so native browser Backspace runs untouched
-  const textDoc = markdownToPageDoc("hello");
-  const textState = EditorState.create({
-    schema: pageSchema,
-    doc: textDoc,
-    selection: TextSelection.create(textDoc, 6),
-  });
-  assert.equal(deleteAdjacentInlineAtom(true)(textState, () => {}), false);
+  assert.deepEqual(runDelete("![clip.mp4](attachment:1)", 2, true), { handled: true, nextSize: 0 });
+  assert.deepEqual(runDelete("![clip.mp4](attachment:1)", 1, false), { handled: true, nextSize: 0 });
+  assert.deepEqual(runDelete("hello", 6, true), { handled: false, nextSize: null });
 });

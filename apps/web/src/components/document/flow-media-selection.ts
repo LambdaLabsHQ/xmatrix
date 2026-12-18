@@ -118,6 +118,30 @@ export function isMediaControlHit(target: EventTarget | null, clientY?: number):
   return false;
 }
 
+/**
+ * Shared NodeView pointer-event filter for Flow and Memory media views.
+ * Returns `false` for drag continuation/end events, `isMediaControlHit(...)`
+ * for pointer/mouse down events, and `null` for non-pointer events.
+ */
+export function resolveMediaPointerStopEvent(event: Event): boolean | null {
+  if (
+    event.type === "pointermove"
+    || event.type === "mousemove"
+    || event.type === "pointerup"
+    || event.type === "mouseup"
+    || event.type === "pointercancel"
+  ) {
+    return false;
+  }
+  if (event.type === "pointerdown" || event.type === "mousedown") {
+    const clientY = "clientY" in event && typeof (event as MouseEvent).clientY === "number"
+      ? (event as MouseEvent).clientY
+      : undefined;
+    return isMediaControlHit(event.target, clientY);
+  }
+  return null;
+}
+
 export interface MediaNodeBounds {
   readonly pos: number;
   readonly endPos: number;
