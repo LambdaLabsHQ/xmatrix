@@ -1,5 +1,18 @@
 # Release Updates
 
+## Unreleased — Match Rust launcher rules and version args across all harnesses in desktop discovery
+
+Desktop local agent discovery now honors each preset's allowlisted version args
+(so `grok` runs `version` instead of hardcoded `--version`), probes distinct
+companion version commands (such as `pi`, `vibe`, `autohand`, `amp` once their
+ACP adapter launcher is present), matches the unified 2–4 segment `+build`
+version regex from `agent-presets.json`, and mirrors Rust's Cursor launcher
+guard (preferring `cursor-agent` and ignoring unrelated `agent` binaries without
+a sibling `cursor-agent`).
+
+Verify with `pnpm --filter @xmatrix/desktop test` and `pnpm --filter @xmatrix/desktop build`.
+Ship Desktop (protocol change is type-only). Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Report parsed version and unprobed duplicate copies in desktop discovery
 
 Desktop local agent discovery now attaches a strict parsed `version` token to
