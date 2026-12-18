@@ -244,13 +244,16 @@ test("a command's recorded result merges its outcomes, notes, and interrupts fro
 });
 
 test("Hub instructions to one Agent Instance are recognized; notices people read are not", async () => {
-  const { isAgentInstruction } = await import("../dist/index.js");
+  const { AGENT_INSTRUCTION_MESSAGE_KINDS, COLLABORATOR_INSTRUCTION_MESSAGE_KIND, isAgentInstruction } = await import("../dist/index.js");
+  assert.equal(AGENT_INSTRUCTION_MESSAGE_KINDS.includes(COLLABORATOR_INSTRUCTION_MESSAGE_KIND), true);
   const notice = { xmatrixSystemNotice: true, xmatrixProvenance: "system_fact" };
   assert.equal(isAgentInstruction({ ...notice, xmatrixSwitchContinuation: { version: 1 } }), true);
   assert.equal(isAgentInstruction({ ...notice, xmatrixPageCoWrite: { version: 1 } }), true);
   assert.equal(isAgentInstruction({ ...notice, xmatrixNornEndWake: { version: 1, programId: "m1" } }), true);
   assert.equal(isAgentInstruction({ xmatrixProvenance: "system_fact", xmatrixConnectorReceiptWake: { version: 1, commandMessageId: "m1", receiptId: "system:m1:sentry" } }), true);
   assert.equal(isAgentInstruction({ ...notice, xmatrixTurnRetry: { version: 1, state: "issued" } }), true);
+  assert.equal(isAgentInstruction({ ...notice, xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: "ship" }), true);
+  assert.equal(isAgentInstruction({ xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: null }), true);
   // The people-facing retry notice and a caller's look-alike metadata are not instructions.
   assert.equal(isAgentInstruction({ ...notice, xmatrixTurnRetry: { state: "waiting", attempt: 1 } }), false);
   assert.equal(isAgentInstruction({ xmatrixPageCoWrite: { version: 1 } }), false);

@@ -10,12 +10,15 @@ import {
   reconcileChannelCollaboratorAction,
 } from "../channel-collaborators-reconcile";
 import { recordRepeatedAgentProblem } from "../agent-problem-notice";
-import { patchCommandResultControls } from "../command-result";
+import {
+  patchCommandResultControls,
+  recordCommandResult,
+  settleQuestionnaireInPlace,
+} from "../command-result";
 import { consumeActiveInstancePendingSwitch } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
 import { reportAgentTurnRetry } from "../agent-turn-retry";
 import { signedOutTurn, type SignedOutRefusal } from "../agent-signed-out-turn";
-import { postgresSettleQuestionnaire } from "../postgres-message-authority";
 import { INSTANCE_IDLE_SLEEP_MS, presenceRests } from "../instance-idle-sleep";
 import { wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
 import { reportPullRequestSubscriptionFailure, subscribeConversationToPullRequest } from "../github-pull-request-subscription";
@@ -196,8 +199,6 @@ interface TrackedAgentBlockStream {
 
 /** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
 const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
-/** The Hub's notice that a card's question was withdrawn: a fact, not anyone's speech. */
-const QUESTIONNAIRE_WITHDRAWN_KIND = "xmatrix.questionnaire.withdrawn";
 
 /** Channel history for an Agent Instance socket: join, leave, catch-up replay and paged reads. */
 export interface AgentChannelHistoryPort {
@@ -245,8 +246,10 @@ export interface PostgresAgentInstancePortDependencies {
   signedOutTurn?(session: Readonly<AgentInstanceRuntimeSession>): Promise<SignedOutRefusal | undefined>;
   /** Record that a connected Run refused a turn as signed out (`turnSignedOutAt`). */
   recordSignedOutTurn?(session: Readonly<AgentInstanceRuntimeSession>): Promise<unknown>;
-  /** Settle a questionnaire card once (postgresSettleQuestionnaire). */
-  settleQuestionnaire?(input: Parameters<typeof postgresSettleQuestionnaire>[1]): ReturnType<typeof postgresSettleQuestionnaire>;
+  /** Settle a questionnaire card once in place (settleQuestionnaireInPlace). */
+  settleQuestionnaire?(input: Parameters<typeof settleQuestionnaireInPlace>[1]): ReturnType<typeof settleQuestionnaireInPlace>;
+  /** Record a command or parameter control outcome in place on its source block (recordCommandResult). */
+  recordCommandResult?(input: Parameters<typeof recordCommandResult>[1]): Promise<void>;
   /** Mirror a harness questionnaire into the unified Norn request ledger (Phase 3A). */
   registerHarnessQuestion?(input: Parameters<typeof registerHarnessQuestionInNorn>[1]): Promise<NornRequestCardMetadata | undefined>;
   /** Cancel a harness-bridged Norn request when its harness withdraws the card. */
@@ -378,7 +381,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       recordSignedOutTurn: (session) => runtimeRepository(input.env).recordRunSignedOutTurn({
         requestId: crypto.randomUUID(), runId: session.principal.runId,
         actorUserId: session.principal.ownerUserId, at: new Date().toISOString() }),
-      settleQuestionnaire: (settle) => postgresSettleQuestionnaire(input.env, settle),
+      settleQuestionnaire: (settle) => settleQuestionnaireInPlace(input.env, settle),
+      recordCommandResult: (record) => recordCommandResult(input.env, record),
       registerHarnessQuestion: (reg) => registerHarnessQuestionInNorn(input.env, reg),
       withdrawHarnessQuestion: (wd) => withdrawHarnessQuestionInNorn(input.env, wd),
       settleQueuedControlSwitch: async ({ session, message }) => {
@@ -1049,13 +1053,27 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         }
       }
       const noticeId = runtimeCommandId("turn-stalled", notice.key);
-      await this.appendHubNotice(session, {
-        noticeId,
+      const ownerUserId = session.principal.ownerUserId;
+      const appendStalled = (replyToMessageId: string | undefined) => this.dependencies.messages.append({
+        commandId: runtimeCommandId("agent-append", noticeId),
+        messageId: noticeId,
+        channelId: session.run.channelId,
         body: notice.body,
         messageKind: "xmatrix.system.runtime-failure",
-        replyToMessageId: notice.replyToMessageId,
-        appMetadata,
+        principal: { kind: "user", id: ownerUserId },
+        senderSnapshot: productAgentSystemNoticeSenderSnapshot(ownerUserId),
+        residual: {
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+          appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, ...appMetadata },
+        },
+      }, { actorUserId: ownerUserId }).catch((error) => {
+        if (!(error instanceof RuntimeAuthorityOperationError && error.committedIdentityConflict)) throw error;
       });
+      // The turn's message may have been recalled or deleted before the notice:
+      // the authority then refuses that reply target. Say the fact without one.
+      await appendNoticeWithReplyFallback(appendStalled, notice.replyToMessageId, (error) =>
+        error instanceof RuntimeAuthorityOperationError && error.status === 400 &&
+        error.authorityCode === "invalid_reply_target");
       this.activeStallNotices.set(session.run.instanceId, {
         noticeId,
         channelId: session.run.channelId,
@@ -1070,36 +1088,11 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }
   }
 
-  private async appendHubNotice(session: Readonly<AgentInstanceRuntimeSession>, notice: {
-    noticeId: string; body: string; messageKind: string; replyToMessageId: string;
-    appMetadata?: Record<string, unknown>;
-  }): Promise<void> {
-    const ownerUserId = session.principal.ownerUserId;
-    const append = (replyToMessageId: string | undefined) => this.dependencies.messages.append({
-      commandId: runtimeCommandId("agent-append", notice.noticeId),
-      messageId: notice.noticeId,
-      channelId: session.run.channelId,
-      body: notice.body,
-      messageKind: notice.messageKind,
-      principal: { kind: "user", id: ownerUserId },
-      senderSnapshot: productAgentSystemNoticeSenderSnapshot(ownerUserId),
-      residual: { ...(replyToMessageId ? { replyToMessageId } : {}),
-        appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, ...notice.appMetadata } },
-    }, { actorUserId: ownerUserId }).catch((error) => {
-      if (!(error instanceof RuntimeAuthorityOperationError && error.committedIdentityConflict)) throw error;
-    });
-    // The turn's message may have been recalled or deleted before the notice:
-    // the authority then refuses that reply target. Say the fact without one.
-    await appendNoticeWithReplyFallback(append, notice.replyToMessageId, error =>
-      error instanceof RuntimeAuthorityOperationError && error.status === 400 &&
-      error.authorityCode === "invalid_reply_target");
-  }
-
   /**
    * The asking Instance's harness withdrew a card's question. Hub settles the
-   * card (only this Instance's own), which ends its wait, and says so in the
-   * Channel, so an answer sent later is refused with a reason rather than
-   * becoming a new task.
+   * card in place (only this Instance's own), ending its wait and updating the
+   * card's `questionnaireState` / Norn resolution without appending any extra
+   * document message row; an answer sent later is refused with the reason.
    */
   private async withdrawQuestion(
     session: Readonly<AgentInstanceRuntimeSession>,
@@ -1111,8 +1104,11 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     if (!this.dependencies.settleQuestionnaire) throw new Error("Questionnaire authority is unavailable");
     const channelId = session.run.channelId;
     const cardMessageId = runtimeCommandId("message", message.cardRequestId);
-    const settled = await this.dependencies.settleQuestionnaire({
-      channelId, messageId: cardMessageId, settlement: { state: "cancelled" },
+    const interrupted = message.reason === "interrupted";
+    await this.dependencies.settleQuestionnaire({
+      channelId,
+      messageId: cardMessageId,
+      settlement: { state: "cancelled", ...(interrupted ? { reason: "interrupted" } : {}) },
       askedByInstanceId: session.run.instanceId,
     });
     if (this.dependencies.withdrawHarnessQuestion) {
@@ -1121,27 +1117,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       }).catch(() => undefined);
     }
     // The host keeps this report until Hub answers it under its requestId.
-    const receipt: AuthorityOutput = message.requestId
+    return message.requestId
       ? { type: "pong", requestId: message.requestId, ts: new Date().toISOString() } : undefined;
-    if (!settled?.changed) return receipt;
-    const label = session.principal.agentName.replace(/[@＠`\r\n]/gu, " ").trim() || "The agent";
-    const interrupted = message.reason === "interrupted";
-    await this.appendHubNotice(session, {
-      noticeId: runtimeCommandId("questionnaire-withdrawn", cardMessageId),
-      body: interrupted
-        ? `${label} 的此提问已随中断取消，不再等待回答。`
-        : `${label} withdrew this question and is no longer waiting for an answer here.`,
-      messageKind: QUESTIONNAIRE_WITHDRAWN_KIND,
-      replyToMessageId: cardMessageId,
-      appMetadata: {
-        xmatrixQuestionnaireState: {
-          messageId: cardMessageId,
-          state: "cancelled",
-          ...(interrupted ? { reason: "interrupted" } : {}),
-        },
-      },
-    });
-    return receipt;
   }
 
   private async settleQueuedSwitch(
@@ -1161,8 +1138,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
 
   /**
    * The Instance applied (or refused) a `/config` or `/fast` control and
-   * reported what it did. Hub words the notice and posts it as its own fact,
-   * replying to the control, rather than the Instance posting prose as speech.
+   * reported what it did. Hub records the outcome in place on the source
+   * command block (`recordCommandResult`) rather than appending a new message.
    */
   private async reportParameterControl(
     session: Readonly<AgentInstanceRuntimeSession>,
@@ -1173,11 +1150,17 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       throw new RuntimeClientOperationError("invalid_agent_message_fields");
     }
     const label = `${session.principal.agentName}${session.run.channelInstanceId ? `:${session.run.channelInstanceId}` : ""}`;
-    await this.appendHubNotice(session, {
-      noticeId: runtimeCommandId("parameter-control", `${session.run.instanceId}:${message.sourceMessageId}`),
-      body: parameterControlNotice(label, message),
-      messageKind: "xmatrix.system.parameter-control",
-      replyToMessageId: message.sourceMessageId.trim(),
+    await this.dependencies.recordCommandResult?.({
+      channelId: session.run.channelId,
+      spaceId: session.principal.spaceId,
+      messageId: message.sourceMessageId.trim(),
+      key: `parameter-control:${session.run.instanceId}`.slice(0, 120),
+      entry: {
+        note: {
+          text: parameterControlNotice(label, message),
+          code: "parameter_control",
+        },
+      },
     });
     return undefined;
   }
