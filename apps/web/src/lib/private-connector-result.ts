@@ -1,7 +1,7 @@
 "use client";
 
 import type { QueryClient } from "@tanstack/react-query";
-import { HUB_ROUTES, WEB_PROXY_ROUTES, type ChannelMessage } from "@xmatrix/protocol";
+import { HUB_ROUTES, visibleOwnedPrivateConnectorResultIds, WEB_PROXY_ROUTES, type ChannelMessage } from "@xmatrix/protocol";
 import { hubReadResponse } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 
@@ -41,27 +41,17 @@ export function privateConnectorResultQueryKey(
   return xmatrixQueryKeys.domain({ userId }, "private-connector-result", [channelId, messageId]);
 }
 
-/** App messages in `messages` whose retained private connector result belongs to `userId`. */
+/**
+ * Non-recalled App messages in `messages` whose retained private connector result
+ * belongs to `userId` and renders as a visible top-level surface on Frame 0
+ * (excluding receipts absorbed into collapsed `ConnectorCallsFoldRow` groups or
+ * hover-only command chips, which load on demand when inspected).
+ */
 export function ownedPrivateConnectorResultIds(
   messages: readonly ChannelMessage[],
   userId: string | null | undefined,
 ): string[] {
-  if (!userId) return [];
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const message of messages) {
-    if (
-      message.from?.kind !== "app" ||
-      message.recalledAt ||
-      message.metadata?.xmatrixPrivateConnectorResultOwner !== userId ||
-      typeof message.messageId !== "string" ||
-      message.messageId.length === 0 ||
-      seen.has(message.messageId)
-    ) continue;
-    seen.add(message.messageId);
-    ids.push(message.messageId);
-  }
-  return ids;
+  return visibleOwnedPrivateConnectorResultIds(messages, userId);
 }
 
 function isFreshlyCached(

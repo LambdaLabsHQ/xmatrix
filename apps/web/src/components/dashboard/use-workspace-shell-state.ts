@@ -64,7 +64,7 @@ import {
   INITIAL_HISTORY_LIMIT,
   } from "./workspace-shell-constants";
 import { reportChannelSwitchTiming } from "@/lib/startup-timing";
-import type { ChannelSwitchCache } from "@xmatrix/protocol";
+import { channelSwitchScaleOf, type ChannelSwitchCache } from "@xmatrix/protocol";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
 import { isMobileThermalShell } from "./mobile-dock-policy";
 import { createChannelLive } from "./channel-live";
@@ -2128,12 +2128,21 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const active = channelSwitchTimingRef.current;
     if (!active || active.channelId !== channelId || typeof performance === "undefined") return;
     channelSwitchTimingRef.current = null;
+    const catalogRow = channelsRef.current.find((ch) => ch.id === channelId);
+    const heldWindow = historyBook.get(channelId);
+    const approxCount = Math.max(
+      catalogRow?.messageCount ?? -1,
+      channelCatalogHeadSequence(catalogRow) ?? -1,
+      heldWindow?.historyHeadSequence ?? -1,
+      heldWindow ? heldWindow.messages.length : -1,
+    );
     reportChannelSwitchTiming(token, {
       cache: active.cache,
       visibleMs: Math.max(0, performance.now() - active.startedAt),
       messagesMs: active.messagesMs,
+      ...(approxCount >= 0 ? { scale: channelSwitchScaleOf(approxCount) } : {}),
     });
-  }, [token]);
+  }, [channelsRef, historyBook, token]);
 
   const openingFrameVersion = useMemo(() => {
     if (!selectedChannelId || mobileListFixture) return undefined;
