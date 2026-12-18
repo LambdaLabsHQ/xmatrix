@@ -129,7 +129,7 @@ export function DocumentSelectionToolbar({
           bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomInset + 16}px)`,
           transform: "translateX(-50%)",
         }}
-        className="z-50"
+        className="xmatrix-app z-50 bg-transparent! p-0!"
       >
         <SelectionToolbarPopover
           testId={testId}
