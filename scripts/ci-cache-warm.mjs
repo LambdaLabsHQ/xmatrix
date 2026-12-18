@@ -42,6 +42,8 @@ const WEB_CACHE_PATHS = [
   "docs/guide",
   "packages/core-mbt",
   "packages/protocol",
+  "scripts/check-unidirectional-ifc.mjs",
+  "scripts/check-history-book-ports.mjs",
   "scripts/web-build-cache.mjs",
   "scripts/test-content-cache.mjs",
   "scripts/turbo-cache.mjs",
