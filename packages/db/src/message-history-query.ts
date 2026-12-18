@@ -43,7 +43,7 @@ export function estimatedMessageWireBytesSql(alias = ""): string {
   const col = (name: string) => (alias ? `${alias}.${name}` : name);
   const jsonbArrayBytes = (name: string) =>
     `CASE WHEN ${col(name)} = '[]'::jsonb THEN 0 ELSE octet_length(${col(name)}::text) END`;
-  return `(GREATEST(COALESCE(NULLIF(${col("record_encoded_bytes")}, 0), COALESCE(octet_length(${col("payload_bundle_base64")}), 0), 512), 512) + 512 + ${jsonbArrayBytes("annotations_json")} + ${jsonbArrayBytes("attachments_json")} + ${jsonbArrayBytes("reactions_json")})::bigint`;
+  return `(GREATEST(COALESCE(NULLIF(${col("record_encoded_bytes")}, 0), COALESCE(octet_length(${col("payload_bundle_base64")}), 0) + 512, 1024), 512) + ${jsonbArrayBytes("annotations_json")} + ${jsonbArrayBytes("attachments_json")} + ${jsonbArrayBytes("reactions_json")})::bigint`;
 }
 
 export interface BuildSingleChannelHistoryQueryParams {
