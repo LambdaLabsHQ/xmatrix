@@ -13,7 +13,7 @@ const {
 } = require("./updater-recovery.ts");
 
 test("the Electron recovery wall only applies to desktop installer platforms", () => {
-  for (const platform of ["darwin", "win32", "macOS", "windows"]) assert.equal(usesDesktopUpdater(platform), true);
+  for (const platform of ["darwin", "win32", "macOS", "windows", "linux"]) assert.equal(usesDesktopUpdater(platform), true);
   for (const platform of ["ios", "android", undefined]) assert.equal(usesDesktopUpdater(platform), false);
 });
 
@@ -144,6 +144,14 @@ test("resolveDesktopDirectInstallerUrl targets the matching channel, platform, a
   assert.match(
     resolveDesktopDirectInstallerUrl({ version: "5.1.4", platform: "win32" }),
     /\/api\/desktop\/releases\/stable\/latest-x64\.exe$/u,
+  );
+  assert.match(
+    resolveDesktopDirectInstallerUrl({ version: "5.1.4", platform: "linux" }),
+    /\/download$/u,
+  );
+  assert.match(
+    resolveDesktopDirectInstallerUrl({ version: "5.1.28-beta.1", platform: "linux" }),
+    /\/download\?channel=preview$/u,
   );
 });
 

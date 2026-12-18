@@ -15,19 +15,26 @@ export function parseDaemonLockPid(contents: string): number | null {
   return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
-function firstCommandToken(command: string) {
+function splitFirstCommandToken(command: string): { token: string; remainder: string } {
   const trimmed = command.trim();
   if (trimmed.startsWith('"')) {
     const end = trimmed.indexOf('"', 1);
     if (end > 1) {
-      return trimmed.slice(1, end);
+      return { token: trimmed.slice(1, end), remainder: trimmed.slice(end + 1).trim() };
     }
   }
-  return trimmed.split(/\s+/)[0]?.replace(/^"|"$/g, "") || "";
+  const spaceIndex = trimmed.search(/\s/);
+  if (spaceIndex === -1) {
+    return { token: trimmed.replace(/^"|"$/g, ""), remainder: "" };
+  }
+  return {
+    token: trimmed.slice(0, spaceIndex).replace(/^"|"$/g, ""),
+    remainder: trimmed.slice(spaceIndex + 1).trim(),
+  };
 }
 
 function executableBasename(command: string) {
-  const executable = firstCommandToken(command);
+  const { token: executable } = splitFirstCommandToken(command);
   return executable.split(/[\\/]/).pop() || executable;
 }
 
@@ -37,7 +44,10 @@ export function commandLooksLikeXmatrixDaemon(command: string) {
     return false;
   }
 
-  return command.trim().split(/\s+/).slice(1).includes("daemon");
+  const { remainder } = splitFirstCommandToken(command);
+  if (!remainder) return false;
+  const firstSubcommand = remainder.split(/\s+/).find((token) => !token.startsWith("-"));
+  return firstSubcommand === "daemon";
 }
 
 export function parsePsDaemonProcesses(

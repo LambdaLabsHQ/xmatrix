@@ -20,6 +20,10 @@ test("readableUpdateErrorMessage explains macOS signature validation failures", 
     readableUpdateErrorMessage(new Error("code failed to satisfy specified code requirement(s)")),
     /macOS could not verify this update/
   );
+  assert.match(
+    readableUpdateErrorMessage(new Error("Cannot download latest-linux.yml: 404")),
+    /missing its platform manifest/
+  );
 });
 
 test("readableUpdateErrorMessage preserves bounded actionable errors", () => {

@@ -36,6 +36,13 @@ function platforms(channel: Channel, copy: DownloadPageCopy): PlatformRow[] {
       builds: [{ label: copy.windowsBuild, href: desktop(channel, "x64.exe") }],
     },
     {
+      name: "Linux", icon: <MachineGlyph os="linux" className="size-[18px]" />, note: copy.linuxNote,
+      builds: [
+        { label: "AppImage", href: desktop(channel, "x64.AppImage") },
+        { label: "tar.gz", href: desktop(channel, "x64.tar.gz") },
+      ],
+    },
+    {
       name: "iPhone & iPad", icon: <Tablet className="size-5" strokeWidth={1.75} aria-hidden />, note: copy.iosNote,
       builds: [{ label: "App Store", href: APP_STORE_URL, store: true }],
     },

@@ -17,8 +17,8 @@ function pointer(component, channel, version, files) {
     commitSha: "a".repeat(40), runId: "123", publishedAt: "2026-11-02T13:00:00Z",
   }));
 }
-pointer("desktop", "stable", "3.1.0", [["latest-mac.yml", "version: 3.1.0\n"], ["latest.yml", "version: 3.1.0\n"], ["xMatrix-3.1.0-arm64.zip", "stable installer"]]);
-pointer("desktop", "dev", "3.1.1-beta.1", [["latest-mac.yml", "version: 3.1.1-beta.1\n"], ["latest.yml", "version: 3.1.1-beta.1\n"], ["xMatrix-3.1.1-beta.1-arm64.zip", "beta installer"], ["xMatrix-3.1.1-beta.1-arm64.zip.blockmap", "beta blockmap"], ["xMatrix-3.1.1-beta.1-x64.exe", "beta installer"]]);
+pointer("desktop", "stable", "3.1.0", [["latest-mac.yml", "version: 3.1.0\n"], ["latest.yml", "version: 3.1.0\n"], ["latest-linux.yml", "version: 3.1.0\n"], ["xMatrix-3.1.0-arm64.zip", "stable installer"], ["xMatrix-3.1.0-x64.AppImage", "stable appimage"], ["xMatrix-3.1.0-x64.tar.gz", "stable tarball"]]);
+pointer("desktop", "dev", "3.1.1-beta.1", [["latest-mac.yml", "version: 3.1.1-beta.1\n"], ["latest.yml", "version: 3.1.1-beta.1\n"], ["latest-linux.yml", "version: 3.1.1-beta.1\n"], ["xMatrix-3.1.1-beta.1-arm64.zip", "beta installer"], ["xMatrix-3.1.1-beta.1-arm64.zip.blockmap", "beta blockmap"], ["xMatrix-3.1.1-beta.1-x64.exe", "beta installer"], ["xMatrix-3.1.1-beta.1-x64.AppImage", "beta appimage"], ["xMatrix-3.1.1-beta.1-x64.AppImage.blockmap", "beta appimage blockmap"], ["xMatrix-3.1.1-beta.1-x64.tar.gz", "beta tarball"]]);
 pointer("cli", "stable", "3.1.0", [["xmatrix-linux-x64", "cli"]]);
 pointer("android", "stable", "1.2.0", [["xmatrix.apk", "android"]]);
 const { createNativeWebWorker } = require("../../worker/api-router.mjs");
@@ -53,6 +53,16 @@ test("stable Desktop manifests link to the exact bytes they advertise, while leg
   }
   const oldFeed = await download("https://xmatrix.sh/api/desktop/releases/latest-mac.yml");
   assert.equal(await oldFeed.text(), "version: 3.1.1-beta.1\n");
+  for (const [alias, expected] of [
+    ["/api/desktop/releases/stable/latest-x64.AppImage", "stable appimage"],
+    ["/api/desktop/releases/stable/latest-x64.tar.gz", "stable tarball"],
+    ["/api/desktop/releases/dev/latest-x64.AppImage", "beta appimage"],
+    ["/api/desktop/releases/dev/latest-x64.tar.gz", "beta tarball"],
+  ]) {
+    const res = await download(`https://xmatrix.sh${alias}`);
+    assert.equal(res.status, 200, alias);
+    assert.equal(await res.text(), expected, alias);
+  }
 });
 
 
@@ -61,7 +71,10 @@ test("legacy metadata can download its beta files, while versioned stable files 
     ["xMatrix-3.1.1-beta.1-arm64.zip", "beta installer"],
     ["xMatrix-3.1.1-beta.1-arm64.zip.blockmap", "beta blockmap"],
     ["xMatrix-3.1.1-beta.1-x64.exe", "beta installer"],
+    ["xMatrix-3.1.1-beta.1-x64.AppImage", "beta appimage"],
+    ["xMatrix-3.1.1-beta.1-x64.AppImage.blockmap", "beta appimage blockmap"],
     ["xMatrix-3.1.0-arm64.zip", "stable installer"],
+    ["xMatrix-3.1.0-x64.AppImage", "stable appimage"],
   ]) {
     const response = await download(`https://xmatrix.sh/api/desktop/releases/${name}`);
     assert.equal(response.status, 200, name);

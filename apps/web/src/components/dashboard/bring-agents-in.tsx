@@ -77,7 +77,13 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
     typeof navigator === "undefined" ? "unix" : defaultInstallPlatform(navigator.userAgent));
   const enabled = (fleet.catalog.data?.registrations ?? []).filter((registration) => registration.state === "enabled");
   const found = fleet.ready && fleet.candidates.length > 0;
-  const app = os === "macOS" ? macDownloads(copy)[intelMac ? "x64" : "arm64"] : os === "Windows" ? downloads(copy).Windows : null;
+  const app = os === "macOS"
+    ? macDownloads(copy)[intelMac ? "x64" : "arm64"]
+    : os === "Windows"
+      ? downloads(copy).Windows
+      : os === "Linux"
+        ? downloads(copy).Linux
+        : null;
   const appFirst = !another && !phone && !useTerminal && (inApp || Boolean(app));
   const needsIntent = setupIntentNeeded({
     another,
