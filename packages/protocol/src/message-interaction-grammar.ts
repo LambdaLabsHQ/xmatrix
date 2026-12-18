@@ -60,8 +60,13 @@ function compileTerms(terms: readonly InteractionGrammarTerm[], names: Set<strin
 // This cast is confined to the checked-in, validated grammar artifact. Public
 // target catalogs cannot introduce new grammar or change this table.
 const RULES = grammar.rules as InteractionGrammarRule[];
-const COMPILED = new Map(RULES.map(rule => [rule.id, { rule,
-  source: compileTerms(rule.terms, new Set()) }]));
+const COMPILED = new Map(RULES.map((rule) => {
+  const source = compileTerms(rule.terms, new Set());
+  const pattern = rule.mode === "mention"
+    ? new RegExp(`(?<invocation>${source})`, "giu")
+    : new RegExp(`^\\s*(?<invocation>${source})\\s*$`, "iu");
+  return [rule.id, { rule, source, pattern }] as const;
+}));
 
 export function interactionGrammarRule(id: string): InteractionGrammarRule | undefined {
   const rule = COMPILED.get(id)?.rule;
@@ -84,10 +89,7 @@ export function matchInteractionGrammar(id: string, body: string): InteractionGr
   if (body.length > MESSAGE_INTERACTION_LIMITS.bodyLength) return [];
   const compiled = COMPILED.get(id);
   if (!compiled) return [];
-  const { rule, source } = compiled;
-  const pattern = rule.mode === "mention"
-    ? new RegExp(`(?<invocation>${source})`, "giu")
-    : new RegExp(`^\\s*(?<invocation>${source})\\s*$`, "iu");
+  const { rule, pattern } = compiled;
   const matches: InteractionGrammarMatch[] = [];
   for (const match of rule.mode === "mention" ? body.matchAll(pattern) : [pattern.exec(body)]) {
     if (!match?.groups) continue;

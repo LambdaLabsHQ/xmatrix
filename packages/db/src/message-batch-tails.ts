@@ -22,8 +22,8 @@ const MAX_BATCH_TAIL_LIMIT = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
 const DEFAULT_BATCH_TAIL_LIMIT = 25;
 /** Default estimated wire-byte cap per Channel inside one batch tail SQL query. */
 export const DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES = 256 * 1024;
-/** Default estimated total wire-byte cap across all Channels inside one batch tail SQL query. */
-export const DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES = 1 * 1024 * 1024;
+/** Default estimated total wire-byte cap across all Channels inside one batch tail SQL query (leaves headroom for outer JSONB column framing under 1 MiB). */
+export const DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES = 768 * 1024;
 const MIN_BATCH_TAIL_BYTE_BUDGET = 16 * 1024;
 const MAX_BATCH_TAIL_BYTE_BUDGET = 8 * 1024 * 1024;
 
@@ -187,7 +187,7 @@ export async function readBatchChannelHistoryTails(
     statement: "single_read",
     placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
   }, (transaction) => transaction.query<BatchTailsEnvelope>({
-    name: "message_history_batch_tails_v4",
+    name: "message_history_batch_tails_v5",
     text: `WITH batch_input AS (
         SELECT $1::text AS space_id, $2::text AS principal_id, $3::text AS principal_kind,
           $4::text[] AS requested_channel_ids, $5::integer AS per_channel_limit,
@@ -275,13 +275,14 @@ export async function readBatchChannelHistoryTails(
       ),
       total_budgeted AS (
         SELECT e.*,
+          ROW_NUMBER() OVER (ORDER BY e.budget_tier ASC, e.channel_ordinal ASC, e.row_rank ASC)::integer AS batch_budget_rank,
           SUM(e.est_bytes) OVER (ORDER BY e.budget_tier ASC, e.channel_ordinal ASC, e.row_rank ASC) AS total_cum_bytes
         FROM per_channel_eligible e
       ),
       kept_rows AS MATERIALIZED (
         SELECT *
         FROM total_budgeted
-        WHERE row_rank = 1 OR total_cum_bytes <= (SELECT total_max_bytes FROM batch_input)
+        WHERE batch_budget_rank = 1 OR total_cum_bytes <= (SELECT total_max_bytes FROM batch_input)
       ),
       kept_stats AS (
         SELECT channel_id,
@@ -321,6 +322,7 @@ export async function readBatchChannelHistoryTails(
           ), '[]'::jsonb) AS raw_rows
         FROM channel_base_stats s
         LEFT JOIN kept_stats ks ON ks.channel_id = s.channel_id
+        WHERE s.base_count = 0 OR COALESCE(ks.kept_count, 0) > 0
       )
       SELECT context.authorized AS principal_authorized,
         COALESCE((SELECT jsonb_agg(to_jsonb(channel_tails) ORDER BY channel_tails.channel_ordinal ASC) FROM channel_tails), '[]'::jsonb) AS tails

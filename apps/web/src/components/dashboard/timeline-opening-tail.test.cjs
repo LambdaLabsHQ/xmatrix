@@ -276,4 +276,19 @@ test("estimateOpeningTailRowCount shrinks initial mount for long prose while pre
   ];
   const mixedCount = estimateOpeningTailRowCount(foldedAndLong, 900, 1280, 24, 52, 2);
   assert.ok(mixedCount >= 5 && mixedCount <= 12, `expected bounded mount for mixed rows, got ${mixedCount}`);
+
+  // Zero-height folded connector member rows must not consume the visible-row
+  // cap or contribute height, so interleaved mail call/receipt stretches still
+  // include enough visible prose rows on Pass 1 without local expansion loops.
+  const interleavedMailRows = [];
+  for (let idx = 0; idx < 30; idx += 1) {
+    interleavedMailRows.push({ body: `Mail prose ${idx}\nSecond line`, isCompactRow: false, isZeroHeightRow: false });
+    interleavedMailRows.push({ body: "@gmail:get_message", isCompactRow: false, isZeroHeightRow: true });
+    interleavedMailRows.push({ body: "receipt", isCompactRow: false, isZeroHeightRow: true });
+  }
+  const mailSpan = estimateOpeningTailRowCount(interleavedMailRows, 840, 1280, 24, 36, 2);
+  const visibleInSpan = interleavedMailRows
+    .slice(interleavedMailRows.length - mailSpan)
+    .filter((row) => !row.isZeroHeightRow).length;
+  assert.ok(visibleInSpan >= 18, `expected >= 18 visible rows across folded stretch, got ${visibleInSpan} (span=${mailSpan})`);
 });

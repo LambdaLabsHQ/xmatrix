@@ -311,10 +311,33 @@ function collectDefinitions(node: MdNodeLike, into: Map<string, MdNodeLike>): Ma
  * loading ProseMirror. Consumed directly by Channel Read rendering and wrapped
  * by `markdownToPageDoc` for ProseMirror editing.
  */
+const PLAIN_SINGLE_LINE_FALLBACK_RE = /[\r\n\t*_`~[\]!<>&\\|:@]|^(?:[#>\-+=]|\d+[.)]\s)/u;
+
+function canBuildPlainParagraphFast(
+  markdown: string,
+  options: PageDocumentJsonBuildOptions,
+): boolean {
+  if (options.includeSourceSpans || options.onSourceText || options.onSourceAtom) return false;
+  if (markdown.length === 0) return true;
+  if (markdown.charCodeAt(0) === 32 || markdown.charCodeAt(markdown.length - 1) === 32) return false;
+  if (PLAIN_SINGLE_LINE_FALLBACK_RE.test(markdown)) return false;
+  return !markdown.includes("www.");
+}
+
 export function markdownToPageJson(
   markdown: string,
   options: PageDocumentJsonBuildOptions = {},
 ): PageDocumentJsonNode {
+  if (canBuildPlainParagraphFast(markdown, options)) {
+    return {
+      type: "doc",
+      content: [
+        markdown.length > 0
+          ? { type: "paragraph", content: [{ type: "text", text: markdown }] }
+          : { type: "paragraph" },
+      ],
+    };
+  }
   const normalized = markdown.replace(/\r\n?/gu, "\n");
   const root = parseMarkdown(normalized) as unknown as MdNodeLike;
   const ctx: AstBuildContext = {
