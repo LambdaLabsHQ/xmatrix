@@ -165,7 +165,7 @@ test("crystallize target classification, request parsers, resolver selection, an
       resolverAgentName: "claude:1",
       note: "Record into architecture page",
     }),
-    /^@claude:1 发起解决：.*`c-1` 标记为 `status: resolved`。\n\n补充说明：Record into architecture page$/u,
+    /^@claude:1 发起解决：.*原评论串 `c-1` 回复说明改动位置.*`c-1` 标记为 `status: resolved`。\n\n补充说明：Record into architecture page$/u,
   );
   assert.match(
     formatPageCommentResolveMessage({
@@ -177,7 +177,7 @@ test("crystallize target classification, request parsers, resolver selection, an
       resolverAgentName: null,
       note: "Keep concise",
     }),
-    /^@auto 发起解决：.*page:p-1#arch.*comment: cmt-1.*\n\n补充说明：Keep concise$/u,
+    /^@auto 发起解决：.*page:p-1#arch.*原评论串回复说明改动位置.*comment: cmt-1.*\n\n补充说明：Keep concise$/u,
   );
   assert.match(
     formatPageDiscussionResolveMessage({

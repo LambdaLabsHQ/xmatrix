@@ -221,11 +221,11 @@ function formatInlineCommentPlacement(
     ? ""
     : ` Check \`xmatrix channel history ${message.channelId} --order position\` if you need surrounding context.`;
   return `[xMatrix document placement] This message${version} is ${kind} on block ${targetHandle}${quotePart}. ` +
-    `Do NOT blindly reply inside the comment thread or default to \`after:${message.messageId}\` (which lands inside the comment). ` +
-    "Judge where your response belongs and whether to crystallize/resolve the comment along the way:\n" +
-    `- Main body (when asked to expand, give examples, fix, revise, or answer substantively): update the anchored block (\`⟦doc patch:${comment.targetMessageId}⟧\` / \`⟦doc edit:${comment.targetMessageId}⟧\`), insert in the main body (\`⟦doc ${mainAnchor}:${mainAnchorTarget}⟧\`), or \`⟦doc append⟧\` at the frontier if newer turns follow.\n` +
-    `- Comment thread (\`⟦doc comment reply:${comment.commentId}⟧\`): only when brief side-thread clarification or review back-and-forth genuinely belongs in the comment.\n` +
-    `- Crystallize/resolve: if your main-body update (and any relevant Memory Page update) fulfills this comment, mark it resolved (\`⟦doc comment resolve:${comment.commentId}⟧\`); leave it open if discussion is still ongoing.${historyHint}`;
+    `ALWAYS reply inside the original comment thread using \`⟦doc comment reply:${comment.commentId}⟧\`, even when you also edit the main body or resolve it. ` +
+    "Never leave an inline comment unanswered or dump its answer into an unrelated passage or the Channel tail (`⟦doc append⟧`):\n" +
+    `- Comment reply (required): \`⟦doc comment reply:${comment.commentId}⟧\` — answer directly, or briefly state what changed when you edited the body. If you changed the body, include a link to the changed location such as \`[label](#doc:${comment.targetMessageId})\` (or \`#doc:<newBlockId>\` for a newly inserted block, \`#section:<slug>\`, or \`page:<id>#<section>\`); omit the link when only answering inside the comment.\n` +
+    `- Main body (only when the comment asks to revise, fix, expand, or add examples): update only the relevant anchored location (\`⟦doc patch:${comment.targetMessageId}⟧\` / \`⟦doc edit:${comment.targetMessageId}⟧\`, or insert right next to it with \`⟦doc ${mainAnchor}:${mainAnchorTarget}⟧\`).\n` +
+    `- Crystallize/resolve: if your update (and any relevant Memory Page update) fulfills this comment, mark it resolved (\`⟦doc comment resolve:${comment.commentId}⟧\`) after replying in-thread; leave it open if discussion is still ongoing.${historyHint}`;
 }
 
 function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): string {

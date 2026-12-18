@@ -185,3 +185,19 @@ test("pageJsonToHast anchors comments on backtick-wrapped page references and fe
   assert.equal(codeEl.children[0].tagName, "span");
   assert.equal(codeEl.children[0].properties.dataCommentId, "c-ref");
 });
+
+test("renderPageHastToReact renders canonical #doc: and #section: links in-place without target=_blank and strips unknown hashes", () => {
+  require("./typescript-require.cjs").installTypeScriptRequire();
+  const { renderPageHastToReact } = require("./page-doc-react-renderer.tsx");
+  const { createElement } = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const sample = "已在「重试策略」补上超时示例。[查看改动 ↗](#doc:b10) · [重试策略](#section:retry-policy) · [ignored](#arbitrary) · [bad](javascript:alert(1))";
+  const doc = markdownToPageJson(sample, { includeSourceSpans: true });
+  const hast = pageJsonToHast(doc, new Set(), { count: 0 });
+  const html = renderToStaticMarkup(createElement("div", null, renderPageHastToReact(hast, {})));
+  assert.match(html, /<a href="#doc:b10">查看改动 ↗<\/a>/u);
+  assert.match(html, /<a href="#section:retry-policy">重试策略<\/a>/u);
+  assert.doesNotMatch(html, /target="_blank"/u);
+  assert.doesNotMatch(html, /#arbitrary/u);
+  assert.doesNotMatch(html, /javascript:/u);
+});

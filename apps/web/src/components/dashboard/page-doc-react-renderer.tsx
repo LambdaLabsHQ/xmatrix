@@ -23,6 +23,7 @@ import {
   GITHUB_FILE_REFERENCE_SCHEME,
   gitHubFileUrl,
   loneMessageReference,
+  parseChannelDocumentHash,
   parseGitHubFileReference,
 } from "@xmatrix/protocol";
 import {
@@ -1128,9 +1129,10 @@ function renderHastNode(
           </span>
         );
       }
-      const safeHref = isSafeRichTextHref(href) ? href : undefined;
+      const isDocumentHash = href.startsWith("#") && parseChannelDocumentHash(href) !== null;
+      const safeHref = isDocumentHash || isSafeRichTextHref(href) ? href : undefined;
       if (!safeHref) return <Fragment key={key}>{children}</Fragment>;
-      if (allowExternalMedia && directMediaLink(safeHref)) {
+      if (!isDocumentHash && allowExternalMedia && directMediaLink(safeHref)) {
         return <MediaLink key={key} href={safeHref}>{children}</MediaLink>;
       }
       const title = typeof props.title === "string" ? props.title : undefined;
@@ -1157,8 +1159,7 @@ function renderHastNode(
           key={key}
           href={safeHref}
           title={title}
-          target="_blank"
-          rel="noreferrer"
+          {...(isDocumentHash ? {} : { target: "_blank", rel: "noreferrer" })}
           onClick={handleClick}
         >
           {children}
