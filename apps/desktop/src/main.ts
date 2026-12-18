@@ -2997,26 +2997,31 @@ async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promi
     desktopExecPath: process.execPath,
   });
   const companion = companionVersionCommand(preset);
-  const companionCandidate = companion
+  const companionCandidates = companion
     ? resolveLauncherCandidates([companion], {
         ...pathOptions,
         envPath: process.env.PATH,
         desktopExecPath: process.execPath,
-      })[0]
-    : undefined;
+      })
+    : [];
+  // For companion-backed ACP adapters (e.g. pi-acp + pi), require the adapter
+  // launcher AND probe every copy of the companion CLI (never substitute the
+  // adapter's version when the companion CLI is missing).
+  const probeTargets = companion
+    ? (candidates.length > 0 ? companionCandidates : [])
+    : candidates;
   const runtimeProbes: DesktopLauncherProbeAttempt[] = [];
   const timedOutCandidates: string[] = [];
   let runtimeAvailable = false;
-  for (let index = 0; index < candidates.length; index += 1) {
-    const candidate = candidates[index]!;
-    const target = index === 0 && companionCandidate ? companionCandidate : candidate;
+  for (let index = 0; index < probeTargets.length; index += 1) {
+    const target = probeTargets[index]!;
     const attempt = await probeLauncherCandidate(target, pathOptions.homeDir, versionArgs);
     runtimeProbes.push(attempt);
     if (attempt.status === "ok") {
       runtimeAvailable = true;
       // Record remaining copies without launching them so the UI can flag
       // duplicate installations without paying a cold-start probe cost.
-      for (const remaining of candidates.slice(index + 1)) {
+      for (const remaining of probeTargets.slice(index + 1)) {
         runtimeProbes.push({
           path: displayProbePath(remaining, pathOptions.homeDir),
           status: "not_probed",
