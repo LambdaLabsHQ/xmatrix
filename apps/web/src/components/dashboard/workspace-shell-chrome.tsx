@@ -909,9 +909,11 @@ export function TopWorkspaceBar({
       )}
       {/* Empty on a plank, where it would only push the search glyph off the content line. */}
       <div
+        aria-hidden={searching || undefined}
+        inert={Boolean(searching)}
         className={cn(
-          "flex items-center gap-0.5 transition-opacity duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none empty:hidden sm:col-start-3 sm:justify-self-end",
-          searching ? "pointer-events-none opacity-0" : "opacity-100",
+          "flex items-center gap-0.5 transition-[opacity,visibility] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none empty:hidden sm:col-start-3 sm:justify-self-end",
+          searching ? "invisible pointer-events-none opacity-0" : "visible opacity-100",
         )}
       >
         {companion && <CompanionActions companion={companion} />}
