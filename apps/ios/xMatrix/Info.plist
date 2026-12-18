@@ -52,6 +52,10 @@
 	<string>xMatrix needs photo library access only when iOS asks while saving image or video attachments.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UIRequiresFullScreen</key>
 	<true/>
 	<key>UIUserInterfaceStyle</key>

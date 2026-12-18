@@ -51,6 +51,7 @@ public final class WebAppActivity extends ComponentActivity {
   private boolean bridgeInstalled;
   private boolean backRequestInFlight;
   private boolean stoppedSinceLastResume;
+  private boolean voiceSessionActive;
   private volatile boolean usePackagedAssets;
   private String lastRequestedUrl;
   private final ArrayDeque<Long> renderCrashTimestamps = new ArrayDeque<>();
@@ -146,7 +147,7 @@ public final class WebAppActivity extends ComponentActivity {
 
   @Override
   protected void onPause() {
-    if (webView != null) {
+    if (webView != null && VoiceCallService.shouldPauseWebView(voiceSessionActive)) {
       webView.onPause();
     }
     super.onPause();
@@ -182,6 +183,7 @@ public final class WebAppActivity extends ComponentActivity {
   @Override
   protected void onDestroy() {
     backRequestInFlight = false;
+    setVoiceSessionActive(false);
     denyPendingAudioPermission();
     cancelPendingFileChooser();
     if (bridge != null) {
@@ -229,6 +231,22 @@ public final class WebAppActivity extends ComponentActivity {
       currentWebView.goBack();
     } else {
       finish();
+    }
+  }
+
+  void setVoiceSessionActive(boolean active) {
+    if (!voiceSessionActive && !active) return;
+    voiceSessionActive = active;
+    syncVoiceCallService();
+  }
+
+  private void syncVoiceCallService() {
+    boolean hasAudioPermission =
+      checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    if (VoiceCallService.shouldRun(voiceSessionActive, hasAudioPermission)) {
+      VoiceCallService.start(this);
+    } else {
+      VoiceCallService.stop(this);
     }
   }
 
@@ -314,6 +332,7 @@ public final class WebAppActivity extends ComponentActivity {
     }
     if (grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
       pending.grant(WebMediaPermission.audioOnlyGrant());
+      syncVoiceCallService();
     } else {
       pending.deny();
     }
@@ -402,6 +421,7 @@ public final class WebAppActivity extends ComponentActivity {
   }
 
   private void handleRenderProcessGone(WebView crashedView) {
+    setVoiceSessionActive(false);
     String resumeUrl = crashedView.getUrl();
     if (resumeUrl == null || resumeUrl.isEmpty()) {
       resumeUrl = lastRequestedUrl != null ? lastRequestedUrl : AppConfiguration.START_URL;

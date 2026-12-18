@@ -424,6 +424,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   private remoteAudio: HTMLAudioElement | null = null;
   private stopMicrophoneMeter?: () => void;
   private playbackUnlockCleanup: (() => void) | null = null;
+  private audioResumeCleanup: (() => void) | null = null;
   private playbackBlockedNotified = false;
   private sawDataChannelServerEvent = false;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
@@ -511,6 +512,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       document.body.appendChild(audioEl);
       this.remoteAudio = audioEl;
       this.diagnostics.attachRemoteAudio(audioEl);
+      this.armAudioResume();
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: VOICE_CAPTURE_AUDIO_CONSTRAINTS,
@@ -752,6 +754,39 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     if (!this.playbackUnlockCleanup) return;
     this.playbackUnlockCleanup();
     this.playbackUnlockCleanup = null;
+  }
+
+  private armAudioResume(): void {
+    if (this.audioResumeCleanup || typeof window === "undefined") return;
+    const resumeIfPaused = () => {
+      if (this.closed) return;
+      if (this.remoteAudio && this.remoteAudio.srcObject && this.remoteAudio.paused) {
+        this.tryPlayRemoteAudio();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        resumeIfPaused();
+      }
+    };
+    window.addEventListener("xmatrix:native-resume", resumeIfPaused);
+    window.addEventListener("xmatrix:voice-audio-resume", resumeIfPaused);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    this.audioResumeCleanup = () => {
+      window.removeEventListener("xmatrix:native-resume", resumeIfPaused);
+      window.removeEventListener("xmatrix:voice-audio-resume", resumeIfPaused);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }
+
+  private clearAudioResume(): void {
+    if (!this.audioResumeCleanup) return;
+    this.audioResumeCleanup();
+    this.audioResumeCleanup = null;
   }
 
   /**
@@ -1160,6 +1195,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     this.stopMicrophoneMeter = undefined;
     this.callbacks.onMicrophoneLevel(null);
     this.clearPlaybackUnlock();
+    this.clearAudioResume();
     if (this.dc) {
       try { this.dc.close(); } catch {}
       this.dc = null;

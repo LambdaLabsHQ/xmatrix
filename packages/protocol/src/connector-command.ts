@@ -33,14 +33,38 @@ export interface ConnectorInvocation {
   provider: string; action: string;
 }
 
+const connectorInvocationCache = new Map<string, ConnectorInvocation | null>();
+const CONNECTOR_INVOCATION_CACHE_MAX = 512;
+
+function cloneConnectorInvocation(inv: ConnectorInvocation): ConnectorInvocation {
+  return inv.target ? { ...inv, target: { ...inv.target } } : { ...inv };
+}
+
 /** A message is a connector command when its first line is one for a
  * connector the protocol knows: the same reading the Hub runs it by. */
 export function parseConnectorInvocation(body: string): ConnectorInvocation | undefined {
+  if (!body) return undefined;
+  const cached = connectorInvocationCache.get(body);
+  if (cached !== undefined) {
+    return cached === null ? undefined : cloneConnectorInvocation(cached);
+  }
   const written = parseConnectorStatement(body);
-  if (!written) return undefined;
-  const { invocation } = written;
-  const manifest = CONNECTOR_MANIFESTS_BY_ID.get(invocation.provider);
-  return manifest && connectorOperationIds(manifest).includes(invocation.action) ? invocation : undefined;
+  let resolved: ConnectorInvocation | null = null;
+  if (written) {
+    const { invocation } = written;
+    const manifest = CONNECTOR_MANIFESTS_BY_ID.get(invocation.provider);
+    if (manifest && connectorOperationIds(manifest).includes(invocation.action)) {
+      resolved = invocation;
+    }
+  }
+  if (body.length <= 2048) {
+    if (connectorInvocationCache.size >= CONNECTOR_INVOCATION_CACHE_MAX) {
+      const oldest = connectorInvocationCache.keys().next().value;
+      if (oldest !== undefined) connectorInvocationCache.delete(oldest);
+    }
+    connectorInvocationCache.set(body, resolved ? cloneConnectorInvocation(resolved) : null);
+  }
+  return resolved ?? undefined;
 }
 
 /**
@@ -61,6 +85,8 @@ export function hasIncompleteConnectorCommand(body: string): boolean {
 function firstStatementLine(body: string): { lineStart: number; newline: number; line: string } | undefined {
   const lineStart = body.search(/[^\s\u200B-\u200D\uFEFF]/u);
   if (lineStart < 0) return undefined;
+  const firstCode = body.charCodeAt(lineStart);
+  if (firstCode !== 0x40 && firstCode !== 0xff20) return undefined;
   const newline = body.indexOf("\n", lineStart);
   return { lineStart, newline, line: body.slice(lineStart, newline < 0 ? undefined : newline).trimEnd() };
 }

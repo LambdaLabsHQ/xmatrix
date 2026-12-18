@@ -1507,14 +1507,10 @@ export const MessageTimeline = memo(function MessageTimeline({
         openingInitialCountRef.current = { listKey: timelineListKey, count: baseCount };
       }
     } else if (focusIndex === null && viewportHeight > 0 && rows.length > 0) {
-      const hints = rows.map((row) => {
-        const foldOnly = isFoldOnlyTimelineRow(row);
-        return {
-          body: row.body,
-          isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent),
-          isZeroHeightRow: foldOnly,
-        };
-      });
+      const hints = rows.map((row) => ({
+        body: row.body,
+        isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row)),
+      }));
       baseCount = estimateOpeningTailRowCount(
         hints,
         viewportHeight,
@@ -1538,14 +1534,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const resolvedOpeningMeasure = openingMeasure?.listKey === timelineListKey
     ? openingMeasure
     : (openingMeasureRef.current?.listKey === timelineListKey ? openingMeasureRef.current : null);
-  const openingMeasureMatchesList = openingMeasure?.listKey === timelineListKey;
+  const openingMeasureMatchesList = resolvedOpeningMeasure !== null;
   let openingMeasuredContentPx: number | null = null;
-  if (opening && openingMeasureMatchesList && openingRows.length > 0) {
+  if (opening && resolvedOpeningMeasure && openingRows.length > 0) {
     let rowsSum = 0;
     let allMeasured = true;
     for (const row of openingRows) {
-      if (isFoldOnlyTimelineRow(row)) continue;
-      const rowHeight = openingMeasure.rowHeights.get(stableTimelineItemKey(row));
+      const rowHeight = resolvedOpeningMeasure.rowHeights.get(stableTimelineItemKey(row));
       if (rowHeight === undefined) {
         allMeasured = false;
         break;
@@ -1553,7 +1548,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       rowsSum += rowHeight;
     }
     if (allMeasured) {
-      openingMeasuredContentPx = openingMeasure.headerHeight + rowsSum + openingMeasure.footerHeight;
+      openingMeasuredContentPx = resolvedOpeningMeasure.headerHeight + rowsSum + resolvedOpeningMeasure.footerHeight;
     }
   }
   const openingFillExhausted =
@@ -1660,6 +1655,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       allRowsFoldOnly
       || (openingMeasuredContentPx !== null && openingMeasuredContentPx < openingViewportHeightPx)
     );
+  const awaitingOpeningViewportCheck =
+    opening
+    && !openingAlreadyRevealed
+    && !inPageMargin
+    && openingViewportHeightPx > 0
+    && (canFillOlderDuringOpening || openingStart > 0 || capExhaustedNeedsBottomAlign)
+    && openingMeasuredContentPx === null;
   const holdingForViewportFill =
     opening
     && !openingAlreadyRevealed
@@ -1669,7 +1671,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       || (openingFillHoldActive && canFillOlderDuringOpening && openingMeasuredContentPx === null)
     );
   const holdingOpeningLayout =
-    opening && !openingAlreadyRevealed && !inPageMargin && openingMeasureMatchesList && openingMeasure.layoutPending;
+    opening && !openingAlreadyRevealed && !inPageMargin && Boolean(resolvedOpeningMeasure?.layoutPending);
   // A link response can discover new ownership without changing any row
   // IDs. Never use the measurement from before that placement was known.
   const memoryPlacementKey = pendingPlacement
@@ -1681,9 +1683,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       ? openingFrameVersion.history
       : (hasTimelineContent ? { headSequence: null, contentRevision: null } : null),
     dependencies: [pageEditsDependency],
-    sameOpening: (openingMeasure === null || openingMeasure.visitKey === openingVisitKey)
-      && (!pendingPlacement || openingMeasure?.memoryPlacementKey === memoryPlacementKey),
-    viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingCapTailSpacer,
+    sameOpening: (resolvedOpeningMeasure === null || resolvedOpeningMeasure.visitKey === openingVisitKey)
+      && (!pendingPlacement || resolvedOpeningMeasure?.memoryPlacementKey === memoryPlacementKey),
+    viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingOpeningViewportCheck && !awaitingCapTailSpacer,
     layoutPending: holdingOpeningLayout || loadingPageEdits || loadingMemoryTrail || pendingMemoryPages === null,
     alreadyRevealed: openingAlreadyRevealed,
   });
@@ -1706,7 +1708,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       opening
       && !openingAlreadyRevealed
       && !inPageMargin
-      && (openingFrameDecision === "refresh" || openingFrameDecision === "wait")
+      && (openingFrameDecision === "refresh" || (openingFrameDecision === "wait" && !awaitingOpeningViewportCheck))
     );
   const openingHoldActive =
     opening
@@ -1747,13 +1749,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingHosts = openingHostsRef.current.hosts;
   if (opening && typeof document !== "undefined") {
     for (const row of openingRows) {
-      if (isFoldOnlyTimelineRow(row)) continue;
       const rowKey = stableTimelineItemKey(row);
       if (!openingHosts.has(rowKey)) openingHosts.set(rowKey, document.createElement("div"));
     }
   }
-  const openingRowsFoldFlagsRef = useRef<readonly boolean[]>([]);
-  openingRowsFoldFlagsRef.current = opening ? openingRows.map(isFoldOnlyTimelineRow) : [];
   const openingHostsFlushTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (openingHostsFlushTimerRef.current !== null) {
@@ -1797,18 +1796,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     let totalMeasured = measure.headerHeight + measure.footerHeight;
     for (const height of measure.rowHeights.values()) totalMeasured += height;
     if (focusIndex === null && (viewportHeight <= 0 || totalMeasured >= viewportHeight)) {
-      const foldFlags = openingRowsFoldFlagsRef.current;
-      const targetVisibleRows = measure.screenRows + OPENING_SCREEN_ROWS_SPARE;
-      let rawTailRows = 0;
-      let visibleSeen = 0;
-      for (let idx = foldFlags.length - 1; idx >= 0 && visibleSeen < targetVisibleRows; idx -= 1) {
-        rawTailRows += 1;
-        if (!foldFlags[idx]) visibleSeen += 1;
-      }
       setBounded(
         openingScreenRows,
         timelineListKey,
-        Math.max(rawTailRows, targetVisibleRows),
+        measure.screenRows + OPENING_SCREEN_ROWS_SPARE,
         OPENING_SCREEN_ROWS_LIMIT,
       );
     }
@@ -1913,15 +1904,26 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (listProgress !== null) setListProgress(null);
   }, [hasTimelineContent, listProgress]);
 
-  // Mount `<Virtuoso>` one frame AFTER `TimelineOpeningTail` paints Frame 0 so
-  // initial paint never competes with Virtuoso's overscan/estimation pass.
+  // Mount `<Virtuoso>` strictly AFTER `TimelineOpeningTail` paints Frame 0
+  // (`rAF -> setTimeout(0)`, matching `post-paint-scheduler.ts`) so initial
+  // paint and post-paint visibility telemetry never compete with Virtuoso's
+  // reactive stream initialization or ResizeObserver handover pass.
   const [openingVirtuosoReadyKey, setOpeningVirtuosoReadyKey] = useState<string | null>(null);
   useEffect(() => {
     if (!opening || openingHoldActive || openingVirtuosoReadyKey === timelineListKey) return;
+    let timer: number | null = null;
     const frame = requestAnimationFrame(() => {
-      setOpeningVirtuosoReadyKey(timelineListKey);
+      timer = window.setTimeout(() => {
+        timer = null;
+        startTransition(() => {
+          setOpeningVirtuosoReadyKey(timelineListKey);
+        });
+      }, 0);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [opening, openingHoldActive, openingVirtuosoReadyKey, timelineListKey]);
 
   useLayoutEffect(() => {
@@ -1936,9 +1938,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       && !openingHoldActive
       && openingViewportHeightPx > 0
       && openingMeasureMatchesList
-      && openingMeasure.visitKey === openingVisitKey
+      && resolvedOpeningMeasure?.visitKey === openingVisitKey
       && openingMeasuredContentPx !== null
-      && !openingMeasure.layoutPending
+      && !resolvedOpeningMeasure.layoutPending
     ) {
       openingRevealedListKeyRef.current = openingVisitKey;
     }
@@ -1946,8 +1948,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     opening,
     openingFrameDecision,
     openingHoldActive,
-    openingMeasure?.layoutPending,
-    openingMeasure?.visitKey,
+    resolvedOpeningMeasure?.layoutPending,
+    resolvedOpeningMeasure?.visitKey,
     openingMeasureMatchesList,
     openingMeasuredContentPx,
     openingViewportHeightPx,
@@ -1978,7 +1980,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
     stableFoldKeyRef.current = { channelId: channel?.id, byMemberId: new Map() };
     setOpeningMeasure((prev) => (prev === null || prev.listKey === timelineListKey ? prev : null));
-    openingRevealedListKeyRef.current = null;
+    if (openingRevealedListKeyRef.current !== openingVisitKey) {
+      openingRevealedListKeyRef.current = null;
+    }
     openingInitialCountRef.current = null;
     openingFillRef.current = {
       listKey: timelineListKey,
@@ -2007,7 +2011,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       cancelPrependSettle();
       cancelAutoFillPin();
     };
-  }, [cancelAutoFillPin, cancelPrependSettle, channel?.id, readingAnchor, timelineListKey]);
+  }, [cancelAutoFillPin, cancelPrependSettle, channel?.id, openingVisitKey, readingAnchor, timelineListKey]);
 
   useLayoutEffect(() => {
     // Position-anchor constraint applies from the very first readable frame (even near bottom),
@@ -4587,11 +4591,7 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => stableTimelineItemKey(message), [stableTimelineItemKey]);
   const timelineHeightEstimates = useMemo(
-    () => listRows.map((row) => (
-      isFoldOnlyTimelineRow(row)
-        ? 0
-        : (resolvedOpeningMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row))
-    )),
+    () => listRows.map((row) => resolvedOpeningMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row)),
     [resolvedOpeningMeasure?.rowHeights, listRows, stableTimelineItemKey],
   );
   const rowEntryById = useMemo(
@@ -4601,7 +4601,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     [openingHosts.size, rows, stableTimelineItemKey],
   );
   const renderVirtuosoItem = useCallback((index: number, message: TimelineItem) => {
-    if (isFoldOnlyTimelineRow(message)) return null;
     const rowKey = stableTimelineItemKey(message);
     const host = openingHosts.get(rowKey);
     if (opening && (host || !settling)) return <div style={{ height: openingRowHeights?.get(rowKey) ?? openingFallbackRowHeight }} />;
@@ -4801,7 +4800,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                     onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
                   >
                     {openingRows.map((message, index) => {
-                      if (isFoldOnlyTimelineRow(message)) return null;
                       const rowKey = stableTimelineItemKey(message);
                       const host = openingHosts.get(rowKey);
                       const pendingEdits = loadingPageEdits && message.messageId

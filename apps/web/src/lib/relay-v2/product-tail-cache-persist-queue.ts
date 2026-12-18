@@ -133,6 +133,25 @@ export function createProductTailCachePersistQueue(options: {
       }, waitMs));
     },
 
+    /**
+     * Cancel any in-flight timers while retaining dirty channel IDs in
+     * `backgroundDirty` so an active foreground channel switch can paint Frame 0
+     * first and then flush via `flushPending()` post-paint (or immediately on
+     * `visibilitychange` / `pagehide`).
+     */
+    holdTimersForPostPaintFlush(): boolean {
+      for (const [channelId, token] of immediateTimers) {
+        clock.cancelScheduled(token);
+        backgroundDirty.add(channelId);
+      }
+      immediateTimers.clear();
+      if (batchTimer !== null) {
+        clock.cancelScheduled(batchTimer);
+        batchTimer = null;
+      }
+      return backgroundDirty.size > 0;
+    },
+
     /** Flush every pending immediate timer and background batch synchronously into one transaction. */
     flushPending() {
       for (const [channelId, token] of immediateTimers) {

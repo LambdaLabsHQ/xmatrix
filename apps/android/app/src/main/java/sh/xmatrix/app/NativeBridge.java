@@ -72,6 +72,11 @@ public final class NativeBridge {
         case "setTitle":
           value = JSONObject.NULL;
           break;
+        case "setVoiceSessionState":
+          boolean voiceActive = payload.optBoolean("active", false);
+          activity.runOnUiThread(() -> activity.setVoiceSessionActive(voiceActive));
+          value = JSONObject.NULL;
+          break;
         case "getNotificationSettings":
           value = notificationSettings(false);
           break;
