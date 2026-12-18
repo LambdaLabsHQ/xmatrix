@@ -5,7 +5,11 @@ import { parse } from "libpg-query";
 
 import { CHANNEL_CAPABILITY_POLICIES } from "../dist/channel-capability-policy.js";
 import { PostgresAppRepository } from "../dist/index.js";
-import { createRecoveryHarness, originLostError } from "./recovery-harness.fixture.mjs";
+import {
+  assertNoExplicitTransaction,
+  createRecoveryHarness,
+  originLostError,
+} from "./recovery-harness.fixture.mjs";
 
 const NOW = "2026-12-18T07:00:00.000Z";
 const LOCKING_CLAUSE = /\bFOR\s+(?:UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b/u;
@@ -180,11 +184,7 @@ function answerAppReads(overrides = {}) {
 
 function assertLockFreeSingleReads(executed, label) {
   assert.ok(executed.length > 0, `${label} must execute at least one query`);
-  assert.equal(
-    executed.some((entry) => entry.text.startsWith("BEGIN;") || entry.text === "BEGIN" || entry.text === "COMMIT"),
-    false,
-    `${label} must skip BEGIN/COMMIT`,
-  );
+  assertNoExplicitTransaction(executed, label);
   assert.equal(
     executed.some((entry) => LOCKING_CLAUSE.test(entry.text)),
     false,

@@ -13,6 +13,7 @@ import {
 } from "../dist/index.js";
 import {
   answerLockFreeRegisteredRun,
+  assertNoExplicitTransaction,
   createRecoveryHarness,
   lockTimeoutError,
   originLostError,
@@ -26,14 +27,6 @@ function createHarness(answer) {
     applicationName: "xmatrix-faces-active-space-test",
     defaultSpaceId: "space-home",
   });
-}
-
-function assertNoExplicitTransaction(executed, label) {
-  assert.equal(
-    executed.some((entry) => entry.text.startsWith("BEGIN;") || entry.text === "BEGIN" || entry.text === "COMMIT"),
-    false,
-    `${label} must skip BEGIN/COMMIT`,
-  );
 }
 
 test("readAgentFaces with empty instanceIds runs placed single_read and recovers from 08006 (XMATRIX-HUB-GG)", async () => {
