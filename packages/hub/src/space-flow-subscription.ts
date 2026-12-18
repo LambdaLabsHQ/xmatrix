@@ -83,6 +83,78 @@ function formatPageWakeLine(event: OpenSpacePageSummaryEvent): string {
   return detail ? `${heading} — ${tag}${detail}` : heading;
 }
 
+async function fanoutSpaceFeedToSubscribers(
+  env: Env,
+  repository: Pick<PostgresAppRepository, "connectorEventRoutes">,
+  input: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly sourceRef: string;
+    readonly originChannelId?: string;
+    readonly limit: number;
+    readonly commandPrefix: string;
+    readonly messageIdFor: (channelId: string) => string;
+    readonly restingWakePrompt: string;
+    readonly warnLabel: string;
+    readonly warnMeta: Record<string, unknown>;
+    readonly filterSubscribers?: (subscribers: ReadonlyArray<{ channelId: string; authorityRootUserId?: string | null }>, subscriber: { channelId: string; authorityRootUserId?: string | null }) => boolean;
+    readonly beforeUpsert?: (channelId: string, actorUserId: string) => Promise<void>;
+    readonly merge: Parameters<typeof upsertChannelAppFact>[1]["merge"];
+    readonly upsertFact?: typeof upsertChannelAppFact;
+  },
+): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
+  const routes = await repository.connectorEventRoutes({
+    requestId: input.requestId,
+    connectionId: `${input.spaceId}:${SPACE_CONNECTOR.id}`,
+    sourceRef: input.sourceRef,
+    ...(input.originChannelId ? { originChannelId: input.originChannelId } : {}),
+    limit: input.limit,
+  });
+  const subscribers = routes.filter((route) => route.spaceId === input.spaceId && route.features.includes("updates"));
+  if (subscribers.length === 0) {
+    return { notifiedChannelIds: [], wokenInstanceIds: [] };
+  }
+  const upsertFact = input.upsertFact ?? upsertChannelAppFact;
+  const notifiedChannelIds: string[] = [];
+  const wokenInstanceIds: string[] = [];
+  const results = await Promise.allSettled(
+    subscribers.map(async (subscriber) => {
+      if (input.filterSubscribers && !input.filterSubscribers(subscribers, subscriber)) return;
+      const actorUserId = subscriber.authorityRootUserId;
+      if (!actorUserId) return;
+      if (input.beforeUpsert) await input.beforeUpsert(subscriber.channelId, actorUserId);
+      const result = await upsertFact(env, {
+        commandId: `${input.commandPrefix}:${subscriber.channelId}:${input.requestId}`.slice(0, 200),
+        channelId: subscriber.channelId,
+        messageId: input.messageIdFor(subscriber.channelId),
+        xmatrixAuthor: true,
+        includeActivityProvenance: false,
+        scheduleAbout: false,
+        restingWakePrompt: input.restingWakePrompt,
+        principal: { kind: "user", id: actorUserId },
+        merge: input.merge,
+      });
+      if (result.mode !== "unchanged") {
+        notifiedChannelIds.push(subscriber.channelId);
+      }
+      const woken = result.wokenInstanceIds ?? result.wokenLiveInstanceIds;
+      if (woken.length > 0) {
+        wokenInstanceIds.push(...woken);
+      }
+    }),
+  );
+  for (const outcome of results) {
+    if (outcome.status === "rejected") {
+      console.warn(input.warnLabel, {
+        spaceId: input.spaceId,
+        ...input.warnMeta,
+        error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+      });
+    }
+  }
+  return { notifiedChannelIds, wokenInstanceIds };
+}
+
 /**
  * Fan out a committed open-Flow catalog change into every subscribed Flow's
  * persisted, single-line folded & human-quiet live source block
@@ -106,19 +178,6 @@ export async function fanoutSpaceFlowCatalogEvent(
   if (event.sourceChannelMode !== "open") {
     return { notifiedChannelIds: [], wokenInstanceIds: [] };
   }
-  const routes = await repository.connectorEventRoutes({
-    requestId: input.requestId,
-    connectionId: `${event.spaceId}:${SPACE_CONNECTOR.id}`,
-    sourceRef: SPACE_FLOW_SOURCE,
-    originChannelId: event.sourceChannelId,
-    limit: SPACE_FLOW_MAX_SUBSCRIBERS,
-  });
-  const subscribers = routes.filter(route => route.spaceId === event.spaceId && route.features.includes("updates"));
-  if (subscribers.length === 0) {
-    return { notifiedChannelIds: [], wokenInstanceIds: [] };
-  }
-  const sourceIsSubscriber = subscribers.some(route => route.channelId === event.sourceChannelId);
-  const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
   const cleanupLegacy = dependencies.cleanupLegacyBlock ?? deleteLegacySpaceFlowFeedBlock;
   const useIsolateCleanupCache = !dependencies.cleanupLegacyBlock;
   const item: SpaceFlowFeedItem = {
@@ -128,66 +187,79 @@ export async function fanoutSpaceFlowCatalogEvent(
     kind: event.kind,
     at: event.at,
   };
-  const notifiedChannelIds: string[] = [];
-  const wokenInstanceIds: string[] = [];
-  const results = await Promise.allSettled(
-    subscribers.map(async (subscriber) => {
-      if (!allowsSpaceFlowFanoutEdge({
-        sourceChannelId: event.sourceChannelId,
-        sourceChannelMode: event.sourceChannelMode,
-        sourceIsSubscriber,
-        targetChannelId: subscriber.channelId,
-      })) {
-        return;
-      }
-      const actorUserId = subscriber.authorityRootUserId;
-      if (!actorUserId) return;
-      if (!useIsolateCleanupCache || !cleanedLegacyFeedChannels.has(subscriber.channelId)) {
-        if (useIsolateCleanupCache) {
-          if (cleanedLegacyFeedChannels.size >= 256) cleanedLegacyFeedChannels.clear();
-          cleanedLegacyFeedChannels.add(subscriber.channelId);
-        }
-        await cleanupLegacy(env, {
-          commandId: input.requestId,
-          channelId: subscriber.channelId,
-          actorUserId,
-        });
-      }
-      const result = await upsertFact(env, {
-        commandId: `space-flows:${subscriber.channelId}:${input.requestId}`.slice(0, 200),
-        channelId: subscriber.channelId,
-        messageId: spaceFlowFeedMessageId(subscriber.channelId),
-        xmatrixAuthor: true,
-        includeActivityProvenance: false,
-        scheduleAbout: false,
-        restingWakePrompt: `${item.name}${item.summary ? ` — ${item.summary}` : "（新建 Flow）"}\n\n${SPACE_FLOW_EVALUATION_PROMPT_NOTE}`,
-        principal: { kind: "user", id: actorUserId },
-        merge: (existing) => mergeSpaceFlowFeedFact(existing, {
-          spaceId: event.spaceId,
-          at: event.at,
-          item,
-          ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
-        }),
-      });
-      if (result.mode !== "unchanged") {
-        notifiedChannelIds.push(subscriber.channelId);
-      }
-      const woken = result.wokenInstanceIds ?? result.wokenLiveInstanceIds;
-      if (woken.length > 0) {
-        wokenInstanceIds.push(...woken);
-      }
+  return fanoutSpaceFeedToSubscribers(env, repository, {
+    requestId: input.requestId,
+    spaceId: event.spaceId,
+    sourceRef: SPACE_FLOW_SOURCE,
+    originChannelId: event.sourceChannelId,
+    limit: SPACE_FLOW_MAX_SUBSCRIBERS,
+    commandPrefix: "space-flows",
+    messageIdFor: spaceFlowFeedMessageId,
+    restingWakePrompt: `${item.name}${item.summary ? ` — ${item.summary}` : "（新建 Flow）"}\n\n${SPACE_FLOW_EVALUATION_PROMPT_NOTE}`,
+    warnLabel: "Space Flow subscription fanout failed for subscriber",
+    warnMeta: { sourceChannelId: event.sourceChannelId },
+    filterSubscribers: (subscribers, subscriber) => allowsSpaceFlowFanoutEdge({
+      sourceChannelId: event.sourceChannelId,
+      sourceChannelMode: event.sourceChannelMode,
+      sourceIsSubscriber: subscribers.some((route) => route.channelId === event.sourceChannelId),
+      targetChannelId: subscriber.channelId,
     }),
-  );
-  for (const outcome of results) {
-    if (outcome.status === "rejected") {
-      console.warn("Space Flow subscription fanout failed for subscriber", {
-        spaceId: event.spaceId,
-        sourceChannelId: event.sourceChannelId,
-        error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
-      });
-    }
-  }
-  return { notifiedChannelIds, wokenInstanceIds };
+    beforeUpsert: async (channelId, actorUserId) => {
+      if (useIsolateCleanupCache && cleanedLegacyFeedChannels.has(channelId)) return;
+      if (useIsolateCleanupCache) {
+        if (cleanedLegacyFeedChannels.size >= 256) cleanedLegacyFeedChannels.clear();
+        cleanedLegacyFeedChannels.add(channelId);
+      }
+      await cleanupLegacy(env, { commandId: input.requestId, channelId, actorUserId });
+    },
+    merge: (existing) => mergeSpaceFlowFeedFact(existing, {
+      spaceId: event.spaceId,
+      at: event.at,
+      item,
+      ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
+    }),
+    upsertFact: dependencies.upsertFact,
+  });
+}
+
+function toSpacePageFeedItem(event: OpenSpacePageSummaryEvent): SpacePageFeedItem {
+  return {
+    pageId: event.pageId,
+    title: event.title,
+    revision: event.revision,
+    ...(event.summary ? { summary: event.summary } : {}),
+    ...(event.resultKind ? { resultKind: event.resultKind } : {}),
+    ...(event.resultText ? { resultText: event.resultText } : {}),
+    ...(event.blockId ? { blockId: event.blockId } : {}),
+    ...(event.blockTitle ? { blockTitle: event.blockTitle } : {}),
+    at: event.at,
+  };
+}
+
+async function seedSpaceFeedBlock(
+  env: Env,
+  input: {
+    readonly commandPrefix: string;
+    readonly commandId: string;
+    readonly channelId: string;
+    readonly messageId: string;
+    readonly actorUserId: string;
+    readonly merge: Parameters<typeof upsertChannelAppFact>[1]["merge"];
+    readonly upsertFact?: typeof upsertChannelAppFact;
+  },
+): Promise<{ wokenInstanceIds: string[] }> {
+  const upsertFact = input.upsertFact ?? upsertChannelAppFact;
+  const result = await upsertFact(env, {
+    commandId: `${input.commandPrefix}:${input.channelId}:${input.commandId}`.slice(0, 200),
+    channelId: input.channelId,
+    messageId: input.messageId,
+    xmatrixAuthor: true,
+    includeActivityProvenance: false,
+    scheduleAbout: false,
+    principal: { kind: "user", id: input.actorUserId },
+    merge: input.merge,
+  });
+  return { wokenInstanceIds: result.wokenInstanceIds ?? result.wokenLiveInstanceIds };
 }
 
 /**
@@ -209,69 +281,25 @@ export async function fanoutSpacePageSummaryEvent(
   } = {},
 ): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
   const { event } = input;
-  const routes = await repository.connectorEventRoutes({
+  const item = toSpacePageFeedItem(event);
+  return fanoutSpaceFeedToSubscribers(env, repository, {
     requestId: input.requestId,
-    connectionId: `${event.spaceId}:${SPACE_CONNECTOR.id}`,
+    spaceId: event.spaceId,
     sourceRef: SPACE_PAGE_SOURCE,
     limit: SPACE_PAGE_MAX_SUBSCRIBERS,
-  });
-  const subscribers = routes.filter(route => route.spaceId === event.spaceId && route.features.includes("updates"));
-  if (subscribers.length === 0) {
-    return { notifiedChannelIds: [], wokenInstanceIds: [] };
-  }
-  const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
-  const item: SpacePageFeedItem = {
-    pageId: event.pageId,
-    title: event.title,
-    revision: event.revision,
-    ...(event.summary ? { summary: event.summary } : {}),
-    ...(event.resultKind ? { resultKind: event.resultKind } : {}),
-    ...(event.resultText ? { resultText: event.resultText } : {}),
-    ...(event.blockId ? { blockId: event.blockId } : {}),
-    ...(event.blockTitle ? { blockTitle: event.blockTitle } : {}),
-    at: event.at,
-  };
-  const notifiedChannelIds: string[] = [];
-  const wokenInstanceIds: string[] = [];
-  const results = await Promise.allSettled(
-    subscribers.map(async (subscriber) => {
-      const actorUserId = subscriber.authorityRootUserId;
-      if (!actorUserId) return;
-      const result = await upsertFact(env, {
-        commandId: `space-pages:${subscriber.channelId}:${input.requestId}`.slice(0, 200),
-        channelId: subscriber.channelId,
-        messageId: spacePageFeedMessageId(subscriber.channelId),
-        xmatrixAuthor: true,
-        includeActivityProvenance: false,
-        scheduleAbout: false,
-        restingWakePrompt: `${formatPageWakeLine(event)}\n\n${SPACE_PAGE_EVALUATION_PROMPT_NOTE}`,
-        principal: { kind: "user", id: actorUserId },
-        merge: (existing) => mergeSpacePageFeedFact(existing, {
-          spaceId: event.spaceId,
-          at: event.at,
-          item,
-          ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
-        }),
-      });
-      if (result.mode !== "unchanged") {
-        notifiedChannelIds.push(subscriber.channelId);
-      }
-      const woken = result.wokenInstanceIds ?? result.wokenLiveInstanceIds;
-      if (woken.length > 0) {
-        wokenInstanceIds.push(...woken);
-      }
+    commandPrefix: "space-pages",
+    messageIdFor: spacePageFeedMessageId,
+    restingWakePrompt: `${formatPageWakeLine(event)}\n\n${SPACE_PAGE_EVALUATION_PROMPT_NOTE}`,
+    warnLabel: "Space Page subscription fanout failed for subscriber",
+    warnMeta: { pageId: event.pageId },
+    merge: (existing) => mergeSpacePageFeedFact(existing, {
+      spaceId: event.spaceId,
+      at: event.at,
+      item,
+      ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
     }),
-  );
-  for (const outcome of results) {
-    if (outcome.status === "rejected") {
-      console.warn("Space Page subscription fanout failed for subscriber", {
-        spaceId: event.spaceId,
-        pageId: event.pageId,
-        error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
-      });
-    }
-  }
-  return { notifiedChannelIds, wokenInstanceIds };
+    upsertFact: dependencies.upsertFact,
+  });
 }
 
 /**
@@ -316,22 +344,19 @@ export async function notifySubscribedSpaceFlowSnapshot(
     kind: flow.summary ? "summary" : "created",
     at: flow.updatedAt,
   }));
-  const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
-  const result = await upsertFact(env, {
-    commandId: `space-flows-seed:${input.channelId}:${input.commandId}`.slice(0, 200),
+  return seedSpaceFeedBlock(env, {
+    commandPrefix: "space-flows-seed",
+    commandId: input.commandId,
     channelId: input.channelId,
     messageId: spaceFlowFeedMessageId(input.channelId),
-    xmatrixAuthor: true,
-    includeActivityProvenance: false,
-    scheduleAbout: false,
-    principal: { kind: "user", id: input.actorUserId },
+    actorUserId: input.actorUserId,
+    upsertFact: dependencies.upsertFact,
     merge: (existing) => mergeSpaceFlowFeedFact(existing, {
       spaceId: input.spaceId,
       at: input.at,
       initialItems,
     }),
   });
-  return { wokenInstanceIds: result.wokenInstanceIds ?? result.wokenLiveInstanceIds };
 }
 
 /**
@@ -359,33 +384,20 @@ export async function notifySubscribedSpacePageSnapshot(
         spaceId: input.spaceId,
         limit: SPACE_PAGE_FEED_MAX_ITEMS,
       });
-  const initialItems: SpacePageFeedItem[] = recent.map((page) => ({
-    pageId: page.pageId,
-    title: page.title,
-    revision: page.revision,
-    ...(page.summary ? { summary: page.summary } : {}),
-    ...(page.resultKind ? { resultKind: page.resultKind } : {}),
-    ...(page.resultText ? { resultText: page.resultText } : {}),
-    ...(page.blockId ? { blockId: page.blockId } : {}),
-    ...(page.blockTitle ? { blockTitle: page.blockTitle } : {}),
-    at: page.at,
-  }));
-  const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
-  const result = await upsertFact(env, {
-    commandId: `space-pages-seed:${input.channelId}:${input.commandId}`.slice(0, 200),
+  const initialItems = recent.map(toSpacePageFeedItem);
+  return seedSpaceFeedBlock(env, {
+    commandPrefix: "space-pages-seed",
+    commandId: input.commandId,
     channelId: input.channelId,
     messageId: spacePageFeedMessageId(input.channelId),
-    xmatrixAuthor: true,
-    includeActivityProvenance: false,
-    scheduleAbout: false,
-    principal: { kind: "user", id: input.actorUserId },
+    actorUserId: input.actorUserId,
+    upsertFact: dependencies.upsertFact,
     merge: (existing) => mergeSpacePageFeedFact(existing, {
       spaceId: input.spaceId,
       at: input.at,
       initialItems,
     }),
   });
-  return { wokenInstanceIds: result.wokenInstanceIds ?? result.wokenLiveInstanceIds };
 }
 
 /**

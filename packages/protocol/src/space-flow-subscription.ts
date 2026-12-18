@@ -162,6 +162,37 @@ function parseSpaceFlowFeedItem(value: unknown): SpaceFlowFeedItem | undefined {
   };
 }
 
+function buildSpacePageFeedItem(fields: {
+  pageId: string;
+  title: string;
+  revision: number;
+  summary?: unknown;
+  resultKind?: unknown;
+  resultText?: unknown;
+  blockId?: unknown;
+  blockTitle?: unknown;
+  at: string;
+}): SpacePageFeedItem {
+  const summary = compactFieldText(fields.summary, 400);
+  const resultKind = typeof fields.resultKind === "string" && PAGE_RESULT_KINDS.includes(fields.resultKind as PageResultKind)
+    ? fields.resultKind as PageResultKind
+    : undefined;
+  const resultText = compactFieldText(fields.resultText, 260);
+  const blockId = compactFieldText(fields.blockId, 200);
+  const blockTitle = compactFieldText(fields.blockTitle, 200);
+  return {
+    pageId: fields.pageId,
+    title: fields.title,
+    revision: fields.revision,
+    ...(summary ? { summary } : {}),
+    ...(resultKind ? { resultKind } : {}),
+    ...(resultText ? { resultText } : {}),
+    ...(blockId ? { blockId } : {}),
+    ...(blockTitle ? { blockTitle } : {}),
+    at: fields.at,
+  };
+}
+
 function parseSpacePageFeedItem(value: unknown): SpacePageFeedItem | undefined {
   const raw = plainObject(value);
   if (!raw) return undefined;
@@ -172,70 +203,52 @@ function parseSpacePageFeedItem(value: unknown): SpacePageFeedItem | undefined {
     : undefined;
   const at = isoField(raw.at);
   if (!pageId || !title || !revision || !at) return undefined;
-  const summary = compactFieldText(raw.summary, 400);
-  const resultKind = typeof raw.resultKind === "string" && PAGE_RESULT_KINDS.includes(raw.resultKind as PageResultKind)
-    ? raw.resultKind as PageResultKind
-    : undefined;
-  const resultText = compactFieldText(raw.resultText, 260);
-  const blockId = compactFieldText(raw.blockId, 200);
-  const blockTitle = compactFieldText(raw.blockTitle, 200);
-  return {
+  return buildSpacePageFeedItem({
     pageId,
     title,
     revision,
-    ...(summary ? { summary } : {}),
-    ...(resultKind ? { resultKind } : {}),
-    ...(resultText ? { resultText } : {}),
-    ...(blockId ? { blockId } : {}),
-    ...(blockTitle ? { blockTitle } : {}),
+    summary: raw.summary,
+    resultKind: raw.resultKind,
+    resultText: raw.resultText,
+    blockId: raw.blockId,
+    blockTitle: raw.blockTitle,
     at,
+  });
+}
+
+function parseSpaceFeedFact<TItem>(
+  metadata: unknown,
+  metadataKey: string,
+  parseItem: (value: unknown) => TItem | undefined,
+  maxItems: number,
+): (SpaceFeedWakeMeta & { version: 1; spaceId: string; scope: "open"; updatedAt: string; latest?: TItem; items: TItem[] }) | undefined {
+  const root = plainObject(metadata);
+  const raw = plainObject(root?.[metadataKey]);
+  if (!raw || raw.version !== 1 || raw.scope !== "open") return undefined;
+  const spaceId = compactFieldText(raw.spaceId, 200);
+  const updatedAt = isoField(raw.updatedAt);
+  if (!spaceId || !updatedAt) return undefined;
+  const items = Array.isArray(raw.items)
+    ? raw.items.map(parseItem).filter((item): item is TItem => item !== undefined).slice(0, maxItems)
+    : [];
+  const latest = parseItem(raw.latest) ?? (items[0] ? { ...items[0] } : undefined);
+  return {
+    version: 1,
+    spaceId,
+    scope: "open",
+    updatedAt,
+    ...parseWakeMeta(raw),
+    ...(latest ? { latest } : {}),
+    items,
   };
 }
 
 export function spaceFlowFeedFactOf(metadata: unknown): SpaceFlowFeedFact | undefined {
-  const root = plainObject(metadata);
-  const raw = plainObject(root?.[SPACE_FLOW_FEED_METADATA_KEY]);
-  if (!raw || raw.version !== 1 || raw.scope !== "open") return undefined;
-  const spaceId = compactFieldText(raw.spaceId, 200);
-  const updatedAt = isoField(raw.updatedAt);
-  if (!spaceId || !updatedAt) return undefined;
-  const items = Array.isArray(raw.items)
-    ? raw.items.map(parseSpaceFlowFeedItem).filter((item): item is SpaceFlowFeedItem => item !== undefined)
-      .slice(0, SPACE_FLOW_FEED_MAX_ITEMS)
-    : [];
-  const latest = parseSpaceFlowFeedItem(raw.latest) ?? (items[0] ? { ...items[0] } : undefined);
-  return {
-    version: 1,
-    spaceId,
-    scope: "open",
-    updatedAt,
-    ...parseWakeMeta(raw),
-    ...(latest ? { latest } : {}),
-    items,
-  };
+  return parseSpaceFeedFact(metadata, SPACE_FLOW_FEED_METADATA_KEY, parseSpaceFlowFeedItem, SPACE_FLOW_FEED_MAX_ITEMS);
 }
 
 export function spacePageFeedFactOf(metadata: unknown): SpacePageFeedFact | undefined {
-  const root = plainObject(metadata);
-  const raw = plainObject(root?.[SPACE_PAGE_FEED_METADATA_KEY]);
-  if (!raw || raw.version !== 1 || raw.scope !== "open") return undefined;
-  const spaceId = compactFieldText(raw.spaceId, 200);
-  const updatedAt = isoField(raw.updatedAt);
-  if (!spaceId || !updatedAt) return undefined;
-  const items = Array.isArray(raw.items)
-    ? raw.items.map(parseSpacePageFeedItem).filter((item): item is SpacePageFeedItem => item !== undefined)
-      .slice(0, SPACE_PAGE_FEED_MAX_ITEMS)
-    : [];
-  const latest = parseSpacePageFeedItem(raw.latest) ?? (items[0] ? { ...items[0] } : undefined);
-  return {
-    version: 1,
-    spaceId,
-    scope: "open",
-    updatedAt,
-    ...parseWakeMeta(raw),
-    ...(latest ? { latest } : {}),
-    items,
-  };
+  return parseSpaceFeedFact(metadata, SPACE_PAGE_FEED_METADATA_KEY, parseSpacePageFeedItem, SPACE_PAGE_FEED_MAX_ITEMS);
 }
 
 /** True when a message carries any persisted Space live-source metadata (`space:flows` or `space:pages`). */
@@ -277,22 +290,11 @@ function normalizeFeedItem(item: SpaceFlowFeedItem): SpaceFlowFeedItem {
 }
 
 function normalizePageFeedItem(item: SpacePageFeedItem): SpacePageFeedItem {
-  const summary = compactFieldText(item.summary, 400);
-  const resultKind = item.resultKind && PAGE_RESULT_KINDS.includes(item.resultKind) ? item.resultKind : undefined;
-  const resultText = compactFieldText(item.resultText, 260);
-  const blockId = compactFieldText(item.blockId, 200);
-  const blockTitle = compactFieldText(item.blockTitle, 200);
-  return {
+  return buildSpacePageFeedItem({
+    ...item,
     pageId: item.pageId.trim(),
     title: compactFieldText(item.title, 200) ?? item.pageId.trim(),
-    revision: item.revision,
-    ...(summary ? { summary } : {}),
-    ...(resultKind ? { resultKind } : {}),
-    ...(resultText ? { resultText } : {}),
-    ...(blockId ? { blockId } : {}),
-    ...(blockTitle ? { blockTitle } : {}),
-    at: item.at,
-  };
+  });
 }
 
 function formatSpaceFlowFeedLine(item: SpaceFlowFeedItem): string {
@@ -451,6 +453,118 @@ function flushFeedFact<TFact extends SpaceFeedWakeMeta & { items: readonly unkno
   };
 }
 
+interface SpaceFeedMergeSpec<TItem, TFact extends SpaceFeedWakeMeta & { version: 1; spaceId: string; scope: "open"; updatedAt: string; latest?: TItem; items: TItem[] }> {
+  readonly parseFact: (metadata: Record<string, unknown> | undefined) => TFact | undefined;
+  readonly normalizeItem: (item: TItem) => TItem;
+  readonly keyOf: (item: TItem) => string;
+  readonly sameIncoming: (prior: TItem, incoming: TItem) => boolean;
+  readonly sameSnapshotEntry: (prior: TItem, next: TItem | undefined) => boolean;
+  readonly isUrgent: (incoming: TItem, explicitUrgent: boolean) => boolean;
+  readonly maxItems: number;
+  readonly formatBody: (fact: TFact) => string;
+  readonly buildMetadata: (fact: TFact) => Record<string, unknown>;
+}
+
+function mergeGenericSpaceFeedFact<
+  TItem,
+  TFact extends SpaceFeedWakeMeta & { version: 1; spaceId: string; scope: "open"; updatedAt: string; latest?: TItem; items: TItem[] },
+>(
+  existingMetadata: Record<string, unknown> | undefined,
+  input: {
+    spaceId: string;
+    at: string;
+    item?: TItem;
+    initialItems?: readonly TItem[];
+    cooldownMs?: number;
+    urgent?: boolean;
+  },
+  spec: SpaceFeedMergeSpec<TItem, TFact>,
+): {
+  body: string;
+  appMetadata: Record<string, unknown>;
+  terminal: boolean;
+  unchanged: boolean;
+  fact: TFact;
+} {
+  const previous = spec.parseFact(existingMetadata);
+  const existingItems = previous?.items ?? [];
+
+  if (input.item) {
+    const incoming = spec.normalizeItem(input.item);
+    const incomingKey = spec.keyOf(incoming);
+    const prior = existingItems.find((entry) => spec.keyOf(entry) === incomingKey);
+    if (prior && previous && spec.sameIncoming(prior, incoming)) {
+      return {
+        body: spec.formatBody(previous),
+        appMetadata: spec.buildMetadata(previous),
+        terminal: false,
+        unchanged: true,
+        fact: previous,
+      };
+    }
+    const mergedItems = [
+      incoming,
+      ...existingItems.filter((entry) => spec.keyOf(entry) !== incomingKey),
+    ].slice(0, spec.maxItems);
+    const wake = decideSpaceFeedWake({
+      previousLastWokeAt: previous?.lastWokeAt,
+      previousPendingWakeSince: previous?.pendingWakeSince,
+      at: input.at,
+      urgent: spec.isUrgent(incoming, Boolean(input.urgent)),
+      cooldownMs: input.cooldownMs ?? SPACE_FEED_WAKE_COOLDOWN_MS,
+    });
+    const fact = {
+      version: 1,
+      spaceId: input.spaceId,
+      scope: "open",
+      updatedAt: input.at,
+      ...(wake.lastWokeAt ? { lastWokeAt: wake.lastWokeAt } : {}),
+      ...(wake.pendingWakeSince ? { pendingWakeSince: wake.pendingWakeSince } : {}),
+      latest: { ...incoming },
+      items: mergedItems,
+    } as TFact;
+    return {
+      body: spec.formatBody(fact),
+      appMetadata: spec.buildMetadata(fact),
+      terminal: wake.terminal,
+      unchanged: false,
+      fact,
+    };
+  }
+
+  const deduped = dedupeItems(
+    existingItems,
+    (input.initialItems ?? []).map(spec.normalizeItem),
+    spec.keyOf,
+    spec.maxItems,
+  );
+  const unchanged = Boolean(
+    previous
+    && previous.items.length === deduped.length
+    && previous.items.every((entry, idx) => spec.sameSnapshotEntry(entry, deduped[idx])),
+  );
+  const terminal = deduped.length > 0 && !unchanged;
+  const lastWokeAt = terminal ? input.at : previous?.lastWokeAt;
+  const pendingWakeSince = terminal ? undefined : previous?.pendingWakeSince;
+  const fact = {
+    version: 1,
+    spaceId: input.spaceId,
+    scope: "open",
+    updatedAt: previous?.updatedAt ?? input.at,
+    ...(lastWokeAt ? { lastWokeAt } : {}),
+    ...(pendingWakeSince ? { pendingWakeSince } : {}),
+    ...(deduped[0] ? { latest: { ...deduped[0] } } : {}),
+    items: deduped,
+  } as TFact;
+  return {
+    body: spec.formatBody(fact),
+    appMetadata: spec.buildMetadata(fact),
+    terminal,
+    unchanged,
+    fact,
+  };
+}
+
 export function mergeSpaceFlowFeedFact(
   existingMetadata: Record<string, unknown> | undefined,
   input: {
@@ -461,99 +575,36 @@ export function mergeSpaceFlowFeedFact(
     cooldownMs?: number;
     urgent?: boolean;
   },
-): {
-  body: string;
-  appMetadata: Record<string, unknown>;
-  terminal: boolean;
-  unchanged: boolean;
-  fact: SpaceFlowFeedFact;
-} {
-  const previous = spaceFlowFeedFactOf(existingMetadata);
-  const existingItems = previous?.items ?? [];
+) {
+  return mergeGenericSpaceFeedFact(existingMetadata, input, {
+    parseFact: spaceFlowFeedFactOf,
+    normalizeItem: normalizeFeedItem,
+    keyOf: (entry) => entry.channelId,
+    sameIncoming: (prior, incoming) =>
+      prior.name === incoming.name
+      && (prior.summary ?? "") === (incoming.summary ?? "")
+      && (prior.kind === incoming.kind || incoming.kind === "created"),
+    sameSnapshotEntry: (prior, next) =>
+      prior.channelId === next?.channelId
+      && prior.name === next?.name
+      && (prior.summary ?? "") === (next?.summary ?? ""),
+    isUrgent: (_incoming, explicitUrgent) => explicitUrgent,
+    maxItems: SPACE_FLOW_FEED_MAX_ITEMS,
+    formatBody: formatSpaceFlowFeedBody,
+    buildMetadata: spaceFlowFeedAppMetadata,
+  });
+}
 
-  if (input.item) {
-    const incoming = normalizeFeedItem(input.item);
-    const priorForChannel = existingItems.find((entry) => entry.channelId === incoming.channelId);
-    const sameContent = Boolean(
-      priorForChannel
-      && priorForChannel.name === incoming.name
-      && (priorForChannel.summary ?? "") === (incoming.summary ?? "")
-      && (priorForChannel.kind === incoming.kind || incoming.kind === "created"),
-    );
-    if (sameContent && previous) {
-      return {
-        body: formatSpaceFlowFeedBody(previous),
-        appMetadata: spaceFlowFeedAppMetadata(previous),
-        terminal: false,
-        unchanged: true,
-        fact: previous,
-      };
-    }
-    const mergedItems = [
-      incoming,
-      ...existingItems.filter((entry) => entry.channelId !== incoming.channelId),
-    ].slice(0, SPACE_FLOW_FEED_MAX_ITEMS);
-    const wake = decideSpaceFeedWake({
-      previousLastWokeAt: previous?.lastWokeAt,
-      previousPendingWakeSince: previous?.pendingWakeSince,
-      at: input.at,
-      urgent: Boolean(input.urgent),
-      cooldownMs: input.cooldownMs ?? SPACE_FEED_WAKE_COOLDOWN_MS,
-    });
-    const fact: SpaceFlowFeedFact = {
-      version: 1,
-      spaceId: input.spaceId,
-      scope: "open",
-      updatedAt: input.at,
-      ...(wake.lastWokeAt ? { lastWokeAt: wake.lastWokeAt } : {}),
-      ...(wake.pendingWakeSince ? { pendingWakeSince: wake.pendingWakeSince } : {}),
-      latest: { ...incoming },
-      items: mergedItems,
-    };
-    return {
-      body: formatSpaceFlowFeedBody(fact),
-      appMetadata: spaceFlowFeedAppMetadata(fact),
-      terminal: wake.terminal,
-      unchanged: false,
-      fact,
-    };
-  }
-
-  const deduped = dedupeItems(
-    existingItems,
-    (input.initialItems ?? []).map(normalizeFeedItem),
-    (entry) => entry.channelId,
-    SPACE_FLOW_FEED_MAX_ITEMS,
+function samePageFeedContent(prior: SpacePageFeedItem, next: SpacePageFeedItem | undefined): boolean {
+  return Boolean(
+    next
+    && prior.pageId === next.pageId
+    && prior.revision === next.revision
+    && prior.title === next.title
+    && (prior.summary ?? "") === (next.summary ?? "")
+    && (prior.resultKind ?? "") === (next.resultKind ?? "")
+    && (prior.resultText ?? "") === (next.resultText ?? ""),
   );
-  const unchanged = Boolean(
-    previous
-    && previous.items.length === deduped.length
-    && previous.items.every((entry, idx) =>
-      entry.channelId === deduped[idx]?.channelId
-      && entry.name === deduped[idx]?.name
-      && (entry.summary ?? "") === (deduped[idx]?.summary ?? ""),
-    ),
-  );
-  const terminal = deduped.length > 0 && !unchanged;
-  const lastWokeAt = terminal ? input.at : previous?.lastWokeAt;
-  const pendingWakeSince = terminal ? undefined : previous?.pendingWakeSince;
-  const fact: SpaceFlowFeedFact = {
-    version: 1,
-    spaceId: input.spaceId,
-    scope: "open",
-    updatedAt: previous?.updatedAt ?? input.at,
-    ...(lastWokeAt ? { lastWokeAt } : {}),
-    ...(pendingWakeSince ? { pendingWakeSince } : {}),
-    ...(deduped[0] ? { latest: { ...deduped[0] } } : {}),
-    items: deduped,
-  };
-  return {
-    body: formatSpaceFlowFeedBody(fact),
-    appMetadata: spaceFlowFeedAppMetadata(fact),
-    terminal,
-    unchanged,
-    fact,
-  };
 }
 
 export function mergeSpacePageFeedFact(
@@ -566,104 +617,18 @@ export function mergeSpacePageFeedFact(
     cooldownMs?: number;
     urgent?: boolean;
   },
-): {
-  body: string;
-  appMetadata: Record<string, unknown>;
-  terminal: boolean;
-  unchanged: boolean;
-  fact: SpacePageFeedFact;
-} {
-  const previous = spacePageFeedFactOf(existingMetadata);
-  const existingItems = previous?.items ?? [];
-
-  if (input.item) {
-    const incoming = normalizePageFeedItem(input.item);
-    const priorForPage = existingItems.find((entry) => entry.pageId === incoming.pageId);
-    const sameContent = Boolean(
-      priorForPage
-      && priorForPage.revision === incoming.revision
-      && priorForPage.title === incoming.title
-      && (priorForPage.summary ?? "") === (incoming.summary ?? "")
-      && (priorForPage.resultKind ?? "") === (incoming.resultKind ?? "")
-      && (priorForPage.resultText ?? "") === (incoming.resultText ?? ""),
-    );
-    if (sameContent && previous) {
-      return {
-        body: formatSpacePageFeedBody(previous),
-        appMetadata: spacePageFeedAppMetadata(previous),
-        terminal: false,
-        unchanged: true,
-        fact: previous,
-      };
-    }
-    const mergedItems = [
-      incoming,
-      ...existingItems.filter((entry) => entry.pageId !== incoming.pageId),
-    ].slice(0, SPACE_PAGE_FEED_MAX_ITEMS);
-    const wake = decideSpaceFeedWake({
-      previousLastWokeAt: previous?.lastWokeAt,
-      previousPendingWakeSince: previous?.pendingWakeSince,
-      at: input.at,
-      urgent: Boolean(input.urgent) || incoming.resultKind === "problem",
-      cooldownMs: input.cooldownMs ?? SPACE_FEED_WAKE_COOLDOWN_MS,
-    });
-    const fact: SpacePageFeedFact = {
-      version: 1,
-      spaceId: input.spaceId,
-      scope: "open",
-      updatedAt: input.at,
-      ...(wake.lastWokeAt ? { lastWokeAt: wake.lastWokeAt } : {}),
-      ...(wake.pendingWakeSince ? { pendingWakeSince: wake.pendingWakeSince } : {}),
-      latest: { ...incoming },
-      items: mergedItems,
-    };
-    return {
-      body: formatSpacePageFeedBody(fact),
-      appMetadata: spacePageFeedAppMetadata(fact),
-      terminal: wake.terminal,
-      unchanged: false,
-      fact,
-    };
-  }
-
-  const deduped = dedupeItems(
-    existingItems,
-    (input.initialItems ?? []).map(normalizePageFeedItem),
-    (entry) => entry.pageId,
-    SPACE_PAGE_FEED_MAX_ITEMS,
-  );
-  const unchanged = Boolean(
-    previous
-    && previous.items.length === deduped.length
-    && previous.items.every((entry, idx) =>
-      entry.pageId === deduped[idx]?.pageId
-      && entry.revision === deduped[idx]?.revision
-      && entry.title === deduped[idx]?.title
-      && (entry.summary ?? "") === (deduped[idx]?.summary ?? "")
-      && (entry.resultKind ?? "") === (deduped[idx]?.resultKind ?? "")
-      && (entry.resultText ?? "") === (deduped[idx]?.resultText ?? ""),
-    ),
-  );
-  const terminal = deduped.length > 0 && !unchanged;
-  const lastWokeAt = terminal ? input.at : previous?.lastWokeAt;
-  const pendingWakeSince = terminal ? undefined : previous?.pendingWakeSince;
-  const fact: SpacePageFeedFact = {
-    version: 1,
-    spaceId: input.spaceId,
-    scope: "open",
-    updatedAt: previous?.updatedAt ?? input.at,
-    ...(lastWokeAt ? { lastWokeAt } : {}),
-    ...(pendingWakeSince ? { pendingWakeSince } : {}),
-    ...(deduped[0] ? { latest: { ...deduped[0] } } : {}),
-    items: deduped,
-  };
-  return {
-    body: formatSpacePageFeedBody(fact),
-    appMetadata: spacePageFeedAppMetadata(fact),
-    terminal,
-    unchanged,
-    fact,
-  };
+) {
+  return mergeGenericSpaceFeedFact(existingMetadata, input, {
+    parseFact: spacePageFeedFactOf,
+    normalizeItem: normalizePageFeedItem,
+    keyOf: (entry) => entry.pageId,
+    sameIncoming: samePageFeedContent,
+    sameSnapshotEntry: samePageFeedContent,
+    isUrgent: (incoming, explicitUrgent) => explicitUrgent || incoming.resultKind === "problem",
+    maxItems: SPACE_PAGE_FEED_MAX_ITEMS,
+    formatBody: formatSpacePageFeedBody,
+    buildMetadata: spacePageFeedAppMetadata,
+  });
 }
 
 /** Flushes a coalesced `space:flows` wake once the cooldown window has elapsed. */
