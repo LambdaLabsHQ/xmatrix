@@ -12,6 +12,7 @@ import { Plugin, TextSelection } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
 import { codeBlockFoldKey, type DocumentBlockFoldStore } from "@/components/document/block-fold-store";
+import { isFlowMediaDragClickSuppressed, resolveMediaPointerStopEvent } from "@/components/document/flow-media-selection";
 import {
   hydrateMermaidCanvasElement,
   isMermaidLanguage,
@@ -370,13 +371,10 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
             openBtn.className = "block h-full w-full cursor-zoom-in";
             openBtn.setAttribute("aria-label", `Open ${label}`);
             openBtn.dataset.lightboxOrigin = refId;
-            openBtn.addEventListener("mousedown", (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-            });
             openBtn.addEventListener("click", (event) => {
               event.preventDefault();
               event.stopPropagation();
+              if (isFlowMediaDragClickSuppressed()) return;
               this.getResolver().onOpen?.(String(this.node.attrs.src ?? ""));
             });
             openBtn.append(img);
@@ -614,6 +612,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   stopEvent(event: Event): boolean {
+    const pointerDecision = resolveMediaPointerStopEvent(event);
+    if (pointerDecision !== null) return pointerDecision;
     if (this.portalKey !== null) {
       if (
         (typeof HTMLVideoElement !== "undefined" && event.target instanceof HTMLVideoElement)

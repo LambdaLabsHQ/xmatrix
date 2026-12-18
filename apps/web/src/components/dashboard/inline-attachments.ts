@@ -144,3 +144,27 @@ export function sentPictures<T extends { start: number; end: number }>(draft: { 
   return { body: trimTrailingNewlines(out.join("\n")), selections: draft.selections.map((selection) =>
     ({ ...selection, start: shift(selection.start), end: shift(selection.end) })) };
 }
+
+/**
+ * Counts how many of a message's `1..attachmentCount` slots are NOT referenced
+ * inline as `![...](attachment:<N>)` inside `body` (i.e. rendered below the
+ * message prose as unplaced attachments).
+ */
+export function countUnplacedAttachments(body: string, attachmentCount: number): number {
+  if (attachmentCount <= 0) return 0;
+  if (!body.includes("](attachment:")) return attachmentCount;
+  const placed = new Set<number>();
+  visitImages(body, ({ url }) => {
+    if (!url.startsWith("attachment:")) return;
+    const ref = url.slice("attachment:".length);
+    if (!/^[1-9][0-9]*$/u.test(ref)) return;
+    const idx = Number(ref);
+    if (idx >= 1 && idx <= attachmentCount) placed.add(idx);
+  });
+  return Math.max(0, attachmentCount - placed.size);
+}
+
+/** True when at least one attachment is not placed inline inside `body`. */
+export function hasUnplacedAttachments(body: string, attachmentCount: number): boolean {
+  return countUnplacedAttachments(body, attachmentCount) > 0;
+}
