@@ -223,8 +223,8 @@ export async function completeRegistrationAccessChanges(tx: DatabaseTransaction,
             WHERE s.space_id=d.space_id AND s.owner_user_id=d.owner_user_id
               AND s.machine_id=d.machine_id AND s.harness=d.harness AND s.state='pending')
       )`;
-  const rows = await tx.query({ name: byChannel ? "registration_revocation_changes_complete_channel_v4"
-    : "registration_revocation_changes_complete_key_v3", text: `WITH ${candidateCte}, settled AS (
+  const rows = await tx.query({ name: byChannel ? "registration_revocation_changes_complete_channel_v5"
+    : "registration_revocation_changes_complete_key_v4", text: `WITH ${candidateCte}, settled AS (
         SELECT d.space_id,d.owner_user_id,d.machine_id,d.harness,d.authority,d.revision
         FROM candidate_changes cand
         JOIN data.registration_access_changes d
@@ -237,11 +237,19 @@ export async function completeRegistrationAccessChanges(tx: DatabaseTransaction,
             JOIN data.channels c ON c.channel_id=r.channel_id AND c.space_id=b.space_id
             LEFT JOIN data.space_agent_registration_access a ON a.space_id=b.space_id
               AND a.owner_user_id=b.owner_user_id AND a.machine_id=b.machine_id AND a.harness=b.harness
-            WHERE b.space_id=d.space_id AND b.owner_user_id=d.owner_user_id
-              AND b.machine_id=d.machine_id AND b.harness=d.harness
+            WHERE b.space_id=cand.space_id AND b.owner_user_id=cand.owner_user_id
+              AND b.machine_id=cand.machine_id AND b.harness=cand.harness
               AND ((r.status IN (${ACTIVE_RUN_STATUS_SQL}) AND ${withdrawnExecution})
-                OR (r.status IN (${TERMINAL_RUN_STATUS_SQL}) AND NOT EXISTS (
-                  SELECT 1 FROM data.registration_stop_intents done WHERE done.run_id=r.run_id AND done.state='completed'))))
+                OR (r.status IN (${TERMINAL_RUN_STATUS_SQL})
+                  -- Match prepare() and the launch coordinator: a terminal Run with no
+                  -- instance or launch row cannot receive a stop intent (instance_id is
+                  -- NOT NULL on registration_stop_intents), so it must not deadlock the
+                  -- ledger entry in pending forever.
+                  AND (EXISTS (SELECT 1 FROM data.instances i WHERE i.run_id=r.run_id AND i.channel_id=r.channel_id)
+                    OR EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.run_id=r.run_id AND l.channel_id=r.channel_id
+                      AND l.instance_id IS NOT NULL))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM data.registration_stop_intents done WHERE done.run_id=r.run_id AND done.state='completed'))))
         ORDER BY d.created_at,d.space_id,d.owner_user_id,d.machine_id,d.harness,d.authority,d.revision
         LIMIT 20 FOR UPDATE OF d SKIP LOCKED
       ) UPDATE data.registration_access_changes d SET reconcile_state='completed' FROM settled s

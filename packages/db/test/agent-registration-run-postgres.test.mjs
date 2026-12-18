@@ -14,6 +14,8 @@ integration("Run registration authority survives pause but never revocation, mem
     await client.query(`CREATE TABLE ${schema}.runs (run_id text PRIMARY KEY,owner_user_id text,channel_id text,
       status text DEFAULT 'running',version bigint DEFAULT 1,created_at timestamptz DEFAULT now(),
       updated_at timestamptz DEFAULT now(),metadata_json jsonb DEFAULT '{}')`);
+    await client.query(`CREATE TABLE ${schema}.instances (instance_id text PRIMARY KEY,run_id text,channel_id text)`);
+    await client.query(`CREATE TABLE ${schema}.agent_launches (launch_id text PRIMARY KEY,run_id text,channel_id text,instance_id text)`);
     await applyTestMigrations(client, ["0059_expand_agent_registration_keys.sql", "0060_expand_registration_access.sql",
       "0062_expand_registration_execution_revision.sql", "0063_expand_registration_authority.sql",
       "0067_expand_registration_grant_execution_revision.sql", "0068_expand_registration_run_bindings.sql", "0069_expand_registration_stop_intents.sql"], rewrite);
