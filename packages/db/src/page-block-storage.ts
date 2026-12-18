@@ -952,6 +952,36 @@ export async function assemblePageHeadBodies(
   return out;
 }
 
+/** Read only titles, using the same revision as the tree even if another writer has committed. */
+export async function readBlockPageTitlesAtRevisions(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  targets: readonly { page_id: string; head_revision: string | number }[],
+): Promise<Map<string, string | null>> {
+  const titles = new Map<string, string | null>();
+  for (let start = 0; start < targets.length; start += PAGES_PER_ACTIVE_BLOCKS_BATCH) {
+    const batch = targets.slice(start, start + PAGES_PER_ACTIVE_BLOCKS_BATCH);
+    const rows = await tx.query<QueryResultRow & { page_id: string; title: string | null }>({
+      name: "page_block_titles_at_revision_v1",
+      text: `SELECT w.page_id, (
+          SELECT data.page_title(string_agg(br.body, E'\\n\\n' ORDER BY b.ord))
+          FROM jsonb_array_elements_text(cr.order_checkpoint_json) WITH ORDINALITY AS b(block_id, ord)
+          JOIN data.block_revisions br
+            ON br.space_id = cr.space_id AND br.block_id = b.block_id
+            AND br.revision = (cr.block_revisions_json ->> b.block_id)::bigint
+        ) AS title
+        FROM unnest($2::text[], $3::bigint[]) AS w(page_id, revision)
+        JOIN data.container_revisions cr
+          ON cr.space_id = $1 AND cr.container_kind = 'page'
+          AND cr.container_id = w.page_id AND cr.revision = w.revision`,
+      values: [spaceId, batch.map(row => row.page_id), batch.map(row => row.head_revision)],
+      maxRows: batch.length,
+    });
+    for (const row of rows) titles.set(row.page_id, row.title);
+  }
+  return titles;
+}
+
 interface ContainerRevisionManifestRow extends QueryResultRow {
   container_id: string;
   revision: string | number;

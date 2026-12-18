@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createAuthorityDatabase } from "../dist/client.js";
-import { PostgresPageRepository } from "../dist/page-control.js";
+import { accessibleTree, PostgresPageRepository } from "../dist/page-control.js";
 import { readBundlePagesInTx } from "../dist/page-bundle-batch-read.js";
 import { boundedPostgresTransaction, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
@@ -451,4 +451,25 @@ integration("mirrored block pages skip redundant batch block assembly while unmi
     mixedDream.pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.charLength,
     unmirroredBody.length,
   );
+
+  // The page tree and its unmirrored title can be read in different snapshots.
+  const pageId = unmirroredPage.page.pageId;
+  const tx = boundedPostgresTransaction(pg.client);
+  let renamed = false;
+  const treeAtRename = await accessibleTree({
+    async query(statement) {
+      const rows = await tx.query(statement);
+      if (!renamed) {
+        renamed = true;
+        await unmirroredRepo.edit({ requestId: "ms-rename", spaceId, principal, pageId,
+          baseRevision: 1, body: "Intro.\n\n```text\n# Not the title\n```\n\n# Renamed\n" });
+      }
+      return rows;
+    },
+  }, spaceId, { role: "owner", userId }, [pageId], [pageId]);
+  assert.equal(Number(treeAtRename[0].head_revision), 1);
+  assert.equal(treeAtRename[0].title, "Unmirrored Lib");
+  const fresh = await accessibleTree(tx, spaceId, { role: "owner", userId }, [pageId], [pageId]);
+  assert.equal(Number(fresh[0].head_revision), 2);
+  assert.equal(fresh[0].title, "Renamed");
 });
