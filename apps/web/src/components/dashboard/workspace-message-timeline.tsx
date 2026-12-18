@@ -465,6 +465,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   openingFrameVersion?: {
     readonly visitId: number;
     readonly refreshHistory: () => Promise<void>;
+    readonly onVisible?: () => void;
     readonly required: ChannelFrameVersion;
     readonly history: ChannelFrameVersion | null;
   };
@@ -1695,11 +1696,15 @@ export const MessageTimeline = memo(function MessageTimeline({
   // Messages can be in memory while the reading surface is still hidden
   // for measurement. Count the first presented frame of the main timeline.
   const visibleTimeline = !inPageMargin && !settling && !openingHoldActive && !holdOpeningList && hasTimelineContent;
+  const onOpeningVisible = openingFrameVersion?.onVisible;
   useEffect(() => {
     if (!visibleTimeline) return;
-    const frame = requestAnimationFrame(() => markStartup("visible"));
+    const frame = requestAnimationFrame(() => {
+      markStartup("visible");
+      onOpeningVisible?.();
+    });
     return () => cancelAnimationFrame(frame);
-  }, [visibleTimeline]);
+  }, [onOpeningVisible, visibleTimeline]);
   const openingMeasureKey = `${timelineListKey}:${openingStart}:${openingRows.length}:${openingRows[0]?.id ?? ""}:${openingRows[openingRows.length - 1]?.id ?? ""}:${openingIncludesHeader ? 1 : 0}`;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);

@@ -59,7 +59,10 @@ import {
   CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
   CHANNEL_ROW_INTENT_DWELL_MS,
   INITIAL_HISTORY_LIMIT,
+  WARMUP_TAIL_HISTORY_LIMIT,
   } from "./workspace-shell-constants";
+import { reportChannelSwitchTiming } from "@/lib/startup-timing";
+import type { ChannelSwitchCache } from "@xmatrix/protocol";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
 import { isMobileThermalShell } from "./mobile-dock-policy";
 import { createChannelLive } from "./channel-live";
@@ -381,12 +384,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (!token || !authenticatedUserId) return;
     const heldWindow = historyBook.get(channelId);
     const catalogVersion = mergeChannelHighWater(channelId, undefined);
-    const knownHead = channelCatalogHeadSequence(catalogVersion);
     const windowUpToDate = Boolean(
       heldWindow
       && heldWindow.messages.length > 0
       && !isCachedHistoryStaleForChannel(heldWindow, catalogVersion)
-      && !(heldWindow.hasOlderMessages && heldWindow.messages.length <= 2 && knownHead >= 4),
+      && !(heldWindow.hasOlderMessages && heldWindow.messages.length < WARMUP_TAIL_HISTORY_LIMIT),
     );
     const channelSpaceId = realtimeChannels.get(channelId)?.spaceId ?? routeSpaceIdRef.current ?? "";
     const identity = { userId: authenticatedUserId };
@@ -1593,7 +1595,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     token,
     userId: authenticatedUserId,
     queryClient,
-    ready: Boolean(authenticatedUserId && startupBackgroundReady && !loadingHistory),
+    ready: Boolean(authenticatedUserId && startupBackgroundReady),
     spaceId: resolvedSpaceId,
     channels,
     selectedChannelId,
@@ -2042,15 +2044,53 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   );
   const renderableHistory = historyRenderAuthorized ? history : EMPTY_CHANNEL_HISTORY;
   const currentVisitId = channelOpeningVisitRef.current.visitId;
+  const channelSwitchTimingRef = useRef<{
+    userId: string | null;
+    channelId: string;
+    cache: ChannelSwitchCache;
+    startedAt: number;
+    messagesMs?: number;
+  } | null>(null);
+  if (channelSwitchTimingRef.current && channelSwitchTimingRef.current.userId !== (authenticatedUserId ?? null)) {
+    channelSwitchTimingRef.current = null;
+  }
+  const onChannelSwitchEnter = useCallback((channelId: string, cache: ChannelSwitchCache) => {
+    if (typeof performance === "undefined") return;
+    channelSwitchTimingRef.current = {
+      userId: authenticatedUserId ?? null,
+      channelId,
+      cache,
+      startedAt: performance.now(),
+      ...(cache === "hit" ? { messagesMs: 0 } : {}),
+    };
+  }, [authenticatedUserId]);
+  const onChannelSwitchMessages = useCallback((channelId: string) => {
+    const active = channelSwitchTimingRef.current;
+    if (!active || active.channelId !== channelId || active.messagesMs !== undefined || typeof performance === "undefined") return;
+    active.messagesMs = Math.max(0, performance.now() - active.startedAt);
+  }, []);
+  const completeChannelSwitchTiming = useCallback((channelId: string) => {
+    const active = channelSwitchTimingRef.current;
+    if (!active || active.channelId !== channelId || typeof performance === "undefined") return;
+    channelSwitchTimingRef.current = null;
+    reportChannelSwitchTiming(token, {
+      cache: active.cache,
+      visibleMs: Math.max(0, performance.now() - active.startedAt),
+      messagesMs: active.messagesMs,
+    });
+  }, [token]);
+
   const openingFrameVersion = useMemo(() => {
     if (!selectedChannelId || mobileListFixture) return undefined;
     return {
       visitId: currentVisitId,
       refreshHistory: () => openChannelRevalidation.request(selectedChannelId),
+      onVisible: () => completeChannelSwitchTiming(selectedChannelId),
       required: { headSequence: requiredHeadSequence, contentRevision: requiredContentRevision },
       history: historyRenderAuthorized ? channelFrameHistoryVersion(selectedHistoryWindow) : null,
     };
   }, [
+    completeChannelSwitchTiming,
     currentVisitId,
     openChannelRevalidation,
     historyRenderAuthorized,
@@ -2099,7 +2139,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     getCatalogChannel: getCatalogChannelWithHighWater,
     productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
     preloadChannelHistory, queryClient, userId: authenticatedUserId,
+    onChannelSwitchEnter, onChannelSwitchMessages,
   }), [
+    onChannelSwitchEnter,
+    onChannelSwitchMessages,
     historyBook,
     adoptIncrementalHistory,
     applyChannelHistory,

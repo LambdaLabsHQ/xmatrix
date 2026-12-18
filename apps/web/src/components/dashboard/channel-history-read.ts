@@ -5,7 +5,7 @@ import {
   hasMissingPrivateConnectorResults,
   prefetchChannelPrivateConnectorResults,
 } from "@/lib/private-connector-result";
-import type { ChannelMessage } from "@xmatrix/protocol";
+import type { ChannelMessage, ChannelSwitchCache } from "@xmatrix/protocol";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import {
   earliestPositionCursor, resolveIncrementalCatchUpWatermark,
@@ -76,6 +76,8 @@ export interface ChannelHistoryReadContext {
   token: string | null | undefined;
   userId: string | null | undefined;
   viewRef: React.RefObject<AppView>;
+  onChannelSwitchEnter?: (channelId: string, cache: ChannelSwitchCache) => void;
+  onChannelSwitchMessages?: (channelId: string) => void;
 }
 
 /**
@@ -145,12 +147,24 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     // sendHumanChannelFocus stamps historyChannelIdRef before the socket
     // send, so it cannot say whether this read enters the Channel; the first
     // read of a selection does.
-    const enteringChannel = enteredChannelIdRef.current !== channelId;
+    const previousEnteredChannelId = enteredChannelIdRef.current;
+    const enteringChannel = previousEnteredChannelId !== channelId;
     enteredChannelIdRef.current = channelId;
     historyChannelIdRef.current = channelId;
     const cachedStale = enteringChannel && isCachedHistoryStaleForChannel(cachedHistory, getCatalogChannel?.(channelId));
     const preserveEdits = cachedStale && historyBook.hasLocalChanges(channelId);
     if (enteringChannel) {
+      if (previousEnteredChannelId !== null && ctx.onChannelSwitchEnter) {
+        const cachedWindowReady = Boolean(
+          !cachedStale
+          && cachedHistory?.messages.length
+          && !(cachedHistory.hasOlderMessages && cachedHistory.messages.length < WARMUP_TAIL_HISTORY_LIMIT),
+        );
+        const switchCache: ChannelSwitchCache = cachedWindowReady
+          ? "hit"
+          : (historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)) ? "preload" : "miss");
+        ctx.onChannelSwitchEnter(channelId, switchCache);
+      }
       queueChannelTimelineScroll(channelId);
       if (cachedStale) {
         if (!preserveEdits) historyBook.delete(channelId);
@@ -310,6 +324,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             // Merging never shrinks the window, and passing false keeps the
             // current hasOlderMessages untouched.
             adoptIncrementalHistory(channelId, caughtUpRows, markIncrementalTailRead);
+            ctx.onChannelSwitchMessages?.(channelId);
             return true;
           }
           if (stillHasMore || heldRowsChanged) {
@@ -355,6 +370,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           }
         }
         applyChannelHistory(snapshot, rebuildAuthoritativeWindow ? "rebuild" : "merge", base);
+        ctx.onChannelSwitchMessages?.(channelId);
         productTailCacheGapRef.current.delete(channelId);
         // This window is now network-authoritative; the hydration stamp
         // barrier only guards windows still made of disk bytes.

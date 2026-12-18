@@ -46,3 +46,33 @@ export function parseStartupTimingReport(value: unknown): StartupTimingReport | 
   }
   return parsed;
 }
+
+/** How the target Channel's opening window was satisfied at switch entry. */
+export const CHANNEL_SWITCH_CACHES = ["hit", "preload", "miss"] as const;
+export type ChannelSwitchCache = typeof CHANNEL_SWITCH_CACHES[number];
+
+export type ChannelSwitchTimingReport = {
+  device: OnboardingDevice;
+  cache: ChannelSwitchCache;
+  visibleMs: number;
+  messagesMs?: number;
+};
+
+const CHANNEL_SWITCH_TIMING_EVENT = {
+  device: { kind: "enum", values: ONBOARDING_DEVICES },
+  cache: { kind: "enum", values: CHANNEL_SWITCH_CACHES },
+  visibleMs: { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS },
+  messagesMs: { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS, optional: true },
+} as const satisfies DiagnosticEventSchema;
+
+/** One in-app Channel switch duration (selection to visible frame); carries no Channel or Space id. */
+export function parseChannelSwitchTimingReport(value: unknown): ChannelSwitchTimingReport | undefined {
+  const report = parseDiagnosticEvent(CHANNEL_SWITCH_TIMING_EVENT, value);
+  if (!report) return undefined;
+  return {
+    device: report.device,
+    cache: report.cache,
+    visibleMs: Math.round(report.visibleMs),
+    ...(report.messagesMs !== undefined ? { messagesMs: Math.round(report.messagesMs) } : {}),
+  };
+}

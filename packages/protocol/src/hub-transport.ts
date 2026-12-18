@@ -134,6 +134,7 @@ export const HUB_TRANSPORT_ROUTES: readonly Rule[] = [
   ["POST", "read", "channels/:channelId/page-edits/query"],
 
   ["POST", "command", "observable/startup-timing"],
+  ["POST", "command", "observable/channel-switch-timing"],
   ["POST", "command", "push/devices"],
   ["POST", "command", "channels"],
   ["POST", "command", "channels/:channelId/read"],
