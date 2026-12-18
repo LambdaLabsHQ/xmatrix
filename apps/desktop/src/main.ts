@@ -55,6 +55,7 @@ import {
 } from "./daemon-owner";
 import {
   augmentPath as augmentCliPath,
+  extractProbeVersion,
   resolveCliExecutable as resolveCliExecutablePath,
   resolveLauncherCandidates,
 } from "./cli-executable";
@@ -2938,8 +2939,10 @@ async function probeLauncherCandidate(executable: string, homeDir: string): Prom
   });
   const durationMs = Math.max(0, Date.now() - startedAt);
   const reportedPath = displayProbePath(executable, homeDir);
-  if (!error && (stdout || stderr).trim()) {
-    return { path: reportedPath, status: "ok", durationMs, exitCode: 0 };
+  const output = (stdout || stderr).trim();
+  if (!error && output) {
+    const version = extractProbeVersion(output);
+    return { path: reportedPath, status: "ok", durationMs, exitCode: 0, ...(version ? { version } : {}) };
   }
   const execError = error as (Error & { killed?: boolean; code?: string | number | null }) | null;
   const exitCode = !error ? 0 : typeof execError?.code === "number" ? execError.code : null;
@@ -2972,11 +2975,21 @@ async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promi
   const runtimeProbes: DesktopLauncherProbeAttempt[] = [];
   const timedOutCandidates: string[] = [];
   let runtimeAvailable = false;
-  for (const candidate of candidates) {
+  for (let index = 0; index < candidates.length; index += 1) {
+    const candidate = candidates[index]!;
     const attempt = await probeLauncherCandidate(candidate, pathOptions.homeDir);
     runtimeProbes.push(attempt);
     if (attempt.status === "ok") {
       runtimeAvailable = true;
+      // Record remaining copies without launching them so the UI can flag
+      // duplicate installations without paying a cold-start probe cost.
+      for (const remaining of candidates.slice(index + 1)) {
+        runtimeProbes.push({
+          path: displayProbePath(remaining, pathOptions.homeDir),
+          status: "not_probed",
+          durationMs: 0,
+        });
+      }
       break;
     }
     if (attempt.status === "timeout") {

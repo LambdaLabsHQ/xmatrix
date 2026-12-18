@@ -5,6 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 let augmentPath;
+let extractProbeVersion;
 let resolveCliExecutable;
 let resolveLauncherCandidates;
 let resolveWindowsExecutableFromPath;
@@ -12,6 +13,7 @@ let resolveWindowsExecutableFromPath;
 test.before(async () => {
   const loaded = await import("./cli-executable.ts");
   augmentPath = loaded.augmentPath;
+  extractProbeVersion = loaded.extractProbeVersion;
   resolveCliExecutable = loaded.resolveCliExecutable;
   resolveLauncherCandidates = loaded.resolveLauncherCandidates;
   resolveWindowsExecutableFromPath = loaded.resolveWindowsExecutableFromPath;
@@ -158,4 +160,13 @@ test("resolveLauncherCandidates returns ordered fallback executables, deduplicat
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("extractProbeVersion returns strict version tokens without surrounding output", () => {
+  assert.equal(extractProbeVersion("codex-cli 0.177.3\n"), "0.177.3");
+  assert.equal(extractProbeVersion("opencode v2.6.4"), "2.6.4");
+  assert.equal(extractProbeVersion("2026.12.15-99da7c2"), "2026.12.15-99da7c2");
+  assert.equal(extractProbeVersion("warning: something\nclaude 2.1.352 (Claude Code)"), "2.1.352");
+  assert.equal(extractProbeVersion("no version here"), undefined);
+  assert.equal(extractProbeVersion(`1.0.0-${"a".repeat(70)}`), undefined);
 });

@@ -159,9 +159,11 @@ export type DesktopWorkspaceCandidateFields = {
 /** Result of probing one executable candidate during local desktop preset discovery. */
 export type DesktopLauncherProbeAttempt = {
   path: string;
-  status: "ok" | "timeout" | "error";
+  status: "ok" | "timeout" | "error" | "not_probed";
   durationMs: number;
   exitCode?: number | null;
+  /** Strict version token extracted from `--version` when `status === "ok"`. */
+  version?: string;
 };
 
 export type DesktopAgentPresetDiscoveryShape<Workspace> = {
