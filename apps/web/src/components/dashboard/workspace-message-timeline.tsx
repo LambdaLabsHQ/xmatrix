@@ -1414,6 +1414,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
+  const openingMeasureRef = useRef<OpeningRowMeasure | null>(null);
+  if (openingMeasureRef.current && openingMeasureRef.current.listKey !== timelineListKey) {
+    openingMeasureRef.current = null;
+  }
   // A brand-new Flow can consist entirely of the author's local outbox.
   // No history needs admitting, and scrolling an initial row to the end
   // would hide the already visible draft media during Virtuoso's first pass.
@@ -1494,10 +1498,14 @@ export const MessageTimeline = memo(function MessageTimeline({
         openingInitialCountRef.current = { listKey: timelineListKey, count: baseCount };
       }
     } else if (focusIndex === null && viewportHeight > 0 && rows.length > 0) {
-      const hints = rows.map((row) => ({
-        body: row.body,
-        isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row)),
-      }));
+      const hints = rows.map((row) => {
+        const foldOnly = isFoldOnlyTimelineRow(row);
+        return {
+          body: row.body,
+          isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent),
+          isZeroHeightRow: foldOnly,
+        };
+      });
       baseCount = estimateOpeningTailRowCount(
         hints,
         viewportHeight,
@@ -1518,12 +1526,16 @@ export const MessageTimeline = memo(function MessageTimeline({
   }
   const openingIncludesHeader = openingStart === 0;
   const openingViewportHeightPx = timelineScrollRoot?.clientHeight ?? 0;
+  const resolvedOpeningMeasure = openingMeasure?.listKey === timelineListKey
+    ? openingMeasure
+    : (openingMeasureRef.current?.listKey === timelineListKey ? openingMeasureRef.current : null);
   const openingMeasureMatchesList = openingMeasure?.listKey === timelineListKey;
   let openingMeasuredContentPx: number | null = null;
   if (opening && openingMeasureMatchesList && openingRows.length > 0) {
     let rowsSum = 0;
     let allMeasured = true;
     for (const row of openingRows) {
+      if (isFoldOnlyTimelineRow(row)) continue;
       const rowHeight = openingMeasure.rowHeights.get(stableTimelineItemKey(row));
       if (rowHeight === undefined) {
         allMeasured = false;
@@ -1596,7 +1608,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     setCapTailSpacer((prev) => (
       prev.listKey === timelineListKey && prev.heightPx === nextSpacer
         ? prev
-        : { listKey: timelineListKey, heightPx: nextSpacer, ready: true, active: prev.active }
+        : {
+            listKey: timelineListKey,
+            heightPx: nextSpacer,
+            ready: true,
+            active: prev.listKey === timelineListKey ? prev.active : false,
+          }
     ));
     if (Math.abs(targetSpacer - nextSpacer) >= 1) {
       cancelAnimationFrame(capTailSpacerRafRef.current);
@@ -1634,13 +1651,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       allRowsFoldOnly
       || (openingMeasuredContentPx !== null && openingMeasuredContentPx < openingViewportHeightPx)
     );
-  const awaitingOpeningViewportCheck =
-    opening
-    && !openingAlreadyRevealed
-    && !inPageMargin
-    && openingViewportHeightPx > 0
-    && (canFillOlderDuringOpening || openingStart > 0 || capExhaustedNeedsBottomAlign)
-    && openingMeasuredContentPx === null;
   const holdingForViewportFill =
     opening
     && !openingAlreadyRevealed
@@ -1664,7 +1674,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     dependencies: [pageEditsDependency],
     sameOpening: (openingMeasure === null || openingMeasure.visitKey === openingVisitKey)
       && (!pendingPlacement || openingMeasure?.memoryPlacementKey === memoryPlacementKey),
-    viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingOpeningViewportCheck && !awaitingCapTailSpacer,
+    viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingCapTailSpacer,
     layoutPending: holdingOpeningLayout || loadingPageEdits || loadingMemoryTrail || pendingMemoryPages === null,
     alreadyRevealed: openingAlreadyRevealed,
   });
@@ -1687,24 +1697,40 @@ export const MessageTimeline = memo(function MessageTimeline({
       opening
       && !openingAlreadyRevealed
       && !inPageMargin
-      && (openingFrameDecision === "refresh" || (openingFrameDecision === "wait" && !awaitingOpeningViewportCheck))
+      && (openingFrameDecision === "refresh" || openingFrameDecision === "wait")
     );
   const openingHoldActive =
     opening
     && !inPageMargin
     && (seekingPreview || (openingFrameDecision !== "publish" && openingFrameDecision !== "keep"));
   // Messages can be in memory while the reading surface is still hidden
-  // for measurement. Count the first presented frame of the main timeline.
+  // for measurement. Count the first presented post-paint frame once per visit.
   const visibleTimeline = !inPageMargin && !settling && !openingHoldActive && !holdOpeningList && hasTimelineContent;
-  const onOpeningVisible = openingFrameVersion?.onVisible;
+  const onOpeningVisibleRef = useRef(openingFrameVersion?.onVisible);
+  onOpeningVisibleRef.current = openingFrameVersion?.onVisible;
+  const reportedVisibleVisitRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!visibleTimeline) return;
-    const frame = requestAnimationFrame(() => {
+    if (!visibleTimeline || reportedVisibleVisitRef.current === openingVisitKey) return;
+    let cancelled = false;
+    const painted = new MessageChannel();
+    painted.port1.onmessage = () => {
+      painted.port1.close();
+      painted.port2.close();
+      if (cancelled || reportedVisibleVisitRef.current === openingVisitKey) return;
+      reportedVisibleVisitRef.current = openingVisitKey;
       markStartup("visible");
-      onOpeningVisible?.();
+      onOpeningVisibleRef.current?.();
+    };
+    const frame = requestAnimationFrame(() => {
+      if (!cancelled) painted.port2.postMessage(null);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [onOpeningVisible, visibleTimeline]);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      painted.port1.close();
+      painted.port2.close();
+    };
+  }, [openingVisitKey, visibleTimeline]);
   const openingMeasureKey = `${timelineListKey}:${openingStart}:${openingRows.length}:${openingRows[0]?.id ?? ""}:${openingRows[openingRows.length - 1]?.id ?? ""}:${openingIncludesHeader ? 1 : 0}`;
   const openingHostsRef = useRef<{ key: string; hosts: Map<string, HTMLDivElement> }>({ key: "", hosts: new Map() });
   const [, setOpeningHostsRevision] = useState(0);
@@ -1712,10 +1738,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingHosts = openingHostsRef.current.hosts;
   if (opening && typeof document !== "undefined") {
     for (const row of openingRows) {
+      if (isFoldOnlyTimelineRow(row)) continue;
       const rowKey = stableTimelineItemKey(row);
       if (!openingHosts.has(rowKey)) openingHosts.set(rowKey, document.createElement("div"));
     }
   }
+  const openingRowsFoldFlagsRef = useRef<readonly boolean[]>([]);
+  openingRowsFoldFlagsRef.current = opening ? openingRows.map(isFoldOnlyTimelineRow) : [];
   const openingHostsFlushTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (openingHostsFlushTimerRef.current !== null) {
@@ -1735,44 +1764,87 @@ export const MessageTimeline = memo(function MessageTimeline({
     }, 80);
   }, []);
 
+  const openingSyncGatesRef = useRef({
+    openingHoldActive: false,
+    openingFrameDecision: "publish" as ReturnType<typeof decideChannelFrame>,
+    openingStart: 0,
+    canFillOlderDuringOpening: false,
+    capExhaustedNeedsBottomAlign: false,
+    capTailSpacerReady: false,
+    hasPendingPlacement: false,
+  });
+  openingSyncGatesRef.current = {
+    openingHoldActive,
+    openingFrameDecision,
+    openingStart,
+    canFillOlderDuringOpening,
+    capExhaustedNeedsBottomAlign,
+    capTailSpacerReady,
+    hasPendingPlacement: Boolean(pendingPlacement),
+  };
+
   const handleOpeningMeasured = useCallback((measure: TimelineOpeningMeasure) => {
-    if (focusIndex === null) {
-      const viewportHeight = timelineScrollRef.current?.clientHeight ?? 0;
-      let totalMeasured = measure.headerHeight + measure.footerHeight;
-      for (const height of measure.rowHeights.values()) totalMeasured += height;
-      if (viewportHeight <= 0 || totalMeasured >= viewportHeight) {
-        setBounded(openingScreenRows, timelineListKey, measure.screenRows + OPENING_SCREEN_ROWS_SPARE, OPENING_SCREEN_ROWS_LIMIT);
+    const viewportHeight = timelineScrollRef.current?.clientHeight ?? 0;
+    let totalMeasured = measure.headerHeight + measure.footerHeight;
+    for (const height of measure.rowHeights.values()) totalMeasured += height;
+    if (focusIndex === null && (viewportHeight <= 0 || totalMeasured >= viewportHeight)) {
+      const foldFlags = openingRowsFoldFlagsRef.current;
+      const targetVisibleRows = measure.screenRows + OPENING_SCREEN_ROWS_SPARE;
+      let rawTailRows = 0;
+      let visibleSeen = 0;
+      for (let idx = foldFlags.length - 1; idx >= 0 && visibleSeen < targetVisibleRows; idx -= 1) {
+        rawTailRows += 1;
+        if (!foldFlags[idx]) visibleSeen += 1;
       }
+      setBounded(
+        openingScreenRows,
+        timelineListKey,
+        Math.max(rawTailRows, targetVisibleRows),
+        OPENING_SCREEN_ROWS_LIMIT,
+      );
     }
-    setOpeningMeasure((prev) => {
-      if (
-        prev?.listKey === timelineListKey
-        && prev.visitKey === openingVisitKey
-        && prev.memoryPlacementKey === memoryPlacementKey
-        && prev.layoutPending === measure.layoutPending
-        && Math.abs(prev.headerHeight - measure.headerHeight) <= 0.5
-        && Math.abs(prev.footerHeight - measure.footerHeight) <= 0.5
-      ) {
-        let unchanged = true;
+    const prev = openingMeasureRef.current;
+    const nextMeasure: OpeningRowMeasure = (
+      prev?.listKey === timelineListKey
+      && prev.visitKey === openingVisitKey
+      && prev.memoryPlacementKey === memoryPlacementKey
+      && prev.layoutPending === measure.layoutPending
+      && Math.abs(prev.headerHeight - measure.headerHeight) <= 0.5
+      && Math.abs(prev.footerHeight - measure.footerHeight) <= 0.5
+      && (() => {
         for (const [rowId, height] of measure.rowHeights) {
           const prevHeight = prev.rowHeights.get(rowId);
-          if (prevHeight === undefined || Math.abs(prevHeight - height) > 0.5) {
-            unchanged = false;
-            break;
-          }
+          if (prevHeight === undefined || Math.abs(prevHeight - height) > 0.5) return false;
         }
-        if (unchanged) return prev;
+        return true;
+      })()
+    )
+      ? prev
+      : {
+          listKey: timelineListKey,
+          visitKey: openingVisitKey,
+          memoryPlacementKey,
+          layoutPending: measure.layoutPending,
+          headerHeight: measure.headerHeight,
+          footerHeight: measure.footerHeight,
+          rowHeights: prev?.visitKey === openingVisitKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
+        };
+    openingMeasureRef.current = nextMeasure;
+    const gates = openingSyncGatesRef.current;
+    const needsSyncState =
+      measure.layoutPending
+      || gates.openingHoldActive
+      || gates.hasPendingPlacement
+      || (gates.capExhaustedNeedsBottomAlign && !gates.capTailSpacerReady)
+      || (viewportHeight > 0 && totalMeasured < viewportHeight && (gates.openingStart > 0 || gates.canFillOlderDuringOpening));
+    if (!needsSyncState) {
+      if (openingRef.current && gates.openingFrameDecision === "publish" && viewportHeight > 0) {
+        openingRevealedListKeyRef.current = openingVisitKey;
       }
-      return {
-        listKey: timelineListKey,
-        visitKey: openingVisitKey,
-        memoryPlacementKey,
-        layoutPending: measure.layoutPending,
-        headerHeight: measure.headerHeight,
-        footerHeight: measure.footerHeight,
-        rowHeights: prev?.visitKey === openingVisitKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
-      };
-    });
+      setOpeningMeasure((current) => (current === null ? null : nextMeasure));
+      return;
+    }
+    setOpeningMeasure((current) => (current === nextMeasure ? current : nextMeasure));
   }, [focusIndex, memoryPlacementKey, openingVisitKey, timelineListKey, timelineScrollRef]);
 
   const openingRef = useRef(opening);
@@ -1798,7 +1870,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHostRef.current);
     }
     flushSync(() => { setListProgress({ listKey: timelineListKey, step: "open" }); setTailHandedOver(true); });
-    flushSync(() => { setTailHandedOver(false); setOpeningMeasure(null); });
+    flushSync(() => {
+      openingMeasureRef.current = null;
+      setTailHandedOver(false);
+      setOpeningMeasure(null);
+    });
     // A short centered document can already show the end without ever
     // firing a scroll event. Resume normal follow behavior in that case.
     const root = timelineScrollRef.current;
@@ -1892,7 +1968,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     cancelAutoFillPin();
     autoFillStateRef.current = { channelId: channel?.id, count: 0 };
     stableFoldKeyRef.current = { channelId: channel?.id, byMemberId: new Map() };
-    setOpeningMeasure((prev) => (prev?.listKey === timelineListKey ? prev : null));
+    setOpeningMeasure((prev) => (prev === null || prev.listKey === timelineListKey ? prev : null));
     openingRevealedListKeyRef.current = null;
     openingInitialCountRef.current = null;
     openingFillRef.current = {
@@ -1903,9 +1979,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       consumedPrefetch: false,
       exhausted: false,
     };
-    setOpeningMinRowCount({ listKey: timelineListKey, count: 0 });
-    setOpeningFillHold({ listKey: timelineListKey, holding: false });
-    setCapTailSpacer({ listKey: timelineListKey, heightPx: 0, ready: false, active: false });
+    setOpeningMinRowCount((prev) => (prev.count === 0 ? prev : { listKey: timelineListKey, count: 0 }));
+    setOpeningFillHold((prev) => (!prev.holding ? prev : { listKey: timelineListKey, holding: false }));
+    setCapTailSpacer((prev) => (
+      prev.heightPx === 0 && !prev.ready && !prev.active
+        ? prev
+        : { listKey: timelineListKey, heightPx: 0, ready: false, active: false }
+    ));
     clearPointerDownEditIntent();
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
@@ -3945,7 +4025,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     toggleAutoFoldGroup,
   ]);
 
-  const openingRowHeights = openingMeasure?.listKey === timelineListKey ? openingMeasure.rowHeights : undefined;
+  const openingRowHeights = resolvedOpeningMeasure?.rowHeights;
   const measuredRowHeights = openingRowHeights ? Array.from(openingRowHeights.values()) : [];
   const openingFallbackRowHeight = measuredRowHeights.length > 0
     ? measuredRowHeights.reduce((sum, h) => sum + h, 0) / measuredRowHeights.length : 64;
@@ -3954,10 +4034,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   // above `<Virtuoso>` even after `xmatrix-summon:<id>` or early Agent replies
   // arrive below it, preserving both document order and uninterrupted focus/IME.
   const tailInList = Boolean(tailDraftHost && rows.length > 0 && !leadingSuppressedTail && timelineScrollRoot);
-  const [parkedInEmptyState, setParkedInEmptyState] = useState<{ listKey: string; parked: boolean }>({ listKey: "", parked: true });
-  const [heldOpeningState, setHeldOpeningState] = useState<{ listKey: string; held: boolean }>({ listKey: "", held: false });
-  const parkedInEmpty = parkedInEmptyState.listKey === timelineListKey ? parkedInEmptyState.parked : true;
-  const heldOpeningForHandover = heldOpeningState.listKey === timelineListKey ? heldOpeningState.held : false;
+  const tailHandoverRef = useRef<{ listKey: string; parked: boolean; held: boolean }>({ listKey: "", parked: true, held: false });
+  const [, setTailHandoverTick] = useState(0);
+  const parkedInEmpty = tailHandoverRef.current.listKey === timelineListKey ? tailHandoverRef.current.parked : true;
+  const heldOpeningForHandover = tailHandoverRef.current.listKey === timelineListKey ? tailHandoverRef.current.held : false;
   const effectiveParkedInEmpty = tailInList ? false : parkedInEmpty;
   const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !effectiveParkedInEmpty && timelineScrollRoot);
 
@@ -3968,23 +4048,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     if (!tailInList) {
       if (emptyTailSlotRef.current) adoptTimelineRowHost(emptyTailSlotRef.current, tailDraftHost);
-      if (parkedInEmptyState.listKey !== timelineListKey || !parkedInEmptyState.parked) {
-        setParkedInEmptyState({ listKey: timelineListKey, parked: true });
-      }
+      const wasKeepingList = tailHandoverRef.current.listKey === timelineListKey && !tailHandoverRef.current.parked;
+      tailHandoverRef.current = { listKey: timelineListKey, parked: true, held: false };
+      if (wasKeepingList) setTailHandoverTick((n) => n + 1);
       return;
     }
-    if (parkedInEmptyState.listKey !== timelineListKey || parkedInEmptyState.parked) {
-      setParkedInEmptyState({ listKey: timelineListKey, parked: false });
-    }
-    setHeldOpeningState((prev) => (
-      prev.listKey === timelineListKey && prev.held === tailMounted
-        ? prev
-        : { listKey: timelineListKey, held: tailMounted }
-    ));
+    tailHandoverRef.current = { listKey: timelineListKey, parked: false, held: tailMounted };
     if (!opening && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHost);
     }
-  }, [opening, parkedInEmptyState.listKey, parkedInEmptyState.parked, tailDraftHost, tailInList, tailMounted, timelineListKey]);
+  }, [opening, tailDraftHost, tailInList, tailMounted, timelineListKey]);
 
   const hasDesktopTailDraftFlow = desktopDocumentFlow || Boolean(effectiveTailSlot);
   const stableOnAttachTailFiles = useStableCallback((files: readonly File[]) => {
@@ -4186,8 +4259,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
   }, [editorAboveReplies, hasDesktopTailDraftFlow, messagesEndRef, opening, rows.length, settling, tailDraftHost, timelineScrollRoot]);
 
-  const openingFooterMinHeight = opening && !tailHandedOver && tailDraftHost && openingMeasure?.listKey === timelineListKey
-    ? openingMeasure.footerHeight
+  const openingFooterMinHeight = opening && !tailHandedOver && tailDraftHost && resolvedOpeningMeasure
+    ? resolvedOpeningMeasure.footerHeight
     : undefined;
   const attachOpeningTailSlot = useCallback((slot: HTMLDivElement | null) => {
     openingTailSlotRef.current = slot;
@@ -4482,7 +4555,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingIncludesHeader
-        ? <div style={{ height: openingMeasure?.listKey === timelineListKey ? openingMeasure.headerHeight : 0 }} />
+        ? <div style={{ height: resolvedOpeningMeasure?.headerHeight ?? 0 }} />
         : <div className="invisible">{timelineHeader}</div>
       : timelineHeader,
     footer: (
@@ -4498,15 +4571,19 @@ export const MessageTimeline = memo(function MessageTimeline({
       </div>
     ),
   }), [
-    opening, openingIncludesHeader, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
+    opening, openingIncludesHeader, resolvedOpeningMeasure, timelineHeader, messagesEndRef,
     timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
     sharedTimelineFooterTrailing, tailTriggerElement,
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => stableTimelineItemKey(message), [stableTimelineItemKey]);
   const timelineHeightEstimates = useMemo(
-    () => listRows.map((row) => openingMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row)),
-    [openingMeasure?.rowHeights, listRows, stableTimelineItemKey],
+    () => listRows.map((row) => (
+      isFoldOnlyTimelineRow(row)
+        ? 0
+        : (resolvedOpeningMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row))
+    )),
+    [resolvedOpeningMeasure?.rowHeights, listRows, stableTimelineItemKey],
   );
   const rowEntryById = useMemo(
     () => (openingHosts.size > 0
@@ -4515,6 +4592,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     [openingHosts.size, rows, stableTimelineItemKey],
   );
   const renderVirtuosoItem = useCallback((index: number, message: TimelineItem) => {
+    if (isFoldOnlyTimelineRow(message)) return null;
     const rowKey = stableTimelineItemKey(message);
     const host = openingHosts.get(rowKey);
     if (opening && (host || !settling)) return <div style={{ height: openingRowHeights?.get(rowKey) ?? openingFallbackRowHeight }} />;
@@ -4714,6 +4792,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
                   >
                     {openingRows.map((message, index) => {
+                      if (isFoldOnlyTimelineRow(message)) return null;
                       const rowKey = stableTimelineItemKey(message);
                       const host = openingHosts.get(rowKey);
                       const pendingEdits = loadingPageEdits && message.messageId

@@ -309,12 +309,37 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
   }
 }
 
+function escapeRestingHtmlText(raw: string): string {
+  if (!raw.includes("&") && !raw.includes("<") && !raw.includes(">")) return raw;
+  return raw
+    .replace(/&/gu, "&amp;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;");
+}
+
 export function renderRestingBlockHtml(doc: DocNode): string {
   if (typeof document === "undefined") return "";
   const hljs = loadedHighlighter();
   const cache = hljs ? restingHighlightedHtmlCache : restingPlainHtmlCache;
   const cached = cache.get(doc);
   if (cached !== undefined) return cached;
+
+  if (doc.childCount === 1) {
+    const first = doc.firstChild;
+    if (first && first.type === pageSchema.nodes.paragraph) {
+      if (first.childCount === 0) {
+        const emptyHtml = '<p><br class="ProseMirror-trailingBreak"></p>';
+        cache.set(doc, emptyHtml);
+        return emptyHtml;
+      }
+      const child = first.firstChild;
+      if (first.childCount === 1 && child?.isText && child.marks.length === 0) {
+        const plainHtml = `<p>${escapeRestingHtmlText(child.text ?? "")}</p>`;
+        cache.set(doc, plainHtml);
+        return plainHtml;
+      }
+    }
+  }
 
   const container = document.createElement("div");
   const fragment = restingSerializer.serializeFragment(doc.content, { document });
@@ -326,11 +351,13 @@ export function renderRestingBlockHtml(doc: DocNode): string {
       block.append(br);
     }
   }
-  decorateRestingCodeBlocks(container, hljs);
-  decorateDocumentTaskLists(container);
-  decorateDocumentCallouts(container);
-  decorateDocumentAttributedQuotes(container);
-  markShortCells(container);
+  if (docHasCodeBlock(doc)) decorateRestingCodeBlocks(container, hljs);
+  if (container.querySelector("li.page-task")) decorateDocumentTaskLists(container);
+  if (container.querySelector("blockquote")) {
+    decorateDocumentCallouts(container);
+    decorateDocumentAttributedQuotes(container);
+  }
+  if (container.querySelector("table")) markShortCells(container);
 
   const html = container.innerHTML;
   cache.set(doc, html);
@@ -448,8 +475,8 @@ export function RestingLiveBlockSurface({
   const pointerDownRef = useRef<{ readonly x: number; readonly y: number; readonly inBlock: boolean } | null>(null);
   const nonPrimaryPointerDownRef = useRef(false);
   const [hljsReadyTick, setHljsReadyTick] = useState(0);
-  const [collabCursorRegistry] = useState(() => new LiveBlockCollaborativeCursorRegistry());
-  const mountedCursorHostsRef = useRef(new Map<string, HTMLSpanElement>());
+  const collabCursorRegistryRef = useRef<LiveBlockCollaborativeCursorRegistry | null>(null);
+  const mountedCursorHostsRef = useRef<Map<string, HTMLSpanElement> | null>(null);
 
   const doc = useMemo(
     () => buildInitialDoc(initialBody, documentSessionPool?.pool ?? null),
@@ -469,18 +496,23 @@ export function RestingLiveBlockSurface({
     () => collectRestingTrailingCursorSpecs(collaborativeCursor, initialBody.length, blockId),
     [blockId, collaborativeCursor, initialBody.length],
   );
+  const activeCollabRegistry = trailingCursorSpecs.length > 0
+    ? (collabCursorRegistryRef.current ??= new LiveBlockCollaborativeCursorRegistry())
+    : collabCursorRegistryRef.current;
 
   useLayoutEffect(() => {
     const root = rootRef.current;
-    const mountedHosts = mountedCursorHostsRef.current;
     if (!root || trailingCursorSpecs.length === 0) {
-      if (mountedHosts.size > 0) {
+      const mountedHosts = mountedCursorHostsRef.current;
+      if (mountedHosts && mountedHosts.size > 0) {
         for (const host of mountedHosts.values()) host.remove();
         mountedHosts.clear();
-        collabCursorRegistry.commit(new Set());
+        collabCursorRegistryRef.current?.commit(new Set());
       }
       return;
     }
+    const collabCursorRegistry = (collabCursorRegistryRef.current ??= new LiveBlockCollaborativeCursorRegistry());
+    const mountedHosts = (mountedCursorHostsRef.current ??= new Map<string, HTMLSpanElement>());
     const targetBlock = findLastRestingTextblock(root);
     const trailingBreak = targetBlock.lastElementChild?.classList.contains("ProseMirror-trailingBreak")
       ? targetBlock.lastElementChild
@@ -510,14 +542,13 @@ export function RestingLiveBlockSurface({
       }
     }
     collabCursorRegistry.commit(activeKeys);
-  }, [collabCursorRegistry, html, trailingCursorSpecs]);
+  }, [html, trailingCursorSpecs]);
 
-  useEffect(() => {
+  useEffect(() => () => {
     const mountedHosts = mountedCursorHostsRef.current;
-    return () => {
-      for (const host of mountedHosts.values()) host.remove();
-      mountedHosts.clear();
-    };
+    if (!mountedHosts || mountedHosts.size === 0) return;
+    for (const host of mountedHosts.values()) host.remove();
+    mountedHosts.clear();
   }, []);
 
   useEffect(() => {
@@ -778,7 +809,7 @@ export function RestingLiveBlockSurface({
           onKeyDown={handleKeyDown}
           dangerouslySetInnerHTML={dangerousHtml}
         />
-        <LiveBlockCollaborativeCursorPortals registry={collabCursorRegistry} />
+        {activeCollabRegistry ? <LiveBlockCollaborativeCursorPortals registry={activeCollabRegistry} /> : null}
       </div>
     </div>
   );

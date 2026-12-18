@@ -33,6 +33,9 @@ import {
   hasVerifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
+  needsMoreOpeningRows,
+  seedBundledPageEdits,
+  seedEmptyConversationMemory,
 } from "./channel-open-bundle-cache";
 import { clearCachedPinRecordsForUser } from "./channel-pins-client";
 import { ChannelHistoryPreload } from "./channel-history-preload";
@@ -59,7 +62,6 @@ import {
   CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
   CHANNEL_ROW_INTENT_DWELL_MS,
   INITIAL_HISTORY_LIMIT,
-  WARMUP_TAIL_HISTORY_LIMIT,
   } from "./workspace-shell-constants";
 import { reportChannelSwitchTiming } from "@/lib/startup-timing";
 import type { ChannelSwitchCache } from "@xmatrix/protocol";
@@ -388,7 +390,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       heldWindow
       && heldWindow.messages.length > 0
       && !isCachedHistoryStaleForChannel(heldWindow, catalogVersion)
-      && !(heldWindow.hasOlderMessages && heldWindow.messages.length < WARMUP_TAIL_HISTORY_LIMIT),
+      && !(heldWindow.hasOlderMessages && needsMoreOpeningRows(heldWindow.messages)),
     );
     const channelSpaceId = realtimeChannels.get(channelId)?.spaceId ?? routeSpaceIdRef.current ?? "";
     const identity = { userId: authenticatedUserId };
@@ -440,12 +442,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       // The catalog may have advanced since hover. Do not install an older
       // speculative bundle while the selected window is being rebuilt.
       if (isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined))) return page;
-      if (page.openBundle) {
-        applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
-      }
       const spaceId = page.openBundle?.spaceId
         ?? realtimeChannels.get(channelId)?.spaceId
         ?? routeSpaceIdRef.current;
+      if (page.openBundle) {
+        applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
+      }
+      if (page.emptyMemoryContext && spaceId) {
+        seedEmptyConversationMemory(queryClient, authenticatedUserId, spaceId, channelId);
+      }
+      if (page.pageEdits && typeof page.contentRevision === "number") {
+        seedBundledPageEdits(queryClient, authenticatedUserId, channelId, page.pageEdits, undefined, page.contentRevision);
+      }
       await hydrateMissingWindowLayoutDeps({
         queryClient,
         userId: authenticatedUserId,
@@ -1304,15 +1312,82 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const selectedChannel = authoritativeSelectedChannel ?? provisionalSelectedChannel;
   const selectedChannelProvisional = Boolean(provisionalSelectedChannel);
 
+  const channelSwitchTimingRef = useRef<{
+    userId: string | null;
+    channelId: string;
+    cache: ChannelSwitchCache;
+    startedAt: number;
+    messagesMs?: number;
+  } | null>(null);
+  if (channelSwitchTimingRef.current && channelSwitchTimingRef.current.userId !== (authenticatedUserId ?? null)) {
+    channelSwitchTimingRef.current = null;
+  }
+
+  const noteChannelSwitchIntent = useCallback((channelId: string) => {
+    if (!channelId || typeof performance === "undefined") return;
+    const currentId = selectedChannelIdRef.current;
+    if (!currentId || currentId === channelId) return;
+    const now = performance.now();
+    const existing = channelSwitchTimingRef.current;
+    if (existing && existing.channelId === channelId && now - existing.startedAt < 500) {
+      return;
+    }
+    const cachedHistory = historyBook.get(channelId);
+    const catalogVersion = mergeChannelHighWater(channelId, channelsRef.current.find((ch) => ch.id === channelId));
+    const cachedStale = isCachedHistoryStaleForChannel(cachedHistory, catalogVersion);
+    const underfilled = Boolean(cachedHistory?.hasOlderMessages && needsMoreOpeningRows(cachedHistory.messages));
+    const channelSpaceId = realtimeChannels.get(channelId)?.spaceId
+      ?? channelsRef.current.find((ch) => ch.id === channelId)?.spaceId
+      ?? routeSpaceIdRef.current
+      ?? "";
+    const hasMemoryContext = !authenticatedUserId || !channelSpaceId || (
+      queryClient.getQueryData(
+        xmatrixQueryKeys.domain({ userId: authenticatedUserId }, "conversation-page-links", [channelSpaceId, channelId]),
+      ) !== undefined
+      && queryClient.getQueryData(
+        xmatrixQueryKeys.domain({ userId: authenticatedUserId }, "conversation-memory-cursor-trail", [channelId]),
+      ) !== undefined
+    );
+    const agentIds = cachedHistory?.messages.length
+      ? expandPageEditsScope(
+          cachedHistory.messages.map(({ messageId, from }) => ({ messageId, senderKind: from.kind })),
+          undefined,
+          undefined,
+        )
+      : [];
+    const hasEditsReady = !authenticatedUserId || !agentIds.length || hasVerifiedOpeningPageEdits(
+      queryClient,
+      authenticatedUserId,
+      channelId,
+      cachedHistory?.contentRevision,
+      agentIds,
+    );
+    const cachedWindowReady = Boolean(
+      !cachedStale && cachedHistory?.messages.length && !underfilled && hasMemoryContext && hasEditsReady,
+    );
+    const hasPriorPreload = Boolean(
+      !cachedWindowReady && token && historyPreloadRef.current.has(historyPreloadKey(token, channelId)),
+    );
+    const cache: ChannelSwitchCache = cachedWindowReady ? "hit" : (hasPriorPreload ? "preload" : "miss");
+    channelSwitchTimingRef.current = {
+      userId: authenticatedUserId ?? null,
+      channelId,
+      cache,
+      startedAt: now,
+      ...(cache === "hit" ? { messagesMs: 0 } : {}),
+    };
+  }, [authenticatedUserId, channelsRef, historyBook, historyPreloadKey, mergeChannelHighWater, queryClient, realtimeChannels, token]);
+
   const openProvisionalChannel = useCallback((channelId: string) => {
     if (!channelId) return;
+    noteChannelSwitchIntent(channelId);
     setView("messages");
     setComposingConversation(false);
     setMobileChannelDetailsOpen(false);
     setHistoryError(null);
     setLoadingHistory(!historyBook.has(channelId));
     setSelectedChannelId(channelId);
-  }, [historyBook]);
+  }, [historyBook, noteChannelSwitchIntent]);
 
   const revokeProvisionalChannel = useCallback((channelId: string, spaceId?: string | null) => {
     if (!channelId) return;
@@ -1551,16 +1626,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const onPointerOver = (event: PointerEvent) => {
       clearTimeout(dwell);
       const channelId = rowChannelId(event.target);
-      if (!channelId) return;
-      if (event.pointerType !== "mouse") {
-        preloadChannelHistory(channelId);
-        return;
-      }
+      if (!channelId || event.pointerType !== "mouse") return;
       dwell = setTimeout(() => preloadChannelHistory(channelId, "auto"), CHANNEL_ROW_INTENT_DWELL_MS);
     };
     const onPointerDown = (event: PointerEvent) => {
       const channelId = rowChannelId(event.target);
-      if (channelId) preloadChannelHistory(channelId);
+      if (!channelId) return;
+      if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        noteChannelSwitchIntent(channelId);
+      }
+      preloadChannelHistory(channelId);
     };
     document.addEventListener("pointerover", onPointerOver);
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -1569,7 +1644,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       document.removeEventListener("pointerover", onPointerOver);
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [preloadChannelHistory]);
+  }, [noteChannelSwitchIntent, preloadChannelHistory]);
 
   useEffect(() => {
     const preload = historyPreloadRef.current;
@@ -2044,26 +2119,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   );
   const renderableHistory = historyRenderAuthorized ? history : EMPTY_CHANNEL_HISTORY;
   const currentVisitId = channelOpeningVisitRef.current.visitId;
-  const channelSwitchTimingRef = useRef<{
-    userId: string | null;
-    channelId: string;
-    cache: ChannelSwitchCache;
-    startedAt: number;
-    messagesMs?: number;
-  } | null>(null);
-  if (channelSwitchTimingRef.current && channelSwitchTimingRef.current.userId !== (authenticatedUserId ?? null)) {
-    channelSwitchTimingRef.current = null;
-  }
-  const onChannelSwitchEnter = useCallback((channelId: string, cache: ChannelSwitchCache) => {
-    if (typeof performance === "undefined") return;
-    channelSwitchTimingRef.current = {
-      userId: authenticatedUserId ?? null,
-      channelId,
-      cache,
-      startedAt: performance.now(),
-      ...(cache === "hit" ? { messagesMs: 0 } : {}),
-    };
-  }, [authenticatedUserId]);
   const onChannelSwitchMessages = useCallback((channelId: string) => {
     const active = channelSwitchTimingRef.current;
     if (!active || active.channelId !== channelId || active.messagesMs !== undefined || typeof performance === "undefined") return;
@@ -2139,9 +2194,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     getCatalogChannel: getCatalogChannelWithHighWater,
     productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
     preloadChannelHistory, queryClient, userId: authenticatedUserId,
-    onChannelSwitchEnter, onChannelSwitchMessages,
+    onChannelSwitchMessages,
   }), [
-    onChannelSwitchEnter,
     onChannelSwitchMessages,
     historyBook,
     adoptIncrementalHistory,
@@ -2736,6 +2790,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     handleTimelineMessageExposed,
     applyChannelHistory,
     preloadChannelHistory,
+    noteChannelSwitchIntent,
     warmChannels,
     noteAuthoritativeHistoryHead,
     getAuthoritativeHistoryHead,
