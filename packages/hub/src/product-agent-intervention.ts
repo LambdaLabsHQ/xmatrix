@@ -54,9 +54,6 @@ export interface ProductAgentInterventionPort {
    * stays queued and only applies once the daemon reconnects.
    */
   daemonOnline?(target: ProductAgentKillTarget): Promise<boolean | undefined>;
-  /** `key` distinguishes this command's notices; each key posts at most once. */
-  /** A Channel fact that answers no command, such as an Agent leaving. */
-  publishSystemNotice(channelId: string, body: string): Promise<void>;
   /** What the stop command came to, recorded on the command. `outcome` is set
    * on a note that is the stop's whole answer, because no Run was fenced. */
   recordResult(channelId: string, text: string, key?: "host-cleanup", outcome?: "stopped" | "not_stopped"): Promise<void>;

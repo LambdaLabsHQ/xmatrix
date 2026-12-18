@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Eliminate standalone transition notices for settings-ready wakes, turn retries, clean stops, channel leaves, and recovered stalls
+
+Settings card completions (`answerSettingsCard`) now record in place on the settings card via `recordCommandResult` (`code: "settings_ready"`) and wake the requesting Agent Instance with a quiet instruction (`xmatrix.quiet` + `isAgentInstruction`) instead of posting a human-facing `xmatrix.system.settings-ready` prose row. Model-capacity retry polling (`reconcileAgentTurnRetries`) no longer appends unread-polluting `xmatrix.system.turn-retry` rows alongside the `xmatrix.capacity-retry` continuation wake; Agent channel-leave stops (`stopAgentRunLeavingChannel`) no longer post `@agent left the channel.` chat rows (`ProductAgentInterventionPort.publishSystemNotice` removed); unprompted routine clean stop confirmations (`publishMachineStopResultNotice`) no longer append standalone `xmatrix.system.stop-result` rows; and stalled-turn warning notices are updated in place with `xmatrixStallRecoveredAt` once the Instance resumes real progress.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `node packages/hub/test/run-suite.mjs`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Settle withdrawn harness questions and parameter controls in place and seal collaborator goal instruction leaks
 
 Withdrawing a harness questionnaire card (`withdrawQuestion`) and reporting `/config` or `/fast` runtime parameter outcomes (`reportParameterControl`) no longer append separate `xmatrix.questionnaire.withdrawn` or `xmatrix.system.parameter-control` message rows to `data.messages`. Questionnaire settlements (`settleQuestionnaireInPlace`) now broadcast `questionnaireState` directly onto the card block over `channel_message_interactions_updated`, parameter control results record in place on `sourceMessageId` via `recordCommandResult` (`code: "parameter_control"`), and `PostgresAgentInstancePort`'s generic `appendHubNotice` helper is removed. Collaborator goal sync instructions (`xmatrix.agent.instruction` / `xmatrixCollaboratorGoalSync`) are now registered in `AGENT_INSTRUCTION_MESSAGE_KINDS` and `isAgentInstruction`, and historical `xmatrixQuestionnaireState` and `parameter-control:` rows fold onto their target blocks and are excluded from catalog previews and unread counts.

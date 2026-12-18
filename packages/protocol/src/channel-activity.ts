@@ -85,6 +85,10 @@ export function isAgentInstruction(metadata: Record<string, unknown> | undefined
   if (metadata.xmatrixProvenance === "system_fact" && metadata.xmatrixConnectorReceiptWake !== undefined) {
     return true;
   }
+  if ((metadata.xmatrixSystemNotice === true || metadata.xmatrixQuiet === true) &&
+      metadata.xmatrixSettingsReady !== undefined) {
+    return true;
+  }
   if (metadata.xmatrixSystemNotice !== true) return false;
   const retry = metadata.xmatrixTurnRetry;
   return metadata.xmatrixSwitchContinuation !== undefined || metadata.xmatrixPageCoWrite !== undefined ||
