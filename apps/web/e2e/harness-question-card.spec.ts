@@ -121,7 +121,7 @@ test("a withdrawn card takes no answer", async ({ page }) => {
   await expect(card.getByRole("button", { name: "Send answer" })).toHaveCount(0);
 });
 
-test("the Hub's withdrawal notice closes a card read before it", async ({ page }) => {
+test("a historical Hub withdrawal notice closes its card in place without leaking a prose row", async ({ page }) => {
   await openChannel(page, [questionCard, {
     messageId: "questionnaire-withdrawn:message-question",
     channelId: "channel-general",
@@ -135,4 +135,5 @@ test("the Hub's withdrawal notice closes a card read before it", async ({ page }
   }]);
   await expect(page.locator('[data-questionnaire-card="withdrawn"]')).toBeVisible();
   await expect(page.locator('[data-questionnaire-card="open"]')).toHaveCount(0);
+  await expect(page.getByText("Codex withdrew this question and is no longer waiting for an answer here.")).toHaveCount(0);
 });

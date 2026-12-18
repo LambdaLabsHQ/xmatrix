@@ -208,6 +208,7 @@ export function ExecutableBlockSurface({
   userId,
   hasRunBlocks,
   nornStartRefusal,
+  parameterControlNotes,
   renderProgramText,
   onOpenInternalAppLink,
   children,
@@ -224,6 +225,7 @@ export function ExecutableBlockSurface({
   userId: string;
   hasRunBlocks: boolean;
   nornStartRefusal?: string;
+  parameterControlNotes?: readonly string[];
   renderProgramText: (text: string) => ReactNode;
   onOpenInternalAppLink?: (href: string) => boolean;
   children: ReactNode;
@@ -244,6 +246,13 @@ export function ExecutableBlockSurface({
       />
     );
   }
+  const controlNotesView = parameterControlNotes?.length ? (
+    <div className="mt-1.5 space-y-1 text-[12.5px] leading-snug text-muted-foreground" data-parameter-control-notes="true">
+      {parameterControlNotes.map((note, index) => (
+        <div key={`${index}:${note}`}>{renderProgramText(note)}</div>
+      ))}
+    </div>
+  ) : null;
   if (programSpaceId && token && messageId) {
     return (
       <MessageProgramFlowProvider
@@ -258,8 +267,14 @@ export function ExecutableBlockSurface({
         render={renderProgramText}
       >
         {children}
+        {controlNotesView}
       </MessageProgramFlowProvider>
     );
   }
-  return <>{children}</>;
+  return (
+    <>
+      {children}
+      {controlNotesView}
+    </>
+  );
 }

@@ -785,7 +785,9 @@ export function buildTimeline(
       ...(message.previousBody !== undefined ? { previousBody: message.previousBody } : {}),
       ...(message.entityVersion !== undefined ? { entityVersion: message.entityVersion } : {}),
       recalledAt: message.recalledAt,
-      ...(message.questionnaireState && !message.recalledAt ? { questionnaireState: message.questionnaireState } : {}),
+      ...((message.questionnaireState ?? commandNotices.questionnaireStatesByCard.get(message.messageId)) && !message.recalledAt
+        ? { questionnaireState: message.questionnaireState ?? commandNotices.questionnaireStatesByCard.get(message.messageId) }
+        : {}),
       ...(message.commandResult?.interrupts?.length && !message.recalledAt
         ? { interruptedInstances: message.commandResult.interrupts } : {}),
       ...(message.commandResult?.reusedInstances?.length && !message.recalledAt

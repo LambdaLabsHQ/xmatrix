@@ -9,7 +9,7 @@ import {
  * in `commands` and answers it with `respond`; history is inert.
  */
 export function recordingAgentInstancePort({ respond = () => ({}), signals = { async publish() {} },
-  pullRequestOpened, settleQuestionnaire, markResting, signedOutTurn, offerUsageLimitRetry, handoffUsageLimitedInstance, holdsNornRequest, recordSignedOutTurn, updateWorkActivity, updateSystemNotice, upsertEvaluationTrace, settleEvaluationTracesForInstance } = {}) {
+  pullRequestOpened, settleQuestionnaire, recordCommandResult, markResting, signedOutTurn, offerUsageLimitRetry, handoffUsageLimitedInstance, holdsNornRequest, recordSignedOutTurn, updateWorkActivity, updateSystemNotice, upsertEvaluationTrace, settleEvaluationTracesForInstance } = {}) {
   const commands = [];
   const port = new PostgresAgentInstancePort({
     atomicInstanceConnect: true,
@@ -88,6 +88,10 @@ export function recordingAgentInstancePort({ respond = () => ({}), signals = { a
       commands.push({ family: "settle-questionnaire", input });
       return settleQuestionnaire(input);
     } } : {}),
+    recordCommandResult: async (input) => {
+      commands.push({ family: "record-command-result", input });
+      return recordCommandResult ? recordCommandResult(input) : respond("record-command-result", input);
+    },
   });
   return { port, commands };
 }
