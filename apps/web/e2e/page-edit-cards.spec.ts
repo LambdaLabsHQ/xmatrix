@@ -372,6 +372,7 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   const diffView = liveWindow.getByTestId("memory-live-window-diff");
   await expect(diffView).toBeVisible();
   await expect(diffView.locator("ins").first()).toHaveText("from Shanghai on GA 859");
+  await expect(diffView.getByTestId("memory-live-window-expand")).toHaveCount(0);
   await liveWindow.getByTestId("memory-live-window-diff-toggle").click();
   await expect(liveWindow.getByTestId("memory-live-window-body")).toHaveAttribute("data-memory-compact", "true");
   await expect(liveWindow.getByTestId("memory-live-window-editor")).toHaveCount(0);
@@ -1117,10 +1118,11 @@ test("paginated Flow keeps older Memory trail edits off the tail window and keep
 test("Flow Memory Diff renders rich text (bold, inline code, angle brackets, bullets, folded rich rewrite, and tables)", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const contractPage = { ...PAGE, pageId: "p-contract", title: "渠道契约", headRevision: 26 };
+  const context = "改动出现在相应的段落旁，读者可以就地展开全文。".repeat(3);
   const contractBefore = [
     "# 渠道契约",
     "",
-    "**频道是面向读者的实时求值文档，不是聊天日志**（#2464、#3089、#3199）：",
+    "**频道是面向读者的实时求值文档，不是聊天日志**（#2464、#3089、#3199）：" + context,
     "",
     "- **必须显式指定目标**：`⟦doc <target> …⟧` 保持不变。",
     "- **Agent 划词评论与防膨胀折叠 UI（#3199）**：旧版说明文字仅涵盖人工点击结晶，未包含 Agent 主动发起结晶协议、状态回滚约束、Z3 守恒证明以及双侧命令入口细节说明。".repeat(3),
@@ -1134,7 +1136,7 @@ test("Flow Memory Diff renders rich text (bold, inline code, angle brackets, bul
   const contractAfter = [
     "# 渠道契约",
     "",
-    "**频道是面向读者的实时求值文档，不是聊天日志**（#2464、#3089、#3199、#3211）：",
+    "**频道是面向读者的实时求值文档，不是聊天日志**（#2464、#3089、#3199、#3211）：" + context,
     "",
     "- **必须显式指定目标**：`⟦doc <target> …⟧` 保持不变。",
     "- **Agent 划词评论、主动发起结晶与防膨胀折叠 UI（#3199、#3211）**：讨论收敛后置 `status: resolving` 并派发结晶指令唤醒 `@auto` 或 `to:self`（由 Z3 证明 `comment_crystallize_transition` 守住）。Flow 侧支持 `⟦doc comment:<#seq|id|self> quote:\"…\" [launch] [final]⟧`、`comment crystallize:<#seq|id> [to:@who|self]`；线程默认仅显示**最后 2 条**，单条长评论默认按 **~4 行视觉高度**折叠。",
@@ -1184,6 +1186,16 @@ test("Flow Memory Diff renders rich text (bold, inline code, angle brackets, bul
   const expandBtn = win.getByTestId("memory-live-window-expand");
   await expect(expandBtn).toHaveText("Show all 3 changes");
   await expect(diff.locator("table")).toHaveCount(0);
+  // Both the inline change and the rewritten bullet must end on a whole line.
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const lines = await diff.locator(".app-memory-rich-diff").evaluateAll((blocks) =>
+      blocks.map((block) => block.getBoundingClientRect().height / parseFloat(getComputedStyle(block).lineHeight)),
+    );
+    expect(lines).toHaveLength(2);
+    for (const count of lines) expect(count).toBeCloseTo(2, 1);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   await expandBtn.click();
   await expect(expandBtn).toHaveCount(0);
 
@@ -1294,6 +1306,11 @@ test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing dire
   const diff = win.getByTestId("memory-live-window-diff");
   await expect(diff).toBeVisible();
   await expect(win).toContainText("r196 → r197");
+
+  // This single short change wraps past two lines on phones despite being under 140 characters.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(win.getByTestId("memory-live-window-expand")).toHaveText("Show more");
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   // Expanding and clicking the folded old text (替换原段) must NOT hijack into edit mode.
   const rewrite = diff.getByTestId("memory-diff-rewrite");

@@ -21,6 +21,7 @@ const MEMORY_DIFF_LINE_CLASS =
   "before:content-[''] before:absolute before:left-0 before:top-[0.22em] before:bottom-[0.22em] before:w-[2px] before:rounded-full " +
   "before:bg-[var(--m-ink-attention,var(--accent))] data-[kind=added]:before:bg-[oklch(0.51_0.12_148)] " +
   "data-[kind=removed]:before:bg-[oklch(0.53_0.175_24)] data-[kind=removed]:text-muted-foreground " +
+  "data-[memory-clamp]:line-clamp-2 " +
   "data-[clipped]:mt-0 data-[clipped]:mb-0.5 data-[clipped]:text-[13px] data-[clipped]:leading-[1.45] " +
   "data-[clipped]:[&_p]:mt-0 data-[clipped]:[&_p]:inline data-[clipped]:[&_p]:whitespace-normal";
 
@@ -203,6 +204,15 @@ export function MemoryRichDiffBlock({
     [entry.doc, entry.kind, isHeavyRewrite],
   );
 
+  // A scrolling table or code block has its own layout and can't be line-clamped.
+  // Use the same inline excerpt as a folded edit card until the reader expands it.
+  const clamp = compact && !expandedContext;
+  const blockType = entry.doc.content?.[0]?.type;
+  const excerpt = clamp && (blockType === "table" || blockType === "code_block")
+    ? clipRichDiffPreviewDoc(entry.doc)
+    : null;
+  const clampMode = clamp ? (excerpt ? "excerpt" : "lines") : undefined;
+
   if (isHeavyRewrite && entry.replacedDoc) {
     const oldLength = [...(entry.replacedPlainText ?? "")].length;
     return (
@@ -212,14 +222,14 @@ export function MemoryRichDiffBlock({
             MEMORY_DIFF_LINE_CLASS,
             MEMORY_DIFF_PROSE_CLASS,
             "mb-1",
-            compact && "max-h-[3.75rem] overflow-hidden",
             editable && "[@media(hover:hover)]:cursor-text",
           )}
           data-kind="added"
+          data-memory-clamp={clampMode}
           data-memory-diff-editable={editable ? "true" : undefined}
           data-memory-diff-entry-index={editable && entryIndex !== undefined ? String(entryIndex) : undefined}
         >
-          <RichDiffDocContent doc={entry.doc} />
+          <RichDiffDocContent doc={excerpt ?? entry.doc} />
         </div>
         <div className="pl-3" data-inline-edit-bypass="true">
           <button
@@ -321,12 +331,13 @@ export function MemoryRichDiffBlock({
         editable && isLiveBlock && "[@media(hover:hover)]:cursor-text",
       )}
       data-kind={entry.kind}
+      data-memory-clamp={clampMode}
       data-memory-diff-editable={editable && isLiveBlock ? "true" : undefined}
       data-memory-diff-entry-index={editable && isLiveBlock && entryIndex !== undefined ? String(entryIndex) : undefined}
       data-inline-edit-bypass={!isLiveBlock ? "true" : undefined}
     >
       <RichDiffDocContent
-        doc={shownDoc}
+        doc={excerpt ?? shownDoc}
         wholeRemoved={entry.kind === "removed"}
         onExpandElided={hasElided ? () => setExpandedContext(true) : undefined}
       />
