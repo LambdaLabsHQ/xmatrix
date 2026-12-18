@@ -2970,6 +2970,7 @@ async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promi
     desktopExecPath: process.execPath,
   });
   const runtimeProbes: DesktopLauncherProbeAttempt[] = [];
+  const timedOutCandidates: string[] = [];
   let runtimeAvailable = false;
   for (const candidate of candidates) {
     const attempt = await probeLauncherCandidate(candidate, pathOptions.homeDir);
@@ -2977,6 +2978,19 @@ async function discoverSingleAgentPreset(preset: DesktopAgentPresetInput): Promi
     if (attempt.status === "ok") {
       runtimeAvailable = true;
       break;
+    }
+    if (attempt.status === "timeout") {
+      timedOutCandidates.push(candidate);
+    }
+  }
+  // If every candidate failed and the first timed out (e.g. cold-start OS
+  // verification of a newly installed/updated binary), retry it once automatically.
+  if (!runtimeAvailable && timedOutCandidates.length > 0) {
+    await sleep(500);
+    const retry = await probeLauncherCandidate(timedOutCandidates[0]!, pathOptions.homeDir);
+    runtimeProbes.push(retry);
+    if (retry.status === "ok") {
+      runtimeAvailable = true;
     }
   }
   return {

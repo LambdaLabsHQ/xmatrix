@@ -6,8 +6,10 @@ Desktop local agent discovery now places `~/.local/bin` and `~/bin` ahead of
 toolchain managers and Homebrew (matching the CLI daemon's `common_user_bin_paths`),
 includes official native installer directories such as `~/.opencode/bin`, probes
 all matching executables in order instead of stopping at the first shadowed copy,
-raises the per-probe timeout to 15 seconds with bounded concurrency, and returns
-per-candidate `runtimeProbes` outcomes so the UI can transparently report
+raises the per-probe timeout to 15 seconds with bounded concurrency and one
+automatic retry on timeout (so cold-start OS verification recovers without manual
+rescanning), and returns redacted per-candidate `runtimeProbes` outcomes (`~`
+home paths, no raw command output) so the UI can transparently report remaining
 timeouts, failures, or fallback choices.
 
 Verify with `pnpm --filter @xmatrix/desktop test` and `pnpm --filter @xmatrix/desktop build`.
