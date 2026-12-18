@@ -62,3 +62,46 @@ test("extractLiveOverviewDigest returns null when only quiet or recalled blocks 
   ]);
   assert.equal(empty, null);
 });
+
+test("extractLiveOverviewDigest parses markdown links, separators, and stays linear on 25k adversarial inputs", () => {
+  const digest = extractLiveOverviewDigest([
+    {
+      body: [
+        "#### Ignored H4",
+        "### [Status](https://example.com/status) · Decisions",
+        "* **Alpha** — shipped [PR #1](https://example.com/1)",
+        "- **Beta**   follow up",
+        "- Gamma: plain colon detail",
+        "- **a*b**: ignored star-in-bold",
+        "- **NoSep**attached",
+      ].join("\n"),
+      sentAt: "2026-12-18T08:00:00.000Z",
+      senderKind: "agent",
+    },
+  ]);
+  assert.ok(digest);
+  assert.equal(digest.topCall?.title, "Alpha");
+  assert.equal(digest.topCall?.text, "shipped PR #1");
+  assert.equal(digest.items[1]?.topic, "Beta");
+  assert.equal(digest.items[1]?.body, "follow up");
+  assert.equal(digest.items[2]?.topic, "Gamma");
+  assert.equal(digest.items[2]?.body, "plain colon detail");
+
+  const tabs = "\t".repeat(25_000);
+  const start = performance.now();
+  const adversarial = extractLiveOverviewDigest([
+    {
+      body: [
+        `#${tabs}`,
+        `*${tabs}x`,
+        `- **)**${tabs}x`,
+        `- [${"[\\".repeat(5_000)} ${"[\\]("}${"[(](".repeat(5_000)}`,
+      ].join("\n"),
+      sentAt: "2026-12-18T08:01:00.000Z",
+      senderKind: "agent",
+    },
+  ]);
+  const elapsedMs = performance.now() - start;
+  assert.ok(adversarial);
+  assert.ok(elapsedMs < 300, `expected linear-time digest extraction, took ${elapsedMs.toFixed(1)}ms`);
+});

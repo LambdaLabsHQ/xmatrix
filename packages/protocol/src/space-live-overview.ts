@@ -1,5 +1,6 @@
 import type { PageBriefingTone } from "./pages.js";
 import { isQuietMessage } from "./block-fold.js";
+import { unwrapMarkdownLinks } from "./conversation-name.js";
 
 /** Marker in `channel.metadata.createdBy` for a Space's managed Live Overview Flow. */
 export const LIVE_OVERVIEW_CHANNEL_CREATED_BY = "xmatrix-live-overview" as const;
@@ -85,9 +86,61 @@ const RISK_RE = /(?:待拍板|拍板|阻塞|告警|故障|异常|误拦|到期|�
 const WIN_RE = /(?:已落地|已上线|已发布|已通过|已修复|已验|闭环|全量上线|shipped|launched|merged|fixed|resolved|verified)/iu;
 const SHIFT_RE = /(?:推进中|进行中|待验|待审|待定|选型|排期|跟进|in progress|pending|review|planning)/iu;
 
+const BOLD_TOPIC_SEPARATORS = new Set(["：", ":", "—", "–", "-"]);
+
+function isJsWhitespace(ch: string): boolean {
+  return /\s/u.test(ch);
+}
+
+function extractHeadingText(trimmed: string): string | null {
+  let hashes = 0;
+  while (hashes < 3 && hashes < trimmed.length && trimmed[hashes] === "#") hashes += 1;
+  if (hashes === 0 || hashes >= trimmed.length || !isJsWhitespace(trimmed[hashes]!)) return null;
+  let start = hashes + 1;
+  while (start < trimmed.length && isJsWhitespace(trimmed[start]!)) start += 1;
+  return start < trimmed.length ? trimmed.slice(start) : null;
+}
+
+function extractBulletText(trimmed: string): string | null {
+  if (trimmed.length < 2 || (trimmed[0] !== "-" && trimmed[0] !== "*") || !isJsWhitespace(trimmed[1]!)) return null;
+  const rest = trimmed.slice(2).trim();
+  return rest.length > 0 ? rest : null;
+}
+
+function extractBoldTopic(rawBullet: string): { readonly topic: string; readonly body: string } | null {
+  if (!rawBullet.startsWith("**")) return null;
+  const close = rawBullet.indexOf("**", 2);
+  if (close <= 2 || close - 2 > 80) return null;
+  const topic = rawBullet.slice(2, close);
+  if (topic.includes("*")) return null;
+  let idx = close + 2;
+  const afterClose = idx;
+  while (idx < rawBullet.length && isJsWhitespace(rawBullet[idx]!)) idx += 1;
+  if (idx < rawBullet.length && BOLD_TOPIC_SEPARATORS.has(rawBullet[idx]!)) {
+    idx += 1;
+    while (idx < rawBullet.length && isJsWhitespace(rawBullet[idx]!)) idx += 1;
+    return { topic, body: rawBullet.slice(idx) };
+  }
+  return idx > afterClose ? { topic, body: rawBullet.slice(idx) } : null;
+}
+
+function extractColonTopic(plainBullet: string): { readonly topic: string; readonly body: string } | null {
+  let colon = -1;
+  const limit = Math.min(plainBullet.length, 49);
+  for (let i = 0; i < limit; i += 1) {
+    const ch = plainBullet[i]!;
+    if (ch === "：" || ch === ":") {
+      colon = i;
+      break;
+    }
+  }
+  if (colon < 2 || colon > 48) return null;
+  const body = plainBullet.slice(colon + 1).trim();
+  return body ? { topic: plainBullet.slice(0, colon).trim(), body } : null;
+}
+
 function stripMarkdownNoise(text: string): string {
-  return text
-    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+  return unwrapMarkdownLinks(text)
     .replace(/`([^`]+)`/gu, "$1")
     .replace(/\*\*([^*]+)\*\*/gu, "$1")
     .replace(/__([^_]+)__/gu, "$1")
@@ -187,29 +240,29 @@ export function extractLiveOverviewDigest(
     for (const rawLine of block.body.split(/\r?\n/u)) {
       const trimmed = rawLine.trim();
       if (!trimmed) continue;
-      const headingMatch = /^#{1,3}\s+(.+)$/u.exec(trimmed);
-      if (headingMatch) {
-        currentHeading = stripMarkdownNoise(headingMatch[1]!);
+      const headingText = extractHeadingText(trimmed);
+      if (headingText !== null) {
+        currentHeading = stripMarkdownNoise(headingText);
         if (currentHeading && sectionTitles.length < 4 && !sectionTitles.includes(currentHeading)) {
           sectionTitles.push(currentHeading);
         }
         continue;
       }
-      const bulletMatch = /^[-*]\s+(.+)$/u.exec(trimmed);
-      if (!bulletMatch) continue;
-      const rawBullet = bulletMatch[1]!.trim();
+      const rawBullet = extractBulletText(trimmed);
+      if (rawBullet === null) continue;
       const channelIds = extractMatches(CHANNEL_REF_RE, rawBullet, 3);
       const pageIds = extractMatches(PAGE_REF_RE, rawBullet, 3);
       const figures = extractMatches(FIGURE_RE, rawBullet, 2);
 
-      const boldTopicMatch = /^\*\*([^*]{1,80})\*\*(?:\s*[：:—–-]\s*|\s+)(.*)$/u.exec(rawBullet);
-      const colonTopicMatch = !boldTopicMatch ? /^([^：:]{2,48})[：:]\s*(.+)$/u.exec(stripMarkdownNoise(rawBullet)) : null;
-      const rawTopic = boldTopicMatch ? stripMarkdownNoise(boldTopicMatch[1]!)
-        : colonTopicMatch ? colonTopicMatch[1]!.trim()
+      const boldTopic = extractBoldTopic(rawBullet);
+      const plainBullet = boldTopic ? null : stripMarkdownNoise(rawBullet);
+      const colonTopic = plainBullet ? extractColonTopic(plainBullet) : null;
+      const rawTopic = boldTopic ? stripMarkdownNoise(boldTopic.topic)
+        : colonTopic ? colonTopic.topic
         : currentHeading || "Update";
-      const rawBody = boldTopicMatch ? stripMarkdownNoise(boldTopicMatch[2]!)
-        : colonTopicMatch ? colonTopicMatch[2]!.trim()
-        : stripMarkdownNoise(rawBullet);
+      const rawBody = boldTopic ? stripMarkdownNoise(boldTopic.body)
+        : colonTopic ? colonTopic.body
+        : plainBullet ?? "";
       const topic = truncateChars(rawTopic, 48);
       const body = truncateChars(rawBody, 220);
       if (!topic && !body) continue;
