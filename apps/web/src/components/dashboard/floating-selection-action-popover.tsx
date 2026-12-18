@@ -288,7 +288,7 @@ export function FloatingSelectionActionPopover<T>({
           bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomPx}px)`,
           transform: "translateX(-50%)",
         }}
-        className="z-50"
+        className="xmatrix-app z-50 bg-transparent! p-0!"
       >
         <SelectionToolbarPopover
           testId={toolbarTestId}
@@ -312,7 +312,7 @@ export function FloatingSelectionActionPopover<T>({
         top: `${floating.placement.top ?? 0}px`,
         transform: floating.placement.placeBelow ? "translate(-50%, 0)" : "translate(-50%, -100%)",
       }}
-      className="z-40 flex items-center"
+      className="xmatrix-app z-40 flex items-center bg-transparent! p-0!"
     >
       <SelectionToolbarPopover testId={toolbarTestId} primaryAction={primaryAction} />
     </div>,

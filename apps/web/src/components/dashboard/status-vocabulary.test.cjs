@@ -599,3 +599,37 @@ test("inline reference chips and hover previews use flat paper rectangles and bo
     "legacy app-reference-popup-recipe utility must remain removed from liquid-glass.css",
   );
 });
+
+test("portaled selection comment popovers preserve xmatrix-app scope so PaperPopover radius matches inline comment cards", () => {
+  /* Product owner ruling (2026-12-18): the floating text-selection `Comment`
+     popover and real inline comment cards both compose `PaperPopover`
+     (`rounded-lg` -> `var(--radius)`). Portals mounted on `document.body`
+     must carry `xmatrix-app bg-transparent! p-0!` so they resolve
+     `.xmatrix-app`'s `--radius` (`0.45rem`) instead of `body.site-canvas`'s
+     larger `--radius` (`0.85rem`), without painting an opaque `.xmatrix-app`
+     backdrop behind rounded corners. */
+  const floatingFiles = tree.files(/floating-selection-action-popover\.tsx$/);
+  const toolbarFiles = tree.files(/document-selection-toolbar\.tsx$/);
+  assert.equal(floatingFiles.length, 1, "expected floating-selection-action-popover.tsx");
+  assert.equal(toolbarFiles.length, 1, "expected document-selection-toolbar.tsx");
+
+  const floatingSrc = strippedOfComments(tree.read(floatingFiles[0]));
+  const floatingPortals = [...floatingSrc.matchAll(/createPortal\(\s*<div[\s\S]*?className="([^"]+)"/gu)];
+  assert.equal(floatingPortals.length, 2, "expected floating and mobile-dock portals in floating-selection-action-popover.tsx");
+  for (const [, className] of floatingPortals) {
+    const tokens = new Set(className.trim().split(/\s+/u));
+    assert.ok(tokens.has("xmatrix-app"), "selection popover portal must carry .xmatrix-app scope");
+    assert.ok(tokens.has("bg-transparent!"), "selection popover portal must stay transparent");
+    assert.ok(tokens.has("p-0!"), "selection popover portal must clear .xmatrix-app safe-area padding");
+  }
+
+  const toolbarSrc = strippedOfComments(tree.read(toolbarFiles[0]));
+  const toolbarPortals = [...toolbarSrc.matchAll(/createPortal\(\s*<div[\s\S]*?className="([^"]+)"/gu)];
+  assert.equal(toolbarPortals.length, 1, "expected mobile-dock portal in document-selection-toolbar.tsx");
+  for (const [, className] of toolbarPortals) {
+    const tokens = new Set(className.trim().split(/\s+/u));
+    assert.ok(tokens.has("xmatrix-app"), "document selection toolbar portal must carry .xmatrix-app scope");
+    assert.ok(tokens.has("bg-transparent!"), "document selection toolbar portal must stay transparent");
+    assert.ok(tokens.has("p-0!"), "document selection toolbar portal must clear .xmatrix-app safe-area padding");
+  }
+});
