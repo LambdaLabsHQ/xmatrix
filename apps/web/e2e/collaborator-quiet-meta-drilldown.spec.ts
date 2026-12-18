@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { refreshCatalogChannel } from "./channel-catalog-refresh";
 import {
   E2E_CHANNEL,
   E2E_MOBILE_CONTEXT,
@@ -9,7 +10,7 @@ import {
   openChannelDetails,
 } from "./workspace-fixtures";
 
-function buildQuietMetaChannel() {
+function buildQuietMetaChannel(active = true) {
   return {
     ...E2E_CHANNEL,
     messageCount: 1,
@@ -59,6 +60,7 @@ function buildQuietMetaChannel() {
             machineId: "machine-beta",
             repository: "LambdaLabsHQ/xmatrix",
             model: "gpt-5.4",
+            goal: { active, status: active ? "active" : "paused", objective: "Verify the release" },
             effort: "high",
             statusChips: [
               { id: "model", label: "Model", value: "GPT-5.4" },
@@ -112,6 +114,20 @@ async function expectAvatarCentered(row: Locator, name: string) {
   expect(Math.abs(face - label), `Avatar alignment for ${name}`).toBeLessThanOrEqual(0.5);
 }
 
+async function expectGoalFirst(row: Locator) {
+  const meta = row.locator("[data-rail-agent-quiet-meta]");
+  const badge = meta.locator(".app-goal-status-badge");
+  await expect(badge).toHaveText("Goal: active");
+  await expect(badge).toBeInViewport({ ratio: 1 });
+  await expect(meta.locator(".app-goal-status-badge-shell")).toHaveAttribute("aria-label", /Verify the release/);
+  const alert = meta.locator("[data-rail-agent-exception-chip]");
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  const others = meta.locator("[data-quiet-meta]:visible, [data-rail-agent-exception-chip]");
+  const goalRight = await badge.evaluate((el) => el.getBoundingClientRect().right);
+  const firstOther = await others.evaluateAll((items) => Math.min(...items.map((el) => el.getBoundingClientRect().left)));
+  expect(firstOther).toBeGreaterThanOrEqual(goalRight);
+}
+
 async function openQuietMetaChannel(page: Parameters<typeof installWorkspaceStubs>[0]) {
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
@@ -152,6 +168,7 @@ test.describe("desktop 1440px collaborator quiet metadata and in-place inline ex
 
     // Strained agent promotes ctx 86% inline as a paper tag with yellow background UsageMeterFill.
     const strainedMeta = strainedRow.locator('[data-rail-agent-quiet-meta="instance-codex-2"]');
+    await expectGoalFirst(strainedRow);
     const exceptionChip = strainedMeta.locator('[data-rail-agent-exception-chip="ctx"]');
     await expect(exceptionChip).toBeVisible();
     await expect(exceptionChip).toContainText("ctx 86%");
@@ -190,6 +207,7 @@ test.describe("desktop 1440px collaborator quiet metadata and in-place inline ex
     await expect(strainedTrigger).toHaveAttribute("aria-expanded", "true");
     const strainedDetails = strainedRow.locator('[data-rail-agent-details="instance-codex-2"]');
     await expect(strainedDetails).toBeVisible();
+    await expect(strainedRow.locator(".app-goal-status-badge")).toHaveText("Goal: active");
     await expect(healthyRow).toBeVisible();
 
     // Clicking `...` again on the expanded row collapses it cleanly back to resting height.
@@ -197,6 +215,11 @@ test.describe("desktop 1440px collaborator quiet metadata and in-place inline ex
     await expect(strainedDetails).toHaveCount(0);
     await expect(strainedTrigger).toHaveAttribute("aria-expanded", "false");
     expect((await strainedRow.boundingBox())?.height ?? 999).toBeLessThanOrEqual(56);
+
+    await refreshCatalogChannel(page, "goal-paused", { ...buildQuietMetaChannel(false), name: "paused" });
+    await expect(strainedRow.locator(".app-goal-status-badge")).toHaveCount(0);
+    await refreshCatalogChannel(page, "goal-active", { ...buildQuietMetaChannel(), name: "resumed" });
+    await expectGoalFirst(strainedRow);
   });
 });
 
@@ -209,6 +232,7 @@ test.describe("mobile 390px collaborator quiet metadata and in-place inline expa
     const strainedRow = drawer.locator('[data-rail-agent="instance-codex-2"]');
     await expect(healthyRow.locator('[data-quiet-meta="model"]')).toHaveText("Claude Opus 5.5");
     await expect(drawer.locator('[data-rail-agent-exception-chip="ctx"]')).toContainText("ctx 86%");
+    await expectGoalFirst(strainedRow);
     await page.screenshot({ path: test.info().outputPath("mobile-collaborators-resting.png") });
 
     const healthyTrigger = healthyRow.locator('[data-rail-agent-details-trigger="instance-agy-1"]');
