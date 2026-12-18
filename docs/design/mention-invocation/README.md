@@ -11,8 +11,12 @@ recorded parameters and startup progress. Entering the text for editing,
 copying it or removing the declaration still uses the original Markdown span.
 Explicit historical lifecycle commands keep their own chips.
 
-The Agent name and written/inferred parameters inherit the surrounding text's
-font, size and weight. The trailing status label uses the same font family at a
+The Agent name and written/inferred parameters use the app's self-hosted
+monospace font (`--font-mono`, Cascadia Code) at `0.86em` with `-0.01em`
+tracking — matching inline code's scale — using weight `600` for the address
+and option values and weight `500` for muted `key:` prefixes so they hold crisp
+weight inside solid paper highlights (and in the draft editor while typing).
+The trailing status label stays in the surrounding prose font family at a
 compact scale (`0.82em`, weight `500`; active/failed stage `650`, pending
 `Starting` `600`) so it reads clearly beside the address.
 
