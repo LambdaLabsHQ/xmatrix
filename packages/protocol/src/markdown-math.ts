@@ -111,24 +111,16 @@ function tokenizeNonLazyContinuation(
   ok: State,
   nok: State,
 ): State {
-  const self = this;
-  return start;
-
-  function start(code: Code): State | undefined {
+  const ctx = this as unknown as { parser: { lazy: Record<number, boolean> }; now(): { line: number } };
+  const lineStart: State = (code) => (ctx.parser.lazy[ctx.now().line] ? nok(code) : ok(code));
+  const start: State = (code) => {
     if (code === null) return nok(code);
     effects.enter("lineEnding");
     effects.consume(code);
     effects.exit("lineEnding");
     return lineStart;
-  }
-
-  function lineStart(code: Code): State | undefined {
-    return (self as unknown as { parser: { lazy: Record<number, boolean> }; now(): { line: number } }).parser.lazy[
-      (self as unknown as { now(): { line: number } }).now().line
-    ]
-      ? nok(code)
-      : ok(code);
-  }
+  };
+  return start;
 }
 
 const nonLazyContinuation: ConstructLike = {
@@ -178,7 +170,7 @@ function tokenizeMathFlow(
   ok: State,
   nok: State,
 ): State {
-  const self = this;
+  const isInterrupt = Boolean(this.interrupt);
   let singleLineHasNonSpace = false;
   let singleLineBackslashRun = 0;
 
@@ -203,7 +195,7 @@ function tokenizeMathFlow(
   function afterOpenSequence(code: Code): State | undefined {
     if (isLineEnding(code)) {
       effects.exit("mathFlowFence");
-      if (self.interrupt) return nok(code);
+      if (isInterrupt) return nok(code);
       return effects.check(nonLazyContinuation, atMultiLineBreak, failMultiLine)(code);
     }
     if (code === null) {
