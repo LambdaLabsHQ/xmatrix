@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -82,6 +82,8 @@ export interface BlockAuthorGutterProps {
   readonly proofOpen?: boolean;
   /** Toggle handler for expanding/collapsing the block's Proof Term panel. */
   readonly onToggleProof?: () => void;
+  /** Transfers keyboard focus to the newly hydrated gutter trigger and reveals its provenance card. */
+  readonly autoFocus?: boolean;
 }
 
 /**
@@ -106,6 +108,7 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
   proofSummary,
   proofOpen = false,
   onToggleProof,
+  autoFocus = false,
 }: BlockAuthorGutterProps) {
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const [popoverAnchor, setPopoverAnchor] = useState<PopoverAnchor | null>(null);
@@ -125,6 +128,14 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
   const closePopover = useCallback(() => {
     setPopoverAnchor(null);
   }, []);
+
+  useLayoutEffect(() => {
+    if (!autoFocus) return;
+    const el = triggerRef.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    setPopoverAnchor(computePopoverAnchor(el.getBoundingClientRect()));
+  }, [autoFocus]);
 
   if (shownAuthors.length === 0) return null;
 

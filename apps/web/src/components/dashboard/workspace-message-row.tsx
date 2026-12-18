@@ -22,11 +22,14 @@ import {
   useState,
   type ComponentProps,
   type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type TouchEvent as ReactTouchEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   blockFoldOf,
   browserPageOf,
@@ -115,9 +118,11 @@ import {
 import {
   armPointerDownEditIntent,
   captureReadCaretAnchor,
+  clearPointerDownEditIntent,
   resolveClickEditCaretTarget,
   hasNonEmptyDocumentSelection,
   isAppleContextMenuCtrlClick,
+  isCrossDocumentPointerIntent,
   isInlineEditBypassTarget,
 } from "./live-block-dom-helpers";
 import { useBlockEditPrewarmHandlers } from "./use-channel-block-yjs-pool";
@@ -241,8 +246,11 @@ MESSAGE_COLUMN_CLASS_NAME,
 MESSAGE_HEAD_CLASS_NAME,
 MESSAGE_HEADER_TIMESTAMP_CLASS_NAME,
 MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,MESSAGE_META_CLASS_NAME,
-MESSAGE_ROW_CLASS_NAME
+MESSAGE_ROW_CLASS_NAME,
+RICH_MESSAGE_CLASS_NAME,
 } from "./row-frames";
+import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./document-prose-typography";
+import { isFastPlainSingleLineRowBody } from "./fast-resting-prose-row-eligibility";
 import {
 SecretAccessRequestCardView,
 SecretRequestCardView,
@@ -678,88 +686,7 @@ function prepareRowProse(
   };
 }
 
-export const MessageRow = memo(function MessageRow({
-  message,
-  agentLaunches,
-  pageEdits,
-  memoryEmbeds,
-  linkedMemory,
-  agentStops = NO_STOPS,
-  stopReceiptsLoaded = false,
-  invocationRejections,
-  continuationInvocations,
-  messageTargetEvidence,
-  invocationTargets,
-  launchStatusUnavailable,
-  onRetryAgentLaunch,
-  onLaunchAnyway,
-  onRunCommand,
-  onResendRefusedSummon,
-  ownsRefusedSummon,
-  contextOnly = false,
-  initiallyExpanded = false,
-  foldsDiscussionHead = false,
-  inPageMargin = false,
-  compactLayout = false,
-  onWriteAtBlock,
-  onRerunCommand,
-  isWriteTarget = false,
-  isJumpHighlighted = false,
-  waitsOnReader = false,
-  onMarkDone,
-  attachedWorkRow = false,
-  hideAuthorGutter = false,
-  collaborativeSelections,
-  coEditEditorColor,
-  coEditBaselineCache,
-  onQuickCommentBlock,
-  openReductionAnchors,
-  renderInlineCommentSlot,
-  onStartInlineComment,
-  readingFocus,
-  onCursorFlagClick,
-  onJumpToMessage,
-  onHandleApprovalInSidePanel,
-  turnContinued = false,
-  stalledNoticeState,
-  prReviewStates,
-  renderConnectorGroup,
-  blockFoldExpanded,
-  onToggleBlockFold,
-  liveEditActive = false,
-  liveEditFocused = false,
-  liveEditCaret,
-  liveEditInitialBody,
-  liveEditBaselineBody,
-  liveEditSeed = 0,
-  liveEditCrdtConfig,
-  remoteEditDraft,
-  onRequestLiveEdit,
-  onPrewarmLiveEdit,
-  onCancelLiveEdit,
-  onLiveFocusChange,
-  onMergeBlockWithPrevious,
-  onMergeBlockWithNext,
-  onSelectAllFlowDocument,
-  onNavigateAdjacentBlock,
-  currentUserIdentityId,
-  channel,
-  token,
-  mediaStore,
-  isJoined,
-  onReact,
-  onEdit,
-  onRecall,
-  onUnsentAction,
-  onOpenThread,
-  onMentionSender,
-  onRebornSender,
-  reborningSender,
-  onQuestionnaireAnswer,
-  onOpenAgentTrace,
-  onOpenHumanProfile,
-  onOpenInternalAppLink,
-}: {
+type FullMessageRowProps = {
   message: TimelineItem;
   agentLaunches: readonly SerializedAgentLaunch[];
   pageEdits?: readonly PageMessageEdit[];
@@ -841,7 +768,508 @@ export const MessageRow = memo(function MessageRow({
   onSelectAllFlowDocument?: () => boolean;
   onNavigateAdjacentBlock?: (message: TimelineItem, direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
-} & MessageRowProps) {
+} & MessageRowProps;
+
+function canRenderFastRestingProseRow(
+  props: FullMessageRowProps,
+  blockStreamEntry: ReturnType<typeof useBlockStreamEntry>,
+  cursorAssignment: BlockCursorAssignment | undefined,
+): boolean {
+  if (blockStreamEntry !== undefined) return false;
+  if (
+    cursorAssignment?.hasWorkingCursor
+    || cursorAssignment?.primaryWorkingCursor
+    || cursorAssignment?.extraActiveCursors?.length
+    || cursorAssignment?.parkedCursors?.length
+    || cursorAssignment?.readingRecord
+    || cursorAssignment?.blockPresenceRecords.length
+  ) {
+    return false;
+  }
+  if (!props.isJoined || props.inPageMargin || props.contextOnly || props.foldsDiscussionHead) return false;
+  if (props.liveEditActive || props.liveEditFocused || props.remoteEditDraft || props.collaborativeSelections?.length) {
+    return false;
+  }
+  if (props.waitsOnReader || props.isJumpHighlighted || props.openReductionAnchors?.length || props.readingFocus) {
+    return false;
+  }
+  if (props.pageEdits?.length || props.memoryEmbeds?.length || props.linkedMemory) return false;
+  if (
+    props.agentLaunches?.length
+    || props.invocationRejections?.length
+    || props.agentStops?.length
+    || props.continuationInvocations?.length
+    || props.messageTargetEvidence?.executions?.length
+  ) {
+    return false;
+  }
+  const m = props.message;
+  if (!m.messageId || (m.senderKind !== "user" && m.senderKind !== "agent")) return false;
+  if (m.recalledAt || m.writing || m.sendStatus || m.localSave || m.isEvent || m.githubSlip) return false;
+  if (m.provenance === "system_fact" || m.metadata || m.problem || m.linkOrigin) return false;
+  if (m.threadReplyCount || m.threadReplies?.length || m.attachments?.length || m.uploads?.length || m.reactions?.length) {
+    return false;
+  }
+  if (m.attachedWorkTraces?.length || m.attachedConnectorTraces?.length || m.ledgerEvaluationTraces?.length) {
+    return false;
+  }
+  if (m.commandNotices?.length || m.interruptedInstances?.length || m.reusedInstances?.length) return false;
+  if (m.foldedWorkTraces?.length || m.foldedStalledNotices?.length) return false;
+  if (m.ownedConnectorGroups?.length || m.connectorCalls?.length || m.connectorResults?.length) return false;
+  const displayBody = normalizeMessageBodyForDisplay(m.body, m.senderKind);
+  return isFastPlainSingleLineRowBody(displayBody);
+}
+
+const FAST_RESTING_SURFACE_CLASS_NAME = cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME);
+const FLOW_AUTHOR_GUTTER_CLASS_NAME = cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[4px]");
+const FAST_DORMANT_GUTTER_CLASS_NAME = cn(
+  "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
+  "flex-col items-center justify-start gap-1 @[1000px]/doc-surface:items-end",
+  "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
+  FLOW_AUTHOR_GUTTER_CLASS_NAME,
+);
+
+function useRowAuthorGutterData(message: TimelineItem) {
+  const authors = useMemo(() => blockAuthorsOfItems([message]), [message]);
+  const meta = useMemo(
+    () => (message.editedAt ? `Edited ${formatMessageTimestamp(message.editedAt)}` : undefined),
+    [message.editedAt],
+  );
+  return { authors, meta };
+}
+
+type InitialContextMenuReturnFocus = "resting_block" | "author_gutter" | { readonly external: HTMLElement };
+
+function HydratedFastRowGutter({
+  message,
+  autoFocus,
+}: {
+  readonly message: TimelineItem;
+  readonly autoFocus: boolean;
+}) {
+  const gutter = useRowAuthorGutterData(message);
+  return (
+    <BlockAuthorGutter
+      authors={gutter.authors}
+      timestamp={message.sentAt}
+      meta={gutter.meta}
+      autoFocus={autoFocus}
+      className={FLOW_AUTHOR_GUTTER_CLASS_NAME}
+    />
+  );
+}
+
+function FastRestingProseMessageRow({
+  props,
+  onOpenContextMenu,
+  onPromoteToFull,
+}: {
+  readonly props: FullMessageRowProps;
+  readonly onOpenContextMenu: (point: BlockContextMenuPoint, returnFocus: InitialContextMenuReturnFocus) => void;
+  readonly onPromoteToFull: () => void;
+}) {
+  const { message } = props;
+  const messageId = message.messageId!;
+  const draftId = `edit:${props.channel?.id ?? "ch"}:${messageId}`;
+  const displayBody = normalizeMessageBodyForDisplay(message.body, message.senderKind);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pressedInBlockRef = useRef(false);
+  const nonPrimaryPressRef = useRef(false);
+  const touchSwipeStartRef = useRef<{ x: number; y: number; moved: boolean; canceled: boolean } | null>(null);
+  const suppressTouchClickRef = useRef(false);
+  const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
+  const [gutterState, setGutterState] = useState<"dormant" | "hovered" | "focused">("dormant");
+  const reportReadingCursor = useReportHumanWorkingCursor();
+
+  const promoteEdit = (caret: LiveBlockCaretTarget) => {
+    void preloadLiveBlockEditor();
+    if (props.onRequestLiveEdit) {
+      flushSync(() => {
+        props.onRequestLiveEdit!(messageId, caret);
+      });
+      return;
+    }
+    onPromoteToFull();
+  };
+
+  const allowRowContextMenu = (target: EventTarget | null): boolean => {
+    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
+    if (!hasHover) return false;
+    if (target instanceof Element && target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']")) {
+      return false;
+    }
+    return window.getSelection()?.isCollapsed !== false;
+  };
+
+  return (
+    <div
+      onMouseEnter={!props.compactLayout && !props.hideAuthorGutter && gutterState === "dormant" ? () => setGutterState("hovered") : undefined}
+      onClick={() => reportReadingCursor({ blockId: messageId, verb: "reading" })}
+      onMouseDown={(event) => {
+        if (event.button !== 2 && !(event.button === 0 && isAppleContextMenuCtrlClick(event))) return;
+        if (allowRowContextMenu(event.target)) event.preventDefault();
+      }}
+      onContextMenu={(event) => {
+        if (!allowRowContextMenu(event.target)) return;
+        event.preventDefault();
+        void preloadLiveBlockEditor();
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const targetEl = event.target instanceof Element ? event.target : null;
+        const onGutter =
+          Boolean(targetEl?.closest("[data-testid='block-author-gutter']"))
+          || Boolean(active && event.currentTarget.contains(active) && active.dataset.testid === "block-author-gutter");
+        const returnFocus: InitialContextMenuReturnFocus = onGutter
+          ? "author_gutter"
+          : targetEl?.closest("[data-live-block-resting='true']") || !active || active === document.body || event.currentTarget.contains(active)
+            ? "resting_block"
+            : { external: active };
+        const rect = event.currentTarget.getBoundingClientRect();
+        const point = event.clientX === 0 && event.clientY === 0
+          ? { x: rect.left + 20, y: rect.top + 8 }
+          : { x: event.clientX, y: event.clientY };
+        onOpenContextMenu(point, returnFocus);
+      }}
+      data-continuation={message.continuation ? "true" : undefined}
+      className={cn(
+        props.compactLayout ? "app-message-row group/row relative block px-5" : MESSAGE_ROW_CLASS_NAME,
+        DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
+        props.isWriteTarget && "bg-foreground/[0.035]",
+      )}
+    >
+      <div data-message-row-content="true" className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
+        <div className="relative">
+          {!props.compactLayout && !props.hideAuthorGutter && Boolean(message.author) && (
+            gutterState !== "dormant" ? (
+              <HydratedFastRowGutter message={message} autoFocus={gutterState === "focused"} />
+            ) : (
+              <div
+                data-testid="block-author-gutter"
+                data-gutter-revealed="hover"
+                data-gutter-authors={message.editedBy ? "2" : "1"}
+                tabIndex={0}
+                role="group"
+                aria-label={message.author}
+                onFocus={() => setGutterState("focused")}
+                className={FAST_DORMANT_GUTTER_CLASS_NAME}
+              />
+            )
+          )}
+          <div
+            className="relative"
+            data-coeditable-block="true"
+            style={swipeState ? { transform: `translateX(${swipeState.offsetPx}px)`, transition: "none" } : undefined}
+            onTouchStart={(event: ReactTouchEvent<HTMLDivElement>) => {
+              if (event.touches.length !== 1) {
+                touchSwipeStartRef.current = null;
+                return;
+              }
+              const touch = event.touches[0]!;
+              touchSwipeStartRef.current = { x: touch.clientX, y: touch.clientY, moved: false, canceled: false };
+              suppressTouchClickRef.current = false;
+            }}
+            onTouchMove={(event: ReactTouchEvent<HTMLDivElement>) => {
+              const start = touchSwipeStartRef.current;
+              if (!start || event.touches.length !== 1) return;
+              const touch = event.touches[0]!;
+              const dx = touch.clientX - start.x;
+              const dy = touch.clientY - start.y;
+              if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                start.moved = true;
+                pressedInBlockRef.current = false;
+              }
+              if (!props.onQuickCommentBlock || start.canceled) return;
+              const result = evaluateSwipeCommentGesture(dx, dy);
+              if (!result.active) {
+                if (Math.abs(dy) > 14) start.canceled = true;
+                setSwipeState((prev) => (prev ? null : prev));
+                return;
+              }
+              setSwipeState({ offsetPx: result.offsetPx, triggered: result.triggered });
+            }}
+            onTouchEnd={() => {
+              const start = touchSwipeStartRef.current;
+              const shouldTriggerComment = Boolean(swipeState?.triggered && props.onQuickCommentBlock);
+              touchSwipeStartRef.current = null;
+              if (swipeState) setSwipeState(null);
+              if (start?.moved || shouldTriggerComment) {
+                suppressTouchClickRef.current = true;
+                pressedInBlockRef.current = false;
+              }
+              if (shouldTriggerComment) {
+                props.onQuickCommentBlock!(message);
+              }
+            }}
+            onTouchCancel={() => {
+              touchSwipeStartRef.current = null;
+              pressedInBlockRef.current = false;
+              if (swipeState) setSwipeState(null);
+            }}
+            {...{ [MESSAGE_BODY_ATTRIBUTE]: messageId }}
+          >
+            {swipeState && (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute -left-8 top-1 inline-flex size-6 items-center justify-center rounded-full border text-xs transition-colors",
+                  swipeState.triggered
+                    ? "border-[var(--m-ink-attention,var(--accent))] bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_16%,transparent)] text-[var(--m-ink-attention,var(--accent))]"
+                    : "border-border bg-background/90 text-muted-foreground",
+                )}
+              >
+                <MessageSquare className="size-3.5" />
+              </span>
+            )}
+            <div className="relative" data-testid="live-block-editor-shell">
+              <div className="relative">
+                <div
+                  ref={rootRef}
+                  role="textbox"
+                  aria-multiline="true"
+                  tabIndex={0}
+                  data-live-block-editor="edit"
+                  data-live-block-id={messageId}
+                  data-live-block-resting="true"
+                  className={FAST_RESTING_SURFACE_CLASS_NAME}
+                  onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
+                    if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) {
+                      nonPrimaryPressRef.current = true;
+                      pressedInBlockRef.current = false;
+                      return;
+                    }
+                    suppressTouchClickRef.current = false;
+                    nonPrimaryPressRef.current = false;
+                    pressedInBlockRef.current = true;
+                    void preloadLiveBlockEditor();
+                    armPointerDownEditIntent(
+                      { targetKey: draftId, anchor: null, clientX: event.clientX, clientY: event.clientY },
+                      event.currentTarget.ownerDocument,
+                    );
+                  }}
+                  onPointerUp={() => { nonPrimaryPressRef.current = false; }}
+                  onPointerCancel={() => {
+                    nonPrimaryPressRef.current = false;
+                    pressedInBlockRef.current = false;
+                  }}
+                  onMouseDown={(event: ReactMouseEvent<HTMLDivElement>) => {
+                    if (event.button === 0 && isCrossDocumentPointerIntent(draftId, event.currentTarget.ownerDocument)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }
+                  }}
+                  onMouseUp={(event: ReactMouseEvent<HTMLDivElement>) => {
+                    if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
+                    const wasPressed = pressedInBlockRef.current;
+                    pressedInBlockRef.current = false;
+                    if (suppressTouchClickRef.current) return;
+                    const root = rootRef.current;
+                    if (!root || isCrossDocumentPointerIntent(draftId, root.ownerDocument)) return;
+                    const sel = root.ownerDocument.defaultView?.getSelection?.();
+                    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+                      if (!sel.anchorNode || !sel.focusNode || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) {
+                        return;
+                      }
+                      const range = sel.getRangeAt(0);
+                      const probe = root.ownerDocument.createRange();
+                      probe.selectNodeContents(root);
+                      probe.setEnd(range.startContainer, range.startOffset);
+                      const start = probe.toString().length;
+                      probe.setEnd(range.endContainer, range.endOffset);
+                      const end = probe.toString().length;
+                      if (end > start) {
+                        promoteEdit({ kind: "range", start, end });
+                        return;
+                      }
+                    }
+                    if (wasPressed) promoteEdit({ kind: "coords", left: event.clientX, top: event.clientY });
+                  }}
+                  onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
+                    const root = rootRef.current;
+                    if (!root || event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
+                    if (suppressTouchClickRef.current) {
+                      suppressTouchClickRef.current = false;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      clearPointerDownEditIntent(root.ownerDocument);
+                      return;
+                    }
+                    if (isCrossDocumentPointerIntent(draftId, root.ownerDocument)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      clearPointerDownEditIntent(root.ownerDocument);
+                      return;
+                    }
+                    const sel = root.ownerDocument.defaultView?.getSelection?.();
+                    if (sel && !sel.isCollapsed) {
+                      if (!sel.anchorNode || !sel.focusNode || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) {
+                        return;
+                      }
+                    }
+                    const resolution = resolveClickEditCaretTarget(
+                      draftId,
+                      root,
+                      displayBody,
+                      event.clientX,
+                      event.clientY,
+                    );
+                    if (resolution.action === "abort") return;
+                    promoteEdit({ kind: "coords", left: event.clientX, top: event.clientY });
+                  }}
+                  onFocus={(event: ReactFocusEvent<HTMLDivElement>) => {
+                    if (event.target !== rootRef.current) return;
+                    if (rootRef.current.dataset.liveBlockFocusReturn === "true") {
+                      delete rootRef.current.dataset.liveBlockFocusReturn;
+                      return;
+                    }
+                    if (nonPrimaryPressRef.current) {
+                      nonPrimaryPressRef.current = false;
+                      return;
+                    }
+                    if (pressedInBlockRef.current) return;
+                    promoteEdit({ kind: "end" });
+                  }}
+                  onBlur={() => { nonPrimaryPressRef.current = false; }}
+                  onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+                    if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
+                      promoteEdit({ kind: "end" });
+                    }
+                  }}
+                >
+                  <p>{displayBody}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const MessageRow = memo(function MessageRow(props: FullMessageRowProps) {
+  const [promotedState, setPromotedState] = useState<{
+    readonly id: string;
+    readonly menuPoint: BlockContextMenuPoint | null;
+    readonly returnFocus: InitialContextMenuReturnFocus | null;
+  } | null>(null);
+  const blockStreamEntry = useBlockStreamEntry(props.message.messageId);
+  const cursorAssignment = use(RowCursorContext);
+  if (
+    promotedState?.id !== props.message.id
+    && canRenderFastRestingProseRow(props, blockStreamEntry, cursorAssignment)
+  ) {
+    return (
+      <FastRestingProseMessageRow
+        props={props}
+        onOpenContextMenu={(point, returnFocus) => {
+          flushSync(() => {
+            setPromotedState({ id: props.message.id, menuPoint: point, returnFocus });
+          });
+        }}
+        onPromoteToFull={() => {
+          flushSync(() => {
+            setPromotedState({ id: props.message.id, menuPoint: null, returnFocus: null });
+          });
+        }}
+      />
+    );
+  }
+  const activePromotion = promotedState?.id === props.message.id ? promotedState : null;
+  return (
+    <FullMessageRow
+      {...props}
+      initialContextMenu={activePromotion?.menuPoint ?? null}
+      initialContextMenuReturnFocus={activePromotion?.returnFocus ?? null}
+    />
+  );
+});
+
+function FullMessageRow({
+  initialContextMenu = null,
+  initialContextMenuReturnFocus = null,
+  message,
+  agentLaunches,
+  pageEdits,
+  memoryEmbeds,
+  linkedMemory,
+  agentStops = NO_STOPS,
+  stopReceiptsLoaded = false,
+  invocationRejections,
+  continuationInvocations,
+  messageTargetEvidence,
+  invocationTargets,
+  launchStatusUnavailable,
+  onRetryAgentLaunch,
+  onLaunchAnyway,
+  onRunCommand,
+  onResendRefusedSummon,
+  ownsRefusedSummon,
+  contextOnly = false,
+  initiallyExpanded = false,
+  foldsDiscussionHead = false,
+  inPageMargin = false,
+  compactLayout = false,
+  onWriteAtBlock,
+  onRerunCommand,
+  isWriteTarget = false,
+  isJumpHighlighted = false,
+  waitsOnReader = false,
+  onMarkDone,
+  attachedWorkRow = false,
+  hideAuthorGutter = false,
+  collaborativeSelections,
+  coEditEditorColor,
+  coEditBaselineCache,
+  onQuickCommentBlock,
+  openReductionAnchors,
+  renderInlineCommentSlot,
+  onStartInlineComment,
+  readingFocus,
+  onCursorFlagClick,
+  onJumpToMessage,
+  onHandleApprovalInSidePanel,
+  turnContinued = false,
+  stalledNoticeState,
+  prReviewStates,
+  renderConnectorGroup,
+  blockFoldExpanded,
+  onToggleBlockFold,
+  liveEditActive = false,
+  liveEditFocused = false,
+  liveEditCaret,
+  liveEditInitialBody,
+  liveEditBaselineBody,
+  liveEditSeed = 0,
+  liveEditCrdtConfig,
+  remoteEditDraft,
+  onRequestLiveEdit,
+  onPrewarmLiveEdit,
+  onCancelLiveEdit,
+  onLiveFocusChange,
+  onMergeBlockWithPrevious,
+  onMergeBlockWithNext,
+  onSelectAllFlowDocument,
+  onNavigateAdjacentBlock,
+  currentUserIdentityId,
+  channel,
+  token,
+  mediaStore,
+  isJoined,
+  onReact,
+  onEdit,
+  onRecall,
+  onUnsentAction,
+  onOpenThread,
+  onMentionSender,
+  onRebornSender,
+  reborningSender,
+  onQuestionnaireAnswer,
+  onOpenAgentTrace,
+  onOpenHumanProfile,
+  onOpenInternalAppLink,
+}: FullMessageRowProps & {
+  readonly initialContextMenu?: BlockContextMenuPoint | null;
+  readonly initialContextMenuReturnFocus?: InitialContextMenuReturnFocus | null;
+}) {
   const rowScopeRef = useMountScope("visit", "message-row");
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
 
@@ -858,11 +1286,26 @@ export const MessageRow = memo(function MessageRow({
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(null);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
+  const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(initialContextMenu);
   const contextMenuReturnFocusRef = useRef<HTMLElement | null>(null);
+  const initialMenuReturnFocusRef = useRef<InitialContextMenuReturnFocus | null>(
+    initialContextMenu ? (initialContextMenuReturnFocus ?? "resting_block") : null,
+  );
   const closeContextMenu = useCallback((reason?: "escape") => {
-    const returnTarget = contextMenuReturnFocusRef.current;
+    const explicitTarget = contextMenuReturnFocusRef.current;
+    const initialFallback = initialMenuReturnFocusRef.current;
     contextMenuReturnFocusRef.current = null;
+    initialMenuReturnFocusRef.current = null;
+    const returnTarget =
+      (explicitTarget?.isConnected ? explicitTarget : null)
+      ?? (initialFallback === "author_gutter"
+        ? actionsRef.current?.querySelector<HTMLElement>("[data-testid='block-author-gutter']") ?? null
+        : initialFallback === "resting_block"
+          ? actionsRef.current?.querySelector<HTMLElement>("[data-live-block-resting='true']") ?? null
+          : initialFallback && "external" in initialFallback
+            ? (actionsRef.current?.querySelector<HTMLElement>("[data-live-block-resting='true']") ?? initialFallback.external)
+            : null);
     setContextMenu(null);
     if (reason === "escape" && returnTarget?.isConnected) {
       if (returnTarget.dataset.liveBlockResting === "true") {
@@ -895,7 +1338,6 @@ export const MessageRow = memo(function MessageRow({
   });
 
   const attachmentMediaMountedRef = useRef(true);
-  const actionsRef = useRef<HTMLDivElement | null>(null);
   const attachmentGridRef = useRef<HTMLDivElement | null>(null);
   const messageAvatarRef = useRef<HTMLDivElement | null>(null);
   const rebornToolbarRef = useRef<HTMLDivElement | null>(null);
@@ -2296,11 +2738,7 @@ export const MessageRow = memo(function MessageRow({
     && (foldsDiscussionHead || !hasAttributedQuoteForHref(displayBody, browserPage.href)),
   );
   const underWords = (message.attachments ?? []).filter((_a, i) => !mediaProse?.picturedPlaces.has(i + 1));
-  const gutterAuthors = useMemo(() => blockAuthorsOfItems([message]), [message]);
-  const gutterMeta = useMemo(
-    () => (message.editedAt ? `Edited ${formatMessageTimestamp(message.editedAt)}` : undefined),
-    [message.editedAt],
-  );
+  const { authors: gutterAuthors, meta: gutterMeta } = useRowAuthorGutterData(message);
 
   const onAuthorClick = writing
     ? () => setLiveIdentityOpen((open) => !open)
@@ -2766,4 +3204,4 @@ export const MessageRow = memo(function MessageRow({
       {openAttachment ? attachmentLightbox(openAttachment) : downloadError}
     </div>
   );
-});
+}

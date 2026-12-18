@@ -266,22 +266,33 @@ export function filterOperationalMentions<T extends { start: number; end?: numbe
   });
 }
 
+const CONDITION_HANDOFF_SCANNER = new RegExp(
+  `[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d{0,15}:handoff:[@＠](?:${INTERACTION_CONDITION_FIELDS_SOURCE}):)`,
+  "giu",
+);
+const OPERATIONAL_INSTANCE_SCANNERS = [
+  createInstanceMentionScanner(),
+  rebornInstanceMentionScanner(),
+  handoffInstanceMentionScanner(),
+  existingInstanceMentionScanner(),
+] as const;
+
 export function hasOperationalAgentInvocation(body: string): boolean {
-  const conditionHandoff = new RegExp(
-    `[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d{0,15}:handoff:[@＠](?:${INTERACTION_CONDITION_FIELDS_SOURCE}):)`,
-    "giu",
-  );
-  const conditionMatches: Array<{ start: number; end?: number }> = [...body.matchAll(conditionHandoff)]
-    .map(match => ({ start: match.index! }))
-    .filter(match => isMentionOpenBoundary(body, match.start));
-  const candidates = [
-    ...[createInstanceMentionScanner(), rebornInstanceMentionScanner(), handoffInstanceMentionScanner(), existingInstanceMentionScanner()]
-      .flatMap(scanner => [...body.matchAll(scanner)].map(match => {
-        const start = match.index! + match[0].length - match[1]!.length - 1;
-        return { start, end: start + match[1]!.length + 1 };
-      })),
-    ...conditionMatches,
-  ];
+  if (!body || (!body.includes("@") && !body.includes("\uff20")) || !body.includes(":")) return false;
+  const conditionMatches: Array<{ start: number; end?: number }> = [];
+  for (const match of body.matchAll(CONDITION_HANDOFF_SCANNER)) {
+    const start = match.index!;
+    if (isMentionOpenBoundary(body, start)) conditionMatches.push({ start });
+  }
+  const candidates: Array<{ start: number; end?: number }> = [];
+  for (const scanner of OPERATIONAL_INSTANCE_SCANNERS) {
+    for (const match of body.matchAll(scanner)) {
+      const start = match.index! + match[0].length - match[1]!.length - 1;
+      candidates.push({ start, end: start + match[1]!.length + 1 });
+    }
+  }
+  if (conditionMatches.length > 0) candidates.push(...conditionMatches);
+  if (candidates.length === 0) return false;
   return filterOperationalMentions(body, candidates).length > 0;
 }
 

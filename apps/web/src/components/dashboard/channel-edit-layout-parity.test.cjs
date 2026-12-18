@@ -277,7 +277,8 @@ function extractCssModel() {
     for (const tok of raw.split(/\s+/).filter(Boolean)) sharedProseTokens.push(tok);
   }
 
-  const liveTypoMatch = /const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn\(([\s\S]*?)\n\);/.exec(liveEditorSrc);
+  const liveTypoRe = /const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn\(([\s\S]*?)\n\);/;
+  const liveTypoMatch = liveTypoRe.exec(liveEditorSrc) ?? liveTypoRe.exec(proseTypographySrc);
   assert.ok(liveTypoMatch, "LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS must exist");
   const liveTokens = [...sharedProseTokens];
   for (const m of liveTypoMatch[1].matchAll(/"([^"]+)"/g)) {
