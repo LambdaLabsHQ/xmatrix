@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Production channel loading and startup latency baseline check, reading
-// Cloudflare Analytics Engine (`xmatrix_diagnostics` startup_timing and
-// `xmatrix_relay_authority_observability` DB session telemetry).
+// Production channel loading, in-app switch, and SQL wire-byte baseline check,
+// reading Cloudflare Analytics Engine (`xmatrix_diagnostics` startup_timing /
+// channel_switch_timing and `xmatrix_relay_authority_observability` DB session
+// + query byte telemetry).
 //
 //   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... \
 //     node scripts/channel-loading-budget-report.mjs [--hours 24]
@@ -14,7 +15,7 @@ import { pathToFileURL } from "node:url";
 export const STARTUP_DATASET = "xmatrix_diagnostics";
 export const AUTHORITY_DATASET = "xmatrix_relay_authority_observability";
 
-/** Hard production budgets for startup & hot channel-loading operations. */
+/** Hard production budgets for startup, in-app switching, and hot DB operations. */
 export const LOADING_PERFORMANCE_BUDGETS = {
   /** Minimum samples before enforcing a percentile/rate budget (avoids noise on quiet days). */
   minSamples: 5,
@@ -31,6 +32,9 @@ export const LOADING_PERFORMANCE_BUDGETS = {
   coldVisibleP95Ms: 6_000,
   /** Maximum fraction of startups that reached `messages` without recording `visible`. */
   maxMissingVisibleShare: 0.15,
+  /** In-app Channel switch (`channel_switch_timing`) p95 visible-frame budgets in ms. */
+  switchHitVisibleP95Ms: 100,
+  switchPreloadVisibleP95Ms: 450,
   /** Hot channel-loading PostgreSQL operations: max avg ms & max share of sessions >= 1 s. */
   operations: {
     "message.batch-tails": { maxAvgMs: 500, maxOver1sShare: 0.10 },
@@ -38,11 +42,19 @@ export const LOADING_PERFORMANCE_BUDGETS = {
     "channel-catalog.page": { maxAvgMs: 300, maxOver1sShare: 0.10 },
     "page.open_bundle_edits_and_pages": { maxAvgMs: 250, maxOver1sShare: 0.08 },
   },
+  /** SQL query wire-byte budgets (`double5` in `blob1 = 'query'`) to catch multi-MB payload leaks. */
+  queryBytes: {
+    "message.batch-tails": { maxAvgBytes: 1_048_576, maxP95Bytes: 1_835_008 },
+    "message.history": { maxAvgBytes: 524_288, maxP95Bytes: 2_097_152 },
+  },
 };
 
 export function loadingBudgetQueries(hours) {
   const since = `timestamp > NOW() - INTERVAL '${hours}' HOUR`;
   const opList = Object.keys(LOADING_PERFORMANCE_BUDGETS.operations)
+    .map((op) => `'${op}'`)
+    .join(",");
+  const byteOpList = Object.keys(LOADING_PERFORMANCE_BUDGETS.queryBytes)
     .map((op) => `'${op}'`)
     .join(",");
   return {
@@ -67,6 +79,17 @@ export function loadingBudgetQueries(hours) {
       FROM ${STARTUP_DATASET}
       WHERE blob1 = 'startup' AND blob3 = 'startup_timing' AND ${since}
       GROUP BY cache FORMAT JSON`,
+    switches: `SELECT blob4 AS cache,
+      count() AS samples,
+      quantileExactWeighted(0.5)(double3, if(double3 >= 0, _sample_interval, 0)) AS visible_p50,
+      quantileExactWeighted(0.95)(double3, if(double3 >= 0, _sample_interval, 0)) AS visible_p95,
+      quantileExactWeighted(0.5)(double4, if(double4 >= 0, _sample_interval, 0)) AS messages_p50,
+      quantileExactWeighted(0.95)(double4, if(double4 >= 0, _sample_interval, 0)) AS messages_p95,
+      sum(if(double3 >= 0, _sample_interval, 0)) AS with_visible,
+      sum(if(double4 >= 0, _sample_interval, 0)) AS with_messages
+      FROM ${STARTUP_DATASET}
+      WHERE blob1 = 'channel' AND blob3 = 'channel_switch_timing' AND ${since}
+      GROUP BY cache FORMAT JSON`,
     operations: `SELECT blob11 AS operation,
       sum(double4) AS sessions,
       sum(double1 * double4) / sum(double4) AS avg_ms,
@@ -75,6 +98,14 @@ export function loadingBudgetQueries(hours) {
       FROM ${AUTHORITY_DATASET}
       WHERE blob1 = 'session' AND blob11 IN (${opList}) AND ${since}
       GROUP BY operation ORDER BY avg_ms DESC FORMAT JSON`,
+    queryBytes: `SELECT blob11 AS operation,
+      sum(double4) AS queries,
+      sum(double5 * double4) / sum(double4) AS avg_bytes,
+      quantileExactWeighted(0.95)(double5, _sample_interval) AS p95_bytes,
+      max(double5) AS max_bytes
+      FROM ${AUTHORITY_DATASET}
+      WHERE blob1 = 'query' AND blob11 IN (${byteOpList}) AND ${since}
+      GROUP BY operation ORDER BY max_bytes DESC FORMAT JSON`,
   };
 }
 
@@ -92,9 +123,13 @@ function stageMetric(row, metricKey, countKey) {
   return value !== null && value >= 0 ? value : null;
 }
 
-/** Evaluates startup & hot-operation measurements against `LOADING_PERFORMANCE_BUDGETS`. */
-export function assessLoadingReport({ startup, operations }, budgets = LOADING_PERFORMANCE_BUDGETS) {
+/** Evaluates startup, switch, session-latency, and SQL byte measurements against `LOADING_PERFORMANCE_BUDGETS`. */
+export function assessLoadingReport(
+  { startup, switches = [], operations, queryBytes = [] },
+  budgets = LOADING_PERFORMANCE_BUDGETS,
+) {
   const failures = [];
+  const insufficientSamples = [];
   const startupByCache = new Map(startup.map((row) => [String(row.cache ?? ""), row]));
   for (const [cache, thresholds] of [
     ["warm", {
@@ -108,7 +143,12 @@ export function assessLoadingReport({ startup, operations }, budgets = LOADING_P
   ]) {
     const row = startupByCache.get(cache);
     const samples = finiteNumber(row?.samples) ?? 0;
-    if (!row || samples < budgets.minSamples) continue;
+    if (!row || samples < budgets.minSamples) {
+      if (samples > 0) {
+        insufficientSamples.push(`${cache} startup has ${samples.toFixed(0)} sample(s) (< minSamples ${budgets.minSamples})`);
+      }
+      continue;
+    }
     const listP95 = stageMetric(row, "list_p95", "with_list");
     const messagesP95 = stageMetric(row, "messages_p95", "with_messages");
     const visibleP95 = stageMetric(row, "visible_p95", "with_visible");
@@ -140,12 +180,38 @@ export function assessLoadingReport({ startup, operations }, budgets = LOADING_P
       }
     }
   }
+
+  const switchByCache = new Map(switches.map((row) => [String(row.cache ?? ""), row]));
+  for (const [cache, maxVisibleP95] of [
+    ["hit", budgets.switchHitVisibleP95Ms],
+    ["preload", budgets.switchPreloadVisibleP95Ms],
+  ]) {
+    if (maxVisibleP95 === undefined) continue;
+    const row = switchByCache.get(cache);
+    const samples = finiteNumber(row?.samples) ?? 0;
+    if (!row || samples < budgets.minSamples) {
+      if (samples > 0) {
+        insufficientSamples.push(`channel_switch_timing(${cache}) has ${samples.toFixed(0)} sample(s) (< minSamples ${budgets.minSamples})`);
+      }
+      continue;
+    }
+    const visibleP95 = stageMetric(row, "visible_p95", "with_visible");
+    if (visibleP95 !== null && visibleP95 > maxVisibleP95) {
+      failures.push(`channel switch (${cache}) visible p95 is ${visibleP95.toFixed(0)} ms (budget ${maxVisibleP95} ms, n=${samples})`);
+    }
+  }
+
   for (const row of operations) {
     const op = String(row.operation ?? "");
     const rule = budgets.operations[op];
     if (!rule) continue;
     const sessions = finiteNumber(row.sessions) ?? 0;
-    if (sessions < budgets.minSamples) continue;
+    if (sessions < budgets.minSamples) {
+      if (sessions > 0) {
+        insufficientSamples.push(`${op} session count is ${sessions.toFixed(0)} (< minSamples ${budgets.minSamples})`);
+      }
+      continue;
+    }
     const avgMs = finiteNumber(row.avg_ms) ?? 0;
     const over1s = finiteNumber(row.over_1s) ?? 0;
     const over1sShare = sessions > 0 ? over1s / sessions : 0;
@@ -158,7 +224,33 @@ export function assessLoadingReport({ startup, operations }, budgets = LOADING_P
       );
     }
   }
-  return { startup, operations, failures };
+
+  for (const row of queryBytes) {
+    const op = String(row.operation ?? "");
+    const rule = budgets.queryBytes?.[op];
+    if (!rule) continue;
+    const count = finiteNumber(row.queries) ?? 0;
+    if (count < budgets.minSamples) {
+      if (count > 0) {
+        insufficientSamples.push(`${op} query-bytes count is ${count.toFixed(0)} (< minSamples ${budgets.minSamples})`);
+      }
+      continue;
+    }
+    const avgBytes = finiteNumber(row.avg_bytes) ?? 0;
+    const p95Bytes = finiteNumber(row.p95_bytes) ?? 0;
+    if (rule.maxAvgBytes !== undefined && avgBytes > rule.maxAvgBytes) {
+      failures.push(
+        `${op} avg wire bytes is ${(avgBytes / 1024).toFixed(0)} KiB (budget ${(rule.maxAvgBytes / 1024).toFixed(0)} KiB, n=${count.toFixed(0)})`,
+      );
+    }
+    if (rule.maxP95Bytes !== undefined && p95Bytes > rule.maxP95Bytes) {
+      failures.push(
+        `${op} p95 wire bytes is ${(p95Bytes / 1024).toFixed(0)} KiB (budget ${(rule.maxP95Bytes / 1024).toFixed(0)} KiB, n=${count.toFixed(0)})`,
+      );
+    }
+  }
+
+  return { startup, switches, operations, queryBytes, failures, insufficientSamples };
 }
 
 async function analyticsSql(account, token, sql, fetchImpl) {
@@ -179,19 +271,21 @@ async function analyticsSql(account, token, sql, fetchImpl) {
 
 export async function loadingBudgetReport({ account, token, hours = 24 }, fetchImpl = fetch) {
   const queries = loadingBudgetQueries(hours);
-  const [startup, operations] = await Promise.all([
+  const [startup, switches, operations, queryBytes] = await Promise.all([
     analyticsSql(account, token, queries.startup, fetchImpl),
+    analyticsSql(account, token, queries.switches, fetchImpl),
     analyticsSql(account, token, queries.operations, fetchImpl),
+    analyticsSql(account, token, queries.queryBytes, fetchImpl),
   ]);
-  return { hours, ...assessLoadingReport({ startup, operations }) };
+  return { hours, ...assessLoadingReport({ startup, switches, operations, queryBytes }) };
 }
 
 export function formatLoadingBudgetReport(report) {
   const lines = [
     `Channel loading performance baseline, last ${report.hours} h`,
     "",
-    "cache | samples | list p50/p95 ms | messages p50/p95 ms | visible p50/p95 ms | missing visible",
-    "--- | --- | --- | --- | --- | ---",
+    "cache | samples | list p50/p95 ms | messages p50/p95 ms | visible p50/p95 ms | entry->list p50/p95 ms | entry->visible p50/p95 ms | missing visible",
+    "--- | --- | --- | --- | --- | --- | --- | ---",
     ...report.startup.map((row) => {
       const withMessages = Number(row.with_messages ?? 0);
       const missingVisible = Number(row.missing_visible ?? 0);
@@ -200,8 +294,26 @@ export function formatLoadingBudgetReport(report) {
         const value = stageMetric(row, metricKey, countKey);
         return value === null ? "-" : value.toFixed(0);
       };
-      return `${row.cache} | ${Number(row.samples ?? 0).toFixed(0)} | ${fmt("list_p50", "with_list")}/${fmt("list_p95", "with_list")} | ${fmt("messages_p50", "with_messages")}/${fmt("messages_p95", "with_messages")} | ${fmt("visible_p50", "with_visible")}/${fmt("visible_p95", "with_visible")} | ${missingPct}`;
+      return `${row.cache} | ${Number(row.samples ?? 0).toFixed(0)} | ${fmt("list_p50", "with_list")}/${fmt("list_p95", "with_list")} | ${fmt("messages_p50", "with_messages")}/${fmt("messages_p95", "with_messages")} | ${fmt("visible_p50", "with_visible")}/${fmt("visible_p95", "with_visible")} | ${fmt("entry_to_list_p50", "with_entry_to_list")}/${fmt("entry_to_list_p95", "with_entry_to_list")} | ${fmt("entry_to_visible_p50", "with_entry_to_visible")}/${fmt("entry_to_visible_p95", "with_entry_to_visible")} | ${missingPct}`;
     }),
+  ];
+
+  if (report.switches?.length) {
+    lines.push(
+      "",
+      "switch cache | samples | visible p50/p95 ms | messages p50/p95 ms",
+      "--- | --- | --- | ---",
+      ...report.switches.map((row) => {
+        const fmt = (metricKey, countKey) => {
+          const value = stageMetric(row, metricKey, countKey);
+          return value === null ? "-" : value.toFixed(0);
+        };
+        return `${row.cache} | ${Number(row.samples ?? 0).toFixed(0)} | ${fmt("visible_p50", "with_visible")}/${fmt("visible_p95", "with_visible")} | ${fmt("messages_p50", "with_messages")}/${fmt("messages_p95", "with_messages")}`;
+      }),
+    );
+  }
+
+  lines.push(
     "",
     "operation | sessions | avg ms | over 1 s | round trips",
     "--- | --- | --- | --- | ---",
@@ -211,11 +323,36 @@ export function formatLoadingBudgetReport(report) {
       const share = sessions > 0 ? `${((over1s / sessions) * 100).toFixed(1)}%` : "0.0%";
       return `${row.operation} | ${sessions.toFixed(0)} | ${Number(row.avg_ms ?? 0).toFixed(0)} | ${over1s.toFixed(0)} (${share}) | ${Number(row.round_trips ?? 0).toFixed(1)}`;
     }),
+  );
+
+  if (report.queryBytes?.length) {
+    lines.push(
+      "",
+      "query op | queries | avg KiB | p95 KiB | peak KiB",
+      "--- | --- | --- | --- | ---",
+      ...report.queryBytes.map((row) => {
+        const avgKiB = (Number(row.avg_bytes ?? 0) / 1024).toFixed(0);
+        const p95KiB = (Number(row.p95_bytes ?? 0) / 1024).toFixed(0);
+        const peakKiB = (Number(row.max_bytes ?? 0) / 1024).toFixed(0);
+        return `${row.operation} | ${Number(row.queries ?? 0).toFixed(0)} | ${avgKiB} | ${p95KiB} | ${peakKiB}`;
+      }),
+    );
+  }
+
+  if (report.insufficientSamples?.length) {
+    lines.push(
+      "",
+      `INSUFFICIENT SAMPLES (percentile enforcement skipped below n=${LOADING_PERFORMANCE_BUDGETS.minSamples}):`,
+      ...report.insufficientSamples.map((note) => `- ${note}`),
+    );
+  }
+
+  lines.push(
     "",
     report.failures.length
       ? `OVER BUDGET:\n${report.failures.map((failure) => `- ${failure}`).join("\n")}`
       : "Within budget.",
-  ];
+  );
   return lines.join("\n");
 }
 

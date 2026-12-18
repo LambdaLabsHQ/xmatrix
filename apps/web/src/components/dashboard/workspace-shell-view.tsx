@@ -3,12 +3,9 @@
 import dynamic from "@/web/dynamic";
 import { AnimationActivityScope } from "@/components/ui/decoration-animation";
 import { ErrorSlip } from "@/components/ui/error-notice";
-import { ChannelDeletionDialog } from "./channel-deletion-dialog";
-import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
-import { FlowShareDialog } from "./flow-share-dialog";
 import {
   spaceRoleFor as transferSpaceRole,
   uploadDocumentAttachment,
@@ -32,9 +29,10 @@ import {
   scrollTimelineToBottom,
   useStableCallback,
 } from "./workspace-shell-helpers";
+import { AgentAccessConfirmationHost } from "./agent-access";
 import { BrowserReadApprovalDialog } from "./browser-read-approval-dialog";
 import { CompanionDraftHeader, CompanionHeader } from "./companion-header";
-import { MessageTimelineSkeleton } from "./message-row-chrome";
+import { MessageTimelineSkeleton } from "./message-timeline-skeleton";
 import { useExtensionCompanion } from "./use-extension-companion";
 import { channelAppPath } from "./channel-links";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
@@ -231,7 +229,6 @@ import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { searchWorkspacePages } from "./workspace-message-search";
 import { channelTitle } from "@/components/dashboard/channel-links";
-import { WorkspaceSearchDialog } from "./workspace-search";
 import type { SearchFilters } from "./workspace-search-model";
 import { useConversationPages } from "@/components/pages/conversation-page-cards";
 import { ToolPaper } from "./tool-split";
@@ -267,6 +264,18 @@ const AgentConfigPage = dynamic(() => import("./agent-config-page").then((module
   loading: () => <ToolPaper label="Agent"><ToolDetailSkeleton label="Loading" /></ToolPaper>,
 });
 const AgentInstanceDetailWindow = dynamic(() => import("./agent-trace-window").then((module) => module.AgentInstanceDetailWindow), {
+  ssr: false,
+  loading: () => null,
+});
+const ChannelDeletionDialog = dynamic(() => import("./channel-deletion-dialog").then((module) => module.ChannelDeletionDialog), {
+  ssr: false,
+  loading: () => null,
+});
+const FlowShareDialog = dynamic(() => import("./flow-share-dialog").then((module) => module.FlowShareDialog), {
+  ssr: false,
+  loading: () => null,
+});
+const WorkspaceSearchDialog = dynamic(() => import("./workspace-search").then((module) => module.WorkspaceSearchDialog), {
   ssr: false,
   loading: () => null,
 });
@@ -3634,7 +3643,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ? () => handleInlineApprovalInSidePanel()
     : undefined;
 
-  const workspaceSearchDrawer = (
+  const workspaceSearchDrawer = (workspaceSearchOpen || searchSurfaceActive) ? (
     <WorkspaceSearchDialog
       open={workspaceSearchOpen}
       keepMounted={searchSurfaceActive}
@@ -3663,7 +3672,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onCancel={cancelSearch}
       onWarmChannels={warmChannels}
     />
-  );
+  ) : null;
 
   // One conversation surface, shown as the Conversations view or docked beside
   // the page it is about (on a phone, pushed over the page).
@@ -4031,7 +4040,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       })()}
       </>
       )}
-      {placement === "main" && !companion && !isDraftSurface && selectedChannel && token && (
+      {placement === "main" && !companion && !isDraftSurface && selectedChannel && token && Boolean(channelShareAnchor) && (
         <FlowShareDialog
           open={Boolean(channelShareAnchor)}
           anchor={channelShareAnchor}

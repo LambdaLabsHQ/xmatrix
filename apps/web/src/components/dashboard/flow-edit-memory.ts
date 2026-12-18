@@ -1,6 +1,7 @@
 import { mergePageConverging, type ChannelAttachment, type ChannelMessage } from "@xmatrix/protocol";
 import type { StorageLike } from "./composer-draft-algebra";
-import { flowEditOutbox } from "./flow-edit-outbox";
+import { clearFlowChanges, flowChangesStorageKey, flowChangesTabStorage, flowEditOutbox } from "./flow-edit-outbox";
+export { clearFlowChanges };
 
 /** The last intent on each block includes earlier edits to the same text. */
 export type FlowChange = Readonly<{
@@ -31,18 +32,7 @@ export function flowFailure(status?: number, code?: string): FlowFailure {
   return "temporary";
 }
 
-const storageKey = (account: string) => `xmatrix:flow-changes:v1:${account}`;
 const blockKey = (channel: string, block: string) => JSON.stringify([channel, block]);
-
-function tabStorage(): StorageLike | null {
-  try { return typeof window === "undefined" ? null : window.sessionStorage; } catch { return null; }
-}
-
-export function clearFlowChanges(account?: string | null) {
-  if (!account) return;
-  try { tabStorage()?.removeItem(storageKey(account)); } catch { /* storage disabled */ }
-  if (typeof indexedDB !== "undefined") void flowEditOutbox(account).clear().catch(() => undefined);
-}
 
 function checkpoint(change: LocalFlowChange) {
   const { op, channelId, messageId, body, baseBody, recalledAt, commandId, expectedEntityVersion } = change;
@@ -71,10 +61,10 @@ function resume(value: unknown): LocalFlowChange | undefined {
   });
 }
 
-export function createFlowEditMemory(account?: string | null, storage = tabStorage(),
+export function createFlowEditMemory(account?: string | null, storage: StorageLike | null = flowChangesTabStorage(),
   outbox = account && typeof indexedDB !== "undefined" ? flowEditOutbox(account) : undefined) {
   const changes = new Map<string, LocalFlowChange>();
-  const key = account ? storageKey(account) : undefined;
+  const key = account ? flowChangesStorageKey(account) : undefined;
   let touched: Set<string> | undefined = outbox ? new Set() : undefined;
   function restore(entries: unknown[]) {
     const channels = new Set<string>();

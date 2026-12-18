@@ -1,11 +1,9 @@
-import { trimEnd } from "./field-validation.js";
 import type { AttachmentKind } from "./media-types.js";
 import type { AgentTraceOrder } from "./trace-order.js";
 import type { AgentStatusChip } from "./agent-status-tags.js";
 import type { AgentRegistrationKey } from "./agent-registration.js";
 import type { ChannelMessage } from "./channel-message.js";
 import type { ChannelSummarySource } from "./channel-summary.js";
-import { DEFAULT_HUB_URL } from "./authority-foundation.js";
 import type {
   AgentGoalStatus,
   AgentRuntimeState,
@@ -881,36 +879,7 @@ export function parseLlmQuotaAccount(value: unknown): LlmQuotaAccount | undefine
 
 export type AgentSkill = "spec" | "plan" | "build" | "test" | "review" | "ship";
 
-export function normalizeHubUrl(input?: string | null): string {
-  const value = trimEnd((input || DEFAULT_HUB_URL).trim(), "/");
-  if (value.startsWith("ws://")) {
-    return `http://${value.slice("ws://".length)}`.replace(/\/ws$/, "");
-  }
-
-  if (value.startsWith("wss://")) {
-    return `https://${value.slice("wss://".length)}`.replace(/\/ws$/, "");
-  }
-
-  return value.replace(/\/ws$/, "");
-}
-
-function deriveConnectionUrl(hubUrl: string, pathname: string): string {
-  const normalizedHubUrl = normalizeHubUrl(hubUrl);
-  const url = new URL(normalizedHubUrl);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.pathname = pathname;
-  url.search = "";
-  url.hash = "";
-  return url.toString().replace(/\/$/, "");
-}
-
-export function deriveHumanConnectionUrl(hubUrl: string): string {
-  return deriveConnectionUrl(hubUrl, "/ws/humans");
-}
-
-export function withRoute(baseUrl: string, route: string): string {
-  return new URL(route, `${normalizeHubUrl(baseUrl)}/`).toString();
-}
+export { deriveHumanConnectionUrl, normalizeHubUrl, withRoute } from "./authority-routes.js";
 
 // --- Observability Events ---
 

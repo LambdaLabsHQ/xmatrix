@@ -42,7 +42,7 @@ import { getDesktopBridge } from "./desktop/bridge";
 import { handDesktopSessionToCli } from "./desktop/session-exchange";
 import { disableBrowserPush, forgetPhonePush, registerPhonePush } from "./push-subscription";
 import { XMatrixQueryProvider } from "./query/query-provider";
-import { clearFlowChanges } from "@/components/dashboard/flow-edit-memory";
+import { clearFlowChanges } from "@/components/dashboard/flow-edit-outbox";
 import { clearPersistedDraftBook } from "@/components/dashboard/composer-draft-algebra";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";

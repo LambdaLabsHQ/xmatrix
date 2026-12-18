@@ -28,6 +28,20 @@ export default defineConfig({
     manifest: true,
     cssMinify: false,
     sourcemap: process.env.XMATRIX_WEB_SOURCE_MAPS === "1" ? "hidden" : false,
-    rolldownOptions: { input: { workspace: root + "src/web/main.tsx", reader: root + "src/web/reader-client.tsx" } },
+    rolldownOptions: {
+      input: { workspace: root + "src/web/main.tsx", reader: root + "src/web/reader-client.tsx" },
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              // Keep the small startup/auth protocol leaves in their own chunk so
+              // Rolldown does not co-bundle them with 300 KB page-markdown / presets.
+              name: "protocol-startup",
+              test: /packages[\\/]protocol[\\/]dist[\\/](?:authority-routes|client-compatibility|diagnostic-events|diagnostics-consent|field-validation|hex|hub-transport|human-profile-identity|onboarding-funnel|opaque-error-code|problem-copy|signup-source|startup-timing)\.js$/u,
+            },
+          ],
+        },
+      },
+    },
   },
 });
