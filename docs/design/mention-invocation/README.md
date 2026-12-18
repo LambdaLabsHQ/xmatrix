@@ -11,18 +11,21 @@ recorded parameters and startup progress. Entering the text for editing,
 copying it or removing the declaration still uses the original Markdown span.
 Explicit historical lifecycle commands keep their own chips.
 
-The Agent name and written/inferred parameters inherit the surrounding text's
-font, size and weight. The trailing status label uses the same font family at a
-compact scale (`0.82em`, weight `500`; active/failed stage `650`, pending
-`Starting` `600`) so it reads clearly beside the address.
+The address and parameters use Manrope at the surrounding text size with
+`-0.01em` tracking. The address uses weight 600. Written and inferred options
+use weight 450 for the key and 550 for the value. A `0.18em` margin after
+the colon keeps the source text intact. The trailing status uses the prose
+font at `0.82em` and weight 500, with 650 for active or failed stages and
+600 for a pending `Starting` label.
 
 In both the document and the live editor, the avatar and address share a
 solid blue paper highlight. Each written option sits on warm gray paper
 with a quieter key and darker value. Automatically filled options use pale
 violet. Leave the page visible between highlights, with no enclosing fill,
 divider or separator dot. The status uses colored ink directly on the page.
-In `@machine:Laptop` the gap after `@` is visual only. The entire invocation
-remains one target, and its options wrap as units when they fit on a line.
+When the first option is the address, as in `@machine:Laptop`, the avatar,
+`@` and first option share a single blue highlight. The entire invocation
+remains one target. Options wrap as units when they fit on a line.
 
 When a Flow author lands a new summon and keeps typing, the chip stays mounted
 and sizes naturally to its current status text without reserving empty trailing
