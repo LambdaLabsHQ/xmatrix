@@ -16,6 +16,7 @@
 import { execFileSync } from "node:child_process";
 
 import { gitOutput } from "./git-output.mjs";
+import { gitRemoteSync } from "./git-remote.mjs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -87,8 +88,13 @@ export function releaseCommitProblem({ deploySha, sourceSha, parents, version, c
 
 const git = (root, args) => gitOutput(root, args, { stdio: ["ignore", "pipe", "pipe"] });
 // File contents are compared exactly, so they are read untrimmed.
+// Partial (`blob:none`) checkouts may lazily fetch blobs from the promisor
+// remote during `cat-file blob`, `diff-tree`, or `show`, so bound each call
+// and retry recognized transient transport/SSL timeouts via `gitRemoteSync`.
 const gitRaw = (root, args) =>
-  execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 30 });
+  gitRemoteSync(args, { cwd: root, maxBuffer: 1 << 30, timeout: 30_000 });
+const gitFetch = (root, args) =>
+  gitRemoteSync(args, { cwd: root, timeout: 60_000 });
 
 function hasCommit(root, sha) {
   try {
@@ -124,7 +130,7 @@ function treeChanges(root, from, to) {
 export function releaseCommitProblemAt(root, deploySha, sourceSha) {
   for (const sha of [deploySha, sourceSha]) {
     if (FULL_SHA.test(sha ?? "") && !hasCommit(root, sha)) {
-      git(root, ["fetch", "--no-tags", "--depth=2", "origin", sha]);
+      gitFetch(root, ["fetch", "--no-tags", "--depth=2", "origin", sha]);
     }
   }
   if (deploySha === sourceSha || !FULL_SHA.test(deploySha ?? "") || !FULL_SHA.test(sourceSha ?? "")) {
@@ -151,7 +157,7 @@ export function verifyReleaseCommit(root, deploySha, sourceSha) {
 export function verifyReleaseCut(root, deploySha, mainSha) {
   for (const sha of [deploySha, mainSha]) {
     if (!FULL_SHA.test(sha ?? "")) throw new Error("release and main must be full commit SHAs");
-    if (!hasCommit(root, sha)) git(root, ["fetch", "--no-tags", "origin", sha]);
+    if (!hasCommit(root, sha)) gitFetch(root, ["fetch", "--no-tags", "origin", sha]);
   }
   const parents = git(root, ["rev-list", "--parents", "-n", "1", deploySha]).split(" ").slice(1);
   if (parents.length !== 1) throw new Error(`${deploySha} is not a release commit: its parents are ${parents.join(",") || "none"}`);
