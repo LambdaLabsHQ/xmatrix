@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { RuntimeControlError } from "@xmatrix/db";
 
 // The port receives all operational dependencies below. Platform classes are
 // imported by its production factory but must never execute in these tests.
@@ -593,4 +594,73 @@ test("hibernation attachment accepts, preserves, and validates run.initialJoinSi
   });
   assert.equal(invalid, undefined);
   assert.ok(f.message);
+});
+
+function onlineFixture(transition) {
+  const f = fixture();
+  f.state.status = "running";
+  f.state.instanceStatus = "online";
+  f.state.instanceVersion = 2;
+  f.port.dependencies.runtime.transition = transition;
+  return f;
+}
+
+test("XMATRIX-HUB-HR/HS: reconnect racing a concurrent stop returns ordinary agent_run_not_live without Hub errors", async (t) => {
+  const errors = [];
+  const warns = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args); });
+  t.mock.method(console, "warn", (...args) => { warns.push(args); });
+
+  for (const [label, code, expectedQueries] of [
+    ["typed", "agent_run_not_live", 1],
+    ["legacy-conflict", "conflict", 2],
+  ]) {
+    errors.length = 0;
+    warns.length = 0;
+    const f = onlineFixture(async () => {
+      f.state.status = "stopping";
+      throw new RuntimeControlError(code, 409, "A terminal Run cannot connect an Instance");
+    });
+    const transport = new AgentInstanceRuntimeTransport(f.port);
+    const socket = new Socket();
+    transport.accept(socket);
+    await transport.handleFrame(socket, JSON.stringify({ ...f.message, requestId: `connect-${label}` }));
+    assert.equal(socket.readyState, 3);
+    const frame = socket.sent.at(-1);
+    assert.equal(frame.type, "error");
+    assert.equal(frame.failure.code, "agent_run_not_live");
+    assert.equal(frame.failure.retryable, false);
+    assert.equal(frame.failure.stage, "relay.authenticate");
+    assert.equal(f.queries.length, expectedQueries, label);
+    assert.deepEqual(errors, [], `${label} must not log console.error`);
+    assert.deepEqual(warns.map(([msg]) => msg), ["xMatrix runtime product rejection", "xMatrix runtime failure stage"]);
+  }
+});
+
+test("instance_connect recovery does not mask 403 refusals or adopt an unchanged predecessor version", async () => {
+  // 403 registration_revoked on an already-online Run must never be swallowed by recovery getRun.
+  const revoked = onlineFixture(async () => {
+    throw new RuntimeControlError("registration_revoked", 403, "Registration no longer authorizes this Run");
+  });
+  await assert.rejects(
+    revoked.port.authenticate(revoked.message),
+    (error) => error instanceof RuntimeControlError && error.code === "registration_revoked" && error.status === 403,
+  );
+  assert.equal(revoked.queries.length, 1);
+
+  // Uncommitted transient failure while predecessor is already online must not adopt expectedVersion.
+  const uncommitted = onlineFixture(async () => {
+    throw new Error("transient before commit");
+  });
+  await assert.rejects(uncommitted.port.authenticate(uncommitted.message), /transient before commit/u);
+  assert.equal(uncommitted.queries.length, 2);
+
+  // Committed-but-reply-lost failure (version advanced past expectedVersion) still recovers cleanly.
+  const committed = onlineFixture(async () => {
+    committed.state.instanceVersion = 3;
+    throw new Error("commit reply lost");
+  });
+  const auth = await committed.port.authenticate(committed.message);
+  assert.equal(auth.run.connectionVersion, 3);
+  assert.equal(committed.queries.length, 2);
 });
