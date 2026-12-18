@@ -3,18 +3,9 @@ import type { DesktopCliSessionDaemonOutcome } from "@xmatrix/protocol";
 
 /**
  * The App's view of the CLI's credential store, read from `xmatrix session
- * show --json`. The App never parses session files or the profile registry
- * itself: the binary that writes them is the one that reads them.
+ * show --json`. The App never parses session files itself: the binary that
+ * writes them is the one that reads them.
  */
-export type DesktopCliProfile = {
-  id: string;
-  name: string;
-  hubUrl: string;
-  stateRoot: string;
-  revision: number;
-  stateKind: "legacy-root" | "isolated";
-};
-
 export type DesktopCliSession = {
   hubUrl: string;
   relayUrl: string;
@@ -27,7 +18,6 @@ export type DesktopCliSession = {
 
 export type DesktopCliContext = {
   hubUrl: string;
-  profile: DesktopCliProfile | null;
   session: DesktopCliSession | null;
   machineId: string | null;
 };
@@ -110,10 +100,9 @@ export function resolveSessionCli(options: {
 
 export function sessionCliArgs(
   command: "show" | "import",
-  options: { profileId?: string; withToken?: boolean } = {},
+  options: { withToken?: boolean } = {},
 ): string[] {
   return [
-    ...(options.profileId ? ["--profile", options.profileId] : []),
     "session",
     command,
     ...(command === "import" ? ["--stdin"] : []),
@@ -142,7 +131,6 @@ function stringOrNull(value: unknown): string | null {
 /** Returns null whenever the CLI cannot answer; callers treat that as "no local context". */
 export async function readCliContext(options: {
   executable: string;
-  profileId?: string;
   withToken?: boolean;
   env: NodeJS.ProcessEnv;
   run: CliRunner;
@@ -151,7 +139,7 @@ export async function readCliContext(options: {
   try {
     const { stdout } = await options.run(
       options.executable,
-      sessionCliArgs("show", { profileId: options.profileId, withToken: options.withToken }),
+      sessionCliArgs("show", { withToken: options.withToken }),
       { env: options.env, timeout: 15_000 },
     );
     report = lastJsonLine(stdout);
@@ -159,31 +147,12 @@ export async function readCliContext(options: {
     return null;
   }
   if (!report || typeof report.hubUrl !== "string") return null;
-  const profile = report.profile && typeof report.profile === "object"
-    ? report.profile as Record<string, unknown>
-    : null;
   const session = report.session && typeof report.session === "object"
     ? report.session as Record<string, unknown>
     : null;
   const user = session?.user && typeof session.user === "object" ? session.user as Record<string, unknown> : null;
   return {
     hubUrl: report.hubUrl,
-    profile: profile
-      && typeof profile.id === "string"
-      && typeof profile.name === "string"
-      && typeof profile.hubUrl === "string"
-      && typeof profile.stateRoot === "string"
-      && typeof profile.revision === "number"
-      && (profile.stateKind === "legacy-root" || profile.stateKind === "isolated")
-      ? {
-          id: profile.id,
-          name: profile.name,
-          hubUrl: profile.hubUrl,
-          stateRoot: profile.stateRoot,
-          revision: profile.revision,
-          stateKind: profile.stateKind,
-        }
-      : null,
     session: session && user && typeof session.hubUrl === "string" && typeof user.id === "string"
       ? {
           hubUrl: session.hubUrl,
@@ -205,14 +174,13 @@ export async function readCliContext(options: {
 /** Hands a Hub session to the CLI over stdin; the CLI saves it and rings the daemon. */
 export async function importCliSession(options: {
   executable: string;
-  profileId?: string;
   payload: unknown;
   env: NodeJS.ProcessEnv;
   run: CliRunner;
 }): Promise<DesktopCliSessionImportOutcome> {
   const { stdout } = await options.run(
     options.executable,
-    sessionCliArgs("import", { profileId: options.profileId }),
+    sessionCliArgs("import"),
     { env: options.env, timeout: 30_000, input: `${JSON.stringify(options.payload)}\n` },
   );
   const report = lastJsonLine(stdout);
@@ -259,17 +227,15 @@ function parseJsonObject(stdout: string): Record<string, unknown> | null {
 }
 
 export function privacyConfigCliArgs(
-  options: { profileId?: string; key?: DesktopCliPrivacyKey; enabled?: boolean } = {},
+  options: { key?: DesktopCliPrivacyKey; enabled?: boolean } = {},
 ): string[] {
-  const prefix = options.profileId ? ["--profile", options.profileId] : [];
-  if (!options.key) return [...prefix, "config"];
-  return [...prefix, "config", options.key, options.enabled ? "on" : "off"];
+  if (!options.key) return ["config"];
+  return ["config", options.key, options.enabled ? "on" : "off"];
 }
 
 /** Reads the CLI's current local privacy switches (`telemetry`, `quotaProbes`). */
 export async function readCliPrivacySettings(options: {
   executable: string;
-  profileId?: string;
   env: NodeJS.ProcessEnv;
   run: CliRunner;
 }): Promise<DesktopCliPrivacySettings | null> {
@@ -277,7 +243,7 @@ export async function readCliPrivacySettings(options: {
   try {
     const { stdout } = await options.run(
       options.executable,
-      privacyConfigCliArgs({ profileId: options.profileId }),
+      privacyConfigCliArgs(),
       { env: options.env, timeout: 15_000 },
     );
     report = parseJsonObject(stdout);
@@ -293,7 +259,6 @@ export async function readCliPrivacySettings(options: {
 /** Writes one CLI local privacy switch and returns the updated effective state. */
 export async function writeCliPrivacySetting(options: {
   executable: string;
-  profileId?: string;
   key: DesktopCliPrivacyKey;
   enabled: boolean;
   env: NodeJS.ProcessEnv;
@@ -302,7 +267,7 @@ export async function writeCliPrivacySetting(options: {
   try {
     await options.run(
       options.executable,
-      privacyConfigCliArgs({ profileId: options.profileId, key: options.key, enabled: options.enabled }),
+      privacyConfigCliArgs({ key: options.key, enabled: options.enabled }),
       { env: options.env, timeout: 15_000 },
     );
   } catch {
@@ -310,7 +275,6 @@ export async function writeCliPrivacySetting(options: {
   }
   return readCliPrivacySettings({
     executable: options.executable,
-    profileId: options.profileId,
     env: options.env,
     run: options.run,
   });

@@ -9,26 +9,6 @@ import type {
   DesktopUpdateStatus,
 } from "./desktop-ipc-types";
 
-type DesktopLocalProfile = {
-  id: string;
-  name: string;
-  hubUrl: string;
-  stateRoot: string;
-  revision: number;
-};
-
-type DesktopLocalProfileSelection =
-  | { mode: "follow-default"; profile?: DesktopLocalProfile | null }
-  | { mode: "explicit"; profileId: string; profile?: DesktopLocalProfile | null };
-
-type DesktopDefaultProfileChanged = {
-  revision: number;
-  profileId: string;
-  name: string;
-  hubUrl: string;
-  followedByWindow: boolean;
-};
-
 // The page's own way of going to an address inside the app. The main process
 // is always answered, so a page without one is loaded afresh instead.
 let openAppLink: ((href: string) => boolean) | null = null;
@@ -78,10 +58,6 @@ contextBridge.exposeInMainWorld("xmatrixDesktop", {
     ipcRenderer.invoke("desktop:save-cli-session", payload),
   refreshCliSession: (payload: DesktopCliSessionPayload) =>
     ipcRenderer.invoke("desktop:refresh-cli-session", payload),
-  getLocalProfile: (): Promise<DesktopLocalProfileSelection> =>
-    ipcRenderer.invoke("desktop:get-local-profile"),
-  setLocalProfile: (selection: { mode: "follow-default" } | { mode: "explicit"; profileId: string }) =>
-    ipcRenderer.invoke("desktop:set-local-profile", selection),
   openCliInstall: () => ipcRenderer.invoke("desktop:open-cli-install"),
   installCli: () => ipcRenderer.invoke("desktop:install-cli"),
   getDaemonStatus: () => ipcRenderer.invoke("desktop:get-daemon-status"),
@@ -124,16 +100,6 @@ contextBridge.exposeInMainWorld("xmatrixDesktop", {
     subscribe("desktop:full-screen-changed", listener),
   onDaemonStatus: (listener: (status: DesktopDaemonStatus) => void) =>
     subscribe("desktop:daemon-status", listener),
-  onDefaultProfileChanged: (listener: (event: DesktopDefaultProfileChanged) => void) => {
-    let lastRevision = 0;
-    return subscribe<DesktopDefaultProfileChanged>("desktop:default-profile-changed", (event) => {
-      if (!Number.isSafeInteger(event.revision) || event.revision <= lastRevision) return;
-      lastRevision = event.revision;
-      listener(event);
-    });
-  },
-  onLocalProfileSelectionChanged: (listener: (selection: DesktopLocalProfileSelection) => void) =>
-    subscribe("desktop:local-profile-selection-changed", listener),
   onOpenAppLink: (listener: (href: string) => boolean) => {
     openAppLink = listener;
     return () => {

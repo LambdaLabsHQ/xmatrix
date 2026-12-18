@@ -33,42 +33,40 @@ test("the installed CLI wins, then the seed, then a bare PATH name", () => {
   );
 });
 
-test("session commands select the profile before the subcommand and never put tokens in argv", () => {
+test("session commands never put tokens in argv", () => {
   assert.deepEqual(cliContext.sessionCliArgs("show"), ["session", "show", "--json"]);
   assert.deepEqual(
-    cliContext.sessionCliArgs("show", { profileId: "profile:abc", withToken: true }),
-    ["--profile", "profile:abc", "session", "show", "--json", "--with-token"],
+    cliContext.sessionCliArgs("show", { withToken: true }),
+    ["session", "show", "--json", "--with-token"],
   );
   assert.deepEqual(
-    cliContext.sessionCliArgs("import", { profileId: "profile:abc", withToken: true }),
-    ["--profile", "profile:abc", "session", "import", "--stdin", "--json"],
+    cliContext.sessionCliArgs("import", { withToken: true }),
+    ["session", "import", "--stdin", "--json"],
   );
 });
 
 test("the CLI's context report is parsed and anything else is no context", async () => {
   const report = {
     hubUrl: "https://xmatrix-hub.xmatrix.sh",
-    profile: { id: "profile:1", name: "production", hubUrl: "https://xmatrix-hub.xmatrix.sh", stateRoot: "/Users/me/.config/xmatrix", revision: 3, stateKind: "legacy-root" },
     session: { hubUrl: "https://xmatrix-hub.xmatrix.sh", relayUrl: "wss://xmatrix-hub.xmatrix.sh/ws/humans", user: { id: "user:1", email: "a@example.com", name: "A" }, updatedAt: "1", expiresAt: "2", token: "tok" },
     machineId: "machine:1",
   };
   const calls = [];
   const context = await cliContext.readCliContext({
     executable: "/usr/local/bin/xmatrix",
-    profileId: "profile:1",
     withToken: true,
     env: { PATH: "/usr/bin" },
     run: async (file, args, options) => { calls.push({ file, args, timeout: options.timeout, input: options.input }); return { stdout: `warning line\n${JSON.stringify(report)}\n`, stderr: "" }; },
   });
-  assert.deepEqual(calls, [{ file: "/usr/local/bin/xmatrix", args: ["--profile", "profile:1", "session", "show", "--json", "--with-token"], timeout: 15_000, input: undefined }]);
+  assert.deepEqual(calls, [{ file: "/usr/local/bin/xmatrix", args: ["session", "show", "--json", "--with-token"], timeout: 15_000, input: undefined }]);
   assert.deepEqual(context, report);
 
   const failed = await cliContext.readCliContext({ executable: "xmatrix", env: {}, run: async () => { throw new Error("ENOENT"); } });
   assert.equal(failed, null);
   const malformed = await cliContext.readCliContext({ executable: "xmatrix", env: {}, run: async () => ({ stdout: "not json\n", stderr: "" }) });
   assert.equal(malformed, null);
-  const noProfile = await cliContext.readCliContext({ executable: "xmatrix", env: {}, run: async () => ({ stdout: JSON.stringify({ hubUrl: "https://h", profile: null, session: null, machineId: null }), stderr: "" }) });
-  assert.deepEqual(noProfile, { hubUrl: "https://h", profile: null, session: null, machineId: null });
+  const empty = await cliContext.readCliContext({ executable: "xmatrix", env: {}, run: async () => ({ stdout: JSON.stringify({ hubUrl: "https://h", session: null, machineId: null }), stderr: "" }) });
+  assert.deepEqual(empty, { hubUrl: "https://h", session: null, machineId: null });
 });
 
 test("a session import goes over stdin and returns the CLI's outcome", async () => {
@@ -144,13 +142,12 @@ test("local privacy settings read and write through xmatrix config", async () =>
     return { stdout: `${JSON.stringify(state, null, 2)}\n`, stderr: "" };
   };
   assert.deepEqual(
-    await cliContext.readCliPrivacySettings({ executable: "/bin/xmatrix", profileId: "p1", env: {}, run }),
+    await cliContext.readCliPrivacySettings({ executable: "/bin/xmatrix", env: {}, run }),
     { telemetry: false, quotaProbes: true },
   );
   assert.deepEqual(
     await cliContext.writeCliPrivacySetting({
       executable: "/bin/xmatrix",
-      profileId: "p1",
       key: "quotaProbes",
       enabled: false,
       env: {},
@@ -159,9 +156,9 @@ test("local privacy settings read and write through xmatrix config", async () =>
     { telemetry: false, quotaProbes: false },
   );
   assert.deepEqual(calls.map((c) => c.args), [
-    ["--profile", "p1", "config"],
-    ["--profile", "p1", "config", "quotaProbes", "off"],
-    ["--profile", "p1", "config"],
+    ["config"],
+    ["config", "quotaProbes", "off"],
+    ["config"],
   ]);
   assert.equal(
     await cliContext.readCliPrivacySettings({ executable: "/bin/xmatrix", env: {}, run: async () => { throw new Error("ENOENT"); } }),

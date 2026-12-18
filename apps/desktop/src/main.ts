@@ -76,10 +76,8 @@ import {
   type DesktopCliContext,
   type DesktopCliPrivacyKey,
   type DesktopCliPrivacySettings,
-  type DesktopCliProfile,
 } from "./cli-context";
 import {
-  writePrivateJsonAtomic,
   type DesktopCliSessionPayload,
   type DesktopCliSessionSaveResult,
   type DesktopSessionHandoff,
@@ -215,18 +213,9 @@ let seedInstallFailure: { message: string; failure: DesktopDaemonFailure } | nul
 /** The CLI reported this Machine has no name yet (session import): setup from the seed names it. */
 let machineNameRequired = false;
 let appIsQuitting = false;
-type DesktopLocalProfileSelection =
-  | { mode: "follow-default" }
-  | { mode: "explicit"; profileId: string };
-let desktopProfileSelection: DesktopLocalProfileSelection = { mode: "follow-default" };
-let desktopProfileSelectionMutationTail: Promise<void> = Promise.resolve();
-let profileRegistryWatcher: fs.FSWatcher | null = null;
-let lastDefaultProfileRevision = 0;
-// The CLI's answers to `session show`: for the window's selected profile (with
-// the token the sync transport needs) and for the installation default.
+// The CLI's answer to `session show` (including the token the sync transport needs).
 let selectedCliContext: DesktopCliContext | null = null;
-let defaultCliContext: DesktopCliContext | null = null;
-let desktopProfileReady: Promise<void> = Promise.resolve();
+let desktopCliContextReady: Promise<void> = Promise.resolve();
 
 // Dev-only: an isolated userData dir lets an unpackaged dev instance run
 // (and take its own single-instance lock) while the installed app is open.
@@ -333,8 +322,8 @@ function secureIpc<T extends unknown[], R>(
       throw new Error("Untrusted xMatrix desktop bridge caller");
     }
     // Page assets may load during CLI startup, but the bridge must never
-    // observe a provisional profile or mutate the wrong account.
-    await desktopProfileReady;
+    // observe an uninitialized CLI context.
+    await desktopCliContextReady;
     if (!isTrustedSender(event)) {
       throw new Error("Untrusted xMatrix desktop bridge caller");
     }
@@ -467,9 +456,6 @@ function createWindow(targetUrl?: string): BrowserWindow {
   window.webContents.on("did-finish-load", () => {
     sendUpdateStatus();
     sendDaemonStatus();
-    void desktopProfileReady.then(() => {
-      if (!appIsQuitting) return publishDefaultProfileChanged(true);
-    });
     flushPendingNotificationReplies();
     scheduleEvidenceShots(window);
   });
@@ -1912,41 +1898,19 @@ function cliRunEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: augmentPath(process.env.PATH) };
 }
 
-/** Re-asks the CLI for the selected and default profile contexts. */
+/** Re-asks the CLI for the current installation context. */
 async function refreshCliContext(): Promise<void> {
   const executable = sessionCliExecutable();
   if (!executable) {
     selectedCliContext = null;
-    defaultCliContext = null;
     return;
   }
-  const env = cliRunEnv();
-  const explicitProfileId = explicitDesktopProfileId();
-  if (!explicitProfileId) {
-    // Follow-default mode: selected and default profiles are identical, so
-    // spawn a single CLI process instead of two parallel cold launches.
-    const resolved = await readCliContext({
-      executable,
-      withToken: true,
-      env,
-      run: defaultCliRunner,
-    });
-    selectedCliContext = resolved;
-    defaultCliContext = resolved;
-    return;
-  }
-  const [selected, fallback] = await Promise.all([
-    readCliContext({
-      executable,
-      profileId: explicitProfileId,
-      withToken: true,
-      env,
-      run: defaultCliRunner,
-    }),
-    readCliContext({ executable, env, run: defaultCliRunner }),
-  ]);
-  selectedCliContext = selected;
-  defaultCliContext = fallback;
+  selectedCliContext = await readCliContext({
+    executable,
+    withToken: true,
+    env: cliRunEnv(),
+    run: defaultCliRunner,
+  });
 }
 
 // The CLI saves the session and hot-reloads it into the running daemon.
@@ -1965,7 +1929,6 @@ async function importCliSessionPayload(
   }
   const outcome = await importCliSession({
     executable,
-    profileId: explicitDesktopProfileId(),
     // Only the App's sign-in sets up a new owner's Machine. A periodic
     // refresh must never interrupt a profile or choose a Machine name.
     payload: {
@@ -2602,109 +2565,6 @@ function xmatrixConfigDir() {
   return path.join(app.getPath("home"), ".config", "xmatrix");
 }
 
-function desktopProfileSelectionPath() {
-  return path.join(app.getPath("userData"), "local-profile-selection.json");
-}
-
-function explicitDesktopProfileId(): string | undefined {
-  return desktopProfileSelection.mode === "explicit"
-    ? desktopProfileSelection.profileId
-    : undefined;
-}
-
-async function loadDesktopProfileSelection() {
-  let explicitProfileId: string | undefined;
-  try {
-    const value = JSON.parse(fs.readFileSync(desktopProfileSelectionPath(), "utf8")) as {
-      mode?: unknown;
-      profileId?: unknown;
-    };
-    if (value.mode === "explicit" && typeof value.profileId === "string") {
-      explicitProfileId = value.profileId;
-    }
-  } catch {
-    // Missing or stale Desktop selection follows the installation default.
-  }
-  desktopProfileSelection = explicitProfileId
-    ? { mode: "explicit", profileId: explicitProfileId }
-    : { mode: "follow-default" };
-  await refreshCliContext();
-  // The CLI decides whether that profile still exists and is selectable.
-  if (explicitProfileId && selectedCliContext?.profile?.id !== explicitProfileId) {
-    desktopProfileSelection = { mode: "follow-default" };
-    await refreshCliContext();
-  }
-}
-
-async function persistDesktopProfileSelection() {
-  await writePrivateJsonAtomic(desktopProfileSelectionPath(), desktopProfileSelection);
-}
-
-function selectedDesktopProfile(): DesktopCliProfile | null {
-  return selectedCliContext?.profile ?? null;
-}
-
-async function publishDefaultProfileChanged(force = false) {
-  await refreshCliContext();
-  const profile = defaultCliContext?.profile;
-  if (!profile || (!force && profile.revision <= lastDefaultProfileRevision)) return;
-  if (profile.revision > lastDefaultProfileRevision) {
-    lastDefaultProfileRevision = profile.revision;
-  }
-  broadcastToWindows("desktop:default-profile-changed", {
-    revision: profile.revision,
-    profileId: profile.id,
-    name: profile.name,
-    hubUrl: profile.hubUrl,
-    followedByWindow: desktopProfileSelection.mode === "follow-default",
-  });
-}
-
-function startProfileRegistryWatcher() {
-  fs.mkdirSync(xmatrixConfigDir(), { recursive: true });
-  profileRegistryWatcher?.close();
-  profileRegistryWatcher = fs.watch(xmatrixConfigDir(), (_event, fileName) => {
-    if (fileName?.toString() === "profiles.json") void publishDefaultProfileChanged();
-  });
-}
-
-function setDesktopLocalProfileSelection(value: unknown) {
-  const mutation = desktopProfileSelectionMutationTail.then(() =>
-    applyDesktopLocalProfileSelection(value)
-  );
-  desktopProfileSelectionMutationTail = mutation.then(
-    () => undefined,
-    () => undefined,
-  );
-  return mutation;
-}
-
-async function applyDesktopLocalProfileSelection(value: unknown) {
-  if (!value || typeof value !== "object") throw new Error("Invalid local profile selection.");
-  const input = value as { mode?: unknown; profileId?: unknown };
-  if (input.mode === "follow-default") {
-    desktopProfileSelection = { mode: "follow-default" };
-    await refreshCliContext();
-  } else if (input.mode === "explicit" && typeof input.profileId === "string") {
-    const previous = desktopProfileSelection;
-    desktopProfileSelection = { mode: "explicit", profileId: input.profileId };
-    await refreshCliContext();
-    const profile = selectedCliContext?.profile;
-    if (!profile || profile.id !== input.profileId) {
-      desktopProfileSelection = previous;
-      await refreshCliContext();
-      throw new Error("The explicit local profile is unavailable or invalid.");
-    }
-  } else {
-    throw new Error("Invalid local profile selection.");
-  }
-  await persistDesktopProfileSelection();
-  const profile = selectedDesktopProfile();
-  const payload = { ...desktopProfileSelection, profile: profile || null };
-  broadcastToWindows("desktop:local-profile-selection-changed", payload);
-  return payload;
-}
-
 function desktopSettingsPath() {
   return path.join(xmatrixConfigDir(), "desktop.json");
 }
@@ -3179,13 +3039,6 @@ function registerIpcHandlers() {
   ipcMain.handle("desktop:get-full-screen", secureIpc((event) => {
     return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
   }));
-  ipcMain.handle("desktop:get-local-profile", secureIpc(() => ({
-    ...desktopProfileSelection,
-    profile: selectedDesktopProfile() || null,
-  })));
-  ipcMain.handle("desktop:set-local-profile", secureIpc((_event, selection: unknown) =>
-    setDesktopLocalProfileSelection(selection)
-  ));
 
   ipcMain.handle("desktop:set-badge", secureIpc((event, state: DesktopBadgeState) => {
     const window = senderWindow(event);
@@ -3286,7 +3139,6 @@ function registerIpcHandlers() {
     if (!executable) return null;
     return readCliPrivacySettings({
       executable,
-      profileId: explicitDesktopProfileId(),
       env: cliRunEnv(),
       run: defaultCliRunner,
     });
@@ -3301,7 +3153,6 @@ function registerIpcHandlers() {
     if (!executable) return null;
     return writeCliPrivacySetting({
       executable,
-      profileId: explicitDesktopProfileId(),
       key: key as DesktopCliPrivacyKey,
       enabled,
       env: cliRunEnv(),
@@ -3446,12 +3297,11 @@ function installDesktopPermissionHandlers(): void {
 app.whenReady().then(async () => {
   applyDesktopNativeTheme();
   installDesktopPermissionHandlers();
-  desktopProfileReady = loadDesktopProfileSelection();
+  desktopCliContextReady = refreshCliContext();
   registerIpcHandlers();
   createWindow();
-  await desktopProfileReady;
+  await desktopCliContextReady;
   if (appIsQuitting) return;
-  startProfileRegistryWatcher();
   buildMenu();
   void startDaemonBestEffort();
   void configureAutoUpdates().catch((error) => {
@@ -3474,8 +3324,6 @@ app.on("before-quit", () => {
   appIsQuitting = true;
   disableDaemonKeepAlive();
   stopDaemonHeartbeat();
-  profileRegistryWatcher?.close();
-  profileRegistryWatcher = null;
   if (updateCheckTimer) {
     clearInterval(updateCheckTimer);
     updateCheckTimer = null;
