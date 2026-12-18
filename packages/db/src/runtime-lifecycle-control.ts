@@ -700,11 +700,26 @@ export class PostgresMachineLifecycleRepository {
       if (!item.runId && !item.executionKey) throw new RuntimeControlError(
         "invalid_machine_lifecycle", 400, "Snapshot item requires a Run or execution key");
     }
-    const rows = await tx.query<QueryResultRow>({ name: "machine_lifecycle_snapshot_runs_v4", text: `SELECT
+    // Split active-run and non-offline-instance candidates via UNION so the
+    // cross-table OR cannot force a scan of every historical terminal Run in
+    // the Channel (`runs_channel_status_idx` + `instances_run_id_key`).
+    const rows = await tx.query<QueryResultRow>({ name: "machine_lifecycle_snapshot_runs_v5", text: `WITH
+      candidate_runs AS (
+        SELECT r.run_id FROM data.runs r
+        WHERE r.owner_user_id=$1 AND r.channel_id=$2
+          AND r.status IN ('running','stopping')
+          AND r.metadata_json->>'machineId'=$3
+        UNION
+        SELECT i.run_id FROM data.instances i
+        WHERE i.channel_id=$2 AND i.status<>'offline'
+      )
+      SELECT
       r.run_id,r.status,r.version,r.metadata_json,r.updated_at,i.instance_id,
       i.version AS instance_version,i.status AS instance_status,i.channel_instance_id,
       ${REGISTRATION_AGENT_NAME_SQL} AS agent_name
-      FROM data.runs r LEFT JOIN data.instances i ON i.run_id=r.run_id
+      FROM candidate_runs cand
+      JOIN data.runs r ON r.run_id=cand.run_id
+      LEFT JOIN data.instances i ON i.run_id=r.run_id
       ${registrationNameJoinSql("$4")}
       WHERE r.owner_user_id=$1 AND r.channel_id=$2 AND
         (r.status IN ('running','stopping') OR

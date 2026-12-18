@@ -341,9 +341,9 @@ export function captureQuery(database, targetName) {
   };
 }
 
-/** Runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) in a rolled-back read-only transaction. */
-export async function explainPlanNodes(client, sql, values, { generic = false, statementName } = {}) {
-  await client.query("BEGIN TRANSACTION READ ONLY");
+/** Runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) in a rolled-back transaction (read-only by default). */
+export async function explainPlanNodes(client, sql, values, { generic = false, statementName, readOnly = true } = {}) {
+  await client.query(readOnly ? "BEGIN TRANSACTION READ ONLY" : "BEGIN");
   try {
     if (generic) await client.query("SET LOCAL plan_cache_mode = force_generic_plan");
     const query = statementName
