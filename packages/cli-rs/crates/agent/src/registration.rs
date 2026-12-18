@@ -102,10 +102,13 @@ pub(super) async fn run(hub_url: &str, token: &str, command: AgentCommand) -> er
                         .unwrap_or_default()
                 );
             }
+            let machine_id = config::machine_identity_for_owner(&owner_user_id)
+                .await?
+                .machine_id;
             let key = space_key(
                 &space,
                 owner_user_id,
-                config::get_or_create_machine_id(hub_url).await?,
+                machine_id,
                 preset.id.clone(),
             );
             // The Agent is granted the owner's Workspaces on this machine, so a
@@ -689,7 +692,7 @@ async fn resolve_key(
     };
     let machine = match machine {
         Some(machine) => machine,
-        None => config::get_or_create_machine_id(hub_url).await?,
+        None => config::machine_identity_for_owner(&owner).await?.machine_id,
     };
     Ok(space_key(space, owner, machine, harness))
 }
@@ -840,8 +843,11 @@ async fn machine_access(
         .user
         .id;
     let preset = concrete_preset(&harness)?;
+    let machine_id = config::machine_identity_for_owner(&owner_user_id)
+        .await?
+        .machine_id;
     let key = serde_json::json!({ "ownerUserId": owner_user_id,
-        "machineId": config::get_or_create_machine_id(hub_url).await?, "harness": preset.id });
+        "machineId": machine_id, "harness": preset.id });
     let held = held_environment(hub_url, token, &key).await?;
     let launch = &held["environment"]["launch"];
     if !launch.is_object() {

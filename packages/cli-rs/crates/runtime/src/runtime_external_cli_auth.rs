@@ -74,7 +74,12 @@ async fn cmd_external_inner(
                     .into(),
             )
         })?;
-    let owner_user_id = xmatrix_cli_core::run_env::var("XMATRIX_OWNER_USER_ID").unwrap_or_default();
+    let owner_user_id = config::active_run_owner_user_id().ok_or_else(|| {
+        CliError::Auth(
+            "Agent execution context: XMATRIX_OWNER_USER_ID is required; refusing Owner session fallback"
+                .into(),
+        )
+    })?;
     let relay_url = agent_instance_connection::derive_connection_url_for_owner(
         hub_url,
         &owner_user_id,
@@ -90,7 +95,9 @@ async fn cmd_external_inner(
 
     let cwd_path = external_registration_cwd(prepared_spawn_cwd.as_deref());
     let cwd = cwd_path.as_ref().map(|p| p.to_string_lossy().to_string());
-    let machine_id = config::get_or_create_machine_id(hub_url).await?;
+    let machine_id = config::machine_identity_for_owner(&owner_user_id)
+        .await?
+        .machine_id;
 
     write_current_run_status("workspace_registering", false, cwd.as_deref());
     // When the daemon provides a natural workspace reference (direct in-place
