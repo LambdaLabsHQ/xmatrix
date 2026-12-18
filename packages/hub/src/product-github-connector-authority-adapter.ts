@@ -11,6 +11,7 @@ import { getChannel } from "./spaces";
 import { connectionActionRefusal } from "./connectors/connector-commands";
 import { publishCommandStatus } from "./connectors/command-support";
 import {
+  githubIssueSourceRef,
   githubIssueUnsubscribeFeaturesFromCommand,
   githubSubscriptionAnchor,
   githubSubscriptionExceptions,
@@ -21,7 +22,6 @@ import {
   withGitHubSubscriptionAnchor,
   withGitHubSubscriptionSubscribers,
 } from "./github-subscription-domain";
-import { githubIssueSourceRef } from "./github-pull-request-subscription";
 
 interface ProductGitHubConnectorInput {
   env: Env;

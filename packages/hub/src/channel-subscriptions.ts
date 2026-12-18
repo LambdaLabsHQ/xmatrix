@@ -1,3 +1,4 @@
+import { ControlError } from "@xmatrix/db";
 import {
   ChannelActivityInvalid,
   SPACE_CONNECTOR,
@@ -59,11 +60,9 @@ export type ParsedSubscriptionTarget =
   | { ok: true; candidates: ChannelSubscriptionCandidate[] }
   | { ok: false; code: string; error: string };
 
-export class ChannelSubscriptionNotFoundError extends Error {
-  readonly status = 404;
-  readonly code = "subscription_not_found";
+export class ChannelSubscriptionNotFoundError extends ControlError {
   constructor(message = "Subscription not found") {
-    super(message);
+    super("subscription_not_found", 404, message);
   }
 }
 

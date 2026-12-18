@@ -12,6 +12,10 @@ import {
 export { GITHUB_REPOSITORY_FEATURES, githubRequiredCapabilities };
 export type { GitHubRepositoryFeature };
 
+export function githubIssueSourceRef(repository: string, number: number): string {
+  return `github:issue:${repository}#${number}`.toLowerCase();
+}
+
 export function record(value: unknown): Record<string, unknown> {
   return plainRecord(value) ?? {};
 }
