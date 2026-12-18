@@ -25,6 +25,7 @@ import { releaseOutputs } from "./ci-areas.mjs";
 import { releaseCommitProblemAt, verifyRelease, verifyReleaseCommit } from "./release-commit.mjs";
 import { isReleaseNotesDocPath } from "./release-notes.mjs";
 import { releaseChannel } from "./release-version-order.mjs";
+import { gitRemote, gitRemoteSync } from "./git-remote.mjs";
 import { githubRead } from "./github-read.mjs";
 
 // The complete Hub suite, recorded under a name that never held a single
@@ -166,7 +167,7 @@ export function ledgerRef(job, key) {
 /** The recorded commit of each ref that exists on origin, in one round trip. */
 export function remoteCommits(refs, { cwd } = {}) {
   const commits = new Map();
-  for (const line of git(["ls-remote", "origin", ...refs], { cwd }).split("\n")) {
+  for (const line of gitRemoteSync(["ls-remote", "origin", ...refs], { cwd, maxBuffer: 1 << 30 }).split("\n")) {
     const [commit, ref] = line.trim().split(/\s+/u);
     if (commit && refs.includes(ref)) commits.set(ref, commit);
   }
@@ -378,7 +379,7 @@ async function recordRun(runId) {
   }
   const zip = await githubRead(new URL(artifacts[0].archive_download_url).pathname, token, { binary: true });
   const subject = String(JSON.parse(unzipSingleFile(zip).toString("utf8")).sha ?? "");
-  git(["fetch", "--no-tags", "--depth=2", "origin", subject]);
+  await gitRemote(["fetch", "--no-tags", "--depth=2", "origin", subject], { maxBuffer: 1 << 30 });
   const parents = git(["rev-list", "--parents", "-n", "1", subject]).trim().split(" ").slice(1);
   const checked = { ...run, default_branch: process.env.DEFAULT_BRANCH };
   if (!subjectMatchesRun(checked, subject, parents)) {
@@ -399,7 +400,7 @@ async function recordRun(runId) {
   const missing = [...refs.keys()].filter((ref) => !recorded.has(ref));
   if (missing.length === 0) return;
   try {
-    git(["push", "--no-verify", "origin", ...missing.map((ref) => `${subject}:${ref}`)]);
+    await gitRemote(["push", "--no-verify", "origin", ...missing.map((ref) => `${subject}:${ref}`)], { maxBuffer: 1 << 30 });
     for (const ref of missing) console.error(`${refs.get(ref)}: recorded ${key} -> ${subject} (run ${runId})`);
   } catch (error) {
     // A concurrent recorder may win some refs; each ref is pushed on its own

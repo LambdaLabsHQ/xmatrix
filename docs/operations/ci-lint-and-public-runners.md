@@ -424,7 +424,15 @@ breaches outside its per-rule cooldown window, `CI Budget` finishes with
 `conclusion: failure` on the default branch. GitHub delivers that
 `workflow_run.completed` event to xMatrix Hub as `GitHub.ciFailed`, waking the
 event-driven delivery-pipeline Norn program with the failing run summary and
-commit window rather than polling on a daily schedule. Runner queue capacity
+commit window rather than polling on a daily schedule. Remote Git operations
+(`ls-remote`, `fetch`, `push`) in `scripts/ci-budget.mjs`,
+`scripts/ci-ledger.mjs`, `scripts/release-claim.mjs`, and
+`scripts/server-beta-deploy.mjs` share bounded transient-error retries
+(`scripts/git-remote.mjs`, up to five attempts with linear backoff on
+recognized network, DNS, TLS, timeout, and GitHub 408/429/5xx transport
+errors) while failing closed immediately on authentication, missing-ref, and
+CAS lease rejections, so transient GitHub connect blips do not emit false
+`CI Budget` failures or drop CI ledger writes. Runner queue capacity
 warnings remain informational so external concurrency bursts do not trigger
 code-optimization runs. Pull-request Hub runs also emit non-blocking warnings
 from `packages/hub/test/run-suite.mjs` when individual test files exceed
