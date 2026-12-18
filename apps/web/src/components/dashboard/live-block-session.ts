@@ -1643,14 +1643,12 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       && pendingPreviewUrlsToRevoke.length === 0
       && !view.dom.querySelector("video, audio");
     if (canDeferViewDestroy) {
-      if (view.dom.parentNode === host) {
+      if (host.isConnected && view.dom.parentNode === host) {
         host.removeChild(view.dom);
       }
-      window.requestAnimationFrame(() => {
-        window.setTimeout(() => {
-          if (!view.isDestroyed) view.destroy();
-        }, 0);
-      });
+      window.setTimeout(() => {
+        if (!view.isDestroyed) view.destroy();
+      }, 32);
     } else {
       view.destroy();
       if (view.dom.parentNode === host) {

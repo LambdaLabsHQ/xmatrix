@@ -2943,4 +2943,33 @@ test "channel_load_cost algebra enforces union-bound P95, correlation-free races
   assert_eq(@core.load_verify_batch_row_cap(16, 2000, 1000, false, 0), false)
   assert_eq(@core.load_verify_batch_row_cap(16, 2000, 2000, false, 0), true)
   assert_eq(@core.load_verify_batch_row_cap(16, 2000, 2000, true, 32000), true)
+
+  // Counterexample #188-A: asymmetric WS bare-messages vs HTTP preload openBundle race
+  let dropped_bundle = @core.load_compose_asymmetric_race(
+    18000L, 483000L, 150, 54000L, 3200000L, 300, 36000L, 600000L, 200, false, 500,
+  )
+  assert_eq(dropped_bundle.lower_us, 72000L)
+  assert_eq(dropped_bundle.upper_us, 3683000L)
+  assert_eq(dropped_bundle.tail_viol_bps, 450)
+  let preserved_bundle = @core.load_compose_asymmetric_race(
+    18000L, 483000L, 150, 54000L, 3200000L, 300, 36000L, 600000L, 200, true, 500,
+  )
+  assert_eq(preserved_bundle.lower_us, 36000L)
+  assert_eq(preserved_bundle.upper_us, 600000L)
+  assert_eq(preserved_bundle.tail_viol_bps, 200)
+
+  // Counterexample #188-C: pinned opening watermark stops active-streaming revision livelock
+  let pin_entry = @core.pin_opening_required_version(false, false, -1L, -1L, 140L, 500L)
+  assert_eq(pin_entry.head, 140L)
+  assert_eq(pin_entry.revision, 500L)
+  let pin_streaming = @core.pin_opening_required_version(true, false, pin_entry.head, pin_entry.revision, 145L, 512L)
+  assert_eq(pin_streaming.head, 140L)
+  assert_eq(pin_streaming.revision, 500L)
+  assert_eq(@core.decide_channel_frame(pin_streaming.head, pin_streaming.revision, true, 140L, 500L, 0, true, true, false, false), 2)
+  let pin_from_provisional = @core.pin_opening_required_version(true, false, -1L, -1L, 140L, 500L)
+  assert_eq(pin_from_provisional.head, 140L)
+  assert_eq(pin_from_provisional.revision, 500L)
+  let pin_after_reveal = @core.pin_opening_required_version(true, true, 140L, 500L, 150L, 520L)
+  assert_eq(pin_after_reveal.head, 140L)
+  assert_eq(pin_after_reveal.revision, 500L)
 }

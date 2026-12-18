@@ -1166,26 +1166,99 @@ export type LiveBlockBindings = ReturnType<typeof useLiveBlockBindings>;
  * - Auto-commits & hands off to Agents after 1.5s pause (paused while IME composing
  *   or completion is open), on blur, or immediately on `⌘/Ctrl+Enter`.
  */
+function canDeferFirstFrameEmptyInsert(props: LiveBlockEditorProps): boolean {
+  if (
+    props.mode !== "insert"
+    || props.startsConversation
+    || props.autoFocus !== false
+    || props.initialBody
+    || props.initialDirty
+    || props.initialDraftAttachments?.length
+    || props.initialFiles?.length
+    || props.initialInvocationDraft
+    || props.stagedLeadMarkdown
+    || props.stagedAppendMarkdown
+    || props.focusRequest
+    || props.crdtSession
+    || props.showAttachButton === true
+  ) {
+    return false;
+  }
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return !window.matchMedia("(pointer: coarse)").matches;
+}
+
 export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [promoted, setPromoted] = useState<{
     readonly draftId: string;
     readonly caret?: LiveBlockCaretTarget;
   } | null>(null);
+  const [hydratedInsertDraftId, setHydratedInsertDraftId] = useState<string | null>(null);
   // Once LiveBlockEditorActive mounts for a draftId (e.g. while an AI cursor or
   // selection is present), never downgrade back to RestingLiveBlockSurface when
   // that remote overlay clears — downgrading would unmount the live EditorView
   // and destroy active focus, caret, and mobile voice dictation.
   const latchedActiveDraftRef = useRef<string | null>(null);
+  const pendingEarlySeedRef = useRef<{ text: string; focus?: boolean; appendAtEnd?: boolean } | null>(null);
   const promotedForDraft = promoted && promoted.draftId === props.draftId ? promoted : null;
   const shouldRenderResting = !promotedForDraft
     && latchedActiveDraftRef.current !== props.draftId
     && Boolean(props.onTaskEdit)
     && canUseRestingLiveBlockSurface(props);
+  const shouldDeferEmptyInsert = !shouldRenderResting
+    && !promotedForDraft
+    && hydratedInsertDraftId !== props.draftId
+    && latchedActiveDraftRef.current !== props.draftId
+    && canDeferFirstFrameEmptyInsert(props);
   useLayoutEffect(() => {
-    if (!shouldRenderResting) {
+    if (!shouldRenderResting && !shouldDeferEmptyInsert) {
       latchedActiveDraftRef.current = props.draftId;
+      if (pendingEarlySeedRef.current && props.seedEarlyInputRef?.current) {
+        const queued = pendingEarlySeedRef.current;
+        pendingEarlySeedRef.current = null;
+        props.seedEarlyInputRef.current(queued.text, queued.focus, queued.appendAtEnd);
+      }
     }
-  }, [props.draftId, shouldRenderResting]);
+  }, [props.draftId, props.seedEarlyInputRef, shouldDeferEmptyInsert, shouldRenderResting]);
+  useLayoutEffect(() => {
+    if (!shouldDeferEmptyInsert) return;
+    const focusRef = props.focusComposerRef;
+    const seedRef = props.seedEarlyInputRef;
+    if (focusRef) {
+      focusRef.current = () => {
+        flushSync(() => setPromoted({ draftId: props.draftId }));
+      };
+    }
+    if (seedRef) {
+      seedRef.current = (text: string, focus?: boolean, appendAtEnd?: boolean) => {
+        pendingEarlySeedRef.current = { text, focus, appendAtEnd };
+        flushSync(() => setPromoted({ draftId: props.draftId }));
+      };
+    }
+    return () => {
+      if (focusRef) focusRef.current = null;
+      if (seedRef) seedRef.current = null;
+    };
+  }, [props.draftId, props.focusComposerRef, props.seedEarlyInputRef, shouldDeferEmptyInsert]);
+  useEffect(() => {
+    if (!shouldDeferEmptyInsert || typeof window === "undefined") return;
+    let cancelled = false;
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      ch.port1.close();
+      ch.port2.close();
+      if (!cancelled) setHydratedInsertDraftId(props.draftId);
+    };
+    const raf = window.requestAnimationFrame(() => {
+      if (!cancelled) ch.port2.postMessage(null);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      ch.port1.close();
+      ch.port2.close();
+    };
+  }, [props.draftId, shouldDeferEmptyInsert]);
   if (shouldRenderResting && props.onTaskEdit) {
     return (
       <RestingLiveBlockSurface
@@ -1203,6 +1276,32 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           });
         }}
       />
+    );
+  }
+  if (shouldDeferEmptyInsert) {
+    return (
+      <div className={cn("relative w-full min-w-0", props.className)} data-testid="live-block-editor" data-mode="insert">
+        <div className="relative w-full min-w-0">
+          {props.placeholder ? (
+            <div aria-hidden="true" className={DOCUMENT_EDITOR_PLACEHOLDER_CLASS}>
+              {props.placeholder}
+            </div>
+          ) : null}
+          <div className="min-w-0 max-w-full">
+            <div
+              role="textbox"
+              tabIndex={0}
+              aria-label={props.ariaLabel}
+              aria-multiline="true"
+              className={cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME)}
+              onPointerDown={() => flushSync(() => setPromoted({ draftId: props.draftId }))}
+              onFocus={() => flushSync(() => setPromoted({ draftId: props.draftId }))}
+            >
+              <p><br className="ProseMirror-trailingBreak" /></p>
+            </div>
+          </div>
+        </div>
+      </div>
     );
   }
   return (

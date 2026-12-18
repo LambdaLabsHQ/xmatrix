@@ -3555,6 +3555,62 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ) : null),
     [currentSpaceId, handleOpenFlowOverview, isMobileViewport, spaceChannels, startupBackgroundReady, token],
   );
+  const handleOpenDesktopOverview = useCallback(() => openPage(OVERVIEW_PAGE_ID), [openPage]);
+  const handleOpenDreamFlow = useCallback(() => {
+    void openSpaceDreamFlow();
+  }, [openSpaceDreamFlow]);
+  const desktopOverviewSelected = view === "pages" && (selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null);
+  const desktopOverviewSection = useMemo(
+    () => (!isMobileViewport && (view === "messages" || view === "pages") ? (
+      <UnifiedOverviewEntry
+        spaceId={currentSpaceId}
+        token={token ?? ""}
+        channels={spaceChannels}
+        selected={desktopOverviewSelected}
+        onOpen={handleOpenDesktopOverview}
+      />
+    ) : null),
+    [currentSpaceId, desktopOverviewSelected, handleOpenDesktopOverview, isMobileViewport, spaceChannels, token, view],
+  );
+  const selectedDreamChannelId = view === "messages" && selectedChannel && isSpaceDreamChannel(selectedChannel)
+    ? selectedChannel.id
+    : null;
+  const desktopMemoryStartFlow = canCreateChannel ? startNewConversation : undefined;
+  const desktopMemorySection = useMemo(
+    () => (!isMobileViewport && (view === "messages" || view === "pages") ? (
+      <PageTreePanel
+        embedded
+        hideOverview
+        active={view === "pages"}
+        reveal={treeReveal}
+        spaceId={currentSpaceId}
+        token={token ?? ""}
+        selectedPageId={selectedPageId}
+        onSelectPage={openPageFromMemoryList}
+        channels={spaceChannels}
+        selectedChannelId={selectedDreamChannelId}
+        onOpenDreamFlow={handleOpenDreamFlow}
+        dreamOpening={dreamOpening}
+        onStartFlow={desktopMemoryStartFlow}
+        linkedPageIds={linkedMemoryPageIds}
+      />
+    ) : null),
+    [
+      currentSpaceId,
+      desktopMemoryStartFlow,
+      dreamOpening,
+      handleOpenDreamFlow,
+      isMobileViewport,
+      linkedMemoryPageIds,
+      openPageFromMemoryList,
+      selectedDreamChannelId,
+      selectedPageId,
+      spaceChannels,
+      token,
+      treeReveal,
+      view,
+    ],
+  );
 
   if (loading || !user) {
     return (
@@ -4373,37 +4429,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 create={flowSidebarCreate}
                 onOpenSearch={openWorkspaceSearch}
                 linkedChannelIds={linkedFlowChannelIds}
-                overviewSection={
-                  !isMobileViewport && (view === "messages" || view === "pages") ? (
-                    <UnifiedOverviewEntry
-                      spaceId={currentSpaceId}
-                      token={token ?? ""}
-                      channels={spaceChannels}
-                      selected={view === "pages" && (selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null)}
-                      onOpen={() => openPage(OVERVIEW_PAGE_ID)}
-                    />
-                  ) : null
-                }
-                memorySection={
-                  !isMobileViewport && (view === "messages" || view === "pages") ? (
-                    <PageTreePanel
-                      embedded
-                      hideOverview
-                      active={view === "pages"}
-                      reveal={treeReveal}
-                      spaceId={currentSpaceId}
-                      token={token ?? ""}
-                      selectedPageId={selectedPageId}
-                      onSelectPage={openPageFromMemoryList}
-                      channels={spaceChannels}
-                      selectedChannelId={view === "messages" ? selectedChannelId : null}
-                      onOpenDreamFlow={() => void openSpaceDreamFlow()}
-                      dreamOpening={dreamOpening}
-                      onStartFlow={canCreateChannel ? startNewConversation : undefined}
-                      linkedPageIds={linkedMemoryPageIds}
-                    />
-                  ) : null
-                }
+                overviewSection={desktopOverviewSection}
+                memorySection={desktopMemorySection}
               />
             </aside>
 

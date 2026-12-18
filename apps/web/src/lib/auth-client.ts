@@ -11,6 +11,7 @@ import { classifyAuthClientFailure } from "@/lib/auth-error-policy";
 import { isTransientAuthStatus, SESSION_READ_TIMEOUT_MS } from "@/lib/auth-session-policy";
 import { xmatrixRawResponse } from "@/lib/query/api-client";
 import { isSiteOnlyOrigin } from "@/lib/site-url";
+import { sharesAuthSite } from "@/lib/shares-auth-site";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import type { SessionReadGap } from "@/lib/session-not-ready";
 
@@ -64,25 +65,6 @@ export function routeAccountCallsThroughApp(on: boolean): void {
   accountCallsThroughApp = on;
 }
 
-/** Whether two HTTPS origins are distinct hosts under the same site (e.g. `xmatrix.page` / `auth.xmatrix.page`). */
-function sharesAuthSite(pageOrigin: string, authOrigin: string): boolean {
-  if (pageOrigin === authOrigin) return false;
-  try {
-    const page = new URL(pageOrigin);
-    const auth = new URL(authOrigin);
-    if (page.protocol !== "https:" || auth.protocol !== "https:") return false;
-    const p = page.hostname.toLowerCase().split(".");
-    const a = auth.hostname.toLowerCase().split(".");
-    let shared = 0;
-    while (shared < p.length && shared < a.length && p[p.length - 1 - shared] === a[a.length - 1 - shared]) {
-      shared += 1;
-    }
-    return shared >= 2;
-  } catch {
-    return false;
-  }
-}
-
 /** Where an account call goes: through the app's route, same-origin browser auth proxy, or straight to the Hub. */
 function accountUrl(hubUrl: string): string {
   const authOrigin = authBaseUrl();
@@ -96,12 +78,39 @@ function accountUrl(hubUrl: string): string {
   return hubUrl;
 }
 
+const BROWSER_SESSION_PREFETCH_SLOT = "__xmatrixBrowserSessionRead";
+
+function takePrestartedBrowserSessionRead(
+  resolvedUrl: string,
+  method: string,
+): Promise<Response> | undefined {
+  if (method !== "GET" || accountCallsThroughApp || typeof window === "undefined") return undefined;
+  const slot = Reflect.get(window, BROWSER_SESSION_PREFETCH_SLOT) as
+    | { url?: string; promise?: Promise<Response> }
+    | undefined;
+  if (!slot || slot.url !== resolvedUrl || !slot.promise) return undefined;
+  Reflect.deleteProperty(window, BROWSER_SESSION_PREFETCH_SLOT);
+  return slot.promise;
+}
+
 const authClient = createAuthClient({
   baseURL: authBaseUrl(),
   plugins: [emailOTPClient(), twoFactorClient(), passkeyClient()],
   fetchOptions: {
-    customFetchImpl: (input, init) => {
+    customFetchImpl: async (input, init) => {
       const href = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      const prestarted = takePrestartedBrowserSessionRead(accountUrl(href), method);
+      if (prestarted) {
+        try {
+          const response = await prestarted;
+          if (!response.bodyUsed && (response.ok || !isTransientAuthStatus(response.status))) {
+            return response;
+          }
+        } catch {
+          // Fall through to normal xmatrixRawResponse retry/error transport.
+        }
+      }
       return xmatrixRawResponse(accountUrl(href), init);
     },
   },

@@ -428,6 +428,8 @@ pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
 
 pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
+pub fn load_compose_asymmetric_race(Int64, Int64, Int32, Int64, Int64, Int32, Int64, Int64, Int32, Bool, Int32) -> LoadStageBound
+
 pub fn load_compose_parallel_all(Int64, Int64, Int32, Int64, Int64, Int32) -> LoadStageBound
 
 pub fn load_compose_parallel_race(Int64, Int64, Int32, Int64, Int64, Int32, Int32) -> LoadStageBound
@@ -539,6 +541,8 @@ pub fn page_section_edit_gate(Bool, Bool, Bool) -> Int32
 pub fn parse_stopped_collaborator_comment(FixedArray[Int32]) -> StoppedCommentParse
 
 pub fn personal_space_create_decision(Bool, Int32) -> Int32
+
+pub fn pin_opening_required_version(Bool, Bool, Int64, Int64, Int64, Int64) -> PinnedOpeningVersion
 
 pub fn platform_admin_access_allowed(Bool, Bool, Bool, Bool) -> Bool
 
@@ -1131,6 +1135,11 @@ pub(all) struct PageCommentTransition {
   creates_channel : Bool
   notifies_ai : Bool
   stamps_resolved : Bool
+}
+
+pub(all) struct PinnedOpeningVersion {
+  head : Int64
+  revision : Int64
 }
 
 pub(all) struct ProblemSurface {

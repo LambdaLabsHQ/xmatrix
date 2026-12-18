@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "envelope": {
     "maxDocuments": 16,
     "maxBlocksPerPage": 2000,
@@ -7,6 +7,7 @@
     "maxSummaries": 24,
     "maxFoldedHistoryScan": 100,
     "maxVisibleOpeningRows": 44,
+    "maxStartupCatalogRows": 32,
     "maxBatchTailsWireBytes": 1048576,
     "perPageActiveBlockLimit": 2000,
     "sharedActiveBlockRowCap": null
@@ -71,7 +72,7 @@
       "itemDim": "none",
       "perKibUs": 25,
       "wireDim": "openWireKib",
-      "tailViolBps": 150
+      "tailViolBps": 120
     },
     "hub_auth_and_parse": {
       "kind": "hub_cpu_auth",
@@ -82,7 +83,7 @@
       "itemDim": "none",
       "perKibUs": 0,
       "wireDim": "none",
-      "tailViolBps": 40
+      "tailViolBps": 30
     },
     "hub_pg_history_read": {
       "kind": "pg_round_trip",
@@ -93,7 +94,7 @@
       "itemDim": "historyRows",
       "perKibUs": 20,
       "wireDim": "historyWireKib",
-      "tailViolBps": 100
+      "tailViolBps": 60
     },
     "hub_pg_memory_seed": {
       "kind": "pg_round_trip",
@@ -104,7 +105,7 @@
       "itemDim": "linkedPages",
       "perKibUs": 15,
       "wireDim": "none",
-      "tailViolBps": 100
+      "tailViolBps": 60
     },
     "hub_pg_edits_and_pages": {
       "kind": "pg_round_trip",
@@ -115,7 +116,7 @@
       "itemDim": "uniquePageBlocks",
       "perKibUs": 20,
       "wireDim": "pagesWireKib",
-      "tailViolBps": 100
+      "tailViolBps": 80
     },
     "hub_pg_agent_launches": {
       "kind": "pg_round_trip",
@@ -126,7 +127,7 @@
       "itemDim": "launchMessages",
       "perKibUs": 0,
       "wireDim": "none",
-      "tailViolBps": 80
+      "tailViolBps": 60
     },
     "hub_revocation_assert": {
       "kind": "hub_revocation",
@@ -137,7 +138,62 @@
       "itemDim": "none",
       "perKibUs": 0,
       "wireDim": "none",
-      "tailViolBps": 40
+      "tailViolBps": 30
+    },
+    "ws_focus_bare_messages": {
+      "kind": "ws_focus_messages_only",
+      "minFixedUs": 18000,
+      "baseUpperUs": 42000,
+      "queueWaitUs": 5000,
+      "perItemUs": 40,
+      "itemDim": "historyRows",
+      "perKibUs": 20,
+      "wireDim": "historyWireKib",
+      "tailViolBps": 150
+    },
+    "client_sidecar_waterfall_fallback": {
+      "kind": "client_sidecar_waterfall",
+      "minFixedUs": 54000,
+      "baseUpperUs": 180000,
+      "queueWaitUs": 15000,
+      "perItemUs": 150,
+      "itemDim": "linkedPages",
+      "perKibUs": 40,
+      "wireDim": "pagesWireKib",
+      "tailViolBps": 300
+    },
+    "startup_sync_catalog_mirror": {
+      "kind": "local_storage_mirror",
+      "minFixedUs": 300,
+      "baseUpperUs": 2500,
+      "queueWaitUs": 1000,
+      "perItemUs": 20,
+      "itemDim": "catalogRows",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 50
+    },
+    "startup_shell_list_commit": {
+      "kind": "react_commit",
+      "minFixedUs": 3000,
+      "baseUpperUs": 14000,
+      "queueWaitUs": 4000,
+      "perItemUs": 120,
+      "itemDim": "catalogRows",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 150
+    },
+    "startup_idb_tail_hydrate": {
+      "kind": "indexeddb_single_key",
+      "minFixedUs": 1500,
+      "baseUpperUs": 14000,
+      "queueWaitUs": 4000,
+      "perItemUs": 40,
+      "itemDim": "openingRows",
+      "perKibUs": 25,
+      "wireDim": "openWireKib",
+      "tailViolBps": 120
     }
   },
   "plans": {
@@ -169,6 +225,53 @@
         { "op": "stage", "stage": "client_paint_frame" }
       ]
     },
+    "switch_ws_vs_preload_bundle_race": {
+      "op": "serial",
+      "nodes": [
+        { "op": "stage", "stage": "client_pointer_dispatch" },
+        {
+          "op": "asymmetric_race",
+          "incomplete": { "op": "stage", "stage": "ws_focus_bare_messages" },
+          "fallback": { "op": "stage", "stage": "client_sidecar_waterfall_fallback" },
+          "complete": {
+            "op": "serial",
+            "nodes": [
+              { "op": "stage", "stage": "network_edge_rtt" },
+              { "op": "ref", "plan": "hub_channel_open" }
+            ]
+          },
+          "preservesCompleteBranch": true
+        },
+        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "stage", "stage": "client_paint_frame" }
+      ]
+    },
+    "startup_warm_list": {
+      "op": "serial",
+      "nodes": [
+        { "op": "stage", "stage": "startup_sync_catalog_mirror" },
+        { "op": "stage", "stage": "startup_shell_list_commit" }
+      ]
+    },
+    "startup_warm_visible": {
+      "op": "serial",
+      "nodes": [
+        { "op": "stage", "stage": "startup_sync_catalog_mirror" },
+        {
+          "op": "parallel_race",
+          "left": { "op": "stage", "stage": "startup_idb_tail_hydrate" },
+          "right": {
+            "op": "serial",
+            "nodes": [
+              { "op": "stage", "stage": "network_edge_rtt" },
+              { "op": "ref", "plan": "hub_channel_open" }
+            ]
+          }
+        },
+        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "stage", "stage": "client_paint_frame" }
+      ]
+    },
     "switch_miss_network": {
       "op": "serial",
       "nodes": [
@@ -186,26 +289,15 @@
         {
           "op": "parallel_all",
           "nodes": [
-            {
-              "op": "serial",
-              "nodes": [
-                {
-                  "op": "parallel_all",
-                  "nodes": [
-                    { "op": "stage", "stage": "hub_pg_history_read" },
-                    { "op": "stage", "stage": "hub_pg_memory_seed" }
-                  ]
-                },
-                { "op": "stage", "stage": "hub_pg_edits_and_pages" }
-              ]
-            },
-            {
-              "op": "serial",
-              "nodes": [
-                { "op": "stage", "stage": "hub_pg_history_read" },
-                { "op": "stage", "stage": "hub_pg_agent_launches" }
-              ]
-            }
+            { "op": "stage", "stage": "hub_pg_history_read" },
+            { "op": "stage", "stage": "hub_pg_memory_seed" }
+          ]
+        },
+        {
+          "op": "parallel_all",
+          "nodes": [
+            { "op": "stage", "stage": "hub_pg_edits_and_pages" },
+            { "op": "stage", "stage": "hub_pg_agent_launches" }
           ]
         },
         { "op": "stage", "stage": "hub_revocation_assert" }
