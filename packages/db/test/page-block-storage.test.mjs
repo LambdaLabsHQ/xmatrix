@@ -80,6 +80,27 @@ test("planPageBlockDiff allocates fractional positions for inserts without movin
   assert.ok(plan.created[0].position < existing[2].position);
 });
 
+test("inserting a large batch preserves anchors and rebalances exhausted positions", async () => {
+  const anchors = await makeStored("First\n\nLast\n");
+  const middle = Array.from({ length: 1_998 }, (_, i) => `line ${i}`);
+  const incoming = await splitAndVerifyPageBlocks(["First", ...middle, "Last"].join("\n\n") + "\n");
+  assert.equal(incoming.ok, true);
+  for (const exhausted of [false, true]) {
+    const existing = exhausted
+      ? [{ ...anchors[0], position: "z".repeat(98) + "A" }, { ...anchors[1], position: "z".repeat(98) + "B" }]
+      : anchors;
+    const plan = planPageBlockDiff(existing, incoming.blocks);
+    assert.equal(plan.placementUpdates.length, exhausted ? 2 : 0);
+    assert.equal(plan.created.length, middle.length);
+    assert.equal(plan.edited.length, 0);
+    assert.deepEqual([plan.orderedBlocks[0], plan.orderedBlocks.at(-1)],
+      [{ blockId: "blk-1", revision: 1 }, { blockId: "blk-2", revision: 1 }]);
+    const positions = new Map([...existing, ...plan.created, ...plan.placementUpdates].map(b => [b.blockId, b.position]));
+    const keys = plan.orderedBlocks.map(b => positions.get(b.blockId));
+    assert.ok(keys.every((key, i) => key.length <= 99 && (i === 0 || key > keys[i - 1])));
+  }
+});
+
 test("planPageBlockDiff handles block deletion and heading rename without losing block identity", async () => {
   const before = "# Title\n\n## Alpha\n\nKeep me.\n\nDelete me.\n";
   const after = "# Title\n\n## Alpha Renamed\n\nKeep me.\n";
@@ -98,40 +119,24 @@ test("planPageBlockDiff handles block deletion and heading rename without losing
   assert.deepEqual(plan.removedBlockIds, ["blk-4"]);
 });
 
-test("assemblePageHeadBodies batches so maxRows stays within the 10000 client contract (HUB-FM)", async () => {
+test("assemblePageHeadBodies bounds batches by pages and preserves empty pages", async () => {
   const pageIds = Array.from({ length: 51 }, (_, i) => `page-${i + 1}`);
   const calls = [];
   const tx = {
     async query(query) {
       calls.push(query);
-      assert.ok(Number.isSafeInteger(query.maxRows) && query.maxRows >= 0 && query.maxRows <= 10_000,
-        `maxRows ${query.maxRows} must stay within the client contract`);
       const batch = query.values[1];
-      return batch.map((container_id) => ({ container_id, body: `# ${container_id}\n` }));
+      assert.equal(query.maxRows, batch.length);
+      assert.ok(batch.length <= 20);
+      return batch.filter(id => id !== "page-2").map(container_id => ({ container_id, bodies: [`# ${container_id}`] }));
     },
   };
 
   const bodies = await assemblePageHeadBodies(tx, "space-1", pageIds);
-
+  assert.deepEqual(calls.flatMap(call => call.values[1]), pageIds);
   assert.equal(calls.length, 3);
-  assert.equal(calls[0].values[1].length, 20);
-  assert.equal(calls[0].maxRows, 10_000);
-  assert.equal(calls[1].values[1].length, 20);
-  assert.equal(calls[1].maxRows, 10_000);
-  assert.equal(calls[2].values[1].length, 11);
-  assert.equal(calls[2].maxRows, 11 * 500);
   assert.equal(bodies.size, 51);
   assert.equal(bodies.get("page-1"), "# page-1\n");
+  assert.equal(bodies.get("page-2"), "");
   assert.equal(bodies.get("page-51"), "# page-51\n");
-
-  // A single large unmirrored page up to MAX_PAGE_BLOCKS (2,000) gets full single-page row headroom.
-  const singleCalls = [];
-  await assemblePageHeadBodies({
-    async query(query) {
-      singleCalls.push(query);
-      return [];
-    },
-  }, "space-1", ["large-page"]);
-  assert.equal(singleCalls.length, 1);
-  assert.equal(singleCalls[0].maxRows, 2_000);
 });

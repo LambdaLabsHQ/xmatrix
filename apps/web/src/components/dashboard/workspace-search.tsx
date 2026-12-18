@@ -165,6 +165,66 @@ function hitChannelLabel(hit: MessageSearchHit, channelById: Map<string, Channel
 }
 
 type FilterKind = "in" | "from";
+type ActiveChip = { kind: FilterKind; label: string; title: string };
+
+/** Remove a trailing pending `in:` / `from:` token without disturbing the rest of the query. */
+function stripPendingFilter(text: string, start: number): string {
+  return text.slice(0, start).replace(/\s+$/u, "");
+}
+
+function ActiveFilterChip({
+  kind,
+  label,
+  title,
+  selected,
+  onEdit,
+  onRemove,
+}: {
+  kind: FilterKind;
+  label: string;
+  title: string;
+  selected: boolean;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
+  const Icon = kind === "in" ? Hash : AtSign;
+  return (
+    <span
+      title={title}
+      data-search-filter-chip={kind}
+      data-selected={selected ? "true" : undefined}
+      className={cn(
+        "app-search-chip inline-flex min-w-0 shrink items-center overflow-hidden rounded-md bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] text-xs font-semibold text-[oklch(0.32_0.06_58)] transition-colors",
+        kind === "in" ? "max-w-[11rem] sm:max-w-[13rem] md:max-w-[15rem]" : "max-w-[9.5rem] sm:max-w-[11rem] md:max-w-[12rem]",
+        selected && "ring-1 ring-[oklch(0.32_0.06_58/0.45)]",
+      )}
+    >
+      <button
+        type="button"
+        aria-label={kind === "in" ? `Change channel filter: ${label}` : `Change sender filter: ${label}`}
+        onClick={onEdit}
+        className="inline-flex min-w-0 items-center gap-1 py-1 pl-2 pr-1 text-left transition-colors hover:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]"
+      >
+        <Icon className="size-3 shrink-0 opacity-70" />
+        <span className="truncate">{label}</span>
+      </button>
+      <button
+        type="button"
+        aria-label={`Remove ${title}`}
+        onClick={onRemove}
+        onKeyDown={(event) => {
+          if (event.key === "Backspace" || event.key === "Delete") {
+            event.preventDefault();
+            onRemove();
+          }
+        }}
+        className="mr-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm opacity-70 transition-colors hover:bg-[oklch(0.32_0.06_58/0.1)] hover:opacity-100"
+      >
+        <X className="size-3" />
+      </button>
+    </span>
+  );
+}
 
 /** A trailing `in:` or `from:` being typed, to complete into a filter. */
 function pendingFilter(text: string): { kind: FilterKind; needle: string; start: number } | null {
@@ -298,6 +358,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   const [text, setText] = useState("");
   const [filters, setFilters] = useState<SearchFilters>(initialFilters);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [selectedChipIndex, setSelectedChipIndex] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const initialKey = searchRequestKey({ text: "", ...initialFilters });
@@ -308,37 +369,103 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     const scope = searchRequestFromParams(new URLSearchParams(initialKey));
     setFilters({ channel: scope.channel, from: scope.from });
     setActiveIndex(0);
+    setSelectedChipIndex(null);
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [initialKey, open]);
   useEffect(() => {
     setActiveIndex(0);
+    setSelectedChipIndex(null);
   }, [text, filters]);
+
+  const activeChips = useMemo<ActiveChip[]>(() => {
+    const chips: ActiveChip[] = [];
+    if (filters.channel) chips.push({ kind: "in", label: filters.channel.label, title: `in #${filters.channel.label}` });
+    if (filters.from) chips.push({ kind: "from", label: filters.from.label, title: `from ${filters.from.label}` });
+    return chips;
+  }, [filters.channel, filters.from]);
+
+  const focusInputAtEnd = useCallback((length?: number) => {
+    window.requestAnimationFrame(() => {
+      const node = inputRef.current;
+      if (!node) return;
+      node.focus();
+      if (typeof length === "number") node.setSelectionRange(length, length);
+    });
+  }, []);
 
   const removeFilter = useCallback((kind: FilterKind) => {
     setFilters((current) => kind === "in"
       ? { ...current, channel: undefined }
       : { ...current, from: undefined });
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, []);
-
-  const handleScopeKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>): boolean => {
-    const atStart = event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0;
-    if (event.key === "Backspace" && !event.repeat && atStart) {
-      if (filters.from) {
-        event.preventDefault();
-        removeFilter("from");
-        return true;
-      }
-      if (filters.channel) {
-        event.preventDefault();
-        removeFilter("in");
-        return true;
-      }
-    }
-    return false;
-  }, [filters.channel, filters.from, removeFilter]);
+    setSelectedChipIndex(null);
+    focusInputAtEnd();
+  }, [focusInputAtEnd]);
 
   const pending = pendingFilter(text);
+
+  const toggleFilterPicker = useCallback((kind: FilterKind) => {
+    setSelectedChipIndex(null);
+    if (pending) {
+      const base = stripPendingFilter(text, pending.start);
+      if (pending.kind === kind) {
+        setText(base);
+        focusInputAtEnd(base.length);
+        return;
+      }
+      const next = base ? `${base} ${kind}:` : `${kind}:`;
+      setText(next);
+      focusInputAtEnd(next.length);
+      return;
+    }
+    const base = text.replace(/\s+$/u, "");
+    const next = base ? `${base} ${kind}:` : `${kind}:`;
+    setText(next);
+    focusInputAtEnd(next.length);
+  }, [focusInputAtEnd, pending, text]);
+
+  const handleEscape = useCallback(() => {
+    if (pending) {
+      const base = stripPendingFilter(text, pending.start);
+      setText(base);
+      focusInputAtEnd(base.length);
+      return;
+    }
+    onCancel();
+  }, [focusInputAtEnd, onCancel, pending, text]);
+
+  const handleScopeKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>): boolean => {
+    if (event.key === "Escape" && pending) {
+      event.preventDefault();
+      event.nativeEvent.stopImmediatePropagation();
+      handleEscape();
+      return true;
+    }
+    const atStart = event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0;
+    if (event.key === "Backspace" && !event.repeat && atStart && activeChips.length > 0) {
+      event.preventDefault();
+      const target = selectedChipIndex !== null && activeChips[selectedChipIndex]
+        ? activeChips[selectedChipIndex]
+        : activeChips[activeChips.length - 1];
+      removeFilter(target.kind);
+      return true;
+    }
+    if (event.key === "Delete" && selectedChipIndex !== null && activeChips[selectedChipIndex]) {
+      event.preventDefault();
+      removeFilter(activeChips[selectedChipIndex].kind);
+      return true;
+    }
+    if (event.key === "ArrowLeft" && atStart && activeChips.length > 0) {
+      event.preventDefault();
+      setSelectedChipIndex((current) => current === null ? activeChips.length - 1 : Math.max(0, current - 1));
+      return true;
+    }
+    if (event.key === "ArrowRight" && selectedChipIndex !== null) {
+      event.preventDefault();
+      setSelectedChipIndex((current) => current === null || current >= activeChips.length - 1 ? null : current + 1);
+      return true;
+    }
+    return false;
+  }, [activeChips, handleEscape, pending, removeFilter, selectedChipIndex]);
   const searchText = pending ? text.slice(0, pending.start).trim() : text.trim();
   const request: SearchRequest = { text: searchText, ...filters };
   const scoped = searchHasFilters(filters);
@@ -385,9 +512,12 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   const sections = useMemo<DialogSection[]>(() => {
     if (pending) {
       if (pending.kind === "in") {
-        return [{ title: "Search in", rows: channels
-          .filter((channel) => (!spaceId || channel.spaceId === spaceId)
-            && channelTitle(channel).toLowerCase().includes(pending.needle))
+        const matching = channels.filter((channel) => (!spaceId || channel.spaceId === spaceId)
+          && channelTitle(channel).toLowerCase().includes(pending.needle));
+        if (currentChannel && !pending.needle) {
+          matching.sort((a, b) => (a.id === currentChannel.id ? -1 : b.id === currentChannel.id ? 1 : 0));
+        }
+        return [{ title: "Search in", rows: matching
           .slice(0, 8)
           .map((channel) => ({ key: `in:${channel.id}`, kind: "filter-in" as const, channel })) }];
       }
@@ -408,7 +538,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     return rows.length ? [{ rows }] : [];
     // `request` is rebuilt every render; its parts are the dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agents, channels, filters, messages.more, pending, rankedRows, rerankReading, searchText, space, spaceId, userId]);
+  }, [agents, channels, currentChannel, filters, messages.more, pending, rankedRows, rerankReading, searchText, space, spaceId, userId]);
 
   const rows = sections.flatMap((section) => section.rows);
   useEffect(() => {
@@ -469,58 +599,66 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
         : undefined
     : undefined;
 
-  const scopeChannel = filters.channel ?? initialFilters.channel ?? currentChannel ?? null;
-  const channelScoped = Boolean(filters.channel && scopeChannel && filters.channel.id === scopeChannel.id);
-  const tabClass = (active: boolean) => cn(
-    "inline-flex max-w-[14rem] items-center rounded-md px-2.5 py-1 text-xs transition-colors md:max-w-[20rem]",
-    active
-      ? "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] font-semibold text-[oklch(0.32_0.06_58)]"
-      : "font-medium text-muted-foreground hover:text-foreground",
+  const addChipClass = (picking: boolean) => cn(
+    "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
+    picking
+      ? "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_22%,transparent)] font-semibold text-[oklch(0.32_0.06_58)]"
+      : "bg-[oklch(0.42_0.012_238/0.06)] font-medium text-muted-foreground hover:bg-[oklch(0.42_0.012_238/0.11)] hover:text-foreground",
   );
-  const scopeBar = (
-    <div role="radiogroup" aria-label="Search scope" className="flex min-w-0 flex-wrap items-center gap-1">
-      {scopeChannel && (
+  const hasAddButtons = !filters.channel || !filters.from;
+  const renderAddButtons = () => (
+    <>
+      {!filters.channel && (
         <button
           type="button"
-          role="radio"
-          aria-checked={channelScoped}
-          title={`#${scopeChannel.label}`}
-          onClick={() => {
-            setFilters((current) => ({ ...current, channel: scopeChannel }));
-            inputRef.current?.focus();
-          }}
-          className={tabClass(channelScoped)}
+          aria-label="Filter by channel"
+          aria-pressed={pending?.kind === "in"}
+          onClick={() => toggleFilterPicker("in")}
+          className={addChipClass(pending?.kind === "in")}
         >
-          <span className="truncate">#{scopeChannel.label}</span>
+          <Hash className="size-3 shrink-0 opacity-70" />
+          <span>In</span>
         </button>
       )}
-      <button
-        type="button"
-        role="radio"
-        aria-checked={!filters.channel}
-        onClick={() => {
-          setFilters((current) => ({ ...current, channel: undefined }));
-          inputRef.current?.focus();
-        }}
-        className={tabClass(!filters.channel)}
-      >
-        All
-      </button>
-      {filters.from && (
-        <span className="inline-flex max-w-[12rem] items-center gap-1 rounded-md bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] px-2 py-1 text-xs font-semibold text-[oklch(0.32_0.06_58)]">
-          <span className="truncate">from {filters.from.label}</span>
-          <button
-            type="button"
-            aria-label={`Remove from ${filters.from.label}`}
-            onClick={() => removeFilter("from")}
-            className="flex size-3.5 shrink-0 items-center justify-center opacity-75 hover:opacity-100"
-          >
-            <X className="size-3" />
-          </button>
-        </span>
+      {!filters.from && (
+        <button
+          type="button"
+          aria-label="Filter by sender"
+          aria-pressed={pending?.kind === "from"}
+          onClick={() => toggleFilterPicker("from")}
+          className={addChipClass(pending?.kind === "from")}
+        >
+          <AtSign className="size-3 shrink-0 opacity-70" />
+          <span>From</span>
+        </button>
       )}
-    </div>
+    </>
   );
+  const inlineChips = activeChips.length > 0 ? (
+    <>
+      {activeChips.map((chip, chipIndex) => (
+        <ActiveFilterChip
+          key={chip.kind}
+          kind={chip.kind}
+          label={chip.label}
+          title={chip.title}
+          selected={chipIndex === selectedChipIndex}
+          onEdit={() => toggleFilterPicker(chip.kind)}
+          onRemove={() => removeFilter(chip.kind)}
+        />
+      ))}
+    </>
+  ) : null;
+  const fieldTrailing = hasAddButtons ? (
+    <div role="group" aria-label="Add search filter" className="hidden shrink-0 items-center gap-1.5 md:flex">
+      {renderAddButtons()}
+    </div>
+  ) : null;
+  const mobileScopeBar = hasAddButtons ? (
+    <div role="group" aria-label="Add search filter" className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {renderAddButtons()}
+    </div>
+  ) : null;
 
   let index = -1;
   return (
@@ -529,15 +667,19 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       title="Search workspace"
       query={text}
       inputRef={inputRef}
-      placeholder={filters.channel ? `Search #${filters.channel.label}` : scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
+      placeholder={scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
       emptyLabel={pending
         ? pending.kind === "in" ? "No conversation by that name" : "Nobody by that name"
         : runnable ? status ?? "No results"
           : "Search messages, pages, conversations and people. Type in: or from: to narrow it."}
       activeIndex={activeIndex}
       resultCount={rows.length}
-      scopeBar={scopeBar}
+      chips={inlineChips}
+      fieldTrailing={fieldTrailing}
+      scopeBar={mobileScopeBar}
       onInputKeyDown={handleScopeKeyDown}
+      onInputMouseDown={() => setSelectedChipIndex(null)}
+      onEscape={handleEscape}
       onQueryChange={setText}
       onActiveIndexChange={setActiveIndex}
       onCancel={onCancel}

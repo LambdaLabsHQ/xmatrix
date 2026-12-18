@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createAuthorityDatabase } from "../dist/client.js";
 import { accessibleTree, PostgresPageRepository } from "../dist/page-control.js";
 import { readBundlePagesInTx } from "../dist/page-bundle-batch-read.js";
+import { assemblePageHeadBodies, readBlockPageTitlesAtRevisions } from "../dist/page-block-storage.js";
 import { boundedPostgresTransaction, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
 async function seedPageSpace(client, spaceId, userId) {
@@ -289,6 +290,19 @@ integration("Phase 3b PostgreSQL page block storage: create, diff edit, unmirror
   )).rows[0];
   assert.equal(afterFallback.storage_mode, "legacy");
   assert.equal((await fallbackRepo.read({ requestId: "leg-r5", spaceId, pageId: legacyPageId, principal })).page.body, tooManyBlocksBody);
+
+  // The largest accepted block page must survive creation and a mixed-size batch read.
+  const largeBody = ["# Large", ...Array.from({ length: 1_999 }, (_, i) => `line ${i}`)].join("\n\n") + "\n";
+  const large = await unmirroredRepo.create({ requestId: "large", spaceId, principal, body: largeBody });
+  const smallBody = "# Small\n\nLast paragraph.\n";
+  const small = await unmirroredRepo.create({ requestId: "small", spaceId, principal, body: smallBody });
+  const ids = [large.page.pageId, small.page.pageId];
+  const tx = boundedPostgresTransaction(pg.client);
+  const titles = await readBlockPageTitlesAtRevisions(tx, spaceId,
+    ids.map(page_id => ({ page_id, head_revision: 1 })));
+  assert.deepEqual(ids.map(id => titles.get(id)), ["Large", "Small"]);
+  const bodies = await assemblePageHeadBodies(tx, spaceId, ids);
+  assert.deepEqual(ids.map(id => bodies.get(id)), [largeBody, smallBody]);
 });
 
 integration("mirrored block pages skip redundant batch block assembly while unmirrored block pages still assemble", async (t) => {
@@ -392,12 +406,12 @@ integration("mirrored block pages skip redundant batch block assembly while unmi
   assert.equal(dream.pages.length, 3);
   assert.equal(dream.pages.find((p) => p.pageId === plainPage.page.pageId)?.charLength, plainBody.length);
 
-  const batchReadsWhileMirrored = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v2");
+  const batchReadsWhileMirrored = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v3");
   const singleBlockReadsWhileMirrored = observed.filter((e) => e.queryName === "page_blocks_active_read_v2");
   assert.equal(
     batchReadsWhileMirrored.length,
     0,
-    `mirrored block pages must not trigger page_blocks_active_batch_read_v2 (saw ${batchReadsWhileMirrored.length})`,
+    `mirrored block pages must not trigger page_blocks_active_batch_read_v3 (saw ${batchReadsWhileMirrored.length})`,
   );
   assert.equal(
     singleBlockReadsWhileMirrored.length,
@@ -424,10 +438,10 @@ integration("mirrored block pages skip redundant batch block assembly while unmi
     [libPage.page.pageId, unmirroredPage.page.pageId].sort(),
   );
   // Only the single unmirrored page (3 blocks) should be assembled, never the mirrored pages.
-  const batchReadsMixed = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v2");
+  const batchReadsMixed = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v3");
   assert.ok(batchReadsMixed.length >= 1, "unmirrored page must still assemble from blocks");
   for (const call of batchReadsMixed) {
-    assert.equal(call.rowCount, 3, "batch read must fetch only the unmirrored page's 3 blocks, not mirrored pages");
+    assert.equal(call.rowCount, 1, "batch read must include only the unmirrored page");
   }
 
   const mixedSearch = await mirroredRepo.search({

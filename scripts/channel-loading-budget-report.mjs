@@ -2,7 +2,7 @@
 // Production channel loading, in-app switch, and SQL wire-byte baseline check,
 // reading Cloudflare Analytics Engine (`xmatrix_diagnostics` startup_timing /
 // channel_switch_timing and `xmatrix_relay_authority_observability` DB session
-// + query byte telemetry).
+// + query byte telemetry and successful HTTP initial opens).
 //
 //   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... \
 //     node scripts/channel-loading-budget-report.mjs [--hours 24]
@@ -53,8 +53,47 @@ const BYTE_GROUP_LIMIT = 10_000;
 
 const APP_VERSION_PATTERN = /^\d{1,6}(?:\.\d{1,6}){0,3}(?:-[0-9a-z._-]{1,32})?$/iu;
 
+// Compute each path on one successful initial HTTP open before weighting
+// percentiles. History and Memory overlap. Edits wait for both, launches
+// and private results wait for history. Parent bundle time includes them.
+function initialOpenQuery(since) {
+  const later = (a, b) => `if(${a} >= ${b}, ${a}, ${b})`;
+  const firstWave = later("double2", "double7");
+  const afterHistory = `(double2 + ${later("double4", "double6")})`;
+  const path = later(`(${firstWave} + double5)`, afterHistory);
+  const metrics = {
+    total: "double1",
+    path,
+    no_edits: later(firstWave, afterHistory),
+    first_wave: firstWave,
+    residual: `(double1 - ${path})`,
+  };
+  const percentiles = Object.entries(metrics).flatMap(([name, expression]) =>
+    [50, 95].map(p => `quantileExactWeighted(${p / 100})(${expression}, _sample_interval) AS ${name}_p${p}`));
+  // Test individual observations, even for a branch that did not win the max.
+  // Allow 1 us for floating-point subtraction of wall-clock timestamps.
+  const contradictions = [
+    `${path} > double1 + 0.001`,
+    "double2 + double3 > double1 + 0.001",
+    ...["double4", "double5", "double6"].map(phase => `${phase} > double3 + 0.001`),
+    "double10 + double11 + double12 > double4 + 0.001",
+  ];
+  return `SELECT count() AS samples, sum(_sample_interval) AS requests,
+      ${percentiles.join(",\n      ")},
+      max(double1 - double2 - double3) AS outside_max,
+      max(${metrics.residual}) AS residual_max,
+      sum(if(${contradictions.join(" OR ")}, 1, 0)) AS inconsistent
+    FROM ${AUTHORITY_DATASET}
+    WHERE index1 = 'channel_open_observability_v1' AND blob1 = 'ok' AND blob3 = 'initial'
+      AND ${since} FORMAT JSON`;
+}
+
 export function loadingBudgetQueries(hours, options = {}) {
   const since = `timestamp > NOW() - INTERVAL '${hours}' HOUR`;
+  const paired = "double4 >= 0 AND double4 <= double3";
+  const limit = LOADING_PERFORMANCE_BUDGETS.switchVisibleP95Ms;
+  const late = `double4 >= 0 AND double3 - double4 > ${limit}`;
+  const uncertain = `(double4 < 0 OR double4 > double3) AND (double3 < 0 OR double3 > ${limit})`;
   const rawVersion = typeof options.appVersion === "string" ? options.appVersion.trim().toLowerCase() : "";
   if (rawVersion && !APP_VERSION_PATTERN.test(rawVersion)) {
     throw new Error(`Invalid --app-version: ${options.appVersion}`);
@@ -67,6 +106,7 @@ export function loadingBudgetQueries(hours, options = {}) {
     .map((op) => `'${op}'`)
     .join(",");
   return {
+    initialOpen: initialOpenQuery(since),
     startup: `SELECT blob4 AS cache,
       count() AS samples,
       quantileExactWeighted(0.5)(double5, if(double5 >= 0, _sample_interval, 0)) AS list_p50,
@@ -95,6 +135,13 @@ export function loadingBudgetQueries(hours, options = {}) {
       quantileExactWeighted(0.95)(double3, if(double3 >= 0, _sample_interval, 0)) AS visible_p95,
       quantileExactWeighted(0.5)(double4, if(double4 >= 0, _sample_interval, 0)) AS messages_p50,
       quantileExactWeighted(0.95)(double4, if(double4 >= 0, _sample_interval, 0)) AS messages_p95,
+      quantileExactWeighted(0.5)(double3 - double4, if(${paired}, _sample_interval, 0)) AS after_messages_p50,
+      quantileExactWeighted(0.95)(double3 - double4, if(${paired}, _sample_interval, 0)) AS after_messages_p95,
+      sum(if(${paired}, 1, 0)) AS paired,
+      sum(if(${late}, 1, 0)) AS late_after_messages,
+      sum(_sample_interval) AS switch_weight,
+      sum(if(${late}, _sample_interval, 0)) AS late_weight,
+      sum(if(${uncertain}, _sample_interval, 0)) AS uncertain_weight,
       sum(if(double3 >= 0, 1, 0)) AS with_visible,
       sum(if(double4 >= 0, 1, 0)) AS with_messages
       FROM ${STARTUP_DATASET}
@@ -169,11 +216,12 @@ function summarizeQueryBytes(rows) {
 
 /** Evaluates startup, switch, session-latency, and SQL byte measurements against `LOADING_PERFORMANCE_BUDGETS`. */
 export function assessLoadingReport(
-  { startup, switches = [], operations, queryBytes = [] },
+  { startup, switches = [], operations, queryBytes = [], initialOpen },
   budgets = LOADING_PERFORMANCE_BUDGETS,
 ) {
   const failures = [];
   const insufficientSamples = [];
+  const modelGaps = [];
   function enough(label, count) {
     const n = finiteNumber(count) ?? 0;
     if (n >= budgets.minSamples) return true;
@@ -218,9 +266,27 @@ export function assessLoadingReport(
 
   for (const cache of ["hit", "preload", "miss"]) {
     const row = switches.find(entry => entry.cache === cache);
+    if (row && Number(row.paired) !== Number(row.samples)) {
+      modelGaps.push(`${cache} has ${row.paired ?? 0}/${row.samples} valid messages-to-visible pairs`);
+    }
     if (!enough(`channel_switch_timing(${cache})`, row?.samples)) continue;
     const label = `channel switch (${cache}) visible`;
     checkLatency(row, label, "visible", { p50: budgets.switchVisibleP50Ms, p95: budgets.switchVisibleP95Ms });
+  }
+
+  if (initialOpen) {
+    enough("Hub initial /open", initialOpen.samples);
+    const inconsistent = finiteNumber(initialOpen.inconsistent);
+    if (inconsistent > 0) {
+      failures.push(`Hub initial /open has ${inconsistent} sample(s) with phases exceeding their enclosing duration`);
+    }
+    if (Number(initialOpen.samples) > 0) {
+      if (inconsistent === null || finiteNumber(initialOpen.residual_max) === null) {
+        modelGaps.push("Hub initial /open phase coverage unavailable");
+      } else if (Number(initialOpen.residual_max) > 0.001) {
+        modelGaps.push(`Hub initial /open has up to ${Number(initialOpen.residual_max).toFixed(3)} ms outside the modeled path`);
+      }
+    }
   }
 
   for (const [op, rule] of Object.entries(budgets.operations)) {
@@ -259,7 +325,7 @@ export function assessLoadingReport(
     }
   }
 
-  return { startup, switches, operations, queryBytes, failures, insufficientSamples };
+  return { startup, switches, operations, queryBytes, initialOpen, modelGaps, failures, insufficientSamples };
 }
 
 async function analyticsSql(account, token, sql, fetchImpl) {
@@ -281,17 +347,38 @@ async function analyticsSql(account, token, sql, fetchImpl) {
 export async function loadingBudgetReport({ account, token, hours = 24, appVersion }, fetchImpl = fetch) {
   const normalizedVersion = typeof appVersion === "string" && appVersion.trim() ? appVersion.trim().toLowerCase() : undefined;
   const queries = loadingBudgetQueries(hours, { appVersion: normalizedVersion });
-  const [startup, switches, operations, queryBytes] = await Promise.all([
+  const [startup, switches, operations, queryBytes, initialRows] = await Promise.all([
     analyticsSql(account, token, queries.startup, fetchImpl),
     analyticsSql(account, token, queries.switches, fetchImpl),
     analyticsSql(account, token, queries.operations, fetchImpl),
     analyticsSql(account, token, queries.queryBytes, fetchImpl),
+    analyticsSql(account, token, queries.initialOpen, fetchImpl),
   ]);
   return {
     hours,
     ...(normalizedVersion ? { appVersion: normalizedVersion } : {}),
-    ...assessLoadingReport({ startup, switches, operations, queryBytes: summarizeQueryBytes(queryBytes) }),
+    ...assessLoadingReport({
+      startup, switches, operations, queryBytes: summarizeQueryBytes(queryBytes),
+      initialOpen: initialRows[0] ?? { samples: 0 },
+    }),
   };
+}
+
+// Even an unpaired switch fits when its entire duration fits. Otherwise
+// let it fall on either side of the target. Keep the fraction exact.
+function postMessageTail(row) {
+  const total = finiteNumber(row.switch_weight);
+  const late = finiteNumber(row.late_weight);
+  const unknown = finiteNumber(row.uncertain_weight);
+  if (total === null || late === null || unknown === null ||
+      total <= 0 || late < 0 || unknown < 0 || late + unknown > total) return "-";
+  const range = unknown ? `[${late}, ${late + unknown}]` : String(late);
+  return `${range}/${total}${20 * late > total ? " (over 5% even in best case)" : ""}`;
+}
+
+function stagePair(row, metric, countKey) {
+  const fmt = percentile => stageMetric(row, `${metric}_${percentile}`, countKey)?.toFixed(0) ?? "-";
+  return `${fmt("p50")}/${fmt("p95")}`;
 }
 
 export function formatLoadingBudgetReport(report) {
@@ -322,15 +409,34 @@ export function formatLoadingBudgetReport(report) {
     lines.push(
       ...(report.appVersion ? ["", `Client channel_switch_timing${clientScopeNote}`] : []),
       "",
-      "switch cache | samples | visible p50/p95 ms | messages p50/p95 ms",
-      "--- | --- | --- | ---",
-      ...report.switches.map((row) => {
-        const fmt = (metricKey, countKey) => {
-          const value = stageMetric(row, metricKey, countKey);
-          return value === null ? "-" : value.toFixed(0);
-        };
-        return `${row.cache} | ${Number(row.samples ?? 0).toFixed(0)} | ${fmt("visible_p50", "with_visible")}/${fmt("visible_p95", "with_visible")} | ${fmt("messages_p50", "with_messages")}/${fmt("messages_p95", "with_messages")}`;
-      }),
+      `switch cache | samples | visible p50/p95 ms | messages p50/p95 ms | paired | messages->visible p50/p95 ms | pairs over ${LOADING_PERFORMANCE_BUDGETS.switchVisibleP95Ms} ms | weighted share over target (unpaired unknown)`,
+      "--- | --- | --- | --- | --- | --- | --- | ---",
+      ...report.switches.map(row => [
+        row.cache, row.samples, stagePair(row, "visible", "with_visible"), stagePair(row, "messages", "with_messages"),
+        row.paired ?? "-", stagePair(row, "after_messages", "paired"),
+        Number(row.paired) > 0 ? row.late_after_messages ?? "-" : "-", postMessageTail(row),
+      ].join(" | ")),
+      "Bounds apply to recorded switches only. Abandoned switches are absent.",
+    );
+  }
+
+  const open = report.initialOpen;
+  if (open && Number(open.samples) > 0) {
+    const ms = key => finiteNumber(open[key])?.toFixed(0) ?? "-";
+    lines.push(
+      "",
+      `Hub initial /open [all versions in window, includes preloads] — ${open.samples} samples / ${open.requests} estimated requests`,
+      "Per-request replay | p50/p95 ms",
+      "--- | ---",
+      ...Object.entries({
+        total: "Observed total",
+        path: "Known dependencies",
+        no_edits: "Same dependencies with edits/pages set to zero",
+        first_wave: "History and Memory only",
+        residual: "Total minus known dependencies",
+      }).map(([metric, name]) => `${name} | ${ms(metric + "_p50")}/${ms(metric + "_p95")}`),
+      `Max outside history + bundle was ${ms("outside_max")} ms. Inconsistent samples = ${open.inconsistent ?? "-"}.`,
+      "Replay holds other durations fixed. It cannot predict a deployment or establish a physical minimum.",
     );
   }
 
@@ -361,6 +467,9 @@ export function formatLoadingBudgetReport(report) {
     );
   }
 
+  if (report.modelGaps?.length) {
+    lines.push("", "MODEL GAPS", ...report.modelGaps.map(note => `- ${note}`));
+  }
   if (report.insufficientSamples?.length) {
     lines.push(
       "",
@@ -373,7 +482,8 @@ export function formatLoadingBudgetReport(report) {
     "",
     report.failures.length
       ? `OVER BUDGET:\n${report.failures.map((failure) => `- ${failure}`).join("\n")}`
-      : report.insufficientSamples?.length ? "INCONCLUSIVE — incomplete coverage." : "Within budget.",
+      : report.insufficientSamples?.length || report.modelGaps?.length
+        ? "INCONCLUSIVE — incomplete coverage." : "Within budget.",
   );
   return lines.join("\n");
 }
@@ -397,8 +507,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const appVersion = flag("--app-version");
   const report = await loadingBudgetReport({ account, token, hours, appVersion });
   console.log(formatLoadingBudgetReport(report));
-  if (process.env.GITHUB_ACTIONS && report.insufficientSamples.length) {
-    console.warn("::warning::Channel loading has insufficient samples. See the missing measurements in the report.");
+  if (process.env.GITHUB_ACTIONS && (report.insufficientSamples.length || report.modelGaps.length)) {
+    console.warn("::warning::Channel loading has incomplete coverage. See the measurements and model gaps in the report.");
   }
   process.exit(report.failures.length ? 1 : 0);
 }

@@ -9,6 +9,123 @@ import {
   loadingBudgetReport,
 } from "./channel-loading-budget-report.mjs";
 
+// Run the generated expressions and predicates. Substitute only Analytics
+// Engine's time/format syntax and curried weighted percentile aggregate.
+function replay(sql, fixture) {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(fixture);
+    db.function("if", (condition, yes, no) => condition ? yes : no);
+    db.aggregate("weighted", {
+      start: () => [],
+      step(rows, p, value, weight) {
+        if (weight > 0) rows.push({ p, value, weight });
+        return rows;
+      },
+      result(rows) {
+        if (!rows.length) return 0;
+        let rank = rows[0].p * rows.reduce((sum, row) => sum + row.weight, 0);
+        return rows.sort((a, b) => a.value - b.value).find(row => (rank -= row.weight) <= 0).value;
+      },
+    });
+    const query = sql.replaceAll(/quantileExactWeighted\(([\d.]+)\)\(/gu, "weighted($1, ")
+      .replace("NOW() - INTERVAL '1' HOUR", "0").replace(" FORMAT JSON", "");
+    return db.prepare(query).all();
+  } finally {
+    db.close();
+  }
+}
+
+function initialReplay(inserts) {
+  const [row] = replay(loadingBudgetQueries(1).initialOpen, `
+    CREATE TABLE xmatrix_relay_authority_observability (
+      timestamp INTEGER DEFAULT 1, index1 TEXT DEFAULT 'channel_open_observability_v1',
+      blob1 TEXT DEFAULT 'ok', blob3 TEXT DEFAULT 'initial', _sample_interval INTEGER DEFAULT 1,
+      ${Array.from({ length: 12 }, (_, i) => `double${i + 1} REAL DEFAULT 0`).join(", ")}
+    );
+    INSERT INTO xmatrix_relay_authority_observability (blob1, blob3, double1) VALUES
+      ('ok', 'older_region', 5000), ('server_error', 'initial', 6000);
+    ${inserts}`);
+  return row;
+}
+
+test("disjoint slow stages break percentile addition, so replay each request before weighting", () => {
+  const row = initialReplay(`
+    INSERT INTO xmatrix_relay_authority_observability (double1,double2,double3,double5,_sample_interval)
+    VALUES (20,10,10,10,92), (70,60,10,10,4), (70,10,60,60,4);`);
+  assert.equal(row.samples, 3);
+  assert.equal(row.requests, 100);
+  assert.equal(row.path_p50, 20);
+  assert.equal(row.first_wave_p95, 10);
+  assert.equal(row.no_edits_p95, 10);
+  assert.equal(row.path_p95, 70);
+  assert.equal(row.residual_max, 0);
+  assert.equal(row.inconsistent, 0);
+});
+
+test("Memory overlaps history, only edits wait for both and the parent bundle is not added twice", () => {
+  const row = initialReplay(`
+    INSERT INTO xmatrix_relay_authority_observability (double1,double2,double3,double4,double5,double6,double7)
+      VALUES (230,50,175,110,80,90,145);`);
+  assert.equal(row.first_wave_p50, 145);
+  assert.equal(row.no_edits_p50, 160);
+  assert.equal(row.path_p50, 225);
+  assert.equal(row.residual_p95, 5);
+  assert.equal(row.inconsistent, 0);
+  const tail = initialReplay(`
+    INSERT INTO xmatrix_relay_authority_observability (double1,double2,double3,double5)
+      VALUES (3224,39,175,175);`);
+  assert.equal(tail.outside_max, 3010);
+  const report = assessLoadingReport({ startup: [], operations: [], initialOpen: tail });
+  assert.deepEqual(report.failures, []);
+  assert.match(report.modelGaps.join(" "), /3010/u);
+});
+
+test("impossible nested observations fail individually even in a quiet window", () => {
+  const initialOpen = initialReplay(`
+    INSERT INTO xmatrix_relay_authority_observability (double1,double2,double3,double4,double5,double6,double7,double10)
+      VALUES (50,30,21,0,0,0,0,0), (50,30,20,0,10,0,45,0),
+             (50,10,20,0,0,21,0,0), (50,10,20,10,0,0,0,11);`);
+  assert.equal(initialOpen.inconsistent, 4);
+  const report = assessLoadingReport({ startup: [], operations: [], initialOpen });
+  assert.match(report.failures.join(" "), /4 sample.*exceeding/u);
+});
+
+test("count only ordered pairs for post-message time and retain all visible samples, including outliers", () => {
+  const switches = replay(loadingBudgetQueries(1, { appVersion: "5.1.29-beta.42" }).switches, `
+    CREATE TABLE xmatrix_diagnostics (
+      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing',
+      blob4 TEXT, blob5 TEXT DEFAULT '5.1.29-beta.42', _sample_interval INTEGER DEFAULT 1, double3 REAL, double4 REAL
+    );
+    INSERT INTO xmatrix_diagnostics (blob4,double3,double4) VALUES
+      ('hit',50,0), ('hit',75,24), ('hit',1200,-1), ('hit',40,41), ('hit',70,70), ('miss',25,-1);
+    INSERT INTO xmatrix_diagnostics (blob4,blob5,double3,double4) VALUES ('hit','5.1.29-beta.420',9999,1);`);
+  const hit = switches.find(row => row.cache === "hit");
+  assert.equal(hit.samples, 5);
+  assert.equal(hit.paired, 3);
+  assert.equal(hit.late_after_messages, 1);
+  assert.equal(hit.after_messages_p50, 50);
+  assert.equal(hit.after_messages_p95, 51);
+  assert.equal(hit.visible_p95, 1200);
+  const report = assessLoadingReport({ switches, startup: [], operations: [] });
+  assert.match(report.modelGaps.join(" "), /hit has 3\/5/u);
+  assert.match(formatLoadingBudgetReport(report), /miss \| 1 \| 25\/25 \| -\/- \| 0 \| -\/- \| -/u);
+  assert.match(formatLoadingBudgetReport(report), /\[1, 2\]\/5 \(over 5% even in best case\)/u);
+});
+
+test("one weighted observation in twenty is exactly the allowed tail, even with missing stages", () => {
+  const switches = replay(loadingBudgetQueries(1).switches, `
+    CREATE TABLE xmatrix_diagnostics (
+      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing',
+      blob4 TEXT DEFAULT 'miss', _sample_interval INTEGER, double3 REAL, double4 REAL
+    );
+    INSERT INTO xmatrix_diagnostics (_sample_interval,double3,double4) VALUES
+      (1,51,0), (10,30,0), (3,50,-1), (4,1200,-1), (2,-1,-1);`);
+  const text = formatLoadingBudgetReport(assessLoadingReport({ switches, startup: [], operations: [] }));
+  assert.match(text, /\[1, 7\]\/20/u);
+  assert.doesNotMatch(text, /over 5% even in best case/u);
+});
+
 test("startup, switch, session, and query-byte measurements inside every budget pass with zero failures", () => {
   const result = assessLoadingReport({
     startup: [
@@ -35,9 +152,9 @@ test("startup, switch, session, and query-byte measurements inside every budget 
       },
     ],
     switches: [
-      { cache: "hit", samples: 30, visible_p50: 18, visible_p95: 42, messages_p50: 0, messages_p95: 0, with_visible: 30, with_messages: 30 },
-      { cache: "preload", samples: 12, visible_p50: 30, visible_p95: 50, messages_p50: 10, messages_p95: 20, with_visible: 12, with_messages: 12 },
-      { cache: "miss", samples: 6, visible_p50: 23, visible_p95: 45, with_visible: 6 },
+      { cache: "hit", samples: 30, paired: 30, visible_p50: 18, visible_p95: 42, messages_p50: 0, messages_p95: 0, with_visible: 30, with_messages: 30 },
+      { cache: "preload", samples: 12, paired: 12, visible_p50: 30, visible_p95: 50, messages_p50: 10, messages_p95: 20, with_visible: 12, with_messages: 12 },
+      { cache: "miss", samples: 6, paired: 6, visible_p50: 23, visible_p95: 45, with_visible: 6 },
     ],
     operations: [
       { operation: "page.open_bundle_edits_and_pages", samples: 50, sessions: 50, avg_ms: 125, over_1s: 1, round_trips: 3 },
@@ -53,6 +170,7 @@ test("startup, switch, session, and query-byte measurements inside every budget 
   assert.deepEqual(result.failures, []);
   assert.deepEqual(result.insufficientSamples, []);
   assert.match(formatLoadingBudgetReport(result), /Within budget\./u);
+  assert.match(formatLoadingBudgetReport({ ...result, modelGaps: ["unknown wait"] }), /INCONCLUSIVE/u);
 });
 
 test("catches warm startup stalls, slow hit switches, unrecorded visible timeline, and oversized batch-tails payloads", () => {
@@ -154,6 +272,10 @@ test("loadingBudgetReport queries Analytics Engine datasets for startup, switche
         data: [{ cache: "hit", samples: 10, visible_p50: 22, visible_p95: 38, messages_p50: 0, messages_p95: 0, with_visible: 10, with_messages: 10 }],
       });
     }
+    if (sql.includes("channel_open_observability_v1")) {
+      return Response.json({ data: [{ samples: 20, requests: 32, total_p50: 158, total_p95: 638,
+        path_p50: 155, path_p95: 628, residual_max: 3010, outside_max: 3010, inconsistent: 0 }] });
+    }
     if (sql.includes("blob1 = 'query'")) {
       // Run the production grouping and predicates, adapting only the time
       // expression and output format to SQLite. A checkout shares the same
@@ -181,7 +303,7 @@ test("loadingBudgetReport queries Analytics Engine datasets for startup, switche
     });
   };
   const report = await loadingBudgetReport({ account: "a".repeat(32), token: "t", hours: 24 }, fetchImpl);
-  assert.equal(queries.length, 4);
+  assert.equal(queries.length, 5);
   const [batch, history] = report.queryBytes;
   assert.equal(history.avg_bytes, 1024);
   assert.equal(batch.samples, 5);
@@ -195,6 +317,8 @@ test("loadingBudgetReport queries Analytics Engine datasets for startup, switche
   assert.match(text, /entry->list p50\/p95 ms/);
   assert.match(text, /32\/78 \| 70\/140/);
   assert.match(text, /switch cache \| samples \| visible p50\/p95 ms/);
+  assert.match(text, /20 samples \/ 32 estimated requests/u);
+  assert.match(text, /Known dependencies \| 155\/628/u);
   assert.match(text, /query op \| samples \/ estimated queries \| avg KiB \| p95 KiB \| peak KiB/);
   assert.match(text, /OVER BUDGET:\n- warm startup list p95 is 1400 ms/);
 });
@@ -290,6 +414,7 @@ test("loadingBudgetQueries scopes startup and switch SQL to a specific appVersio
   assert.match(scoped.switches, /AND blob5 = '5\.1\.29-beta\.25'/u);
   assert.doesNotMatch(scoped.operations, /5\.1\.29-beta\.25/u);
   assert.doesNotMatch(scoped.queryBytes, /5\.1\.29-beta\.25/u);
+  assert.doesNotMatch(scoped.initialOpen, /5\.1\.29-beta\.25/u);
   assert.throws(() => loadingBudgetQueries(6, { appVersion: "5.1.29'; DROP TABLE x; --" }), /Invalid --app-version/u);
 
   const formatted = formatLoadingBudgetReport({
