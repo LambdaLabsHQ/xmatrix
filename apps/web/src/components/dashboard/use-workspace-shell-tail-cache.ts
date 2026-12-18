@@ -191,7 +191,15 @@ export function useWorkspaceShellTailCache(deps: {
   const lookupChannelRef = useRef(lookupChannel);
   lookupChannelRef.current = lookupChannel;
   // Presentation-only cold-start & per-Space switch catalog (disk rows shown before live catalog resolves).
-  const [cachedCatalogChannels, setCachedCatalogChannels] = useState<ChannelSnapshot[]>([]);
+  // Seeded synchronously on Frame 0 so `listReached` hits immediately on mount without an extra commit.
+  const [cachedCatalogChannels, setCachedCatalogChannels] = useState<ChannelSnapshot[]>(() => {
+    if (Boolean(mobileListFixture) || typeof window === "undefined") return [];
+    const cachedUserId = user?.id ?? ProductTailCacheStore.lastCatalogUserId();
+    if (!cachedUserId) return [];
+    const targetSpaceId = readWorkingSpaceCache(cachedUserId);
+    const syncRows = ProductTailCacheStore.readSyncStartupCatalog(cachedUserId, targetSpaceId);
+    return syncRows.length > 0 ? sortChannels(syncRows) : [];
+  });
   const cachedCatalogChannelsRef = useRef(cachedCatalogChannels);
   cachedCatalogChannelsRef.current = cachedCatalogChannels;
 

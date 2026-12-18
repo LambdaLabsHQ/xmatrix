@@ -633,7 +633,31 @@ export async function fetchChannelHistory(
         : options.afterSequence === undefined
           ? "position" as const
           : "sequence" as const;
-      const openRes = await hubReadResponse({
+      let prestartedOpen: Promise<Response> | undefined;
+      if (
+        order === "position"
+        && options.afterSequence === undefined
+        && options.ifContentRevision === undefined
+        && options.beforePosition === undefined
+        && !options.beforeMessageId
+        && options.includeOpenBundle === true
+        && typeof window !== "undefined"
+      ) {
+        const slot = Reflect.get(window, "__xmatrixStartupChannelOpenRead") as
+          | { channelId?: string; token?: string; limit?: number; promise?: Promise<Response> }
+          | undefined;
+        if (
+          slot
+          && slot.channelId === channelId
+          && slot.token === token
+          && slot.limit === options.limit
+          && slot.promise
+        ) {
+          Reflect.deleteProperty(window, "__xmatrixStartupChannelOpenRead");
+          prestartedOpen = slot.promise;
+        }
+      }
+      const sendOpen = () => hubReadResponse({
         hubPath: HUB_ROUTES.channel_open,
         priority: options.priority,
         webUrl: WEB_PROXY_ROUTES.channel_open,
@@ -651,6 +675,12 @@ export async function fetchChannelHistory(
         token,
         signal,
       });
+      const openRes = prestartedOpen
+        ? await prestartedOpen.then(
+            (res) => (!res.bodyUsed && (res.ok || res.status === 401 || res.status === 403 || res.status === 404) ? res : sendOpen()),
+            () => sendOpen(),
+          )
+        : await sendOpen();
       if (openRes.ok) {
         const payload = await requireJson<{
           history?: RawChannelHistoryResponse;

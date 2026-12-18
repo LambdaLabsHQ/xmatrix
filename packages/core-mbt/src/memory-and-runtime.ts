@@ -1451,3 +1451,35 @@ export function decideChannelFrame(input: ChannelFrameInput): ChannelFrameDecisi
   );
   return frameActions[decision] ?? "wait";
 }
+
+function pinVersionBound(value: number | null | undefined): MoonBit.Int64 {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+    return BigInt(value) as MoonBit.Int64;
+  }
+  return -1n as MoonBit.Int64;
+}
+
+function fromPinnedVersionBound(raw: unknown): number | null {
+  const parsed = num(raw as Parameters<typeof num>[0]);
+  return parsed >= 0 ? parsed : null;
+}
+
+export function pinOpeningRequiredVersion(input: {
+  readonly sameVisit: boolean;
+  readonly alreadyRevealed: boolean;
+  readonly pinned: ChannelFrameVersion;
+  readonly live: ChannelFrameVersion;
+}): ChannelFrameVersion {
+  const raw = mbt.pin_opening_required_version(
+    input.sameVisit,
+    input.alreadyRevealed,
+    pinVersionBound(input.pinned.headSequence),
+    pinVersionBound(input.pinned.contentRevision),
+    pinVersionBound(input.live.headSequence),
+    pinVersionBound(input.live.contentRevision),
+  ) as { head: unknown; revision: unknown };
+  return {
+    headSequence: fromPinnedVersionBound(raw.head),
+    contentRevision: fromPinnedVersionBound(raw.revision),
+  };
+}
