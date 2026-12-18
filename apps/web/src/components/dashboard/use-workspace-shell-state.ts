@@ -1626,11 +1626,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const onPointerOver = (event: PointerEvent) => {
       clearTimeout(dwell);
       const channelId = rowChannelId(event.target);
-      if (!channelId) return;
-      if (event.pointerType !== "mouse") {
-        preloadChannelHistory(channelId);
-        return;
-      }
+      if (!channelId || event.pointerType !== "mouse") return;
       dwell = setTimeout(() => preloadChannelHistory(channelId, "auto"), CHANNEL_ROW_INTENT_DWELL_MS);
     };
     const onPointerDown = (event: PointerEvent) => {
