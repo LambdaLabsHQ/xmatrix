@@ -3528,9 +3528,10 @@ struct AcpVendorConfig {
     pub(crate) tracks_child_process_waits: bool,
     /// Whether a generic vendor without an upfront `authenticate` payload should
     /// retry once via ACP `authenticate` after `-32000` (`authRequired`).
-    /// Enabled for vendors whose `authenticate` activates cached credentials
-    /// (such as Cursor's `cursor_login`), and disabled for vendors whose
-    /// `authenticate` only starts an interactive browser login (CodeBuddy).
+    /// Per ACP, `authenticate` may launch an interactive browser OAuth flow, so
+    /// this defaults to `false` and is allowlisted only for vendors that require
+    /// `authenticate` to activate already-cached credentials and honor
+    /// `NO_OPEN_BROWSER=1` when signed out (Cursor's `cursor_login`).
     pub(crate) retries_auth_on_required: bool,
     /// A URL of the vendor's sign-in service. When a credential retry hangs,
     /// a machine that cannot reach it is offline, not waiting for a sign-in.
@@ -3643,7 +3644,7 @@ impl AcpVendorConfig {
             supports_mid_turn_steer: stem != "cursor",
             injects_mid_turn_steer: stem == "antigravity",
             tracks_child_process_waits: stem == "cursor",
-            retries_auth_on_required: stem != "codebuddy",
+            retries_auth_on_required: stem == "cursor",
             // Google accounts refresh their tokens here.
             service_probe_url: matches!(stem.as_str(), "antigravity" | "gemini")
                 .then_some("https://oauth2.googleapis.com/"),

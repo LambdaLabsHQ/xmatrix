@@ -3164,9 +3164,9 @@ async fn generic_acp_session_retries_auth_with_advertised_method() {
     .expect("initialize authenticates with the advertised method");
 }
 
-/// Qwen Code without a configured provider answers authRequired, then refuses
-/// the only method it advertises: the start fails as a sign-in problem, in the
-/// harness's own words, whatever its error code.
+/// Generic ACP harnesses without a sign-in answer `-32000` (authRequired) and
+/// must fail fast as signed out without invoking ACP `authenticate` (which by
+/// spec may launch a browser OAuth tab, e.g. Auggie / Cosmos or CodeBuddy).
 #[tokio::test]
 async fn generic_acp_refused_credentials_read_as_signed_out() {
     let refused = open_generic_acp_fixture_result(
@@ -3178,39 +3178,59 @@ async fn generic_acp_refused_credentials_read_as_signed_out() {
     .expect_err("no provider means no session");
     let detail = refused.to_string();
     assert!(crate::harness_signed_out_error(&detail), "{detail}");
-    assert!(detail.contains("Missing API key for openai auth"), "{detail}");
-}
+    assert!(detail.contains("Authentication required"), "{detail}");
 
-/// CodeBuddy without a sign-in answers authRequired; xMatrix must not invoke
-/// CodeBuddy's browser-opening `authenticate` method on a background run and
-/// instead fails immediately as signed out.
-#[tokio::test]
-async fn generic_acp_auth_waiting_for_a_person_reads_as_signed_out() {
-    let start = std::time::Instant::now();
-    let refused = open_generic_acp_fixture_result(
-        "acp-browser-login",
-        "codebuddy",
-        "browser-login ACP fixture should not hang",
+    // Allowlisted vendors whose `authenticate` refuses credentials still map
+    // the refusal error into a signed-out error with the harness's own words.
+    let cursor_refused = open_generic_acp_fixture_result(
+        "acp-missing-key",
+        "cursor",
+        "allowlisted missing-key ACP fixture should not hang",
     )
     .await
-    .expect_err("no sign-in means no session");
-    let detail = refused.to_string();
-    assert!(crate::harness_signed_out_error(&detail), "{detail}");
+    .expect_err("refused authenticate means no session");
+    let cursor_detail = cursor_refused.to_string();
+    assert!(crate::harness_signed_out_error(&cursor_detail), "{cursor_detail}");
     assert!(
-        !detail.contains("did not answer"),
-        "codebuddy must fail fast on -32000 without invoking browser authenticate: {detail}"
+        cursor_detail.contains("Missing API key for openai auth"),
+        "{cursor_detail}"
     );
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "codebuddy signed-out failure should not wait out ACP_AUTH_RETRY_TIMEOUT"
-    );
+}
 
-    // Other generic vendors whose authenticate hangs waiting for a person still
-    // fail as signed out once ACP_AUTH_RETRY_TIMEOUT expires.
+/// Generic ACP vendors (Auggie, CodeBuddy, Kimi, etc.) without a sign-in answer
+/// authRequired; xMatrix must not invoke their browser-opening `authenticate`
+/// method on headless runs and instead fails immediately as signed out. Only
+/// allowlisted vendors (Cursor) retry `authenticate`, and if that hangs it
+/// still fails cleanly as signed out once ACP_AUTH_RETRY_TIMEOUT expires.
+#[tokio::test]
+async fn generic_acp_auth_waiting_for_a_person_reads_as_signed_out() {
+    for vendor in ["auggie", "codebuddy", "kimi"] {
+        let start = std::time::Instant::now();
+        let refused = open_generic_acp_fixture_result(
+            "acp-browser-login",
+            vendor,
+            "browser-login ACP fixture should not hang",
+        )
+        .await
+        .expect_err("no sign-in means no session");
+        let detail = refused.to_string();
+        assert!(crate::harness_signed_out_error(&detail), "{vendor}: {detail}");
+        assert!(
+            !detail.contains("did not answer"),
+            "{vendor} must fail fast on -32000 without invoking browser authenticate: {detail}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{vendor} signed-out failure should not wait out ACP_AUTH_RETRY_TIMEOUT"
+        );
+    }
+
+    // Allowlisted vendor whose authenticate hangs waiting for a person still
+    // fails as signed out once ACP_AUTH_RETRY_TIMEOUT expires.
     let hung = open_generic_acp_fixture_result(
         "acp-browser-login",
-        "kimi",
-        "generic hung browser-login ACP fixture should time out cleanly",
+        "cursor",
+        "allowlisted hung browser-login ACP fixture should time out cleanly",
     )
     .await
     .expect_err("hung authenticate means no session");
@@ -3297,6 +3317,21 @@ fn acp_retry_auth_method_prefers_login_then_the_advertised_one() {
     assert_eq!(crate::acp_retry_auth_method(&[]), "login");
     assert_eq!(crate::acp_retry_auth_method(&ids(&["login", "other"])), "login");
     assert_eq!(crate::acp_retry_auth_method(&ids(&["cursor_login"])), "cursor_login");
+}
+
+#[test]
+fn acp_auto_authenticate_retry_is_allowlisted_to_cursor_only() {
+    for preset in xmatrix_cli_agent::agent_presets() {
+        if preset.backend == "acp" {
+            let config = crate::AcpVendorConfig::generic(&preset.runtime);
+            assert_eq!(
+                config.retries_auth_on_required,
+                preset.id == "cursor",
+                "preset {} must not auto-invoke ACP authenticate on -32000",
+                preset.id
+            );
+        }
+    }
 }
 
 /// Live end-to-end check that the runtime's own `CodexAppSession` goal

@@ -505,10 +505,12 @@ impl AcpSession {
             .map_err(|err| CliError::Launch(err.detail))
     }
 
-    /// Generic vendors skip `authenticate` up front; when the agent still
-    /// answers authRequired (-32000), retry once after authenticating with
-    /// `login`, or the agent's own method when it does not advertise `login`
-    /// (current Cursor CLI accepts only `cursor_login`).
+    /// Generic vendors skip `authenticate` up front; when the agent answers
+    /// authRequired (-32000), most ACP servers treat `authenticate` as an
+    /// interactive browser login flow, so we fail fast as signed out unless the
+    /// vendor is allowlisted in `retries_auth_on_required` (Cursor CLI requires
+    /// `authenticate(cursor_login)` to activate cached credentials and honors
+    /// `NO_OPEN_BROWSER=1` when signed out).
     async fn request_inner_with_login_retry(
         &mut self,
         method: &str,
@@ -531,6 +533,17 @@ impl AcpSession {
                     });
                 }
                 if !self.config.retries_auth_on_required {
+                    // When a vendor cannot refresh its token offline, check its
+                    // sign-in service before blaming credentials.
+                    if let Some(url) = self.config.service_probe_url
+                        && !acp_service_reachable(url).await
+                    {
+                        return Err(AcpRequestError {
+                            code: err.code,
+                            timed_out: false,
+                            detail: acp_unreachable_service(&display_name, Some(url), &err.detail),
+                        });
+                    }
                     return Err(AcpRequestError {
                         code: err.code,
                         timed_out: false,
@@ -3317,11 +3330,14 @@ pub(crate) async fn acp_harness_readiness(
     preset: &xmatrix_cli_agent::AgentPreset,
     launcher: &std::path::Path,
 ) -> Option<Result<(), String>> {
-    let config = match preset.backend.as_str() {
+    let mut config = match preset.backend.as_str() {
         "grok-acp" => AcpVendorConfig::grok(),
         "acp" => AcpVendorConfig::generic(&preset.runtime),
         _ => return None,
     };
+    // Background readiness checks must never invoke ACP `authenticate` on
+    // `-32000`: per ACP, `authenticate` may launch a browser login tab.
+    config.retries_auth_on_required = false;
     // A scratch project, so the session it opens never lands in the owner's
     // own project history.
     let cwd = dirs::config_dir()?.join("xmatrix").join("harness-check");
