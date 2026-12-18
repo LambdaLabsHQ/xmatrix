@@ -13,6 +13,7 @@ export interface DownloadPageCopy {
   appleSiliconDetail: string;
   intelDetail: string;
   windowsDetail: string;
+  linuxDetail: string;
   androidDetail: string;
   iosDetail: string;
   androidApkDetail: string;
@@ -27,6 +28,7 @@ export interface DownloadPageCopy {
   macNote: string;
   windowsNote: string;
   windowsBuild: string;
+  linuxNote: string;
   androidNote: string;
   iosNote: string;
   chromeNote: string;
@@ -114,6 +116,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       appleSiliconDetail: "For Apple Silicon (M-series) Macs.",
       intelDetail: "For Intel-based Macs.",
       windowsDetail: "For 64-bit Windows.",
+      linuxDetail: "For 64-bit Linux (AppImage).",
       androidDetail: "Android, from Google Play.",
       androidApkDetail: "Android APK.",
       iosDetail: "iPhone and iPad, from the App Store.",
@@ -128,10 +131,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       macNote: "Desktop app",
       windowsNote: "Desktop app, x64",
       windowsBuild: "Installer",
+      linuxNote: "Desktop app, x64",
       androidNote: "Phone app",
       iosNote: "iPhone and iPad app",
       chromeNote: "Browser extension",
-      webNote: "Linux and any browser",
+      webNote: "Any browser",
       webBuild: "Open",
       desktopNotes: "Desktop release notes",
       androidNotes: "Android release notes",
@@ -210,6 +214,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       appleSiliconDetail: "适用于 Apple Silicon（M1 及更新机型）Mac。",
       intelDetail: "适用于 Intel 芯片 Mac。",
       windowsDetail: "适用于 64 位 Windows。",
+      linuxDetail: "适用于 64 位 Linux（AppImage）。",
       androidDetail: "Android 版，来自 Google Play。",
       androidApkDetail: "Android 安装包（APK）。",
       iosDetail: "iPhone 与 iPad 版，来自 App Store。",
@@ -224,10 +229,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       macNote: "桌面应用",
       windowsNote: "桌面应用，x64",
       windowsBuild: "安装程序",
+      linuxNote: "桌面应用，x64",
       androidNote: "手机应用",
       iosNote: "iPhone 与 iPad 应用",
       chromeNote: "浏览器扩展",
-      webNote: "Linux 及任意浏览器",
+      webNote: "任意浏览器",
       webBuild: "打开",
       desktopNotes: "桌面端版本说明",
       androidNotes: "Android 版本说明",
@@ -300,6 +306,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       appleSiliconDetail: "適用於 Apple Silicon（M1 及更新機型）Mac。",
       intelDetail: "適用於 Intel 處理器 Mac。",
       windowsDetail: "適用於 64 位元 Windows。",
+      linuxDetail: "適用於 64 位元 Linux（AppImage）。",
       androidDetail: "Android 版，來自 Google Play。",
       androidApkDetail: "Android 安裝檔（APK）。",
       iosDetail: "iPhone 與 iPad 版，來自 App Store。",
@@ -314,10 +321,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       macNote: "桌面應用",
       windowsNote: "桌面應用，x64",
       windowsBuild: "安裝程式",
+      linuxNote: "桌面應用，x64",
       androidNote: "手機應用",
       iosNote: "iPhone 與 iPad 應用",
       chromeNote: "瀏覽器擴充功能",
-      webNote: "Linux 與任意瀏覽器",
+      webNote: "任意瀏覽器",
       webBuild: "開啟",
       desktopNotes: "桌面端版本說明",
       androidNotes: "Android 版本說明",
@@ -390,6 +398,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       appleSiliconDetail: "Apple Silicon（M1 以降）搭載 Mac 向け。",
       intelDetail: "Intel 搭載 Mac 向け。",
       windowsDetail: "64ビット Windows 向け。",
+      linuxDetail: "64ビット Linux 向け（AppImage）。",
       androidDetail: "Google Play から入手できる Android 版。",
       androidApkDetail: "Android 用 APK。",
       iosDetail: "App Store から入手できる iPhone・iPad 版。",
@@ -404,10 +413,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       macNote: "デスクトップアプリ",
       windowsNote: "デスクトップアプリ（x64）",
       windowsBuild: "インストーラー",
+      linuxNote: "デスクトップアプリ（x64）",
       androidNote: "モバイルアプリ",
       iosNote: "iPhone・iPad アプリ",
       chromeNote: "ブラウザ拡張機能",
-      webNote: "Linux、その他ブラウザ",
+      webNote: "どのブラウザでも",
       webBuild: "開く",
       desktopNotes: "デスクトップ版リリースノート",
       androidNotes: "Android 版リリースノート",
@@ -480,6 +490,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       appleSiliconDetail: "Apple Silicon(M1 이상) Mac용.",
       intelDetail: "Intel Mac용.",
       windowsDetail: "64비트 Windows용.",
+      linuxDetail: "64비트 Linux용(AppImage).",
       androidDetail: "Google Play에서 받는 Android 앱.",
       androidApkDetail: "Android APK.",
       iosDetail: "App Store에서 받는 iPhone·iPad 앱.",
@@ -494,10 +505,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       macNote: "데스크톱 앱",
       windowsNote: "데스크톱 앱, x64",
       windowsBuild: "설치 파일",
+      linuxNote: "데스크톱 앱, x64",
       androidNote: "모바일 앱",
       iosNote: "iPhone·iPad 앱",
       chromeNote: "브라우저 확장 프로그램",
-      webNote: "Linux 및 모든 브라우저",
+      webNote: "모든 브라우저",
       webBuild: "열기",
       desktopNotes: "데스크톱 릴리스 노트",
       androidNotes: "Android 릴리스 노트",
@@ -570,6 +582,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       appleSiliconDetail: "Para Mac con Apple silicon (M1 o posterior).",
       intelDetail: "Para Mac con procesador Intel.",
       windowsDetail: "Para Windows de 64 bits.",
+      linuxDetail: "Para Linux de 64 bits (AppImage).",
       androidDetail: "Android, desde Google Play.",
       androidApkDetail: "APK de Android.",
       iosDetail: "iPhone y iPad, desde App Store.",
@@ -584,10 +597,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       macNote: "App de escritorio",
       windowsNote: "App de escritorio, x64",
       windowsBuild: "Instalador",
+      linuxNote: "App de escritorio, x64",
       androidNote: "App móvil",
       iosNote: "App para iPhone y iPad",
       chromeNote: "Extensión de navegador",
-      webNote: "Linux y cualquier navegador",
+      webNote: "Cualquier navegador",
       webBuild: "Abrir",
       desktopNotes: "Notas de versión de escritorio",
       androidNotes: "Notas de versión de Android",

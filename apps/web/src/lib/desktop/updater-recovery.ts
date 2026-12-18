@@ -73,7 +73,7 @@ function isFixedDesktopReleaseAvailable(
 // The native mobile shells also expose xmatrixDesktop, but never shipped
 // the Electron updater. Their admission is decided by Hub compatibility.
 export function usesDesktopUpdater(platform?: string | null): boolean {
-  return /^(darwin|macos|win32|windows)$/iu.test(platform ?? "");
+  return /^(darwin|macos|win32|windows|linux)$/iu.test(platform ?? "");
 }
 
 export function desktopUpdaterNeedsManualReinstall(input: {
@@ -121,6 +121,9 @@ export function resolveDesktopDirectInstallerUrl(input: {
   }
   if (platform === "win32" || platform === "windows") {
     return siteHref(`/api/desktop/releases/${channel}/latest-x64.exe`);
+  }
+  if (platform === "linux") {
+    return siteHref(channel === "dev" ? "/download?channel=preview" : "/download");
   }
   return siteHref(channel === "dev" ? "/download?channel=dev" : "/download");
 }

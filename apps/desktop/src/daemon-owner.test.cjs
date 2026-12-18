@@ -25,6 +25,8 @@ test("commandLooksLikeXmatrixDaemon recognizes the shimmed macOS daemon", () => 
   assert.equal(commandLooksLikeXmatrixDaemon("/Users/dev/.local/bin/xmatrix-real daemon"), true);
   assert.equal(commandLooksLikeXmatrixDaemon("/Applications/xMatrix.app/Contents/MacOS/xMatrix"), false);
   assert.equal(commandLooksLikeXmatrixDaemon("/Users/dev/.local/bin/xmatrix-real codex --yolo"), false);
+  assert.equal(commandLooksLikeXmatrixDaemon("/usr/local/bin/xmatrix help daemon"), false);
+  assert.equal(commandLooksLikeXmatrixDaemon("/usr/local/bin/xmatrix --verbose daemon"), true);
 });
 
 test("commandLooksLikeXmatrixDaemon recognizes quoted Windows daemon commands", () => {

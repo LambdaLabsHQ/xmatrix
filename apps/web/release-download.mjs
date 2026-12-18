@@ -17,7 +17,7 @@ const SPAN_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_SPAN_FETCHES = 32;
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const DESKTOP_VERSIONED_BLOCKMAP_PATTERN =
-  /^xMatrix-(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)-(?:arm64|x64)\.(?:dmg|zip|exe)\.blockmap$/u;
+  /^xMatrix-(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)-(?:arm64|x64)\.(?:dmg|zip|exe|AppImage)\.blockmap$/u;
 const UPDATE_METADATA_YAML_PATTERN = /^latest(?:-[a-z0-9-]+)?\.yml$/iu;
 const DOWNLOAD_SECURITY_HEADERS = {
   "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -184,8 +184,16 @@ export function findDesktopReleaseAssetByAlias(release, assetName) {
     });
   }
 
-  if (assetName !== "latest-x64.exe") return undefined;
-  return release.assets.find((asset) => asset.name.endsWith("-x64.exe"));
+  if (assetName === "latest-x64.exe") {
+    return release.assets.find((asset) => asset.name.endsWith("-x64.exe"));
+  }
+  if (assetName === "latest-x64.AppImage") {
+    return release.assets.find((asset) => asset.name.endsWith("-x64.AppImage"));
+  }
+  if (assetName === "latest-x64.tar.gz") {
+    return release.assets.find((asset) => asset.name.endsWith("-x64.tar.gz"));
+  }
+  return undefined;
 }
 
 export function isStableVersionedDesktopAsset(assetName) {

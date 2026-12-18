@@ -31,13 +31,28 @@ function executableBasename(command: string) {
   return executable.split(/[\\/]/).pop() || executable;
 }
 
+function firstCommandRemainder(command: string) {
+  const trimmed = command.trim();
+  if (trimmed.startsWith('"')) {
+    const end = trimmed.indexOf('"', 1);
+    if (end > 1) {
+      return trimmed.slice(end + 1).trim();
+    }
+  }
+  const spaceIndex = trimmed.search(/\s/);
+  return spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
+}
+
 export function commandLooksLikeXmatrixDaemon(command: string) {
   const executable = executableBasename(command).replace(/\.exe$/i, "");
   if (executable !== "xmatrix" && executable !== "xmatrix-real") {
     return false;
   }
 
-  return command.trim().split(/\s+/).slice(1).includes("daemon");
+  const remainder = firstCommandRemainder(command);
+  if (!remainder) return false;
+  const firstSubcommand = remainder.split(/\s+/).find((token) => !token.startsWith("-"));
+  return firstSubcommand === "daemon";
 }
 
 export function parsePsDaemonProcesses(
