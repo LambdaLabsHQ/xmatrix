@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -115,6 +116,48 @@ export function MemoryTransclusionDepthProvider({
 
 export function useMemoryTransclusionDepth(): number {
   return useContext(MemoryTransclusionDepthContext);
+}
+
+/** Line wrapping depends on the reading column, font and script, not the character count. */
+function MemoryPreview({
+  children, compact, moreLabel, onExpand, className,
+}: {
+  readonly children: ReactNode;
+  readonly compact: boolean;
+  readonly moreLabel?: string;
+  readonly onExpand: () => void;
+  readonly className?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    if (!compact || moreLabel || !ref.current) return;
+    const previews = Array.from(ref.current.querySelectorAll<HTMLElement>("[data-memory-clamp]"));
+    const measure = () => setClipped(previews.some((el) =>
+      el.dataset.memoryClamp === "excerpt" || el.scrollHeight > el.clientHeight + 1,
+    ));
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const preview of previews) observer.observe(preview);
+    return () => observer.disconnect();
+  }, [children, compact, moreLabel]);
+
+  return (
+    <div ref={ref} className={className}>
+      {children}
+      {compact && (moreLabel || clipped) && (
+        <button
+          type="button"
+          data-testid="memory-live-window-expand"
+          data-inline-edit-bypass="true"
+          onClick={onExpand}
+          className="mt-0.5 cursor-pointer p-0 text-[11.5px] text-muted-foreground hover:text-foreground"
+        >
+          {moreLabel ?? "Show more"}
+        </button>
+      )}
+    </div>
+  );
 }
 
 export interface MemoryLiveBlockWindowProps {
@@ -1193,7 +1236,13 @@ export function MemoryLiveBlockWindow({
                   Could not load diff for r{previousRevision} → r{headRevision}.
                 </p>
               ) : latestDiff && latestDiff.entries.length > 0 ? (
-                <div>
+                <MemoryPreview
+                  compact={isCompact}
+                  moreLabel={latestDiff.entries.length > compactDiffLimit
+                    ? `Show all ${latestDiff.entries.length} changes`
+                    : undefined}
+                  onExpand={() => setExpanded(true)}
+                >
                   {!latestDiff.scopedToSection && resolvedSectionTitle && (
                     <p
                       data-inline-edit-bypass="true"
@@ -1203,35 +1252,15 @@ export function MemoryLiveBlockWindow({
                     </p>
                   )}
                   {(isCompact ? latestDiff.entries.slice(0, compactDiffLimit) : latestDiff.entries).map((entry, index) => (
-                    <div
+                    <MemoryRichDiffBlock
                       key={index}
-                      className={cn(isCompact && !entry.replacedDoc && "max-h-[3.75rem] overflow-hidden")}
-                    >
-                      <MemoryRichDiffBlock
-                        entry={entry}
-                        entryIndex={index}
-                        editable={canDirectEditDiff}
-                        compact={isCompact}
-                      />
-                    </div>
+                      entry={entry}
+                      entryIndex={index}
+                      editable={canDirectEditDiff}
+                      compact={isCompact}
+                    />
                   ))}
-                  {isCompact && (
-                    latestDiff.entries.length > compactDiffLimit
-                    || latestDiff.entries.some((entry) => entry.plainText.length > 140 || entry.plainText.includes("\n"))
-                  ) && (
-                    <button
-                      type="button"
-                      data-testid="memory-live-window-expand"
-                      data-inline-edit-bypass="true"
-                      onClick={() => setExpanded(true)}
-                      className="mt-0.5 cursor-pointer p-0 text-[11.5px] text-muted-foreground hover:text-foreground"
-                    >
-                      {latestDiff.entries.length > compactDiffLimit
-                        ? `Show all ${latestDiff.entries.length} changes`
-                        : "Show more"}
-                    </button>
-                  )}
-                </div>
+                </MemoryPreview>
               ) : (
                 <p className="text-xs text-muted-foreground">
                   No text changes in r{previousRevision} → r{headRevision}.
@@ -1252,7 +1281,12 @@ export function MemoryLiveBlockWindow({
                 </p>
               )}
               {isCompact && compactPreview ? (
-                <div className="pt-0.5">
+                <MemoryPreview
+                  compact
+                  className="pt-0.5"
+                  moreLabel={compactPreview.truncated || isFocusedExcerpt ? "Show more" : undefined}
+                  onExpand={() => setExpanded(true)}
+                >
                   <div
                     data-testid="memory-live-window-body"
                     data-memory-compact="true"
@@ -1264,19 +1298,9 @@ export function MemoryLiveBlockWindow({
                       editAuthority === "direct_edit" ? "cursor-text" : "cursor-pointer",
                     )}
                   >
-                    <p className="line-clamp-2">{compactPreview.text}</p>
+                    <p data-memory-clamp="lines" className="line-clamp-2">{compactPreview.text}</p>
                   </div>
-                  {(compactPreview.truncated || slice.omittedBefore > 0 || slice.omittedAfter > 0) && (
-                    <button
-                      type="button"
-                      data-testid="memory-live-window-expand"
-                      onClick={() => setExpanded(true)}
-                      className="mt-0.5 cursor-pointer p-0 text-[11.5px] text-muted-foreground hover:text-foreground"
-                    >
-                      Show more
-                    </button>
-                  )}
-                </div>
+                </MemoryPreview>
               ) : showLiveEditor ? (
                 <div
                   data-testid="memory-live-window-body"
