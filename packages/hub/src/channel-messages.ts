@@ -1149,6 +1149,8 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
     scheduleAbout?: boolean;
     /** Concise evaluation prompt for a resumed Instance. */
     restingWakePrompt?: string;
+    /** When true, only update an existing block in place; never append if absent. */
+    updateOnly?: boolean;
     underMessageId?: string;
     afterMessageId?: string;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
@@ -1240,6 +1242,9 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
       }
 
       const outcome = input.merge(undefined);
+      if (input.updateOnly) {
+        return { ok: true, mode: "unchanged", messageId, outcome, wokenLiveInstanceIds: [], wokenInstanceIds: [] };
+      }
       const appMetadata = includeActivityProvenance
         ? { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata }
         : { ...outcome.appMetadata };

@@ -34,6 +34,7 @@ import {
   eventCardOf,
   resolveBlockFold,
   spaceFlowFeedFactOf,
+  spacePageFeedFactOf,
   legacyConnectorEventCard,
   existingInstanceMentionScanner,
   harnessSignedOutNoticeOf,
@@ -91,7 +92,7 @@ import { formatMessageTimestamp } from "./channel-history";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
-import { SpaceFlowFeedSlip } from "./space-flow-feed-slip";
+import { SpaceFlowFeedSlip, SpacePageFeedSlip } from "./space-flow-feed-slip";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage,MediaSkeleton } from "./content-skeleton";
 import {
@@ -1009,6 +1010,10 @@ export const MessageRow = memo(function MessageRow({
     () => (message.senderKind === "system" && !message.recalledAt ? spaceFlowFeedFactOf(message.metadata) : undefined),
     [message.senderKind, message.recalledAt, message.metadata],
   );
+  const spacePageFeed = useMemo(
+    () => (message.senderKind === "system" && !message.recalledAt ? spacePageFeedFactOf(message.metadata) : undefined),
+    [message.senderKind, message.recalledAt, message.metadata],
+  );
   const workActivity = useMemo(() => {
     const activity = message.recalledAt ? undefined : timelineItemActivity(message);
     return activity?.kind === "work" ? activity : undefined;
@@ -1631,6 +1636,16 @@ export const MessageRow = memo(function MessageRow({
     baseCardBody = (
       <SpaceFlowFeedSlip
         fact={spaceFlowFeed}
+        messageId={message.messageId}
+        expanded={blockFoldExpanded}
+        onToggle={message.messageId && onToggleBlockFold ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!)) : undefined}
+        onOpenInternalAppLink={onOpenInternalAppLink}
+      />
+    );
+  } else if (spacePageFeed) {
+    baseCardBody = (
+      <SpacePageFeedSlip
+        fact={spacePageFeed}
         messageId={message.messageId}
         expanded={blockFoldExpanded}
         onToggle={message.messageId && onToggleBlockFold ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!)) : undefined}

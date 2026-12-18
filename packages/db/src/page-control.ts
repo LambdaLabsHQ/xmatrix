@@ -141,6 +141,20 @@ const BRIEFING_ATTEMPTS = 2;
 /** The most pages one briefing is written from: the most recently changed. */
 const MAX_BRIEFING_PAGES = 200;
 
+/** Settled summary/result update on an open (non-restricted) Memory page for `space:pages` fanout. */
+export interface OpenSpacePageSummaryEvent {
+  spaceId: string;
+  pageId: string;
+  title: string;
+  revision: number;
+  summary: string;
+  resultKind?: PageResultKind;
+  resultText?: string;
+  blockId?: string;
+  blockTitle?: string;
+  at: string;
+}
+
 /** One page's change over a stretch of time, as a briefing's writer is shown it. */
 export interface PageBriefingChange {
   pageId: string;
@@ -2744,10 +2758,11 @@ export class PostgresPageRepository {
   /**
    * Writes the line a summary execution answered, if the page is still at the revision it read, and with it
    * what the change since the last summary resulted in, when the execution named a result. The result's
-   * section is the first one that change touched.
+   * section is the first one that change touched. When the page (and every ancestor up to root) is open,
+   * returns an `openEvent` for `space:pages` live-source fanout; restricted pages fail closed with none.
    */
   async recordSummary(input: { requestId: string; spaceId: string; pageId: string; revision: number; summary: string;
-    result?: { kind: PageResultKind; text: string } }): Promise<{ recorded: boolean }> {
+    result?: { kind: PageResultKind; text: string } }): Promise<{ recorded: boolean; openEvent?: OpenSpacePageSummaryEvent }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     const text = typeof input.summary === "string" ? input.summary.replace(/\s+/gu, " ").trim() : "";
@@ -2759,34 +2774,136 @@ export class PostgresPageRepository {
       throw new PageControlError("invalid_request", 400, "result is invalid");
     }
     return this.inSpace(bounded(input.requestId, "requestId"), "page.summary.record", spaceId, async (tx) => {
-      const [row] = await tx.query<QueryResultRow & { previous_revision: string | null }>({ name: "page_summary_record_v2",
+      const [row] = await tx.query<QueryResultRow & { previous_revision: string | null; summary_at: Date | string }>({
+        name: "page_summary_record_v3",
         text: `WITH before AS (SELECT summary_revision FROM data.pages WHERE space_id=$1 AND page_id=$2 FOR UPDATE)
           UPDATE data.pages SET summary=$3, summary_revision=$4, summary_at=now()
           WHERE space_id=$1 AND page_id=$2 AND head_revision=$4
-          RETURNING (SELECT summary_revision::text FROM before) AS previous_revision`,
+          RETURNING (SELECT summary_revision::text FROM before) AS previous_revision, summary_at`,
         values: [spaceId, pageId, text, input.revision], maxRows: 1 });
       if (!row) return { recorded: false };
-      if (!result) return { recorded: true };
-      // What the execution read as the change: from the revision last summarised (or the one before this) to this one.
-      const from = row.previous_revision === null ? input.revision - 1 : Number(row.previous_revision);
-      const bodies = await tx.query<QueryResultRow & { revision: string; body: string | null; created_at: Date | string }>({
-        name: "page_result_bodies_v1",
-        text: `SELECT revision::text,body,created_at FROM data.page_revisions
-          WHERE space_id=$1 AND page_id=$2 AND revision IN ($3,$4) ORDER BY revision`,
-        values: [spaceId, pageId, from, input.revision], maxRows: 2 });
-      const head = bodies.find((item) => Number(item.revision) === input.revision);
-      if (!head) return { recorded: true };
-      const before = from < input.revision ? bodies.find((item) => Number(item.revision) === from) : undefined;
-      const after = head.body ?? "";
-      const older = before ? (from === 1 ? canonicalPageMarkdown(before.body ?? "") : before.body ?? "") : "";
-      const blockId = pageChangeGist(older, after).blockId;
-      const block = blockId ? pageBlocks(after).find((item) => item.id === blockId) : undefined;
-      await tx.query({ name: "page_result_record_v1",
-        text: `INSERT INTO data.page_results (space_id,page_id,revision,kind,text,block_id,block_title,created_at)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (space_id,page_id,revision) DO NOTHING`,
-        values: [spaceId, pageId, input.revision, result.kind, result.text, block?.id ?? null,
-          block ? block.title.slice(0, 300) || block.id : null, iso(head.created_at)], maxRows: 0 });
-      return { recorded: true };
+      let resultBlockId: string | undefined;
+      let resultBlockTitle: string | undefined;
+      if (result) {
+        // What the execution read as the change: from the revision last summarised (or the one before this) to this one.
+        const from = row.previous_revision === null ? input.revision - 1 : Number(row.previous_revision);
+        const bodies = await tx.query<QueryResultRow & { revision: string; body: string | null; created_at: Date | string }>({
+          name: "page_result_bodies_v1",
+          text: `SELECT revision::text,body,created_at FROM data.page_revisions
+            WHERE space_id=$1 AND page_id=$2 AND revision IN ($3,$4) ORDER BY revision`,
+          values: [spaceId, pageId, from, input.revision], maxRows: 2 });
+        const head = bodies.find((item) => Number(item.revision) === input.revision);
+        if (head) {
+          const before = from < input.revision ? bodies.find((item) => Number(item.revision) === from) : undefined;
+          const after = head.body ?? "";
+          const older = before ? (from === 1 ? canonicalPageMarkdown(before.body ?? "") : before.body ?? "") : "";
+          const blockId = pageChangeGist(older, after).blockId;
+          const block = blockId ? pageBlocks(after).find((item) => item.id === blockId) : undefined;
+          resultBlockId = block?.id;
+          resultBlockTitle = block ? block.title.slice(0, 300) || block.id : undefined;
+          await tx.query({ name: "page_result_record_v1",
+            text: `INSERT INTO data.page_results (space_id,page_id,revision,kind,text,block_id,block_title,created_at)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (space_id,page_id,revision) DO NOTHING`,
+            values: [spaceId, pageId, input.revision, result.kind, result.text, resultBlockId ?? null,
+              resultBlockTitle ?? null, iso(head.created_at)], maxRows: 0 });
+        }
+      }
+      const [visibility] = await tx.query<QueryResultRow & { is_open: boolean | null; max_depth: number | null; title: string | null }>({
+        name: "page_summary_open_visibility_v1",
+        text: `WITH RECURSIVE chain AS (
+            SELECT page_id, parent_page_id, access_mode, 0 AS depth
+            FROM data.pages WHERE space_id=$1 AND page_id=$2
+            UNION ALL
+            SELECT p.page_id, p.parent_page_id, p.access_mode, c.depth + 1
+            FROM data.pages p JOIN chain c ON p.space_id=$1 AND p.page_id=c.parent_page_id
+            WHERE c.depth < $3
+          )
+          SELECT bool_and(access_mode = 'open') AS is_open, max(depth)::int AS max_depth,
+            (SELECT data.page_title(r.body) FROM data.page_revisions r
+             WHERE r.space_id=$1 AND r.page_id=$2 AND r.revision=$4) AS title
+          FROM chain`,
+        values: [spaceId, pageId, MAX_DEPTH, input.revision],
+        maxRows: 1,
+      });
+      if (!visibility?.is_open || typeof visibility.max_depth !== "number" || visibility.max_depth >= MAX_DEPTH) {
+        return { recorded: true };
+      }
+      const title = typeof visibility.title === "string" && visibility.title.trim() ? visibility.title.trim() : UNNAMED_PAGE;
+      return {
+        recorded: true,
+        openEvent: {
+          spaceId,
+          pageId,
+          title,
+          revision: input.revision,
+          summary: text,
+          ...(result ? { resultKind: result.kind, resultText: result.text } : {}),
+          ...(resultBlockId ? { blockId: resultBlockId } : {}),
+          ...(resultBlockTitle ? { blockTitle: resultBlockTitle } : {}),
+          at: iso(row.summary_at),
+        },
+      };
+    });
+  }
+
+  /**
+   * Recent open Memory pages in `spaceId` (excluding restricted pages and
+   * descendants of restricted pages) used to seed a subscribed `space:pages` feed.
+   */
+  async listRecentOpenSpacePages(input: {
+    requestId: string;
+    spaceId: string;
+    limit: number;
+  }): Promise<OpenSpacePageSummaryEvent[]> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const limit = Math.max(1, Math.min(50, Math.trunc(input.limit) || 12));
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.recent-open-space-pages", spaceId, async (tx) => {
+      const rows = await tx.query<QueryResultRow & {
+        page_id: string;
+        parent_page_id: string | null;
+        access_mode: "open" | "restricted";
+        head_revision: string | number;
+        summary: string | null;
+        summary_at: Date | string | null;
+        updated_at: Date | string;
+        title: string | null;
+        result_kind: PageResultKind | null;
+        result_text: string | null;
+        block_id: string | null;
+        block_title: string | null;
+      }>({
+        name: "page_list_recent_open_space_pages_v1",
+        text: `SELECT p.page_id, p.parent_page_id, p.access_mode, p.head_revision,
+            p.summary, p.summary_at, p.updated_at,
+            data.page_title(rev.body) AS title,
+            res.kind AS result_kind, res.text AS result_text,
+            res.block_id, res.block_title
+          FROM data.pages p
+          LEFT JOIN data.page_revisions rev
+            ON rev.space_id=p.space_id AND rev.page_id=p.page_id AND rev.revision=p.head_revision
+          LEFT JOIN data.page_results res
+            ON res.space_id=p.space_id AND res.page_id=p.page_id AND res.revision=COALESCE(p.summary_revision, p.head_revision)
+          WHERE p.space_id=$1
+          LIMIT ${MAX_PAGES + 1}`,
+        values: [spaceId],
+        maxRows: MAX_PAGES + 1,
+      });
+      return rows
+        .filter((row) => openToEveryMember(rows, row.page_id))
+        .sort((a, b) => Date.parse(iso(b.summary_at ?? b.updated_at)) - Date.parse(iso(a.summary_at ?? a.updated_at)))
+        .slice(0, limit)
+        .map((row) => ({
+          spaceId,
+          pageId: row.page_id,
+          title: typeof row.title === "string" && row.title.trim() ? row.title.trim() : UNNAMED_PAGE,
+          revision: Number(row.head_revision) || 1,
+          summary: typeof row.summary === "string" ? row.summary.trim() : "",
+          ...(row.result_kind && PAGE_RESULT_KINDS.includes(row.result_kind) ? { resultKind: row.result_kind } : {}),
+          ...(typeof row.result_text === "string" && row.result_text.trim() ? { resultText: row.result_text.trim() } : {}),
+          ...(typeof row.block_id === "string" && row.block_id.trim() ? { blockId: row.block_id.trim() } : {}),
+          ...(typeof row.block_title === "string" && row.block_title.trim() ? { blockTitle: row.block_title.trim() } : {}),
+          at: iso(row.summary_at ?? row.updated_at),
+        }));
     });
   }
 
