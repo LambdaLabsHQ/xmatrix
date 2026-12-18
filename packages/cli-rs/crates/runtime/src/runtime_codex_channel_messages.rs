@@ -631,16 +631,23 @@ fn recovered_run_env_from_persisted_run(
     }
     insert_non_empty("XMATRIX_WORKSPACE_CWD", workspace_cwd);
     insert_non_empty("XMATRIX_SPAWN_CWD", cwd);
-    if let Some(machine_id) = registration_json
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| {
-            value
-                .get("machineId")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+    if let Some(registration) =
+        registration_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok())
     {
-        insert_non_empty("XMATRIX_WORKSPACE_MACHINE_ID", Some(&machine_id));
+        if let Some(owner_user_id) = registration
+            .get("ownerUserId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        {
+            insert_non_empty("XMATRIX_OWNER_USER_ID", Some(&owner_user_id));
+        }
+        if let Some(machine_id) = registration
+            .get("machineId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        {
+            insert_non_empty("XMATRIX_WORKSPACE_MACHINE_ID", Some(&machine_id));
+        }
     }
     env
 }

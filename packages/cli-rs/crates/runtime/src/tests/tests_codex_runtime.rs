@@ -4481,7 +4481,11 @@ fn recovered_standby_run_env_populates_run_identity_and_drops_standby_slot() {
         &run,
         Some("http://127.0.0.1:41001"),
         Some("http://127.0.0.1:41002"),
-        Some(r#"{"machineId":"machine:abc"}"#),
+        Some(r#"{"ownerUserId":"owner-1","machineId":"machine:abc"}"#),
+    );
+    assert_eq!(
+        env.get("XMATRIX_OWNER_USER_ID").map(String::as_str),
+        Some("owner-1")
     );
     assert_eq!(
         env.get("XMATRIX_RUN_STATUS_FILE").map(String::as_str),

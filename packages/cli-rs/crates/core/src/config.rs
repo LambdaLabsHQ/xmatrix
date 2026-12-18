@@ -678,13 +678,51 @@ pub async fn clear_all_sessions_in_state_root(state_root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The Machine id of this host for the owner logged in to `hub_url`.
+fn non_empty_run_env(key: &str) -> Option<String> {
+    crate::run_env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// The owner user id of the active daemon-started Agent Run, if any.
+///
+/// Daemon-started Runs (and commands they spawn, including claimed standby
+/// slots) must identify this Machine for the Run's own owner rather than the
+/// human account currently saved in `session.json`, which may have switched
+/// accounts or signed out while this Run's daemon remained active.
+pub fn active_run_owner_user_id() -> Option<String> {
+    if let Some(owner_user_id) = non_empty_run_env("XMATRIX_OWNER_USER_ID") {
+        return Some(owner_user_id);
+    }
+    let raw = non_empty_run_env("XMATRIX_AGENT_REGISTRATION")?;
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()?
+        .get("ownerUserId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The Machine id of this host for the active Run's owner, or for the owner
+/// logged in to `hub_url`.
 pub async fn get_or_create_machine_id(hub_url: &str) -> Result<String> {
     Ok(get_or_create_machine_identity(hub_url).await?.machine_id)
 }
 
-/// The Machine identity of this host for the owner logged in to `hub_url`.
+/// The Machine identity of this host for the active Run's owner, or for the
+/// owner logged in to `hub_url`.
 pub async fn get_or_create_machine_identity(hub_url: &str) -> Result<MachineIdentity> {
+    if let Some(owner_user_id) = active_run_owner_user_id() {
+        return machine_identity_for_owner(&owner_user_id).await;
+    }
+    if non_empty_run_env("XMATRIX_RUN_ID").is_some() {
+        return Err(CliError::Auth(
+            "Agent execution context: XMATRIX_OWNER_USER_ID is required to identify this Machine; refusing Owner session fallback"
+                .into(),
+        ));
+    }
     let session = match load_session_for_hub(hub_url).await {
         Some(session) => session,
         None => load_session().await.ok_or_else(|| {
@@ -1514,5 +1552,80 @@ mod tests {
         assert!(!quota_probes_disabled_with(&opt_out_cfg, |k| {
             (k == QUOTA_PROBES_DISABLE_ENV).then(|| "0".to_string())
         }));
+    }
+
+    async fn save_test_session(hub_url: &str, user_id: &str) {
+        save_session(
+            format!("{user_id}-token"),
+            None,
+            AuthUser {
+                id: user_id.into(),
+                email: format!("{user_id}@example.com"),
+                name: Some(user_id.into()),
+            },
+            hub_url.into(),
+            "wss://xmatrix.test".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_machine_identity_uses_run_owner_even_when_saved_session_differs() {
+        let (_dir, env) = temp_config_env("run-owner-machine-id");
+        let hub_url = "https://xmatrix.test";
+        save_test_session(hub_url, "user-saved-on-disk").await;
+
+        let expected_run_owner = super::machine_identity_for_owner("user-run-owner")
+            .await
+            .unwrap()
+            .machine_id;
+        let expected_saved_owner = super::machine_identity_for_owner("user-saved-on-disk")
+            .await
+            .unwrap()
+            .machine_id;
+        assert_ne!(expected_run_owner, expected_saved_owner);
+
+        let _env = env
+            .set("XMATRIX_RUN_ID", "chan:1#1")
+            .set("XMATRIX_OWNER_USER_ID", "user-run-owner");
+        assert_eq!(
+            super::get_or_create_machine_id(hub_url).await.unwrap(),
+            expected_run_owner
+        );
+    }
+
+    #[tokio::test]
+    async fn run_machine_identity_falls_back_to_registration_owner_and_refuses_saved_session() {
+        let (_dir, env) = temp_config_env("run-owner-machine-id-fail-closed");
+        let hub_url = "https://xmatrix.test";
+        save_test_session(hub_url, "user-saved-on-disk").await;
+
+        let expected_registration_owner = super::machine_identity_for_owner("user-reg-owner")
+            .await
+            .unwrap()
+            .machine_id;
+        let env = env
+            .set("XMATRIX_RUN_ID", "chan:2#1")
+            .remove("XMATRIX_OWNER_USER_ID")
+            .set(
+                "XMATRIX_AGENT_REGISTRATION",
+                r#"{"ownerUserId":"user-reg-owner","spaceId":"space-1"}"#,
+            );
+        assert_eq!(
+            super::get_or_create_machine_id(hub_url).await.unwrap(),
+            expected_registration_owner
+        );
+
+        let _env = env
+            .set("XMATRIX_RUN_ID", "chan:3#1")
+            .remove("XMATRIX_OWNER_USER_ID")
+            .remove("XMATRIX_AGENT_REGISTRATION");
+        let err = super::get_or_create_machine_id(hub_url).await.unwrap_err();
+        assert!(
+            err.to_string().contains("XMATRIX_OWNER_USER_ID"),
+            "unexpected error: {err}"
+        );
     }
 }

@@ -504,7 +504,7 @@ async fn bridge_migration_preflight(
     let session = config::load_session_for_hub(hub_url).await.ok_or_else(|| {
         CliError::Auth("Bridge migration requires an existing xMatrix login".into())
     })?;
-    let machine = config::get_or_create_machine_identity(hub_url).await?;
+    let machine = config::machine_identity_for_owner(&session.user.id).await?;
     let hostname = gethostname::gethostname().to_string_lossy().to_string();
     let response: serde_json::Value = xmatrix_cli_core::http::request_json(
         &xmatrix_cli_core::protocol::with_route(
