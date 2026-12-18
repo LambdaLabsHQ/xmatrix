@@ -482,7 +482,7 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await page.keyboard.press("Escape");
 
     // End call directly from the in-place strip: seals & folds the active voice block, and mounts hangup cue.
-    await page.getByTestId("codex-voice-control").getByRole("button", { name: "End Codex Voice" }).click();
+    await page.getByTestId("codex-voice-control").getByRole("button", { name: "End call" }).click();
     await expect(page.getByTestId("codex-voice-control")).toHaveCount(0);
     await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
     await expect(page.locator("audio[data-codex-voice-cue='ended']")).toHaveCount(1);
@@ -753,7 +753,7 @@ test.describe("In-place Codex Voice UI — mobile", () => {
     expect(box!.x).toBeGreaterThanOrEqual(12);
     expect(box!.x + box!.width).toBeLessThanOrEqual(390 - 12);
 
-    await popover.getByRole("button", { name: "End Codex Voice" }).tap();
+    await popover.getByRole("button", { name: "End call" }).tap();
     await expect(popover).toHaveCount(0);
     await expect(voiceBtn).toHaveAttribute("data-voice-state", "idle");
   });

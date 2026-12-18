@@ -146,7 +146,7 @@ test("resolves first-run voice preselection and prompts only when preference is 
 test("derives concise in-place voice status labels and semantic tones", () => {
   assert.deepEqual(
     deriveVoiceControlStatus({ uiState: "idle", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
-    { label: "Voice", tone: "secondary" },
+    { label: "Call", tone: "secondary" },
   );
   assert.deepEqual(
     deriveVoiceControlStatus({ uiState: "connecting", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
@@ -192,7 +192,7 @@ test("derives concise in-place voice status labels and semantic tones", () => {
   );
   assert.deepEqual(
     deriveVoiceControlStatus({ uiState: "error", lastAction: null, activeWatchCount: 0, hasPendingSend: false }),
-    { label: "Voice failed", tone: "alert" },
+    { label: "Call failed", tone: "alert" },
   );
 });
 

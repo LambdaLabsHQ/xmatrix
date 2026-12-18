@@ -406,7 +406,7 @@ export function CodexVoiceStatusPopover({
             )}
             <button
               type="button"
-              aria-label="End Codex Voice"
+              aria-label="End call"
               onClick={onStop}
               className={cn(DANGER_PILL_BUTTON_CLASS, uiState === "connecting" ? "w-full" : "flex-1")}
             >

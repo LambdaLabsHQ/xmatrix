@@ -227,7 +227,7 @@ export const VoiceTranscriptBlock = memo(function VoiceTranscriptBlock({
         className="relative my-1 pl-3 before:pointer-events-none before:absolute before:inset-y-0.5 before:left-0 before:w-[2px] before:rounded-full before:bg-[var(--m-ink-attention,var(--accent))]"
       >
         <VoiceLiveBlockHeader
-          title={segmentIndex > 1 ? `Voice · Part ${segmentIndex}` : "Voice"}
+          title={segmentIndex > 1 ? `Call · Part ${segmentIndex}` : "Call"}
           voice={voice}
           elapsed={elapsed}
         />
@@ -343,7 +343,7 @@ export const LiveChannelVoiceBlock = memo(function LiveChannelVoiceBlock({
       )}
     >
       <div className="relative pl-3 before:pointer-events-none before:absolute before:inset-y-0.5 before:left-0 before:w-[2px] before:rounded-full before:bg-[var(--m-ink-attention,var(--accent))]">
-        <VoiceLiveBlockHeader title="Voice" voice={voice} elapsed={elapsed} />
+        <VoiceLiveBlockHeader title="Call" voice={voice} elapsed={elapsed} />
         <VoiceTurnList
           turns={previewTurns}
           emptyHint={voice.uiState === "connecting" ? "Connecting…" : "Listening…"}

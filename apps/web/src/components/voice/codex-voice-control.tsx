@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, Mic, MicOff, PhoneOff, X } from "lucide-react";
+import { AlertCircle, Mic, MicOff, Phone, PhoneOff, X } from "lucide-react";
 import { useAuthToken } from "@/lib/auth-context";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -139,8 +139,8 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
   const hasAttentionBadge = voice.pendingSend !== null || voice.activeWatches.length > 0;
   const idleTitle = isAvailable
     ? isChannelEntry
-      ? `Start channel voice (#${containerTitle || "Channel"} · ${availability.machineName})`
-      : `Start global voice (${availability.machineName})`
+      ? `Call #${containerTitle || "Channel"} (${availability.machineName})`
+      : `Start global call (${availability.machineName})`
     : availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE;
   const activeTitle = voice.detail ?? status.label;
 
@@ -298,8 +298,8 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
 
           <button
             type="button"
-            title={uiState === "error" ? "Dismiss voice error" : "End Codex Voice"}
-            aria-label={uiState === "error" ? "Dismiss voice error" : "End Codex Voice"}
+            title={uiState === "error" ? "Dismiss call error" : "End call"}
+            aria-label={uiState === "error" ? "Dismiss call error" : "End call"}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -394,9 +394,9 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         ) : isActive ? (
           <VoiceLevelMeter uiState={uiState} compact />
         ) : (
-          <Mic className={iconClass} aria-hidden="true" />
+          <Phone className={iconClass} aria-hidden="true" />
         )}
-        {variant === "header" && <span className="hidden sm:inline">Voice</span>}
+        {variant === "header" && <span className="hidden sm:inline">Call</span>}
         {variant === "compact" && isEngaged && (
           <span className={statusInkClass(status.tone, "max-w-[5.5rem] truncate")}>{status.label}</span>
         )}

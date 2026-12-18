@@ -32,7 +32,7 @@ export function deriveVoiceControlStatus(input: {
   hasPendingSend: boolean;
 }): VoiceControlStatus {
   if (input.uiState === "idle") {
-    return { label: "Voice", tone: "secondary" };
+    return { label: "Call", tone: "secondary" };
   }
   if (input.uiState === "connecting") {
     if (input.detail && /^retrying\b/iu.test(input.detail.trim())) {
@@ -41,7 +41,7 @@ export function deriveVoiceControlStatus(input: {
     return { label: "Connecting…", tone: "attention" };
   }
   if (input.uiState === "error") {
-    return { label: "Voice failed", tone: "alert" };
+    return { label: "Call failed", tone: "alert" };
   }
   if (input.uiState === "muted") {
     return { label: "Muted", tone: "secondary" };

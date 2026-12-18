@@ -512,5 +512,5 @@ test("mobile live voice entry: visible in mobile channel and page top bar with v
   await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
   const pageVoiceButton = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
   await expect(pageVoiceButton).toBeVisible();
-  await expect(pageVoiceButton).toHaveAttribute("aria-label", "Start live Codex Voice (Mac Studio)");
+  await expect(pageVoiceButton).toHaveAttribute("aria-label", "Start global call (Mac Studio)");
 });
