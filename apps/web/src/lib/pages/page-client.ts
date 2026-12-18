@@ -5,7 +5,7 @@ import {
   type PageConversation, type PageCursorTrailEntry, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageLatestResult, type PageOverview, type PageRecentChangeEntry, type PageRecentChangesFeed, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
-  type NornRequestView, type PageProgramStatus, type PageSharing, type PublicShareKind, type SharedPageRead, type ShareResolveResult, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord,
+  type NornRequestView, type PageProgramStatus, type PageSharing, type PublicShareKind, type SharedPageRead, type ShareResolveResult, type ChannelSharingState, type SpaceDreamRead, type SpaceDreamRecord, type SpaceLiveOverviewRead,
 } from "@xmatrix/protocol";
 
 export type { ChannelSharingState };
@@ -132,6 +132,42 @@ export const pageApi = {
       token,
       method: "PUT",
       body: input,
+    }),
+  /** Reads the opt-in Live Overview state, mobile digest, document blocks, and personal restricted overlay. */
+  liveOverview: (spaceId: string, token: string, signal?: AbortSignal) =>
+    xmatrixHubRead<SpaceLiveOverviewRead>({
+      hubPath: HUB_ROUTES.space_pages(spaceId, "overview/live"),
+      webUrl: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/live`,
+      token,
+      signal,
+    }),
+  /** Updates Live Overview opt-in binding or custom rules Page (Space owner/admin only). */
+  updateLiveOverview: (
+    spaceId: string,
+    token: string,
+    input: { enabled?: boolean; channelId?: string | null; rulesPageId?: string | null },
+  ) =>
+    xmatrixApiRequest<SpaceLiveOverviewRead>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/live`,
+      token,
+      method: "PUT",
+      body: input,
+    }),
+  /** Initializes or binds a managed Live Overview Flow for this Space (owner/admin only). */
+  initializeLiveOverview: (spaceId: string, token: string, input: { channelId?: string | null; launchAgent?: boolean } = {}) =>
+    xmatrixApiRequest<SpaceLiveOverviewRead>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/live/initialize`,
+      token,
+      method: "POST",
+      body: input,
+    }),
+  /** Rotates or fails over the resident Agent on the Space's Live Overview Flow (owner/admin only). */
+  rotateLiveOverview: (spaceId: string, token: string) =>
+    xmatrixApiRequest<SpaceLiveOverviewRead>({
+      url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/live/rotate`,
+      token,
+      method: "POST",
+      body: {},
     }),
   /** The open requests the reader holds in the Space, each with the conversation that carries its card. */
   waitingRequests: (spaceId: string, token: string, signal?: AbortSignal) =>

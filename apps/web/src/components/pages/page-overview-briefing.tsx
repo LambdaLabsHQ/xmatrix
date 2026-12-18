@@ -499,7 +499,7 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, r
   );
 }
 
-export function OverviewBriefings({ windows, opened, onToggle, reads, title, onOpenSection, scrollerRef }: {
+export type OverviewBriefingsProps = {
   windows: readonly OverviewWindow[];
   opened: ReadonlySet<string>;
   onToggle: (key: OverviewWindow["key"]) => void;
@@ -507,7 +507,9 @@ export function OverviewBriefings({ windows, opened, onToggle, reads, title, onO
   title: (pageId: string) => string | null;
   onOpenSection: (pageId: string, blockId: string | null) => void;
   scrollerRef: RefObject<HTMLDivElement | null>;
-}) {
+};
+
+export function OverviewBriefings({ windows, opened, onToggle, reads, title, onOpenSection, scrollerRef }: OverviewBriefingsProps) {
   return (
     <div className="min-w-0" data-testid="overview-briefings">
       {windows.map((stretch, index) => (

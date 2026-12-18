@@ -1,4 +1,4 @@
-import { PAGE_BRIEFING_WINDOWS, pageBriefingWindow, type PageBriefingCall, type PageBriefingRead, type PageBriefingWindowKey, type PageOverview, type PageResult } from "@xmatrix/protocol";
+import { PAGE_BRIEFING_WINDOWS, pageBriefingWindow, type LiveOverviewDigest, type PageBriefing, type PageBriefingCall, type PageBriefingRead, type PageBriefingTone, type PageBriefingWindowKey, type PageOverview, type PageResult, type SpaceLiveOverviewRead } from "@xmatrix/protocol";
 import { discussionQuote, discussionTitle, type DiscussionQuote } from "../dashboard/selection-discussion";
 
 /**
@@ -348,5 +348,52 @@ export function overviewSystemStatus<
     machines,
     ...(input.onOpenFleet ? { onOpenFleet: input.onOpenFleet } : {}),
     ...(input.onOpenMachine ? { onOpenMachine: input.onOpenMachine } : {}),
+  };
+}
+
+export interface OverviewPhoneSummary {
+  readonly source: "live" | "briefing";
+  readonly label: string;
+  readonly lead: string | null;
+  readonly items: ReadonlyArray<{ readonly topic: string; readonly tone: PageBriefingTone; readonly figures: readonly string[]; readonly body: string }>;
+  readonly notes: ReadonlyArray<{ readonly label: string | null; readonly text: string }>;
+  readonly topCallTitle: string | null;
+  readonly writtenAt: string;
+  readonly updating: boolean;
+}
+
+/**
+ * Selects the phone Flow-list header summary: prefers an enabled Space Live Overview
+ * real-time digest when present, otherwise falls back seamlessly to the written
+ * 24-hour or 7-day briefing.
+ */
+export function overviewPhoneSummary(
+  liveOverview: Pick<SpaceLiveOverviewRead, "enabled" | "digest"> | null | undefined,
+  briefing: { readonly label: string; readonly briefing: PageBriefing; readonly behind?: "writing" | "waiting" } | null,
+): OverviewPhoneSummary | null {
+  if (liveOverview?.enabled && liveOverview.digest) {
+    const digest: LiveOverviewDigest = liveOverview.digest;
+    return {
+      source: "live",
+      label: "Live Overview",
+      lead: digest.lead,
+      items: digest.items,
+      notes: [],
+      topCallTitle: digest.topCall?.title ?? null,
+      writtenAt: digest.updatedAt,
+      updating: false,
+    };
+  }
+  if (!briefing) return null;
+  const topCall = briefing.briefing.calls.find((call) => call.urgency === "now") ?? briefing.briefing.calls[0] ?? null;
+  return {
+    source: "briefing",
+    label: briefing.label,
+    lead: briefing.briefing.lead,
+    items: briefing.briefing.items,
+    notes: briefing.briefing.notes,
+    topCallTitle: topCall?.title ?? null,
+    writtenAt: briefing.briefing.writtenAt,
+    updating: briefing.behind === "writing",
   };
 }
