@@ -8,6 +8,7 @@ import {
   handleSecretRequestRoute,
   handleWebBuildRoute,
 } from "./api/misc.mjs";
+import { handleBrowserAuthRoute } from "./api/browser-auth.mjs";
 import { handleNativeAuthRoute } from "./api/native-auth.mjs";
 import { handleNativeSessionRoute } from "./api/native-session.mjs";
 import { tryHandleReleaseApiRoute } from "./api/releases.mjs";
@@ -33,7 +34,11 @@ const fixedRoutes = new Map([
   ]),
 ]);
 /** @testonly */
-export const standaloneApiPaths = Object.freeze([...fixedRoutes.keys(), "/api/xmatrix/native-auth/[...path]"]);
+export const standaloneApiPaths = Object.freeze([
+  ...fixedRoutes.keys(),
+  "/api/xmatrix/browser-auth/[...path]",
+  "/api/xmatrix/native-auth/[...path]",
+]);
 
 function decodeSegments(rawPath) {
   return rawPath
@@ -68,6 +73,10 @@ export async function handleWorkerApiRequest(request, url, env = {}, ctx = {}, o
   const releaseResponse = await tryHandleReleaseApiRoute(request, url, env, options);
   if (releaseResponse) return releaseResponse;
 
+  if (pathname.startsWith("/api/xmatrix/browser-auth/")) {
+    const segments = decodeSegments(pathname.slice("/api/xmatrix/browser-auth/".length));
+    return handleBrowserAuthRoute(request, url, segments, env, options);
+  }
   if (pathname.startsWith("/api/xmatrix/native-auth/")) {
     const segments = decodeSegments(pathname.slice("/api/xmatrix/native-auth/".length));
     return handleNativeAuthRoute(request, url, segments, env, options);

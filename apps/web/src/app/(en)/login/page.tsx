@@ -1581,6 +1581,10 @@ function formatLoginError(error: unknown): string {
     return "Email sign-in codes are not configured. Use Google sign-in while the mail setup is fixed.";
   }
 
+  if (code === "session_cookie_blocked") {
+    return "Sign-in succeeded, but this browser didn't keep your session cookie. Enable cookies or open xMatrix in Safari or Chrome and try again.";
+  }
+
   return userErrorMessage(error, "Couldn't sign you in") ?? "";
 }
 

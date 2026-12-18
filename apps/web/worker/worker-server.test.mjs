@@ -244,7 +244,7 @@ test("xmatrix-routes.mjs maintains 100% route pattern parity with src/lib/xmatri
     const rawPath = typeof build === "function"
       ? build(...Array.from({ length: build.length }, (_, i) => `arg${i}`))
       : build;
-    const pathname = name === "native_auth" ? `${rawPath}/get-session` : rawPath;
+    const pathname = name === "native_auth" || name === "browser_auth" ? `${rawPath}/get-session` : rawPath;
     const req = new Request(`https://xmatrix.page${pathname}`, {
       headers: { cookie: `${APP_COMPATIBILITY_COOKIE}=${encodeURIComponent(VALID_COMPAT_COOKIE)}` },
     });

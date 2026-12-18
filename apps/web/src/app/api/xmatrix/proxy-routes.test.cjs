@@ -312,7 +312,7 @@ test("the public Web route builders cannot name unregistered proxy paths", async
   const missing = [];
   for (const [name, build] of Object.entries(protocol.WEB_PROXY_ROUTES)) {
     const url = typeof build === "function" ? build(...Array.from({ length: build.length }, (_, i) => `arg${i}`)) : build;
-    if (["me_avatar", "native_auth", "native_session", "secret_request_status", "secret_request_fulfill"].includes(name)) continue;
+    if (["me_avatar", "native_auth", "browser_auth", "native_session", "secret_request_status", "secret_request_fulfill"].includes(name)) continue;
     // A registered non-GET endpoint answers 405. Only an unmatched path answers 404.
     if ((await call(route, "GET", url)).status === 404) missing.push([name, url]);
   }
@@ -348,7 +348,7 @@ test("standalone API handlers have a transport or a Web-owned responsibility", (
   handlers.push(...standaloneApiPaths.map(path => path.slice("/api/".length)));
   const webOwned = {
     distribution: ["web-build", "cli/install", "releases/latest"],
-    session: ["xmatrix/native-session", "xmatrix/native-auth/[...path]", "client-compatibility", "xmatrix/client-compatibility"],
+    session: ["xmatrix/native-session", "xmatrix/native-auth/[...path]", "xmatrix/browser-auth/[...path]", "client-compatibility", "xmatrix/client-compatibility"],
     avatar: ["xmatrix/avatar", "xmatrix/me/avatar"],
     integration: ["apps/github/setup", "client-defects"],
     submission: ["secret-requests/fulfill"],
