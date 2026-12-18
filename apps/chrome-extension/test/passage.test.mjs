@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { pagePassage, pageTitle } from "../src/passage.js";
+import { askablePageUrl, capturableUrl, pagePassage, pageTitle } from "../src/passage.js";
 import { chromeVersion, extensionPagesPolicy, shippedManifest } from "../scripts/package.mjs";
 
 test("a passage is bounded text from a web page with a known target", () => {
@@ -69,5 +69,14 @@ test("a whole tab and a selected passage share a bounded title without breaking 
   const title = `(42) ${prefix}📷 and more`;
   assert.equal(pageTitle(title), prefix + "…");
   assert.equal(pagePassage({ title, url: "https://example.test/", target: "new" }).label, pageTitle(title));
+});
+
+test("own xMatrix Web App URLs are excluded from passages while remaining openable via capturableUrl", () => {
+  assert.equal(capturableUrl("https://xmatrix.page/app/s1/channels/c1"), "https://xmatrix.page/app/s1/channels/c1");
+  assert.equal(askablePageUrl("https://xmatrix.page/app/s1/channels/c1"), null);
+  assert.equal(askablePageUrl("https://beta.xmatrix.page/login?extension_auth=1"), null);
+  assert.equal(pagePassage({ text: "hello", title: "xMatrix", url: "https://xmatrix.page/app/s1/channels/c1", target: "new" }), null);
+  assert.equal(pagePassage({ text: "hello", title: "Docs", url: "https://xmatrix.page/docs/cli", target: "new" })?.href, "https://xmatrix.page/docs/cli");
+  assert.equal(pagePassage({ text: "hello", title: "Shared", url: "https://xmatrix.page/p/abc", target: "new" })?.href, "https://xmatrix.page/p/abc");
 });
 

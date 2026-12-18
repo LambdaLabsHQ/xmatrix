@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { initBackgroundRuntime } from "../src/background-runtime.js";
+import { OWN_WEB_APP_EXCLUDE_MATCHES } from "../src/own-web-app.js";
 
 function makeJwt(expSeconds, sub = "user-1") {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
@@ -86,6 +87,10 @@ function createChromeHarness({
   const panelOptions = [];
   const panelOpens = [];
   const badgeTexts = [];
+  const actionDisabled = [];
+  const actionEnabled = [];
+  const actionTitles = [];
+  const executedScripts = [];
   const panelBehaviors = [];
 
   const events = {
@@ -206,6 +211,15 @@ function createChromeHarness({
       async setBadgeText(spec) {
         badgeTexts.push(spec.text);
       },
+      async disable(tabId) {
+        actionDisabled.push(tabId);
+      },
+      async enable(tabId) {
+        actionEnabled.push(tabId);
+      },
+      async setTitle(spec) {
+        actionTitles.push(spec);
+      },
       onClicked: events.onActionClicked,
     },
     permissions: {
@@ -225,12 +239,19 @@ function createChromeHarness({
       async registerContentScripts(list) {
         registeredScripts.push(...list);
       },
+      async updateContentScripts(list) {
+        for (const spec of list) {
+          const idx = registeredScripts.findIndex((s) => s.id === spec.id);
+          if (idx >= 0) registeredScripts[idx] = spec;
+        }
+      },
       async unregisterContentScripts({ ids } = {}) {
         for (let i = registeredScripts.length - 1; i >= 0; i -= 1) {
           if (!ids || ids.includes(registeredScripts[i].id)) registeredScripts.splice(i, 1);
         }
       },
       async executeScript(spec) {
+        executedScripts.push(spec);
         if (executeScriptImpl) return executeScriptImpl(spec);
         return [{ result: "Page body snapshot text" }];
       },
@@ -325,6 +346,10 @@ function createChromeHarness({
     panelOptions,
     panelOpens,
     badgeTexts,
+    actionDisabled,
+    actionEnabled,
+    actionTitles,
+    executedScripts,
     panelBehaviors,
     timers,
     setTimeoutFn,
@@ -1183,4 +1208,87 @@ test("interactive sign-in fallback maps legacy .sh Hub hosts to canonical .page 
     const signInTab = h.tabs.find((t) => t.url.startsWith(expectedPrefix));
     assert.ok(signInTab, `${hubOrigin} should fall back to ${expectedPrefix}, got ${h.tabs.map((t) => t.url).join(", ")}`);
   }
+});
+
+test("own xMatrix Web App tabs are excluded from script registration, injection, menus, action panel, and tab binding", async () => {
+  const clock = Date.now();
+  const freshToken = makeJwt(Math.floor(clock / 1000) + 3600);
+  const appTab = { id: 80, url: "https://xmatrix.page/app/sp-1/channels/ch-1", title: "xMatrix", active: true };
+  const betaAppTab = { id: 81, url: "https://beta.xmatrix.page/console", title: "Console", active: false };
+  const docsTab = { id: 82, url: "https://xmatrix.page/docs/cli", title: "Docs", active: false };
+  const extTab = { id: 83, url: "https://example.com/article", title: "Article", active: false };
+  const h = createChromeHarness({
+    tabs: [appTab, betaAppTab, docsTab, extTab],
+    permissionsGranted: true,
+    local: {
+      session: { token: freshToken, refreshToken: "rt", user: { id: "u1", name: "Alice" } },
+      "askThread:83": { spaceId: "sp-1", channelId: "ch-1", page: extTab.url },
+    },
+  });
+  // Seed a legacy content script registration without excludeMatches to verify in-place upgrade.
+  h.registeredScripts.push({ id: "selection-chip", matches: ["https://*/*", "http://*/*"], js: ["src/selection.js"], runAt: "document_idle" });
+  bootRuntime(h, { now: () => clock });
+
+  h.events.onInstalled.fire();
+  await waitUntil(
+    () => h.registeredScripts[0]?.excludeMatches?.length === OWN_WEB_APP_EXCLUDE_MATCHES.length
+      && h.executedScripts.length === 2,
+    "content script upgraded with excludeMatches and injected only into non-app tabs",
+  );
+  assert.deepEqual(h.registeredScripts[0].excludeMatches, [...OWN_WEB_APP_EXCLUDE_MATCHES]);
+  assert.deepEqual(
+    h.executedScripts.map((s) => s.target.tabId).sort((a, b) => a - b),
+    [82, 83],
+    "selection.js is injected into docsTab and extTab, never into appTab or betaAppTab",
+  );
+  assert.ok(h.actionDisabled.includes(80));
+  assert.ok(h.actionDisabled.includes(81));
+
+  // Toolbar click and context menu click on Web App tab do NOT open side panel, inject script, or queue passages.
+  const executedBefore = h.executedScripts.length;
+  h.events.onActionClicked.fire(appTab);
+  h.events.onMenuClicked.fire({ menuItemId: "ask", selectionText: "quoted app text", pageUrl: appTab.url }, appTab);
+  h.events.onMenuClicked.fire({ menuItemId: "ask-page", pageUrl: appTab.url }, appTab);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.panelOpens.length, 0, "side panel must not open on Web App tab");
+  assert.equal(h.executedScripts.length, executedBefore, "context menu must not inject selection.js on Web App tab");
+  assert.equal(h.storageSession.data.passages, undefined, "no passage queued from Web App tab");
+
+  // Content-script messages from Web App tab are rejected / marked excluded.
+  const prepareRes = await h.sendRuntime({ type: "askPrepare", text: "hi", url: appTab.url }, h.contentSender(appTab));
+  assert.equal(prepareRes.response.ok, false);
+  const stateRes = await h.sendRuntime({ type: "askPageState", url: appTab.url }, h.contentSender(appTab));
+  assert.deepEqual(stateRes.response, { ok: true, value: { panelOpen: false, hasThread: false, excluded: true } });
+
+  // attachTabToThread refuses a Web App tab.
+  const attachRes = await h.sendRuntime(
+    { type: "attachTabToThread", args: { tabId: 80, spaceId: "sp-1", channelId: "ch-1" } },
+    h.extSender(),
+  );
+  assert.deepEqual(attachRes.response, { ok: true, value: { ok: false } });
+
+  // Navigating a bound external tab into xMatrix Web App disables its action/panel and sends excluded=true;
+  // navigating back out re-enables its action and restores its bound panel option.
+  extTab.url = "https://xmatrix.page/app/sp-1/channels/ch-9";
+  h.events.onTabUpdated.fire(83, { url: extTab.url }, { ...extTab });
+  await waitUntil(
+    () => h.actionDisabled.includes(83)
+      && h.panelOptions.some((o) => o.tabId === 83 && o.enabled === false)
+      && h.sentTabMessages.some((m) => m.tabId === 83 && m.msg.type === "panel-state" && m.msg.excluded === true),
+    "tab 83 disabled upon navigating into Web App",
+  );
+  extTab.url = "https://example.com/article-2";
+  h.events.onTabUpdated.fire(83, { url: extTab.url }, { ...extTab });
+  await waitUntil(
+    () => h.actionEnabled.includes(83)
+      && h.panelOptions.some((o) => o.tabId === 83 && o.enabled === true),
+    "tab 83 re-enabled upon leaving Web App",
+  );
+
+  // externally_connectable `show-page` from xMatrix Web App still works.
+  const showPageRes = await h.sendExternal(
+    { protocol: "xmatrix-embed/1", type: "show-page", href: "https://example.com/article-2" },
+    { origin: "https://xmatrix.page", url: "https://xmatrix.page/app/sp-1/channels/ch-9", tab: appTab },
+  );
+  assert.deepEqual(showPageRes.response, { ok: true });
 });

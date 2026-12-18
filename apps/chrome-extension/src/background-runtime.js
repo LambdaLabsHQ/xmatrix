@@ -22,7 +22,8 @@ import {
   tryExtensionCookieSignIn,
   withSession,
 } from "./hub-client.js";
-import { capturableUrl, discussionTitle, pagePassage, pageTitle } from "./passage.js";
+import { OWN_WEB_APP_EXCLUDE_MATCHES, isOwnWebAppUrl } from "./own-web-app.js";
+import { askablePageUrl, capturableUrl, discussionTitle, pagePassage, pageTitle } from "./passage.js";
 import { OUTBOX_ALARM_NAME, createOutbox } from "./outbox.js";
 import {
   clearAllTabThreads,
@@ -287,8 +288,42 @@ export function initBackgroundRuntime({
 
   /** Tabs whose side panel page currently holds an open port (`tabId -> { tabId, initialTabId, port, releaseTimer }`). */
   const openPanels = new Map();
+  /** Tabs currently showing xMatrix's own Web App, where the extension stays disabled. */
+  const excludedTabs = new Set();
   /** In-memory index of tabs known to have a bound thread so `tabs.onUpdated` avoids storage reads for unbound tabs. */
   let boundThreadTabs = null;
+
+  function sendTabExcludedState(tabId) {
+    return chrome.tabs.sendMessage(tabId, {
+      type: "panel-state",
+      open: false,
+      hasThread: false,
+      excluded: true,
+    }).catch(() => undefined);
+  }
+
+  async function syncTabAvailability(tabId, url) {
+    if (!Number.isInteger(tabId)) return;
+    if (isOwnWebAppUrl(url)) {
+      excludedTabs.add(tabId);
+      await Promise.resolve(chrome.action?.disable?.(tabId)).catch(() => undefined);
+      await Promise.resolve(chrome.action?.setTitle?.({ tabId, title: "Already in xMatrix" })).catch(() => undefined);
+      await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => undefined);
+      await clearPendingAsk(tabId).catch(() => undefined);
+      void sendTabExcludedState(tabId);
+      return;
+    }
+    if (!excludedTabs.delete(tabId)) return;
+    await Promise.resolve(chrome.action?.enable?.(tabId)).catch(() => undefined);
+    await Promise.resolve(chrome.action?.setTitle?.({
+      tabId,
+      title: manifest.action?.default_title || "Open xMatrix",
+    })).catch(() => undefined);
+    const thread = await tabPageThread(chrome, tabId).catch(() => null);
+    if (thread && !openPanels.has(tabId)) {
+      await enablePanel(tabId).catch(() => undefined);
+    }
+  }
 
   function clearPanelReleaseTimer(binding) {
     if (binding?.releaseTimer !== undefined) {
@@ -318,6 +353,11 @@ export function initBackgroundRuntime({
 
   async function notifyTabPanelState(tabId, open) {
     if (!Number.isInteger(tabId)) return;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (excludedTabs.has(tabId) || isOwnWebAppUrl(tab?.url ?? "")) {
+      await sendTabExcludedState(tabId);
+      return;
+    }
     const thread = await tabPageThread(chrome, tabId);
     if (!open && thread) await enablePanel(tabId).catch(() => undefined);
     await chrome.tabs.sendMessage(tabId, {
@@ -352,6 +392,10 @@ export function initBackgroundRuntime({
   /** Opens a tab's own panel. Not awaited between the two: Chrome opens a panel only within the person's gesture. */
   function openPanel(tab) {
     if (tab?.id === undefined) return;
+    if (isOwnWebAppUrl(tab.url ?? "")) {
+      void syncTabAvailability(tab.id, tab.url);
+      return;
+    }
     enablePanel(tab.id).catch(() => undefined);
     chrome.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
   }
@@ -370,9 +414,11 @@ export function initBackgroundRuntime({
   const pendingAskHtmlByTab = new Map();
 
   async function setPendingAsk(tab, text, page = {}) {
-    const passage = pagePassage({ text, title: tab.title ?? page.title, url: tab.url ?? page.url, target: "new" });
+    const targetUrl = tab.url ?? page.url ?? "";
+    if (isOwnWebAppUrl(targetUrl)) throw new Error("xMatrix extension doesn’t run on the xMatrix web app.");
+    const passage = pagePassage({ text, title: tab.title ?? page.title, url: targetUrl, target: "new" });
     if (!passage || tab.id === undefined) throw new Error("xMatrix can only ask about web pages.");
-    const cameFrom = capturableUrl(String(page.referrer ?? ""));
+    const cameFrom = askablePageUrl(String(page.referrer ?? ""));
     const seq = typeof page.seq === "number" && Number.isFinite(page.seq) ? page.seq : undefined;
     const html = typeof page.html === "string" && page.html.length > 0 && page.html.length <= MAX_COPY_HTML_CHARS
       ? page.html
@@ -417,25 +463,25 @@ export function initBackgroundRuntime({
   }
 
   async function readSnapshotAnswer(targetTab) {
-    const href = capturableUrl(targetTab?.url ?? "");
+    const href = askablePageUrl(targetTab?.url ?? "");
     if (!targetTab?.id || !href) return { refusal: "no-page" };
     const text = await readTabSnapshot(chrome, targetTab.id);
     return text ? { title: targetTab.title || "", href, text } : { refusal: "unreadable" };
   }
 
   async function joinedTabShowing(channelId, href) {
-    const clean = capturableUrl(href);
+    const clean = askablePageUrl(href);
     if (!clean || !channelId) return null;
     const target = pageKey(clean);
     const tabs = await conversationTabs(chrome, channelId);
-    return tabs.find((tab) => pageKey(capturableUrl(tab.url ?? "") ?? "") === target) ?? null;
+    return tabs.find((tab) => pageKey(askablePageUrl(tab.url ?? "") ?? "") === target) ?? null;
   }
 
   async function withOtherPages(answer, channelId, readTabId) {
     if (!answer || answer.refusal || !channelId) return answer;
     const others = (await conversationTabs(chrome, channelId).catch(() => []))
       .filter((tab) => tab.id !== readTabId)
-      .map((tab) => ({ title: pageTitle(tab.title), href: capturableUrl(tab.url ?? "") }))
+      .map((tab) => ({ title: pageTitle(tab.title), href: askablePageUrl(tab.url ?? "") }))
       .filter((page, index, all) => page.href && page.href !== answer.href
         && all.findIndex((other) => other.href === page.href) === index)
       .slice(0, 8);
@@ -511,7 +557,7 @@ export function initBackgroundRuntime({
     });
     if (resolvedSpaceId && resolvedChannelId) {
       const page = entry.metadata?.browserPage;
-      const href = capturableUrl(String(entry.href || page?.href || ""));
+      const href = askablePageUrl(String(entry.href || page?.href || ""));
       const title = String(createdSnapshot?.name || entry.title || page?.title || "").slice(0, 300);
       if (href) {
         void rememberRecent({ spaceId: resolvedSpaceId, channelId: resolvedChannelId, title: title || href, href })
@@ -557,7 +603,7 @@ export function initBackgroundRuntime({
   async function askContext(tab, { optionalPassage = false } = {}) {
     const passage = optionalPassage
       ? await pendingAsk(tab.id).catch(() => {
-        const href = capturableUrl(tab.url ?? "");
+        const href = askablePageUrl(tab.url ?? "");
         return href ? { text: "", label: pageTitle(tab.title) || new URL(href).host, href } : null;
       })
       : await pendingAsk(tab.id);
@@ -630,7 +676,7 @@ export function initBackgroundRuntime({
     title: explicitTitle,
   }) {
     const passage = await pendingAsk(tab.id).catch(() => {
-      const href = capturableUrl(explicitPage?.href ?? tab.url ?? "");
+      const href = askablePageUrl(explicitPage?.href ?? tab.url ?? "");
       if (!href) throw new Error("Select some text on the page first.");
       return { text: "", label: pageTitle(explicitPage?.label || tab.title) || new URL(href).host, href };
     });
@@ -747,13 +793,33 @@ export function initBackgroundRuntime({
     };
   }
 
+  function sameStringSet(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    const set = new Set(a);
+    return set.size === b.length && b.every((value) => set.has(value));
+  }
+
   async function syncSelectionScript() {
     const granted = await chrome.permissions.contains({ origins: WEB_ORIGINS });
     const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [SELECTION_SCRIPT] });
+    const spec = {
+      id: SELECTION_SCRIPT,
+      matches: WEB_ORIGINS,
+      excludeMatches: [...OWN_WEB_APP_EXCLUDE_MATCHES],
+      js: ["src/selection.js"],
+      runAt: "document_idle",
+    };
     if (granted && registered.length === 0) {
-      await chrome.scripting.registerContentScripts([{
-        id: SELECTION_SCRIPT, matches: WEB_ORIGINS, js: ["src/selection.js"], runAt: "document_idle",
-      }]);
+      await chrome.scripting.registerContentScripts([spec]);
+    } else if (granted && registered.length > 0) {
+      if (!sameStringSet(registered[0]?.excludeMatches, spec.excludeMatches)) {
+        if (typeof chrome.scripting.updateContentScripts === "function") {
+          await chrome.scripting.updateContentScripts([spec]);
+        } else {
+          await chrome.scripting.unregisterContentScripts({ ids: [SELECTION_SCRIPT] });
+          await chrome.scripting.registerContentScripts([spec]);
+        }
+      }
     } else if (!granted && registered.length > 0) {
       await chrome.scripting.unregisterContentScripts({ ids: [SELECTION_SCRIPT] });
     }
@@ -890,7 +956,10 @@ export function initBackgroundRuntime({
     async rememberPageThread({ tabId, path, title, href, recordRecent = true }) {
       const match = typeof path === "string" && path.match(/^\/app\/([A-Za-z0-9_-]{1,128})\/channels\/([A-Za-z0-9_-]{1,128})$/u);
       if (!match || !Number.isInteger(tabId)) return;
-      const page = capturableUrl(String(href ?? ""));
+      if (excludedTabs.has(tabId)) return;
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (isOwnWebAppUrl(tab?.url ?? "")) return;
+      const page = askablePageUrl(String(href ?? ""));
       await setTabThread(chrome, tabId, {
         page: page ? pageKey(page) : "",
         spaceId: match[1],
@@ -916,7 +985,7 @@ export function initBackgroundRuntime({
         channelId: cleanChannelId,
         tabs: tabs
           .map((tab) => {
-            const href = capturableUrl(tab?.url ?? "");
+            const href = askablePageUrl(tab?.url ?? "");
             if (!Number.isInteger(tab?.id) || !href) return null;
             return {
               tabId: tab.id,
@@ -939,7 +1008,7 @@ export function initBackgroundRuntime({
         return { ok: false };
       }
       const tab = await chrome.tabs.get(tabId).catch(() => null);
-      const href = capturableUrl(tab?.url ?? "");
+      const href = askablePageUrl(tab?.url ?? "");
       if (!href) return { ok: false };
       await panelHandlers.rememberPageThread({
         tabId,
@@ -1122,6 +1191,10 @@ export function initBackgroundRuntime({
     if (sender.id !== chrome.runtime.id) return false;
     const answer = (work) => replyAsync(() => work, reply);
     if (message?.type === "askWarm" && sender.tab && !isExtensionPage(sender)) {
+      if (isOwnWebAppUrl(sender.tab.url ?? "")) {
+        reply({ ok: true });
+        return false;
+      }
       store.get().then((existing) => (existing ? panelHandlers.session({}) : trySilentSignIn())).catch(() => undefined);
       reply({ ok: true });
       return false;
@@ -1140,6 +1213,14 @@ export function initBackgroundRuntime({
       })());
     }
     if (message?.type === "askPageState" && sender.tab && !isExtensionPage(sender)) {
+      const url = typeof message.url === "string" ? message.url : sender.tab.url ?? "";
+      if (isOwnWebAppUrl(url)) {
+        return answer(syncTabAvailability(sender.tab.id, url).then(() => ({
+          panelOpen: false,
+          hasThread: false,
+          excluded: true,
+        })));
+      }
       return answer(tabAskPageState(sender.tab.id));
     }
     if (message?.type === "askClearPassage" && sender.tab?.id !== undefined) {
@@ -1182,8 +1263,18 @@ export function initBackgroundRuntime({
 
   function installMenus() {
     chrome.contextMenus.removeAll(() => {
-      chrome.contextMenus.create({ id: MENU_ASK, title: "Ask about “%s”", contexts: ["selection"] });
-      chrome.contextMenus.create({ id: MENU_PAGE, title: "Ask about this page", contexts: ["page"] });
+      chrome.contextMenus.create({
+        id: MENU_ASK,
+        title: "Ask about “%s”",
+        contexts: ["selection"],
+        documentUrlPatterns: WEB_ORIGINS,
+      });
+      chrome.contextMenus.create({
+        id: MENU_PAGE,
+        title: "Ask about this page",
+        contexts: ["page"],
+        documentUrlPatterns: WEB_ORIGINS,
+      });
       chrome.contextMenus.create({
         id: MENU_PLAY_BUCKET,
         title: "Sync Google Play reports bucket to xMatrix",
@@ -1214,8 +1305,12 @@ export function initBackgroundRuntime({
       return;
     }
     if (info.menuItemId !== MENU_ASK && info.menuItemId !== MENU_PAGE) return;
+    const targetUrl = info.pageUrl ?? tab.url ?? "";
+    if (isOwnWebAppUrl(targetUrl)) {
+      await syncTabAvailability(tab.id, targetUrl);
+      return;
+    }
     try {
-      const targetUrl = info.pageUrl ?? tab.url;
       await setPendingAsk({ ...tab, url: targetUrl }, info.menuItemId === MENU_ASK ? info.selectionText ?? "" : "");
       const existingThread = await tabPageThread(chrome, tab.id);
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["src/selection.js"] });
@@ -1240,6 +1335,7 @@ export function initBackgroundRuntime({
   chrome.tabs.onRemoved.addListener((tabId) => {
     clearPanelReleaseTimer(openPanels.get(tabId));
     openPanels.delete(tabId);
+    excludedTabs.delete(tabId);
     boundThreadTabs?.delete(tabId);
     outbox.flushForTab(tabId, { tabRemoved: true }).catch(() => undefined);
     clearTabThread(chrome, tabId).catch(() => undefined);
@@ -1259,6 +1355,7 @@ export function initBackgroundRuntime({
       existing.tabId = addedTabId;
       openPanels.set(addedTabId, existing);
     }
+    if (excludedTabs.delete(removedTabId)) excludedTabs.add(addedTabId);
     if (boundThreadTabs?.delete(removedTabId)) boundThreadTabs.add(addedTabId);
     migrateTabThread(chrome, removedTabId, addedTabId).catch(() => undefined);
   });
@@ -1267,8 +1364,11 @@ export function initBackgroundRuntime({
     if (change.status === "loading") {
       outbox.flushForTab(tabId, { source: "inline" }).catch(() => undefined);
     }
+    if (change.url || change.status === "complete") {
+      void syncTabAvailability(tabId, tab?.url ?? "");
+    }
     if (!change.url && change.title === undefined && change.status !== "complete") return;
-    const href = capturableUrl(tab?.url ?? "");
+    const href = askablePageUrl(tab?.url ?? "");
     if (!href) return;
     if (boundThreadTabs && !boundThreadTabs.has(tabId)) return;
     void ensureBoundThreadTabs().then((bound) => {
@@ -1281,11 +1381,25 @@ export function initBackgroundRuntime({
     }).catch(() => undefined);
   });
 
+  async function syncOpenTabsAvailability() {
+    const tabs = await chrome.tabs.query({}).catch(() => []);
+    await Promise.all(tabs.map((tab) => (
+      Number.isInteger(tab?.id) && isOwnWebAppUrl(tab.url ?? "")
+        ? syncTabAvailability(tab.id, tab.url)
+        : Promise.resolve()
+    )));
+  }
+
   async function reachOpenPages() {
     if (!(await chrome.permissions.contains({ origins: WEB_ORIGINS }))) return;
     const tabs = await chrome.tabs.query({ url: WEB_ORIGINS });
-    await Promise.all(tabs.map((tab) => chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["src/selection.js"] })
-      .catch(() => undefined)));
+    await Promise.all(tabs.map((tab) => {
+      if (isOwnWebAppUrl(tab.url ?? "")) {
+        return syncTabAvailability(tab.id, tab.url);
+      }
+      return chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["src/selection.js"] })
+        .catch(() => undefined);
+    }));
   }
 
   chrome.permissions.onAdded.addListener(() => {
@@ -1299,6 +1413,7 @@ export function initBackgroundRuntime({
     chrome.alarms.clear("needs-you").catch(() => undefined);
     chrome.action.setBadgeText({ text: "" }).catch(() => undefined);
     syncSelectionScript().catch(() => undefined);
+    syncOpenTabsAvailability().catch(() => undefined);
     outbox.recover().catch(() => undefined);
   }
 
