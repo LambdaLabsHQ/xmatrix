@@ -1743,7 +1743,7 @@ export function GoalStatusBadge({
   const label = goalStatusBadgeLabel(goal, presentation);
   if (!label) return null;
   const title = goalStatusTitle(goal, presentation);
-  const tone = goalStatusBadgeTone(goal);
+  const tone = GOAL_BADGE_TONES[goalStatusBadgeKind(goal)];
 
   return (
     <span
@@ -2027,21 +2027,29 @@ export function cleanStatusChips(
   return supplemented.length ? supplemented : undefined;
 }
 
-export function goalStatusBadgeTone(goal?: AgentGoalStatus): string {
+const GOAL_BADGE_TONES = {
+  paused: "app-goal-status-badge-paused border-zinc-700 bg-zinc-700 text-white shadow-sm",
+  active: "app-goal-status-badge-active text-white shadow-sm",
+  complete: "app-goal-status-badge-complete text-white shadow-sm",
+  blocked: "app-goal-status-badge-blocked text-white shadow-sm",
+  neutral: "app-goal-status-badge-neutral border-zinc-700 bg-zinc-700 text-white shadow-sm",
+};
+
+export function goalStatusBadgeKind(goal?: AgentGoalStatus): keyof typeof GOAL_BADGE_TONES {
   const status = goal?.status?.trim().toLowerCase();
   if (status === "paused" || status === "pause" || status === "pausing") {
-    return "app-goal-status-badge-paused border-zinc-700 bg-zinc-700 text-white shadow-sm";
+    return "paused";
   }
   if (goal?.active === true || status === "active" || status === "in_progress" || status === "running") {
-    return "app-goal-status-badge-active text-white shadow-sm";
+    return "active";
   }
   if (status === "completed" || status === "complete" || status === "done" || status === "success") {
-    return "app-goal-status-badge-complete text-white shadow-sm";
+    return "complete";
   }
   if (status === "blocked" || status === "failed" || status === "error" || isUsageLimitGoalStatus(status)) {
-    return "app-goal-status-badge-blocked text-white shadow-sm";
+    return "blocked";
   }
-  return "app-goal-status-badge-neutral border-zinc-700 bg-zinc-700 text-white shadow-sm";
+  return "neutral";
 }
 
 export function goalStatusValue(goal?: AgentGoalStatus): string {

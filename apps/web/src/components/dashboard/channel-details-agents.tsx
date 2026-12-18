@@ -75,6 +75,8 @@ import {
   buildAgentWorkItems,
   channelOnlineAgentAvatarItems,
   formatMember,
+  GoalStatusBadge,
+  goalStatusBadgeKind,
   memberPresence,
   presenceStatusLabel,
   StatusChipBadge,
@@ -666,6 +668,7 @@ function areRailAgentRowPropsEqual(prev: RailAgentRowProps, next: RailAgentRowPr
     && shallowEqualObject(prev.machineBusy, next.machineBusy)
     && shallowEqualObject(prev.workspaceTag, next.workspaceTag)
     && shallowEqualObject(prev.usageLimit, next.usageLimit)
+    && shallowEqualObject(prev.instance.goal, next.instance.goal)
     && sameOptionalJson(prev.instance.statusChips, next.instance.statusChips)
     && sameOptionalJson(prev.instance.usage, next.instance.usage)
     && sameOptionalJson(prev.waiting, next.waiting)
@@ -850,7 +853,8 @@ const RailAgentRow = memo(function RailAgentRow({
     }),
     [instance, machineLabel, machineBusy, machineTarget, workspaceTag, usageLimit],
   );
-  const hasQuietMeta = !expanded && (quietMeta.items.length > 0 || quietMeta.exceptionChip !== null);
+  const showActiveGoal = goalStatusBadgeKind(instance.goal) === "active";
+  const hasQuietMeta = !expanded && (showActiveGoal || quietMeta.items.length > 0 || quietMeta.exceptionChip !== null);
   const triggerInlineStop = () => {
     if (!onStop || controlsBusy) return;
     if (!inlineStopArmed) {
@@ -1049,9 +1053,11 @@ const RailAgentRow = memo(function RailAgentRow({
       {hasQuietMeta && (
         <div
           data-rail-agent-quiet-meta={instance.id}
-          className="flex min-w-0 items-center justify-between gap-1.5 pb-1.5 pl-[28px] pr-1.5 text-[11px] leading-4 text-muted-foreground"
+          className="flex min-w-0 items-center justify-between gap-1.5 pb-1.5 pl-[28px] pr-1.5 text-[11px] leading-4 text-muted-foreground [&_.app-goal-status-badge]:py-0 [&_.app-goal-status-badge]:text-[11px]"
         >
-          <div className="flex h-4 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 overflow-hidden">
+          {showActiveGoal && <GoalStatusBadge goal={instance.goal} presentation="live" />}
+          {/* Keep the goal and alert visible. Hide the quiet items if only an icon fragment would fit. */}
+          <div className="@container/quiet flex h-4 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 overflow-hidden">
             {quietMeta.items.map((item) => {
               const Icon = QUIET_META_ICON[item.kind];
               return (
@@ -1059,7 +1065,7 @@ const RailAgentRow = memo(function RailAgentRow({
                   key={item.kind}
                   data-quiet-meta={item.kind}
                   title={item.title}
-                  className="inline-flex max-w-[128px] shrink-0 items-center gap-1"
+                  className="hidden max-w-[min(128px,100%)] shrink-0 items-center gap-1 @min-[3rem]/quiet:inline-flex"
                 >
                   <Icon className="size-3 shrink-0 opacity-70" aria-hidden="true" />
                   <span className="truncate">{item.text}</span>
@@ -1069,7 +1075,7 @@ const RailAgentRow = memo(function RailAgentRow({
           </div>
           {quietMeta.exceptionChip && (
             <span
-              className="shrink-0 [&_.app-status-chip-badge]:py-0 [&_.app-status-chip-badge]:text-[11px]"
+              className="min-w-0 max-w-[11rem] [&_[data-machine-load-tag]]:max-w-full [&_.app-status-chip-badge]:max-w-full [&_.app-status-chip-badge]:py-0 [&_.app-status-chip-badge]:text-[11px]"
               data-rail-agent-exception-chip={quietMeta.exceptionChip.id}
             >
               <StatusChipBadge chip={quietMeta.exceptionChip} />

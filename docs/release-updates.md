@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Active goals stay visible in Collaborators
+
+On Web, an Agent's active goal appears first below its name in the desktop
+rail and mobile drawer. The badge updates when the goal changes, even while
+details are closed. Expanding the Agent shows the goal once alongside its
+full status. Covered by `collaborator-quiet-meta-drilldown.spec.ts`.
+
 ## Unreleased — Stop appending separate GitHub CI/workflow failure alerts and fold historical alerts
 
 Removes duplicate trailing `app:github:alert:*` `EventCard` rows on GitHub PR CI
