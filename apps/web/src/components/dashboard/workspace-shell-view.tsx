@@ -3580,6 +3580,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             state={spaceAgentSetup}
             platform={desktopBridge?.platform}
             localMachineId={desktopContext?.machineId}
+            sessionHandoff={desktopContext?.sessionHandoff?.userId === user?.id ? desktopContext.sessionHandoff : undefined}
             canRestart={Boolean(desktopBridge?.restartDaemon)}
             scanning={loadingAgentPresetDiscoveries}
             onReconnect={desktopBridge?.saveCliSession && desktopBridge.startDaemon ? model.reconnectDesktopMachine : undefined}

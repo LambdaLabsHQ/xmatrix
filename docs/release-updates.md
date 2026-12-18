@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Avoid overwriting a busy account's CLI session and surface exact account-switch state
+
+Switching accounts in the desktop app no longer silently overwrites an active owner's on-disk CLI session (`sessions/*.json`) when the running daemon still holds Agent grants, nor hides the cross-owner refusal behind `{ ok: true }`. The daemon auth broker now exposes a capability-authenticated `POST /auth/session/owner` check, logs cross-owner reload refusals with the active run count, and returns `busy_profile_owner_changed` (with `activeRuns`) alongside `idle_profile_owner_changed`. `xmatrix session import` reports `owner-busy` (without overwriting disk credentials unless `forceReplaceOwner: true` is passed after user confirmation) and `restarting` when `DaemonHost` restarts an idle profile. Desktop forwards the outcome to Web (`sessionHandoff`), and the setup card shows either an automatic switching state or a single explicit `Switch and restart` confirmation naming the active task count instead of the three ambiguous reconnect buttons.
+
+Verify with `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-core daemon_auth`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime runtime_session_commands`, `pnpm --filter @xmatrix/desktop test`, and `pnpm --filter @xmatrix/web test`.
+Ship CLI, Desktop, and Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Give block-attached, tail, and comment cursor strips dedicated height so labels never overlap adjacent rows
 
 Standalone collaborative cursor strips (`BlockAttachedCursors` below `NornRequestCard`, `ConnectorCallsFoldRow`, `PrLifecycleFoldRow`, and other card rows, plus the channel tail cursor strip and inline/page comment cursor strips) now reserve their own 24px band (`relative mt-1.5 h-6`) with the 24px pill centered on the 18px caret bar instead of overflowing a zero-height `h-0` wrapper (`top-3` on `NornRequestCard`) into the following timeline row.
