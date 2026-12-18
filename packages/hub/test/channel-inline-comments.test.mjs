@@ -3,6 +3,8 @@ import test from "node:test";
 import { formatInlineCommentBlock } from "@xmatrix/protocol";
 import {
   crystallizeRejectionHttp,
+  deriveInlineCommentMessageId,
+  findIdempotentInlineMessageReplay,
   inlineCommentAuthorLike,
   locateQuoteInBlock,
   pickPageCommentCrystallizeChannel,
@@ -193,4 +195,54 @@ test("resolvePageCommentAnchor returns exact page-level UTF-16 range alongside b
   if (!res.ok) return;
   assert.equal(res.blockId, "decisions");
   assert.equal(md.slice(res.range.start, res.range.end), "beta 26 with re-anchored comments");
+});
+
+test("deriveInlineCommentMessageId and findIdempotentInlineMessageReplay deduplicate retries and fail closed on body mismatch", async () => {
+  assert.equal(
+    await deriveInlineCommentMessageId({
+      channelId: "ch-1",
+      commandPrefix: "inline-comment-reply",
+      idempotencyKey: "   ",
+    }),
+    null,
+  );
+  const replyIdA = await deriveInlineCommentMessageId({
+    channelId: "ch-1",
+    commandPrefix: "inline-comment-reply",
+    idempotencyKey: "key-123",
+  });
+  const replyIdB = await deriveInlineCommentMessageId({
+    channelId: "ch-1",
+    commandPrefix: "inline-comment-reply",
+    idempotencyKey: " key-123 ",
+  });
+  const noteId = await deriveInlineCommentMessageId({
+    channelId: "ch-1",
+    commandPrefix: "inline-comment-note",
+    idempotencyKey: "key-123",
+  });
+  const otherChannelId = await deriveInlineCommentMessageId({
+    channelId: "ch-2",
+    commandPrefix: "inline-comment-reply",
+    idempotencyKey: "key-123",
+  });
+  assert.ok(replyIdA && /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(replyIdA));
+  assert.equal(replyIdA, replyIdB);
+  assert.notEqual(replyIdA, noteId);
+  assert.notEqual(replyIdA, otherChannelId);
+
+  const rows = [
+    { messageId: replyIdA, sequence: 124, body: "Confirmed plan B" },
+    { messageId: "recalled-1", sequence: 125, body: "Confirmed plan B", recalledAt: "2026-12-18T19:21:00Z" },
+  ];
+  assert.deepEqual(
+    findIdempotentInlineMessageReplay(rows, replyIdA, "Confirmed plan B"),
+    { kind: "match", messageId: replyIdA, sequence: 124 },
+  );
+  assert.deepEqual(
+    findIdempotentInlineMessageReplay(rows, replyIdA, "Different reply body"),
+    { kind: "conflict" },
+  );
+  assert.equal(findIdempotentInlineMessageReplay(rows, "recalled-1", "Confirmed plan B"), null);
+  assert.equal(findIdempotentInlineMessageReplay(rows, "missing-id", "Confirmed plan B"), null);
 });

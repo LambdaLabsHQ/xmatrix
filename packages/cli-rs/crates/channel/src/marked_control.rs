@@ -282,11 +282,33 @@ async fn send_hub_json(
     token: &str,
     body: Option<Value>,
 ) -> Result<Value, String> {
+    send_hub_json_inner(method, url, token, body, false).await
+}
+
+async fn send_hub_json_idempotent(
+    method: reqwest::Method,
+    url: &str,
+    token: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    send_hub_json_inner(method, url, token, body, true).await
+}
+
+async fn send_hub_json_inner(
+    method: reqwest::Method,
+    url: &str,
+    token: &str,
+    body: Option<Value>,
+    idempotent: bool,
+) -> Result<Value, String> {
     let client = http::client().map_err(|err| err.to_string())?;
     let mut request = client
         .request(method, url)
         .bearer_auth(token)
         .timeout(Duration::from_secs(30));
+    if idempotent {
+        request = request.header(http::IDEMPOTENCY_KEY_HEADER, Uuid::new_v4().to_string());
+    }
     if let Some(body) = body {
         let bytes = serde_json::to_vec(&body).map_err(|err| err.to_string())?;
         if bytes.len() > 64 * 1024 {
@@ -296,7 +318,9 @@ async fn send_hub_json(
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(bytes);
     }
-    let response = request.send().await.map_err(|err| err.to_string())?;
+    let response = http::send_with_retry(request)
+        .await
+        .map_err(|err| err.to_string())?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     let parsed: Option<Value> = serde_json::from_str(&text).ok();
@@ -318,7 +342,7 @@ async fn resolve_page_space(
     channel_id: &str,
 ) -> Result<String, String> {
     let url = with_route(hub_url, &format!("/api/channels/{}/page-space", enc(channel_id)));
-    let value = send_hub_json(reqwest::Method::GET, &url, token, None).await?;
+    let value = send_hub_json_idempotent(reqwest::Method::GET, &url, token, None).await?;
     value["spaceId"]
         .as_str()
         .map(str::trim)
@@ -337,7 +361,7 @@ async fn resolve_machine_id(
         return Ok(target.to_string());
     }
     let url = with_route(hub_url, HubRoutes::MACHINE_DAEMONS);
-    let value = send_hub_json(reqwest::Method::GET, &url, token, None).await?;
+    let value = send_hub_json_idempotent(reqwest::Method::GET, &url, token, None).await?;
     let daemons = value["daemons"].as_array().cloned().unwrap_or_default();
     let matches: std::collections::BTreeSet<String> = daemons
         .iter()
@@ -554,7 +578,7 @@ pub async fn execute_marked_control(
                 current_channel_id,
             );
             let route = format!("/api/channels/{}/inline-comments", enc(target_channel));
-            let answer = send_hub_json(
+            let answer = send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -593,7 +617,7 @@ pub async fn execute_marked_control(
                 enc(target_channel),
                 enc(comment_id)
             );
-            let answer = send_hub_json(
+            let answer = send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -632,7 +656,7 @@ pub async fn execute_marked_control(
                 enc(target_channel),
                 enc(comment_id)
             );
-            let answer = send_hub_json(
+            let answer = send_hub_json_idempotent(
                 reqwest::Method::PATCH,
                 &with_route(hub_url, &route),
                 token,
@@ -708,7 +732,7 @@ pub async fn execute_marked_control(
                     format!("reverted move of message {message_id}"),
                 ),
             };
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -731,7 +755,7 @@ pub async fn execute_marked_control(
             if *permanent {
                 route.push_str("?permanent=true");
             }
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::DELETE,
                 &with_route(hub_url, &route),
                 token,
@@ -754,7 +778,7 @@ pub async fn execute_marked_control(
                 enc(target),
                 enc(message_id)
             );
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -939,7 +963,7 @@ pub async fn execute_marked_control(
             } else {
                 crate::build_subscribe_payload(url, under.as_deref(), after.as_deref())
             };
-            let answer = send_hub_json(
+            let answer = send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -971,7 +995,7 @@ pub async fn execute_marked_control(
                 return Err("channel name is required".into());
             }
             let route = format!("/api/channels/{}", enc(target));
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::PATCH,
                 &with_route(hub_url, &route),
                 token,
@@ -988,7 +1012,7 @@ pub async fn execute_marked_control(
         } => {
             let route = format!("/api/channels/{}/join", enc(channel));
             let member = member_name.as_deref().unwrap_or(author.agent_name);
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -1007,7 +1031,7 @@ pub async fn execute_marked_control(
         MarkedControl::ChannelLeave { channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
             let route = format!("/api/channels/{}/leave", enc(target));
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -1026,7 +1050,7 @@ pub async fn execute_marked_control(
             let target = channel.as_deref().unwrap_or(current_channel_id);
             let space = resolve_page_space(hub_url, token, target).await?;
             let route = format!("/api/spaces/{}/page-links", enc(&space));
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
                 token,
@@ -1051,7 +1075,7 @@ pub async fn execute_marked_control(
                 enc(page_id),
                 enc(target),
             );
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::DELETE,
                 &with_route(hub_url, &route),
                 token,
@@ -1069,7 +1093,7 @@ pub async fn execute_marked_control(
                 enc(&space),
                 enc(link_id),
             );
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::PUT,
                 &with_route(hub_url, &route),
                 token,
@@ -1115,7 +1139,7 @@ pub async fn execute_marked_control(
             }
             let space = resolve_page_space(hub_url, token, current_channel_id).await?;
             let route = format!("/api/spaces/{}/pages/{}", enc(&space), enc(page_id));
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::PATCH,
                 &with_route(hub_url, &route),
                 token,
@@ -1129,7 +1153,7 @@ pub async fn execute_marked_control(
         MarkedControl::PageDelete { page_id } => {
             let space = resolve_page_space(hub_url, token, current_channel_id).await?;
             let route = format!("/api/spaces/{}/pages/{}", enc(&space), enc(page_id));
-            let answer = send_hub_json(
+            let answer = send_hub_json_idempotent(
                 reqwest::Method::DELETE,
                 &with_route(hub_url, &route),
                 token,
@@ -1217,7 +1241,7 @@ pub async fn execute_marked_control(
                 enc(page_id),
                 enc(comment_id)
             );
-            send_hub_json(
+            send_hub_json_idempotent(
                 reqwest::Method::PATCH,
                 &with_route(hub_url, &route),
                 token,
@@ -1512,6 +1536,72 @@ mod tests {
         assert_eq!(s.block_id.as_deref(), Some("m-11"));
         assert_eq!(s.sequence, Some(11));
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn comment_reply_retries_transient_edge_502_with_same_idempotency_key() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let seen_keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let keys_ref = seen_keys.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hub_url = format!("http://127.0.0.1:{port}");
+        let server = tokio::spawn(async move {
+            let ok_body = r#"{"ok":true,"reply":{"messageId":"m-10","sequence":10}}"#;
+            let replies = [
+                "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-type: text/plain\r\nretry-after: 0\r\ncontent-length: 11\r\n\r\nBad Gateway".to_string(),
+                format!(
+                    "HTTP/1.1 201 Created\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{ok_body}",
+                    ok_body.len()
+                ),
+            ];
+            for reply in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("POST /api/channels/ch-1/inline-comments/m-9/replies "));
+                let key = req
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case(http::IDEMPOTENCY_KEY_HEADER)
+                            .then(|| value.trim().to_string())
+                    })
+                    .expect("comment reply must carry x-xmatrix-idempotency-key");
+                keys_ref.lock().unwrap().push(key);
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let control = MarkedControl::CommentReply {
+            comment_id: "m-9".into(),
+            channel: None,
+            launch: false,
+            wait: false,
+        };
+        let outcome = execute_marked_control(
+            &hub_url,
+            "run-token",
+            "ch-1",
+            author(),
+            &control,
+            "Confirmed plan B",
+            None,
+        )
+        .await
+        .expect("transient 502 should be retried and succeed");
+        server.await.unwrap();
+
+        assert_eq!(outcome.block_id.as_deref(), Some("m-10"));
+        assert_eq!(outcome.sequence, Some(10));
+        let keys = seen_keys.lock().unwrap().clone();
+        assert_eq!(keys.len(), 2);
+        assert!(!keys[0].is_empty());
+        assert_eq!(keys[0], keys[1], "retry must reuse exact idempotency key");
     }
 
     #[tokio::test]
