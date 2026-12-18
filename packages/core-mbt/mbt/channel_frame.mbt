@@ -98,3 +98,63 @@ pub fn decide_channel_frame(
     2
   }
 }
+
+///|
+pub(all) struct PinnedOpeningVersion {
+  head : Int64
+  revision : Int64
+}
+
+///|
+/// Pins the required lower-bound `(head, revision)` watermark for an opening
+/// visit so active Agent / GitHub streaming (`R -> R+1 -> R+2...`) cannot turn
+/// the pre-reveal frame gate into a moving-target livelock (#188).
+/// `-1L` denotes an unknown / provisional watermark; once a concrete (`>= 0L`)
+/// bound is recorded for the current visit, later live increments during the
+/// same opening leave the pre-reveal target invariant until publication, after
+/// which live incremental updates stream directly on screen.
+#export_name("pin_opening_required_version")
+pub fn pin_opening_required_version(
+  same_visit : Bool,
+  already_revealed : Bool,
+  pinned_head : Int64,
+  pinned_revision : Int64,
+  live_head : Int64,
+  live_revision : Int64,
+) -> PinnedOpeningVersion where {
+  proof_require: pinned_head >= -1L &&
+    pinned_revision >= -1L &&
+    live_head >= -1L &&
+    live_revision >= -1L,
+  proof_ensure: res => res.head >= -1L && res.revision >= -1L,
+  proof_ensure: res => if !same_visit {
+    res.head == live_head && res.revision == live_revision
+  } else if already_revealed {
+    res.head == pinned_head && res.revision == pinned_revision
+  } else {
+    res.head == (if pinned_head >= 0L { pinned_head } else { live_head }) &&
+    res.revision ==
+    (if pinned_revision >= 0L { pinned_revision } else { live_revision })
+  },
+  proof_ensure: res => if same_visit &&
+    pinned_head >= 0L &&
+    pinned_revision >= 0L {
+    res.head == pinned_head && res.revision == pinned_revision
+  } else {
+    true
+  },
+} {
+  if !same_visit {
+    { head: live_head, revision: live_revision }
+  } else if already_revealed {
+    { head: pinned_head, revision: pinned_revision }
+  } else {
+    let next_head = if pinned_head >= 0L { pinned_head } else { live_head }
+    let next_rev = if pinned_revision >= 0L {
+      pinned_revision
+    } else {
+      live_revision
+    }
+    { head: next_head, revision: next_rev }
+  }
+}

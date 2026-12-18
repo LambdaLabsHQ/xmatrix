@@ -1906,6 +1906,37 @@ export function loadComposeParallelRace(a: LoadStageBound, b: LoadStageBound, ma
   return mapLoadStageBound(mbt.load_compose_parallel_race(...clampPairArgs(a, b), clampBps(maxViolBps)));
 }
 
+export function loadComposeAsymmetricRace(input: {
+  readonly incompleteBranch: LoadStageBound;
+  readonly fallbackWaterfall: LoadStageBound;
+  readonly completeBranch: LoadStageBound;
+  readonly preservesCompleteBranch: boolean;
+  readonly maxViolBps: number;
+}): LoadStageBound {
+  const aLow = clampStageNum(input.incompleteBranch.lowerUs);
+  const aUp = Math.max(aLow, clampStageNum(input.incompleteBranch.upperUs));
+  const maxFallback = Math.max(0, 600_000_000 - aUp);
+  const fLow = Math.min(maxFallback, clampStageNum(input.fallbackWaterfall.lowerUs));
+  const fUp = Math.max(fLow, Math.min(maxFallback, clampStageNum(input.fallbackWaterfall.upperUs)));
+  const bLow = clampStageNum(input.completeBranch.lowerUs);
+  const bUp = Math.max(bLow, clampStageNum(input.completeBranch.upperUs));
+  return mapLoadStageBound(
+    mbt.load_compose_asymmetric_race(
+      i64(aLow),
+      i64(aUp),
+      clampBps(input.incompleteBranch.tailViolBps),
+      i64(fLow),
+      i64(fUp),
+      clampBps(input.fallbackWaterfall.tailViolBps),
+      i64(bLow),
+      i64(bUp),
+      clampBps(input.completeBranch.tailViolBps),
+      input.preservesCompleteBranch,
+      clampBps(input.maxViolBps),
+    ),
+  );
+}
+
 export function loadDecideQuantileBudget(input: {
   readonly dag: LoadStageBound;
   readonly missingSampleBps: number;

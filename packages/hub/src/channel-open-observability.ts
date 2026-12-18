@@ -12,7 +12,9 @@ const HUB_DECLARED_OPEN_PLAN_BOUND = evaluateChannelLoadPlanDag("hub_channel_ope
 if (
   HUB_DECLARED_OPEN_PLAN_BOUND.upperUs < HUB_DECLARED_OPEN_PLAN_BOUND.lowerUs ||
   verifyChannelLoadPlanBudget("switch_hit", "switchP50", { workload: { openingRows: 18 } }).verdict !== "verified" ||
-  verifyChannelLoadPlanBudget("switch_hit", "switchP95").verdict !== "verified"
+  verifyChannelLoadPlanBudget("switch_hit", "switchP95").verdict !== "verified" ||
+  verifyChannelLoadPlanBudget("startup_warm_list", "startupListP95").verdict !== "verified" ||
+  verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95").verdict !== "verified"
 ) {
   throw new Error("Declared channel-load-plan budget invariant violated");
 }

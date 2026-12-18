@@ -387,6 +387,13 @@ export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
                                                  is_smooth_draining: MoonBit.Bool,
                                                  was_already_editing: MoonBit.Bool): MoonBit.Int;
 
+export function pin_opening_required_version(same_visit: MoonBit.Bool,
+                                             already_revealed: MoonBit.Bool,
+                                             pinned_head: MoonBit.Int64,
+                                             pinned_revision: MoonBit.Int64,
+                                             live_head: MoonBit.Int64,
+                                             live_revision: MoonBit.Int64): any;
+
 export function decide_channel_frame(required_head: MoonBit.Int64,
                                      required_revision: MoonBit.Int64,
                                      has_history: MoonBit.Bool,
@@ -417,6 +424,18 @@ export function load_decide_quantile_budget(dag_lower_us: MoonBit.Int64,
                                             modeled_total_us: MoonBit.Int64,
                                             target_us: MoonBit.Int64,
                                             max_viol_bps: MoonBit.Int): any;
+
+export function load_compose_asymmetric_race(a_lower_us: MoonBit.Int64,
+                                             a_upper_us: MoonBit.Int64,
+                                             a_viol_bps: MoonBit.Int,
+                                             f_lower_us: MoonBit.Int64,
+                                             f_upper_us: MoonBit.Int64,
+                                             f_viol_bps: MoonBit.Int,
+                                             b_lower_us: MoonBit.Int64,
+                                             b_upper_us: MoonBit.Int64,
+                                             b_viol_bps: MoonBit.Int,
+                                             preserves_complete_branch: MoonBit.Bool,
+                                             max_viol_bps: MoonBit.Int): any;
 
 export function load_compose_parallel_race(a_lower_us: MoonBit.Int64,
                                            a_upper_us: MoonBit.Int64,

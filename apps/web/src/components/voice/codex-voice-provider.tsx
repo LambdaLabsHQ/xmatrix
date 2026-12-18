@@ -1294,11 +1294,13 @@ export function CodexVoiceProvider({
   }, []);
 
   const surfaceLabel =
-    activeSurface.kind === "page"
-      ? `Page · ${activeSurface.title}`
-      : activeSurface.kind === "channel"
-        ? `#${activeSurface.title}`
-        : spaceName;
+    uiState === "idle"
+      ? null
+      : activeSurface.kind === "page"
+        ? `Page · ${activeSurface.title}`
+        : activeSurface.kind === "channel"
+          ? `#${activeSurface.title}`
+          : spaceName;
 
   const contextValue = useMemo<CodexVoiceContextValue>(
     () => ({
