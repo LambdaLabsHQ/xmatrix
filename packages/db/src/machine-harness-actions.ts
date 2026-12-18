@@ -189,18 +189,21 @@ const RECENT_LIMIT = 64;
 export async function readRecentHarnessActions(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; machineId: string;
 }): Promise<HarnessActionStatus[]> {
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.harness-action-recent" },
-    async (tx) => {
-      const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_recent_v1", text: `SELECT
-        DISTINCT ON (payload_json->>'presetId') command_id,${statusColumns(6)}
-        FROM data.machine_daemon_commands WHERE owner_user_id=$1 AND machine_id=$2
-          AND command_type='harness_action' AND payload_json->>'action'=ANY($3::text[])
-          AND created_at>clock_timestamp()-($4::integer*interval '1 millisecond')
-        ORDER BY payload_json->>'presetId',created_at DESC,command_id DESC LIMIT $5`,
-      values: [input.ownerUserId, input.machineId, LISTED_ACTIONS, RECENT_WINDOW_MS, RECENT_LIMIT,
-        HARNESS_ACTION_SETTLE_MS], maxRows: RECENT_LIMIT });
-      return rows.map(harnessActionStatus);
-    });
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine-control.harness-action-recent",
+    statement: "single_read",
+  }, async (tx) => {
+    const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_recent_v2", text: `SELECT
+      DISTINCT ON (payload_json->>'presetId') command_id,${statusColumns(6)}
+      FROM data.machine_daemon_commands WHERE owner_user_id=$1 AND machine_id=$2
+        AND command_type='harness_action' AND payload_json->>'action'=ANY($3::text[])
+        AND created_at>now()-($4::integer*interval '1 millisecond')
+      ORDER BY payload_json->>'presetId',created_at DESC,command_id DESC LIMIT $5`,
+    values: [input.ownerUserId, input.machineId, LISTED_ACTIONS, RECENT_WINDOW_MS, RECENT_LIMIT,
+      HARNESS_ACTION_SETTLE_MS], maxRows: RECENT_LIMIT });
+    return rows.map(harnessActionStatus);
+  });
 }
 
 /** A preset's registry version, or none for a preset without a registry. */
