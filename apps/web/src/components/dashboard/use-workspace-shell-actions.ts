@@ -21,6 +21,7 @@ import {
   safeCheckDesktopUpdates,
 } from "@/lib/desktop/updater-recovery";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
+import { trackDesktopSessionSync } from "@/lib/desktop/session-exchange";
 import { type DiscussionQuote } from "./selection-discussion";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { announceEmbedClearPageThread, announceEmbedOutboxAck, announceEmbedOutboxRegister, announceEmbedPageThread, announceEmbedReady, announceEmbedSpace, embedBrowserPage, isExtensionCompanion, subscribeEmbedOpen, subscribeEmbedStartConversation, type EmbedOutboxChannelCreate, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
@@ -1374,8 +1375,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     s.desktopCliSessionSyncTokenRef.current = s.token;
 
     let cancelled = false;
-    void exchangeDesktopCliSession(s.token)
-      .then((cliSession) => desktopBridge.saveCliSession?.(cliSession))
+    const token = s.token;
+    void trackDesktopSessionSync(
+      () => exchangeDesktopCliSession(token).then((cliSession) => desktopBridge.saveCliSession?.(cliSession)),
+      (err) => userErrorMessage(err, "Couldn't refresh the local daemon session") ?? "Couldn't refresh the local daemon session",
+    )
       .then(async () => {
         // As after the App's own sign-in: installing names the machine itself.
         if (firstSession) return desktopBridge.startDaemon?.();

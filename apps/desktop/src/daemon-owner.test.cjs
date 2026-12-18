@@ -106,6 +106,10 @@ test("daemonStatusChanged ignores heartbeat timestamp refreshes when state is un
     true,
   );
   assert.equal(
+    daemonStatusChanged(running, { ...running, phase: "checking_existing", updatedAt: "2026-11-20T16:00:30.000Z" }),
+    true,
+  );
+  assert.equal(
     daemonStatusChanged(running, {
       state: "error",
       message: "failed",

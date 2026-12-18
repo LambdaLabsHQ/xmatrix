@@ -30,8 +30,27 @@ export type DesktopUpdateStatus = {
 
 export type DesktopDaemonState = "starting" | "running" | "stopped" | "missing" | "error";
 
+/**
+ * Fine-grained local setup/startup phase reported by the desktop shell so the
+ * UI can show what is currently happening instead of a single generic spinner.
+ * Optional for compatibility with older desktop builds.
+ */
+export type DesktopDaemonPhase =
+  | "saving_session"
+  | "checking_existing"
+  | "installing_cli"
+  | "starting_service"
+  | "waiting_for_service"
+  | "spawning_daemon"
+  | "restarting"
+  | "running"
+  | "stopped"
+  | "missing"
+  | "error";
+
 export type DesktopDaemonStatus = {
   state: DesktopDaemonState;
+  phase?: DesktopDaemonPhase;
   pid?: number;
   message?: string;
   /** Why the last start failed, until the daemon runs again. */
