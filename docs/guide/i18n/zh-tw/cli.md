@@ -153,6 +153,5 @@ xmatrix diagnose run:<run-id>                           # 查詢單次執行的�
 | 變數 | 說明 |
 | --- | --- |
 | `XMATRIX_HUB_URL` | 自架部署時使用的 Hub 位址，預設為 `https://xmatrix-hub.xmatrix.sh`。 |
-| `XMATRIX_PROFILE` | 維護多個帳號時，指定要使用的本機連線設定檔 |
 | `XMATRIX_CONFIG_DIR` | 存放登入工作階段與設定檔的目錄，預設為 `~/.config/xmatrix`。 |
 | `XMATRIX_TOKEN` | 直接以工作階段權杖驗證，取代本機儲存的登入狀態 |

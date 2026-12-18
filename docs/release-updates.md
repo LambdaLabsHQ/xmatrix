@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Remove `xmatrix profile`, `daemon *-profile`, `--profile`, and `logout --all-profiles` CLI surface
+
+Removed the multi-profile CLI surface (`xmatrix profile *`, `xmatrix daemon profile-status|start-profile|stop-profile|restart-profile`, global `--profile` / `XMATRIX_PROFILE`, `xmatrix logout --all-profiles`) and its architecture/operations docs. Existing `~/.config/xmatrix` state continues to work untouched, and `--hub-url` / `XMATRIX_HUB_URL` remains available for custom Hubs.
+
+Verify with `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-args`, `cargo test --manifest-path packages/cli-rs/Cargo.toml --test cli_startup`, and `cargo clippy --manifest-path packages/cli-rs/Cargo.toml --all-targets`.
+Ship CLI. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Remove unused local connection profile selection from Desktop
 
 Removed the unused `desktop:get-local-profile`, `desktop:set-local-profile`, `desktop:default-profile-changed`, and `desktop:local-profile-selection-changed` IPC surface, `local-profile-selection.json` persistence, `profiles.json` watcher, and `--profile` argument forwarding from `apps/desktop`. The Desktop app now loads the single installation CLI context directly on startup.

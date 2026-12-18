@@ -159,6 +159,5 @@ xmatrix diagnose run:<run-id>                           # una ejecución concret
 | Variable | Significado |
 | --- | --- |
 | `XMATRIX_HUB_URL` | Dirección del Hub, para un despliegue autoalojado. Por defecto es `https://xmatrix-hub.xmatrix.sh`. |
-| `XMATRIX_PROFILE` | Qué perfil de conexión local usar cuando mantienes varias cuentas |
 | `XMATRIX_CONFIG_DIR` | Dónde se guardan la sesión y la configuración. Por defecto es `~/.config/xmatrix`. |
 | `XMATRIX_TOKEN` | Un token de sesión, en lugar del inicio de sesión guardado |
