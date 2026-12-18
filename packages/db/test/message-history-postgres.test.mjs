@@ -203,6 +203,9 @@ integration("a Space-wide search page reads only the newest readable messages it
     const messageRows = [...planNodes(plan)].filter((node) => node["Relation Name"] === "messages")
       .reduce((total, node) => total + node["Actual Rows"] * node["Actual Loops"], 0);
     assert.ok(messageRows <= 60, `${planner}: one page of 50 read ${messageRows} of the Space's 6,000 messages`);
+    const memberLoops = [...planNodes(plan)].filter((node) => node["Relation Name"] === "space_members")
+      .reduce((total, node) => total + (node["Actual Loops"] ?? 0), 0);
+    assert.ok(memberLoops <= 1, `${planner}: search readable CTE probed space_members ${memberLoops} times across 300 channels`);
   }
   await sql("RESET enable_nestloop");
 }));
