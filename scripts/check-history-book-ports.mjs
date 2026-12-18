@@ -83,14 +83,171 @@ function isTrivialNonBookExpr(node) {
   );
 }
 
-function collectOwnerReachableFiles(program, owner, candidateFiles) {
+function createPortTypeExposer(checker, origins) {
+  const cachedResult = new WeakMap();
+  const MAX_DEPTH = 20;
+
+  function inspectType(type, depth, visiting, state) {
+    if (!type) return false;
+    if (type.flags & SIMPLE_TYPE_FLAGS) return false;
+    if (cachedResult.has(type)) return cachedResult.get(type);
+    if (visiting.has(type)) {
+      state.hitCycle = true;
+      return false;
+    }
+    if (depth > MAX_DEPTH) {
+      state.hitDepth = true;
+      return true; // fail-closed on excessively deep types without poisoning shallow cache
+    }
+
+    visiting.add(type);
+    const localState = { hitCycle: false, hitDepth: false };
+    let exposed = false;
+    try {
+      const props = type.getProperties?.() ?? [];
+      for (const prop of props) {
+        if (prop.declarations?.some((decl) => origins.has(decl))) {
+          exposed = true;
+          break;
+        }
+      }
+      if (!exposed && type.typeArguments?.length) {
+        for (const arg of type.typeArguments) {
+          if (inspectType(arg, depth + 1, visiting, localState)) {
+            exposed = true;
+            break;
+          }
+        }
+      }
+      if (!exposed && type.aliasTypeArguments?.length) {
+        for (const arg of type.aliasTypeArguments) {
+          if (inspectType(arg, depth + 1, visiting, localState)) {
+            exposed = true;
+            break;
+          }
+        }
+      }
+      if (!exposed && typeof checker.getTypeArguments === "function" && (type.flags & ts.TypeFlags.Object)) {
+        const ref = type;
+        if (ref.target && ref.target !== type) {
+          for (const arg of checker.getTypeArguments(ref)) {
+            if (inspectType(arg, depth + 1, visiting, localState)) {
+              exposed = true;
+              break;
+            }
+          }
+        }
+      }
+      const sym = type.getSymbol?.() ?? type.aliasSymbol;
+      const isExternalDeclaredNominal = Boolean(
+        sym
+        && sym.declarations?.length
+        && sym.declarations.every((decl) => decl.getSourceFile().isDeclarationFile),
+      );
+      if (!exposed && !isExternalDeclaredNominal && type.isUnionOrIntersection?.()) {
+        for (const member of type.types) {
+          if (inspectType(member, depth + 1, visiting, localState)) {
+            exposed = true;
+            break;
+          }
+        }
+      }
+      if (!exposed && !isExternalDeclaredNominal) {
+        const sigs = [
+          ...(type.getCallSignatures?.() ?? []),
+          ...(type.getConstructSignatures?.() ?? []),
+        ];
+        for (const sig of sigs) {
+          if (inspectType(sig.getReturnType(), depth + 1, visiting, localState)) {
+            exposed = true;
+            break;
+          }
+          for (const param of sig.getParameters()) {
+            const loc = param.valueDeclaration ?? param.declarations?.[0];
+            if (loc && inspectType(checker.getTypeOfSymbolAtLocation(param, loc), depth + 1, visiting, localState)) {
+              exposed = true;
+              break;
+            }
+          }
+          if (exposed) break;
+        }
+      }
+      if (!exposed && !isExternalDeclaredNominal) {
+        const strIdx = type.getStringIndexType?.();
+        const numIdx = type.getNumberIndexType?.();
+        if (
+          (strIdx && inspectType(strIdx, depth + 1, visiting, localState))
+          || (numIdx && inspectType(numIdx, depth + 1, visiting, localState))
+        ) {
+          exposed = true;
+        }
+      }
+      if (!exposed && !isExternalDeclaredNominal && typeof type.getBaseTypes === "function") {
+        for (const base of type.getBaseTypes() ?? []) {
+          if (inspectType(base, depth + 1, visiting, localState)) {
+            exposed = true;
+            break;
+          }
+        }
+      }
+      if (!exposed && !isExternalDeclaredNominal && props.length > 0) {
+        for (const prop of props) {
+          const loc = prop.valueDeclaration ?? prop.declarations?.[0];
+          if (loc) {
+            if (inspectType(checker.getTypeOfSymbolAtLocation(prop, loc), depth + 1, visiting, localState)) {
+              exposed = true;
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      exposed = true; // fail-closed on unexpected TypeChecker error
+    }
+    visiting.delete(type);
+    if (localState.hitCycle) state.hitCycle = true;
+    if (localState.hitDepth) state.hitDepth = true;
+    if ((exposed && !localState.hitDepth) || (!exposed && !localState.hitCycle)) {
+      cachedResult.set(type, exposed);
+    }
+    return exposed;
+  }
+
+  return (sf) => {
+    const modSym = checker.getSymbolAtLocation(sf);
+    if (!modSym) return true; // fail-closed
+    for (const exp of checker.getExportsOfModule(modSym)) {
+      const target = (exp.flags & ts.SymbolFlags.Alias)
+        ? (() => {
+            try { return checker.getAliasedSymbol(exp); } catch { return exp; }
+          })()
+        : exp;
+      if (target.declarations?.some((decl) => origins.has(decl))) return true;
+      try {
+        if (inspectType(checker.getTypeOfSymbolAtLocation(exp, sf), 0, new Set(), { hitCycle: false })) return true;
+      } catch {
+        return true;
+      }
+      try {
+        if (inspectType(checker.getDeclaredTypeOfSymbol(target), 0, new Set(), { hitCycle: false })) return true;
+      } catch {
+        // ignore symbols without a declared type
+      }
+    }
+    return false;
+  };
+}
+
+function collectOwnerReachableFiles(program, checker, owner, candidateFiles, origins, depsCollector) {
   if (
     candidateFiles.length <= 20
     || typeof program.getResolvedModuleFromModuleSpecifier !== "function"
     || (owner.moduleAugmentations?.length ?? 0) > 0
     || owner.text.includes("declare global")
   ) {
-    return new Set(candidateFiles.map(sf => sf.fileName));
+    const all = new Set(candidateFiles.map(sf => sf.fileName));
+    if (depsCollector) for (const f of all) depsCollector.add(f);
+    return all;
   }
   const importers = new Map();
   const unresolved = new Set();
@@ -111,10 +268,17 @@ function collectOwnerReachableFiles(program, owner, candidateFiles) {
       set.add(sf.fileName);
     }
   }
+  const exportExposesPort = createPortTypeExposer(checker, origins);
   const reachable = new Set([owner.fileName, ...unresolved]);
   const queue = [owner.fileName, ...unresolved];
   while (queue.length > 0) {
     const cur = queue.pop();
+    if (depsCollector) depsCollector.add(cur);
+    const curSf = program.getSourceFile(cur);
+    if (!curSf) continue;
+    if (cur !== owner.fileName && !unresolved.has(cur) && !exportExposesPort(curSf)) {
+      continue;
+    }
     for (const imp of importers.get(cur) ?? []) {
       if (!reachable.has(imp)) {
         reachable.add(imp);
@@ -125,7 +289,7 @@ function collectOwnerReachableFiles(program, owner, candidateFiles) {
   return reachable;
 }
 
-function checkClosedOwnerPorts(program, spec) {
+function checkClosedOwnerPorts(program, spec, depsCollector) {
   const owner = program.getSourceFiles().find(sf => sf.fileName.replaceAll("\\", "/").endsWith(spec.ownerSuffix));
   if (!owner) return [];
   const checker = program.getTypeChecker();
@@ -165,7 +329,7 @@ function checkClosedOwnerPorts(program, spec) {
   const userFiles = program.getSourceFiles().filter(
     sf => !sf.isDeclarationFile && !sf.fileName.includes("/node_modules/"),
   );
-  const reachablePortFiles = collectOwnerReachableFiles(program, owner, userFiles);
+  const reachablePortFiles = collectOwnerReachableFiles(program, checker, owner, userFiles, origins, depsCollector);
   const ownerDir = path.dirname(owner.fileName);
 
   for (const sf of userFiles) {
@@ -282,7 +446,7 @@ function checkClosedOwnerPorts(program, spec) {
   return errors;
 }
 
-export function checkHistoryBookPorts(program) {
+export function checkHistoryBookPorts(program, depsCollector) {
   return checkClosedOwnerPorts(program, {
     ownerSuffix: "/dashboard/channel-history-book.ts",
     factoryName: "createHistoryBook",
@@ -291,10 +455,10 @@ export function checkHistoryBookPorts(program) {
     readOnly: readOnlyHistoryPorts,
     writers: historyWriters,
     checkHistoryReceipts: true,
-  });
+  }, depsCollector);
 }
 
-export function checkStreamStorePorts(program) {
+export function checkStreamStorePorts(program, depsCollector) {
   return checkClosedOwnerPorts(program, {
     ownerSuffix: "/dashboard/channel-block-stream-store.ts",
     factoryName: "createChannelBlockStreamStore",
@@ -302,5 +466,5 @@ export function checkStreamStorePorts(program) {
     code: "STREAM_STORE_PORT",
     readOnly: readOnlyStreamPorts,
     writers: streamWriters,
-  });
+  }, depsCollector);
 }

@@ -8,8 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildCheckToolInvocations,
+  collectIfcWebSourceHashes,
+  computeIfcBaseFingerprint,
   computeIfcInputFingerprint,
   computeWebCheckConfigFingerprint,
+  evaluateIfcPassCache,
   fingerprintWebCheckCache,
   prepareWebCheckCache,
   readIfcPassCache,
@@ -123,7 +126,11 @@ test("buildCheckToolInvocations passes incremental/cache flags only when cache i
 
   const enabledState = prepareWebCheckCache({ cacheDir, repoRoot: root, webDir });
   const enabled = buildCheckToolInvocations({ webDir, cacheState: enabledState });
-  assert.deepEqual(enabled.ifc, disabled.ifc);
+  assert.deepEqual(enabled.ifc.args, [
+    disabled.ifc.args[0],
+    "--deps-out",
+    path.join(cacheDir, ".ifc-deps.tmp.json"),
+  ]);
   assert.deepEqual(enabled.tsc.args, [
     RUNNER_SCRIPT,
     "--typecheck",
@@ -231,7 +238,7 @@ test("IFC pass cache tracks web production sources, gate scripts, protocol d.ts,
   assert.equal(fs.existsSync(writeOnly.ifcPassPath), false);
 });
 
-test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual disk writes, and keeps tsc --noEmit parity", async (t) => {
+function makeTsFixtureRepo(t, extraBaseCompilerOptions = {}) {
   const { root, webDir, cacheDir } = makeFixtureRepo(t);
   const srcDir = path.join(webDir, "src");
   fs.mkdirSync(srcDir, { recursive: true });
@@ -245,8 +252,7 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
         strict: true,
         skipLibCheck: true,
         declaration: true,
-        declarationMap: true,
-        sourceMap: true,
+        ...extraBaseCompilerOptions,
       },
     }, null, 2)}\n`,
   );
@@ -254,19 +260,30 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
     path.join(webDir, "tsconfig.json"),
     `${JSON.stringify({
       extends: "../../tsconfig.base.json",
-      compilerOptions: {
-        noEmit: true,
-        incremental: true,
-      },
+      compilerOptions: { noEmit: true, incremental: true },
       include: ["src/**/*.ts"],
     }, null, 2)}\n`,
   );
+  return { root, webDir, srcDir, cacheDir, tsBuildInfoPath: path.join(cacheDir, "tsconfig.tsbuildinfo") };
+}
+
+function evalCurrentIfcCache(cacheState, { root, webDir, baseFp }) {
+  const snap = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  return evaluateIfcPassCache(cacheState, {
+    repoRoot: root,
+    webDir,
+    baseFingerprint: baseFp,
+    inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
+    webFileHashes: snap.hashes,
+  });
+}
+
+test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual disk writes, and keeps tsc --noEmit parity", async (t) => {
+  const { webDir, srcDir, tsBuildInfoPath } = makeTsFixtureRepo(t, { declarationMap: true, sourceMap: true });
   const depPath = path.join(srcDir, "dep.ts");
   const consumerPath = path.join(srcDir, "consumer.ts");
   fs.writeFileSync(depPath, "export function greet(name: string): string { return `hi ${name}`; }\n");
   fs.writeFileSync(consumerPath, 'import { greet } from "./dep";\nexport const msg: string = greet("world");\n');
-
-  const tsBuildInfoPath = path.join(cacheDir, "tsconfig.tsbuildinfo");
 
   // 1. Cold run succeeds, writes only tsbuildinfo, clears affectedFilesPendingEmit, and creates no virtual dts dir.
   const cold = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
@@ -275,21 +292,23 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
   assert.equal(fs.existsSync(path.join(webDir, ".xmatrix-web-check-virtual-dts")), false);
 
   const info1 = JSON.parse(fs.readFileSync(tsBuildInfoPath, "utf8"));
-  assert.equal(info1.affectedFilesPendingEmit, undefined, "in-memory emitDeclarationOnly must clear pending emits");
-  const depIdx = info1.fileNames.findIndex((name) => name.endsWith("src/dep.ts"));
-  assert.ok(depIdx >= 0);
-  const depInfo1 = info1.fileInfos[depIdx];
+  assert.equal(info1.format, "abi-v1");
+  const depInfo1 = info1.files["src/dep.ts"];
   assert.equal(typeof depInfo1, "object", "dep.ts must carry a separate .d.ts signature");
-  assert.ok(depInfo1.signature && depInfo1.signature !== depInfo1.version);
+  assert.equal(depInfo1.dtsOk, true);
+  assert.ok(depInfo1.dtsHash && depInfo1.dtsHash !== depInfo1.version);
 
   // 2. Implementation-only edit changes dep.ts version while preserving its .d.ts signature.
   fs.writeFileSync(depPath, "export function greet(name: string): string { const prefix = 'hello'; return `${prefix} ${name}`; }\n");
   const warmBody = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(warmBody.ok, true, warmBody.formatted);
+  assert.equal(warmBody.stats.mode, "incremental");
+  assert.equal(warmBody.stats.checkedCount, 1, "body-only edit must only re-check dep.ts");
+  assert.equal(warmBody.stats.abiChangedCount, 0);
   const info2 = JSON.parse(fs.readFileSync(tsBuildInfoPath, "utf8"));
-  const depInfo2 = info2.fileInfos[info2.fileNames.findIndex((name) => name.endsWith("src/dep.ts"))];
+  const depInfo2 = info2.files["src/dep.ts"];
   assert.notEqual(depInfo2.version, depInfo1.version);
-  assert.equal(depInfo2.signature, depInfo1.signature, "implementation-only edit must keep identical .d.ts signature");
+  assert.equal(depInfo2.dtsHash, depInfo1.dtsHash, "implementation-only edit must keep identical .d.ts signature");
 
   // 3. Exported signature break fails consumer typecheck and does not overwrite tsbuildinfo.
   const buildInfoBeforeError = fs.readFileSync(tsBuildInfoPath, "utf8");
@@ -299,12 +318,162 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
   assert.match(broken.formatted, /consumer\.ts.*TS2345/u);
   assert.equal(fs.readFileSync(tsBuildInfoPath, "utf8"), buildInfoBeforeError, "failed check must not mutate tsbuildinfo");
 
-  // 4. Unexported return type (TS4023 under declaration emit) stays green for tsc --noEmit parity.
+  // 4. Declaration-emit-only error (TS4094 on private field of anonymous returned class) stays green for tsc --noEmit parity and fails closed (`dtsOk: false`).
   fs.writeFileSync(
     depPath,
-    "interface PrivateBox { n: number }\nexport function greet(name: string): string { return name; }\nexport function leaky() { return { n: 1 } as PrivateBox; }\n",
+    'export function greet(name: string): string { return name; }\nexport function makePrivate() { class Inner { private n = 1; get() { return this.n; } } return new Inner(); }\n',
   );
   const leaky = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(leaky.ok, true, leaky.formatted);
   assert.equal(fs.existsSync(path.join(webDir, ".xmatrix-web-check-virtual-dts")), false);
+  const info4 = JSON.parse(fs.readFileSync(tsBuildInfoPath, "utf8"));
+  assert.equal(info4.files["src/dep.ts"].dtsOk, false);
+});
+
+test("runIncrementalTypecheck stops transitive cascade when direct importer .d.ts is unchanged and propagates inferred/referenced types", async (t) => {
+  const { webDir, srcDir, tsBuildInfoPath } = makeTsFixtureRepo(t, { isolatedModules: true });
+  const aPath = path.join(srcDir, "a.ts");
+  const bPath = path.join(srcDir, "b.ts");
+  const cPath = path.join(srcDir, "c.ts");
+  const gPath = path.join(srcDir, "global-aug.ts");
+
+  // Case 1: A adds a new export; B uses A internally only (B.d.ts doesn't reference A).
+  // C must NOT be re-checked even under `isolatedModules: true`.
+  fs.writeFileSync(aPath, "export const val: number = 1;\n");
+  fs.writeFileSync(bPath, 'import { val } from "./a";\nexport function label(): string { return String(val); }\n');
+  fs.writeFileSync(cPath, 'import { label } from "./b";\nexport const out: string = label();\n');
+  let res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "full");
+
+  fs.writeFileSync(aPath, "export const val: number = 1;\nexport const extra: string = 'new';\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "incremental");
+  assert.equal(res.stats.checkedCount, 2, "must check only A and B, stopping before C");
+  assert.equal(res.stats.abiChangedCount, 1);
+
+  // Case 2: B has an inferred return type referencing A; changing A's type changes B.d.ts and breaks C.
+  fs.writeFileSync(aPath, "export const val: number = 1;\n");
+  fs.writeFileSync(bPath, 'import { val } from "./a";\nexport function getVal() { return val; }\n');
+  fs.writeFileSync(cPath, 'import { getVal } from "./b";\nexport const n: number = getVal();\n');
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+
+  fs.writeFileSync(aPath, "export const val: string = 'oops';\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /c\.ts.*TS2322/u, "inferred return type change in B must propagate to C");
+
+  // Case 3: B.d.ts text is unchanged (`export declare function getBox(): Box;`) while importing `Box` from A.
+  // Changing Box.x in A must still propagate through B to C!
+  fs.writeFileSync(aPath, "export interface Box { x: number }\n");
+  fs.writeFileSync(bPath, 'import type { Box } from "./a";\nexport function getBox(): Box { return { x: 1 }; }\n');
+  fs.writeFileSync(cPath, 'import { getBox } from "./b";\nexport const n: number = getBox().x;\n');
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+
+  fs.writeFileSync(aPath, "export interface Box { x: string }\n");
+  fs.writeFileSync(bPath, 'import type { Box } from "./a";\nexport function getBox(): Box { return { x: "s" }; }\n');
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /c\.ts.*TS2322/u, "referenced-type change in B.d.ts must propagate to C");
+
+  // Case 4: Adding a global augmentation file fails closed to a full check.
+  fs.writeFileSync(aPath, "export const ok = true;\n");
+  fs.writeFileSync(bPath, 'export const ok = true;\n');
+  fs.writeFileSync(cPath, 'export const ok = true;\n');
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+
+  fs.writeFileSync(gPath, "export {};\ndeclare global { interface Window { __xmatrixTest?: number } }\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "full", "adding declare global must trigger full check");
+});
+
+test("evaluateIfcPassCache hits on benign non-watched edits and misses fail-closed on watched or risky edits", async (t) => {
+  const { root, webDir, cacheDir } = makeFixtureRepo(t);
+  const srcDir = path.join(webDir, "src", "components", "dashboard");
+  const scriptsDir = path.join(root, "scripts");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  fs.writeFileSync(path.join(scriptsDir, "check-unidirectional-ifc.mjs"), "// v1\n");
+  fs.writeFileSync(path.join(scriptsDir, "check-history-book-ports.mjs"), "// v1\n");
+
+  const watchedFile = path.join(srcDir, "watched.ts");
+  const leafFile = path.join(srcDir, "leaf.ts");
+  fs.writeFileSync(watchedFile, "export const w = 1;\n");
+  fs.writeFileSync(leafFile, "export const l = 1;\n");
+
+  const state = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  const baseFp = computeIfcBaseFingerprint({ repoRoot: root, webDir });
+  const snap1 = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  const inputFp1 = computeIfcInputFingerprint({ repoRoot: root, webDir });
+  writeIfcPassCache(state, inputFp1, "OK: gate passed", {
+    baseFingerprint: baseFp,
+    allWebHashes: snap1.hashes,
+    watchedHashes: { "apps/web/src/components/dashboard/watched.ts": snap1.hashes["apps/web/src/components/dashboard/watched.ts"] },
+  });
+  writeWebCheckCacheMeta(state);
+  const warm = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+
+  // Benign edit to non-watched file hits scoped cache.
+  const ctx = { root, webDir, baseFp };
+  fs.writeFileSync(leafFile, "export const l = 2;\n");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  // Adding a benign non-watched file also hits scoped cache.
+  const newLeaf = path.join(srcDir, "new-leaf.ts");
+  fs.writeFileSync(newLeaf, "export const n = 1;\n");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+  fs.rmSync(newLeaf);
+
+  // Risky edits to non-watched file miss fail-closed.
+  for (const [label, content] of [
+    ["@xmatrix-pure pragma", "// @xmatrix-pure\nexport const l = 3;\n"],
+    ["downstream type", "export type T = HistorySnapshot;\n"],
+    ["__ifcLevel marker", "export const x = { __ifcLevel: 'L0' };\n"],
+    ["declare global", "export {};\ndeclare global {}\n"],
+    ["write capability type", "export type V = EditorView;\n"],
+    ["domain write method", "export function f(x: any) { x.commitBlock(); }\n"],
+    ["import of watched file", 'import { w } from "./watched";\nexport const l = w;\n'],
+    ["unresolved local import", 'import { x } from "./does-not-exist";\nexport const l = x;\n'],
+    ["dynamic import", 'export const p = import("./leaf");\n'],
+  ]) {
+    fs.writeFileSync(leafFile, content);
+    assert.equal(await evalCurrentIfcCache(warm, ctx), null, `${label} must miss IFC pass cache`);
+  }
+  fs.writeFileSync(leafFile, "export const l = 1;\n");
+
+  // Editing a watched file misses fail-closed.
+  fs.writeFileSync(watchedFile, "export const w = 2;\n");
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+  fs.writeFileSync(watchedFile, "export const w = 1;\n");
+
+  // Removing a previously tracked file misses fail-closed.
+  fs.rmSync(leafFile);
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+
+  // When `importRoots` is recorded separately from `watchedHashes`, importing a
+  // helper watched only for callee summary edits does not force a miss, while
+  // editing the helper itself or importing an `importRoots` file still misses.
+  const helperFile = path.join(srcDir, "helper.ts");
+  fs.writeFileSync(helperFile, "export const h = 1;\n");
+  fs.writeFileSync(leafFile, "export const l = 1;\n");
+  const snapWithHelper = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  writeIfcPassCache(state, computeIfcInputFingerprint({ repoRoot: root, webDir }), "OK: gate passed", {
+    baseFingerprint: baseFp,
+    allWebHashes: snapWithHelper.hashes,
+    watchedHashes: {
+      "apps/web/src/components/dashboard/watched.ts": snapWithHelper.hashes["apps/web/src/components/dashboard/watched.ts"],
+      "apps/web/src/components/dashboard/helper.ts": snapWithHelper.hashes["apps/web/src/components/dashboard/helper.ts"],
+    },
+    importRoots: ["apps/web/src/components/dashboard/watched.ts"],
+  });
+  fs.writeFileSync(leafFile, 'import { h } from "./helper";\nexport const l = h + 1;\n');
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  fs.writeFileSync(leafFile, 'import { w } from "./watched";\nexport const l = w + 1;\n');
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
 });
