@@ -436,6 +436,9 @@ const RETIRED_TRANSITION_NOTICE_KINDS = [
   "xmatrix.system.control-switch",
   "xmatrix.questionnaire.withdrawn",
   "xmatrix.system.parameter-control",
+  "xmatrix.system.settings-ready",
+  "xmatrix.system.turn-retry",
+  "xmatrix.system.stop-result",
   COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
 ] as const;
 

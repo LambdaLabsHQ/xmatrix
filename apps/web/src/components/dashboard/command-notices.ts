@@ -95,6 +95,9 @@ function isSettledSystemTransitionLog(message: ChannelMessage): boolean {
   if (metadata.xmatrixTurnRetry !== undefined) {
     return true;
   }
+  if (metadata.xmatrixStallRecoveredAt !== undefined) {
+    return true;
+  }
   if (
     metadata.xmatrixQuestionnaireState !== undefined ||
     metadata.kind === "xmatrix.questionnaire.withdrawn" ||
