@@ -83,18 +83,18 @@ function makeFakeSocket() {
   };
 }
 
-test("PR block updates in place across running/failed/new-sha-failed/passed/merged and dedupes failure alerts by SHA", async () => {
+test("PR block updates in place across running/failed/new-sha-failed/passed/merged and dedupes failure wakes by SHA without appending alerts", async () => {
   const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
   const prBlockId = "app:github:pr:lambdalabshq/xmatrix#7:channel-1";
 
-  // 1. CI starts running -> single block created in place, non-terminal, wakes nobody, no alert.
+  // 1. CI starts running -> single block created in place, non-terminal, wakes nobody, no appended row.
   await dispatchCheckSuite(h, "d-run-1", "requested", "aaaa111000000000");
   assert.equal([...h.blocks.values()].filter(block => block.appMetadata.xmatrixGitHubPullRequest).length, 1);
   assert.equal(h.blocks.get(`channel-1:${prBlockId}`).appMetadata.xmatrixGitHubPullRequest.state, "ci_running");
   assert.equal(h.woken.length, 0, "non-terminal ci_running wakes nobody");
   assert.equal(h.appended.length, 0);
 
-  // 2. CI fails on SHA aaaa111 -> block edited to ci_failed + 1 alert reply under PR block.
+  // 2. CI fails on SHA aaaa111 -> block edited in place to ci_failed + wakes ONLY subscriber; no separate alert block appended.
   h.setVerdict({
     state: "failed",
     failed: [{ name: "hub (5/8)", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/1/job/2" }],
@@ -103,17 +103,19 @@ test("PR block updates in place across running/failed/new-sha-failed/passed/merg
   await dispatchCheckSuite(h, "d-fail-1", "completed", "aaaa111000000000");
   assert.equal([...h.blocks.values()].filter(block => block.appMetadata.xmatrixGitHubPullRequest).length, 1);
   assert.equal(h.blocks.get(`channel-1:${prBlockId}`).appMetadata.xmatrixGitHubPullRequest.state, "ci_failed");
-  assert.equal(h.appended.length, 1, "first failure on aaaa111 posts one short alert reply");
-  assert.equal(h.appended[0].residual.replyToMessageId, prBlockId);
+  assert.equal(h.appended.length, 0, "failure updates the PR block in place without appending a separate alert card");
   assert.deepEqual(
-    h.appended[0].wakeSubscriberInstanceIds,
+    h.published.at(-1).wakeSubscriberInstanceIds,
     ["channel-1:8"],
-    "failure alert targets only subscribing live instances instead of waking the whole channel",
+    "in-place failure update targets only subscribing live instances instead of waking the whole channel",
   );
   assert.equal(h.woken.length, 1);
   assert.equal(h.woken[0].targetInstanceId, "channel-1:8");
+  assert.equal(h.woken[0].sourceMessageId, prBlockId);
+  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /aaaa111/u);
+  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /hub \(5\/8\)/u);
 
-  // 3. Second failing suite on SAME SHA aaaa111 -> deduped, NO second alert reply.
+  // 3. Second failing suite on SAME SHA aaaa111 -> updates block body/metadata without duplicate wake or alert.
   h.setVerdict({
     state: "failed",
     failed: [
@@ -123,25 +125,30 @@ test("PR block updates in place across running/failed/new-sha-failed/passed/merg
     settledAt: "2026-12-02T08:01:30Z",
   });
   await dispatchCheckSuite(h, "d-fail-1b", "completed", "aaaa111000000000");
-  assert.equal(h.appended.length, 1, "same commit SHA never posts a second failure alert");
+  assert.equal(h.appended.length, 0, "same commit SHA never appends a separate failure alert");
+  assert.equal(h.woken.length, 1, "same commit SHA never wakes subscribers a second time");
+  assert.deepEqual(h.published.at(-1).wakeSubscriberInstanceIds, [], "same-SHA failure update is silent");
 
-  // 4. Push NEW commit bbbb222 that ALSO fails -> alerts again (Ruling 1)!
+  // 4. Push NEW commit bbbb222 that ALSO fails -> edits block in place and wakes subscriber again, still zero appended rows.
   h.setVerdict({
     state: "failed",
     failed: [{ name: "web-e2e", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/2/job/9" }],
     settledAt: "2026-12-02T08:05:00Z",
   });
   await dispatchCheckSuite(h, "d-fail-2", "completed", "bbbb222000000000");
-  assert.equal(h.appended.length, 2, "new commit SHA bbbb222 failing posts a fresh alert reply");
-  assert.equal(h.appended[1].residual.replyToMessageId, prBlockId);
-  assert.match(h.appended[1].body, /bbbb222/u);
+  assert.equal(h.appended.length, 0, "new commit SHA bbbb222 failing updates in place without appending an alert row");
+  assert.equal(h.woken.length, 2, "new commit SHA bbbb222 failing wakes subscriber again");
+  assert.equal(h.woken[1].sourceMessageId, prBlockId);
+  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /bbbb222/u);
+  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /web-e2e/u);
 
   // 5. Push fix cccc333 -> CI passes -> edits same PR block in place, NO new block, wakes ONLY subscriber.
   h.setVerdict({ state: "passed", failed: [], settledAt: "2026-12-02T08:10:00Z" });
   await dispatchCheckSuite(h, "d-pass-3", "completed", "cccc333000000000");
   assert.equal([...h.blocks.values()].filter(block => block.appMetadata.xmatrixGitHubPullRequest).length, 1);
-  assert.equal(h.appended.length, 2, "passing CI appends zero new blocks");
+  assert.equal(h.appended.length, 0, "passing CI appends zero new blocks");
   assert.equal(h.blocks.get(`channel-1:${prBlockId}`).appMetadata.xmatrixGitHubPullRequest.state, "ci_passed");
+  assert.equal(h.woken.length, 3);
   assert.equal(h.woken.at(-1).targetInstanceId, "channel-1:8");
   assert.equal(h.woken.at(-1).sourceMessageId, prBlockId);
   assert.equal(h.woken.at(-1).sourceEntityVersion, h.blocks.get(`channel-1:${prBlockId}`).entityVersion);
@@ -316,7 +323,7 @@ test("legacy pre-rollout relations (no recorded subscriber) keep wake-all live d
     ["channel_message_updated", "channel_message_received"],
   );
 
-  // Webhook with legacy route (no subscriber:* token) omits wakeSubscriberInstanceIds on failure alert so legacy wake-all holds.
+  // Webhook with legacy route (no subscriber:* token) keeps wake-all on the in-place PR block failure update.
   const h = createWebhookHarness([makePrRoute([])]);
   h.setVerdict({
     state: "failed",
@@ -324,9 +331,11 @@ test("legacy pre-rollout relations (no recorded subscriber) keep wake-all live d
     settledAt: "2026-12-02T08:17:00Z",
   });
   await dispatchCheckSuite(h, "d-legacy-fail", "completed", "eeee555000000000");
-  assert.equal(h.appended.length, 1);
-  assert.equal(h.appended[0].wakeSubscriberInstanceIds, undefined);
+  assert.equal(h.appended.length, 0);
+  assert.equal(h.published.at(-1).wakeAllLiveAgents, true);
+  assert.equal(h.published.at(-1).wakeSubscriberInstanceIds, undefined);
   assert.equal(h.woken.length, 1);
+  assert.equal(h.woken[0].sourceMessageId, "app:github:pr:lambdalabshq/xmatrix#7:channel-1");
   assert.equal(h.woken[0].targetInstanceId, undefined, "legacy relation falls back to channel-level resting wake");
 });
 
@@ -643,9 +652,8 @@ test("PR reviews and inline review comments attach as structured pending items a
   assert.equal(readFact().pendingReviews, undefined);
 });
 
-test("GitHub failure alerts and PR event messages retry without replyToMessageId on invalid_reply_target", async () => {
+test("GitHub PR event messages retry without replyToMessageId on invalid_reply_target", async () => {
   const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
-  h.setVerdict({ state: "failed", failed: ["hub"], settledAt: "2026-12-02T08:15:00Z" });
   const baseAppend = h.dependencies.append;
   let rejected = 0;
   h.dependencies.append = async (env, channelId, command) => {
@@ -655,7 +663,23 @@ test("GitHub failure alerts and PR event messages retry without replyToMessageId
     }
     return baseAppend(env, channelId, command);
   };
-  await dispatchCheckSuite(h, "d-fail-missing-parent", "completed", "eeee555000000000");
+  await dispatchProductGitHubWebhook({
+    env: {},
+    event: "pull_request_review",
+    delivery: "d-review-missing-parent",
+    payload: {
+      ...base,
+      action: "submitted",
+      sender: { login: "reviewer" },
+      pull_request: {
+        number: 7,
+        title: "Fix it",
+        html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7",
+        user: { login: "author" },
+      },
+      review: { id: 901, state: "COMMENTED", body: "Please double-check this branch.", user: { login: "reviewer" } },
+    },
+  }, h.dependencies);
   assert.equal(rejected, 1);
   assert.equal(h.appended.length, 1);
   assert.equal(h.appended[0].residual?.replyToMessageId, undefined);

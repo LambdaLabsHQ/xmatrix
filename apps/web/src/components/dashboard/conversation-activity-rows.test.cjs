@@ -881,3 +881,130 @@ test("distinct causes, untrusted notices and quoted failures stay independently 
   const projected = buildConversationRows([{ ...a, problemUpdate: { count: 3 } }, b]);
   assert.equal(projected[0].problem.count, 4);
 });
+
+test("historical GitHub failure alerts are absorbed when authoritative PR or workflow blocks exist", () => {
+  const pr3619Id = "app:github:pr:lambdalabshq/xmatrix#3619:ch-1";
+  const pr3623Id = "app:github:pr:lambdalabshq/xmatrix#3623:ch-1";
+  const commitId = "app:github:commit:lambdalabshq/xmatrix@abc1234:ch-1";
+  const pr3619 = said(github, "[LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) · 已合并", 1, {
+    messageId: pr3619Id,
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        repository: "LambdaLabsHQ/xmatrix", number: 3619,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/3619",
+        event: "status", state: "merged", latestCi: { sha: "5d18b97", state: "passed" },
+      },
+    },
+  });
+  const pr3623 = said(github, "[LambdaLabsHQ/xmatrix#3623](https://github.com/LambdaLabsHQ/xmatrix/pull/3623) · CI 失败", 2, {
+    messageId: pr3623Id,
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        repository: "LambdaLabsHQ/xmatrix", number: 3623,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/3623",
+        event: "status", state: "ci_failed",
+        latestCi: { sha: "6cbd8ed", state: "failed", failed: [{ name: "ci" }] },
+      },
+    },
+  });
+  const commitBlock = said(github, "Commit `abc1234` · 通过", 3, {
+    messageId: commitId,
+    metadata: {
+      xmatrixGitHubWorkflowRun: {
+        kind: "group", repository: "LambdaLabsHQ/xmatrix", commitSha: "abc1234", state: "passed",
+        runs: [{ runId: 901, name: "ci", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/901", status: "passed" }],
+      },
+    },
+  });
+  const eventCardMeta = { xmatrixEventCard: { version: 1, providerId: "github", providerLabel: "GitHub", title: "CI failed", tone: "bad" } };
+  const alert3619a = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) at bac806f: ci.", 4, {
+    messageId: "app:github:alert:ci:bac806f:3619:ch-1", replyToMessageId: pr3619Id, metadata: eventCardMeta,
+  });
+  const alert3619b = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) at 2baafee: ci.", 5, {
+    messageId: "app:github:alert:ci:2baafee:3619:ch-1", metadata: eventCardMeta, // dropped replyToMessageId fallback
+  });
+  const alert3623 = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3623](https://github.com/LambdaLabsHQ/xmatrix/pull/3623) at 6cbd8ed: ci.", 6, {
+    messageId: "app:github:alert:ci:6cbd8ed:3623:ch-1", replyToMessageId: pr3623Id, metadata: eventCardMeta,
+  });
+  const prose = said(claude1, "Looking at the checks now.", 7);
+  const lateAlert3619 = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) at 3475bfe: ci.", 8, {
+    messageId: "app:github:alert:ci:3475bfe:3619:ch-1", replyToMessageId: pr3619Id, metadata: eventCardMeta,
+  });
+  const runAlert = said(github, "Workflow run [ci #12](https://github.com/LambdaLabsHQ/xmatrix/actions/runs/901) in LambdaLabsHQ/xmatrix failed.", 9, {
+    messageId: "app:github:alert:run:901:a1:ch-1", metadata: eventCardMeta,
+  });
+
+  const rows = buildConversationRows([pr3619, pr3623, commitBlock, alert3619a, alert3619b, alert3623, prose, lateAlert3619, runAlert]);
+  assert.equal(rows.length, 2, "all redundant failure alerts are absorbed into silence alongside authoritative blocks");
+  assert.equal(rows[0].githubSlip.length, 3);
+  assert.equal(rows[1].body, "Looking at the checks now.");
+});
+
+test("orphan historical GitHub failure alerts dedupe per PR/run and fold into PullRequestSlip while preserving anchored alerts", () => {
+  const eventCardMeta = { xmatrixEventCard: { version: 1, providerId: "github", providerLabel: "GitHub", title: "CI failed", tone: "bad" } };
+  const older3619 = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) at bac806f: ci.", 1, {
+    messageId: "app:github:alert:ci:bac806f:3619:ch-1", metadata: eventCardMeta,
+  });
+  const newer3619 = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) at 3475bfe: [hub (packages)](https://github.com/LambdaLabsHQ/xmatrix/runs/2), node-tests (static), and 2 more.", 2, {
+    messageId: "app:github:alert:ci:3475bfe:3619:ch-1", metadata: eventCardMeta,
+  });
+  const runA1 = said(github, "Workflow run [Release #5](https://github.com/LambdaLabsHQ/xmatrix/actions/runs/905) in LambdaLabsHQ/xmatrix failed.", 3, {
+    messageId: "app:github:alert:run:905:a1:ch-1", metadata: eventCardMeta,
+  });
+  const runA2 = said(github, "Workflow run [Release #5](https://github.com/LambdaLabsHQ/xmatrix/actions/runs/905) in LambdaLabsHQ/xmatrix timed_out.", 4, {
+    messageId: "app:github:alert:run:905:a2:ch-1", metadata: eventCardMeta,
+  });
+  const reacted = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3624](https://github.com/LambdaLabsHQ/xmatrix/pull/3624) at 3aa6150: scan.", 5, {
+    messageId: "app:github:alert:ci:3aa6150:3624:ch-1", metadata: eventCardMeta, reactions: [{ emoji: "👀", count: 1 }],
+  });
+  const replied = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3631](https://github.com/LambdaLabsHQ/xmatrix/pull/3631) at d7c38a7: scan.", 6, {
+    messageId: "app:github:alert:ci:d7c38a7:3631:ch-1", metadata: eventCardMeta,
+  });
+  const humanReply = said(yiming, "Investigating this one", 7, { replyToMessageId: replied.messageId });
+
+  const rows = buildConversationRows([older3619, newer3619, runA1, runA2, reacted, replied, humanReply]);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].githubSlip.length, 2, "unanchored orphan PR and run alerts fold into one slip");
+  const prEntry = rows[0].githubSlip[0];
+  assert.equal(prEntry.kind, "pull_request");
+  assert.equal(prEntry.items.length, 1);
+  assert.deepEqual(prEntry.items[0].metadata.xmatrixGitHubPullRequest, {
+    repository: "LambdaLabsHQ/xmatrix",
+    number: 3619,
+    url: "https://github.com/LambdaLabsHQ/xmatrix/pull/3619",
+    event: "ci_failed",
+    sha: "3475bfe",
+    failed: [
+      { name: "hub (packages)", url: "https://github.com/LambdaLabsHQ/xmatrix/runs/2" },
+      { name: "node-tests (static)" },
+    ],
+    more: 2,
+  });
+  const runEntry = rows[0].githubSlip[1];
+  assert.equal(runEntry.kind, "workflow_run");
+  assert.equal(runEntry.item.metadata.xmatrixGitHubWorkflowRun.verdict, "timed_out");
+  assert.equal(rows[1].messageId, reacted.messageId, "reacted alert stays visible");
+  assert.equal(rows[2].messageId, replied.messageId, "replied alert stays visible");
+  assert.equal(rows[3].messageId, humanReply.messageId);
+});
+
+test("historical GitHub failure alert replyToMessageId does not block inline prose absorption of its PR slip", () => {
+  const prId = "app:github:pr:lambdalabshq/xmatrix#3619:ch-1";
+  const prose = said(claude1, "Merged https://github.com/LambdaLabsHQ/xmatrix/pull/3619 today.", 1);
+  const prBlock = said(github, "[LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) · 已合并", 2, {
+    messageId: prId,
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        repository: "LambdaLabsHQ/xmatrix", number: 3619,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/3619",
+        event: "status", state: "merged",
+      },
+    },
+  });
+  const alert = said(github, "CI failed on [LambdaLabsHQ/xmatrix#3619](https://github.com/LambdaLabsHQ/xmatrix/pull/3619) at bac806f: ci.", 3, {
+    messageId: "app:github:alert:ci:bac806f:3619:ch-1", replyToMessageId: prId,
+  });
+  const rows = buildConversationRows([prose, prBlock, alert]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].ownedGitHubSlips.length, 1);
+});

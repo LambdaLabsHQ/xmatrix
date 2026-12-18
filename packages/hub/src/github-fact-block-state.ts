@@ -41,8 +41,6 @@ export interface GitHubFactBlockMergeOutcome<TFact> {
   body: string;
   unchanged: boolean;
   terminal: boolean;
-  shouldAlertFailure: boolean;
-  failureAlertBody?: string;
 }
 
 interface PullRequestRefBase {
@@ -197,20 +195,11 @@ function applyPendingReviewsState(
   };
 }
 
-function formatCiFailureAlert(repository: string, number: number, url: string, sha: string,
-  failed: readonly GitHubPullRequestFactCheck[], more: number): string {
-  const link = `[${repository}#${number}](${url})`;
-  const shown = failed.slice(0, 10).map((check) => check.url ? `[${check.name}](${check.url})` : check.name);
-  const extra = more > 0 ? `, and ${more} more` : "";
-  const detail = shown.length > 0 ? `: ${shown.join(", ")}${extra}` : "";
-  return `CI failed on ${link} at ${sha.slice(0, 7)}${detail}.`;
-}
-
 /**
  * Pure state-machine transition for a Channel's single in-place PR fact block.
  * - Non-terminal events (`subscribed`, `ci_running`, `review`) update in place without waking.
- * - Terminal events (`ci_settled`, `closed`, `released`) mark `terminal: true` so explicit subscribers wake.
- * - CI failure alerts deduplicate by commit SHA: same SHA alerts once; pushing a new commit that fails alerts again.
+ * - Terminal events (`ci_settled`, `closed`, `released`) mark `terminal: true` so explicit subscribers wake in place.
+ * - CI failure wakes deduplicate by commit SHA: same SHA wakes once; pushing a new commit that fails wakes again.
  */
 export function mergeGitHubPullRequestStatusFact(
   existingMetadata: Record<string, unknown> | undefined,
@@ -240,8 +229,6 @@ export function mergeGitHubPullRequestStatusFact(
 
   let next: GitHubPullRequestStatusFact = base;
   let terminal = false;
-  let shouldAlertFailure = false;
-  let failureAlertBody: string | undefined;
 
   switch (update.kind) {
     case "subscribed":
@@ -266,10 +253,7 @@ export function mergeGitHubPullRequestStatusFact(
       const isFailure = update.verdict === "failed";
       const sameSha = base.lastAlertedCiSha === sha;
       const startedAt = base.latestCi?.sha === sha ? base.latestCi.startedAt : undefined;
-      shouldAlertFailure = ghPrCiShouldAlert(isFailure, sameSha);
-      if (shouldAlertFailure) {
-        failureAlertBody = formatCiFailureAlert(update.repository, update.number, update.url, sha, failed, more);
-      }
+      const shouldAlertFailure = ghPrCiShouldAlert(isFailure, sameSha);
       terminal = ghPrCiIsTerminal(isFailure, sameSha);
       next = {
         ...base,
@@ -407,8 +391,6 @@ export function mergeGitHubPullRequestStatusFact(
     body: formatGitHubPullRequestStatusBody(next),
     unchanged,
     terminal,
-    shouldAlertFailure,
-    ...(failureAlertBody ? { failureAlertBody } : {}),
   };
 }
 
@@ -546,7 +528,7 @@ export interface WorkflowRunGroupUpdate {
 /**
  * Pure state-machine transition for a Channel's single in-place commit/workflow
  * run block. Cancelled runs and their replacements fold into the same block;
- * failed runs emit one deduped failure alert reply block per `(runId, attempt)`.
+ * failed runs wake subscribers once per `(runId, attempt)` via the same block.
  */
 export function mergeGitHubWorkflowRunGroupFact(
   existingMetadata: Record<string, unknown> | undefined,
@@ -594,10 +576,6 @@ export function mergeGitHubWorkflowRunGroupFact(
   const sameKey = prior?.lastAlertedFailureKey === failureKey;
   const shouldAlertFailure = ghWorkflowShouldAlert(effectiveEntry.status === "failed", sameKey);
   const terminal = ghWorkflowIsTerminal(effectiveEntry.status, sameKey);
-  const label = `[${effectiveEntry.name}${effectiveEntry.number ? ` #${effectiveEntry.number}` : ""}](${effectiveEntry.url})`;
-  const failureAlertBody = shouldAlertFailure
-    ? `Workflow run ${label} in ${update.repository} ${effectiveEntry.verdict || "failed"}.`
-    : undefined;
 
   const next: GitHubWorkflowRunGroupFact = {
     kind: "group",
@@ -617,8 +595,6 @@ export function mergeGitHubWorkflowRunGroupFact(
     body: formatGitHubWorkflowRunFact(next),
     unchanged,
     terminal,
-    shouldAlertFailure,
-    ...(failureAlertBody ? { failureAlertBody } : {}),
   };
 }
 

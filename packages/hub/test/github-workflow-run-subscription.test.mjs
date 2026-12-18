@@ -14,7 +14,7 @@ import { dispatchProductGitHubWebhook } from "../src/product-github-webhook-auth
 /**
  * A conversation follows workflow runs in place: commit-bound runs share one
  * block by commit SHA, standalone runs keep their own block, cancelled runs
- * hand off inside the same block, and failures also post one alert reply.
+ * hand off inside the same block, and failures wake subscribers in place without appending alert rows.
  */
 
 const base = { installation: { id: 42 }, repository: { name: "app", owner: { login: "acme" }, private: true, default_branch: "main" } };
@@ -59,7 +59,7 @@ test("a workflow run is named by its URL", () => {
   assert.equal(githubWorkflowRunSourceRef("Acme/App", 901), "github:run:acme/app#901");
 });
 
-test("a followed run updates its single block in place, posts one alert reply on failure, and stops following on completion", async () => {
+test("a followed run updates its single block in place, wakes subscribers on failure without appending alerts, and stops following on completion", async () => {
   const h = harness([runRoute]);
   assert.equal((await dispatchProductGitHubWebhook(runEvent("in_progress"), h.dependencies)).delivered, 1);
   assert.equal(h.commands.length, 0, "a run still going keeps its relation");
@@ -70,28 +70,26 @@ test("a followed run updates its single block in place, posts one alert reply on
   assert.equal(h.upserted[1].mode, "edited", "completion edits the same block in place");
   assert.equal(h.upserted[1].messageId, "app:github:run:901:channel-1");
   assert.equal(h.upserted[1].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "failed");
-  assert.equal(h.appended.length, 1, "failure appends one short alert reply under the run block");
-  assert.equal(h.appended[0].residual.replyToMessageId, "app:github:run:901:channel-1");
-  assert.equal(h.appended[0].body,
-    "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app failed.");
-  assert.equal(h.woken[0].sourceMessageId, h.appended[0].messageId, "failure alert wakes the waiting Agent");
+  assert.equal(h.appended.length, 0, "failure updates the run block in place without appending a separate alert card");
+  assert.equal(h.woken[0].sourceMessageId, "app:github:run:901:channel-1", "in-place failure update wakes the waiting Agent");
   assert.deepEqual(h.commands.map(({ kind, input }) => [kind, input.relationId, input.principal.id]),
     [["remove-relation", "run-relation", "user-1"]]);
 
   await dispatchProductGitHubWebhook({ ...runEvent("completed"), delivery: "d-again" }, h.dependencies);
-  assert.equal(h.appended.length, 1, "redelivered failure for the same attempt does not append a duplicate alert");
+  assert.equal(h.appended.length, 0, "redelivered failure for the same attempt does not append an alert");
+  assert.equal(h.woken.length, 1, "redelivered failure for the same attempt does not wake again");
 });
 
 test("re-running a failed run updates the same block in place and clears failure when attempt 2 passes", async () => {
   const h = harness([runRoute]);
   await dispatchProductGitHubWebhook(runEvent("completed"), h.dependencies);
-  assert.equal(h.appended.length, 1);
+  assert.equal(h.appended.length, 0);
   await dispatchProductGitHubWebhook({ ...runEvent("completed", { run_attempt: 2, conclusion: "success" }), delivery: "d-2" },
     h.dependencies);
   assert.equal(h.upserted[1].messageId, "app:github:run:901:channel-1");
   assert.equal(h.upserted[1].mode, "edited");
   assert.equal(h.upserted[1].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "passed");
-  assert.equal(h.appended.length, 1, "passing attempt 2 edits in place without appending a new row");
+  assert.equal(h.appended.length, 0, "passing attempt 2 edits in place without appending a new row");
   assert.equal(h.woken[1].sourceMessageId, "app:github:run:901:channel-1");
 });
 

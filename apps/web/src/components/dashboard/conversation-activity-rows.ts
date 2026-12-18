@@ -2,11 +2,13 @@ import {
   evalTraceAttachSlot,
 } from "@xmatrix/core-mbt";
 import {
-  channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, githubPullRequestFactOf,
+  channelActivityOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf,
+  GITHUB_PULL_REQUEST_FACT_METADATA_KEY, GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY, githubPullRequestFactOf,
   isRetiredPlanActivity, legacyConnectorEventFactIdentity, messageExternalAppSource, NORN_ASK_MESSAGE_PREFIX,
-  parseConnectorInvocation, parseConnectorReceipt, parseNornRequestCardMetadata,
+  parseConnectorInvocation, parseConnectorReceipt, parseLegacyGitHubWorkflowRunBody, parseNornRequestCardMetadata,
   type ChannelActivity, type CommandResultConnectorReceipt, type GitHubPullRequestFact,
-  type GitHubPullRequestLatestCi, type GitHubWorkflowRunFact, type GitHubWorkflowRunGroupEntry,
+  type GitHubPullRequestFactCheck, type GitHubPullRequestLatestCi, type GitHubWorkflowRunFact,
+  type GitHubWorkflowRunGroupEntry,
 } from "@xmatrix/protocol";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import {
@@ -276,6 +278,250 @@ function collectConnectorReceipts(timeline: readonly TimelineItem[]): {
 }
 
 const NORN_RUN_BLOCK_PATTERN = /^(?:`{3,}|~{3,})[ \t]*norn(?:[ \t]+\d+(?:\.\d+)*)?[ \t]+run\b/mu;
+const GITHUB_FAILURE_ALERT_PREFIX = "app:github:alert:";
+const GITHUB_PR_BLOCK_PREFIX = "app:github:pr:";
+const GITHUB_RUN_BLOCK_PREFIX = "app:github:run:";
+const GITHUB_COMMIT_BLOCK_PREFIX = "app:github:commit:";
+const ALERT_HEX_SHA_RE = /^[0-9a-f]{7,40}$/iu;
+const POSITIVE_INT_RE = /^[1-9][0-9]*$/u;
+const MORE_CHECKS_RE = /^and ([1-9][0-9]*) more$/u;
+const GITHUB_HTTPS_PREFIX = "https://github.com/";
+
+function isGitHubFailureAlert(item: TimelineItem): boolean {
+  return item.senderKind === "app"
+    && !item.recalledAt
+    && !item.isEvent
+    && Boolean(item.messageId?.startsWith(GITHUB_FAILURE_ALERT_PREFIX));
+}
+
+function splitAlertCheckItems(raw: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let brackets = 0;
+  let parens = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === "[") brackets += 1;
+    else if (ch === "]" && brackets > 0) brackets -= 1;
+    else if (ch === "(") parens += 1;
+    else if (ch === ")" && parens > 0) parens -= 1;
+    else if (ch === "," && raw[i + 1] === " " && brackets === 0 && parens === 0) {
+      const piece = raw.slice(start, i).trim();
+      if (piece) parts.push(piece);
+      i += 1;
+      start = i + 1;
+    }
+  }
+  const tail = raw.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+/** Linear-time decoder for historical `app:github:alert:ci:*` alert bodies. */
+function parseLegacyGitHubCiAlertBody(body: string): GitHubPullRequestFact | undefined {
+  const prefix = "CI failed on [";
+  const trimmed = body.trim();
+  if (!trimmed.startsWith(prefix)) return undefined;
+  const labelEnd = trimmed.indexOf("](", prefix.length);
+  if (labelEnd < 0) return undefined;
+  const label = trimmed.slice(prefix.length, labelEnd);
+  const hashIdx = label.lastIndexOf("#");
+  if (hashIdx <= 0) return undefined;
+  const repository = label.slice(0, hashIdx).trim();
+  const rawNumber = label.slice(hashIdx + 1).trim();
+  if (!repository.includes("/") || !POSITIVE_INT_RE.test(rawNumber)) return undefined;
+  const urlStart = labelEnd + 2;
+  const urlEnd = trimmed.indexOf(") at ", urlStart);
+  if (urlEnd < 0) return undefined;
+  const url = trimmed.slice(urlStart, urlEnd).trim();
+  if (!url.startsWith(GITHUB_HTTPS_PREFIX) || /\s/u.test(url)) return undefined;
+  const afterAt = trimmed.slice(urlEnd + 5);
+  const colonIdx = afterAt.indexOf(": ");
+  const shaRaw = (colonIdx >= 0 ? afterAt.slice(0, colonIdx) : afterAt.replace(/\.$/u, "")).trim();
+  if (!ALERT_HEX_SHA_RE.test(shaRaw)) return undefined;
+  const failed: GitHubPullRequestFactCheck[] = [];
+  let more = 0;
+  if (colonIdx >= 0) {
+    const detail = afterAt.slice(colonIdx + 2).replace(/\.$/u, "").trim();
+    const tokens = detail ? splitAlertCheckItems(detail) : [];
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      const token = tokens[idx]!;
+      const moreMatch = idx === tokens.length - 1 ? MORE_CHECKS_RE.exec(token) : null;
+      if (moreMatch) {
+        more = Number(moreMatch[1]);
+        continue;
+      }
+      if (token.startsWith("[") && token.endsWith(")")) {
+        const sep = token.lastIndexOf("](");
+        if (sep > 1) {
+          const name = token.slice(1, sep).trim();
+          const checkUrl = token.slice(sep + 2, -1).trim();
+          if (name && checkUrl.startsWith(GITHUB_HTTPS_PREFIX) && !/\s/u.test(checkUrl)) {
+            failed.push({ name, url: checkUrl });
+            continue;
+          }
+        }
+      }
+      failed.push({ name: token });
+    }
+  }
+  return {
+    repository,
+    number: Number(rawNumber),
+    url,
+    event: "ci_failed",
+    sha: shaRaw.toLowerCase().slice(0, 7),
+    failed,
+    more,
+  };
+}
+
+type ParsedGitHubFailureAlert =
+  | { kind: "ci"; number: number; repository?: string; fact?: GitHubPullRequestFact }
+  | { kind: "run"; runId: number; fact?: GitHubWorkflowRunFact };
+
+function parseGitHubFailureAlert(item: TimelineItem): ParsedGitHubFailureAlert | undefined {
+  const id = item.messageId;
+  if (!id?.startsWith(GITHUB_FAILURE_ALERT_PREFIX)) return undefined;
+  const rest = id.slice(GITHUB_FAILURE_ALERT_PREFIX.length);
+  if (rest.startsWith("ci:")) {
+    const parts = rest.slice(3).split(":");
+    const sha = parts[0] ?? "";
+    const rawNumber = parts[1] ?? "";
+    if (!ALERT_HEX_SHA_RE.test(sha) || !POSITIVE_INT_RE.test(rawNumber)) return undefined;
+    const fact = parseLegacyGitHubCiAlertBody(item.body);
+    let repository = fact?.repository;
+    const replyTo = item.replyToMessageId ?? item.replyTo?.messageId;
+    if (!repository && replyTo?.startsWith(GITHUB_PR_BLOCK_PREFIX)) {
+      const inner = replyTo.slice(GITHUB_PR_BLOCK_PREFIX.length);
+      const hashIdx = inner.lastIndexOf("#");
+      if (hashIdx > 0) repository = inner.slice(0, hashIdx);
+    }
+    return { kind: "ci", number: Number(rawNumber), ...(repository ? { repository } : {}), ...(fact ? { fact } : {}) };
+  }
+  if (rest.startsWith("run:")) {
+    const rawRunId = rest.slice(4).split(":")[0] ?? "";
+    if (!POSITIVE_INT_RE.test(rawRunId)) return undefined;
+    const fact = parseLegacyGitHubWorkflowRunBody(item.body);
+    return { kind: "run", runId: Number(rawRunId), ...(fact ? { fact } : {}) };
+  }
+  return undefined;
+}
+
+function workflowRunIdFromUrl(url: string): number | undefined {
+  const marker = "/actions/runs/";
+  const idx = url.indexOf(marker);
+  if (idx < 0) return undefined;
+  const rest = url.slice(idx + marker.length);
+  let end = 0;
+  while (end < rest.length && rest[end]! >= "0" && rest[end]! <= "9") end += 1;
+  if (end === 0) return undefined;
+  const value = Number(rest.slice(0, end));
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * Reconciles historical `app:github:alert:*` failure replies emitted before the
+ * Hub woke subscribers directly on in-place PR/workflow fact blocks. Alerts
+ * whose authoritative fact block is already in the timeline are absorbed so
+ * they never duplicate or override the live state; orphan alerts (outside the
+ * loaded window) collapse to one latest alert per PR/run and carry synthetic
+ * fact metadata so they fold into `PullRequestSlip`. Rows with direct replies,
+ * thread comments, or reactions are preserved untouched.
+ */
+function collectAbsorbedGitHubFailureAlerts(
+  timeline: readonly TimelineItem[],
+  anchoredIds: ReadonlySet<string>,
+): {
+  absorbedAlerts: Set<TimelineItem>;
+  orphanFacts: Map<TimelineItem, Record<string, unknown>>;
+} {
+  const factBlockIds = new Set<string>();
+  const prFactKeys = new Set<string>();
+  const runFactIds = new Set<number>();
+
+  for (const item of timeline) {
+    if (item.recalledAt || item.isEvent) continue;
+    const id = item.messageId;
+    if (id && (
+      id.startsWith(GITHUB_PR_BLOCK_PREFIX)
+      || id.startsWith(GITHUB_RUN_BLOCK_PREFIX)
+      || id.startsWith(GITHUB_COMMIT_BLOCK_PREFIX)
+    )) {
+      factBlockIds.add(id);
+    }
+    const prFact = timelineItemGitHubFact(item);
+    if (prFact && prFact.event !== "subscribed" && prFact.event !== "reviewed" && prFact.event !== "commented") {
+      if (id) factBlockIds.add(id);
+      prFactKeys.add(`${prFact.repository.toLowerCase()}#${prFact.number}`);
+    }
+    const runFact = timelineItemWorkflowRun(item);
+    if (runFact) {
+      if (id) factBlockIds.add(id);
+      if (runFact.kind === "group") {
+        for (const entry of runFact.runs) runFactIds.add(entry.runId);
+      } else {
+        const directId = workflowRunIdFromUrl(runFact.run.url);
+        if (directId !== undefined) runFactIds.add(directId);
+        if (runFact.kind !== "completed") {
+          const nextId = workflowRunIdFromUrl(runFact.replacedBy.url);
+          if (nextId !== undefined) runFactIds.add(nextId);
+        }
+      }
+    }
+    if (id?.startsWith(GITHUB_RUN_BLOCK_PREFIX)) {
+      const rawRunId = id.slice(GITHUB_RUN_BLOCK_PREFIX.length).split(":")[0] ?? "";
+      if (POSITIVE_INT_RE.test(rawRunId)) runFactIds.add(Number(rawRunId));
+    }
+  }
+
+  const absorbedAlerts = new Set<TimelineItem>();
+  const orphanFacts = new Map<TimelineItem, Record<string, unknown>>();
+  const orphanLatestByKey = new Map<string, TimelineItem>();
+
+  for (const item of timeline) {
+    if (!isGitHubFailureAlert(item)) continue;
+    if (
+      item.reactions?.length
+      || (item.threadReplyCount && item.threadReplyCount > 0)
+      || (item.messageId && anchoredIds.has(item.messageId))
+    ) {
+      continue;
+    }
+    const replyTo = item.replyToMessageId ?? item.replyTo?.messageId;
+    const parsed = parseGitHubFailureAlert(item);
+    if (
+      (replyTo && factBlockIds.has(replyTo))
+      || (parsed?.kind === "ci" && parsed.repository && prFactKeys.has(`${parsed.repository.toLowerCase()}#${parsed.number}`))
+      || (parsed?.kind === "run" && runFactIds.has(parsed.runId))
+    ) {
+      absorbedAlerts.add(item);
+      continue;
+    }
+    const orphanKey = parsed?.kind === "ci"
+      ? (parsed.repository ? `ci:${parsed.repository.toLowerCase()}#${parsed.number}` : `ci:#${parsed.number}`)
+      : parsed?.kind === "run"
+        ? `run:${parsed.runId}`
+        : replyTo
+          ? `reply:${replyTo}`
+          : undefined;
+    if (orphanKey) {
+      const previous = orphanLatestByKey.get(orphanKey);
+      if (previous) {
+        absorbedAlerts.add(previous);
+        orphanFacts.delete(previous);
+      }
+      orphanLatestByKey.set(orphanKey, item);
+    }
+    if (parsed?.kind === "ci" && parsed.fact) {
+      orphanFacts.set(item, { [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: parsed.fact });
+    } else if (parsed?.kind === "run" && parsed.fact) {
+      orphanFacts.set(item, { [GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]: parsed.fact });
+    }
+  }
+
+  return { absorbedAlerts, orphanFacts };
+}
 
 /**
  * Same-channel Norn request cards (`norn:<ref>:0`) opened by a visible `norn run`
@@ -294,7 +540,12 @@ function collectAnchoredReplyTargets(
     if (item.recalledAt || ignored?.has(item)) continue;
     if (item.parentMessageId) anchoredIds.add(item.parentMessageId);
     const replyTo = item.replyToMessageId ?? item.replyTo?.messageId;
-    if (replyTo && !item.messageId?.startsWith("norn:") && !item.messageId?.startsWith("norn-end:")) {
+    if (
+      replyTo
+      && !item.messageId?.startsWith("norn:")
+      && !item.messageId?.startsWith("norn-end:")
+      && !item.messageId?.startsWith(GITHUB_FAILURE_ALERT_PREFIX)
+    ) {
       anchoredIds.add(replyTo);
     }
   }
@@ -481,15 +732,22 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   };
   const { results: connectorResults, absorbedReceipts: drawnOnCommand, commandsWithFix } = collectConnectorReceipts(timeline);
   const { cardsBySource: ownedNornCardsBySource, absorbedCards: drawnOnProgram } = collectOwnedNornCards(timeline);
+  const anchoredIdsForAlerts = collectAnchoredReplyTargets(timeline, drawnOnCommand);
+  const { absorbedAlerts, orphanFacts } = collectAbsorbedGitHubFailureAlerts(timeline, anchoredIdsForAlerts);
+  const ignoredAnchors = absorbedAlerts.size > 0
+    ? new Set<TimelineItem>([...drawnOnCommand, ...absorbedAlerts])
+    : drawnOnCommand;
   for (const listed of agentProblemRows(timeline)) {
-    if (drawnOnCommand.has(listed) || drawnOnProgram.has(listed)) continue;
+    if (drawnOnCommand.has(listed) || drawnOnProgram.has(listed) || absorbedAlerts.has(listed)) continue;
     const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;
     const ownedCards = listed.messageId ? ownedNornCardsBySource.get(listed.messageId) : undefined;
-    const item = results || ownedCards
+    const syntheticFactMeta = orphanFacts.get(listed);
+    const item = results || ownedCards || syntheticFactMeta
       ? {
           ...listed,
           ...(results ? { connectorResults: results } : {}),
           ...(ownedCards ? { ownedNornCards: ownedCards } : {}),
+          ...(syntheticFactMeta ? { metadata: { ...listed.metadata, ...syntheticFactMeta } } : {}),
         }
       : listed;
     if (retiredActivity(item)) continue;
@@ -554,8 +812,8 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   flushConnectorCalls();
 
   if (pendingTraces.length === 0) {
-    const coalescedRows = coalesceContiguousAppFactRows(rows, timeline, drawnOnCommand);
-    return absorbEmbeddedRowsIntoProse(coalescedRows, timeline, commandsWithFix, drawnOnCommand);
+    const coalescedRows = coalesceContiguousAppFactRows(rows, timeline, ignoredAnchors);
+    return absorbEmbeddedRowsIntoProse(coalescedRows, timeline, commandsWithFix, ignoredAnchors);
   }
 
   // Pass 2: Attach buffered execution traces to their causal host block via the Z3-verified slot rule.
@@ -720,8 +978,8 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       });
     }
   }
-  const coalescedRows = coalesceContiguousAppFactRows(finalRows, timeline, drawnOnCommand);
-  return absorbEmbeddedRowsIntoProse(coalescedRows, timeline, commandsWithFix, drawnOnCommand);
+  const coalescedRows = coalesceContiguousAppFactRows(finalRows, timeline, ignoredAnchors);
+  return absorbEmbeddedRowsIntoProse(coalescedRows, timeline, commandsWithFix, ignoredAnchors);
 }
 
 function appEventFactIdentity(item: TimelineItem): { key: string; rank?: number } | undefined {
