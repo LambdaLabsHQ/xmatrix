@@ -219,6 +219,9 @@ export async function machineStopResultNoticeCommand(input: MachineStopResultNot
 }
 
 export async function publishMachineStopResultNotice(env: Env, input: MachineStopResultNotice): Promise<void> {
+  // Routine clean stop confirmations without a source command or external revocation cause
+  // are already reflected in Instance collaborator state; never append a standalone prose row.
+  if (!input.sourceMessageId && input.ok && !input.startupFailed && !input.cause) return;
   await deliverMachineNotice(env, await machineStopResultNoticeCommand(input), input, "stop-result");
 }
 

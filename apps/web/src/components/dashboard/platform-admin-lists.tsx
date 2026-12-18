@@ -76,6 +76,7 @@ function SpacesList({ token, onOpen }: { token?: string; onOpen: (spaceId: strin
 const ACTION_LABELS: Record<AdminAuditEvent["action"], string> = {
   "overview.read": "Read the overview",
   "user.read": "Opened a user",
+  "user.delete": "Deleted a user account",
   "space.read": "Opened a Space",
   "operations.read": "Read operations",
   "audit.read": "Read the audit trail",

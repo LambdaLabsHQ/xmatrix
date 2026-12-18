@@ -7,6 +7,7 @@ import {
   type ChannelMessage,
   type CommandResultTurnInterruptOutcome,
   type NornRequestResolution,
+  type QuestionnaireState,
 } from "@xmatrix/protocol";
 
 const NORN_RUN_BLOCK_FENCE = /^(?:`{3,}|~{3,})[ \t]*norn(?:[ \t][^\n]*)?$/mu;
@@ -94,7 +95,14 @@ function isSettledSystemTransitionLog(message: ChannelMessage): boolean {
   if (metadata.xmatrixTurnRetry !== undefined) {
     return true;
   }
-  if (metadata.kind === "xmatrix.questionnaire.withdrawn") {
+  if (metadata.xmatrixStallRecoveredAt !== undefined) {
+    return true;
+  }
+  if (
+    metadata.xmatrixQuestionnaireState !== undefined ||
+    metadata.kind === "xmatrix.questionnaire.withdrawn" ||
+    message.messageId.startsWith("questionnaire-withdrawn:")
+  ) {
     return true;
   }
   return false;
@@ -102,6 +110,7 @@ function isSettledSystemTransitionLog(message: ChannelMessage): boolean {
 
 export function foldCommandNotices(history: readonly ChannelMessage[]): {
   noticesBySource: Map<string, CommandNotice[]>;
+  questionnaireStatesByCard: Map<string, QuestionnaireState>;
   folded: Set<string>;
 } {
   const byId = new Map(history.map((message) => [message.messageId, message]));
@@ -115,6 +124,7 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
   }
   const interactions = new Map<string, ReturnType<typeof parseMessageInteraction>>();
   const noticesBySource = new Map<string, CommandNotice[]>();
+  const questionnaireStatesByCard = new Map<string, QuestionnaireState>();
   const folded = new Set<string>();
   for (const message of history) {
     if (message.recalledAt) continue;
@@ -123,6 +133,18 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
   }
   for (const message of history) {
     const metadata = message.metadata ?? {};
+    if (!message.recalledAt && metadata.xmatrixSystemNotice === true) {
+      const withdrawn = metadata.xmatrixQuestionnaireState as
+        | { messageId?: unknown; state?: unknown; reason?: unknown }
+        | undefined;
+      const cardId = typeof withdrawn?.messageId === "string" ? withdrawn.messageId.trim() : "";
+      if (cardId && withdrawn?.state === "cancelled" && !questionnaireStatesByCard.has(cardId)) {
+        questionnaireStatesByCard.set(cardId, {
+          state: "cancelled",
+          ...(withdrawn.reason === "interrupted" ? { reason: "interrupted" } : {}),
+        });
+      }
+    }
     if (isSettledSystemTransitionLog(message)) {
       folded.add(message.messageId);
       continue;
@@ -152,9 +174,27 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
         continue;
       }
     }
-    const sourceId = noticeSource(message);
+    const isHistoricalParameterControl =
+      !message.recalledAt &&
+      metadata.xmatrixSystemNotice === true &&
+      message.messageId.startsWith("parameter-control:");
+    const sourceId = isHistoricalParameterControl
+      ? (noticeSource(message) ?? message.replyToMessageId ?? message.replyTo?.messageId)
+      : noticeSource(message);
     const source = sourceId ? byId.get(sourceId) : undefined;
     if (!source || source.recalledAt || source.editedAt || message.recalledAt) continue;
+    if (isHistoricalParameterControl) {
+      folded.add(message.messageId);
+      const notices = noticesBySource.get(source.messageId) ?? [];
+      notices.push({
+        messageId: message.messageId,
+        body: message.body,
+        sentAt: message.sentAt,
+        code: "parameter_control",
+      });
+      noticesBySource.set(source.messageId, notices);
+      continue;
+    }
     let interaction = interactions.get(source.messageId);
     if (!interaction) interactions.set(source.messageId, interaction = parseMessageInteraction(source.body));
     const retiredKind = interaction.retiredControl;
@@ -180,7 +220,7 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
       ...(outcomes ? { controlOutcomes: outcomes } : {}), ...(stopOutcome ? { stopOutcome } : {}) });
     noticesBySource.set(source.messageId, notices);
   }
-  return { noticesBySource, folded };
+  return { noticesBySource, questionnaireStatesByCard, folded };
 }
 
 /** The result the Hub recorded on a command message, as the notices a chip reads. */

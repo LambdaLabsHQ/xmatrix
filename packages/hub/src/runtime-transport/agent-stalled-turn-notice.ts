@@ -12,6 +12,8 @@ export interface ActiveStalledTurnNotice {
   readonly lastSinceMillis: number;
   readonly lastReplyToMessageId: string;
   readonly stalledTurns: number;
+  readonly body?: string;
+  readonly appMetadata?: Record<string, unknown>;
 }
 
 export interface StalledTurnNoticePlan {

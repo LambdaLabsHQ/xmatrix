@@ -65,6 +65,8 @@ export const COMMAND_RESULT_ANNOTATION_NAMESPACE = "xmatrix.command-result";
  */
 export const NORN_END_WAKE_MESSAGE_KIND = "xmatrix.system.norn-end-wake";
 export const CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND = "xmatrix.system.connector-receipt-wake";
+/** Legacy collaborator goal sync message kind written before `xmatrix.quiet` adoption. */
+export const COLLABORATOR_INSTRUCTION_MESSAGE_KIND = "xmatrix.agent.instruction";
 
 export const AGENT_INSTRUCTION_MESSAGE_KINDS = [
   "xmatrix.switch-continuation",
@@ -77,7 +79,14 @@ export const AGENT_INSTRUCTION_MESSAGE_KINDS = [
 /** Whether a message's metadata is an Agent instruction (AGENT_INSTRUCTION_MESSAGE_KINDS). */
 export function isAgentInstruction(metadata: Record<string, unknown> | undefined): boolean {
   if (!metadata) return false;
+  if (metadata.xmatrixCollaboratorGoalSync === true) {
+    return true;
+  }
   if (metadata.xmatrixProvenance === "system_fact" && metadata.xmatrixConnectorReceiptWake !== undefined) {
+    return true;
+  }
+  if ((metadata.xmatrixSystemNotice === true || metadata.xmatrixQuiet === true) &&
+      metadata.xmatrixSettingsReady !== undefined) {
     return true;
   }
   if (metadata.xmatrixSystemNotice !== true) return false;
@@ -675,6 +684,8 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
 /** How a questionnaire card was settled, as the Hub recorded it. */
 export interface QuestionnaireState {
   state: "answered" | "cancelled";
+  /** Why a cancelled card closed, when the harness turn was interrupted. */
+  reason?: "interrupted";
   /** What the person picked or typed, per question id, when answered. */
   answers?: Record<string, string[]>;
 }
@@ -683,11 +694,12 @@ export interface QuestionnaireState {
 export function questionnaireStateOf(annotations: unknown): QuestionnaireState | undefined {
   for (const payload of hubJudgments(annotations, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE)) {
     if (payload.state !== "answered" && payload.state !== "cancelled") continue;
+    const reason = payload.state === "cancelled" && payload.reason === "interrupted" ? "interrupted" as const : undefined;
     const answers = payload.answers && typeof payload.answers === "object" && !Array.isArray(payload.answers)
       ? Object.fromEntries(Object.entries(payload.answers as Record<string, unknown>).map(([id, values]) =>
         [id, Array.isArray(values) ? values.filter((value): value is string => typeof value === "string") : []]))
       : undefined;
-    return { state: payload.state, ...(answers ? { answers } : {}) };
+    return { state: payload.state, ...(reason ? { reason } : {}), ...(answers ? { answers } : {}) };
   }
   return undefined;
 }

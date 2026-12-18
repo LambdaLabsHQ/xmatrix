@@ -927,10 +927,11 @@ export function createChannelCollaboratorReconcilePort(input: {
           messageId,
           channelId,
           body,
-          messageKind: "xmatrix.agent.instruction",
+          messageKind: "xmatrix.quiet",
           principal,
           residual: {
             appMetadata: {
+              xmatrixQuiet: true,
               xmatrixCollaboratorGoalSync: true,
               target,
               goal: goal ?? null,

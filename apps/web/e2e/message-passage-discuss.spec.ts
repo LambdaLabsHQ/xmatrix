@@ -1168,10 +1168,23 @@ test("backtick page reference chip, underscore emphasis, and cross-bullet select
 
   const popover = page.getByTestId("reduction-selection-popover");
   await expect(popover).toBeVisible();
+  const selectionSurfaceStyle = await popover.evaluate((portal) => {
+    const surface = portal.querySelector<HTMLElement>("[data-material='paper-popover']");
+    const portalStyle = getComputedStyle(portal);
+    const surfaceStyle = surface ? getComputedStyle(surface) : null;
+    return {
+      portalBg: portalStyle.backgroundColor,
+      radius: surfaceStyle?.borderTopLeftRadius ?? "",
+    };
+  });
+  expect(selectionSurfaceStyle.portalBg).toBe("rgba(0, 0, 0, 0)");
   await popover.locator("[data-action='start-reduction-request']").click();
 
   const composer = msgBody.getByTestId("reduction-request-composer");
   await expect(composer).toBeVisible();
+  const composerRadius = await composer.evaluate((el) => getComputedStyle(el).borderTopLeftRadius);
+  expect(parseFloat(selectionSurfaceStyle.radius)).toBeGreaterThan(0);
+  expect(selectionSurfaceStyle.radius).toBe(composerRadius);
   await expect(composer).toHaveAttribute("data-comment-anchor-aligned", "true");
   const [composerBox, updatedTailBox] = await Promise.all([
     composer.boundingBox(),

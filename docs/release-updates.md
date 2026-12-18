@@ -1,11 +1,25 @@
 # Release Updates
 
-## Unreleased — Surface account-switch state and actions in desktop onboarding (`BringAgentsIn`)
+## Unreleased — Probe desktop session handoff on relaunch and re-check owner-busy in `DesktopSetupSteps`
 
-`BringAgentsIn` (shown in Welcome to xMatrix, unanswered conversations, and the Agents tab) previously rendered an indefinite spinner inside the desktop app without reading `desktopBridge.getContext().sessionHandoff`, probing mismatched sessions after an app relaunch, or timing out. It now checks and probes the desktop session handoff without overwriting a busy account's credentials, surfaces `owner-busy` with the active task count plus `Switch and restart` / `Check again` actions, polls during automatic idle switches, and falls back to explicit reconnect/restart actions if connection stalls.
+When the desktop app relaunches already signed into a different account while the local daemon is running for another owner, Electron's in-memory `sessionHandoff` starts empty. `useDesktopSetupProgress` now runs one safe non-forced `saveCliSession` probe when the local daemon is running with no matching Hub machine or handoff yet so `owner-busy` (with exact active task count and `Switch and restart`) surfaces immediately or an idle daemon switches automatically. Clicking `Check again` while blocked on `owner-busy` also re-probes `saveCliSession` instead of reading a stale cached handoff, and `use-workspace-shell-actions.ts` skips `startDaemon()` on `owner-busy`/`restarting` outcomes.
 
-Verify with `node --test apps/web/src/components/dashboard/desktop-machine-handoff.test.cjs`, `pnpm --filter @xmatrix/web test`, `pnpm --filter @xmatrix/web exec tsc --noEmit`, and `pnpm --filter @xmatrix/web lint`.
+Verify with `pnpm --filter @xmatrix/web test -- src/components/dashboard/desktop-setup-progress.test.cjs`, `pnpm --filter @xmatrix/web exec tsc --noEmit`, and `pnpm --filter @xmatrix/web lint`.
 Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Eliminate standalone transition notices for settings-ready wakes, turn retries, clean stops, channel leaves, and recovered stalls
+
+Settings card completions (`answerSettingsCard`) now record in place on the settings card via `recordCommandResult` (`code: "settings_ready"`) and wake the requesting Agent Instance with a quiet instruction (`xmatrix.quiet` + `isAgentInstruction`) instead of posting a human-facing `xmatrix.system.settings-ready` prose row. Model-capacity retry polling (`reconcileAgentTurnRetries`) no longer appends unread-polluting `xmatrix.system.turn-retry` rows alongside the `xmatrix.capacity-retry` continuation wake; Agent channel-leave stops (`stopAgentRunLeavingChannel`) no longer post `@agent left the channel.` chat rows (`ProductAgentInterventionPort.publishSystemNotice` removed); unprompted routine clean stop confirmations (`publishMachineStopResultNotice`) no longer append standalone `xmatrix.system.stop-result` rows; and stalled-turn warning notices are updated in place with `xmatrixStallRecoveredAt` once the Instance resumes real progress.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `node packages/hub/test/run-suite.mjs`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Settle withdrawn harness questions and parameter controls in place and seal collaborator goal instruction leaks
+
+Withdrawing a harness questionnaire card (`withdrawQuestion`) and reporting `/config` or `/fast` runtime parameter outcomes (`reportParameterControl`) no longer append separate `xmatrix.questionnaire.withdrawn` or `xmatrix.system.parameter-control` message rows to `data.messages`. Questionnaire settlements (`settleQuestionnaireInPlace`) now broadcast `questionnaireState` directly onto the card block over `channel_message_interactions_updated`, parameter control results record in place on `sourceMessageId` via `recordCommandResult` (`code: "parameter_control"`), and `PostgresAgentInstancePort`'s generic `appendHubNotice` helper is removed. Collaborator goal sync instructions (`xmatrix.agent.instruction` / `xmatrixCollaboratorGoalSync`) are now registered in `AGENT_INSTRUCTION_MESSAGE_KINDS` and `isAgentInstruction`, and historical `xmatrixQuestionnaireState` and `parameter-control:` rows fold onto their target blocks and are excluded from catalog previews and unread counts.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `pnpm --filter @xmatrix/hub test`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
 
 ## Unreleased — Remove internal multi-profile store and `DaemonHost` machinery from `cli-rs`
 

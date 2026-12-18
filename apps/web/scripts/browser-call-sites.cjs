@@ -90,7 +90,12 @@ function analyzeCalls(sources, operations) {
           return values(returns[0].expression, depth + 1, locals);
         }
       }
-      if (["adminSpaceDetailWebRoute", "adminUserDetailWebRoute"].includes(callee)) return [protocol[callee](id)];
+      if ([
+        "adminSpaceDetailWebRoute",
+        "adminUserDetailWebRoute",
+        "adminUserDeletionWebRoute",
+        "adminUserDeleteWebRoute",
+      ].includes(callee)) return [protocol[callee](id)];
       if (callee === "hubPage") return (args[2] ? next(args[2]) : [""]).map(suffix =>
         protocol.HUB_ROUTES.space_pages(id, id + (suffix ? "/" + suffix : "")));
     }

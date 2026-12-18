@@ -7,7 +7,7 @@ import { APP_CONNECTOR_PROVIDER_MANIFESTS } from '../../protocol/src/app-connect
 import * as oauth from '../src/connectors/oauth.ts';
 import * as metering from '../src/usage-cost-metering.ts';
 import * as githubAuthorization from '../src/github-connect-authorization.ts';
-import { HUB_ROUTES } from '../../protocol/src/authority-foundation.ts';
+import { HUB_ROUTES } from '../../protocol/src/authority-routes.ts';
 import { appViewAddress } from '../../protocol/src/app-view-address.ts';
 import { stubFetchResponses } from './support/fetch-responses.mjs';
 import { gmailPollCallback } from '../src/connectors/gmail-poll-oauth.ts';

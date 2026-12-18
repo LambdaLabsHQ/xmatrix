@@ -10,7 +10,11 @@ import {
   isValidMessagePosition,
   mergeCommandResult,
   mergeCommandResults,
+  QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
+  questionnaireStateOf,
+  SYSTEM_ANNOTATION_AUTHOR,
   type CommandResult,
+  type QuestionnaireState,
 } from "@xmatrix/protocol";
 import { historyRowOutranks } from "./channel-history-warmup";
 import { dateTimeFormat, formatInstant, formatZonedDateTime } from "./time-display";
@@ -30,6 +34,7 @@ type ChannelHistoryLike = SequencedHistoryEntry & {
   movedAt?: string;
   movedBy?: unknown;
   commandResult?: CommandResult;
+  questionnaireState?: QuestionnaireState;
   recalledAt?: string | null;
   deletedAt?: string | null;
 };
@@ -306,16 +311,32 @@ export function resolveIncrementalCatchUpWatermark(input: {
   return undefined;
 }
 
-/** The held message with one command-result annotation the Hub just recorded
- * applied, or undefined when it is not held or is recalled. */
+/** The held message with one in-place interaction annotation the Hub just
+ * recorded (`commandResult` or `questionnaireState`) applied, or undefined when
+ * it is not held or is recalled. */
 export function commandResultHistoryMessage<
-  T extends ChannelHistoryLike & { recalledAt?: string; commandResult?: CommandResult },
+  T extends ChannelHistoryLike & {
+    recalledAt?: string;
+    commandResult?: CommandResult;
+    questionnaireState?: QuestionnaireState;
+  },
 >(messages: readonly T[], metadata: Record<string, unknown> | undefined): T | undefined {
   const messageId = metadata?.messageId;
   const annotationId = metadata?.annotationId;
   if (typeof messageId !== "string" || typeof annotationId !== "string" || !messageId || !annotationId) return undefined;
   const held = messages.find((message) => message.messageId === messageId);
   if (!held || held.recalledAt || held.deletedAt) return undefined;
+  if (
+    metadata?.namespace === QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE ||
+    annotationId.startsWith("questionnaire:")
+  ) {
+    const state = questionnaireStateOf([{
+      namespace: QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
+      authorUserId: SYSTEM_ANNOTATION_AUTHOR,
+      payload: metadata?.payload,
+    }]);
+    return state ? { ...held, questionnaireState: held.questionnaireState ?? state } : undefined;
+  }
   return { ...held, commandResult: mergeCommandResult(held.commandResult, annotationId, metadata?.payload) };
 }
 
