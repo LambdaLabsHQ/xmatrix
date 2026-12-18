@@ -1520,6 +1520,90 @@ for (const spaced of [false, true]) test(`typing after a summon ${spaced ? "with
   await expect(page.getByText("machine:build-idle").first()).toBeVisible();
 });
 
+for (const trailingSpace of [false, true]) test(`local human cursor tracks inline summon chip width ${trailingSpace ? "with" : "without"} trailing space through Starting -> Connecting -> Started without input`, async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const body = trailingSpace ? "@antigravity " : "@antigravity";
+  const { push, committedId, nowIso, tailWrap, tailEditor } = await typeLiveSummon(page, body);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  const chip = tailEditor.locator(".app-mention-invocation");
+  const bar = tailWrap.locator('[data-local-human-cursor-bar="true"]');
+  await expect(chip).toContainText("Starting");
+  await expect(tailEditor).toHaveAttribute("data-live-block-id", committedId);
+  await expect(bar).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+
+  const measure = () => tailWrap.evaluate((wrap) => {
+    const editorEl = wrap.querySelector<HTMLElement>("[data-live-block-editor]")!;
+    const pEl = editorEl.querySelector("p")!;
+    const chipEl = wrap.querySelector<HTMLElement>(".app-mention-invocation")!;
+    const statusEl = wrap.querySelector<HTMLElement>(".app-mention-invocation-status")!;
+    const barEl = wrap.querySelector<HTMLElement>('[data-local-human-cursor-bar="true"]')!;
+    const flagEl = wrap.querySelector<HTMLElement>('[data-local-human-cursor-flag="true"]')!;
+    const e = editorEl.getBoundingClientRect();
+    const c = chipEl.getBoundingClientRect();
+    const s = statusEl.getBoundingClientRect();
+    const b = barEl.getBoundingClientRect();
+    const f = flagEl.getBoundingClientRect();
+    return {
+      statusText: statusEl.textContent?.trim() ?? "",
+      editorLeft: Number(e.left.toFixed(2)),
+      chipLeft: Number(c.left.toFixed(2)),
+      chipRight: Number(c.right.toFixed(2)),
+      statusLeft: Number(s.left.toFixed(2)),
+      statusRight: Number(s.right.toFixed(2)),
+      barLeft: Number(b.left.toFixed(2)),
+      flagLeft: Number(f.left.toFixed(2)),
+      flagVisible: getComputedStyle(flagEl).visibility === "visible",
+      pHeight: Number(pEl.getBoundingClientRect().height.toFixed(2)),
+      pLineHeight: getComputedStyle(pEl).lineHeight,
+    };
+  });
+
+  const waitForEdgeAt = async (stageText: string) => {
+    await expect(chip).toContainText(stageText);
+    await expect.poll(async () => {
+      const m = await measure();
+      return m.barLeft >= m.chipRight - 2 && m.barLeft <= m.chipRight + 14 && m.flagVisible && m.flagLeft > m.barLeft;
+    }).toBe(true);
+    return measure();
+  };
+
+  const atStarting = await waitForEdgeAt("Starting");
+  const queryPattern = "**/api/xmatrix/channels/channel-general/agent-launches/query";
+  const startedLaunch = {
+    ...boundAntigravityLaunch("launch:cursor-track", committedId, nowIso),
+    sourceMention: "@antigravity",
+    routingDecision: { source: "jev", machine: { id: "m-idle", name: "build-idle" }, rows: [] },
+  };
+  const pushStage = async (ruleId: string, record: typeof startedLaunch, stageText: string) => {
+    await fixtureJson(page, ruleId, queryPattern, { launches: [record] });
+    await push();
+    return waitForEdgeAt(stageText);
+  };
+
+  const atConnecting = await pushStage("connecting-cursor", { ...startedLaunch, firstReplyAt: undefined, activity: codex.activity }, "Connecting");
+  expect(atConnecting.chipRight).toBeGreaterThan(atStarting.chipRight + 15);
+  expect(atConnecting.barLeft).toBeGreaterThan(atStarting.barLeft + 15);
+
+  const atStarted = await pushStage("started-cursor", startedLaunch, "Started");
+  expect(atStarted.barLeft).toBeLessThan(atConnecting.barLeft - 10);
+
+  // Continuing to type after the chip advances the cursor cleanly from the chip's right edge.
+  await page.keyboard.type(trailingSpace ? "ok" : " ok");
+  await expect.poll(async () => {
+    const m = await measure();
+    return m.barLeft > atStarted.barLeft + 6 && m.flagVisible && m.flagLeft > m.barLeft;
+  }).toBe(true);
+
+  // Moving to the start of the line places the caret before the chip, not after it.
+  await page.keyboard.press("Home");
+  await expect.poll(async () => {
+    const m = await measure();
+    return Math.abs(m.barLeft - m.chipLeft);
+  }).toBeLessThanOrEqual(3);
+});
+
 test("typing @agent in LiveBlockEditor and pressing Enter shows unified live startup/connection status in place", async ({ page }) => {
   const client = await page.context().newCDPSession(page);
   await client.send("Emulation.setUserAgentOverride", { userAgent: devices["Pixel 7"].userAgent });
