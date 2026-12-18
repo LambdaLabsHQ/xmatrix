@@ -57,6 +57,36 @@ function compileTerms(terms: readonly InteractionGrammarTerm[], names: Set<strin
   }).join("");
 }
 
+function compileLiteralPrecheck(terms: readonly InteractionGrammarTerm[]): (body: string) => boolean {
+  const checks: Array<(body: string) => boolean> = [];
+  for (const term of terms) {
+    if (term.type !== "literal") continue;
+    const values = term.values;
+    if (values.every((v) => !/\p{L}/u.test(v))) {
+      if (values.length === 1) {
+        const only = values[0]!;
+        checks.push((body) => body.includes(only));
+      } else if (values.length === 2) {
+        const [a, b] = [values[0]!, values[1]!];
+        checks.push((body) => body.includes(a) || body.includes(b));
+      } else {
+        checks.push((body) => values.some((v) => body.includes(v)));
+      }
+    } else {
+      const fastRe = new RegExp(values.map(literal).join("|"), "iu");
+      checks.push((body) => fastRe.test(body));
+    }
+  }
+  if (checks.length === 0) return () => true;
+  if (checks.length === 1) return checks[0]!;
+  return (body) => {
+    for (let i = 0; i < checks.length; i += 1) {
+      if (!checks[i]!(body)) return false;
+    }
+    return true;
+  };
+}
+
 // This cast is confined to the checked-in, validated grammar artifact. Public
 // target catalogs cannot introduce new grammar or change this table.
 const RULES = grammar.rules as InteractionGrammarRule[];
@@ -65,7 +95,8 @@ const COMPILED = new Map(RULES.map((rule) => {
   const pattern = rule.mode === "mention"
     ? new RegExp(`(?<invocation>${source})`, "giu")
     : new RegExp(`^\\s*(?<invocation>${source})\\s*$`, "iu");
-  return [rule.id, { rule, source, pattern }] as const;
+  const precheck = compileLiteralPrecheck(rule.terms);
+  return [rule.id, { rule, source, pattern, precheck }] as const;
 }));
 
 export function interactionGrammarRule(id: string): InteractionGrammarRule | undefined {
@@ -86,9 +117,9 @@ export interface InteractionGrammarMatch {
 /** Offsets always refer to the original UTF-16 body. Markdown eligibility is
  * applied by the caller using the shared operational-context parser. */
 export function matchInteractionGrammar(id: string, body: string): InteractionGrammarMatch[] {
-  if (body.length > MESSAGE_INTERACTION_LIMITS.bodyLength) return [];
+  if (!body || body.length > MESSAGE_INTERACTION_LIMITS.bodyLength) return [];
   const compiled = COMPILED.get(id);
-  if (!compiled) return [];
+  if (!compiled || !compiled.precheck(body)) return [];
   const { rule, pattern } = compiled;
   const matches: InteractionGrammarMatch[] = [];
   for (const match of rule.mode === "mention" ? body.matchAll(pattern) : [pattern.exec(body)]) {

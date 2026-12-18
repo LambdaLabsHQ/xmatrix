@@ -3,11 +3,9 @@
 import { useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledAgentLaunches } from "./channel-open-bundle-cache";
-import { sha256 } from "@noble/hashes/sha2.js";
 import { prSlipTailVisibleRowCount } from "@xmatrix/core-mbt";
 import {
   channelActivityOf,
-  lowercaseHex,
   parseAgentStopInvocation,
   writtenBlockCommands,
   type AgentInvocationQueryPage,
@@ -21,29 +19,39 @@ import { sameValue } from "../../lib/same-value";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 interface InvocationRevision {
-  readonly bodyHash: string;
+  readonly body: string;
   readonly editedAt?: string;
   readonly recalledAt?: string;
-  readonly summonsHash?: string;
 }
 
 const invocationRevisions = new WeakMap<TimelineItem, InvocationRevision>();
-const digest = (text: string) => lowercaseHex(sha256(new TextEncoder().encode(text)));
+const invocationSummonsSignatures = new WeakMap<InvocationRevision, string>();
+
+function operationalSummonsSignatureOf(revision: InvocationRevision): string {
+  const hit = invocationSummonsSignatures.get(revision);
+  if (hit !== undefined) return hit;
+  const body = revision.body;
+  if (!body || (!body.includes("@") && !body.includes("\uff20"))) {
+    invocationSummonsSignatures.set(revision, "");
+    return "";
+  }
+  // Use the same operational ranges as the editor. Include positions, order and
+  // exact spelling so moving, duplicating or editing a summon invalidates it.
+  const summons = writtenBlockCommands(body).filter((command) => command.kind === "summon");
+  const signature = summons.length > 0
+    ? JSON.stringify(summons.map(({ start, end }) => [start, body.slice(start, end)]))
+    : "";
+  invocationSummonsSignatures.set(revision, signature);
+  return signature;
+}
 
 export function invocationRevisionOf(message: TimelineItem): InvocationRevision {
   const cached = invocationRevisions.get(message);
   if (cached) return cached;
-  // Use the same operational ranges as the editor. Include positions, order and
-  // exact spelling so moving, duplicating or editing a summon invalidates it.
-  const commands = !message.recalledAt && /[@＠]/u.test(message.body) ? writtenBlockCommands(message.body) : [];
-  const summons = commands.filter(command => command.kind === "summon");
   const revision: InvocationRevision = {
-    bodyHash: digest(message.body),
+    body: message.body,
     editedAt: message.editedAt,
     recalledAt: message.recalledAt,
-    summonsHash: summons.length
-      ? digest(JSON.stringify(summons.map(({ start, end }) => [start, message.body.slice(start, end)])))
-      : undefined,
   };
   invocationRevisions.set(message, revision);
   return revision;
@@ -100,8 +108,14 @@ export function selectInvocationPlaceholderData(
   for (const [id, after] of current) {
     const before = prior.get(id);
     if (!before) continue;
-    if (sameValue(before, after)) selected.add(id);
-    else if (after.summonsHash && before.summonsHash === after.summonsHash) sameSummons.add(id);
+    if (sameValue(before, after)) {
+      selected.add(id);
+    } else if (!before.recalledAt && !after.recalledAt) {
+      const afterSummons = operationalSummonsSignatureOf(after);
+      if (afterSummons && operationalSummonsSignatureOf(before) === afterSummons) {
+        sameSummons.add(id);
+      }
+    }
   }
   const launches = previous.launches.filter((l) => selected.has(l.sourceMessageId) || sameSummons.has(l.sourceMessageId));
   if (!selected.size && !launches.length) return undefined;
@@ -293,8 +307,27 @@ export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
   attachedConnectorTraces?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
 };
 
+const rowMemberKeysCache = new WeakMap<TimelineRowIdentityLike, string[]>();
+
 /** Stable identity keys carried by one rendered row, including folded/absorbed member messages. */
 export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
+  const cached = rowMemberKeysCache.get(row);
+  if (cached) return cached;
+  if (
+    !row.folded?.length
+    && !row.autoFold?.items.length
+    && !row.connectorCalls?.length
+    && !row.attachedWorkTraces?.length
+    && !row.attachedConnectorTraces?.length
+    && !row.connectorResults?.length
+    && !row.ownedNornCards?.length
+    && !row.ownedGitHubSlips?.length
+    && !row.ownedConnectorGroups?.length
+  ) {
+    const simple = row.messageId && row.messageId !== row.id ? [row.id, row.messageId] : [row.id];
+    rowMemberKeysCache.set(row, simple);
+    return simple;
+  }
   const keys = new Set<string>();
   const add = (value: string | undefined) => {
     if (value) keys.add(value);
@@ -333,7 +366,9 @@ export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
     visitChild(group);
     for (const call of group.connectorCalls ?? []) visitChild(call);
   }
-  return Array.from(keys);
+  const resolved = Array.from(keys);
+  rowMemberKeysCache.set(row, resolved);
+  return resolved;
 }
 
 /**
@@ -571,14 +606,20 @@ export function attachmentCopyLabel(name: string, failed: boolean, copied: boole
   return `${failed ? "Could not copy" : copied ? "Copied" : "Copy"} ${name}`;
 }
 
+const EMPTY_LAUNCH_SOURCE_MESSAGES: readonly TimelineItem[] = [];
+
 export function useChannelAgentLaunches(
   channel: ChannelSnapshot | null,
   token: string | null,
   timeline: readonly TimelineItem[],
   visibleMessageIds?: readonly string[],
   viewerIdentity?: string | null,
+  fetchEnabled = true,
 ) {
-  const launchSourceMessages = useMemo(() => invocationSourceMessages(timeline, visibleMessageIds), [timeline, visibleMessageIds]);
+  const launchSourceMessages = useMemo(
+    () => (!token || !viewerIdentity || !channel?.id ? EMPTY_LAUNCH_SOURCE_MESSAGES : invocationSourceMessages(timeline, visibleMessageIds)),
+    [channel?.id, timeline, token, viewerIdentity, visibleMessageIds],
+  );
   const shownMessageIds = useMemo(() => launchSourceMessages.map((m) => m.messageId || m.id), [launchSourceMessages]);
   const shownRevisionKey = useMemo(
     () => launchSourceMessages.map(invocationRevisionOf),
@@ -599,7 +640,7 @@ export function useChannelAgentLaunches(
   const bundledLaunches = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
   return useQuery<AgentInvocationQueryPage>({
     queryKey: ["agent-launches", channel?.id, viewerIdentity, sourceMessageIds, sourceRevisionKey],
-    enabled: Boolean(token && viewerIdentity && channel?.id && shownMessageIds.length),
+    enabled: Boolean(fetchEnabled && token && viewerIdentity && channel?.id && shownMessageIds.length),
     staleTime: 30_000,
     retry: false,
     ...(bundledLaunches ? { initialData: bundledLaunches, initialDataUpdatedAt: Date.now() } : {}),
