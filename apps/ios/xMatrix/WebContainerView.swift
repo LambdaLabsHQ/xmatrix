@@ -1,3 +1,4 @@
+import AVFoundation
 import Network
 import Photos
 import SwiftUI
@@ -59,6 +60,7 @@ struct WebContainerView: UIViewRepresentable {
         /// The dock tab the page last reported showing.
         private(set) var activeTab: MobileTabView = .messages
         private var lastTabState = MobileTabState()
+        private(set) var voiceSessionState = VoiceSessionState()
         var lastHandledDeepLink: URL?
         private weak var containerView: UIView?
         private let webViewFactory: (WKWebViewConfiguration) -> WKWebView
@@ -88,6 +90,7 @@ struct WebContainerView: UIViewRepresentable {
         private var processTerminationDates: [Date] = []
         private let now: () -> Date
         private let isBackgrounded: () -> Bool
+        private let configureVoiceAudioSession: (Bool) -> Void
         private var observers: [NotificationObserverBag] = []
 
         func attach(to containerView: UIView) {
@@ -104,7 +107,8 @@ struct WebContainerView: UIViewRepresentable {
                 webView.evaluateJavaScript(script) { result, _ in answer((result as? Bool) == true) }
             },
             now: @escaping () -> Date = Date.init,
-            isBackgrounded: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }
+            isBackgrounded: @escaping () -> Bool = { UIApplication.shared.applicationState == .background },
+            configureVoiceAudioSession: ((Bool) -> Void)? = nil
         ) {
             self.webViewFactory = webViewFactory
             let resolvedRunScript: (WKWebView, String) -> Void = runScript ?? { webView, script in
@@ -126,6 +130,7 @@ struct WebContainerView: UIViewRepresentable {
             self.askScript = askScript
             self.now = now
             self.isBackgrounded = isBackgrounded
+            self.configureVoiceAudioSession = configureVoiceAudioSession ?? { Self.applyVoiceAudioSession(active: $0) }
             super.init()
             observers = [
                 NotificationCenter.default.observeOnMainActor(
@@ -152,6 +157,18 @@ struct WebContainerView: UIViewRepresentable {
                 NotificationCenter.default.observeThermalAndPowerState { [weak self] in
                     self?.publishThermalState()
                 },
+                NotificationCenter.default.observeOnMainActor(
+                    name: AVAudioSession.interruptionNotification,
+                    extract: { notification -> (UInt, UInt)? in
+                        guard let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else {
+                            return nil
+                        }
+                        let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                        return (typeRaw, optionsRaw)
+                    }
+                ) { [weak self] payload in
+                    self?.handleAudioSessionInterruption(typeRaw: payload.0, optionsRaw: payload.1)
+                },
             ]
         }
 
@@ -174,11 +191,66 @@ struct WebContainerView: UIViewRepresentable {
 
         /// Pause live streaming watches and offline retry timers immediately on
         /// backgrounding so WKWebView does not wake the cellular/Wi-Fi radio.
-        private func handleDidEnterBackground() {
+        /// While a live voice call is active, keep the audio session and mic
+        /// capture running and skip `xmatrix:native-suspend`.
+        func handleDidEnterBackground() {
             loadRetryTimer?.invalidate()
             loadRetryTimer = nil
             guard let webView else { return }
+            if voiceSessionState.active {
+                restoreVoiceMicrophoneCaptureIfNeeded(in: webView)
+                return
+            }
             runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-suspend'));")
+        }
+
+        func updateVoiceSessionState(_ nextState: VoiceSessionState) {
+            let normalized = VoiceSessionState(active: nextState.active, muted: nextState.active && nextState.muted)
+            guard normalized != voiceSessionState else { return }
+            let wasActive = voiceSessionState.active
+            voiceSessionState = normalized
+            if normalized.active != wasActive {
+                configureVoiceAudioSession(normalized.active)
+            }
+        }
+
+        private func handleAudioSessionInterruption(typeRaw: UInt, optionsRaw: UInt) {
+            guard voiceSessionState.active,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeRaw),
+                  type == .ended,
+                  AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume) else {
+                return
+            }
+            configureVoiceAudioSession(true)
+            if let webView {
+                restoreVoiceMicrophoneCaptureIfNeeded(in: webView)
+                runScript(webView, "window.dispatchEvent(new Event('xmatrix:voice-audio-resume'));")
+            }
+        }
+
+        private func restoreVoiceMicrophoneCaptureIfNeeded(in webView: WKWebView) {
+            guard voiceSessionState.active, !voiceSessionState.muted else { return }
+            if webView.microphoneCaptureState == .muted {
+                webView.setMicrophoneCaptureState(.active)
+            }
+        }
+
+        private static func applyVoiceAudioSession(active: Bool) {
+            let session = AVAudioSession.sharedInstance()
+            do {
+                if active {
+                    try session.setCategory(
+                        .playAndRecord,
+                        mode: .voiceChat,
+                        options: [.allowBluetooth, .defaultToSpeaker]
+                    )
+                    try session.setActive(true)
+                } else {
+                    try session.setActive(false, options: .notifyOthersOnDeactivation)
+                }
+            } catch {
+                // Best-effort: never fail the call if iOS refuses a session transition.
+            }
         }
 
         private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
@@ -202,6 +274,7 @@ struct WebContainerView: UIViewRepresentable {
         /// Handles iOS reclaiming WKWebView's WebContent process without wasting
         /// battery reloading in the background or looping on persistent crashes.
         fileprivate func handleWebContentProcessTerminated(_ webView: WKWebView) {
+            updateVoiceSessionState(VoiceSessionState())
             webView.isOpaque = false
             if isBackgrounded() {
                 pendingReloadOnForeground = true
@@ -322,6 +395,9 @@ struct WebContainerView: UIViewRepresentable {
             bridge.webView = webView
             bridge.onMobileTabStateChanged = { [weak self] state in
                 self?.update(state)
+            }
+            bridge.onVoiceSessionStateChanged = { [weak self] state in
+                self?.updateVoiceSessionState(state)
             }
             bridge.onOpenURL = { [weak self] url in
                 self?.openDeepLink(url)
@@ -732,6 +808,7 @@ struct WebContainerView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            owner?.updateVoiceSessionState(VoiceSessionState())
             owner?.syncDockVisibility(for: webView.url)
         }
 

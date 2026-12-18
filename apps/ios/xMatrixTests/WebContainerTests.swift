@@ -1277,4 +1277,49 @@ final class WebContainerTests: XCTestCase {
         XCTAssertEqual(localResult.0, expectedLocal.rawValue)
         XCTAssertTrue(localResult.1)
     }
+
+    func testVoiceSessionStateConfiguresAudioSessionSkipsSuspendAndResetsOnTermination() throws {
+        XCTAssertTrue(NativeBridge.injectionScript.contains("setVoiceSessionState: (state) => post(\"setVoiceSessionState\", state)"))
+
+        var bridgeStates: [VoiceSessionState] = []
+        let bridge = NativeBridge()
+        bridge.onVoiceSessionStateChanged = { bridgeStates.append($0) }
+        bridge.updateVoiceSessionState(from: ["active": true, "muted": false])
+        bridge.updateVoiceSessionState(from: ["active": false, "muted": true])
+        XCTAssertEqual(bridgeStates, [
+            VoiceSessionState(active: true, muted: false),
+            VoiceSessionState(active: false, muted: false),
+        ])
+
+        var ran: [String] = []
+        var audioTransitions: [Bool] = []
+        let coordinator = WebContainerView.Coordinator(
+            webViewFactory: { RecordingWebView(frame: .zero, configuration: $0) },
+            runScript: { _, script in ran.append(script) },
+            isBackgrounded: { true },
+            configureVoiceAudioSession: { audioTransitions.append($0) }
+        )
+        let container = UIView()
+        coordinator.attach(to: container)
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+
+        // Idle backgrounding still dispatches xmatrix:native-suspend.
+        coordinator.handleDidEnterBackground()
+        XCTAssertEqual(ran, ["window.dispatchEvent(new Event('xmatrix:native-suspend'));"])
+        ran.removeAll()
+
+        // Active voice call configures audio session once across mute flips and suppresses suspend.
+        coordinator.updateVoiceSessionState(VoiceSessionState(active: true, muted: false))
+        coordinator.updateVoiceSessionState(VoiceSessionState(active: true, muted: true))
+        XCTAssertEqual(audioTransitions, [true])
+
+        coordinator.handleDidEnterBackground()
+        XCTAssertTrue(ran.isEmpty)
+
+        // WebContent process termination resets the voice session and deactivates audio.
+        let webView = try XCTUnwrap(coordinator.webView)
+        webView.navigationDelegate?.webViewWebContentProcessDidTerminate?(webView)
+        XCTAssertEqual(coordinator.voiceSessionState, VoiceSessionState(active: false, muted: false))
+        XCTAssertEqual(audioTransitions, [true, false])
+    }
 }
