@@ -89,7 +89,7 @@ function hasExpectedStaticAssetMime(pathname: string, contentType: string | null
 export async function probeVersionedResourceAsset(
   script: string,
   currentBuildId: string,
-  fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> = xmatrixRawResponse,
+  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
 ): Promise<ResourceAssetCheckResult> {
   let pathname = "";
   try {
@@ -97,15 +97,26 @@ export async function probeVersionedResourceAsset(
   } catch {
     return { status: "network_error" };
   }
+  if (!isVersionedStaticAsset(pathname)) {
+    return { status: "network_error" };
+  }
+  const assetUrl = script;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LIVE_BUILD_CHECK_TIMEOUT_MS);
   try {
-    const response = await fetchImpl(script, {
-      method: "HEAD",
-      cache: "no-store",
-      credentials: "same-origin",
-      signal: controller.signal,
-    });
+    const response = fetchImpl
+      ? await fetchImpl(assetUrl, {
+        method: "HEAD",
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      })
+      : await xmatrixRawResponse(assetUrl, {
+        method: "HEAD",
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
     const responseBuildId = response.headers.get("x-xmatrix-build-id")?.trim() ?? "";
     if (response.status === 404 && currentBuildId && responseBuildId && responseBuildId !== currentBuildId) {
       return { status: "stale" };

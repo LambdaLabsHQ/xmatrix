@@ -719,74 +719,58 @@ test("ResourceLoadError suppresses stale-build /assets/ 404s, pagehide aborts, a
 
 test("probeVersionedResourceAsset classifies HEAD 200, bad MIME, split-version 404, same-build 404, 5xx, and network errors (XMATRIX-WEB-1R)", async () => {
   const seen = [];
-  const makeFetch = (impl) => async (url, init) => {
-    seen.push({ url, init });
-    return impl(url, init);
-  };
-
-  assert.deepEqual(
-    await probeVersionedResourceAsset(
+  const cases = [
+    [
       "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
-      "build-21",
-      makeFetch(() => new Response(null, { status: 200, headers: { "content-type": "text/javascript; charset=utf-8" } })),
-    ),
-    { status: "ok" },
-  );
+      () => new Response(null, { status: 200, headers: { "content-type": "text/javascript; charset=utf-8" } }),
+      { status: "ok" },
+    ],
+    [
+      "https://beta.xmatrix.page/assets/styles-abc12345.css",
+      () => new Response(null, { status: 200, headers: { "content-type": "text/css" } }),
+      { status: "ok" },
+    ],
+    [
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      () => new Response(null, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
+      { status: "bad_mime", httpStatus: 200 },
+    ],
+    [
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      () => new Response(null, { status: 404, headers: { "x-xmatrix-build-id": "build-22" } }),
+      { status: "stale" },
+    ],
+    [
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      () => new Response(null, { status: 404, headers: { "x-xmatrix-build-id": "build-21" } }),
+      { status: "http_error", httpStatus: 404 },
+    ],
+    [
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      () => new Response(null, { status: 503 }),
+      { status: "http_error", httpStatus: 503 },
+    ],
+    [
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      () => { throw new TypeError("Load failed"); },
+      { status: "network_error" },
+    ],
+    [
+      "https://beta.xmatrix.page/api/web-build",
+      () => { throw new Error("should not fetch non-static path"); },
+      { status: "network_error" },
+    ],
+  ];
+
+  for (const [url, respond, expected] of cases) {
+    const actual = await probeVersionedResourceAsset(url, "build-21", async (targetUrl, init) => {
+      seen.push({ url: targetUrl, init });
+      return respond();
+    });
+    assert.deepEqual(actual, expected, url);
+  }
+  assert.equal(seen.length, 7);
   assert.equal(seen[0].init.method, "HEAD");
   assert.equal(seen[0].init.cache, "no-store");
   assert.equal(seen[0].init.credentials, "same-origin");
-
-  assert.deepEqual(
-    await probeVersionedResourceAsset(
-      "https://beta.xmatrix.page/assets/styles-abc12345.css",
-      "build-21",
-      makeFetch(() => new Response(null, { status: 200, headers: { "content-type": "text/css" } })),
-    ),
-    { status: "ok" },
-  );
-
-  assert.deepEqual(
-    await probeVersionedResourceAsset(
-      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
-      "build-21",
-      makeFetch(() => new Response(null, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })),
-    ),
-    { status: "bad_mime", httpStatus: 200 },
-  );
-
-  assert.deepEqual(
-    await probeVersionedResourceAsset(
-      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
-      "build-21",
-      makeFetch(() => new Response(null, { status: 404, headers: { "x-xmatrix-build-id": "build-22" } })),
-    ),
-    { status: "stale" },
-  );
-
-  assert.deepEqual(
-    await probeVersionedResourceAsset(
-      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
-      "build-21",
-      makeFetch(() => new Response(null, { status: 404, headers: { "x-xmatrix-build-id": "build-21" } })),
-    ),
-    { status: "http_error", httpStatus: 404 },
-  );
-
-  assert.deepEqual(
-    await probeVersionedResourceAsset(
-      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
-      "build-21",
-      makeFetch(() => new Response(null, { status: 503 })),
-    ),
-    { status: "http_error", httpStatus: 503 },
-  );
-
-  assert.deepEqual(
-    await probeVersionedResourceAsset(
-      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
-      "build-21",
-      makeFetch(() => { throw new TypeError("Load failed"); }),
-    ),
-    { status: "network_error" },
-  );
 });
