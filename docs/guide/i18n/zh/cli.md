@@ -153,6 +153,5 @@ xmatrix diagnose run:<run-id>                           # 诊断单次运行
 | 变量 | 含义 |
 | --- | --- |
 | `XMATRIX_HUB_URL` | Hub 服务地址，适用于自托管部署，默认 `https://xmatrix-hub.xmatrix.sh`。 |
-| `XMATRIX_PROFILE` | 指定本地连接配置档案，方便切换多个账号 |
 | `XMATRIX_CONFIG_DIR` | 会话与配置文件存放目录，默认 `~/.config/xmatrix`。 |
 | `XMATRIX_TOKEN` | 直接提供会话令牌，替代本地保存的登录态 |

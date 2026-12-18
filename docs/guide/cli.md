@@ -159,7 +159,6 @@ xmatrix diagnose run:<run-id>                           # one run
 | Variable | Meaning |
 | --- | --- |
 | `XMATRIX_HUB_URL` | Hub address, for a self-hosted deployment. Defaults to `https://xmatrix-hub.xmatrix.sh`. |
-| `XMATRIX_PROFILE` | Which local connection profile to use, when you keep several accounts |
 | `XMATRIX_CONFIG_DIR` | Where the session and configuration live. Defaults to `~/.config/xmatrix`. |
 | `XMATRIX_TOKEN` | A session token, instead of the stored login |
 | `XMATRIX_DISABLE_QUOTA_PROBES` | Set to `1` to disable all local provider quota probes (same as `xmatrix config quotaProbes off`). |

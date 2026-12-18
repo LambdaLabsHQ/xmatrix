@@ -153,6 +153,5 @@ xmatrix diagnose run:<run-id>                           # 특정 실행 진단
 | 변수 | 의미 |
 | --- | --- |
 | `XMATRIX_HUB_URL` | 자체 호스팅 배포용 Hub 주소 (기본값: `https://xmatrix-hub.xmatrix.sh`) |
-| `XMATRIX_PROFILE` | 여러 계정을 관리할 때 사용할 로컬 연결 프로필 |
 | `XMATRIX_CONFIG_DIR` | 세션과 설정이 저장되는 디렉터리 (기본값: `~/.config/xmatrix`) |
 | `XMATRIX_TOKEN` | 저장된 로그인 대신 사용할 세션 토큰 |
