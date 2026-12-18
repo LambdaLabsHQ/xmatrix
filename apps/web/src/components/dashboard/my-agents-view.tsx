@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Loader2,
@@ -23,6 +23,7 @@ import { SkeletonBar } from "./content-skeleton";
 import type { MachineSummary } from "./workspace-shell-helpers";
 import { actionClass } from "@/components/ui/action-tone";
 import { Button } from "@/components/ui/button";
+import { GlassSelect } from "@/components/ui/glass-select";
 import { noticeClass } from "@/components/ui/status-tone";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/lib/auth-context";
@@ -73,7 +74,7 @@ const WORKING_MODE_HINT: Record<AgentWorkingMode, string> = {
 };
 
 const INPUT_CLASS =
-  "h-9 w-full border border-border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-60";
+  "h-9 w-full border border-border bg-background px-3 text-sm font-normal outline-none focus:ring-2 focus:ring-ring disabled:opacity-60";
 
 /**
  * An agent's page. One location (an agent on one machine) reads what the
@@ -418,6 +419,11 @@ function RegistrationSettingsForm({
   busy: boolean;
   onSave: (change: RegistrationSettingsValues) => Promise<boolean>;
 }) {
+  const fieldId = useId();
+  const nameId = `${fieldId}-name`;
+  const modelId = `${fieldId}-model`;
+  const workingModeId = `${fieldId}-working-mode`;
+  const instructionsId = `${fieldId}-instructions`;
   const [draft, setDraft] = useState<RegistrationSettingsValues | null>(null);
   const value = draft ?? server;
   const update = (patch: Partial<RegistrationSettingsValues>) =>
@@ -439,51 +445,64 @@ function RegistrationSettingsForm({
         })();
       }}
     >
-      <label className="grid gap-1.5 text-[13px] font-semibold">
-        Name
+      <div className="grid gap-1.5">
+        <label htmlFor={nameId} className="text-[13px] font-semibold">
+          Name
+        </label>
         <input
+          id={nameId}
           value={value.displayName}
           maxLength={80}
           disabled={busy}
           onChange={(event) => update({ displayName: event.target.value })}
           className={INPUT_CLASS}
         />
-      </label>
-      <label className="grid gap-1.5 text-[13px] font-semibold">
-        Default model
+      </div>
+      <div className="grid gap-1.5">
+        <label htmlFor={modelId} className="text-[13px] font-semibold">
+          Default model
+        </label>
         <DefaultModelSelect
+          id={modelId}
           value={value.model}
           choices={modelChoices}
           disabled={busy}
           onChange={(model) => update({ model })}
-          className={INPUT_CLASS}
-          inputClassName={`${INPUT_CLASS} font-normal`}
+          className="font-normal"
+          inputClassName={INPUT_CLASS}
         />
-      </label>
-      <label className="grid gap-1.5 text-[13px] font-semibold">
-        Working mode
-        <select
+      </div>
+      <div className="grid gap-1.5">
+        <label htmlFor={workingModeId} className="text-[13px] font-semibold">
+          Working mode
+        </label>
+        <GlassSelect
+          id={workingModeId}
           value={value.workingMode}
           disabled={busy}
           title={WORKING_MODE_HINT[value.workingMode]}
-          onChange={(event) => update({ workingMode: event.target.value as AgentWorkingMode })}
-          className={INPUT_CLASS}
-        >
-          <option value="autonomous">Autonomous</option>
-          <option value="cautious">Cautious</option>
-        </select>
-      </label>
-      <label className="grid gap-1.5 text-[13px] font-semibold sm:col-span-3">
-        Instructions
+          onChange={(workingMode) => update({ workingMode: workingMode as AgentWorkingMode })}
+          className="font-normal"
+          options={[
+            { value: "autonomous", label: "Autonomous", title: WORKING_MODE_HINT.autonomous },
+            { value: "cautious", label: "Cautious", title: WORKING_MODE_HINT.cautious },
+          ]}
+        />
+      </div>
+      <div className="grid gap-1.5 sm:col-span-3">
+        <label htmlFor={instructionsId} className="text-[13px] font-semibold">
+          Instructions
+        </label>
         <textarea
+          id={instructionsId}
           value={value.instructions}
           disabled={busy}
           rows={4}
           placeholder="What this Agent should always do, in this Space"
           onChange={(event) => update({ instructions: event.target.value })}
-          className={`${INPUT_CLASS} h-auto py-2 normal-case tracking-normal font-normal`}
+          className={`${INPUT_CLASS} h-auto py-2 normal-case tracking-normal`}
         />
-      </label>
+      </div>
       <div className="flex flex-wrap items-center gap-2 sm:col-span-3">
         <p className="min-w-0 flex-1 text-xs text-muted-foreground">
           {WORKING_MODE_HINT[value.workingMode]}
