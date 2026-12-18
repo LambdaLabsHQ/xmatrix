@@ -1,3 +1,4 @@
+import { agentPresetById, harnessTooOld } from "@xmatrix/protocol";
 import { ONBOARDING_COPY, type OnboardingCopy } from "@/lib/onboarding-copy";
 import type {
   DesktopAgentPresetDiscovery,
@@ -50,6 +51,25 @@ export type SpaceAgentSetupCandidate = {
   knownWorkspaceCount: number;
 };
 
+/** Only surface actual checks. A missing executable and an older bridge
+ * without a result give us no evidence of a timeout or launch error. */
+function localScanNotices(discoveries: DesktopAgentPresetDiscovery[]) {
+  return discoveries.flatMap(({ presetId, displayName, runtime, runtimeAvailable, runtimeProbes: attempts }) => {
+    if (!attempts?.length) return [];
+    const passed = attempts.find(p => p.status === "ok");
+    const tooOld = harnessTooOld(agentPresetById(presetId)?.management, passed?.version);
+    if (runtimeAvailable && !tooOld && attempts.length === 1) return [];
+    // Desktop tries each distinct file before retrying the first timeout once.
+    const multiple = attempts.some(p => p.path !== attempts[0]!.path);
+    const timedOut = attempts.find(p => p.status === "timeout");
+    const last = attempts.at(-1);
+    const retried = attempts.slice(0, -1).some(p => p.status === "timeout" && p.path === last?.path);
+    return [{ presetId, displayName, runtime, runtimeAvailable, attempts, tooOld, multiple, retried, timedOut }];
+  });
+}
+
+export type LocalScanNotice = ReturnType<typeof localScanNotices>[number];
+
 export type SpaceAgentSetupState =
   /* An agent already exists in this Space, whether the Space has one is not
      known yet, or there is nothing to guide. */
@@ -64,9 +84,10 @@ export type SpaceAgentSetupState =
   /* Nothing runnable found locally: install a runtime, or point at another
      machine. */
   | { kind: "no-runtime" }
+  | { kind: "checks-failed"; notices: LocalScanNotice[] }
   /* Runtimes found, but the daemon that would launch them is not up. */
-  | { kind: "daemon-stopped"; candidates: SpaceAgentSetupCandidate[] }
-  | { kind: "ready-to-bind"; candidates: SpaceAgentSetupCandidate[] };
+  | { kind: "daemon-stopped"; candidates: SpaceAgentSetupCandidate[]; notices: LocalScanNotice[] }
+  | { kind: "ready-to-bind"; candidates: SpaceAgentSetupCandidate[]; notices: LocalScanNotice[] };
 
 export function spaceAgentSetupCandidates(
   discoveries: DesktopAgentPresetDiscovery[]
@@ -116,11 +137,12 @@ export function spaceAgentSetupState(
   if (input.loadingDiscoveries && candidates.length === 0) {
     return { kind: "discovering" };
   }
-  if (candidates.length === 0) return { kind: "no-runtime" };
+  const notices = localScanNotices(input.discoveries);
+  if (candidates.length === 0) return notices.length ? { kind: "checks-failed", notices } : { kind: "no-runtime" };
   if (input.daemonStatus?.state !== "running") {
-    return { kind: "daemon-stopped", candidates };
+    return { kind: "daemon-stopped", candidates, notices };
   }
-  return { kind: "ready-to-bind", candidates };
+  return { kind: "ready-to-bind", candidates, notices };
 }
 
 /* What a background-service failure means for the person (onboarding-copy.ts). */
