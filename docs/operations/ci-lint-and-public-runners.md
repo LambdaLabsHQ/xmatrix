@@ -195,10 +195,14 @@ incrementally warms `beta`'s `node-tests` (`turbo-Linux-node`,
 `@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
 jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
 `turbo-Linux-web-check`, and `turbo-Linux-web-unit`, `web-check-cache-Linux-*`
-for parallel incremental TypeScript checking (recording in-memory `.d.ts`
-signatures in `tsconfig.tsbuildinfo` via `emitDeclarationOnly` with exact
-`tsc --noEmit` diagnostics parity), `eslint --cache --cache-strategy content`,
-and fail-closed `ifc-pass.json` via `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
+for parallel incremental TypeScript checking (persisting fail-closed `.d.ts`
+ABI hashes and resolved declaration dependencies in `tsconfig.tsbuildinfo` via
+in-memory `emitDeclarationOnly` with exact `tsc --noEmit` diagnostics parity,
+avoiding TypeScript 5.9's `isolatedModules` transitive cascade when direct
+importers' declarations do not change or reference the edited module),
+`eslint --cache --cache-strategy content`, and fail-closed watched-file
+`ifc-pass.json` (plus export-gated closed-port reachability) via
+`apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
 for pure Web unit tests), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
 and `rust-clippy` (`kache-Linux-rust-cli-v3-*`) caches on `push: beta` only
