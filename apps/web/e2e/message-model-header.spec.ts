@@ -271,6 +271,65 @@ test("details rail shows live instance header labels instead of message snapshot
   await expect(liveStatus).not.toContainText("fix/history-snapshot");
 });
 
+test("details rail usage meter hover tooltip keeps long near-limit copy unclipped", async ({ page }) => {
+  await openGeneralChannel(page, {
+    ...messageChannel(),
+    memberPresence: {
+      "agent:antigravity": {
+        registration: { ...FIXTURE_AGENT_REGISTRATION, harness: "agy" },
+        kind: "agent",
+        status: "idle",
+        label: "Antigravity",
+        instances: [{
+          id: "instance-agy-near-limit",
+          channelInstanceId: "1",
+          label: "antigravity:1",
+          connectedAt: E2E_NOW,
+          lastSeenAt: E2E_NOW,
+          status: "idle",
+          model: "gemini-4-neon",
+          models: [{ id: "gemini-4-neon", label: "Gemini Neon", quotaScopes: ["Gemini"] }],
+          usage: {
+            quotaUsages: [{ scope: "Gemini", window: "1w", percent: 92, resetAt: "4102444800" }],
+            quotaSource: "provider_api",
+          },
+        }],
+      },
+    },
+  }, []);
+
+  const rail = await openChannelDetails(page);
+  await rail.locator('[data-rail-agent-details-trigger="instance-agy-near-limit"]').click();
+  const usageMeter = page.locator(".app-details [data-live-agent-header-chips] [data-usage-meter-chip]", {
+    hasText: "Gemini · 1w",
+  });
+  await expect(usageMeter).toContainText("92%");
+
+  const usageTip = page.locator("[data-usage-meter-tip]");
+  await usageMeter.hover();
+  await expect(usageTip).toBeVisible();
+  await expect(usageTip).toContainText(/^Usage near limit: Gemini - 1w - 92% - resets at .*2100/);
+
+  const tipMetrics = await usageTip.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      clientWidth: el.clientWidth,
+      scrollWidth: el.scrollWidth,
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  expect(tipMetrics.scrollWidth).toBeLessThanOrEqual(tipMetrics.clientWidth);
+  expect(tipMetrics.left).toBeGreaterThanOrEqual(0);
+  expect(tipMetrics.right).toBeLessThanOrEqual(tipMetrics.viewportWidth);
+  expect(tipMetrics.top).toBeGreaterThanOrEqual(0);
+  expect(tipMetrics.bottom).toBeLessThanOrEqual(tipMetrics.viewportHeight);
+});
+
 function prepaidAgentChannel(usage: Record<string, unknown>) {
   return {
     ...messageChannel(),

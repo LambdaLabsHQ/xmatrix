@@ -1082,9 +1082,16 @@ export function MeterTag({
   useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!tip || !tipAnchor) return;
-    const maxLeft = window.innerWidth - tip.offsetWidth - 8;
-    tip.style.left = `${Math.max(8, Math.min(tipAnchor.left, maxLeft))}px`;
-  }, [tipAnchor]);
+    const margin = 8;
+    const gap = 4;
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    const maxLeft = window.innerWidth - tip.offsetWidth - margin;
+    tip.style.left = `${Math.max(margin, Math.min(tipAnchor.left, maxLeft))}px`;
+    const below = tipAnchor.bottom + gap;
+    const above = tipAnchor.top - gap - tip.offsetHeight;
+    tip.style.top = `${below + tip.offsetHeight > window.innerHeight - margin && above >= margin ? above : below}px`;
+  }, [tipAnchor, title]);
 
   // `inline-flex` in both sizes, like every `Tag`: the final glass override in
   // globals.css skips `.inline-flex`, so a `flex` meter took a different fill
@@ -1128,8 +1135,7 @@ export function MeterTag({
               ref={tipRef}
               role="tooltip"
               data-usage-meter-tip
-              className="xmatrix-app app-hint-tooltip pointer-events-none fixed z-50 max-w-72 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium leading-4"
-              style={{ left: tipAnchor.left, top: tipAnchor.bottom + 4 }}
+              className="xmatrix-app app-hint-tooltip pointer-events-none fixed top-0 left-0 z-[var(--z-popover)] w-max max-w-[min(28rem,calc(100vw-1rem))] whitespace-normal [overflow-wrap:anywhere] rounded-md px-2 py-1 text-[11px] font-medium leading-4"
             >
               {title}
             </span>,
