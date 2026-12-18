@@ -393,19 +393,10 @@ fn harness_own_words(detail: &str) -> Option<String> {
     (!bounded.is_empty()).then_some(bounded)
 }
 
-/// Start every installed ACP harness that has no status command up to an open
-/// session and keep whether it could take work. Serial, like the probes.
-/// True when an answer changed, so the inventory is worth reporting again.
-pub(crate) async fn refresh_readiness() -> bool {
-    let mut changed = false;
-    for preset in agent_presets() {
-        changed |= refresh_readiness_of(preset).await;
-    }
-    changed
-}
-
-/// The same for one preset: a harness with a status command is asked by that
-/// command when probed, so only a status-less ACP harness is started here.
+/// On-demand readiness check for a single status-less ACP harness (triggered by
+/// explicit `HarnessAction::Check` or `HarnessAction::Logout`). Harnesses with
+/// a vendor status command are checked by that command during normal probing;
+/// background inventory reports never spawn ACP servers eagerly.
 /// True when its answer changed.
 pub(crate) async fn refresh_readiness_of(preset: &AgentPreset) -> bool {
     let has_status = preset
@@ -809,6 +800,11 @@ const INVENTORY_REPROBE: std::time::Duration = std::time::Duration::from_secs(6 
 /// reports follow the events that change them (releases, updates, actions),
 /// plus a periodic re-probe for changes made outside xMatrix.
 /// Hub tells a daemon whose inventory lacks a preset's latest version.
+///
+/// Background inventory reports stay lightweight (binary resolution, `--version`,
+/// and vendor non-interactive status commands only) and never eagerly spawn
+/// status-less ACP servers; those are probed on demand via `HarnessAction::Check`
+/// or real launches.
 pub(crate) fn spawn_inventory_report(
     relay: Arc<MachineDaemonConnectionClient>,
 ) -> InventoryReportTask {
@@ -818,11 +814,6 @@ pub(crate) fn spawn_inventory_report(
         loop {
             every.tick().await;
             report_inventory(&relay).await;
-            // Starting each ACP harness takes seconds, so what it says follows
-            // the first report rather than holding it back.
-            if refresh_readiness().await {
-                report_inventory(&relay).await;
-            }
         }
     }))
 }
