@@ -3,7 +3,11 @@ const test = require("node:test");
 
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { createBrowserErrorReporting, isSignedInAppRoute } = require("./browser-error-reporting.ts");
+const {
+  createBrowserErrorReporting,
+  isSignedInAppRoute,
+  probeVersionedResourceAsset,
+} = require("./browser-error-reporting.ts");
 
 const SENTINEL = "SENTINEL private channel message text";
 
@@ -596,13 +600,15 @@ test("ResourceLoadError suppresses stale-build /assets/ 404s, pagehide aborts, a
     assert.equal(keptOther.extra.script, "https://beta.xmatrix.page/unversioned.js");
   }
 
-  // 2. Live build keeps /assets/ resource errors with buildCheck=current; HTTP 5xx attaches buildCheckStatus; network drop drops.
+  // 2. Live build probes versioned /assets/ directly: genuine 404/5xx/bad_mime keep with assetCheck facts; HTTP 5xx on web-build attaches buildCheckStatus; network drop drops.
   {
     let clock = 200_000;
     let nextResult = { status: "current" };
+    let nextAssetResult = { status: "http_error", httpStatus: 404 };
     const { target, sentry } = await setup({
       buildId: () => "live-build-id",
       checkLiveBuild: async () => nextResult,
+      probeResourceAsset: async () => nextAssetResult,
       now: () => clock,
     });
 
@@ -613,6 +619,8 @@ test("ResourceLoadError suppresses stale-build /assets/ 404s, pagehide aborts, a
     );
     assert.ok(keptCurrent);
     assert.equal(keptCurrent.extra.buildCheck, "current");
+    assert.equal(keptCurrent.extra.assetCheck, "http_error");
+    assert.equal(keptCurrent.extra.assetCheckStatus, 404);
     assert.equal(keptCurrent.extra.script, "https://beta.xmatrix.page/assets/chunks/live-1.js");
 
     clock += 15_000;
@@ -644,4 +652,141 @@ test("ResourceLoadError suppresses stale-build /assets/ 404s, pagehide aborts, a
     target.emit("error", { target: { tagName: "SCRIPT", src: "https://beta.xmatrix.page/assets/chunks/after-pageshow.js" } }, true);
     assert.equal(sentry.state.captured.length, 4, "pageshow restores resource error capture");
   }
+
+  // 3. Asset probe suppresses transient transport/preload aborts (HEAD 200 JS/CSS) and split-version rollout 404s, while keeping bad_mime defects (XMATRIX-WEB-1R).
+  {
+    let clock = 500_000;
+    let buildCalls = 0;
+    let probeCalls = 0;
+    let nextAssetResult = { status: "ok" };
+    const { target, sentry } = await setup({
+      buildId: () => "beta-21-sha",
+      checkLiveBuild: async () => {
+        buildCalls += 1;
+        return { status: "current" };
+      },
+      probeResourceAsset: async () => {
+        probeCalls += 1;
+        return nextAssetResult;
+      },
+      now: () => clock,
+    });
+
+    // Transient drop (e.g. iOS resume / canceled modulepreload): asset is live (200 JS) -> dropped.
+    target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js" } }, true);
+    const droppedTransient = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[0]),
+      { originalException: sentry.state.captured[0].error },
+    );
+    assert.equal(droppedTransient, null);
+    assert.equal(probeCalls, 1);
+
+    // Bad MIME (e.g. SPA HTML fallback for JS chunk) -> kept with assetCheck=bad_mime.
+    nextAssetResult = { status: "bad_mime", httpStatus: 200 };
+    target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/assets/broken-mime-1234.js" } }, true);
+    const keptBadMime = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[1]),
+      { originalException: sentry.state.captured[1].error },
+    );
+    assert.ok(keptBadMime);
+    assert.equal(keptBadMime.extra.buildCheck, "current");
+    assert.equal(keptBadMime.extra.assetCheck, "bad_mime");
+    assert.equal(keptBadMime.extra.assetCheckStatus, 200);
+
+    // Split-version rollout: /api/web-build hit old isolate (current), but HEAD on asset hit new isolate (404 + new build header -> stale).
+    // Stale confirmation is memoized so subsequent versioned asset errors drop without re-probing.
+    clock += 15_000;
+    nextAssetResult = { status: "stale" };
+    target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/assets/split-old-1.js" } }, true);
+    const droppedSplit = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[2]),
+      { originalException: sentry.state.captured[2].error },
+    );
+    assert.equal(droppedSplit, null);
+
+    const buildCallsBeforeMemo = buildCalls;
+    const probeCallsBeforeMemo = probeCalls;
+    target.emit("error", { target: { tagName: "LINK", href: "https://beta.xmatrix.page/assets/split-old-2.js" } }, true);
+    const droppedMemoized = await sentry.state.initOptions.beforeSend(
+      buildEvent(sentry.state.captured[3]),
+      { originalException: sentry.state.captured[3].error },
+    );
+    assert.equal(droppedMemoized, null);
+    assert.equal(buildCalls, buildCallsBeforeMemo, "atomic stale proof from asset probe memoizes stale build");
+    assert.equal(probeCalls, probeCallsBeforeMemo, "subsequent versioned asset errors drop before re-probing");
+  }
+});
+
+test("probeVersionedResourceAsset classifies HEAD 200, bad MIME, split-version 404, same-build 404, 5xx, and network errors (XMATRIX-WEB-1R)", async () => {
+  const seen = [];
+  const makeFetch = (impl) => async (url, init) => {
+    seen.push({ url, init });
+    return impl(url, init);
+  };
+
+  assert.deepEqual(
+    await probeVersionedResourceAsset(
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      "build-21",
+      makeFetch(() => new Response(null, { status: 200, headers: { "content-type": "text/javascript; charset=utf-8" } })),
+    ),
+    { status: "ok" },
+  );
+  assert.equal(seen[0].init.method, "HEAD");
+  assert.equal(seen[0].init.cache, "no-store");
+  assert.equal(seen[0].init.credentials, "same-origin");
+
+  assert.deepEqual(
+    await probeVersionedResourceAsset(
+      "https://beta.xmatrix.page/assets/styles-abc12345.css",
+      "build-21",
+      makeFetch(() => new Response(null, { status: 200, headers: { "content-type": "text/css" } })),
+    ),
+    { status: "ok" },
+  );
+
+  assert.deepEqual(
+    await probeVersionedResourceAsset(
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      "build-21",
+      makeFetch(() => new Response(null, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })),
+    ),
+    { status: "bad_mime", httpStatus: 200 },
+  );
+
+  assert.deepEqual(
+    await probeVersionedResourceAsset(
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      "build-21",
+      makeFetch(() => new Response(null, { status: 404, headers: { "x-xmatrix-build-id": "build-22" } })),
+    ),
+    { status: "stale" },
+  );
+
+  assert.deepEqual(
+    await probeVersionedResourceAsset(
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      "build-21",
+      makeFetch(() => new Response(null, { status: 404, headers: { "x-xmatrix-build-id": "build-21" } })),
+    ),
+    { status: "http_error", httpStatus: 404 },
+  );
+
+  assert.deepEqual(
+    await probeVersionedResourceAsset(
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      "build-21",
+      makeFetch(() => new Response(null, { status: 503 })),
+    ),
+    { status: "http_error", httpStatus: 503 },
+  );
+
+  assert.deepEqual(
+    await probeVersionedResourceAsset(
+      "https://beta.xmatrix.page/assets/pages-view-Bibsql3x.js",
+      "build-21",
+      makeFetch(() => { throw new TypeError("Load failed"); }),
+    ),
+    { status: "network_error" },
+  );
 });
