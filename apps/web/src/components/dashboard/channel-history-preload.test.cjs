@@ -74,3 +74,27 @@ test("hovering another row cannot discard the in-flight page the selected Channe
   assert.equal(aborted, false);
   assert.equal(await preload.take("hover", catalog(8)), second);
 });
+
+test("has() reflects an active opening preload and concurrent take() joins the same in-flight promise", async () => {
+  const preload = new ChannelHistoryPreload();
+  const page = { messages: [{ sequence: 10 }], contentRevision: 3 };
+  let resolveRead;
+  let reads = 0;
+  let aborted = false;
+  preload.start("selected", (signal) => {
+    reads += 1;
+    signal.addEventListener("abort", () => { aborted = true; });
+    return new Promise((resolve) => { resolveRead = resolve; });
+  }, 100);
+  assert.equal(preload.has("selected", 101), true);
+  const firstClaim = preload.take("selected", catalog(10), 102);
+  assert.equal(preload.has("selected", 103), true, "stays visible while promoted opening read is in flight");
+  const secondClaim = preload.take("selected", catalog(10), 104);
+  preload.start("hover-other", async () => ({ messages: [{ sequence: 1 }] }), 105);
+  assert.equal(aborted, false, "hovering another channel cannot cancel the promoted opening preload");
+  resolveRead(page);
+  assert.deepEqual(await Promise.all([firstClaim, secondClaim]), [page, page]);
+  assert.equal(reads, 1);
+  assert.equal(preload.has("selected", 106), false);
+  assert.equal(await preload.take("selected", catalog(10), 107), undefined);
+});

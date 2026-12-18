@@ -662,3 +662,104 @@ test("hydrateMissingWindowLayoutDeps does not block opening reads on private con
   assert.equal(fetchCount, 2);
   queryClient.clear();
 });
+
+test("older_region bundle preserves covered opening page-message-edits queries using merged IDs and rejects older revisions", () => {
+  const {
+    applyChannelOpenBundleToCaches,
+    pageEditsQueryKey,
+  } = {
+    ...require("./channel-open-bundle-cache.ts"),
+    ...require("./page-message-edits-hold.ts"),
+  };
+  const queryClient = new QueryClient();
+  const userId = "u1";
+  const channelId = "ch-merge";
+  const spaceId = "sp-1";
+  const now = Date.now();
+
+  const openingKey = pageEditsQueryKey(userId, channelId, 5, ["m50", "m51"]);
+  const combinedKey = pageEditsQueryKey(userId, channelId, 5, ["m40", "m41", "m50", "m51"]);
+  queryClient.setQueryData(openingKey, { edits: [], contentRevision: 5 });
+
+  // 1. Opening /open bundle at rev 5 covers m50, m51.
+  applyChannelOpenBundleToCaches(queryClient, userId, {
+    channelId,
+    spaceId,
+    pageEdits: {
+      spaceId,
+      messageIds: ["m50", "m51"],
+      edits: [{ messageId: "m50", pageId: "p1", title: "Plan", revisions: [{ revision: 2, basedOnRevision: 1 }] }],
+    },
+  }, 5, now);
+  assert.equal(queryClient.getQueryData(openingKey)?.edits?.length, 1);
+
+  // 2. Subsequent older_region bundle at same rev 5 only carries m40, m41.
+  // Merged coverage MUST keep openingKey intact and populate combinedKey with both edits.
+  queryClient.setQueryData(combinedKey, { edits: [], contentRevision: 5 });
+  applyChannelOpenBundleToCaches(queryClient, userId, {
+    channelId,
+    spaceId,
+    pageEdits: {
+      spaceId,
+      messageIds: ["m40", "m41"],
+      edits: [{ messageId: "m40", pageId: "p2", title: "Notes", revisions: [{ revision: 1, basedOnRevision: null }] }],
+    },
+  }, 5, now + 10);
+  const openingAfter = queryClient.getQueryData(openingKey);
+  assert.ok(openingAfter, "older_region must not remove already-covered opening page-message-edits query");
+  assert.deepEqual(openingAfter.edits.map((e) => e.messageId), ["m50"]);
+
+  const combinedAfter = queryClient.getQueryData(combinedKey);
+  assert.ok(combinedAfter, "combined query is hydrated from merged messageIds");
+  assert.deepEqual(combinedAfter.edits.map((e) => e.messageId).sort(), ["m40", "m50"]);
+
+  // 3. Stale rev 4 bundle is rejected and never deletes rev 5 queries.
+  applyChannelOpenBundleToCaches(queryClient, userId, {
+    channelId,
+    spaceId,
+    pageEdits: { spaceId, messageIds: ["m10"], edits: [] },
+  }, 4, now + 20);
+  assert.ok(queryClient.getQueryData(openingKey));
+  assert.ok(queryClient.getQueryData(combinedKey));
+  queryClient.clear();
+});
+
+test("advanceOpeningFrameVisit pins lower-bound watermark on entry and ignores live streaming advances", () => {
+  const { advanceOpeningFrameVisit } = require("./channel-open-bundle-cache.ts");
+  let state = {
+    channelId: null,
+    visitId: 0,
+    wasProvisional: false,
+    pinned: { headSequence: null, contentRevision: null },
+  };
+
+  // Enter authoritative channel at (140, 180).
+  state = advanceOpeningFrameVisit(state, "ch-active", false, { headSequence: 140, contentRevision: 180 });
+  assert.equal(state.visitId, 1);
+  assert.deepEqual(state.pinned, { headSequence: 140, contentRevision: 180 });
+
+  // Live streaming WS pushes advance catalog to 141/181, 142/182 -> pinned stays at (140, 180).
+  const afterStream1 = advanceOpeningFrameVisit(state, "ch-active", false, { headSequence: 141, contentRevision: 181 });
+  const afterStream2 = advanceOpeningFrameVisit(afterStream1, "ch-active", false, { headSequence: 142, contentRevision: 182 });
+  assert.equal(afterStream2, state);
+  assert.deepEqual(afterStream2.pinned, { headSequence: 140, contentRevision: 180 });
+
+  // Provisional entry pins disk snapshot, then tightens once on authoritative promotion, then ignores streaming.
+  state = advanceOpeningFrameVisit(state, "ch-prov", true, { headSequence: 98, contentRevision: 48 });
+  assert.equal(state.visitId, 2);
+  assert.deepEqual(state.pinned, { headSequence: 98, contentRevision: 48 });
+  state = advanceOpeningFrameVisit(state, "ch-prov", false, { headSequence: 100, contentRevision: 50 });
+  assert.equal(state.visitId, 2);
+  assert.equal(state.wasProvisional, false);
+  assert.deepEqual(state.pinned, { headSequence: 100, contentRevision: 50 });
+  const afterProvStream = advanceOpeningFrameVisit(state, "ch-prov", false, { headSequence: 101, contentRevision: 51 });
+  assert.deepEqual(afterProvStream.pinned, { headSequence: 100, contentRevision: 50 });
+
+  // Deep link before catalog resolves starts unresolved, tightens once when catalog lands, then stays pinned.
+  state = advanceOpeningFrameVisit(state, "ch-deep", false, { headSequence: null, contentRevision: null });
+  assert.equal(state.visitId, 3);
+  state = advanceOpeningFrameVisit(state, "ch-deep", false, { headSequence: 20, contentRevision: 12 });
+  assert.deepEqual(state.pinned, { headSequence: 20, contentRevision: 12 });
+  state = advanceOpeningFrameVisit(state, "ch-deep", false, { headSequence: 21, contentRevision: 13 });
+  assert.deepEqual(state.pinned, { headSequence: 20, contentRevision: 12 });
+});
