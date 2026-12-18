@@ -24,6 +24,17 @@ On the desktop app, refreshing the conversation list used to replace the
 local agent list with “No conversation open” and interrupt keyboard navigation.
 The Enable button now keeps focus while new conversations load in the sidebar.
 
+## Unreleased — Keep the desktop connection controls visible during startup
+
+In a new Space, each locally detected agent offers Connect computer until the
+signed-in account and this computer appear together in the machine list.
+The page keeps the connection attempt visible while the service starts.
+After a delay it shows what to do next. Connecting never enables an agent
+or restarts a shared service without confirmation.
+
+Verify with the desktop setup and installed harness Playwright suites.
+Ship Web only. Recovery is a CI-validated beta revert. No migration is needed.
+
 ## Unreleased — Recover a stalled desktop sign-in and find an agent
 
 Web can finish naming a computer when an older desktop saves a new login

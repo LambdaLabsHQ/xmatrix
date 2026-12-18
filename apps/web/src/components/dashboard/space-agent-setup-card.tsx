@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentPresetById } from "@xmatrix/protocol";
 import { useDesktopDaemonFailureDelivered } from "@/lib/desktop-daemon-failure-report";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -85,6 +85,14 @@ export function SpaceAgentSetupCard({
   onReportDaemonFailure?: (failure: DesktopDaemonFailure) => void;
 }) {
   const copy = useOnboardingCopy(spaceId, token, userId);
+  // A live process can still belong to the previous account. Local discovery
+  // can stand in for a missing inventory only after this owner and Machine
+  // appear together in the Hub's directory.
+  const connected = Boolean(fleet?.ready && localMachineId && fleet.daemons.data?.some(
+    daemon => daemon.userId === userId && daemon.machineId === localMachineId));
+  // The bridge's intermediate "starting" notification also maps to daemon-stopped.
+  const waiting = !connected && (state.kind === "ready-to-bind" || (state.kind === "daemon-stopped" && Boolean(busy)));
+  const connection = useMachineConnection(connected, waiting, Boolean(busy), copy, fleet?.daemons.refetch, onReconnect);
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
   const findAgent = <input type="search" aria-label={copy.findAgent} placeholder={copy.findAgent} value={search}
@@ -107,25 +115,22 @@ export function SpaceAgentSetupCard({
     </SetupCardShell>;
   }
   if (state.kind === "hidden") return null;
-  // A live process can still belong to the previous account. Local discovery
-  // can stand in for a missing inventory only after this owner and Machine
-  // appear together in the Hub's directory.
-  const connected = fleet?.ready && localMachineId && fleet.daemons.data?.some(
-    daemon => daemon.userId === userId && daemon.machineId === localMachineId);
   const matches = state.kind === "ready-to-bind" || state.kind === "daemon-stopped"
     ? state.candidates.filter(candidate => matchesQuery(candidate.displayName, candidate.runtime, candidate.presetId)) : [];
   const probe = agentPresetById(query)?.management?.version;
+  const connectFirst = waiting && Boolean(onReconnect);
   const canEnable = state.kind === "ready-to-bind" && connected && !busy;
   const daemonFailure = state.kind === "unreachable" || state.kind === "no-local-machine"
     ? null : shownDaemonFailure(daemonStatus);
+  const failureNotice = daemonFailure && (
+    <DaemonFailureNotice copy={copy} failure={daemonFailure} starting={daemonStatus?.state === "starting"} onRetry={onStartDaemon}
+      onReport={onReportDaemonFailure ? () => onReportDaemonFailure(daemonFailure) : undefined}
+      className={state.kind === "daemon-stopped" ? "mt-4" : "mb-6"} spaceId={spaceId} token={token} userId={userId} />
+  );
 
   return (
     <SetupCardShell>
-        {daemonFailure && state.kind !== "daemon-stopped" && (
-          <DaemonFailureNotice copy={copy} failure={daemonFailure} starting={daemonStatus?.state === "starting"} onRetry={onStartDaemon}
-            onReport={onReportDaemonFailure ? () => onReportDaemonFailure(daemonFailure) : undefined} className="mb-6"
-            spaceId={spaceId} token={token} userId={userId} />
-        )}
+        {state.kind !== "daemon-stopped" && failureNotice}
         {state.kind === "unreachable" && <UnreachablePanel copy={copy} onRetry={onRetryAgents} />}
         {/* Web and phone: the same flow xMatrix sends in a welcome conversation. */}
         {state.kind === "no-local-machine" && <BringAgentsIn spaceId={spaceId} token={token} userId={userId} surface="space" />}
@@ -142,20 +147,27 @@ export function SpaceAgentSetupCard({
         )}
         {(state.kind === "daemon-stopped" || state.kind === "ready-to-bind") && (
           <>
-            <SetupCardHeader
-              title={copy.foundOn(describeCandidates(copy, state.candidates), hostLabel)}
-              body={state.kind === "ready-to-bind" && !connected ? copy.waitingForMachine : copy.turnOnInstalled}
-            />
-            {state.kind === "ready-to-bind" && !connected && fleet && (
-              <CheckMachineConnection key={userId} copy={copy} refetch={fleet.daemons.refetch}
-                busy={Boolean(busy)} onReconnect={onReconnect} canRestart={canRestart && !fleet.daemons.isError} />
-            )}
-            {state.kind === "daemon-stopped" && daemonFailure && (
-              <DaemonFailureNotice copy={copy} failure={daemonFailure} starting={daemonStatus?.state === "starting"} onRetry={onStartDaemon}
-                onReport={onReportDaemonFailure ? () => onReportDaemonFailure(daemonFailure) : undefined} className="mt-4"
-                spaceId={spaceId} token={token} userId={userId} />
-            )}
-            {state.kind === "daemon-stopped" && !daemonFailure && (
+            <div ref={connection.header} aria-live="polite">
+              <SetupCardHeader title={copy.foundOn(describeCandidates(copy, state.candidates), hostLabel)}
+                body={waiting ? connection.message : copy.turnOnInstalled} />
+              {waiting && fleet && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <button type="button" disabled={Boolean(busy)} onClick={() => void connection.connect("connect")}
+                    className={actionClass({ variant: "secondary", size: "md" })}>
+                    <RefreshCw className="size-4" />
+                    {busy ? copy.tryingAgain : onReconnect ? copy.reconnectMachine : copy.checkAgain}
+                  </button>
+                  {connection.showRestart && canRestart && !fleet.daemons.isError && (
+                    <button type="button" disabled={Boolean(busy)} onClick={() => void connection.connect("restart")}
+                      className={actionClass({ variant: "secondary", size: "md" })}>{copy.restartService}</button>
+                  )}
+                  {connection.delayed && <button type="button" onClick={onManageMachines}
+                    className={actionClass({ variant: "secondary", size: "md" })}>{copy.manageMachines}</button>}
+                </div>
+              )}
+            </div>
+            {state.kind === "daemon-stopped" && failureNotice}
+            {state.kind === "daemon-stopped" && !daemonFailure && !busy && (
               <div className={noticeClass("attention", "mt-4 p-3")}>
                 <p className="text-sm">
                   {copy.serviceStopped}
@@ -188,12 +200,13 @@ export function SpaceAgentSetupCard({
                   key={candidate.presetId}
                   candidate={candidate}
                   copy={copy}
-                  disabled={!canEnable}
-                  onBind={() => onBindAgent(candidate)}
+                  connectFirst={connectFirst}
+                  disabled={connectFirst ? Boolean(busy) : !canEnable}
+                  onBind={() => connectFirst ? void connection.connect("connect") : onBindAgent(candidate)}
                 />
               ))}
             </div>
-            {!query && <button type="button" disabled={!canEnable}
+            {!query && connected && <button type="button" disabled={!canEnable}
               onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
               <Check className="size-4" /> {copy.bringThemIn}
             </button>}
@@ -209,45 +222,45 @@ export function SpaceAgentSetupCard({
   );
 }
 
-/** A first connection may land just after the initial directory read. Recheck
- * briefly while this card is visible. Never replay an add or an access choice. */
-function CheckMachineConnection({ copy, refetch, busy, onReconnect, canRestart }: {
-  busy: boolean; canRestart?: boolean;
-  onReconnect?: (action: "connect" | "restart") => Promise<boolean>;
-  copy: OnboardingCopy; refetch: ReturnType<typeof useInstalledHarnesses>["daemons"]["refetch"];
-}) {
-  const [requested, setRequested] = useState(false);
+/** Stay mounted across the desktop's starting → running notifications. A
+ * temporary absence of the buttons must not discard the pending handoff. */
+function useMachineConnection(connected: boolean, waiting: boolean, busy: boolean, copy: OnboardingCopy,
+  refetch?: ReturnType<typeof useInstalledHarnesses>["daemons"]["refetch"],
+  onReconnect?: (action: "connect" | "restart") => Promise<boolean>) {
+  const header = useRef<HTMLDivElement>(null);
+  const [requested, setRequested] = useState<"connect" | "restart" | null>(null);
   const [delayed, setDelayed] = useState(false);
+  // A later disconnect must start fresh, even if the directory updated
+  // before the bridge returned from this attempt.
+  if (connected && (requested || delayed)) {
+    setRequested(null);
+    setDelayed(false);
+  }
   useEffect(() => {
-    if (busy) return;
+    if (busy || !waiting || !refetch) return;
     const checks = [500, 1500, 3500, 7500, 15000].map(delay =>
       window.setTimeout(() => void refetch({ cancelRefetch: false }), delay));
-    if (requested) checks.push(window.setTimeout(() => setDelayed(true), 5000));
+    checks.push(window.setTimeout(() => setDelayed(true), 5000));
     return () => checks.forEach(timer => window.clearTimeout(timer));
-  }, [refetch, busy, requested]);
+  }, [refetch, busy, requested, waiting]);
+
   async function connect(action: "connect" | "restart") {
-    if (!onReconnect) return void refetch({ cancelRefetch: false });
-    // Older desktop bridges can only restart the entire service. A reconnect
-    // never does this by itself, even if directory reads keep coming up empty.
+    if (busy || !waiting) return;
+    if (!onReconnect) return void refetch?.({ cancelRefetch: false });
+    // Old bridges restart the entire service. Never do that from a row.
     if (action === "restart" && !window.confirm(copy.restartWarning)) return;
+    header.current?.scrollIntoView({ block: "nearest" });
     setDelayed(false);
-    setRequested(false);
-    setRequested(await onReconnect(action));
+    setRequested(null);
+    const saved = await onReconnect(action);
+    if (saved) setRequested(action);
+    else setDelayed(true);
   }
-  return (
-    <div className="mt-4">
-      {requested && <p role="status" className="mb-3 text-sm">{delayed ? copy.stillDisconnected : copy.checkingConnection}</p>}
-      <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy} onClick={() => void connect("connect")}
-          className={actionClass({ variant: "secondary", size: "md" })}>
-          <RefreshCw className="size-4" />
-          {busy ? copy.tryingAgain : onReconnect ? copy.reconnectMachine : copy.checkAgain}
-        </button>
-        {requested && delayed && canRestart && <button type="button" disabled={busy} onClick={() => void connect("restart")}
-          className={actionClass({ variant: "secondary", size: "md" })}>{copy.restartService}</button>}
-      </div>
-    </div>
-  );
+  const message = busy ? copy.tryingAgain
+    : !delayed ? (requested ? copy.checkingConnection : copy.waitingForMachine)
+    : requested === "connect" ? copy.stillDisconnected
+    : requested || !onReconnect ? copy.machineNotConnected : copy.connectionNeeded;
+  return { header, message, connect, delayed, showRestart: delayed && requested === "connect" };
 }
 
 /* The background service did not start. A cause its own words name gets a
@@ -310,11 +323,13 @@ function DaemonFailureNotice({
 function CandidateRow({
   candidate,
   copy,
+  connectFirst,
   disabled,
   onBind,
 }: {
   candidate: SpaceAgentSetupCandidate;
   copy: OnboardingCopy;
+  connectFirst: boolean;
   disabled: boolean;
   onBind: () => void;
 }) {
@@ -351,8 +366,8 @@ function CandidateRow({
           onClick={onBind}
           className={actionClass({ variant: "primary", size: "md" })}
         >
-          <Check className="size-4" />
-          {copy.enable}
+          {connectFirst ? <RefreshCw className="size-4" /> : <Check className="size-4" />}
+          {connectFirst ? copy.connectComputer : copy.enable}
         </button>
       </div>
     </div>
