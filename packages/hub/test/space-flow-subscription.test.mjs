@@ -8,11 +8,14 @@ import {
 
 import {
   SPACE_CONNECTOR,
+  SPACE_FLOW_SOURCE,
+  SPACE_PAGE_SOURCE,
   parseConnectorInvocation,
   blockFoldOf,
   isQuietMessage,
   mergeSpaceFlowFeedFact,
   spaceFlowFeedFactOf,
+  spacePageFeedFactOf,
 } from "@xmatrix/protocol";
 import { connectorForCommand } from "../src/connectors/registry.ts";
 import { parseConnectorSubscription, nextSubscriptionFeatures } from "../src/connectors/subscription-parse.ts";
@@ -22,7 +25,10 @@ import { parseAgentChannelLiveDelivery } from "../src/runtime-transport/channel-
 import { configureChannel, createChannel } from "../src/spaces.ts";
 import {
   fanoutSpaceFlowCatalogEvent,
+  fanoutSpacePageSummaryEvent,
+  flushDueSpaceFeedWakes,
   notifySubscribedSpaceFlowSnapshot,
+  notifySubscribedSpacePageSnapshot,
 } from "../src/space-flow-subscription.ts";
 import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 
@@ -43,6 +49,9 @@ test("Space uses ordinary subscribe and unsubscribe commands with one canonical 
   const stop = "@space:unsubscribe:flows";
   assert.equal(connectorForCommand(stop)?.id, "space");
   assert.deepEqual(nextSubscriptionFeatures(SPACE_CONNECTOR, subscribed, parseConnectorSubscription(SPACE_CONNECTOR, stop)), []);
+  const pageSub = parseConnectorSubscription(SPACE_CONNECTOR, "@space:subscribe:pages");
+  assert.equal(pageSub.ok, true);
+  assert.equal(pageSub.sourceRef, SPACE_PAGE_SOURCE);
   assert.equal(parseConnectorSubscription(SPACE_CONNECTOR, "@space:subscribe:private").ok, false);
 });
 
@@ -265,24 +274,120 @@ test("AgentInstanceRuntimeTransport delivers quiet folded source updates with ch
   assert.equal(sent[2].interruptRequested, undefined);
 });
 
-test("committed quiet revisions reach sleeping peers alongside a live peer, once per change", async () => {
+test("committed quiet revisions coalesce inside cooldown and reach sleeping peers once cooled down", async () => {
   const store = createInMemoryGitHubFactStore({ wokenLiveInstanceIds: ["overview:1"] });
   const repository = { connectorEventRoutes: async () => [
     { spaceId: "sp", channelId: "overview", features: ["updates"], authorityRootUserId: "owner" },
   ] };
-  const publish = (requestId, summary) => fanoutSpaceFlowCatalogEvent(postgresEnv, repository, {
+  const publish = (requestId, summary, at) => fanoutSpaceFlowCatalogEvent(postgresEnv, repository, {
     requestId,
     event: { spaceId: "sp", sourceChannelId: "flow", sourceChannelName: "Work", sourceChannelMode: "open",
-      kind: "summary", summary, at: "2026-12-16T08:00:00.000Z" },
+      kind: "summary", summary, at },
   }, { upsertFact: store.upsertAppFact, cleanupLegacyBlock: async () => true });
-  await publish("first", "Changed");
-  await publish("second", "Shipped");
-  await publish("replayed", "Shipped");
+  await publish("first", "Changed", "2026-12-16T08:00:00.000Z");
+  await publish("burst", "Drafting", "2026-12-16T08:00:30.000Z");
+  await publish("second", "Shipped", "2026-12-16T08:05:00.000Z");
+  await publish("replayed", "Shipped", "2026-12-16T08:05:10.000Z");
   const id = "app:xmatrix:source:space-flows:overview";
-  assert.deepEqual(store.published.map(frame => [frame.messageId, frame.wakeAllLiveAgents]), [[id, true], [id, true]]);
+  // Burst update updates live readers without waking Agents (wakeAllLiveAgents undefined/false)
+  assert.deepEqual(
+    store.published.map(frame => [frame.messageId, Boolean(frame.wakeAllLiveAgents)]),
+    [[id, true], [id, false], [id, true]],
+  );
   assert.deepEqual(store.woken.map(call => [call.sourceMessageId, call.sourceEntityVersion, call.targetInstanceId]),
-    [[id, 1, undefined], [id, 2, undefined]]);
+    [[id, 1, undefined], [id, 3, undefined]]);
   assert.match(store.woken[1].prompt, /Shipped/u);
+});
+
+test("fanoutSpacePageSummaryEvent, snapshot seed, and flushDueSpaceFeedWakes work end-to-end", async () => {
+  const store = createInMemoryGitHubFactStore({ wokenLiveInstanceIds: [] });
+  const repository = {
+    async connectorEventRoutes({ sourceRef, connectionId }) {
+      assert.equal(connectionId, "sp-1:space");
+      assert.equal(sourceRef, SPACE_PAGE_SOURCE);
+      return [{ spaceId: "sp-1", channelId: "overview-1", features: ["updates"], authorityRootUserId: "user-1" }];
+    },
+  };
+
+  await notifySubscribedSpacePageSnapshot(postgresEnv, {
+    commandId: "seed-pages",
+    spaceId: "sp-1",
+    channelId: "overview-1",
+    actorUserId: "user-1",
+    at: "2026-12-18T08:00:00.000Z",
+  }, {
+    listRecentPages: async () => [{
+      spaceId: "sp-1",
+      pageId: "pg-1",
+      title: "Runbook",
+      revision: 3,
+      summary: "Healthy",
+      at: "2026-12-18T07:50:00.000Z",
+    }],
+    upsertFact: store.upsertAppFact,
+  });
+  assert.equal(store.woken.length, 1);
+
+  // Routine page update within 3m cooldown updates block quietly without waking
+  const coalesced = await fanoutSpacePageSummaryEvent(postgresEnv, repository, {
+    requestId: "req-routine",
+    event: {
+      spaceId: "sp-1",
+      pageId: "pg-2",
+      title: "Growth",
+      revision: 5,
+      summary: "Updated metrics",
+      resultKind: "number",
+      resultText: "WAU 12 -> 18",
+      at: "2026-12-18T08:01:00.000Z",
+    },
+  }, { upsertFact: store.upsertAppFact });
+  assert.deepEqual(coalesced.notifiedChannelIds, ["overview-1"]);
+  assert.deepEqual(coalesced.wokenInstanceIds, []);
+  assert.equal(store.woken.length, 1);
+
+  // Minute flush before cooldown is a no-op; after cooldown wakes once
+  const listRoutes = async () => [{
+    spaceId: "sp-1",
+    channelId: "overview-1",
+    sourceRef: SPACE_PAGE_SOURCE,
+    authorityRootUserId: "user-1",
+    features: ["updates"],
+  }];
+  const early = await flushDueSpaceFeedWakes(postgresEnv, {
+    nowIso: () => "2026-12-18T08:02:00.000Z",
+    listRoutes,
+    upsertFact: store.upsertAppFact,
+  });
+  assert.deepEqual(early.flushedChannelIds, []);
+
+  const due = await flushDueSpaceFeedWakes(postgresEnv, {
+    nowIso: () => "2026-12-18T08:03:30.000Z",
+    listRoutes,
+    upsertFact: store.upsertAppFact,
+  });
+  assert.deepEqual(due.flushedChannelIds, ["overview-1"]);
+  assert.equal(store.woken.length, 2);
+
+  // Urgent problem result inside cooldown wakes immediately
+  const urgent = await fanoutSpacePageSummaryEvent(postgresEnv, repository, {
+    requestId: "req-problem",
+    event: {
+      spaceId: "sp-1",
+      pageId: "pg-3",
+      title: "Stability",
+      revision: 9,
+      summary: "Pool exhausted",
+      resultKind: "problem",
+      resultText: "Shard-0 connections exhausted",
+      at: "2026-12-18T08:04:00.000Z",
+    },
+  }, { upsertFact: store.upsertAppFact });
+  assert.deepEqual(urgent.notifiedChannelIds, ["overview-1"]);
+  assert.equal(store.woken.length, 3);
+  assert.match(store.woken[2].prompt, /\[problem\] Shard-0 connections exhausted/u);
+  const storedPageBlock = store.blocks.get("overview-1:app:xmatrix:source:space-pages:overview-1");
+  assert.ok(spacePageFeedFactOf(storedPageBlock?.appMetadata));
 });
 
 function setupSpaceFlowCatalogMocks(t, options = {}) {

@@ -910,10 +910,13 @@ pub async fn execute_marked_control(
             after,
         } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
-            let is_space_flows = url.trim().eq_ignore_ascii_case("space:flows");
+            let trimmed_url = url.trim();
+            let is_space_flows = trimmed_url.eq_ignore_ascii_case("space:flows");
+            let is_space_pages = trimmed_url.eq_ignore_ascii_case("space:pages");
+            let is_space_source = is_space_flows || is_space_pages;
             let is_workflow =
                 url.starts_with("https://github.com/") && url.contains("/actions/runs/");
-            let suffix = if is_space_flows {
+            let suffix = if is_space_source {
                 "space-flows"
             } else if is_workflow {
                 "workflow-runs"
@@ -921,8 +924,11 @@ pub async fn execute_marked_control(
                 "pull-requests"
             };
             let route = format!("/api/channels/{}/{suffix}", enc(target));
-            let payload = if is_space_flows {
-                let mut body = json!({ "enabled": true });
+            let payload = if is_space_source {
+                let mut body = json!({
+                    "enabled": true,
+                    "source": if is_space_pages { "pages" } else { "flows" }
+                });
                 if let Some(u) = under.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     body["underMessageId"] = json!(u);
                 }

@@ -145,14 +145,15 @@ function googleActionConnector(input: Omit<ConnectorBase, "credentials" | "oauth
 // does not appear in the catalog of third-party apps to connect.
 const space = eventConnector({
   id: "space", name: "Space", kind: "docs", credentials: [],
-  description: "Follow open Flows in this Space.",
-  source: { label: "Source", description: "Open Flows", pattern: "^flows$", placeholder: "flows" },
-  features: [{ id: "updates", label: "Open Flow updates", description: "New Flows, titles and summaries" }],
+  description: "Follow open Flows and open Memory Pages in this Space.",
+  source: { label: "Source", description: "Open Flows or Memory Pages", pattern: "^(?:flows|pages)$", placeholder: "flows" },
+  features: [{ id: "updates", label: "Updates", description: "New Flows, titles, summaries, and open Memory Page updates" }],
 });
 export const SPACE_CONNECTOR: AppConnectorProviderManifest = {
   ...space, builtIn: true, events: { ...space.events!, ingress: false, singleSource: "flows" },
 };
 export const SPACE_FLOW_SOURCE = `${SPACE_CONNECTOR.id}:${SPACE_CONNECTOR.events!.singleSource}`;
+export const SPACE_PAGE_SOURCE = `${SPACE_CONNECTOR.id}:pages`;
 
 export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
   actionConnector({

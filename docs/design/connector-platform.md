@@ -1137,14 +1137,18 @@ acceptance steps. See [Vercel webhook verification and payloads](https://vercel.
   into a conversation that participants can read. A failed Channel or
   governance read counts as public.
 
-The built-in Space connector uses `@space:subscribe:flows` and
-`@space:unsubscribe:flows`. The legacy `space:flows` CLI and HTTP entry
-points apply the same statements. The Space provides its connection without
-external credentials. Only subscribed Channels show its source in the ordinary
-Subscriptions list. The source uses the collection kind, `space:flows` reference
-and `updates` feature. An open Flow can deliver only in its own Space and
-only if it does not subscribe to the source itself. Delivery refreshes the
-existing quiet, folded source block in place.
+The built-in Space connector supports `@space:subscribe:flows` /
+`@space:unsubscribe:flows` and `@space:subscribe:pages` /
+`@space:unsubscribe:pages`. The legacy `space:flows` / `space:pages` CLI and
+HTTP entry points apply the same statements. The Space provides its connection
+without external credentials. Only subscribed Channels show its sources in the
+ordinary Subscriptions list. Each source uses the collection kind, `space:flows`
+or `space:pages` reference, and `updates` feature. An open Flow can deliver only
+in its own Space and only if it does not subscribe to `space:flows` itself; open
+Memory Pages deliver only when the page and every ancestor up to root have
+`access_mode = 'open'`. Delivery refreshes the existing quiet, folded source
+block in place and coalesces routine Agent wakes across a persisted cooldown
+window (flushed on the Hub minute pass; `problem` page results wake immediately).
 
 Migration `0324` imports enabled open-scope subscriptions once. The original
 metadata remains readable by older Hubs during rollout. After cutover the

@@ -366,7 +366,7 @@ export {
   pagePositionBetween, pageTitle, PostgresPageRepository, renamedPageBody, UNNAMED_PAGE,
 } from "./page-control.js";
 export type {
-  PageActor, PageAuthor, PageBriefingChange, PageBriefingReader, PageBriefingSpan, PageBriefingStanding, PageCommit, PageDocument,
+  OpenSpacePageSummaryEvent, PageActor, PageAuthor, PageBriefingChange, PageBriefingReader, PageBriefingSpan, PageBriefingStanding, PageCommit, PageDocument,
   PageLink, PagePrincipal, PageRepositoryOptions, PageRevision, PageSummary, PublicPage,
 } from "./page-control.js";
 export type {
