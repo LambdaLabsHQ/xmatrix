@@ -56,6 +56,18 @@ On the desktop app, refreshing the conversation list used to replace the
 local agent list with “No conversation open” and interrupt keyboard navigation.
 The Enable button now keeps focus while new conversations load in the sidebar.
 
+## Unreleased — Explain desktop agent checks when setup needs attention
+
+The Web setup card shows which commands timed out or failed, what may
+delay a first launch, and how to scan again. An automatic recovery keeps
+the agent available. Details show the checked files, versions and times.
+Multiple installations get a note about conflicting paths. Only an
+incompatible version prompts an upgrade. Older desktop clients without
+diagnostics keep their existing setup flow.
+
+Verify with the desktop setup and installed harness Playwright suites.
+Ship Web. Recovery is a CI-validated beta revert. No migration is needed.
+
 ## Unreleased — Keep the desktop connection controls visible during startup
 
 In a new Space, each locally detected agent offers Connect computer until the
