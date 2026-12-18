@@ -301,7 +301,7 @@ function inspectCaretLine(
   scaleX: number,
   scaleY: number,
 ): { readonly linePlacement: CaretLinePlacement; readonly lineTextRight: number } {
-  if (caret.parentElement?.matches('[data-cursor-bounds="prose"], [data-block-attached-cursors]')) {
+  if (caret.parentElement?.matches('[data-cursor-bounds="prose"], [data-block-attached-cursors], [data-working-cursor-strip]')) {
     return { linePlacement: "single-line-end", lineTextRight: caretX };
   }
   const block = caret.closest("p, h1, h2, h3, h4, h5, h6, li");
@@ -625,7 +625,12 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       const prose = row.clip ?? scope;
       if (!prose.matches(".page-document, [data-message-row-content], [data-cursor-bounds='prose']") ||
           prose.closest(`${SCROLL_CLIP_SELECTOR}, ${CARD_CLIP_SELECTOR}`)) {
-        placeRow(row.flags, row.left, row.width, scaleX, null);
+        const isStrip = prose.matches("[data-working-cursor-strip]")
+          || row.flags.every(item => Boolean(item.flag.parentElement?.parentElement?.matches("[data-working-cursor-strip]")));
+        const start = isStrip
+          ? Math.ceil(Math.max(row.left, ...row.flags.map(item => item.x + 6.5)))
+          : row.left;
+        placeRow(row.flags, start, Math.max(0, row.left + row.width - start), scaleX, null);
         continue;
       }
       const rowRight = row.left + row.width;

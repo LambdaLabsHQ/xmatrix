@@ -168,6 +168,7 @@ useWorkingCursorViewportPartition
 import {
   BlockAttachedCursors,
   collectBlockAttachedCursors,
+  WORKING_CURSOR_STRIP_CLASS_NAME,
   WorkingCursorEdgeCounter,
   type BlockAttachedCursorItem,
 } from "./working-cursor-row";
@@ -3928,8 +3929,9 @@ export const MessageTimeline = memo(function MessageTimeline({
               className={cn(
                 !compactLayout && !inPageMargin && !options?.insideFold && DOCUMENT_COLUMN_CLASS_NAME,
                 options?.insideFold
-                  ? (compactLayout ? "pl-3 pr-4" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
-                  : (compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"),
+                  ? (compactLayout ? "pl-3 pr-5" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
+                  : (compactLayout ? "px-5" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"),
+                "pb-0.5",
               )}
             >
               <BlockAttachedCursors
@@ -4022,7 +4024,8 @@ export const MessageTimeline = memo(function MessageTimeline({
           <div
             className={cn(
               !foldCompact && DOCUMENT_COLUMN_CLASS_NAME,
-              foldCompact ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+              foldCompact ? "px-5" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+              "pb-0.5",
             )}
           >
             <BlockAttachedCursors
@@ -4424,7 +4427,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           <FlowActiveMemoryCursorWindows items={activeLiveMemoryItems} channelId={channel.id} canWriteFlow={isJoined} className="mt-0" />
         )}
         {tailAgentCursors.length > 0 && (
-          <div data-cursor-bounds="prose" className="relative h-0">
+          <div data-cursor-bounds="prose" data-working-cursor-strip="true" className={WORKING_CURSOR_STRIP_CLASS_NAME}>
             {tailAgentCursors.map((placed) => (
               <PageCollaborativeCursor
                 key={`agent:${placed.instanceId}`}

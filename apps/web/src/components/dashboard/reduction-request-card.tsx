@@ -63,7 +63,7 @@ import {
 import { resolveBlockStreamView } from "./channel-block-stream-store";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import { useBlockStreamEntry } from "./use-channel-live";
-import type { BlockAttachedCursorItem } from "./working-cursor-row";
+import { WORKING_CURSOR_STRIP_CLASS_NAME, type BlockAttachedCursorItem } from "./working-cursor-row";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
 
 export interface CommentThreadLocalCursor {
@@ -745,7 +745,8 @@ export function InlineCommentThreadCard({
       {threadFooterCursors.length > 0 && (
         <div
           data-comment-cursors={commentId}
-          className="mt-2 flex flex-wrap items-center gap-1.5"
+          data-working-cursor-strip="true"
+          className={WORKING_CURSOR_STRIP_CLASS_NAME}
         >
           {threadFooterCursors.map((cursor) =>
             renderPlacedCommentCursor(cursor, commentId, {
