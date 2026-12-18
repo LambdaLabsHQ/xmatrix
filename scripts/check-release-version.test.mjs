@@ -4,7 +4,7 @@ import { fixtureRepository } from "./release-commit-test-fixture.mjs";
 // The same executables a delayed component job runs, against real remote tags
 // and a fully stamped checkout. Existing source/stamp tests own stamp mutation.
 const scripts = ["check-release-version.mjs", "cli-entrypoint.mjs", "version.mjs", "production-release-policy.mjs",
-  "release-version-order.mjs", "release-commit.mjs", "release-notes.mjs", "git-output.mjs"].map((name) => `scripts/${name}`);
+  "release-version-order.mjs", "release-commit.mjs", "release-notes.mjs", "git-output.mjs", "git-remote.mjs"].map((name) => `scripts/${name}`);
 
 function componentFixture(t, prefix) {
   const repo = fixtureRepository({ scripts });
