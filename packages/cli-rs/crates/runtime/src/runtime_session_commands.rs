@@ -17,6 +17,10 @@ use xmatrix_cli_core::protocol::AuthUser;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionImport {
+    /// Foreground Desktop setup only. A background session refresh never
+    /// names a Machine or changes the running profile's owner.
+    #[serde(default)]
+    pub setup_machine: bool,
     pub token: String,
     #[serde(default)]
     pub refresh_token: Option<String>,
@@ -91,6 +95,53 @@ pub(crate) fn profile_summary(context: &ProfileContext) -> Value {
     })
 }
 
+async fn connect_imported_session(
+    saved: &CliSession,
+    setup_machine: bool,
+) -> error::Result<&'static str> {
+    use xmatrix_cli_core::machine_naming::{ensure_machine_name, machine_name};
+    if setup_machine {
+        // The App may find an existing service and never run setup install.
+        // Give a new owner the same initial name as setup would, before the
+        // daemon attempts enrollment. Keep an existing owner-chosen name.
+        let hostname = xmatrix_cli_core::auth::local_hostname();
+        ensure_machine_name(saved, None, Some(&hostname)).await?;
+    } else {
+        let identity = config::machine_identity_for_owner(&saved.user.id).await?;
+        if machine_name(&saved.hub_url, &saved.token, &identity.machine_id)
+            .await?
+            .is_none()
+        {
+            return Ok("machine-name-required");
+        }
+    }
+    match daemon_auth::reload_saved_session_in_local_daemon().await {
+        Ok(outcome) => Ok(reload_outcome_name(&outcome)),
+        Err(CliError::DaemonOwnerChanged) if setup_machine => {
+            use xmatrix_cli_core::daemon_host::{ProfileControlAction, daemon_profile_control};
+            use xmatrix_cli_core::profile::InstallationRoot;
+            // Only the selected profile starts over, never the shared host.
+            // A later sign-in supersedes this request.
+            if let Some(profile) = config::active_profile_context()
+                && profile.hub_origin == normalized_hub_origin(&saved.hub_url)
+                && load_session_for_hub(&saved.hub_url)
+                    .await
+                    .is_some_and(|held| held.token == saved.token && held.user.id == saved.user.id)
+            {
+                daemon_profile_control(
+                    &InstallationRoot::discover(),
+                    ProfileControlAction::Restart,
+                    &profile.id,
+                )
+                .await?;
+            }
+            // The new connection has not been confirmed yet.
+            Ok("unavailable")
+        }
+        Err(_) => Ok("unavailable"),
+    }
+}
+
 pub(crate) async fn cmd_session(hub_url: &str, command: SessionCommand) -> error::Result<()> {
     match command {
         SessionCommand::Import { stdin, json } => {
@@ -113,23 +164,7 @@ pub(crate) async fn cmd_session(hub_url: &str, command: SessionCommand) -> error
                 import.expires_at,
             )
             .await?;
-            // The doorbell: a running daemon re-reads the file it already
-            // trusts. A missing daemon is a normal first-run state, not an error.
-            let identity = config::machine_identity_for_owner(&saved.user.id).await?;
-            let name = xmatrix_cli_core::machine_naming::machine_name(
-                &saved.hub_url,
-                &saved.token,
-                &identity.machine_id,
-            )
-            .await?;
-            let daemon = if name.is_none() {
-                "machine-name-required"
-            } else {
-                match daemon_auth::reload_saved_session_in_local_daemon().await {
-                    Ok(outcome) => reload_outcome_name(&outcome),
-                    Err(_) => "unavailable",
-                }
-            };
+            let daemon = connect_imported_session(&saved, import.setup_machine).await?;
             if json {
                 println!(
                     "{}",
@@ -325,6 +360,207 @@ mod tests {
                 std::env::remove_var("XMATRIX_CONFIG_DIR");
             }
             let _ = std::fs::remove_dir_all(&config_dir);
+        });
+    }
+
+    fn with_desktop_profile(test: impl std::future::Future<Output = ()>) {
+        use xmatrix_test_support::{EnvGuard, TempDir};
+        let dir = TempDir::new("desktop-import");
+        let _config = EnvGuard::new().set("XMATRIX_CONFIG_DIR", dir.path());
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(test);
+    }
+
+    #[test]
+    fn desktop_setup_names_the_new_owners_machine_before_daemon_enrollment() {
+        use xmatrix_test_support::http;
+        with_desktop_profile(async {
+            let identity = config::machine_identity_for_owner("new-owner")
+                .await
+                .unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let hub = format!("http://{}", listener.local_addr().unwrap());
+            listener.set_nonblocking(true).unwrap();
+            let server = std::thread::spawn(move || {
+                for method in ["GET", "GET", "POST"] {
+                    let mut socket = http::accept_before(
+                        &listener,
+                        std::time::Duration::from_secs(5),
+                        "expected machine naming",
+                    );
+                    let (headers, body) = http::read_request(&mut socket);
+                    assert!(
+                        headers.starts_with(&format!(
+                            "{method} /api/machines/{}/name ",
+                            urlencoding::encode(&identity.machine_id)
+                        )),
+                        "{headers}"
+                    );
+                    let name = if method == "POST" {
+                        let name = serde_json::from_slice::<Value>(&body).unwrap()["name"].clone();
+                        assert_eq!(name, xmatrix_cli_core::auth::local_hostname());
+                        name
+                    } else {
+                        Value::Null
+                    };
+                    http::write_response(
+                        &mut socket,
+                        "200 OK",
+                        "application/json",
+                        &serde_json::to_vec(
+                            &json!({"machineId": identity.machine_id, "name": name}),
+                        )
+                        .unwrap(),
+                    );
+                }
+            });
+            let mut imported = parse_session_import(&payload()).unwrap();
+            imported.user.id = "new-owner".into();
+            let saved = save_session(
+                imported.token,
+                None,
+                imported.user,
+                hub,
+                String::new(),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                connect_imported_session(&saved, false).await.unwrap(),
+                "machine-name-required"
+            );
+            assert_eq!(
+                connect_imported_session(&saved, true).await.unwrap(),
+                "unavailable"
+            );
+            server.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn desktop_switch_reconnects_only_the_idle_selected_profile() {
+        use crate::{
+            DaemonAgentAuthContext, DaemonHostControlServer, DaemonSessionValue,
+            MachineDaemonConnectionClient, ProfileManager, spawn_daemon_auth_broker,
+        };
+        use std::sync::Arc;
+        use xmatrix_cli_core::daemon_host::ProfileControlAction;
+        use xmatrix_cli_core::profile::{InstallationRoot, ProfileStore};
+        use xmatrix_test_support::http;
+        with_desktop_profile(async {
+            let root = InstallationRoot::discover();
+            let store = ProfileStore::new(root.clone());
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let hub = format!("http://{}", listener.local_addr().unwrap());
+            let registry = store.load_or_bootstrap().unwrap();
+            let registry = store
+                .create(registry.revision, "second", &hub, true)
+                .unwrap();
+            let profile = store
+                .context_for_selector(&registry, "second", false)
+                .unwrap();
+            store.prepare_context_state_root(&profile).unwrap();
+            let manager = ProfileManager::load(root).unwrap();
+            let (_host, mut commands) = DaemonHostControlServer::spawn(manager.clone())
+                .await
+                .unwrap();
+            config::scope_profile_context(profile.clone(), async {
+                let user = parse_session_import(&payload()).unwrap().user;
+                let saved = save_session(
+                    "fixture".into(),
+                    None,
+                    user,
+                    hub.clone(),
+                    String::new(),
+                    None,
+                )
+                .await
+                .unwrap();
+                let mut old = saved.clone();
+                old.user.id = "old-owner".into();
+                let machine = config::machine_identity_for_owner(&saved.user.id)
+                    .await
+                    .unwrap();
+                let session = Arc::new(tokio::sync::RwLock::new(DaemonSessionValue {
+                    session: old,
+                    source: None,
+                    generation: 0,
+                    saved_session_reload_gate: Default::default(),
+                }));
+                let relay = Arc::new(MachineDaemonConnectionClient::new(
+                    "ws://localhost".into(),
+                    "fixture".into(),
+                    "daemon".into(),
+                    "old-machine".into(),
+                    "host".into(),
+                    None,
+                    vec![],
+                ));
+                let broker = spawn_daemon_auth_broker(hub.clone(), Some(session.clone()), relay)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let grant = broker.issue_grant(
+                    DaemonAgentAuthContext {
+                        agent_id: "agent".into(),
+                        agent_name: "codex".into(),
+                        space_id: "space".into(),
+                        channel_id: "channel".into(),
+                        run_id: "run".into(),
+                        execution_key: "key".into(),
+                    },
+                    "fixture".into(),
+                );
+                listener.set_nonblocking(true).unwrap();
+                let server = std::thread::spawn(move || {
+                    for _ in 0..3 {
+                        let mut socket = http::accept_before(
+                            &listener,
+                            std::time::Duration::from_secs(8),
+                            "expected name check",
+                        );
+                        assert!(http::read_request(&mut socket).0.starts_with("GET "));
+                        http::write_response(
+                            &mut socket,
+                            "200 OK",
+                            "application/json",
+                            &serde_json::to_vec(
+                                &json!({"machineId": machine.machine_id, "name": "Office"}),
+                            )
+                            .unwrap(),
+                        );
+                    }
+                });
+                // Existing grants protect an active profile. Refresh never switches owners either.
+                connect_imported_session(&saved, true).await.unwrap();
+                drop(grant);
+                connect_imported_session(&saved, false).await.unwrap();
+                assert!(commands.try_recv().is_err());
+                let receive = async {
+                    let command = commands.recv().await.unwrap();
+                    assert_eq!(command.action, ProfileControlAction::Restart);
+                    assert_eq!(command.profile_id, profile.id);
+                    command
+                        .response
+                        .send(manager.profile_control_response(&command.profile_id))
+                        .unwrap();
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(7), async {
+                    let (result, ()) =
+                        tokio::join!(connect_imported_session(&saved, true), receive);
+                    result.unwrap();
+                })
+                .await
+                .unwrap();
+                assert_eq!(session.read().await.session.user.id, "old-owner");
+                server.join().unwrap();
+            })
+            .await;
         });
     }
 
