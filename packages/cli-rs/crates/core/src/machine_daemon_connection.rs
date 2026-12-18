@@ -414,7 +414,7 @@ impl MachineDaemonConnectionClient {
         let (ready_tx, ready_rx) = oneshot::channel();
         let connected = Arc::new(AtomicBool::new(false));
         let connection_epoch = Arc::new(AtomicU64::new(0));
-        let task = crate::config::spawn_profile_task(run_machine_daemon_connection(
+        let task = crate::config::spawn_daemon_task(run_machine_daemon_connection(
             dial,
             self.enrollment_token.clone(),
             self.identity.clone(),

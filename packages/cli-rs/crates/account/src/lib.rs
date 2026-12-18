@@ -24,7 +24,7 @@ pub async fn cmd_login(
     };
     if config::normalized_hub_origin(&response.hub_url) != config::normalized_hub_origin(hub_url) {
         return Err(CliError::Auth(format!(
-            "Login returned a session for {}, but the selected profile is bound to {}; no session was saved",
+            "Login returned a session for {}, but this command targets {}; no session was saved",
             config::normalized_hub_origin(&response.hub_url),
             config::normalized_hub_origin(hub_url)
         )));
@@ -101,7 +101,7 @@ pub async fn cmd_login(
             }
             if let Err(err) = ensure_local_daemon_started(&session.hub_url, &session.token).await {
                 return Err(CliError::Launch(format!(
-                    "Login was saved, but the local daemon could not be started: {err}. Run `xmatrix daemon profile-status` to check its state."
+                    "Login was saved, but the local daemon could not be started: {err}. Run `xmatrix daemon status` to check its state."
                 )));
             }
             match wait_for_daemon_session_reload().await? {
@@ -109,7 +109,7 @@ pub async fn cmd_login(
                 | daemon_auth::DaemonSessionReloadOutcome::AlreadyCurrent => {}
                 daemon_auth::DaemonSessionReloadOutcome::Unavailable => {
                     return Err(CliError::Auth(
-                        "Login was saved. The local daemon has not confirmed the session. Run `xmatrix daemon profile-status` to check its state. Running agents were left in place."
+                        "Login was saved. The local daemon has not confirmed the session. Run `xmatrix daemon status` to check its state. Running agents were left in place."
                             .into(),
                     ));
                 }
@@ -122,45 +122,41 @@ pub async fn cmd_login(
             }
         }
     }
-    // A removed Machine's daemon stopped its profile; start it again.
+    // A removed Machine's daemon stopped connecting; restart it now.
     if rejoined {
-        restart_profile_after_rejoin().await;
+        restart_daemon_after_rejoin().await;
     }
-    report_daemon_connection().await;
+    report_daemon_connection(&session.hub_url).await;
     Ok(())
 }
 
 /// The OS can start a process and the local broker can accept a login before
-/// the Hub admits the control socket. Check only the selected local profile.
-/// A slow start must not undo login or trigger another service installation.
-pub async fn report_daemon_connection() {
-    let Some(profile) = config::process_profile_context() else {
-        return;
-    };
-    let root = xmatrix_cli_core::profile::InstallationRoot::discover();
-    if let Some(advice) = pending_connection_advice(&root, profile).await {
+/// the Hub admits the control socket. A slow start must not undo login or
+/// trigger another service installation.
+pub async fn report_daemon_connection(hub_url: &str) {
+    let config_dir = config::config_dir();
+    if let Some(advice) = pending_connection_advice(&config_dir, hub_url).await {
         eprintln!("Connection not yet confirmed. {advice}");
     }
 }
 
 pub async fn pending_connection_advice(
-    root: &xmatrix_cli_core::profile::InstallationRoot,
-    profile: &xmatrix_cli_core::profile::ProfileContext,
+    config_dir: &std::path::Path,
+    hub_url: &str,
 ) -> Option<&'static str> {
-    use xmatrix_cli_core::daemon_host::{DaemonHostQueryOutcome, daemon_host_status};
+    use xmatrix_cli_core::daemon_control::{DaemonControlOutcome, daemon_status};
+    let expected_hub = config::normalized_hub_origin(hub_url);
     let connected = async {
         loop {
-            if let Ok(DaemonHostQueryOutcome::Available(status)) = daemon_host_status(root).await
-                && let Some(entry) = status.profiles.iter().find(|entry| {
-                    entry.profile_id == profile.id && entry.hub_url == profile.hub_origin
-                })
+            if let Ok(DaemonControlOutcome::Available(status)) = daemon_status(config_dir).await
+                && config::normalized_hub_origin(&status.hub_url) == expected_hub
             {
-                match entry.lifecycle.as_str() {
+                match status.lifecycle.as_str() {
                     "ready" => return None,
-                    "degraded" if entry.detail.as_deref() == Some("login required") => {
+                    "degraded" if status.detail.as_deref() == Some("login required") => {
                         return Some("Run `xmatrix login` to sign in again.");
                     }
-                    "disabled" => return Some("Check `xmatrix profile list` and enable or start this profile."),
+                    "disabled" => return Some("Run `xmatrix daemon restart` to reconnect."),
                     _ => {}
                 }
             }
@@ -170,8 +166,8 @@ pub async fn pending_connection_advice(
     tokio::time::timeout(Duration::from_secs(12), connected)
         .await
         .unwrap_or(Some(
-            "Run `xmatrix daemon profile-status` to see the current step. Check the network and proxy settings. \
-             If it stays offline, run `xmatrix daemon restart-profile`.",
+            "Run `xmatrix daemon status` to see the current step. Check the network and proxy settings. \
+             If it stays offline, run `xmatrix daemon restart`.",
         ))
 }
 
@@ -235,23 +231,16 @@ async fn rejoin_this_machine(session: &config::CliSession) -> bool {
     }
 }
 
-async fn restart_profile_after_rejoin() {
-    let Some(context) = config::process_profile_context() else {
-        return;
-    };
-    let started = xmatrix_cli_core::daemon_host::daemon_profile_control(
-        &xmatrix_cli_core::profile::InstallationRoot::discover(),
-        xmatrix_cli_core::daemon_host::ProfileControlAction::Start,
-        &context.id,
-    )
-    .await;
+async fn restart_daemon_after_rejoin() {
+    let restarted =
+        xmatrix_cli_core::daemon_control::request_daemon_restart(&config::config_dir()).await;
     if !matches!(
-        started,
-        Ok(xmatrix_cli_core::daemon_host::DaemonHostQueryOutcome::Available(_))
+        restarted,
+        Ok(xmatrix_cli_core::daemon_control::DaemonControlOutcome::Available(_))
     ) {
         println!(
             "  If this machine's daemon stays stopped, run: {}",
-            "xmatrix daemon start-profile".bold()
+            "xmatrix daemon restart".bold()
         );
     }
 }
@@ -271,7 +260,7 @@ async fn wait_for_daemon_session_reload() -> error::Result<daemon_auth::DaemonSe
 
 pub async fn cmd_logout(hub_url: &str, all: bool) -> error::Result<()> {
     if all {
-        for session in config::sessions_in_state_root(&config::profile_state_dir()).await {
+        for session in config::sessions_in_state_root(&config::config_dir()).await {
             auth::end_hub_session(&session).await;
         }
         config::clear_all_sessions().await?;

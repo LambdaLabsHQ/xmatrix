@@ -32,7 +32,7 @@ fn path(agent: &protocol::SerializedAgent, message: &crate::InboundChannelMessag
         message.channel_id
     );
     let name = xmatrix_cli_core::hex::sha256_hex(identity.as_bytes());
-    crate::config::profile_state_dir()
+    crate::config::config_dir()
         .join("parameter-toggles")
         .join(format!("{name}.json"))
 }

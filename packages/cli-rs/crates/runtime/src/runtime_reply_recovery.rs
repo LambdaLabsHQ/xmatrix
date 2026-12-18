@@ -57,7 +57,7 @@ pub(super) async fn recover(
         ));
     }
     let execution = execution_id.to_string();
-    let root = config::profile_state_dir().join("send-operations-v1");
+    let root = config::config_dir().join("send-operations-v1");
     let candidates = tokio::task::spawn_blocking(move || {
         super::runtime_send_journal::execution_sends(&root, &scope, &execution)
     })

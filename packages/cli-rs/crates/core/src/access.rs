@@ -33,7 +33,7 @@ fn daemon_request_broker_locator() -> Option<String> {
     // when it is unreadable: a corrupt record that silently becomes "no record"
     // is indistinguishable from a daemon that never started, and that ambiguity
     // is what made the same failure expensive to diagnose.
-    match crate::daemon_record::read_record_for_active_profile() {
+    match crate::daemon_record::read_record() {
         Ok(Some(record)) => {
             if let Some(url) = record
                 .request_broker_url
@@ -48,7 +48,7 @@ fn daemon_request_broker_locator() -> Option<String> {
             eprintln!("⚠ daemon record unusable, falling back to the per-broker file: {error}")
         }
     }
-    let path = config::profile_state_dir().join("daemon-request-broker.json");
+    let path = config::config_dir().join("daemon-request-broker.json");
     let metadata = std::fs::symlink_metadata(&path).ok()?;
     if metadata.file_type().is_symlink()
         || !metadata.is_file()
@@ -56,18 +56,11 @@ fn daemon_request_broker_locator() -> Option<String> {
     {
         return None;
     }
-    let active = config::active_profile_context().map(|profile| profile.id.as_str().to_string());
-    broker_url_from_state(&std::fs::read(&path).ok()?, active.as_deref())
+    broker_url_from_state(&std::fs::read(&path).ok()?)
 }
 
-/// Accept a locator only when the record belongs to the Profile this process is
-/// running under. A record written for another Profile locates another daemon.
-fn broker_url_from_state(bytes: &[u8], active_profile: Option<&str>) -> Option<String> {
+fn broker_url_from_state(bytes: &[u8]) -> Option<String> {
     let state: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let recorded = state.get("profileId").and_then(serde_json::Value::as_str);
-    if recorded != active_profile {
-        return None;
-    }
     loopback_broker_url(state.get("url")?.as_str()?)
 }
 
@@ -249,7 +242,7 @@ fn read_persisted_runs_for_request_capability()
     let mut saw_readable_source = false;
     let mut first_failure: Option<String> = None;
 
-    let registry = config::profile_state_dir().join("daemon-run-registry.json");
+    let registry = config::config_dir().join("daemon-run-registry.json");
     match std::fs::read_to_string(&registry) {
         Ok(raw) => match serde_json::from_str::<Vec<PersistedRunRequestCapability>>(&raw) {
             Ok(parsed) => {
@@ -323,13 +316,8 @@ mod broker_locator_tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn state(profile: Option<&str>, url: &str) -> Vec<u8> {
-        let mut record = serde_json::Map::new();
-        if let Some(profile) = profile {
-            record.insert("profileId".into(), serde_json::Value::from(profile));
-        }
-        record.insert("url".into(), serde_json::Value::from(url));
-        serde_json::to_vec(&serde_json::Value::Object(record)).unwrap()
+    fn state(url: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({ "url": url })).unwrap()
     }
 
     #[test]
@@ -355,24 +343,12 @@ mod broker_locator_tests {
     }
 
     #[test]
-    fn a_record_for_another_profile_locates_another_daemon() {
-        let bytes = state(Some("profile:other"), "http://127.0.0.1:62953");
-        assert_eq!(broker_url_from_state(&bytes, Some("profile:mine")), None);
-        assert_eq!(broker_url_from_state(&bytes, None), None);
+    fn a_recorded_loopback_locator_is_accepted() {
+        let bytes = state("http://127.0.0.1:62953");
         assert_eq!(
-            broker_url_from_state(&bytes, Some("profile:other")),
+            broker_url_from_state(&bytes),
             Some("http://127.0.0.1:62953".to_string()),
         );
-    }
-
-    #[test]
-    fn a_profileless_record_matches_only_a_profileless_process() {
-        let bytes = state(None, "http://127.0.0.1:62953");
-        assert_eq!(
-            broker_url_from_state(&bytes, None),
-            Some("http://127.0.0.1:62953".to_string()),
-        );
-        assert_eq!(broker_url_from_state(&bytes, Some("profile:mine")), None);
     }
 
     #[test]
@@ -384,11 +360,7 @@ mod broker_locator_tests {
             "http://127.0.0.1:62953/request/hub-json",
         ] {
             assert_eq!(loopback_broker_url(url), None, "{url} must be refused");
-            assert_eq!(
-                broker_url_from_state(&state(None, url), None),
-                None,
-                "{url}"
-            );
+            assert_eq!(broker_url_from_state(&state(url)), None, "{url}");
         }
         assert_eq!(
             loopback_broker_url("http://127.0.0.1:62953/"),
@@ -399,8 +371,8 @@ mod broker_locator_tests {
 
     #[test]
     fn a_malformed_record_is_not_a_locator() {
-        assert_eq!(broker_url_from_state(b"not json", None), None);
-        assert_eq!(broker_url_from_state(b"{}", None), None);
+        assert_eq!(broker_url_from_state(b"not json"), None);
+        assert_eq!(broker_url_from_state(b"{}"), None);
     }
 
     #[test]

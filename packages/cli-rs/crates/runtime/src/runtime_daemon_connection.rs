@@ -240,7 +240,7 @@ where
     };
     let relay = relay.clone();
     let command_results = command_results.clone();
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         if admit_deferred_daemon_command(&context.hub_url, &context.relay, &command)
             .await
             .is_err()
@@ -485,7 +485,7 @@ async fn execute_leased_worktree_action(
 /// The single-file effect journal this store replaced. Its unconfirmed
 /// results are not carried over: Hub delivers those commands again.
 fn remove_retired_command_effect_journal() {
-    let state = config::profile_state_dir();
+    let state = config::config_dir();
     let Ok(entries) = std::fs::read_dir(&state) else {
         return;
     };
@@ -603,54 +603,34 @@ fn daemon_activation_from_env() -> error::Result<Option<MachineDaemonActivationC
     Ok(None)
 }
 
-struct ProfileActorControl {
+struct DaemonActorControl {
     generation: u64,
     shutdown: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
-impl Drop for ProfileActorControl {
+impl Drop for DaemonActorControl {
     fn drop(&mut self) {
         let _ = self.shutdown.send(true);
         self.task.abort();
     }
 }
 
-struct ProfileActorCompletion {
-    profile_id: xmatrix_cli_core::profile::ProfileId,
+struct DaemonActorCompletion {
     generation: u64,
-    outcome: Result<ProfileRuntimeExit, String>,
+    outcome: Result<DaemonRuntimeExit, String>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum ProfileRuntimeExit {
+enum DaemonRuntimeExit {
     LocalShutdown,
     HubShutdown(Option<String>),
     UpdateHandoff,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-enum ProfileCompletionDisposition {
-    ExitHost,
-    DisableProfile,
-    ContinueSupervision,
-}
-
-fn profile_completion_disposition(
-    outcome: &Result<ProfileRuntimeExit, String>,
-) -> ProfileCompletionDisposition {
-    match outcome {
-        Ok(ProfileRuntimeExit::UpdateHandoff) => ProfileCompletionDisposition::ExitHost,
-        Ok(ProfileRuntimeExit::HubShutdown(_)) => ProfileCompletionDisposition::DisableProfile,
-        Ok(ProfileRuntimeExit::LocalShutdown) | Err(_) => {
-            ProfileCompletionDisposition::ContinueSupervision
-        }
-    }
-}
-
 type SharedSupervisorControl = Arc<AsyncMutex<Option<SupervisorControlSession>>>;
 
-async fn cmd_daemon(token_override: Option<&str>) -> error::Result<()> {
+async fn cmd_daemon(hub_url: &str, token_override: Option<&str>) -> error::Result<()> {
     xmatrix_cli_core::daemon_log::stamp_diagnostics();
     #[cfg(windows)]
     if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
@@ -670,391 +650,162 @@ async fn cmd_daemon(token_override: Option<&str>) -> error::Result<()> {
     let supervisor_control: Option<SupervisorControlSession> = None;
     let activation = daemon_activation_from_env()?;
     let _daemon_lock = acquire_daemon_lock(daemon_restart_waits_for_lock())?;
-    let installation = xmatrix_cli_core::profile::InstallationRoot::discover();
-    let profile_store = xmatrix_cli_core::profile::ProfileStore::new(installation.clone());
-    let registry = profile_store.load_or_bootstrap()?;
-    let default_context = profile_store.context_for_default(&registry)?;
-    let profile_manager = ProfileManager::load(installation)?;
-    let (_daemon_host_control, mut host_control_rx) =
-        DaemonHostControlServer::spawn(profile_manager.clone()).await?;
+    let hub_origin = config::normalized_hub_origin(hub_url);
+    let tracker = DaemonStateTracker::new(config::config_dir(), hub_origin.clone());
+    let (_daemon_control, mut control_rx) = DaemonControlServer::spawn(tracker.clone()).await?;
     #[cfg(windows)]
     acknowledge_supervisor(&mut supervisor_control)?;
     #[cfg(target_os = "macos")]
     let _daemon_log_rotation_handle = spawn_macos_daemon_log_rotation_task();
     #[cfg(not(windows))]
     {
-        seal_daemon_host_update_recovery(&profile_manager)?;
-        if config::scope_profile_context(
-            default_context.clone(),
-            daemon_self_update_and_restart_if_needed(
-                &default_context.hub_origin,
-                token_override,
-                "startup",
-            ),
-        )
-        .await
-        .is_some()
+        seal_daemon_update_recovery(&tracker)?;
+        if daemon_self_update_and_restart_if_needed(&hub_origin, token_override, "startup")
+            .await
+            .is_some()
         {
             return Ok(());
         }
     }
 
     let supervisor_control: SharedSupervisorControl = Arc::new(AsyncMutex::new(supervisor_control));
-    let mut update_authority_id = default_context.id.clone();
     let token_override = token_override.map(str::to_string);
-    let (completion_tx, mut completion_rx) = mpsc::channel::<ProfileActorCompletion>(128);
-    let mut actors = BTreeMap::<xmatrix_cli_core::profile::ProfileId, ProfileActorControl>::new();
-    let mut restart_attempts = BTreeMap::<xmatrix_cli_core::profile::ProfileId, u32>::new();
-    let mut restart_after = BTreeMap::<xmatrix_cli_core::profile::ProfileId, Instant>::new();
-    let mut stopped_profiles = HashSet::<xmatrix_cli_core::profile::ProfileId>::new();
-    let mut restart_requested = HashSet::<xmatrix_cli_core::profile::ProfileId>::new();
-    let mut next_actor_generation = 1_u64;
-    let spawn_actor = |context: &xmatrix_cli_core::profile::ProfileContext,
-                       generation,
-                       activation,
-                       authority_id: &xmatrix_cli_core::profile::ProfileId| {
-        let update_authority = context.id == *authority_id;
-        spawn_profile_actor(
-            context.clone(),
+    let (completion_tx, mut completion_rx) = mpsc::channel::<DaemonActorCompletion>(16);
+    let mut next_generation = 1_u64;
+    let spawn_actor = |generation, activation| {
+        spawn_daemon_actor(
+            hub_origin.clone(),
             generation,
-            token_override
-                .as_deref()
-                .filter(|_| update_authority)
-                .map(str::to_string),
+            token_override.clone(),
             activation,
-            update_authority,
             supervisor_control.clone(),
-            profile_manager.clone(),
+            tracker.clone(),
             completion_tx.clone(),
         )
     };
-    for context in profile_store.enabled_contexts(&registry)? {
-        profile_store.prepare_context_state_root(&context)?;
-        let control = spawn_actor(
-            &context,
-            next_actor_generation,
-            (context.id == update_authority_id)
-                .then(|| activation.clone())
-                .flatten(),
-            &update_authority_id,
-        );
-        next_actor_generation = next_actor_generation.saturating_add(1);
-        actors.insert(context.id, control);
-    }
-    let mut reconcile_tick = tokio::time::interval(Duration::from_secs(2));
-    reconcile_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut actor: Option<DaemonActorControl> = Some(spawn_actor(next_generation, activation));
+    next_generation = next_generation.saturating_add(1);
+    let mut restart_attempts = 0_u32;
+    let mut restart_after: Option<tokio::time::Instant> = None;
+    let mut restart_requested = false;
     loop {
         tokio::select! {
-                    command = host_control_rx.recv() => {
-                        let Some(DaemonHostProfileCommand { action, profile_id, response }) = command else {
-                            return Err(CliError::Launch("Daemon host control command channel closed".into()));
-                        };
-                        let result = (|| -> error::Result<()> {
-                            let registry = profile_store.load_or_bootstrap()?;
-                            profile_manager.reconcile(None)?;
-                            let context = profile_store.context_for_selector(
-                                &registry,
-                                profile_id.as_str(),
-                                matches!(
-                                    action,
-                                    xmatrix_cli_core::daemon_host::ProfileControlAction::Stop
-                                ),
-                            )?;
-                            match action {
-                                xmatrix_cli_core::daemon_host::ProfileControlAction::Start => {
-                                    stopped_profiles.remove(&profile_id);
-                                    restart_requested.remove(&profile_id);
-                                    restart_after.remove(&profile_id);
-                                    restart_attempts.remove(&profile_id);
-                                    if !actors.contains_key(&profile_id) {
-                                        profile_store.prepare_context_state_root(&context)?;
-                                        let control = spawn_actor(
-         &context, next_actor_generation, None, &update_authority_id,
-        );
-                                        next_actor_generation = next_actor_generation.saturating_add(1);
-                                        actors.insert(context.id, control);
-                                    }
-                                }
-                                xmatrix_cli_core::daemon_host::ProfileControlAction::Stop => {
-                                    stopped_profiles.insert(profile_id.clone());
-                                    restart_requested.remove(&profile_id);
-                                    restart_after.remove(&profile_id);
-                                    if let Some(actor) = actors.get(&profile_id) {
-                                        let _ = actor.shutdown.send(true);
-                                        profile_manager.set_runtime_state(
-                                            &profile_id,
-                                            ProfileRuntimeLifecycleState::Draining,
-                                            Some("stopped by local control".into()),
-                                        )?;
-                                    } else {
-                                        profile_manager.set_runtime_state(
-                                            &profile_id,
-                                            ProfileRuntimeLifecycleState::Disabled,
-                                            Some("stopped by local control".into()),
-                                        )?;
-                                    }
-                                    if profile_id == update_authority_id {
-                                        reconcile_update_authority(&registry, &stopped_profiles, &mut update_authority_id, &actors, &mut restart_requested, &profile_manager)?;
-                                    }
-                                }
-                                xmatrix_cli_core::daemon_host::ProfileControlAction::Restart => {
-                                    stopped_profiles.remove(&profile_id);
-                                    restart_after.remove(&profile_id);
-                                    restart_attempts.remove(&profile_id);
-                                    if let Some(actor) = actors.get(&profile_id) {
-                                        restart_requested.insert(profile_id.clone());
-                                        let _ = actor.shutdown.send(true);
-                                        profile_manager.set_runtime_state(
-                                            &profile_id,
-                                            ProfileRuntimeLifecycleState::Draining,
-                                            Some("restart requested by local control".into()),
-                                        )?;
-                                    } else {
-                                        profile_store.prepare_context_state_root(&context)?;
-                                        let control = spawn_actor(
-         &context, next_actor_generation, None, &update_authority_id,
-        );
-                                        next_actor_generation = next_actor_generation.saturating_add(1);
-                                        actors.insert(context.id, control);
-                                    }
-                                }
-                            }
-                            persist_daemon_ready_state(&profile_manager)
-                        })()
-                        .and_then(|()| profile_manager.profile_control_response(&profile_id));
-                        let _ = response.send(result);
+            command = control_rx.recv() => {
+                let Some(DaemonRestartCommand { response }) = command else {
+                    return Err(CliError::Launch("Daemon control command channel closed".into()));
+                };
+                let result = (|| -> error::Result<()> {
+                    restart_after = None;
+                    restart_attempts = 0;
+                    if let Some(current) = actor.as_ref() {
+                        restart_requested = true;
+                        let _ = current.shutdown.send(true);
+                        tracker.set_state(
+                            DaemonLifecycleState::Draining,
+                            Some("restart requested by local control".into()),
+                        )?;
+                    } else {
+                        actor = Some(spawn_actor(next_generation, None));
+                        next_generation = next_generation.saturating_add(1);
                     }
-                    completion = completion_rx.recv() => {
-                        let Some(completion) = completion else {
-                            return Err(CliError::Launch("Daemon ProfileRuntime completion channel closed".into()));
-                        };
-                        let is_current = actors
-                            .get(&completion.profile_id)
-                            .is_some_and(|actor| actor.generation == completion.generation);
-                        if !is_current {
-                            continue;
-                        }
-                        let shutdown_requested = actors
-                            .get(&completion.profile_id)
-                            .is_some_and(|actor| *actor.shutdown.borrow());
-                        actors.remove(&completion.profile_id);
-                        match profile_completion_disposition(&completion.outcome) {
-                            ProfileCompletionDisposition::ExitHost => return Ok(()),
-                            ProfileCompletionDisposition::DisableProfile => {
-                                let reason = match &completion.outcome {
-                                    Ok(ProfileRuntimeExit::HubShutdown(reason)) => reason.clone(),
-                                    _ => unreachable!("completion disposition changed after classification"),
-                                };
-                                stopped_profiles.insert(completion.profile_id.clone());
-                                profile_manager.set_runtime_state(
-                                    &completion.profile_id,
-                                    ProfileRuntimeLifecycleState::Disabled,
-                                    Some(reason.unwrap_or_else(|| "stopped from xMatrix".into())),
-                                )?;
-                                persist_daemon_ready_state(&profile_manager)?;
-                                continue;
-                            }
-                            ProfileCompletionDisposition::ContinueSupervision => {}
-                        }
-                        let outcome = completion.outcome;
-                        if stopped_profiles.contains(&completion.profile_id) {
-                            profile_manager.set_runtime_state(
-                                &completion.profile_id,
-                                ProfileRuntimeLifecycleState::Disabled,
-                                Some("stopped by local control".into()),
-                            )?;
-                            persist_daemon_ready_state(&profile_manager)?;
-                            continue;
-                        }
-                        if restart_requested.remove(&completion.profile_id) {
-                            restart_after.insert(completion.profile_id.clone(), Instant::now());
-                            profile_manager.set_runtime_state(
-                                &completion.profile_id,
-                                ProfileRuntimeLifecycleState::Starting,
+                    persist_daemon_ready_state(&tracker)
+                })()
+                .and_then(|()| tracker.control_response());
+                let _ = response.send(result);
+            }
+            completion = completion_rx.recv() => {
+                let Some(completion) = completion else {
+                    return Err(CliError::Launch("Daemon runtime completion channel closed".into()));
+                };
+                let is_current = actor
+                    .as_ref()
+                    .is_some_and(|current| current.generation == completion.generation);
+                if !is_current {
+                    continue;
+                }
+                let shutdown_requested = actor
+                    .as_ref()
+                    .is_some_and(|current| *current.shutdown.borrow());
+                actor = None;
+                match completion.outcome {
+                    Ok(DaemonRuntimeExit::UpdateHandoff) => return Ok(()),
+                    Ok(DaemonRuntimeExit::HubShutdown(reason)) => {
+                        tracker.set_state(
+                            DaemonLifecycleState::Disabled,
+                            Some(reason.unwrap_or_else(|| "stopped from xMatrix".into())),
+                        )?;
+                        persist_daemon_ready_state(&tracker)?;
+                        continue;
+                    }
+                    outcome => {
+                        if std::mem::take(&mut restart_requested) {
+                            tracker.set_state(
+                                DaemonLifecycleState::Starting,
                                 Some("restart requested by local control".into()),
                             )?;
-                            persist_daemon_ready_state(&profile_manager)?;
+                            actor = Some(spawn_actor(next_generation, None));
+                            next_generation = next_generation.saturating_add(1);
+                            persist_daemon_ready_state(&tracker)?;
                             continue;
                         }
-                        let is_enabled = profile_store
-                            .load_or_bootstrap()?
-                            .profiles
-                            .iter()
-                            .any(|profile| profile.id == completion.profile_id && profile.enabled && profile.is_selectable());
-                        if !is_enabled {
-                            profile_manager.set_runtime_state(
-                                &completion.profile_id,
-                                ProfileRuntimeLifecycleState::Disabled,
-                                None,
-                            )?;
-                            persist_daemon_ready_state(&profile_manager)?;
-                            continue;
-                        }
-                        let attempt = restart_attempts
-                            .entry(completion.profile_id.clone())
-                            .and_modify(|attempt| *attempt = attempt.saturating_add(1))
-                            .or_insert(1);
-                        let delay_secs = 1_u64.checked_shl((*attempt).min(6)).unwrap_or(64).min(60);
-                        restart_after.insert(
-                            completion.profile_id.clone(),
-                            Instant::now() + Duration::from_secs(delay_secs),
-                        );
-                        profile_manager.set_runtime_state(
-                            &completion.profile_id,
-                            ProfileRuntimeLifecycleState::Backoff,
+                        restart_attempts = restart_attempts.saturating_add(1);
+                        let delay_secs =
+                            1_u64.checked_shl(restart_attempts.min(6)).unwrap_or(64).min(60);
+                        restart_after =
+                            Some(tokio::time::Instant::now() + Duration::from_secs(delay_secs));
+                        tracker.set_state(
+                            DaemonLifecycleState::Backoff,
                             match outcome {
-                                Err(error) => Some(bounded_daemon_host_detail(&error)),
-                                Ok(ProfileRuntimeExit::LocalShutdown) if !shutdown_requested => {
-                                    Some("profile runtime stopped unexpectedly".into())
+                                Err(error) => Some(bounded_daemon_status_detail(&error)),
+                                Ok(DaemonRuntimeExit::LocalShutdown) if !shutdown_requested => {
+                                    Some("daemon runtime stopped unexpectedly".into())
                                 }
                                 _ => None,
                             },
                         )?;
-                        persist_daemon_ready_state(&profile_manager)?;
-                    }
-                    _ = reconcile_tick.tick() => {
-                        let registry = match profile_store.load_or_bootstrap() {
-                            Ok(registry) => registry,
-                            Err(error) => {
-                                eprintln!("{} profile registry reconcile failed: {error}", "⚠".yellow().bold());
-                                continue;
-                            }
-                        };
-                        profile_manager.reconcile(None)?;
-                        let contexts = profile_store.enabled_contexts(&registry)?;
-                        let enabled_ids = contexts
-                            .iter()
-                            .map(|context| context.id.clone())
-                            .collect::<HashSet<_>>();
-                        reconcile_update_authority(&registry, &stopped_profiles, &mut update_authority_id, &actors, &mut restart_requested, &profile_manager)?;
-                        for (profile_id, actor) in &actors {
-                            if !enabled_ids.contains(profile_id) {
-                                let _ = actor.shutdown.send(true);
-                                profile_manager.set_runtime_state(
-                                    profile_id,
-                                    ProfileRuntimeLifecycleState::Draining,
-                                    None,
-                                )?;
-                            }
-                        }
-                        for context in contexts {
-                            if stopped_profiles.contains(&context.id)
-                                || actors.contains_key(&context.id)
-                                || restart_after
-                                    .get(&context.id)
-                                    .is_some_and(|deadline| *deadline > Instant::now())
-                            {
-                                continue;
-                            }
-                            profile_store.prepare_context_state_root(&context)?;
-                            let control = spawn_actor(
-         &context, next_actor_generation, None, &update_authority_id,
-        );
-                            next_actor_generation = next_actor_generation.saturating_add(1);
-                            restart_after.remove(&context.id);
-                            actors.insert(context.id, control);
-                        }
-                        persist_daemon_ready_state(&profile_manager)?;
+                        persist_daemon_ready_state(&tracker)?;
                     }
                 }
-    }
-}
-
-fn reconcile_update_authority(
-    registry: &xmatrix_cli_core::profile::ProfileRegistry,
-    stopped_profiles: &HashSet<xmatrix_cli_core::profile::ProfileId>,
-    current: &mut xmatrix_cli_core::profile::ProfileId,
-    actors: &BTreeMap<xmatrix_cli_core::profile::ProfileId, ProfileActorControl>,
-    restart_requested: &mut HashSet<xmatrix_cli_core::profile::ProfileId>,
-    profile_manager: &ProfileManager,
-) -> error::Result<()> {
-    if let Some(successor) = select_update_authority(
-        registry,
-        stopped_profiles,
-        &actors.keys().cloned().collect(),
-        current,
-    ) && successor != *current
-    {
-        *current = successor.clone();
-        if let Some(actor) = actors.get(&successor) {
-            restart_requested.insert(successor.clone());
-            let _ = actor.shutdown.send(true);
-            profile_manager.set_runtime_state(
-                &successor,
-                ProfileRuntimeLifecycleState::Draining,
-                Some("assuming daemon update authority".into()),
-            )?;
+            }
+            _ = async {
+                match restart_after {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                restart_after = None;
+                if actor.is_none() {
+                    actor = Some(spawn_actor(next_generation, None));
+                    next_generation = next_generation.saturating_add(1);
+                    persist_daemon_ready_state(&tracker)?;
+                }
+            }
         }
     }
-    Ok(())
-}
-
-fn select_update_authority(
-    registry: &xmatrix_cli_core::profile::ProfileRegistry,
-    stopped_profiles: &HashSet<xmatrix_cli_core::profile::ProfileId>,
-    running_profiles: &HashSet<xmatrix_cli_core::profile::ProfileId>,
-    current: &xmatrix_cli_core::profile::ProfileId,
-) -> Option<xmatrix_cli_core::profile::ProfileId> {
-    let available = |profile: &&xmatrix_cli_core::profile::ProfileRecord| {
-        profile.enabled && profile.is_selectable() && !stopped_profiles.contains(&profile.id)
-    };
-    registry
-        .profiles
-        .iter()
-        .filter(available)
-        .find(|profile| profile.id == *current && running_profiles.contains(&profile.id))
-        .or_else(|| {
-            registry.profiles.iter().filter(available).find(|profile| {
-                profile.id == registry.default_profile_id && running_profiles.contains(&profile.id)
-            })
-        })
-        .or_else(|| {
-            registry
-                .profiles
-                .iter()
-                .filter(available)
-                .find(|profile| running_profiles.contains(&profile.id))
-        })
-        .or_else(|| {
-            registry
-                .profiles
-                .iter()
-                .filter(available)
-                .find(|profile| profile.id == registry.default_profile_id)
-        })
-        .or_else(|| registry.profiles.iter().find(available))
-        .map(|profile| profile.id.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_profile_actor(
-    context: xmatrix_cli_core::profile::ProfileContext,
+fn spawn_daemon_actor(
+    hub_origin: String,
     generation: u64,
     token_override: Option<String>,
     activation: Option<MachineDaemonActivationConnect>,
-    update_authority: bool,
     supervisor_control: SharedSupervisorControl,
-    profile_manager: ProfileManager,
-    completion_tx: mpsc::Sender<ProfileActorCompletion>,
-) -> ProfileActorControl {
-    let profile_id = context.id.clone();
-    let completion_profile_id = profile_id.clone();
+    tracker: DaemonStateTracker,
+    completion_tx: mpsc::Sender<DaemonActorCompletion>,
+) -> DaemonActorControl {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
-        let tasks = config::ProfileTaskSet::new();
-        let outcome = config::scope_profile_context(
-            context.clone(),
-            config::scope_profile_tasks(
-                tasks.clone(),
-                run_profile_runtime(
-                    context,
-                    token_override,
-                    activation,
-                    update_authority,
-                    supervisor_control,
-                    profile_manager,
-                    shutdown_rx,
-                ),
+        let tasks = config::DaemonTaskSet::new();
+        let outcome = config::scope_daemon_tasks(
+            tasks.clone(),
+            run_daemon_runtime(
+                hub_origin,
+                token_override,
+                activation,
+                supervisor_control,
+                tracker,
+                shutdown_rx,
             ),
         )
         .await;
@@ -1065,91 +816,74 @@ fn spawn_profile_actor(
         let cancelled = tasks.abort_all().await;
         if cancelled > 0 {
             eprintln!(
-                "{} profile runtime stopped; cancelled {cancelled} background task(s)",
+                "{} daemon runtime stopped; cancelled {cancelled} background task(s)",
                 "○".cyan().bold()
             );
         }
         let _ = completion_tx
-            .send(ProfileActorCompletion {
-                profile_id: completion_profile_id,
+            .send(DaemonActorCompletion {
                 generation,
                 outcome: outcome.map_err(|error| error.to_string()),
             })
             .await;
     });
-    ProfileActorControl {
+    DaemonActorControl {
         generation,
         shutdown: shutdown_tx,
         task,
     }
 }
 
-async fn run_profile_runtime(
-    context: xmatrix_cli_core::profile::ProfileContext,
+async fn run_daemon_runtime(
+    hub_origin: String,
     token_override: Option<String>,
     activation: Option<MachineDaemonActivationConnect>,
-    update_authority: bool,
     supervisor_control: SharedSupervisorControl,
-    profile_manager: ProfileManager,
+    tracker: DaemonStateTracker,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
-) -> error::Result<ProfileRuntimeExit> {
+) -> error::Result<DaemonRuntimeExit> {
     loop {
         if *shutdown.borrow() {
-            return Ok(ProfileRuntimeExit::LocalShutdown);
+            return Ok(DaemonRuntimeExit::LocalShutdown);
         }
-        profile_manager.set_runtime_state(
-            &context.id,
-            ProfileRuntimeLifecycleState::Starting,
+        tracker.set_state(
+            DaemonLifecycleState::Starting,
             Some("Opening a daemon session with the Hub".into()),
         )?;
-        let session_source_before = saved_daemon_session_source(&context.hub_origin).await;
-        let connected = if update_authority {
+        let session_source_before = saved_daemon_session_source(&hub_origin).await;
+        let connected = {
             let mut supervisor = supervisor_control.lock().await;
             cmd_daemon_connected(
-                &context.hub_origin,
+                &hub_origin,
                 token_override.as_deref(),
                 supervisor.as_mut(),
                 activation.clone(),
-                &profile_manager,
-                update_authority,
-                &mut shutdown,
-            )
-            .await
-        } else {
-            cmd_daemon_connected(
-                &context.hub_origin,
-                token_override.as_deref(),
-                None,
-                None,
-                &profile_manager,
-                update_authority,
+                &tracker,
                 &mut shutdown,
             )
             .await
         };
         match connected {
-            Ok(_) if *shutdown.borrow() => return Ok(ProfileRuntimeExit::LocalShutdown),
+            Ok(_) if *shutdown.borrow() => return Ok(DaemonRuntimeExit::LocalShutdown),
             Ok(exit) => return Ok(exit),
             Err(err) if token_override.is_none() && daemon_spawn_needs_remote_login(&err) => {
-                profile_manager.set_runtime_state(
-                    &context.id,
-                    ProfileRuntimeLifecycleState::Degraded,
+                tracker.set_state(
+                    DaemonLifecycleState::Degraded,
                     Some("login required".into()),
                 )?;
                 tokio::select! {
-                    _ = wait_for_saved_daemon_session_change(&context.hub_origin, session_source_before) => {}
+                    _ = wait_for_saved_daemon_session_change(&hub_origin, session_source_before) => {}
                     changed = shutdown.changed() => {
                         if changed.is_ok() && *shutdown.borrow() {
-                            return Ok(ProfileRuntimeExit::LocalShutdown);
+                            return Ok(DaemonRuntimeExit::LocalShutdown);
                         }
                     }
                 }
             }
             Err(err) => {
-                profile_manager.set_runtime_state(
-                    &context.id,
-                    ProfileRuntimeLifecycleState::Degraded,
-                    Some(bounded_daemon_host_detail(&err.to_string())),
+                tracker.set_state(
+                    DaemonLifecycleState::Degraded,
+                    Some(bounded_daemon_status_detail(&err.to_string())),
                 )?;
                 return Err(err);
             }
@@ -1157,7 +891,7 @@ async fn run_profile_runtime(
     }
 }
 
-fn bounded_daemon_host_detail(value: &str) -> String {
+fn bounded_daemon_status_detail(value: &str) -> String {
     value.chars().take(240).collect()
 }
 
@@ -2007,10 +1741,9 @@ async fn cmd_daemon_connected(
     token_override: Option<&str>,
     supervisor_control: Option<&mut SupervisorControlSession>,
     activation: Option<MachineDaemonActivationConnect>,
-    profile_manager: &ProfileManager,
-    update_authority: bool,
+    tracker: &DaemonStateTracker,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
-) -> error::Result<ProfileRuntimeExit> {
+) -> error::Result<DaemonRuntimeExit> {
     let token_override = token_override.map(str::to_string);
     let daemon_session = resolve_daemon_session_state(hub_url, token_override.as_deref()).await?;
     let result = run_daemon_connection(
@@ -2018,8 +1751,7 @@ async fn cmd_daemon_connected(
         token_override,
         supervisor_control,
         activation,
-        profile_manager,
-        update_authority,
+        tracker,
         shutdown,
         daemon_session.clone(),
     )
@@ -2119,11 +1851,10 @@ async fn run_daemon_connection(
     token_override: Option<String>,
     mut supervisor_control: Option<&mut SupervisorControlSession>,
     activation: Option<MachineDaemonActivationConnect>,
-    profile_manager: &ProfileManager,
-    update_authority: bool,
+    tracker: &DaemonStateTracker,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
     daemon_session: Option<DaemonSessionState>,
-) -> error::Result<ProfileRuntimeExit> {
+) -> error::Result<DaemonRuntimeExit> {
     let token =
         current_daemon_access_token(token_override.as_deref(), daemon_session.as_ref()).await?;
     // A Machine id is per owner: the daemon's session names the owner.
@@ -2168,14 +1899,12 @@ async fn run_daemon_connection(
     {
         metadata["xmatrixAppVersion"] = serde_json::json!(app_version);
     }
-    // Only the profile that runs this machine's self-update asks the Hub for
-    // CLI release notices; a daemon with self-update turned off asks for none.
-    let cli_release_capability = (update_authority && !daemon_self_update_disabled())
-        .then_some(CLI_RELEASE_NOTICE_CAPABILITY);
-    // The same profile takes requests to check for an update now. With
-    // self-update off it still says it can check, so the Hub can tell the
-    // owner exactly why it will not (no release capability beside it).
-    let cli_update_check_capability = update_authority.then_some(CLI_UPDATE_CHECK_CAPABILITY);
+    // A daemon with self-update turned off asks for no release notices.
+    let cli_release_capability =
+        (!daemon_self_update_disabled()).then_some(CLI_RELEASE_NOTICE_CAPABILITY);
+    // With self-update off the daemon still says it can check, so the Hub can
+    // tell the owner exactly why it will not (no release capability beside it).
+    let cli_update_check_capability = Some(CLI_UPDATE_CHECK_CAPABILITY);
     let daemon_capabilities: Vec<String> = DAEMON_CAPABILITIES
         .iter()
         .copied()
@@ -2198,21 +1927,14 @@ async fn run_daemon_connection(
         relay.set_activation(activation);
     }
     let starting = |detail: &str| -> error::Result<()> {
-        if let Some(profile) = config::active_profile_context() {
-            profile_manager.set_runtime_state(
-                &profile.id,
-                ProfileRuntimeLifecycleState::Starting,
-                Some(detail.into()),
-            )?;
-        }
-        Ok(())
+        tracker.set_state(DaemonLifecycleState::Starting, Some(detail.into()))
     };
     starting("Checking the Machine name and requesting enrollment")?;
-    // A profile restart must interrupt even the very first enrollment. The
+    // A daemon restart must interrupt even the very first enrollment. The
     // client owns the pending dial and cmd_daemon_connected ends the session.
     tokio::select! {
         biased;
-        _ = shutdown.wait_for(|stop| *stop) => return Ok(ProfileRuntimeExit::LocalShutdown),
+        _ = shutdown.wait_for(|stop| *stop) => return Ok(DaemonRuntimeExit::LocalShutdown),
         registered = register_long_lived_machine_daemon(&mut relay) => { registered?; }
     }
     starting("Machine enrolled. Waiting for the Hub to confirm the connection")?;
@@ -2221,7 +1943,7 @@ async fn run_daemon_connection(
     let mut event_rx = relay.event_rx.take().unwrap();
     let relay = Arc::new(relay);
     let command_results =
-        DaemonCommandResults::new(config::profile_state_dir().join("daemon-command-results"));
+        DaemonCommandResults::new(config::config_dir().join("daemon-command-results"));
     remove_retired_command_effect_journal();
     crate::runtime_machine_network::configure(hub_url.to_string());
     let run_registry: DaemonRunRegistry = Arc::new(AsyncMutex::new(HashMap::new()));
@@ -2267,27 +1989,18 @@ async fn run_daemon_connection(
         daemon_auth_refresh_requested.clone(),
     );
     let _run_handoff_handle = spawn_daemon_run_handoff_task(run_registry.clone());
-    // The Hub's CLI release notices wake the self-update task; only the
-    // update authority's profile runs one.
+    // The Hub's CLI release notices wake the self-update task.
     let cli_release_notices = Arc::new(tokio::sync::Notify::new());
     let cli_update_gate = DaemonCliUpdateGate::default();
-    let (_disabled_update_guard, mut self_update_rx) = if update_authority {
-        (
-            None,
-            spawn_daemon_self_update_task(
-                hub_url.to_string(),
-                token_override.clone(),
-                run_registry.clone(),
-                relay.clone(),
-                profile_manager.clone(),
-                cli_release_notices.clone(),
-                cli_update_gate.clone(),
-            ),
-        )
-    } else {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        (Some(sender), receiver)
-    };
+    let mut self_update_rx = spawn_daemon_self_update_task(
+        hub_url.to_string(),
+        token_override.clone(),
+        run_registry.clone(),
+        relay.clone(),
+        tracker.clone(),
+        cli_release_notices.clone(),
+        cli_update_gate.clone(),
+    );
     remove_idle_management_workspaces(&run_registry).await;
     let _execution_reporter =
         runtime_execution_outbox::spawn_reporter(hub_url.to_string(), relay.clone());
@@ -2312,7 +2025,7 @@ async fn run_daemon_connection(
         handoff_p2p: handoff_p2p.clone(),
     };
     let _spawn_intent_poll_handle = spawn_daemon_spawn_intent_poll_task(spawn_runtime.clone());
-    if let Err(err) = persist_daemon_ready_state(profile_manager) {
+    if let Err(err) = persist_daemon_ready_state(tracker) {
         eprintln!(
             "{} failed to publish daemon ready state: {err}",
             "⚠".yellow().bold()
@@ -2329,7 +2042,7 @@ async fn run_daemon_connection(
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
                     relay.disconnect();
-                    break ProfileRuntimeExit::LocalShutdown;
+                    break DaemonRuntimeExit::LocalShutdown;
                 }
             }
             _ = control_offline_deadline(control_offline_since) => {
@@ -2382,7 +2095,7 @@ async fn run_daemon_connection(
                         let (control_id, _) =
                             command_dispatch.expect("command has a control ID");
                         let in_flight = SpawnCommandInFlight::enter(&spawn_commands_in_flight);
-                        config::spawn_profile_task(async move {
+                        config::spawn_daemon_task(async move {
                             let _in_flight = in_flight;
                             let DaemonSpawnRuntime { hub_url, relay, command_results, .. } = &runtime;
                             let admission =
@@ -2446,7 +2159,7 @@ async fn run_daemon_connection(
                         let handoff_p2p = handoff_p2p.clone();
                         let own_machine_id = machine_id.clone();
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        config::spawn_profile_task(async move {
+                        config::spawn_daemon_task(async move {
                             let Some(request) = DaemonStopRequest::from_command(command.clone()) else {
                                 return;
                             };
@@ -2673,14 +2386,11 @@ async fn run_daemon_connection(
                         }
                         eprintln!("{} daemon disconnected: {reason}", "⚠".yellow().bold());
                         control_offline_since.get_or_insert_with(tokio::time::Instant::now);
-                        if let Some(profile) = config::active_profile_context() {
-                            profile_manager.set_runtime_state(
-                                &profile.id,
-                                ProfileRuntimeLifecycleState::Reconnecting,
-                                Some(bounded_daemon_host_detail(&reason)),
-                            )?;
-                            persist_daemon_ready_state(profile_manager)?;
-                        }
+                        tracker.set_state(
+                            DaemonLifecycleState::Reconnecting,
+                            Some(bounded_daemon_status_detail(&reason)),
+                        )?;
+                        persist_daemon_ready_state(tracker)?;
                     }
                     MachineDaemonConnectionEvent::Connected { daemon, epoch } => {
                         // Broker startup may have outlived the first socket.
@@ -2696,14 +2406,8 @@ async fn run_daemon_connection(
                         );
                         inventory_report.get_or_insert_with(||
                             runtime_daemon_harness_inventory::spawn_inventory_report(relay.clone()));
-                        if let Some(profile) = config::active_profile_context() {
-                            profile_manager.set_runtime_state(
-                                &profile.id,
-                                ProfileRuntimeLifecycleState::Ready,
-                                None,
-                            )?;
-                            persist_daemon_ready_state(profile_manager)?;
-                        }
+                        tracker.set_state(DaemonLifecycleState::Ready, None)?;
+                        persist_daemon_ready_state(tracker)?;
                         if let Err(error) = replay_unconfirmed_command_results(
                             &command_results,
                             &relay,
@@ -2736,7 +2440,7 @@ async fn run_daemon_connection(
                             detail
                         );
                         relay.disconnect();
-                        break ProfileRuntimeExit::HubShutdown(reason);
+                        break DaemonRuntimeExit::HubShutdown(reason);
                     }
                     MachineDaemonConnectionEvent::Error { message, correlation, terminal_request_id } => {
                         if let Some(control_id) = terminal_request_id {
@@ -2752,19 +2456,17 @@ async fn run_daemon_connection(
                     }
                     MachineDaemonConnectionEvent::RequestNoticeDelivery { .. } => {}
                     MachineDaemonConnectionEvent::CliUpdateCheck { request_id } => {
-                        if update_authority {
-                            eprintln!(
-                                "{} xMatrix asked for a CLI update check ({request_id}); checking",
-                                "○".cyan().bold()
-                            );
-                            cli_update_gate.request(&cli_release_notices, &relay);
-                        }
+                        eprintln!(
+                            "{} xMatrix asked for a CLI update check ({request_id}); checking",
+                            "○".cyan().bold()
+                        );
+                        cli_update_gate.request(&cli_release_notices, &relay);
                     }
                     MachineDaemonConnectionEvent::WarmStandby(cmd) => {
                         let hub_url = hub_url.to_string();
                         let auth_url = auth_broker.as_ref().map(|broker| broker.url.clone());
                         let req_url = request_broker.as_ref().map(|broker| broker.url.clone());
-                        config::spawn_profile_task(async move {
+                        config::spawn_daemon_task(async move {
                             if let Err(error) = warm_standby_from_hub(
                                 &hub_url,
                                 &cmd,
@@ -2786,7 +2488,7 @@ async fn run_daemon_connection(
                     } => {
                         let handoff_p2p = handoff_p2p.clone();
                         let hub_url = hub_url.to_string();
-                        config::spawn_profile_task(async move {
+                        config::spawn_daemon_task(async move {
                             if let Err(error) = handoff_p2p
                                 .serve_via_relay(&hub_url, &transfer_id, &pipe_path, &pipe_token)
                                 .await
@@ -2799,13 +2501,11 @@ async fn run_daemon_connection(
                         });
                     }
                     MachineDaemonConnectionEvent::CliRelease { channel, version } => {
-                        if update_authority
-                            && cli_release_notice_applies(
-                                &channel,
-                                &version,
-                                xmatrix_cli_core::version::current(),
-                            )
-                        {
+                        if cli_release_notice_applies(
+                            &channel,
+                            &version,
+                            xmatrix_cli_core::version::current(),
+                        ) {
                             eprintln!(
                                 "{} Hub announced xMatrix CLI {version} on the {channel} channel; updating",
                                 "○".cyan().bold()
@@ -2832,7 +2532,7 @@ async fn run_daemon_connection(
                             installed.latest_version
                         );
                         relay.disconnect();
-                        break ProfileRuntimeExit::UpdateHandoff;
+                        break DaemonRuntimeExit::UpdateHandoff;
                     }
                     #[cfg(windows)]
                     DaemonSelfUpdateOutcome::WindowsCandidate(candidate) => {
@@ -2852,7 +2552,7 @@ async fn run_daemon_connection(
                             continue;
                         }
                         relay.disconnect();
-                        break ProfileRuntimeExit::UpdateHandoff;
+                        break DaemonRuntimeExit::UpdateHandoff;
                     }
                 }
             }
@@ -3099,7 +2799,7 @@ fn spawn_daemon_auth_refresh_task(
     session_state: Option<DaemonSessionState>,
     requested: Arc<tokio::sync::Notify>,
 ) -> tokio::task::JoinHandle<()> {
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         let Some(session_state) = session_state else {
             return;
         };
@@ -3260,7 +2960,7 @@ async fn spawn_daemon_broker_unix_socket<F, Fut>(
                 eprintln!("⚠ daemon record could not record the {socket_name} socket: {error}");
             }
             let handler = Arc::new(handler);
-            config::spawn_profile_task(async move {
+            config::spawn_daemon_task(async move {
                 let bound = bound;
                 loop {
                     let stream = match bound.listener.accept().await {
@@ -3274,7 +2974,7 @@ async fn spawn_daemon_broker_unix_socket<F, Fut>(
                         continue;
                     }
                     let handler = handler.clone();
-                    config::spawn_profile_task(async move {
+                    config::spawn_daemon_task(async move {
                         handler(stream).await;
                     });
                 }
@@ -3300,7 +3000,7 @@ fn spawn_daemon_broker_tcp_loop<F, Fut>(
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     let handler = Arc::new(handler);
-    config::spawn_profile_task(async move {
+    config::spawn_daemon_task(async move {
         loop {
             let stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
@@ -3310,7 +3010,7 @@ fn spawn_daemon_broker_tcp_loop<F, Fut>(
                 }
             };
             let handler = handler.clone();
-            config::spawn_profile_task(async move {
+            config::spawn_daemon_task(async move {
                 handler(stream).await;
             });
         }

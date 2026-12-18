@@ -514,7 +514,7 @@ fn install_broker_proxy(
             broker: target,
             discover_profile_broker: true,
         })),
-        broker_state_path: config::profile_state_dir().join(format!("daemon-{label}-broker.json")),
+        broker_state_path: config::config_dir().join(format!("daemon-{label}-broker.json")),
         broker_label: label,
     };
     let worker = control.clone();
