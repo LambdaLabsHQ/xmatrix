@@ -103,6 +103,8 @@ export function SearchPanel({
   activeIndex,
   resultCount,
   children,
+  chips,
+  fieldTrailing,
   scopeBar,
   onInputKeyDown,
   onInputMouseDown,
@@ -122,7 +124,11 @@ export function SearchPanel({
   activeIndex: number;
   resultCount: number;
   children: React.ReactNode;
-  /** Scope/filter chips shown directly below the input row. */
+  /** Active filter chips rendered inline inside the input row, directly before the text cursor. */
+  chips?: React.ReactNode;
+  /** Optional trailing controls rendered inline inside the input row, before the close button. */
+  fieldTrailing?: React.ReactNode;
+  /** Optional compact filter row rendered below the input on narrow viewports. */
   scopeBar?: React.ReactNode;
   /** Extra keyboard handling (e.g. Backspace clearing active scope); return true when handled. */
   onInputKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => boolean;
@@ -240,7 +246,8 @@ export function SearchPanel({
       >
         <div
           className={cn(
-            "app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2.5 pl-[calc(var(--mobile-horizontal-padding,1rem)+3.25rem+0.75rem)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] transition-[opacity,transform] motion-reduce:transition-none md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]",
+            "app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center pl-[calc(var(--mobile-horizontal-padding,1rem)+3.25rem+0.75rem)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] transition-[opacity,transform] motion-reduce:transition-none md:h-[var(--app-band,52px)] md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]",
+            chips ? "gap-1.5 md:gap-2" : "gap-2.5 md:gap-3",
             SEARCH_EASE,
             // A phone's field row stands in for the top bar, so it arrives at once there; on desktop it
             // waits for its space to open like the options below it.
@@ -248,6 +255,7 @@ export function SearchPanel({
           )}
         >
           <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
+          {chips}
           <input
             ref={inputRef}
             type="text"
@@ -277,8 +285,12 @@ export function SearchPanel({
             data-workspace-search-input=""
             placeholder={placeholder}
             aria-label={title}
-            className="app-search-panel-input placeholder:text-muted-foreground min-w-0 flex-1"
+            className={cn(
+              "app-search-panel-input placeholder:text-muted-foreground flex-1",
+              chips ? "min-w-[4.5rem]" : "min-w-0",
+            )}
           />
+          {fieldTrailing}
           <button
             type="button"
             aria-label="Close search"
@@ -305,7 +317,7 @@ export function SearchPanel({
             )}
           >
             {scopeBar && (
-              <div className="flex flex-wrap items-center gap-1.5 pb-1 pt-2.5 pl-[var(--mobile-content-inset,20px)] pr-[var(--mobile-content-inset,20px)] md:pl-4 md:pr-4 md:pt-0.5">
+              <div className="flex flex-wrap items-center gap-1.5 pb-1 pt-2.5 pl-[var(--mobile-content-inset,20px)] pr-[var(--mobile-content-inset,20px)] md:hidden">
                 {scopeBar}
               </div>
             )}

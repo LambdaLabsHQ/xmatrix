@@ -193,6 +193,30 @@ The deployed client determines when timing starts and how it classifies the
 cache. Compare the same build against a pointer-down to painted-frame recording
 before claiming a speedup. Switches abandoned before visibility have no report.
 
+For each switch with `0 <= messagesMs <= visibleMs`, the report computes
+`visibleMs - messagesMs` before weighting percentiles. The per-switch replay
+holds this interval fixed and sets the earlier wait to zero. Let W be the
+total weight of recorded switches, K the weight of valid pairs still over
+50 ms, and U the weight of unpaired switches whose visible time is missing
+or exceeds 50 ms. Since message readiness cannot precede the start, a
+shorter total already bounds its final interval. The fraction still over
+50 ms lies in [K/W, (K+U)/W]. When 20K > W, even the best assignment to
+the unknowns misses P95 in this window. The original visible percentiles
+include all valid visible reports. This replay cannot bound missing clicks
+or changes to rendering work caused by an earlier response.
+
+Successful Hub `initial` HTTP opens include background preloads. The report
+replays each request separately. Write H for history, M for Memory, E for
+edits and pages, R for private results and L for launches. The recorded
+dependencies account for at least `max(max(H,M) + E, H + max(R,L))` on
+that request. Setting E to zero or retaining only `max(H,M)` holds all
+other measured durations fixed. A stage percentile alone gives no hard
+lower bound on a future request. The enclosing bundle overlaps its children.
+The report checks containment before aggregation and separately measures
+the time outside history and bundle. A positive residual leaves a gap in
+the model. It does not identify the cause of a wait. `--app-version` scopes
+client reports only. Server samples have no per-click join key.
+
 Each measured stage or bucket needs at least five actual observations for the
 daily alert. Missing data gives an inconclusive report and a workflow warning.
 A measured violation still fails the check even if another bucket is missing.
