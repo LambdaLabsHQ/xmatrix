@@ -1,3 +1,4 @@
+import type { AgentPreset } from "@xmatrix/protocol";
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures";
@@ -22,7 +23,7 @@ const daemon = (machineId: string, hostName: string, platform: string) => ({
 });
 
 async function openAsDesktop(page: Page, machineId: string | undefined, named = true, platform = "darwin",
-  updateStatus: Record<string, unknown> = { state: "disabled", enabled: false }) {
+  updateStatus: Record<string, unknown> = { state: "disabled", enabled: false }, registeredHarness?: string) {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.addInitScript(({ id, host, named, platform, updateStatus }) => {
     const now = new Date().toISOString();
@@ -45,6 +46,8 @@ async function openAsDesktop(page: Page, machineId: string | undefined, named = 
   }, { id: machineId, host: HOST, named, platform, updateStatus });
   await openWorkspaceWithStubs(page, {
     spaces: [E2E_SPACE],
+    registrations: registeredHarness ? [{ key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user",
+      machineId: MACHINE_ID, harness: registeredHarness }, displayName: registeredHarness }] : [],
     workspaces: [workspace(MACHINE_ID, HOST, "xmatrix"), workspace("machine:other", "grok-bot", "grok")],
     machineDaemons: [{ ...daemon(MACHINE_ID, HOST, "macos"), machineName: named ? "Laptop" : undefined, activeRuns: 2,
       metadata: { platform: "macos", machineResources: { observedAt: E2E_NOW, cpuUsagePercent: 95, cpuLogicalCount: 8,
@@ -54,6 +57,32 @@ async function openAsDesktop(page: Page, machineId: string | undefined, named = 
   });
   await page.goto("/app/personal-sspaceperso/machines");
 }
+
+test("checking a registered harness refreshes its scan and replaces the failed check with the recovered version", async ({ page }) => {
+  await openAsDesktop(page, MACHINE_ID, true, "darwin", undefined, "grok");
+  await page.getByTestId("machine-row").filter({ has: page.getByTestId("this-machine-tag") }).click();
+  const check = page.getByRole("button", { name: "Check runtime", exact: true });
+  await expect(check).toBeEnabled();
+  await page.evaluate(() => {
+    const app = (window as unknown as { xmatrixDesktop: { discoverAgentPresets: unknown } }).xmatrixDesktop;
+    let calls = 0;
+    app.discoverAgentPresets = async (presets: AgentPreset[]) => {
+      if (presets.length !== 1 || presets[0]?.id !== "grok" || presets[0].management?.version?.args[0] !== "version") return [];
+      const recovered = ++calls === 2;
+      return [{ presetId: "grok", displayName: "Grok Build", runtime: "grok", runtimeAvailable: recovered,
+        configDirs: [], workspaces: [], runtimeProbes: [{ path: "~/bin/grok", durationMs: 50,
+          status: recovered ? "ok" : "error", version: recovered ? "2.4.1" : undefined }] }];
+    };
+  });
+  await check.click();
+  const instruction = page.getByText("grok version", { exact: true });
+  await expect(instruction).toBeVisible();
+  await expect(page.getByText("Check failed", { exact: true })).toBeVisible();
+  await check.click();
+  await expect(page.getByText("Grok Build · Passed · 2.4.1", { exact: true })).toBeVisible();
+  await expect(instruction).toHaveCount(0);
+  await expect(page.getByText("Check failed", { exact: true })).toHaveCount(0);
+});
 
 test("the desktop's Machine id makes the Hub's renamed record its one tagged row", async ({ page }) => {
   await openAsDesktop(page, MACHINE_ID);

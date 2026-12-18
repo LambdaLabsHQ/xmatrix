@@ -1,7 +1,9 @@
-import { agentPresetById, harnessTooOld } from "@xmatrix/protocol";
+import { agentPresetById, agentPresetForLauncher, harnessCommandLabel, harnessTooOld } from "@xmatrix/protocol";
 import { ONBOARDING_COPY, type OnboardingCopy } from "@/lib/onboarding-copy";
 import type {
   DesktopAgentPresetDiscovery,
+  DesktopBridge,
+  DesktopRuntimeCheckResult,
   DesktopDaemonFailure,
   DesktopDaemonStatus,
 } from "@/lib/desktop/bridge";
@@ -51,9 +53,39 @@ export type SpaceAgentSetupCandidate = {
   knownWorkspaceCount: number;
 };
 
+/** Only display commands from the registry. A companion CLI owns its own
+ * version, while a launcher alias is checked on the file the scan found. */
+export function versionCheckHint(presetId: string, checkedPath?: string) {
+  const preset = agentPresetById(presetId);
+  const recipe = preset?.management?.version;
+  if (!recipe || !preset) return undefined;
+  const companion = recipe.command !== preset.runtime && !preset.launcherNames.includes(recipe.command);
+  const file = checkedPath?.split(/[\\/]/u).at(-1)?.toLowerCase();
+  const alias = preset.launcherNames.find(name => name === file);
+  // Cursor's generic "agent" can be an unrelated program on a shell PATH.
+  const launcher = preset.id === "cursor" ? preset.runtime : alias ?? preset.runtime;
+  return { command: harnessCommandLabel({ ...recipe, command: companion ? recipe.command : launcher }),
+    adapter: companion ? preset.runtime : undefined };
+}
+
+/** Reuse the same desktop discovery path for a single manual check. An
+ * explicit custom path must never be remapped by its basename. */
+export async function checkLocalHarness(bridge: Pick<DesktopBridge, "discoverAgentPresets" | "checkRuntime">,
+  runtime: string): Promise<DesktopAgentPresetDiscovery | DesktopRuntimeCheckResult> {
+  const preset = /[\\/]/u.test(runtime) ? undefined : agentPresetForLauncher(runtime);
+  if (preset && bridge.discoverAgentPresets) {
+    const rows = await bridge.discoverAgentPresets([preset]);
+    const result = rows.find(row => row.presetId === preset.id);
+    if (result) return result;
+    return { ok: false, runtime, error: "The desktop app returned no check result." };
+  }
+  if (bridge.checkRuntime) return bridge.checkRuntime(runtime);
+  return { ok: false, runtime, error: "This desktop app cannot check that command." };
+}
+
 /** Only surface actual checks. A missing executable and an older bridge
  * without a result give us no evidence of a timeout or launch error. */
-function localScanNotices(discoveries: DesktopAgentPresetDiscovery[]) {
+export function localScanNotices(discoveries: DesktopAgentPresetDiscovery[]) {
   return discoveries.flatMap(({ presetId, displayName, runtime, runtimeAvailable, runtimeProbes: attempts }) => {
     if (!attempts?.length) return [];
     const passed = attempts.find(p => p.status === "ok");

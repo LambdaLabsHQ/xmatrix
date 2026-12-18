@@ -1,4 +1,4 @@
-import type { DesktopLauncherProbeAttempt } from "@xmatrix/protocol";
+import type { AgentPreset, DesktopLauncherProbeAttempt } from "@xmatrix/protocol";
 import { expect, test } from "./fixtures";
 import { E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, fixtureRequestBodies, fixtureRule, fixtureUnconfirmedAccess, openWorkspaceWithStubs } from "./workspace-fixtures";
 
@@ -216,6 +216,37 @@ test("missing Codex shows its probe, and a changed login cannot name or restart 
   await page.getByRole("button", { name: "Reconnect this computer" }).click();
   await expect(page.getByRole("alert")).toContainText("Your account changed");
   expect(await page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions)).toEqual([]);
+});
+
+test("failed checks give the registered command, including subcommands, adapters and launcher aliases", async ({ page }) => {
+  await openDesktopSetup(page);
+  await page.evaluate(() => {
+    const app = (window as unknown as { xmatrixDesktop: { discoverAgentPresets: unknown } }).xmatrixDesktop;
+    app.discoverAgentPresets = async (presets: AgentPreset[]) => presets.filter(p => p.id !== "custom").map(preset => {
+      const command = preset.management?.version?.command;
+      const available = preset.id === "claude";
+      return {
+        presetId: preset.id, displayName: preset.displayName, runtime: preset.runtime,
+        runtimeAvailable: available, configDirs: [], workspaces: [],
+        runtimeProbes: [{ path: `~/.local/bin/${preset.id === "cursor" ? preset.runtime : command}`,
+          status: available ? "ok" : "error", durationMs: 35 }],
+      };
+    });
+  });
+  const search = page.getByRole("searchbox");
+  await search.fill("grok");
+  await page.getByRole("button", { name: "Scan again" }).click();
+  for (const [name, command] of [
+    ["grok", "grok version"], ["pi-acp", "pi --version"], ["vibe-acp", "vibe --version"],
+    ["autohand", "autohand --version"], ["amp-acp", "amp --version"], ["cursor", "cursor-agent --version"],
+    ["cbc", "codebuddy --version"], ["dsh", "dsh --version"],
+  ] as const) {
+    await search.fill(name);
+    await expect(page.getByText(command, { exact: true })).toBeVisible();
+    await expect(page.getByText(/No matching agent detected/)).toHaveCount(0);
+  }
+  await search.fill("claude_code");
+  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
 });
 
 async function reportCodexScan(page: Parameters<typeof openDesktopSetup>[0],

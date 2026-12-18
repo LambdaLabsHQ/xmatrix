@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { agentPresetById } from "@xmatrix/protocol";
+import { agentPresetForLauncher } from "@xmatrix/protocol";
 import { useDesktopDaemonFailureDelivered } from "@/lib/desktop-daemon-failure-report";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
@@ -12,7 +12,7 @@ import type { OnboardingCopy } from "@/lib/onboarding-copy";
 import { useOnboardingCopy, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { ProblemCard } from "./problem-card";
-import { ScanResults } from "./agent-scan-results";
+import { ScanResults, VersionCheckHint } from "./agent-scan-results";
 import { SetupCardHeader, SetupCardShell } from "./space-setup-card-chrome";
 import { Face } from "./face";
 import { defaultInstallPlatform, type InstallPlatform } from "./connect-machine";
@@ -101,7 +101,9 @@ export function SpaceAgentSetupCard({
   const findAgent = <input type="search" aria-label={copy.findAgent} placeholder={copy.findAgent} value={search}
     onChange={event => setSearch(event.target.value)}
     className="min-w-0 flex-1 rounded-lg border border-border bg-transparent px-3 py-2 text-sm" />;
-  const matchesQuery = (...values: string[]) => values.some(value => value.toLowerCase().includes(query));
+  const searchPreset = agentPresetForLauncher(query);
+  const matchesQuery = (name: string, runtime: string, id: string) => searchPreset?.id === id ||
+    [name, runtime, id].some(value => value.toLowerCase().includes(query));
   const scanButton = (
     <button type="button" disabled={Boolean(busy) || scanning} onClick={() => {
       onRefresh();
@@ -143,7 +145,6 @@ export function SpaceAgentSetupCard({
   const scanResults = !scanning && "notices" in state && (
     <ScanResults notices={state.kind === "checks-failed" ? state.notices : notices} copy={copy} mac={platform === "darwin"} />
   );
-  const probe = agentPresetById(query)?.management?.version;
   const connectFirst = waiting && Boolean(onReconnect);
   const canEnable = state.kind === "ready-to-bind" && connected && !busy;
   const daemonFailure = state.kind === "unreachable" || state.kind === "no-local-machine"
@@ -220,7 +221,7 @@ export function SpaceAgentSetupCard({
               {scanResults}
               {matches.length === 0 && !scanning && !notices.length && <p role="status" className="text-sm">
                 {copy.noAgentMatch}
-                {probe && <code className="mt-2 block">{[probe.command, ...probe.args].join(" ")}</code>}
+                {searchPreset && <VersionCheckHint presetId={searchPreset.id} copy={copy} />}
               </p>}
               {matches.map((candidate) => (
                 <CandidateRow
