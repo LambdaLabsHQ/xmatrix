@@ -144,6 +144,10 @@ pub(crate) fn client_for(component: ClientComponent) -> Result<reqwest::Client> 
     Ok(cell.get_or_init(|| built).clone())
 }
 
+/// Header carrying a caller-generated idempotency key so transient gateway
+/// failures (502/503/504 without a Hub JSON verdict) can be safely replayed.
+pub const IDEMPOTENCY_KEY_HEADER: &str = "x-xmatrix-idempotency-key";
+
 /// Sends a request, replaying it only where a replay cannot duplicate an effect.
 ///
 /// - A connect-phase failure — including a TLS handshake the peer drops — means
@@ -155,15 +159,21 @@ pub(crate) fn client_for(component: ClientComponent) -> Result<reqwest::Client> 
 ///   backoff a command loop needs; a second refusal is reported, not chased.
 /// - A transient failure (502/503/504) is replayed up to
 ///   [`TRANSIENT_ATTEMPTS`] sends in all, honouring `Retry-After`, when the Hub
-///   said `retryable: true` — it says so only where a replay is safe — or, for
-///   a GET or HEAD, when the reply carries `Retry-After` and no verdict.
-async fn send_with_retry(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+///   said `retryable: true` — it says so only where a replay is safe — or, with
+///   no JSON verdict, when the request carries [`IDEMPOTENCY_KEY_HEADER`] or is
+///   a GET/HEAD carrying `Retry-After`.
+pub async fn send_with_retry(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
     let (client, request) = request.build_split();
     let mut request = request?;
     let safe_method = matches!(
         *request.method(),
         reqwest::Method::GET | reqwest::Method::HEAD
     );
+    let has_idempotency_key = request
+        .headers()
+        .get(IDEMPOTENCY_KEY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| !value.trim().is_empty());
     let mut connect_retried = false;
     let mut rate_limit_waited = false;
     let mut sends = 1;
@@ -203,6 +213,7 @@ async fn send_with_retry(request: reqwest::RequestBuilder) -> Result<reqwest::Re
             retry_after,
             &body,
             safe_method,
+            has_idempotency_key,
             sends,
         ) {
             Some(wait) => {
@@ -234,6 +245,7 @@ fn transient_retry_wait(
     retry_after: Option<&str>,
     body: &[u8],
     safe_method: bool,
+    has_idempotency_key: bool,
     sends: u32,
 ) -> Option<Duration> {
     if sends >= TRANSIENT_ATTEMPTS || !transient_status(status) {
@@ -245,7 +257,7 @@ fn transient_retry_wait(
     let retry_after = retry_after.and_then(parse_retry_after);
     let replay = match verdict {
         Some(retryable) => retryable,
-        None => safe_method && retry_after.is_some(),
+        None => has_idempotency_key || (safe_method && retry_after.is_some()),
     };
     replay.then(|| {
         retry_after
@@ -1141,22 +1153,22 @@ mod tests {
     fn a_retryable_hub_failure_is_replayed_for_any_method_after_its_retry_after() {
         for safe_method in [true, false] {
             assert_eq!(
-                transient_retry_wait(503, Some("2"), RESTARTING, safe_method, 1),
+                transient_retry_wait(503, Some("2"), RESTARTING, safe_method, false, 1),
                 Some(Duration::from_secs(2))
             );
         }
         // Without Retry-After the wait starts at a second and doubles.
         assert_eq!(
-            transient_retry_wait(503, None, RESTARTING, false, 1),
+            transient_retry_wait(503, None, RESTARTING, false, false, 1),
             Some(Duration::from_secs(1))
         );
         assert_eq!(
-            transient_retry_wait(503, None, RESTARTING, false, 2),
+            transient_retry_wait(503, None, RESTARTING, false, false, 2),
             Some(Duration::from_secs(2))
         );
         // A long Retry-After is capped rather than waited out.
         assert_eq!(
-            transient_retry_wait(503, Some("3600"), RESTARTING, true, 1),
+            transient_retry_wait(503, Some("3600"), RESTARTING, true, false, 1),
             Some(MAX_TRANSIENT_WAIT)
         );
     }
@@ -1164,38 +1176,47 @@ mod tests {
     #[test]
     fn a_transient_failure_is_replayed_a_bounded_number_of_times() {
         assert!(
-            transient_retry_wait(503, Some("1"), RESTARTING, true, TRANSIENT_ATTEMPTS - 1)
+            transient_retry_wait(503, Some("1"), RESTARTING, true, false, TRANSIENT_ATTEMPTS - 1)
                 .is_some()
         );
         assert_eq!(
-            transient_retry_wait(503, Some("1"), RESTARTING, true, TRANSIENT_ATTEMPTS),
+            transient_retry_wait(503, Some("1"), RESTARTING, true, false, TRANSIENT_ATTEMPTS),
             None
         );
     }
 
     #[test]
-    fn only_the_hub_verdict_or_a_safe_method_permits_a_replay() {
+    fn only_the_hub_verdict_an_idempotency_key_or_a_safe_method_permits_a_replay() {
         let refused = br#"{"error":"Internal error","retryable":false}"#;
-        // The Hub's explicit verdict wins, even for a GET with Retry-After.
-        assert_eq!(transient_retry_wait(503, Some("1"), refused, true, 1), None);
+        // The Hub's explicit verdict wins, even for a GET or idempotent request.
+        assert_eq!(
+            transient_retry_wait(503, Some("1"), refused, true, true, 1),
+            None
+        );
         // No verdict: a GET or HEAD the reply asks to retry later is replayed,
-        // a POST is not — it may already have taken effect.
+        // a non-idempotent POST is not — it may already have taken effect.
         let edge = b"<html>503 Service Unavailable</html>";
         for status in [502, 503, 504] {
             assert_eq!(
-                transient_retry_wait(status, Some("3"), edge, true, 1),
+                transient_retry_wait(status, Some("3"), edge, true, false, 1),
                 Some(Duration::from_secs(3))
             );
             assert_eq!(
-                transient_retry_wait(status, Some("3"), edge, false, 1),
+                transient_retry_wait(status, Some("3"), edge, false, false, 1),
                 None
             );
+            // With an idempotency key, plain edge 502/503/504 without Retry-After
+            // is safely replayed on exponential backoff.
+            assert_eq!(
+                transient_retry_wait(status, None, b"Bad Gateway", false, true, 1),
+                Some(Duration::from_secs(1))
+            );
         }
-        assert_eq!(transient_retry_wait(503, None, edge, true, 1), None);
+        assert_eq!(transient_retry_wait(503, None, edge, true, false, 1), None);
         // Other statuses are never transient here, whatever they say.
         for status in [400, 404, 409, 500] {
             assert_eq!(
-                transient_retry_wait(status, Some("1"), RESTARTING, true, 1),
+                transient_retry_wait(status, Some("1"), RESTARTING, true, true, 1),
                 None
             );
         }
@@ -1244,7 +1265,31 @@ mod tests {
 
     const RESTARTING_REPLY: &str = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-type: application/json\r\nretry-after: 0\r\ncontent-length: 89\r\n\r\n{\"error\":\"xMatrix is restarting; try again\",\"code\":\"service_restarting\",\"retryable\":true}";
     const REFUSED_REPLY: &str = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-type: application/json\r\nretry-after: 0\r\ncontent-length: 60\r\n\r\n{\"error\":\"Internal error\",\"code\":\"failed\",\"retryable\":false}";
+    const EDGE_502_REPLY: &str = "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-type: text/plain\r\nretry-after: 0\r\ncontent-length: 11\r\n\r\nBad Gateway";
     const OK_REPLY: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}";
+
+    #[tokio::test]
+    async fn a_post_with_idempotency_key_replays_edge_502_while_one_without_does_not() {
+        let (url, served) = serve_replies(vec![EDGE_502_REPLY, OK_REPLY]).await;
+        let response = send_with_retry(
+            client()
+                .unwrap()
+                .post(&url)
+                .header(IDEMPOTENCY_KEY_HEADER, "idem-502-1")
+                .body(r#"{"body":"hi"}"#),
+        )
+        .await
+        .expect("replayed POST succeeds");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (url, served) = serve_replies(vec![EDGE_502_REPLY, OK_REPLY]).await;
+        let response = send_with_retry(client().unwrap().post(&url).body(r#"{"body":"hi"}"#))
+            .await
+            .expect("non-idempotent POST returns 502 without replaying");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     #[tokio::test]
     async fn a_post_the_hub_calls_retryable_is_replayed_until_it_succeeds() {

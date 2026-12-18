@@ -1159,6 +1159,29 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
         }
         return true;
     }
+    if interrupter.supports_live_sync_nudge()
+        && !interrupter.has_parked_questions()
+        && let ConnectionEvent::PageCoWrite(
+            xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome {
+                channel_id: outcome_channel,
+                prompt,
+            },
+        ) = event
+        && channel_id.is_none_or(|bound| bound == outcome_channel)
+    {
+        let steer_blocks = build_steer_blocks(prompt, None, None);
+        match interrupter
+            .steer_active_turn_event(event, None, steer_blocks)
+            .await
+        {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(err) => eprintln!(
+                "{} {harness_label} local outcome steer failed: {err}; deferring until turn end",
+                "⚠".yellow().bold()
+            ),
+        }
+    }
     if interrupter.can_steer()
         && let Some(message) =
             crate::active_turn_steer_message(event, channel_id, agent, interrupt_history_replay)
