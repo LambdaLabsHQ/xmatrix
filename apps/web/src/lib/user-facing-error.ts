@@ -1,3 +1,4 @@
+import { isCancelledError } from "@tanstack/react-query";
 import type { ClientDefectAction } from "@xmatrix/protocol";
 
 import { reportClientDefect } from "./client-defect-report";
@@ -71,8 +72,10 @@ const IOS_PURCHASE_BINDING_REFUSALS = new Set([
 
 /** Whether the failure is the caller ending its own request: not a failure to show. */
 export function isAbort(error: unknown): boolean {
-  return (error instanceof DOMException || error instanceof Error) &&
-    (error.name === "AbortError" || error.name === "CancelledError");
+  return isCancelledError(error) || (
+    (error instanceof DOMException || error instanceof Error) &&
+    (error.name === "AbortError" || error.name === "CancelledError")
+  );
 }
 
 function sentence(text: string): string {

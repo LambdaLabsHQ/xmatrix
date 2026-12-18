@@ -49,11 +49,12 @@ function installWindowStubs() {
   };
 }
 
-function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialRevision, initialMessages = [row("ch-1", 1, "v1")] }) {
+function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialRevision, initialMessages = [row("ch-1", 1, "v1")], queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }) }) {
   const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
   if (initialMessages.length > 0) {
     rebuild(historyBook, "ch-1", initialMessages, false, { contentRevision: initialRevision });
   }
+  const errorEvents = [];
   const loadingEvents = [];
   const replacedCalls = [];
   const refreshListeners = new Set();
@@ -89,14 +90,14 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialR
     preloadChannelHistory: () => {},
     productTailCacheGapRef: { current: new Map(disk ? [["ch-1", 1]] : []) },
     productTailCacheHydratedStampsRef: { current: new Map(disk ? [["ch-1", { appliedContentRevision: 1 }]] : []) },
-    queryClient: new QueryClient(),
+    queryClient,
     queueChannelTimelineScroll: () => {},
     relaySocketLive: () => false,
     selectedChannelCreating: false,
     selectedChannelId: "ch-1",
     selectedChannelIdRef: { current: "ch-1" },
     selectedChannelKnown: true,
-    setHistoryError: () => {},
+    setHistoryError: (value) => errorEvents.push(typeof value === "function" ? value(null) : value),
     setLoadingHistory: (value) => loadingEvents.push(typeof value === "function" ? value(false) : value),
     token: "tok",
     userId: "u1",
@@ -104,6 +105,8 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialR
   });
   return {
     historyBook,
+    queryClient,
+    errorEvents,
     loadingEvents,
     replacedCalls,
     triggerRefresh: (cid) => {
@@ -320,6 +323,62 @@ test("an older page racing a newer tail leaves the whole short document on scree
     assert.deepEqual(harness.historyBook.messages("ch-1").map(row => row.body), ["new prefix", "new tail"]);
     assert.equal(harness.historyBook.get("ch-1").contentRevision, 2);
   } finally {
+    harness?.cleanup?.();
+    restore();
+  }
+});
+
+test("XMATRIX-WEB-1Q: cancelling an in-flight initial read via removeQueries stays silent and reloads when revalidated", async (t) => {
+  const restore = installWindowStubs();
+  const errorLog = t.mock.method(console, "error", () => {});
+  let harness;
+  try {
+    let calls = 0;
+    let releaseReplacement;
+    const replacementGate = new Promise((resolve) => { releaseReplacement = resolve; });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    harness = makeReadHarness({
+      initialMessages: [],
+      queryClient,
+      fetchChannelHistoryQuery: async (_tok, cid, opts) => {
+        calls += 1;
+        const attempt = calls;
+        const data = await queryClient.fetchInfiniteQuery({
+          queryKey: ["message-history", cid, ...(opts.freshWindow ? ["repair"] : [])],
+          initialPageParam: null,
+          queryFn: async () => {
+            if (attempt === 1) return new Promise(() => {});
+            await replacementGate;
+            return { messages: [row(cid, 1, "fresh-after-clear")], hasMore: false, contentRevision: 2 };
+          },
+        });
+        return data.pages[0];
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 1);
+    assert.equal(harness.historyBook.has("ch-1"), false);
+
+    // Simulate clearChannelHistory when no window was held yet: removeQueries cancels
+    // the in-flight query and openChannelRevalidation requests the replacement read.
+    harness.queryClient.removeQueries({ queryKey: ["message-history", "ch-1"] });
+    harness.historyBook.delete("ch-1");
+    harness.triggerRefresh("ch-1");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(calls, 2);
+    assert.equal(harness.errorEvents.filter(Boolean).length, 0);
+    assert.equal(errorLog.mock.callCount(), 0);
+    assert.equal(harness.loadingEvents.at(-1), true, "stays in loading state until replacement resolves");
+
+    releaseReplacement();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(harness.historyBook.messages("ch-1").map((m) => m.body), ["fresh-after-clear"]);
+    assert.equal(harness.errorEvents.filter(Boolean).length, 0);
+    assert.equal(harness.loadingEvents.at(-1), false);
+    assert.equal(errorLog.mock.callCount(), 0);
+  } finally {
+    harness?.queryClient?.clear();
     harness?.cleanup?.();
     restore();
   }
