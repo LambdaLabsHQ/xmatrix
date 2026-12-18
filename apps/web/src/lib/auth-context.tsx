@@ -14,6 +14,7 @@ import { useRouter } from "@/web/navigation";
 import { HUB_ROUTES, WEB_PROXY_ROUTES, isPlaceholderHumanName, type AuthResponse, type AuthUser } from "@xmatrix/protocol";
 import {
   loadBetterAuthSession,
+  takeResolvedPrestartedBrowserSession,
   isTransientAuthSessionError,
   sendBetterAuthOtp,
   routeAccountCallsThroughApp,
@@ -144,13 +145,20 @@ function getMockAuthState(): AuthState | null {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<AuthState>({
-    session: null,
-    user: null,
-    loading: true,
+  const mockAuthState = useMemo(() => getMockAuthState(), []);
+  const [state, setState] = useState<AuthState>(() => {
+    if (mockAuthState) return mockAuthState;
+    if (typeof window !== "undefined" && !extensionEmbedParent() && !isNativeShell()) {
+      const prestarted = takeResolvedPrestartedBrowserSession();
+      if (prestarted) return { ...prestarted, loading: false };
+    }
+    return {
+      session: null,
+      user: null,
+      loading: true,
+    };
   });
   const router = useRouter();
-  const mockAuthState = useMemo(() => getMockAuthState(), []);
   const stateRef = useRef(state);
   const sessionLoadInFlightRef = useRef<Promise<Omit<AuthState, "loading">> | null>(null);
 
@@ -218,6 +226,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (mockAuthState) {
       setState(mockAuthState);
+      return;
+    }
+    if (!stateRef.current.loading && stateRef.current.session && stateRef.current.user) {
       return;
     }
 

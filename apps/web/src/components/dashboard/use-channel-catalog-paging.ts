@@ -560,6 +560,18 @@ export function useChannelCatalogPaging(input: {
   }, [client, leaseOf, leases, outdatedViewerRead, setChannels, settleViewerRead, token, userId]);
 
   const resolvedRouteKeyRef = useRef<string | null>(null);
+  const resolvedParticipantsRef = useRef<Set<string>>(new Set());
+  const catalogKnownRef = useRef<{
+    hasKnownChannel: (spaceId: string, channelId: string) => boolean;
+  }>({ hasKnownChannel: () => false });
+  catalogKnownRef.current = {
+    hasKnownChannel: (spaceId: string, channelId: string) => {
+      const found = liveChannel
+        ? liveChannel(channelId)
+        : channels.find((candidate) => candidate.id === channelId);
+      return Boolean(found && found.spaceId === spaceId);
+    },
+  };
   const onRouteChannelMissingRef = useRef(onRouteChannelMissing);
   onRouteChannelMissingRef.current = onRouteChannelMissing;
 
@@ -579,29 +591,61 @@ export function useChannelCatalogPaging(input: {
     const resolveKey = `${userId}\u0000${routeSpaceId}\u0000${routeKey}`;
     if (resolvedRouteKeyRef.current === resolveKey) return;
     resolvedRouteKeyRef.current = resolveKey;
+    const participantKey = requestedChannelId && !routeToken
+      ? `${session}\u0000${routeSpaceId}\u0000${requestedChannelId}`
+      : null;
+    const alreadyInCatalog = Boolean(
+      requestedChannelId
+      && !routeToken
+      && catalogKnownRef.current.hasKnownChannel(routeSpaceId, requestedChannelId),
+    );
+    if (alreadyInCatalog && participantKey && resolvedParticipantsRef.current.has(participantKey)) {
+      if (routeChannelId !== requestedChannelId) {
+        setSelectedChannelId(requestedChannelId!);
+      }
+      return;
+    }
     let active = true;
-    void resolve(routeSpaceId, requestedChannelId ? [requestedChannelId] : [],
-      routeToken ?? undefined).then((result) => {
-      const path = requestedChannelId
-        ? result.pathsByChannelId[requestedChannelId]
-        : result.pathsByRouteToken?.[routeToken!];
-      const resolvedChannelId = path?.at(-1);
-      if (!active) return;
-      if (resolvedChannelId) {
-        setSelectedChannelId(resolvedChannelId);
-      } else if (requestedChannelId && !result.channels.some((c) => c.id === requestedChannelId)) {
-        onRouteChannelMissingRef.current?.(requestedChannelId, routeSpaceId);
-      }
-    }).catch((error: unknown) => {
-      if (active && requestedChannelId && isChannelRevokedOrMissingError(error)) {
-        onRouteChannelMissingRef.current?.(requestedChannelId, routeSpaceId);
-      }
-    });
+    let raf = 0;
+    let timer = 0;
+    const runResolve = () => {
+      void resolve(routeSpaceId, requestedChannelId ? [requestedChannelId] : [],
+        routeToken ?? undefined).then((result) => {
+        const path = requestedChannelId
+          ? result.pathsByChannelId[requestedChannelId]
+          : result.pathsByRouteToken?.[routeToken!];
+        const resolvedChannelId = path?.at(-1);
+        if (!active) return;
+        if (resolvedChannelId) {
+          if (participantKey && resolvedChannelId === requestedChannelId) {
+            resolvedParticipantsRef.current.add(participantKey);
+          }
+          setSelectedChannelId(resolvedChannelId);
+        } else if (requestedChannelId && !result.channels.some((c) => c.id === requestedChannelId)) {
+          onRouteChannelMissingRef.current?.(requestedChannelId, routeSpaceId);
+        }
+      }).catch((error: unknown) => {
+        if (active && requestedChannelId && isChannelRevokedOrMissingError(error)) {
+          onRouteChannelMissingRef.current?.(requestedChannelId, routeSpaceId);
+        }
+      });
+    };
+    if (alreadyInCatalog && routeChannelId === requestedChannelId && typeof window !== "undefined") {
+      raf = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => {
+          if (active) runResolve();
+        }, 0);
+      });
+    } else {
+      runResolve();
+    }
     return () => {
       active = false;
+      if (raf && typeof window !== "undefined") window.cancelAnimationFrame(raf);
+      if (timer && typeof window !== "undefined") window.clearTimeout(timer);
       if (resolvedRouteKeyRef.current === resolveKey) resolvedRouteKeyRef.current = null;
     };
-  }, [resolve, routeChannelId, routeChannelKey, routeSpaceId, setSelectedChannelId, token, userId]);
+  }, [resolve, routeChannelId, routeChannelKey, routeSpaceId, session, setSelectedChannelId, token, userId]);
 
   const refreshCatalogRef = useRef<(spaceId: string, details: ChannelCatalogChangeDetail[]) => void>(() => {});
   useEffect(() => {

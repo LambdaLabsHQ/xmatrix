@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "envelope": {
     "maxDocuments": 16,
     "maxBlocksPerPage": 2000,
@@ -10,7 +10,12 @@
     "maxStartupCatalogRows": 32,
     "maxBatchTailsWireBytes": 1048576,
     "perPageActiveBlockLimit": 2000,
-    "sharedActiveBlockRowCap": null
+    "sharedActiveBlockRowCap": null,
+    "maxPrePaintCommitPasses": 1,
+    "unpooledPortalRowUs": 0,
+    "syncEditorTeardownUs": 0,
+    "deferredPreemptUs": 0,
+    "vsyncPeriodUs": 16667
   },
   "targets": {
     "switchP50": { "targetUs": 30000, "maxViolBps": 5000 },
@@ -21,9 +26,9 @@
   "stages": {
     "client_pointer_dispatch": {
       "kind": "client_cpu",
-      "minFixedUs": 500,
-      "baseUpperUs": 1500,
-      "queueWaitUs": 1500,
+      "minFixedUs": 300,
+      "baseUpperUs": 700,
+      "queueWaitUs": 300,
       "perItemUs": 0,
       "itemDim": "none",
       "perKibUs": 0,
@@ -32,10 +37,10 @@
     },
     "client_cache_lookup": {
       "kind": "memory_cache",
-      "minFixedUs": 500,
-      "baseUpperUs": 1500,
-      "queueWaitUs": 500,
-      "perItemUs": 15,
+      "minFixedUs": 100,
+      "baseUpperUs": 300,
+      "queueWaitUs": 150,
+      "perItemUs": 5,
       "itemDim": "openingRows",
       "perKibUs": 0,
       "wireDim": "none",
@@ -43,10 +48,10 @@
     },
     "client_shell_isolated_commit": {
       "kind": "react_commit",
-      "minFixedUs": 2000,
-      "baseUpperUs": 4500,
-      "queueWaitUs": 2000,
-      "perItemUs": 450,
+      "minFixedUs": 1500,
+      "baseUpperUs": 3000,
+      "queueWaitUs": 800,
+      "perItemUs": 160,
       "itemDim": "openingRows",
       "perKibUs": 0,
       "wireDim": "none",
@@ -56,8 +61,8 @@
       "kind": "blink_paint",
       "minFixedUs": 2000,
       "baseUpperUs": 6500,
-      "queueWaitUs": 1500,
-      "perItemUs": 60,
+      "queueWaitUs": 1000,
+      "perItemUs": 50,
       "itemDim": "openingRows",
       "perKibUs": 0,
       "wireDim": "none",
@@ -198,32 +203,38 @@
   },
   "plans": {
     "switch_hit": {
-      "op": "serial",
-      "nodes": [
-        { "op": "stage", "stage": "client_pointer_dispatch" },
-        { "op": "stage", "stage": "client_cache_lookup" },
-        { "op": "stage", "stage": "client_shell_isolated_commit" },
-        { "op": "stage", "stage": "client_paint_frame" }
-      ]
+      "op": "vsync_paint",
+      "prePaint": {
+        "op": "serial",
+        "nodes": [
+          { "op": "stage", "stage": "client_pointer_dispatch" },
+          { "op": "stage", "stage": "client_cache_lookup" },
+          { "op": "frame0_commit", "stage": "client_shell_isolated_commit" }
+        ]
+      },
+      "paint": { "op": "stage", "stage": "client_paint_frame" }
     },
     "switch_preload_or_network_race": {
-      "op": "serial",
-      "nodes": [
-        { "op": "stage", "stage": "client_pointer_dispatch" },
-        {
-          "op": "parallel_race",
-          "left": { "op": "stage", "stage": "client_cache_lookup" },
-          "right": {
-            "op": "serial",
-            "nodes": [
-              { "op": "stage", "stage": "network_edge_rtt" },
-              { "op": "ref", "plan": "hub_channel_open" }
-            ]
-          }
-        },
-        { "op": "stage", "stage": "client_shell_isolated_commit" },
-        { "op": "stage", "stage": "client_paint_frame" }
-      ]
+      "op": "vsync_paint",
+      "prePaint": {
+        "op": "serial",
+        "nodes": [
+          { "op": "stage", "stage": "client_pointer_dispatch" },
+          {
+            "op": "parallel_race",
+            "left": { "op": "stage", "stage": "client_cache_lookup" },
+            "right": {
+              "op": "serial",
+              "nodes": [
+                { "op": "stage", "stage": "network_edge_rtt" },
+                { "op": "ref", "plan": "hub_channel_open" }
+              ]
+            }
+          },
+          { "op": "frame0_commit", "stage": "client_shell_isolated_commit" }
+        ]
+      },
+      "paint": { "op": "stage", "stage": "client_paint_frame" }
     },
     "switch_ws_vs_preload_bundle_race": {
       "op": "serial",
@@ -242,7 +253,7 @@
           },
           "preservesCompleteBranch": true
         },
-        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "frame0_commit", "stage": "client_shell_isolated_commit" },
         { "op": "stage", "stage": "client_paint_frame" }
       ]
     },
@@ -268,7 +279,7 @@
             ]
           }
         },
-        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "frame0_commit", "stage": "client_shell_isolated_commit" },
         { "op": "stage", "stage": "client_paint_frame" }
       ]
     },
@@ -278,7 +289,7 @@
         { "op": "stage", "stage": "client_pointer_dispatch" },
         { "op": "stage", "stage": "network_edge_rtt" },
         { "op": "ref", "plan": "hub_channel_open" },
-        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "frame0_commit", "stage": "client_shell_isolated_commit" },
         { "op": "stage", "stage": "client_paint_frame" }
       ]
     },

@@ -5,6 +5,7 @@ import { isMobileChannelDetailsLocation, currentBrowserLocation, pagesViewSelect
 export interface ShellLocationSyncContext {
   markSelectedChannelReadNow: () => void;
   messagesEndRef: RefObject<HTMLDivElement | null>;
+  onCancelFastSwitch?: () => void;
   pathname: string;
   setBrowserHash: Dispatch<SetStateAction<string>>;
   setBrowserPath: Dispatch<SetStateAction<string>>;
@@ -25,7 +26,7 @@ export interface ShellLocationSyncContext {
  */
 export function useShellLocationSync(ctx: ShellLocationSyncContext) {
   const {
-    markSelectedChannelReadNow, messagesEndRef, pathname, setBrowserHash, setBrowserPath,
+    markSelectedChannelReadNow, messagesEndRef, onCancelFastSwitch, pathname, setBrowserHash, setBrowserPath,
     setComposingConversation, setMobileChannelDetailsOpen, setPendingExplicitSpaceId,
     setSelectedPageId, timelineActiveRef, timelinePinnedToBottomRef, timelineScrollRef,
     timelineScrollTopRef,
@@ -38,6 +39,7 @@ export function useShellLocationSync(ctx: ShellLocationSyncContext) {
       setMobileChannelDetailsOpen(isMobileChannelDetailsLocation(window.location.hash));
     };
     const handlePopState = () => {
+      onCancelFastSwitch?.();
       setComposingConversation(false);
       setPendingExplicitSpaceId(null);
       setBrowserPath(currentBrowserLocation(pathname));
@@ -61,7 +63,7 @@ export function useShellLocationSync(ctx: ShellLocationSyncContext) {
     };
   }, [
     setBrowserHash, setBrowserPath, setComposingConversation, setMobileChannelDetailsOpen,
-    setPendingExplicitSpaceId, setSelectedPageId, pathname,
+    setPendingExplicitSpaceId, setSelectedPageId, pathname, onCancelFastSwitch,
   ]);
 
   useEffect(() => {

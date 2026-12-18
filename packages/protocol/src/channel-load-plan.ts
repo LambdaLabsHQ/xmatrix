@@ -4,7 +4,9 @@ import {
   loadComposeParallelRace,
   loadComposeSerial,
   loadDecideQuantileBudget,
+  loadStageFrame0CommitBound,
   loadStageLinearBound,
+  loadStageVsyncPaintBound,
   loadVerifyBatchRowCap,
   type LoadBudgetDecision,
   type LoadStageBound,
@@ -51,6 +53,7 @@ export interface ChannelLoadStageOverride {
 
 export type ChannelLoadDagNode =
   | { readonly op: "stage"; readonly stage: string }
+  | { readonly op: "frame0_commit"; readonly stage: string }
   | { readonly op: "ref"; readonly plan: ChannelLoadPlanName }
   | { readonly op: "serial"; readonly nodes: readonly ChannelLoadDagNode[] }
   | { readonly op: "parallel_all"; readonly nodes: readonly ChannelLoadDagNode[] }
@@ -58,6 +61,11 @@ export type ChannelLoadDagNode =
     readonly op: "parallel_race";
     readonly left: ChannelLoadDagNode;
     readonly right: ChannelLoadDagNode;
+  }
+  | {
+    readonly op: "vsync_paint";
+    readonly prePaint: ChannelLoadDagNode;
+    readonly paint: ChannelLoadDagNode;
   }
   | {
     readonly op: "asymmetric_race";
@@ -94,6 +102,14 @@ function resolveDimCount(workload: ChannelLoadWorkload, dim: string): number {
   }
 }
 
+export interface ChannelFrame0CommitOverride {
+  readonly commitPasses?: number;
+  readonly unpooledPortalRowUs?: number;
+  readonly syncEditorTeardownUs?: number;
+  readonly deferredPreemptUs?: number;
+  readonly vsyncPeriodUs?: number;
+}
+
 /**
  * Evaluates a declarative Critical-Path Load-Plan DAG using the Z3-proved
  * `@xmatrix/core-mbt` correlation-free Union-Bound cost algebra.
@@ -105,6 +121,7 @@ export function evaluateChannelLoadPlanDag(
     readonly maxViolBps?: number;
     readonly stageOverrides?: Readonly<Record<string, ChannelLoadStageOverride>>;
     readonly preservesCompleteBranchOverride?: boolean;
+    readonly frame0CommitOverride?: ChannelFrame0CommitOverride;
   },
 ): LoadStageBound {
   const workload = options?.workload ?? {};
@@ -123,13 +140,13 @@ export function evaluateChannelLoadPlanDag(
   const plans = rawPlanSpec.plans as Record<ChannelLoadPlanName, ChannelLoadDagNode>;
 
   const evalNode = (node: ChannelLoadDagNode, seenRefs: ReadonlySet<string>): LoadStageBound => {
-    if (node.op === "stage") {
+    if (node.op === "stage" || node.op === "frame0_commit") {
       const base = stages[node.stage];
       if (!base) throw new Error(`Unknown channel load stage: ${node.stage}`);
       const ov = overrides?.[node.stage];
       const minFixedUs = ov?.minFixedUs ?? base.minFixedUs;
       const baseUpperUs = Math.max(minFixedUs, ov?.baseUpperUs ?? base.baseUpperUs);
-      return loadStageLinearBound({
+      const singlePass = loadStageLinearBound({
         minFixedUs,
         baseUpperUs,
         queueWaitUs: ov?.queueWaitUs ?? base.queueWaitUs,
@@ -139,6 +156,18 @@ export function evaluateChannelLoadPlanDag(
         wireKib: resolveDimCount(workload, base.wireDim),
         tailViolBps: ov?.tailViolBps ?? base.tailViolBps,
       });
+      if (node.op === "frame0_commit") {
+        const f0 = options?.frame0CommitOverride;
+        return loadStageFrame0CommitBound({
+          singlePass,
+          commitPasses: f0?.commitPasses ?? rawPlanSpec.envelope.maxPrePaintCommitPasses,
+          unpooledPortalRowUs: f0?.unpooledPortalRowUs ?? rawPlanSpec.envelope.unpooledPortalRowUs,
+          openingRows: resolveDimCount(workload, "openingRows"),
+          syncTeardownUs: f0?.syncEditorTeardownUs ?? rawPlanSpec.envelope.syncEditorTeardownUs,
+          deferredPreemptUs: f0?.deferredPreemptUs ?? rawPlanSpec.envelope.deferredPreemptUs,
+        });
+      }
+      return singlePass;
     }
     if (node.op === "ref") {
       if (seenRefs.has(node.plan)) throw new Error(`Cyclic channel load plan ref: ${node.plan}`);
@@ -158,6 +187,14 @@ export function evaluateChannelLoadPlanDag(
         acc = combine(acc, evalNode(node.nodes[i]!, seenRefs));
       }
       return acc;
+    }
+    if (node.op === "vsync_paint") {
+      return loadStageVsyncPaintBound({
+        prePaint: evalNode(node.prePaint, seenRefs),
+        vsyncPeriodUs: options?.frame0CommitOverride?.vsyncPeriodUs ?? rawPlanSpec.envelope.vsyncPeriodUs,
+        paint: evalNode(node.paint, seenRefs),
+        maxViolBps,
+      });
     }
     if (node.op === "asymmetric_race") {
       return loadComposeAsymmetricRace({
@@ -188,6 +225,7 @@ export function verifyChannelLoadPlanBudget(
     readonly workload?: ChannelLoadWorkload;
     readonly stageOverrides?: Readonly<Record<string, ChannelLoadStageOverride>>;
     readonly preservesCompleteBranchOverride?: boolean;
+    readonly frame0CommitOverride?: ChannelFrame0CommitOverride;
     readonly missingSampleBps?: number;
     readonly observedTotalUs?: number;
     readonly modeledTotalUs?: number;
@@ -199,6 +237,7 @@ export function verifyChannelLoadPlanBudget(
     maxViolBps: target.maxViolBps,
     stageOverrides: options?.stageOverrides,
     preservesCompleteBranchOverride: options?.preservesCompleteBranchOverride,
+    frame0CommitOverride: options?.frame0CommitOverride,
   });
   return loadDecideQuantileBudget({
     dag,
