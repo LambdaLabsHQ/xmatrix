@@ -9,9 +9,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // IPC across thousands of Hub test imports), with async `module.register()`
 // exports retained as a fallback.
 const stub = new URL("./unexpected-platform-construction.mjs", import.meta.url).href;
+const packagesDir = fileURLToPath(new URL("../../..", import.meta.url));
 const hubSrcDir = fileURLToPath(new URL("../../src", import.meta.url));
 const dbSrcDir = fileURLToPath(new URL("../../../db/src", import.meta.url));
 const protocolSrcDir = fileURLToPath(new URL("../../../protocol/src", import.meta.url));
+const dbDistDir = path.join(packagesDir, "db", "dist");
+const protocolDistDir = path.join(packagesDir, "protocol", "dist");
 const pretranspiledSrc = process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() || "";
 const pretranspiledDbSrc = process.env.XMATRIX_HUB_PRETRANSPILED_DB_SRC?.trim() || "";
 const pretranspiledProtocolSrc = process.env.XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC?.trim() || "";
@@ -25,11 +28,46 @@ const pretranspiledRoots = [
   outDir: entry.outDir,
   outPrefix: `${entry.outDir}${path.sep}`,
 }));
+const distToPretranspiledRoots = [
+  { distPrefix: `${dbDistDir}${path.sep}`, outDir: pretranspiledDbSrc },
+  { distPrefix: `${protocolDistDir}${path.sep}`, outDir: pretranspiledProtocolSrc },
+].filter((entry) => Boolean(entry.outDir));
 const pretranspiledDbIndex = pretranspiledDbSrc
   ? path.join(pretranspiledDbSrc, "index.js")
   : "";
 const hasPretranspiledDbIndex = Boolean(pretranspiledDbIndex && existsSync(pretranspiledDbIndex));
 const pretranspiledDbIndexUrl = hasPretranspiledDbIndex ? pathToFileURL(pretranspiledDbIndex).href : "";
+
+export function readProtocolExportEntries(resolvedPackagesDir = packagesDir) {
+  const pkgPath = path.join(resolvedPackagesDir, "protocol", "package.json");
+  const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+  const entries = [];
+  for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
+    const defaultTarget = typeof target === "string" ? target : target?.default;
+    if (
+      typeof defaultTarget !== "string"
+      || !defaultTarget.startsWith("./dist/")
+      || !defaultTarget.endsWith(".js")
+    ) {
+      continue;
+    }
+    const relJs = defaultTarget.slice("./dist/".length);
+    const relTs = relJs.replace(/\.js$/u, ".ts");
+    const specifier = subpath === "." ? "@xmatrix/protocol" : `@xmatrix/protocol/${subpath.slice(2)}`;
+    entries.push({ specifier, relJs, relTs });
+  }
+  return entries;
+}
+
+const pretranspiledProtocolExportUrls = new Map();
+if (pretranspiledProtocolSrc) {
+  for (const { specifier, relJs } of readProtocolExportEntries(packagesDir)) {
+    const transpiledPath = path.join(pretranspiledProtocolSrc, relJs);
+    if (existsSync(transpiledPath)) {
+      pretranspiledProtocolExportUrls.set(specifier, pathToFileURL(transpiledPath).href);
+    }
+  }
+}
 
 let cachedEsbuild;
 function loadEsbuild() {
@@ -100,6 +138,17 @@ function mapSourceToPretranspiled(resolvedSource) {
   return null;
 }
 
+function mapDistToPretranspiled(candidate) {
+  if (!candidate.endsWith(".js") || distToPretranspiledRoots.length === 0) return null;
+  for (const root of distToPretranspiledRoots) {
+    if (candidate.startsWith(root.distPrefix)) {
+      const transpiledPath = path.join(root.outDir, candidate.slice(root.distPrefix.length));
+      if (existsSync(transpiledPath)) return transpiledPath;
+    }
+  }
+  return null;
+}
+
 function isNodeModulesUrl(url) {
   return Boolean(url && (url.includes("/node_modules/") || url.includes("\\node_modules\\")));
 }
@@ -108,6 +157,10 @@ export function resolveSync(specifier, context, nextResolve) {
   if (specifier.startsWith("cloudflare:")) return { shortCircuit: true, url: stub };
   if (specifier === "@xmatrix/db" && pretranspiledDbIndexUrl) {
     return { shortCircuit: true, url: pretranspiledDbIndexUrl, format: "module" };
+  }
+  const pretranspiledProtocolUrl = pretranspiledProtocolExportUrls.get(specifier);
+  if (pretranspiledProtocolUrl) {
+    return { shortCircuit: true, url: pretranspiledProtocolUrl, format: "module" };
   }
   if (specifier.startsWith("file:") && specifier.includes("/xmatrix-hub-prebundle-")) {
     return { shortCircuit: true, url: specifier, format: "module" };
@@ -132,6 +185,11 @@ export function resolveSync(specifier, context, nextResolve) {
         ? path.resolve(path.dirname(logicalParentPath), specifier)
         : null;
   if (!candidate) return nextResolve(specifier, context);
+
+  const pretranspiledDist = mapDistToPretranspiled(candidate);
+  if (pretranspiledDist) {
+    return { shortCircuit: true, url: pathToFileURL(pretranspiledDist).href, format: "module" };
+  }
 
   const resolvedSource = resolveSourceCandidate(candidate);
   if (resolvedSource && resolvedSource.endsWith(".ts") && !resolvedSource.endsWith(".d.ts")) {
