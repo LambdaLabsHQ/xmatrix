@@ -1577,6 +1577,29 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             )
             .await
         }
+        ChannelCommand::Unsubscribe {
+            channel_id,
+            target,
+            id,
+            provider,
+            kind,
+        } => {
+            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
+            cmd_channel_unsubscribe(
+                hub_url,
+                token,
+                &channel_id,
+                target.as_deref(),
+                id.as_deref(),
+                provider.as_deref(),
+                kind.as_deref(),
+            )
+            .await
+        }
+        ChannelCommand::Subscriptions { channel_id, json } => {
+            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
+            cmd_channel_subscriptions(hub_url, token, &channel_id, json).await
+        }
         ChannelCommand::MetadataHistory {
             channel_id,
             before_revision,
@@ -2140,6 +2163,134 @@ async fn cmd_channel_subscribe_workflow_run(
             "This Space's GitHub connection does not reach {name}, so its verdict will not arrive in this conversation."
         ))),
     }
+}
+
+async fn cmd_channel_unsubscribe(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    target: Option<&str>,
+    relation_id: Option<&str>,
+    provider: Option<&str>,
+    kind: Option<&str>,
+) -> error::Result<()> {
+    let answer: serde_json::Value = if let Some(id) = relation_id.map(str::trim).filter(|s| !s.is_empty()) {
+        http::request_json(
+            &with_route(
+                hub_url,
+                &format!(
+                    "/api/channels/{}/subscriptions/{}",
+                    urlencoding::encode(channel_id),
+                    urlencoding::encode(id),
+                ),
+            ),
+            "DELETE",
+            Some(token),
+            None,
+        )
+        .await?
+    } else {
+        let raw_target = target.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+            CliError::Launch("Specify a target URL/source or --id <relationId>".to_string())
+        })?;
+        let mut payload = if raw_target.starts_with("https://") {
+            serde_json::json!({ "url": raw_target })
+        } else {
+            serde_json::json!({ "source": raw_target })
+        };
+        if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
+            payload["providerId"] = serde_json::json!(p);
+        }
+        if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+            payload["kind"] = serde_json::json!(k);
+        }
+        http::request_json(
+            &with_route(
+                hub_url,
+                &format!(
+                    "/api/channels/{}/subscriptions",
+                    urlencoding::encode(channel_id),
+                ),
+            ),
+            "DELETE",
+            Some(token),
+            Some(payload),
+        )
+        .await?
+    };
+    let label = answer["source"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or(target)
+        .or(relation_id)
+        .unwrap_or("subscription");
+    if answer["removed"].as_bool() == Some(true) {
+        if let Some(warning) = answer["warning"].as_str().filter(|s| !s.is_empty()) {
+            println!("{} Unsubscribed from {label} (warning: {warning})", "✓".green().bold());
+        } else {
+            println!("{} Unsubscribed from {label}", "✓".green().bold());
+        }
+    } else {
+        println!("Not subscribed to {label} in this channel.");
+    }
+    Ok(())
+}
+
+async fn cmd_channel_subscriptions(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    json_output: bool,
+) -> error::Result<()> {
+    let response: serde_json::Value = http::request_json(
+        &with_route(
+            hub_url,
+            &format!(
+                "/api/channels/{}/subscriptions",
+                urlencoding::encode(channel_id),
+            ),
+        ),
+        "GET",
+        Some(token),
+        None,
+    )
+    .await?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&response).unwrap_or_else(|_| response.to_string())
+        );
+        return Ok(());
+    }
+    let Some(items) = response["subscriptions"].as_array() else {
+        println!("No subscriptions in this channel.");
+        return Ok(());
+    };
+    if items.is_empty() {
+        println!("No subscriptions in this channel.");
+        return Ok(());
+    }
+    for item in items {
+        let source = item["source"].as_str().unwrap_or("");
+        let kind = item["kind"].as_str().unwrap_or("");
+        let id = item["id"].as_str().unwrap_or("");
+        let features = item["features"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|f| !f.starts_with("subscriber:") && !f.starts_with("anchor:"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        if features.is_empty() {
+            println!("{source}  [{kind}]  id={id}");
+        } else {
+            println!("{source}  [{kind}]  ({features})  id={id}");
+        }
+    }
+    Ok(())
 }
 
 async fn cmd_channel_visibility(

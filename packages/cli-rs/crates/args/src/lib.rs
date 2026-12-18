@@ -675,6 +675,44 @@ mod tests {
     }
 
     #[test]
+    fn channel_unsubscribe_and_subscriptions_commands_parse() {
+        assert!(matches!(
+            parse(&["channel", "unsubscribe", "channel-1", "https://github.com/org/repo/pull/9"]).command,
+            Some(Commands::Channel {
+                command: ChannelCommand::Unsubscribe {
+                    ref channel_id,
+                    target: Some(ref target),
+                    id: None,
+                    provider: None,
+                    kind: None,
+                },
+            }) if channel_id == "channel-1" && target == "https://github.com/org/repo/pull/9"
+        ));
+        assert!(matches!(
+            parse(&["channel", "unsubscribe", "channel-1", "--id", "rel-42"]).command,
+            Some(Commands::Channel {
+                command: ChannelCommand::Unsubscribe {
+                    ref channel_id,
+                    target: None,
+                    id: Some(ref id),
+                    ..
+                },
+            }) if channel_id == "channel-1" && id == "rel-42"
+        ));
+        parse_err(&["channel", "unsubscribe", "channel-1"]);
+        parse_err(&["channel", "unsubscribe", "channel-1", "space:flows", "--id", "rel-42"]);
+        assert!(matches!(
+            parse(&["channel", "subscriptions", "channel-1", "--json"]).command,
+            Some(Commands::Channel {
+                command: ChannelCommand::Subscriptions {
+                    ref channel_id,
+                    json: true,
+                },
+            }) if channel_id == "channel-1"
+        ));
+    }
+
+    #[test]
     fn channel_visibility_command_parses() {
         assert!(matches!(
             parse(&["channel", "visibility", "channel-1", "private"]).command,
@@ -1352,6 +1390,33 @@ pub enum ChannelCommand {
         /// Anchor the PR / workflow-run fact block immediately after this block ID
         #[arg(long, value_name = "BLOCK_ID", conflicts_with = "under")]
         after: Option<String>,
+    },
+    /// Unsubscribe a conversation from a pull request, workflow run, repository,
+    /// Space feed, or connected app source
+    Unsubscribe {
+        /// Channel ID or xmatrix.page channel URL
+        channel_id: String,
+        /// Target URL or source ref (e.g. `https://github.com/owner/repo/pull/42`,
+        /// `owner/repo#42`, `space:flows`, `appstoreconnect:sh.xmatrix.app`); omit when using `--id`
+        #[arg(value_name = "TARGET", required_unless_present = "id")]
+        target: Option<String>,
+        /// Remove a subscription directly by its relation ID (from `xmatrix channel subscriptions`)
+        #[arg(long, value_name = "RELATION_ID", conflicts_with = "target")]
+        id: Option<String>,
+        /// Optional provider id when disambiguating a bare source name
+        #[arg(long, value_name = "PROVIDER")]
+        provider: Option<String>,
+        /// Optional subscription kind: repository, issue, or workflow_run
+        #[arg(long, value_name = "KIND")]
+        kind: Option<String>,
+    },
+    /// List active subscriptions for a channel
+    Subscriptions {
+        /// Channel ID or xmatrix.page channel URL
+        channel_id: String,
+        /// Output raw JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Read immutable title / About revisions
     MetadataHistory {

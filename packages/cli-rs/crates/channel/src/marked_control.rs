@@ -101,6 +101,11 @@ pub enum MarkedControl {
         under: Option<String>,
         after: Option<String>,
     },
+    ChannelUnsubscribe {
+        target: String,
+        is_relation_id: bool,
+        channel: Option<String>,
+    },
     ChannelRename {
         channel: Option<String>,
     },
@@ -249,6 +254,7 @@ impl MarkedControl {
             Self::CardSignIn { .. } => "sign-in card",
             Self::CardSettings { .. } => "settings card",
             Self::ChannelSubscribe { .. } => "channel subscribe",
+            Self::ChannelUnsubscribe { .. } => "channel unsubscribe",
             Self::ChannelRename { .. } => "channel rename",
             Self::ChannelJoin { .. } => "channel join",
             Self::ChannelLeave { .. } => "channel leave",
@@ -987,6 +993,57 @@ pub async fn execute_marked_control(
                 sequence: answer["sequence"].as_u64().filter(|seq| *seq > 0),
                 block_channel: None,
             })
+        }
+        MarkedControl::ChannelUnsubscribe {
+            target: sub_target,
+            is_relation_id,
+            channel,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let answer = if *is_relation_id {
+                let route = format!(
+                    "/api/channels/{}/subscriptions/{}",
+                    enc(target_channel),
+                    enc(sub_target),
+                );
+                send_hub_json_idempotent(
+                    reqwest::Method::DELETE,
+                    &with_route(hub_url, &route),
+                    token,
+                    None,
+                )
+                .await?
+            } else {
+                let route = format!("/api/channels/{}/subscriptions", enc(target_channel));
+                let payload = if sub_target.starts_with("https://") {
+                    json!({ "url": sub_target })
+                } else {
+                    json!({ "source": sub_target })
+                };
+                send_hub_json_idempotent(
+                    reqwest::Method::DELETE,
+                    &with_route(hub_url, &route),
+                    token,
+                    Some(payload),
+                )
+                .await?
+            };
+            let label = answer["source"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(sub_target.as_str());
+            let removed = answer["removed"].as_bool().unwrap_or(false);
+            let warning_note = answer["warning"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|w| format!(" (warning: {w})"))
+                .unwrap_or_default();
+            let summary = if removed {
+                format!("unsubscribed {label} in channel {target_channel}{warning_note}")
+            } else {
+                format!("{label} was not subscribed in channel {target_channel}")
+            };
+            Ok(MarkedControlOutcome::summary(summary))
         }
         MarkedControl::ChannelRename { channel } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
