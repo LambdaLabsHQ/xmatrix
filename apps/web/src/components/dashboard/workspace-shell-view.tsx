@@ -79,7 +79,8 @@ const FrozenDockPane = memo(
   (prev, next) => !prev.active && !next.active && Boolean(prev.children) === Boolean(next.children),
 );
 
-import { AttachmentDropZoneProvider, useAttachmentDropSink } from "./composer-attachment-drop-zone";
+import { AttachmentDropZoneProvider, useAttachmentDropSink, type AttachmentDropPoint } from "./composer-attachment-drop-zone";
+import { MESSAGE_BODY_ATTRIBUTE } from "./selection-discussion";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { readNativeClipboardImageFiles, shouldQueryNativeClipboardImages } from "./native-clipboard-images";
 import { FaceSpaceContext } from "./face";
@@ -292,6 +293,20 @@ const NO_PAGES: NonNullable<ReturnType<typeof usePageTree>["data"]> = [];
 const EMPTY_TIMELINE: import("./workspace-shell-message-model").TimelineItem[] = [];
 const EMPTY_OWN_WEB_PAGES: { title: string; href: string }[] = [];
 
+function resolveCoEditableBlockIdAtPoint(point: AttachmentDropPoint | undefined): string | null {
+  if (!point || typeof document === "undefined") return null;
+  const hit = document.elementFromPoint(point.clientX, point.clientY);
+  if (!hit || hit.closest('[role="dialog"], [role="alertdialog"], [data-inline-comment-slot="true"]')) {
+    return null;
+  }
+  const coEditable = hit.closest<HTMLElement>('[data-coeditable-block="true"]');
+  if (!coEditable) return null;
+  const bodyHost = coEditable.matches(`[${MESSAGE_BODY_ATTRIBUTE}]`)
+    ? coEditable
+    : coEditable.querySelector<HTMLElement>(`[${MESSAGE_BODY_ATTRIBUTE}]`);
+  return bodyHost?.getAttribute(MESSAGE_BODY_ATTRIBUTE)?.trim() || null;
+}
+
 function ChannelAttachmentDropBridge({
   sinkId,
   active,
@@ -301,16 +316,16 @@ function ChannelAttachmentDropBridge({
   sinkId: string;
   active: boolean;
   label?: string | null;
-  onDropFiles: (files: File[]) => void;
+  onDropFiles: (files: File[], point: AttachmentDropPoint) => void;
 }) {
   useAttachmentDropSink({
     id: sinkId,
     priority: 10,
     active,
     label,
-    onCandidates: (candidates) => {
+    onCandidates: (candidates, point) => {
       const files = candidates.filter((candidate) => !candidate.isDirectory).map((candidate) => candidate.file);
-      if (files.length > 0) onDropFiles(files);
+      if (files.length > 0) onDropFiles(files, point);
     },
   });
   return null;
@@ -2300,15 +2315,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         openTailDraft({ channelId });
       }
     };
-    const onDragEnter = (event: DragEvent) => {
-      if (!event.dataTransfer?.types?.includes("Files")) return;
-      openTailDraft({ channelId });
-    };
     const onDragOver = (event: DragEvent) => {
       if (!event.dataTransfer?.types?.includes("Files")) return;
       event.preventDefault();
     };
     const onDrop = (event: DragEvent) => {
+      if (event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest("[data-live-block-editor]")) return;
       const files = extractTransferFiles(event.dataTransfer);
@@ -2317,12 +2329,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       attachFilesToChannelTail(channelId, files);
     };
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("dragenter", onDragEnter);
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("drop", onDrop);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("dragenter", onDragEnter);
       window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("drop", onDrop);
     };
@@ -4187,10 +4197,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       sinkId={isMainDraftChannel ? "channel-live-tail:new-conversation" : selectedChannel ? `channel-live-tail:${selectedChannel.id}` : "channel-live-tail:none"}
       active={channelMediaIntakeActive}
       label={isMainDraftChannel ? "New flow" : selectedChannel ? `#${channelTitle(selectedChannel)}` : null}
-      onDropFiles={(files) => {
+      onDropFiles={(files, point) => {
         if (isMainDraftChannel) {
           attachFilesToDraftFlow(files);
         } else if (selectedChannel) {
+          const targetBlockId = resolveCoEditableBlockIdAtPoint(point);
+          if (
+            targetBlockId
+            && timelineEditBridgeRef.current?.openBlockEdit(
+              targetBlockId,
+              { kind: "coords", left: point.clientX, top: point.clientY },
+              undefined,
+              undefined,
+              files,
+            )
+          ) {
+            return;
+          }
           attachFilesToChannelTail(selectedChannel.id, files);
         }
       }}

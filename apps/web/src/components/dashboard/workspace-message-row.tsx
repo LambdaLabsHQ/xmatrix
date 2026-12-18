@@ -746,6 +746,7 @@ type FullMessageRowProps = {
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
   liveEditBaselineBody?: string;
+  liveEditInitialFiles?: readonly File[];
   liveEditSeed?: number;
   liveEditCrdtConfig?: LiveBlockCrdtSessionConfig;
   remoteEditDraft?: {
@@ -1238,6 +1239,7 @@ function FullMessageRow({
   liveEditCaret,
   liveEditInitialBody,
   liveEditBaselineBody,
+  liveEditInitialFiles,
   liveEditSeed = 0,
   liveEditCrdtConfig,
   remoteEditDraft,
@@ -2908,6 +2910,7 @@ function FullMessageRow({
               blockId={message.messageId}
               initialBody={liveEditInitialBody ?? committedDisplayBody}
               initialBaselineBody={liveEditBaselineBody}
+              initialFiles={liveEditInitialFiles}
               initialDirty={Boolean(liveEditInitialBody !== undefined && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
               focusRequest={
@@ -2917,6 +2920,7 @@ function FullMessageRow({
                       caret: liveEditCaret,
                       ...(liveEditInitialBody !== undefined ? { bodyOverride: liveEditInitialBody } : {}),
                       ...(liveEditBaselineBody !== undefined ? { baselineBody: liveEditBaselineBody } : {}),
+                      ...(liveEditInitialFiles?.length ? { files: liveEditInitialFiles } : {}),
                     }
                   : null
               }

@@ -5,7 +5,7 @@ import { hasIncompleteAgentDeclaration, pendingBlockCommands, type ChannelAttach
 import { pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
 import { chainCommands, splitBlock } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
-import { DOMParser as ProseMirrorDOMParser, Fragment, type Node as DocNode, type ParseOptions } from "prosemirror-model";
+import { DOMParser as ProseMirrorDOMParser, type Node as DocNode, type ParseOptions } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { goToNextCell } from "prosemirror-tables";
@@ -48,6 +48,7 @@ import { TIMELINE_HOST_REPARENTING_ATTR } from "./timeline-opening-tail";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
 import { plainLiveBlockCommitError, type LiveBlockBindings, type PendingLiveUpload, type LiveBlockUploadHandle, type LiveBlockCaretTarget } from "./live-block-editor";
+import { buildLiveBlockMediaInsertTransaction } from "./live-block-media-insert";
 import type { LiveBlockSession } from "./live-block-session";
 
 // Markdown soft breaks are literal LF characters in Flow text nodes. The default
@@ -125,35 +126,14 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   removeInlineImageBySrcRef.current = removeInlineImageBySrc;
 
   /**
-   * Places media as its own paragraph and always leaves an empty paragraph
-   * below with the caret, so paste/upload placeholders never trap typing.
+   * Places media as its own top-level paragraph at the caret/selection (or
+   * explicit drop position `at`), splitting non-empty paragraphs/lists/quotes
+   * in place instead of jumping to the end of the surrounding block.
    */
-  const insertInlineMediaAtCaret = (items: ReadonlyArray<{ src: string; alt: string }>) => {
+  const insertInlineMediaAtCaret = (items: ReadonlyArray<{ src: string; alt: string }>, at: number | null = null) => {
     if (view.isDestroyed || items.length === 0) return;
-    const mediaContent = Fragment.from(
-      items.map(({ src, alt }) => pageSchema.nodes.image.create({ src, alt })),
-    );
-    const mediaPara = pageSchema.nodes.paragraph.create(null, mediaContent);
-    const emptyPara = pageSchema.nodes.paragraph.create();
-    const { $from, empty } = view.state.selection;
-    const replaceEmpty = empty
-      && $from.parent.type === pageSchema.nodes.paragraph
-      && $from.parent.content.size === 0;
-    let tr;
-    if (replaceEmpty) {
-      const from = $from.before($from.depth);
-      const to = $from.after($from.depth);
-      tr = view.state.tr.replaceWith(from, to, Fragment.from([mediaPara, emptyPara]));
-      tr.setSelection(TextSelection.create(tr.doc, from + mediaPara.nodeSize + 1));
-    } else {
-      const insertPos = $from.depth > 0 ? $from.after(1) : view.state.doc.content.size;
-      const next = view.state.doc.nodeAt(insertPos);
-      const reuseEmpty = next?.type === pageSchema.nodes.paragraph && next.content.size === 0;
-      tr = reuseEmpty
-        ? view.state.tr.insert(insertPos, mediaPara)
-        : view.state.tr.insert(insertPos, Fragment.from([mediaPara, emptyPara]));
-      tr.setSelection(TextSelection.create(tr.doc, insertPos + mediaPara.nodeSize + 1));
-    }
+    const tr = buildLiveBlockMediaInsertTransaction(view.state, items, at);
+    if (!tr) return;
     view.dispatch(sealKernelTransaction(tr.scrollIntoView()));
     updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
   };
@@ -168,7 +148,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const bySelection = (a: ChannelAttachment, b: ChannelAttachment) =>
     (selectionOrder.get(a) ?? -1) - (selectionOrder.get(b) ?? -1);
   let onUploadsDrained: () => void = () => {};
-  const uploadFiles = (files: readonly File[]) => {
+  const uploadFiles = (files: readonly File[], at: number | null = null) => {
     const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
     if (!uploader || files.length === 0) return;
     setCommitError(null);
@@ -195,7 +175,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       .filter(({ pending }) => pending.kind === "image" || pending.kind === "video")
       .map(({ pending }) => ({ src: `attachment:${pending.id}`, alt: pending.name }));
     if (mediaPlaceholders.length > 0 && !view.isDestroyed) {
-      insertInlineMediaAtCaret(mediaPlaceholders);
+      insertInlineMediaAtCaret(mediaPlaceholders, at);
     }
 
     for (const { file, pending } of entries) {
@@ -1359,14 +1339,14 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       uploadFiles(files);
       return true;
     },
-    handleDrop: (_view, event) => {
+    handleDrop: (dropView, event) => {
       const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
       if (!uploader || !event.dataTransfer) return false;
       const files = extractTransferFiles(event.dataTransfer);
       if (files.length === 0) return false;
+      const coords = dropView.posAtCoords({ left: event.clientX, top: event.clientY });
       event.preventDefault();
-      event.stopPropagation();
-      uploadFiles(files);
+      uploadFiles(files, coords?.pos ?? null);
       return true;
     },
     handleDOMEvents: {
