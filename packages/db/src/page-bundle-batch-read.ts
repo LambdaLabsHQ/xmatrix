@@ -783,13 +783,13 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     }
   }
 
-  const headBodies = new Map<string, string>();
-  for (const entry of pairs) {
-    if (entry.isBlocks && entry.isHead) headBodies.set(entry.pageId, "");
-  }
+  // Heads that advanced since the tree read arrive as revision manifests.
+  const blockBodies = new Map<string, string>();
   for (const group of Array.isArray(envelope?.active_blocks_json) ? envelope.active_blocks_json : []) {
-    if (Array.isArray(group.bodies)) {
-      headBodies.set(group.page_id, reassemblePageMarkdownFromBlocks(group.bodies.map((body) => ({ body }))));
+    const row = treeById.get(group.page_id);
+    if (row && Array.isArray(group.bodies)) {
+      blockBodies.set(`${group.page_id}:${Number(row.head_revision)}`,
+        reassemblePageMarkdownFromBlocks(group.bodies.map((body) => ({ body }))));
     }
   }
 
@@ -797,7 +797,6 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
   for (const block of Array.isArray(envelope?.historical_blocks_json) ? envelope.historical_blocks_json : []) {
     histBlockByKey.set(`${block.block_id}:${Number(block.revision)}`, block.body ?? "");
   }
-  const historicalBodies = new Map<string, string>();
   for (const manifest of Array.isArray(envelope?.manifests_json) ? envelope.manifests_json : []) {
     if (!Array.isArray(manifest.order_checkpoint_json)) continue;
     const revMap = (manifest.block_revisions_json && typeof manifest.block_revisions_json === "object"
@@ -810,16 +809,12 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
       const body = histBlockByKey.get(`${blockId}:${rev}`);
       if (body !== undefined) bodies.push({ body });
     }
-    historicalBodies.set(`${manifest.container_id}:${Number(manifest.revision)}`, reassemblePageMarkdownFromBlocks(bodies));
+    blockBodies.set(`${manifest.container_id}:${Number(manifest.revision)}`, reassemblePageMarkdownFromBlocks(bodies));
   }
 
   const resolveBody = (row: Row, revision: number, revRow: BundleBatchRevisionRow): string => {
     if (row.storage_mode === "blocks" && revRow.kind !== "suggestion") {
-      if (revision === Number(row.head_revision)) {
-        return headBodies.get(row.page_id) ?? revRow.body ?? "";
-      }
-      const assembled = historicalBodies.get(`${row.page_id}:${revision}`);
-      if (assembled !== undefined) return assembled;
+      return blockBodies.get(`${row.page_id}:${revision}`) ?? revRow.body ?? "";
     }
     return revRow.body ?? "";
   };

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createAuthorityDatabase } from "../dist/client.js";
 import { PostgresPageRepository } from "../dist/page-control.js";
-import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
+import { readBundlePagesInTx } from "../dist/page-bundle-batch-read.js";
+import { boundedPostgresTransaction, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
 async function seedPageSpace(client, spaceId, userId) {
   await client.query(
@@ -119,6 +120,27 @@ integration("Phase 3b PostgreSQL page block storage: create, diff edit, unmirror
     body: bodyR2,
   });
   assert.equal(commitR2.revision.revision, 2);
+
+  // A channel open can select r1 in its page tree, then read bodies after r2 commits.
+  // Pin both the document path and the explicit-revision path to the selected snapshot.
+  const bundle = (headRevision, asDocument) => readBundlePagesInTx({
+    tx: boundedPostgresTransaction(pg.client), spaceId,
+    treeById: new Map([[pageId, { page_id: pageId, storage_mode: "blocks", head_revision: headRevision }]]),
+    documentPageIds: asDocument ? [pageId] : [], summaryPageIds: [],
+    revisions: [{ pageId, revision: headRevision }], maxRevisions: 1,
+    alwaysPrevRevisionPageIds: new Set(),
+    summaryOf: row => ({ pageId: row.page_id, headRevision: row.head_revision }),
+    revisionInfoOf: rev => ({ revision: Number(rev.revision) }),
+  });
+  for (const [revision, body] of [[1, bodyR1], [2, bodyR2]]) {
+    const { pageDocuments, pageRevisions } = await bundle(revision, true);
+    assert.equal(pageDocuments[pageId].headRevision, revision);
+    assert.equal(pageDocuments[pageId].revisionInfo.revision, revision);
+    assert.equal(pageDocuments[pageId].body, body);
+    assert.deepEqual(pageRevisions, {});
+    const explicit = await bundle(revision, false);
+    assert.equal(explicit.pageRevisions[`${pageId}:${revision}`].body, body);
+  }
 
   const blocksAfterR2 = (await pg.client.query(
     `SELECT cb.block_id, m.entity_version
