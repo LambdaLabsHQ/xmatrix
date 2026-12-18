@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { copyIfChanged } from "./mermaid-vendor.mjs";
@@ -32,6 +33,23 @@ export function katexStaticCssRelativePath(version) {
   return `static/katex/${version}/katex-swap.min.css`;
 }
 
+function writeFileIfChanged(targetPath, content) {
+  try {
+    if (readFileSync(targetPath, "utf8") === content) return false;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, content, { encoding: "utf8", flag: "wx" });
+    renameSync(tempPath, targetPath);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
+  return true;
+}
+
 /**
  * Copies KaTeX's ESM runtime, WOFF2-only swap stylesheet, and `.woff2` math
  * fonts into `<outputRoot>/static/katex/<version>/` and prunes stale versions.
@@ -58,8 +76,7 @@ export function copyKatexVendorAssets(outputRoot, vendorInfo = resolveKatexVendo
 
   const cssTarget = path.join(targetDir, "katex-swap.min.css");
   const cssContent = readFileSync(vendorInfo.cssFile, "utf8").replace(LEGACY_FONT_FALLBACK_RE, "");
-  if (!existsSync(cssTarget) || readFileSync(cssTarget, "utf8") !== cssContent) {
-    writeFileSync(cssTarget, cssContent, "utf8");
+  if (writeFileIfChanged(cssTarget, cssContent)) {
     copiedFiles += 1;
   }
 
