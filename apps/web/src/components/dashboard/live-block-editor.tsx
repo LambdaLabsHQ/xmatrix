@@ -147,7 +147,7 @@ export interface LiveBlockCrdtSessionConfig {
 }
 
 export interface LiveBlockUploadHandle {
-  readonly uploadFiles: (files: readonly File[]) => void;
+  readonly uploadFiles: (files: readonly File[], at?: number | null) => void;
   readonly openPicker: () => void;
 }
 
@@ -286,6 +286,7 @@ export interface LiveBlockEditorProps {
     readonly caret?: LiveBlockCaretTarget;
     readonly bodyOverride?: string;
     readonly baselineBody?: string;
+    readonly files?: readonly File[];
   } | null;
   /** Notifies the host when DOM focus enters or leaves this live block. */
   readonly onFocusChange?: (focused: boolean) => void;
@@ -507,7 +508,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const activeCompletionBlockRef = useRef<ActiveTextblockSnapshot | null>(null);
   const imeGuardRef = useRef<DocumentImeGuard | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
+  const uploadFilesRef = useRef<(files: readonly File[], at?: number | null) => void>(() => {});
   const uploadingCountRef = useRef(0);
   const [initialOpenMarkdown] = useState<string>(() => editableMarkdownOf(buildInitialDoc(props.initialBody, docCacheRef.current)));
   const [picks, setPicks] = useState<ComposerInvocationDraft | undefined>(() =>
@@ -610,9 +611,34 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     ),
     priority: 30,
     label: props.mode === "edit" ? "this block" : "this reply",
-    onCandidates: (candidates) => {
+    canAccept: (_target, point) => {
+      if (typeof document === "undefined") return true;
+      const hit = document.elementFromPoint(point.clientX, point.clientY);
+      const otherCoEditable = hit?.closest?.('[data-coeditable-block="true"]');
+      if (
+        otherCoEditable
+        && wrapRef.current
+        && !otherCoEditable.contains(wrapRef.current)
+        && !wrapRef.current.contains(otherCoEditable)
+      ) {
+        return false;
+      }
+      return true;
+    },
+    onCandidates: (candidates, point) => {
       const files = candidates.map((candidate) => candidate.file);
-      if (files.length > 0) uploadFilesRef.current(files);
+      if (files.length === 0) return;
+      let at: number | null = null;
+      const currentView = viewRef.current;
+      if (currentView && !currentView.isDestroyed) {
+        const rect = currentView.dom.getBoundingClientRect();
+        const inside = point.clientX >= rect.left && point.clientX <= rect.right
+          && point.clientY >= rect.top && point.clientY <= rect.bottom;
+        if (inside) {
+          at = currentView.posAtCoords({ left: point.clientX, top: point.clientY })?.pos ?? null;
+        }
+      }
+      uploadFilesRef.current(files, at);
     },
   });
 
@@ -1300,7 +1326,10 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     if (!req || req.seed === lastAppliedFocusSeedRef.current) return;
     lastAppliedFocusSeedRef.current = req.seed;
     focusEditorAtRef.current(req.caret, req.bodyOverride, req.baselineBody);
-  }, [props.focusRequest, editorView, lastAppliedFocusSeedRef, focusEditorAtRef]);
+    if (req.files?.length) {
+      uploadFilesRef.current(req.files);
+    }
+  }, [props.focusRequest, editorView, lastAppliedFocusSeedRef, focusEditorAtRef, uploadFilesRef]);
 
   useEffect(() => {
     if (!completion.isCompletionOpen && !completion.isCompletionLoading) {

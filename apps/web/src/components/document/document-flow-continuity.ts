@@ -12,7 +12,8 @@ export interface TimelineEditBridge {
     caret: LiveBlockCaretTarget,
     initialBodyOverride?: string,
     initialBaselineBody?: string,
-  ) => void;
+    initialFiles?: readonly File[],
+  ) => boolean;
   closeInlineDrafts: () => void;
 }
 

@@ -549,6 +549,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     caret?: LiveBlockCaretTarget;
     initialBodyOverride?: string;
     initialBaselineBody?: string;
+    initialFiles?: readonly File[];
     seed: number;
   } | null>(null);
   const [focusedLiveBlockId, setFocusedLiveBlockId] = useState<string | null>(null);
@@ -798,13 +799,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     caret?: LiveBlockCaretTarget,
     initialBodyOverride?: string,
     initialBaselineBody?: string,
-  ) => {
+    initialFiles?: readonly File[],
+  ): boolean => {
     const targetRow = timelineById.get(blockId);
     if (
-      targetRow?.writing
-      || blockStreamStore?.isStreaming(blockId, targetRow?.entityVersion)
+      !targetRow
+      || targetRow.writing
+      || blockStreamStore?.isStreaming(blockId, targetRow.entityVersion)
+      || (initialFiles?.length && !targetRow.own && !isCoEditableFlowRow(targetRow, isRowStreaming))
     ) {
-      return;
+      return false;
     }
     setActiveLiveInsert(null);
     setActiveLiveEdit({
@@ -812,8 +816,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       caret,
       ...(initialBodyOverride !== undefined ? { initialBodyOverride } : {}),
       ...(initialBaselineBody !== undefined ? { initialBaselineBody } : {}),
+      ...(initialFiles?.length ? { initialFiles } : {}),
       seed: (inlineSeedRef.current += 1),
     });
+    return true;
   });
   // The command already published this body. Focus starts clean at that
   // exact text so only subsequent typing schedules another save.
@@ -3560,6 +3566,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           liveEditCaret={isLiveEditingRow ? activeLiveEdit?.caret : undefined}
           liveEditInitialBody={isLiveEditingRow ? activeLiveEdit?.initialBodyOverride : undefined}
           liveEditBaselineBody={isLiveEditingRow ? activeLiveEdit?.initialBaselineBody : undefined}
+          liveEditInitialFiles={isLiveEditingRow ? activeLiveEdit?.initialFiles : undefined}
           liveEditSeed={isLiveEditingRow ? (activeLiveEdit?.seed ?? 0) : 0}
           liveEditCrdtConfig={liveEditCrdtConfig}
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
@@ -4327,9 +4334,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
     timelineEditBridgeRef.current = {
-      openBlockEdit: (blockId, caret, initialBodyOverride, initialBaselineBody) => {
-        openLiveEditBlock(blockId, caret, initialBodyOverride, initialBaselineBody);
-      },
+      openBlockEdit: (blockId, caret, initialBodyOverride, initialBaselineBody, initialFiles) => (
+        openLiveEditBlock(blockId, caret, initialBodyOverride, initialBaselineBody, initialFiles)
+      ),
       closeInlineDrafts: () => {
         setActiveLiveEdit(null);
         setActiveLiveInsert(null);

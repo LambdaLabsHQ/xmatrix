@@ -126,7 +126,7 @@ export function canRenderTrailingCollaborativeCursor(
 
 export function canUseRestingLiveBlockSurface(props: LiveBlockEditorProps): boolean {
   if (!props.persistent || props.mode !== "edit" || props.autoFocus !== false) return false;
-  if (props.initialDirty || props.focusRequest) return false;
+  if (props.initialDirty || props.focusRequest || props.initialFiles?.length) return false;
   if (props.collaborativeSelections?.length || props.externalCursors?.length) {
     return false;
   }

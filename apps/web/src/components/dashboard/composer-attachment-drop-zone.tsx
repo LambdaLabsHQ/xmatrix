@@ -25,9 +25,12 @@ import type { AttachmentIntakeCandidate } from "./composer-attachment-intake";
 
 export type AttachmentDropCandidate = AttachmentIntakeCandidate<File>;
 
+export type AttachmentDropPoint = { readonly clientX: number; readonly clientY: number };
+
 type SinkEntry = DropSinkRegistration & {
   label: string | null;
-  onCandidates: (candidates: AttachmentDropCandidate[]) => void;
+  canAccept?: (target: EventTarget | null, point: AttachmentDropPoint) => boolean;
+  onCandidates: (candidates: AttachmentDropCandidate[], point: AttachmentDropPoint) => void;
 };
 
 type DropZoneContextValue = {
@@ -97,17 +100,25 @@ export function AttachmentDropZoneProvider({ children }: { children: ReactNode }
 
     function handleDrop(event: DragEvent) {
       if (!dragCarriesFiles(event.dataTransfer?.types)) return;
+      if (event.defaultPrevented) {
+        resetDrag();
+        return;
+      }
       event.preventDefault();
       resetDrag();
 
-      const sink = pickDropSink([...sinksRef.current.values()]) as SinkEntry | null;
+      const point: AttachmentDropPoint = { clientX: event.clientX, clientY: event.clientY };
+      const eligible = [...sinksRef.current.values()].filter(
+        (entry) => !entry.canAccept || entry.canAccept(event.target, point),
+      );
+      const sink = pickDropSink(eligible) as SinkEntry | null;
       if (!sink) return;
       const candidates = transferAttachmentCandidates<File>({
         items: event.dataTransfer?.items,
         files: event.dataTransfer?.files,
       });
       if (candidates.length === 0) return;
-      sink.onCandidates(candidates);
+      sink.onCandidates(candidates, point);
     }
 
     window.addEventListener("dragenter", handleDragEnter);
@@ -164,11 +175,14 @@ export function useAttachmentDropSink(input: {
   active: boolean;
   priority: number;
   label?: string | null;
-  onCandidates: (candidates: AttachmentDropCandidate[]) => void;
+  canAccept?: (target: EventTarget | null, point: AttachmentDropPoint) => boolean;
+  onCandidates: (candidates: AttachmentDropCandidate[], point: AttachmentDropPoint) => void;
 }): { dragging: boolean; isDropTarget: boolean } {
   const context = useContext(DropZoneContext);
   const handlerRef = useRef(input.onCandidates);
   handlerRef.current = input.onCandidates;
+  const canAcceptRef = useRef(input.canAccept);
+  canAcceptRef.current = input.canAccept;
 
   const { id, active, priority, label } = input;
   const registerSink = context?.registerSink;
@@ -179,7 +193,8 @@ export function useAttachmentDropSink(input: {
       id,
       priority,
       label: label ?? null,
-      onCandidates: (candidates) => handlerRef.current(candidates),
+      canAccept: (target, point) => (canAcceptRef.current ? canAcceptRef.current(target, point) : true),
+      onCandidates: (candidates, point) => handlerRef.current(candidates, point),
     });
   }, [active, id, label, priority, registerSink]);
 
