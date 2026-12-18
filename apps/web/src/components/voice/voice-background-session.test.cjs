@@ -19,7 +19,7 @@ function createFakeDocument(initialVisibility = "visible") {
     },
     emitVisibility(next) {
       this.visibilityState = next;
-      for (const listener of [...listeners]) listener();
+      for (const listener of listeners) listener();
     },
     listenerCount() {
       return listeners.size;
@@ -36,7 +36,7 @@ function createFakeWakeLockSentinel() {
       sentinel.releaseCalls += 1;
       if (sentinel.released) return;
       sentinel.released = true;
-      for (const listener of [...listeners]) listener();
+      for (const listener of listeners) listener();
     },
     addEventListener(type, listener) {
       if (type === "release") listeners.add(listener);
@@ -46,7 +46,7 @@ function createFakeWakeLockSentinel() {
     },
     simulateSystemRelease() {
       sentinel.released = true;
-      for (const listener of [...listeners]) listener();
+      for (const listener of listeners) listener();
     },
   };
   return sentinel;
@@ -109,22 +109,23 @@ test("forwards deduplicated voice state to native bridge, skips screen wake lock
   assert.equal(audioSession.type, "auto");
 });
 
-test("browser fallback acquires screen wake lock, re-acquires on visibilitychange, and releases on stop/dispose", async () => {
+function createBrowserController(request) {
   const doc = createFakeDocument("visible");
-  const sentinels = [];
   const controller = createVoiceBackgroundSessionController({
     getBridge: () => null,
-    getNavigator: () => ({
-      wakeLock: {
-        request: async (type) => {
-          assert.equal(type, "screen");
-          const sentinel = createFakeWakeLockSentinel();
-          sentinels.push(sentinel);
-          return sentinel;
-        },
-      },
-    }),
+    getNavigator: () => ({ wakeLock: { request } }),
     getDocument: () => doc,
+  });
+  return { doc, controller };
+}
+
+test("browser fallback acquires screen wake lock, re-acquires on visibilitychange, and releases on stop/dispose", async () => {
+  const sentinels = [];
+  const { doc, controller } = createBrowserController(async (type) => {
+    assert.equal(type, "screen");
+    const sentinel = createFakeWakeLockSentinel();
+    sentinels.push(sentinel);
+    return sentinel;
   });
 
   controller.sync({ active: true, muted: false });
@@ -149,18 +150,11 @@ test("browser fallback acquires screen wake lock, re-acquires on visibilitychang
 });
 
 test("releases an in-flight wake lock if the voice session stops before the request resolves", async () => {
-  const doc = createFakeDocument("visible");
   let resolveRequest;
   const sentinel = createFakeWakeLockSentinel();
-  const controller = createVoiceBackgroundSessionController({
-    getBridge: () => null,
-    getNavigator: () => ({
-      wakeLock: {
-        request: () => new Promise((resolve) => { resolveRequest = resolve; }),
-      },
-    }),
-    getDocument: () => doc,
-  });
+  const { controller } = createBrowserController(
+    () => new Promise((resolve) => { resolveRequest = resolve; }),
+  );
 
   controller.sync({ active: true, muted: false });
   controller.sync({ active: false, muted: false });
