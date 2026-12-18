@@ -73,6 +73,11 @@ import {
   createVoiceCallAudioController,
   type VoiceCallAudioController,
 } from "./voice-call-audio";
+import {
+  createVoiceBackgroundSessionController,
+  isVoiceSessionActiveState,
+  type VoiceBackgroundSessionController,
+} from "./voice-background-session";
 import { formatVoiceDiagnosticsSummary } from "./voice-call-diagnostics";
 import {
   createVoiceAutoHangupController,
@@ -226,6 +231,7 @@ export function CodexVoiceProvider({
   const watcherRef = useRef<SpaceVoiceWatcher | null>(null);
   const voiceChannelBridgeRef = useRef<VoiceSessionChannelBridge | null>(null);
   const autoHangupRef = useRef<VoiceAutoHangupController | null>(null);
+  const backgroundSessionRef = useRef<VoiceBackgroundSessionController | null>(null);
   const restrictedContextTouchedRef = useRef<boolean>(false);
 
   const normalizedMessages = useMemo(
@@ -354,10 +360,23 @@ export function CodexVoiceProvider({
       const callAudio = callAudioRef.current;
       callAudioRef.current = null;
       callAudio?.dispose();
+      const backgroundSession = backgroundSessionRef.current;
+      backgroundSessionRef.current = null;
+      backgroundSession?.dispose();
       disposeSessionControllers();
       void slot?.stop();
     };
   }, [disposeSessionControllers]);
+
+  // Keep native background audio / foreground microphone service (or browser wake lock) aligned with call state.
+  useEffect(() => {
+    const active = isVoiceSessionActiveState(uiState);
+    if (!backgroundSessionRef.current) {
+      if (!active) return;
+      backgroundSessionRef.current = createVoiceBackgroundSessionController();
+    }
+    backgroundSessionRef.current.sync({ active, muted: uiState === "muted" });
+  }, [uiState]);
 
   // Cross-tab single-live coordination: starting voice in one tab cleanly stops any other open tab.
   useEffect(() => {

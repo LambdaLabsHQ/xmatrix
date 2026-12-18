@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased — Keep mobile voice calls alive when locking the screen or switching to the home screen
+
+Mobile voice calls (Codex Live Voice) previously dropped when the screen auto-locked or the user returned to the home screen because iOS lacked the `audio` background mode and an active native `AVAudioSession`, Android unconditionally called `webView.onPause()` without a `microphone` foreground service, and the web layer had no native voice-state hook or browser wake-lock fallback.
+
+- **Web (`apps/web/src/components/voice/voice-background-session.ts`, `codex-voice-provider.tsx`, `codex-voice-client.ts`, `apps/web/src/lib/desktop/bridge.ts`)**: added `setVoiceSessionState({ active, muted })` bridge sync while a call is `connecting`, `live`, or `muted`; sets `navigator.audioSession.type = "play-and-record"` (restoring on stop) where supported; acquires a best-effort Screen Wake Lock only on browsers without the native bridge; and resumes paused remote `<audio>` on `visibilitychange`, `xmatrix:native-resume`, and `xmatrix:voice-audio-resume`.
+- **iOS (`apps/ios/xMatrix/Info.plist`, `NativeBridge.swift`, `WebContainerView.swift`)**: declared `UIBackgroundModes: ["audio"]`, activated `AVAudioSession` (`.playAndRecord`, `.voiceChat`, `[.allowBluetooth, .defaultToSpeaker]`) during active calls, skipped `xmatrix:native-suspend` and restored muted `WKWebView` microphone capture on backgrounding (unless user-muted), handled `.ended` `.shouldResume` audio interruptions, and deactivated on document reload or WebContent termination.
+- **Android (`apps/android/app/src/main/AndroidManifest.xml`, `VoiceCallService.java`, `BridgeScript.java`, `NativeBridge.java`, `WebAppActivity.java`)**: added `VoiceCallService` (`FOREGROUND_SERVICE_MICROPHONE` + `PARTIAL_WAKE_LOCK` + silent ongoing notification, started only while active with `RECORD_AUDIO` granted and stopped on hangup/task removal/render crash) and skipped `webView.onPause()` while a voice call is active.
+
+Verify with `node --test apps/web/src/components/voice/*.test.cjs`, `@xmatrix/web` `typecheck`/`lint`, `apps/android` `:app:testDebugUnitTest`, and `ios-ci.yml` simulator tests (plus physical iOS TestFlight check for home-screen `WKWebView` microphone capture). Ship Web, iOS, and Android. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Derive Agent Run Machine ID from the Run's own owner instead of disk session
 
 When a different account signed in or logged out on disk while an earlier owner's daemon remained active, daemon-started Agent Runs derived `runContext.machineId` from `session.json` instead of the Run's own `XMATRIX_OWNER_USER_ID`, causing Hub `agent_run_binding_mismatch` (`connect_message · machineId`) startup failures (XMATRIX-HUB-HT).

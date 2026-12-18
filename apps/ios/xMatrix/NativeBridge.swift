@@ -2,6 +2,11 @@ import UIKit
 import UserNotifications
 import WebKit
 
+struct VoiceSessionState: Equatable, Sendable {
+    var active: Bool = false
+    var muted: Bool = false
+}
+
 @MainActor
 final class NativeBridge: NSObject, WKScriptMessageHandler {
     private struct MainActorPayloadBox: @unchecked Sendable {
@@ -13,6 +18,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     private var signInFlow: AppSignIn?
     private var lastBadgeCount: Int?
     var onMobileTabStateChanged: ((MobileTabState) -> Void)?
+    var onVoiceSessionStateChanged: ((VoiceSessionState) -> Void)?
     var onOpenURL: ((URL) -> Void)?
     nonisolated private static let notificationURLKey = "xmatrix.url"
     nonisolated private static let notificationChannelIDKey = "xmatrix.channelId"
@@ -119,6 +125,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         checkCliInstalled: () => invoke("checkCliInstalled"),
         openCliInstall: () => invoke("openCliInstall"),
         setMobileTabState: (state) => post("setMobileTabState", state),
+        setVoiceSessionState: (state) => post("setVoiceSessionState", state),
         onMobileTabChange: (listener) => {
           mobileTabListeners.add(listener);
           return () => mobileTabListeners.delete(listener);
@@ -160,7 +167,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         let id = body["id"] as? String
         let payloadBox = MainActorPayloadBox(value: body["payload"] as? [String: Any])
         if id == nil {
-            guard method == "setMobileTabState" || method == "setBadge" || method == "setTitle" else {
+            guard method == "setMobileTabState" || method == "setBadge" || method == "setTitle" || method == "setVoiceSessionState" else {
                 return
             }
             Task { @MainActor in
@@ -292,6 +299,10 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             updateMobileTabState(from: payload)
             return NSNull()
 
+        case "setVoiceSessionState":
+            updateVoiceSessionState(from: payload)
+            return NSNull()
+
         default:
             throw NSError(
                 domain: "sh.xmatrix.app",
@@ -317,6 +328,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         let statusLive = boolValue(payload?["statusLive"])
         let state = MobileTabState(visible: visible, activeView: activeView, statusLive: statusLive)
         onMobileTabStateChanged?(state)
+    }
+
+    @MainActor
+    func updateVoiceSessionState(from payload: [String: Any]?) {
+        let active = boolValue(payload?["active"])
+        let muted = active && boolValue(payload?["muted"])
+        onVoiceSessionStateChanged?(VoiceSessionState(active: active, muted: muted))
     }
 
     @MainActor

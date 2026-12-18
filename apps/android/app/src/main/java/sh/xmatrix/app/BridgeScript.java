@@ -46,6 +46,7 @@ final class BridgeScript {
     "    getContext: () => invoke('getContext'),\n" +
     "    setBadge: () => Promise.resolve(),\n" +
     "    setTitle: () => Promise.resolve(),\n" +
+    "    setVoiceSessionState: (state) => invoke('setVoiceSessionState', state),\n" +
     "    getNotificationSettings: () => invoke('getNotificationSettings'),\n" +
     "    requestNotifications: () => invoke('requestNotifications'),\n" +
     "    pushDevice: () => invoke('pushDevice'),\n" +
