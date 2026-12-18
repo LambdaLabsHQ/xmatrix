@@ -129,6 +129,14 @@ retains its single batch of up to 16 Channels with 20 rows apiece and no
 immediate retry. Low power or thermal pressure suppresses speculation.
 Older Hubs without the batch route use two individual read lanes.
 
+On desktop, up to two background reads complete missing opening bundles for
+the first 16 Channels. A batch tail can contain 25 or more messages but still
+fall short of 25 visible blocks after connector receipts and calls fold. With
+older history available, the client uses the protocol's fold count to request
+a fuller opening even when Memory is empty. Once the single-read scan cap is
+reached, another identical open cannot help. Foreground viewport measurement
+still decides whether older pages are needed before revealing the timeline.
+
 Read-ahead can initialize an empty window or extend coverage at the same
 revision. The foreground read owns changes to an existing revision.
 If a click overtakes a batch, a versioned tail for the still-listed Channel

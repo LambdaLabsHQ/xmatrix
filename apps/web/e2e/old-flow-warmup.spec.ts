@@ -57,3 +57,52 @@ test("a prewarmed Flow without Memory coverage waits for links before showing th
   await expect(row).toBeVisible();
   await releaseFixture(page, "open-target");
 });
+
+test("a folded mail tail gets its missing screen before selection, even with empty Memory", async ({ page }) => {
+  const head = 15_047;
+  const contentAuthority = { protocolVersion: 1, contentRevision: 3 };
+  const channel = (name: string) => ({
+    ...E2E_CHANNEL, id: `channel-${name}`, name, slug: name, contentAuthority,
+    messageCount: head, historyHeadSequence: head, lastMessageSequence: head,
+  });
+  const mail = channel("mail");
+  const prose = channel("prose");
+  const message = (sequence: number, channelId = mail.id) => ({
+    channelId, messageId: `${channelId}-${sequence}`, sequence, sentAt: E2E_NOW,
+    from: E2E_USER_SENDER, body: `Note ${sequence}`,
+  });
+  const gmail = { identityId: "app:gmail", kind: "app", label: "Gmail", name: "Gmail", userId: "", email: "" };
+  const calls = Array.from({ length: 12 }, (_, i) => {
+    const start = head - 24 + i * 2;
+    const call = { ...message(start), body: `@gmail:read:1a22e067b22ece${i}` };
+    return [call, {
+      ...message(start + 1), from: gmail, replyToMessageId: call.messageId, metadata: { xmatrixProvenance: "system_fact" },
+      body: "App connector command status:\n- Read mail: completed; Result: [hidden — private call].",
+    }];
+  }).flat();
+  const messages = [message(head - 25), ...calls, message(head)];
+  const history = { hasMore: true, historyHeadSequence: head, contentAuthority, emptyMemoryContext: true };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, mail, prose] });
+  await fixtureJson(page, "batch", "**/api/xmatrix/channels/tails", { tails: [
+    { ...history, channelId: mail.id, messages },
+    { ...history, channelId: prose.id, messages: messages.map(row => message(row.sequence, prose.id)) },
+  ] });
+  const earlier = Array.from({ length: 38 }, (_, i) => message(head - 63 + i));
+  const open = "**/api/xmatrix/channels/open";
+  await fixtureRule(page, { id: "mail-screen", pattern: open, responder: {
+    kind: "static", forChannelId: mail.id, json: { history: { ...history, messages: [...earlier, ...messages] } },
+  } });
+  await fixtureRule(page, { id: "plain-screen", pattern: open, responder: {
+    kind: "static", forChannelId: prose.id, status: 404, json: {},
+  } });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => fixtureRequests(page, "mail-screen")).toHaveLength(1);
+
+  // No foreground response can rescue an underfilled opening.
+  await fixtureRule(page, { id: "hold-open", pattern: open, responder: { kind: "deferred", json: {} } });
+  await page.locator(`[data-channel-row-id="${mail.id}"]`).click();
+  await expect(page.locator(`[id="message:${mail.id}-${head}"]`)).toBeVisible();
+  await expect(page.locator(`[id="message:${mail.id}-${head - 26}"]`)).toBeInViewport();
+  expect(await fixtureRequests(page, "plain-screen")).toHaveLength(0);
+  await releaseFixture(page, "hold-open");
+});
