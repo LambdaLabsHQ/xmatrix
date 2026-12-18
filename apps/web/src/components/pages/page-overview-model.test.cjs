@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { overviewAttentionKey, overviewBriefingDiscussion, overviewChanges, overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewPhoneSummary, overviewSeenThrough, overviewSuggestedActions, overviewSystemStatus, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey } = require("./page-overview-model.ts");
+const { canShowLiveOverviewControl, overviewAttentionKey, overviewBriefingDiscussion, overviewChanges, overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
+  overviewPhoneSummary, overviewSeenThrough, overviewSuggestedActions, overviewSystemStatus, overviewTreeKey, overviewWaits, overviewWindows, rankLiveOverviewFlowCandidates, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
@@ -285,4 +285,25 @@ test("overviewPhoneSummary prefers enabled Live Overview digest and falls back t
   assert.equal(fallback?.updating, true);
 
   assert.equal(overviewPhoneSummary(null, null), null);
+});
+
+test("canShowLiveOverviewControl gates non-dogfood stable Spaces while exposing beta and internal Space to admins", () => {
+  const adminOff = { canManage: true, enabled: false, channelId: null };
+  const memberOff = { canManage: false, enabled: false, channelId: null };
+  assert.equal(canShowLiveOverviewControl({ spaceId: "external-space", liveOverview: adminOff, hostname: "xmatrix.page" }), false);
+  assert.equal(canShowLiveOverviewControl({ spaceId: "external-space", liveOverview: adminOff, hostname: "beta.xmatrix.page" }), true);
+  assert.equal(canShowLiveOverviewControl({ spaceId: "6430eab0-adba-411e-bb17-573afc5c8e8d", liveOverview: adminOff, hostname: "xmatrix.page" }), true);
+  assert.equal(canShowLiveOverviewControl({ spaceId: "6430eab0-adba-411e-bb17-573afc5c8e8d", liveOverview: memberOff, hostname: "beta.xmatrix.page" }), false);
+  assert.equal(canShowLiveOverviewControl({ spaceId: "external-space", liveOverview: { canManage: true, enabled: true, channelId: "ch-1" }, hostname: "xmatrix.page" }), true);
+});
+
+test("rankLiveOverviewFlowCandidates prioritizes bound and Live Overview open Flows and excludes closed/Dream Flows", () => {
+  const ranked = rankLiveOverviewFlowCandidates([
+    { id: "closed-1", spaceId: "sp-1", mode: "closed", name: "Live Overview secret", updatedAt: "2026-12-18T09:00:00Z" },
+    { id: "dream-1", spaceId: "sp-1", mode: "open", name: "Memory Dream", metadata: { createdBy: "xmatrix-memory-dream" }, updatedAt: "2026-12-18T09:30:00Z" },
+    { id: "other-1", spaceId: "sp-1", mode: "open", name: "Release notes", updatedAt: "2026-12-18T09:20:00Z" },
+    { id: "live-1", spaceId: "sp-1", mode: "open", name: "Live Overview（实验）", updatedAt: "2026-12-18T08:00:00Z" },
+    { id: "bound-1", spaceId: "sp-1", mode: "open", name: "Ops board", updatedAt: "2026-12-18T07:00:00Z" },
+  ], "sp-1", "bound-1");
+  assert.deepEqual(ranked.map((ch) => ch.id), ["bound-1", "live-1", "other-1"]);
 });
