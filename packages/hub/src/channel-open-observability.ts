@@ -1,3 +1,4 @@
+import { evaluateHubOpenObservedDag } from "@xmatrix/protocol";
 import type { Env } from "./types";
 
 export const CHANNEL_OPEN_OBSERVABILITY_SCHEMA = "channel_open_observability_v1" as const;
@@ -16,6 +17,7 @@ export type ChannelOpenMode =
  */
 export interface ChannelOpenPhaseMetrics {
   mode: ChannelOpenMode;
+  authParseWallMs: number;
   historyWallMs: number;
   bundleWallMs: number;
   privateResultsWallMs: number;
@@ -25,6 +27,8 @@ export interface ChannelOpenPhaseMetrics {
   editsAndPagesWallMs: number;
   launchesWallMs: number;
   memoryContextWallMs: number;
+  sidecarsWallMs: number;
+  revocationWallMs: number;
   historyRowCount: number;
   privateResultCount: number;
 }
@@ -32,6 +36,7 @@ export interface ChannelOpenPhaseMetrics {
 export function createChannelOpenPhaseMetrics(mode: ChannelOpenMode = "initial"): ChannelOpenPhaseMetrics {
   return {
     mode,
+    authParseWallMs: 0,
     historyWallMs: 0,
     bundleWallMs: 0,
     privateResultsWallMs: 0,
@@ -41,6 +46,8 @@ export function createChannelOpenPhaseMetrics(mode: ChannelOpenMode = "initial")
     editsAndPagesWallMs: 0,
     launchesWallMs: 0,
     memoryContextWallMs: 0,
+    sidecarsWallMs: 0,
+    revocationWallMs: 0,
     historyRowCount: 0,
     privateResultCount: 0,
   };
@@ -66,6 +73,17 @@ export function recordChannelOpenObservation(
     input.outcome === "ok" || input.outcome === "client_error" ? input.outcome : "server_error";
   const version = env.CF_VERSION_METADATA?.id?.trim().slice(0, 40) || "unknown";
   const m = input.metrics;
+  const dagEval = evaluateHubOpenObservedDag({
+    totalWallMs: input.totalWallMs,
+    authParseWallMs: m.authParseWallMs,
+    historyWallMs: m.historyWallMs,
+    memoryContextWallMs: m.memoryContextWallMs,
+    editsAndPagesWallMs: m.editsAndPagesWallMs,
+    launchesWallMs: m.launchesWallMs,
+    privateResultsWallMs: m.privateResultsWallMs,
+    sidecarsWallMs: m.sidecarsWallMs,
+    revocationWallMs: m.revocationWallMs,
+  });
   try {
     dataset.writeDataPoint({
       indexes: [CHANNEL_OPEN_OBSERVABILITY_SCHEMA],
@@ -83,6 +101,10 @@ export function recordChannelOpenObservation(
         clampWallMs(m.privateRefsFirstWallMs),
         clampWallMs(m.privateObjectsWallMs),
         clampWallMs(m.privateRefsReauthWallMs),
+        clampWallMs(m.authParseWallMs),
+        clampWallMs(m.revocationWallMs),
+        clampWallMs(m.sidecarsWallMs),
+        clampWallMs(dagEval.unaccountedWallMs),
       ],
     });
   } catch {

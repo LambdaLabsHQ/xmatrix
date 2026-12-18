@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 1,
+  "envelope": {
+    "maxDocuments": 16,
+    "maxBlocksPerPage": 2000,
+    "maxRevisions": 24,
+    "maxSummaries": 24,
+    "maxFoldedHistoryScan": 100,
+    "maxVisibleOpeningRows": 44,
+    "maxBatchTailsWireBytes": 1048576,
+    "perPageActiveBlockLimit": 2000,
+    "sharedActiveBlockRowCap": null
+  },
+  "targets": {
+    "switchP50": { "targetUs": 30000, "maxViolBps": 5000 },
+    "switchP95": { "targetUs": 50000, "maxViolBps": 500 },
+    "startupListP95": { "targetUs": 50000, "maxViolBps": 500 },
+    "startupVisibleP95": { "targetUs": 100000, "maxViolBps": 500 }
+  },
+  "stages": {
+    "client_pointer_dispatch": {
+      "kind": "client_cpu",
+      "minFixedUs": 500,
+      "baseUpperUs": 1500,
+      "queueWaitUs": 1500,
+      "perItemUs": 0,
+      "itemDim": "none",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 50
+    },
+    "client_cache_lookup": {
+      "kind": "memory_cache",
+      "minFixedUs": 500,
+      "baseUpperUs": 1500,
+      "queueWaitUs": 500,
+      "perItemUs": 15,
+      "itemDim": "openingRows",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 50
+    },
+    "client_shell_isolated_commit": {
+      "kind": "react_commit",
+      "minFixedUs": 2000,
+      "baseUpperUs": 4500,
+      "queueWaitUs": 2000,
+      "perItemUs": 450,
+      "itemDim": "openingRows",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 150
+    },
+    "client_paint_frame": {
+      "kind": "blink_paint",
+      "minFixedUs": 2000,
+      "baseUpperUs": 6500,
+      "queueWaitUs": 1500,
+      "perItemUs": 60,
+      "itemDim": "openingRows",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 100
+    },
+    "network_edge_rtt": {
+      "kind": "net_hop",
+      "minFixedUs": 18000,
+      "baseUpperUs": 45000,
+      "queueWaitUs": 5000,
+      "perItemUs": 0,
+      "itemDim": "none",
+      "perKibUs": 25,
+      "wireDim": "openWireKib",
+      "tailViolBps": 150
+    },
+    "hub_auth_and_parse": {
+      "kind": "hub_cpu_auth",
+      "minFixedUs": 1000,
+      "baseUpperUs": 4000,
+      "queueWaitUs": 1000,
+      "perItemUs": 0,
+      "itemDim": "none",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 40
+    },
+    "hub_pg_history_read": {
+      "kind": "pg_round_trip",
+      "minFixedUs": 18000,
+      "baseUpperUs": 38000,
+      "queueWaitUs": 6000,
+      "perItemUs": 60,
+      "itemDim": "historyRows",
+      "perKibUs": 20,
+      "wireDim": "historyWireKib",
+      "tailViolBps": 100
+    },
+    "hub_pg_memory_seed": {
+      "kind": "pg_round_trip",
+      "minFixedUs": 18000,
+      "baseUpperUs": 36000,
+      "queueWaitUs": 6000,
+      "perItemUs": 40,
+      "itemDim": "linkedPages",
+      "perKibUs": 15,
+      "wireDim": "none",
+      "tailViolBps": 100
+    },
+    "hub_pg_edits_and_pages": {
+      "kind": "pg_round_trip",
+      "minFixedUs": 18000,
+      "baseUpperUs": 42000,
+      "queueWaitUs": 6000,
+      "perItemUs": 15,
+      "itemDim": "uniquePageBlocks",
+      "perKibUs": 20,
+      "wireDim": "pagesWireKib",
+      "tailViolBps": 100
+    },
+    "hub_pg_agent_launches": {
+      "kind": "pg_round_trip",
+      "minFixedUs": 18000,
+      "baseUpperUs": 34000,
+      "queueWaitUs": 5000,
+      "perItemUs": 50,
+      "itemDim": "launchMessages",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 80
+    },
+    "hub_revocation_assert": {
+      "kind": "hub_revocation",
+      "minFixedUs": 500,
+      "baseUpperUs": 3000,
+      "queueWaitUs": 1000,
+      "perItemUs": 0,
+      "itemDim": "none",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 40
+    }
+  },
+  "plans": {
+    "switch_hit": {
+      "op": "serial",
+      "nodes": [
+        { "op": "stage", "stage": "client_pointer_dispatch" },
+        { "op": "stage", "stage": "client_cache_lookup" },
+        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "stage", "stage": "client_paint_frame" }
+      ]
+    },
+    "switch_preload_or_network_race": {
+      "op": "serial",
+      "nodes": [
+        { "op": "stage", "stage": "client_pointer_dispatch" },
+        {
+          "op": "parallel_race",
+          "left": { "op": "stage", "stage": "client_cache_lookup" },
+          "right": {
+            "op": "serial",
+            "nodes": [
+              { "op": "stage", "stage": "network_edge_rtt" },
+              { "op": "ref", "plan": "hub_channel_open" }
+            ]
+          }
+        },
+        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "stage", "stage": "client_paint_frame" }
+      ]
+    },
+    "switch_miss_network": {
+      "op": "serial",
+      "nodes": [
+        { "op": "stage", "stage": "client_pointer_dispatch" },
+        { "op": "stage", "stage": "network_edge_rtt" },
+        { "op": "ref", "plan": "hub_channel_open" },
+        { "op": "stage", "stage": "client_shell_isolated_commit" },
+        { "op": "stage", "stage": "client_paint_frame" }
+      ]
+    },
+    "hub_channel_open": {
+      "op": "serial",
+      "nodes": [
+        { "op": "stage", "stage": "hub_auth_and_parse" },
+        {
+          "op": "parallel_all",
+          "nodes": [
+            {
+              "op": "serial",
+              "nodes": [
+                {
+                  "op": "parallel_all",
+                  "nodes": [
+                    { "op": "stage", "stage": "hub_pg_history_read" },
+                    { "op": "stage", "stage": "hub_pg_memory_seed" }
+                  ]
+                },
+                { "op": "stage", "stage": "hub_pg_edits_and_pages" }
+              ]
+            },
+            {
+              "op": "serial",
+              "nodes": [
+                { "op": "stage", "stage": "hub_pg_history_read" },
+                { "op": "stage", "stage": "hub_pg_agent_launches" }
+              ]
+            }
+          ]
+        },
+        { "op": "stage", "stage": "hub_revocation_assert" }
+      ]
+    }
+  }
+}
