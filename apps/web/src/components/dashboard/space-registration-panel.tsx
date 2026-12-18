@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { actionClass } from "@/components/ui/action-tone";
 import { ListSkeleton } from "./content-skeleton";
 import type { AgentRegistrationSummary } from "@xmatrix/protocol";
@@ -60,6 +60,7 @@ export function SpaceRegistrationPanel({ spaceId, token }: { spaceId: string; to
 function RegistrationRow({ location, busy, onModel }: {
   location: AgentRegistrationSummary; busy: boolean; onModel: (model: string) => void;
 }) {
+  const modelId = useId();
   const [model, setModel] = useState(location.models[0] ?? "");
   return (
     <li className="rounded-[16px] border border-border p-3 text-sm">
@@ -68,10 +69,17 @@ function RegistrationRow({ location, busy, onModel }: {
       <p className="mt-1 text-xs">{location.routingReady ? "Ready for new work" : location.state}</p>
       {location.canConfigureSpace && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
-          <label className="grid gap-1 text-xs">Default model
-            <DefaultModelSelect value={model} choices={registrationModelChoices(location, location.models[0] ?? "")}
-              disabled={busy} onChange={setModel} className="w-40 border border-border bg-background px-2 py-1" />
-          </label>
+          <div className="grid min-w-44 gap-1 text-xs">
+            <label htmlFor={modelId}>Default model</label>
+            <DefaultModelSelect
+              id={modelId}
+              value={model}
+              choices={registrationModelChoices(location, location.models[0] ?? "")}
+              disabled={busy}
+              onChange={setModel}
+              inputClassName="h-9 w-full border border-border bg-background px-3 text-sm outline-none disabled:opacity-60"
+            />
+          </div>
           <button type="button" disabled={busy} className={actionClass({ variant: "secondary", size: "sm" })}
             onClick={() => onModel(model)}>
             Save Space defaults

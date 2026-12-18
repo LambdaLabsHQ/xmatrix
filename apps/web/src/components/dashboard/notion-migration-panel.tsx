@@ -23,6 +23,7 @@ import {
 } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { GlassSelect } from "@/components/ui/glass-select";
 import { Input } from "@/components/ui/input";
 import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
@@ -697,25 +698,21 @@ export function WorkspaceImportPanel({
                 <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-target-space">
                   Target Space
                 </label>
-                <select
+                <GlassSelect
                   id="notion-target-space"
                   value={targetSpaceId}
-                  onChange={(event) => setTargetSpaceId(event.target.value)}
-                  className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
+                  placeholder="Choose a Space…"
+                  onChange={setTargetSpaceId}
                   data-testid="notion-target-space-select"
-                >
-                  <option value="">Choose a Space…</option>
-                  {writableSpaces.map((space) => (
-                    <option key={space.id} value={space.id}>{space.name}</option>
-                  ))}
-                </select>
+                  options={writableSpaces.map((space) => ({ value: space.id, label: space.name }))}
+                />
               </div>
 
               <details className="rounded-md border border-border/60 px-3 py-2 text-xs">
                 <summary className="cursor-pointer font-medium text-muted-foreground">
                   Merge options
                 </summary>
-                <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+                <div className="mt-2.5 grid items-start gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-wrap-root">
                       Optional root folder page
@@ -731,29 +728,29 @@ export function WorkspaceImportPanel({
                     <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-duplicate-policy">
                       If already imported
                     </label>
-                    <select
+                    <GlassSelect
                       id="notion-duplicate-policy"
                       value={onDuplicate}
-                      onChange={(event) => setOnDuplicate(event.target.value === "update" ? "update" : "skip")}
-                      className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
-                    >
-                      <option value="skip">Skip already imported pages</option>
-                      <option value="update">Update changed pages (keeps history)</option>
-                    </select>
+                      onChange={(next) => setOnDuplicate(next === "update" ? "update" : "skip")}
+                      options={[
+                        { value: "skip", label: "Skip already imported pages" },
+                        { value: "update", label: "Update changed pages (keeps history)" },
+                      ]}
+                    />
                   </div>
                   <div className="space-y-1 sm:col-span-2">
                     <label className="text-xs font-medium text-muted-foreground" htmlFor="notion-access-mode">
                       Imported page visibility
                     </label>
-                    <select
+                    <GlassSelect
                       id="notion-access-mode"
                       value={accessMode}
-                      onChange={(event) => setAccessMode(event.target.value === "restricted" ? "restricted" : "open")}
-                      className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm"
-                    >
-                      <option value="open">Open to Space members</option>
-                      <option value="restricted">Restricted to me only (private review first)</option>
-                    </select>
+                      onChange={(next) => setAccessMode(next === "restricted" ? "restricted" : "open")}
+                      options={[
+                        { value: "open", label: "Open to Space members" },
+                        { value: "restricted", label: "Restricted to me only (private review first)" },
+                      ]}
+                    />
                   </div>
                 </div>
               </details>
