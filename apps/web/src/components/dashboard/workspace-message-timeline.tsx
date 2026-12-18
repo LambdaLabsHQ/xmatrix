@@ -133,7 +133,7 @@ messageAttachmentMediaStoreFor
 import type { FlowOpeningTarget } from "./flow-preview";
 import { collectOpenRedexes,resolveDocumentOpeningAnchor } from "./live-redex-index";
 import {
-EmptyConversation,MessageTimelineSkeleton,OlderMessagesSkeleton,TimelineHeightProbe
+EmptyConversation,MessageTimelineSkeleton,OlderMessagesSkeletonSlot,TimelineHeightProbe
 } from "./message-row-chrome";
 import { useOpeningFrameRecovery } from "./use-opening-frame-recovery";
 import { useMessagePageEdits } from "./page-edit-cards";
@@ -300,29 +300,6 @@ interface OpeningRowMeasure {
 
 
 
-function OlderMessagesSkeletonSlot({
-  visible,
-  compactLayout,
-  inPageMargin,
-  hostRef,
-  onLayoutCommit,
-}: {
-  visible: boolean;
-  compactLayout: boolean;
-  inPageMargin: boolean;
-  hostRef: React.RefObject<HTMLDivElement | null>;
-  onLayoutCommit: (visible: boolean) => void;
-}) {
-  useLayoutEffect(() => {
-    onLayoutCommit(visible);
-  }, [onLayoutCommit, visible]);
-  if (!visible) return null;
-  return (
-    <div ref={hostRef}>
-      <OlderMessagesSkeleton compactLayout={compactLayout} inPageMargin={inPageMargin} />
-    </div>
-  );
-}
 
 const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVirtuosoContext> = {
   Header: ({ context }) => context.header,
@@ -1502,9 +1479,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     const cachedCount = focusIndex === null ? openingScreenRows.get(timelineListKey) : undefined;
     const viewportHeight = timelineScrollRoot?.clientHeight ?? 0;
     const viewportWidth = timelineScrollRoot?.clientWidth ?? 0;
+    const OPENING_ROW_LOWER_BOUND_PX = 31;
     const defaultCount = Math.max(
       TIMELINE_OPENING_TAIL_ROWS,
-      Math.ceil(viewportHeight / TIMELINE_OPENING_ROW_MIN_PX),
+      Math.ceil(viewportHeight / OPENING_ROW_LOWER_BOUND_PX) + 1,
     );
     let baseCount: number;
     if (focusIndex === null && openingInitialCountRef.current?.listKey === timelineListKey) {
@@ -1524,7 +1502,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         viewportHeight,
         viewportWidth,
         defaultCount,
-        TIMELINE_OPENING_ROW_MIN_PX,
+        OPENING_ROW_LOWER_BOUND_PX,
         OPENING_SCREEN_ROWS_SPARE,
       );
       openingInitialCountRef.current = { listKey: timelineListKey, count: baseCount };
@@ -1663,13 +1641,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       allRowsFoldOnly
       || (openingMeasuredContentPx !== null && openingMeasuredContentPx < openingViewportHeightPx)
     );
-  const awaitingOpeningViewportCheck =
-    opening
-    && !openingAlreadyRevealed
-    && !inPageMargin
-    && openingViewportHeightPx > 0
-    && (canFillOlderDuringOpening || openingStart > 0 || capExhaustedNeedsBottomAlign)
-    && openingMeasuredContentPx === null;
   const holdingForViewportFill =
     opening
     && !openingAlreadyRevealed
@@ -1685,6 +1656,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   const memoryPlacementKey = pendingPlacement
     ? JSON.stringify([pendingPlacement.header, ...pendingPlacement.rows])
     : "";
+  // Do not pessimistically hold Frame 0 behind `invisible` before `TimelineOpeningTail`
+  // measures: its `useLayoutEffect` runs synchronously before paint and promotes
+  // underfilled or `layoutPending` opens into a synchronous pre-paint hold only when needed.
   const openingFrameDecision = decideChannelFrame({
     required: openingFrameVersion?.required ?? { headSequence: null, contentRevision: null },
     history: openingFrameVersion
@@ -1693,7 +1667,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     dependencies: [pageEditsDependency],
     sameOpening: (resolvedOpeningMeasure === null || resolvedOpeningMeasure.visitKey === openingVisitKey)
       && (!pendingPlacement || resolvedOpeningMeasure?.memoryPlacementKey === memoryPlacementKey),
-    viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingOpeningViewportCheck && !awaitingCapTailSpacer,
+    viewportReady: !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingCapTailSpacer,
     layoutPending: holdingOpeningLayout || loadingPageEdits || loadingMemoryTrail || pendingMemoryPages === null,
     alreadyRevealed: openingAlreadyRevealed,
   });
@@ -1716,7 +1690,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       opening
       && !openingAlreadyRevealed
       && !inPageMargin
-      && (openingFrameDecision === "refresh" || (openingFrameDecision === "wait" && !awaitingOpeningViewportCheck))
+      && (openingFrameDecision === "refresh" || openingFrameDecision === "wait")
     );
   const openingHoldActive =
     opening
@@ -1725,6 +1699,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   // Messages can be in memory while the reading surface is still hidden
   // for measurement. Count the first presented post-paint frame once per visit.
   const visibleTimeline = !inPageMargin && !settling && !openingHoldActive && !holdOpeningList && hasTimelineContent;
+  const visibleTimelineRef = useRef(visibleTimeline);
+  visibleTimelineRef.current = visibleTimeline;
   const onOpeningVisibleRef = useRef(openingFrameVersion?.onVisible);
   onOpeningVisibleRef.current = openingFrameVersion?.onVisible;
   const reportedVisibleVisitRef = useRef<string | null>(null);
@@ -1735,7 +1711,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     painted.port1.onmessage = () => {
       painted.port1.close();
       painted.port2.close();
-      if (cancelled || reportedVisibleVisitRef.current === openingVisitKey) return;
+      if (cancelled || !visibleTimelineRef.current || reportedVisibleVisitRef.current === openingVisitKey) return;
       reportedVisibleVisitRef.current = openingVisitKey;
       markStartup("visible");
       onOpeningVisibleRef.current?.();
@@ -1923,6 +1899,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const frame = requestAnimationFrame(() => {
       timer = window.setTimeout(() => {
         timer = null;
+        if (!visibleTimelineRef.current) return;
         startTransition(() => {
           setOpeningVirtuosoReadyKey(timelineListKey);
         });
@@ -4796,6 +4773,18 @@ export const MessageTimeline = memo(function MessageTimeline({
                     hidden={openingHoldActive}
                     holdSettle={openingHoldActive}
                     deferCapGesture={capTailSpacerActive}
+                    guaranteedViewportFilled={
+                      openingViewportHeightPx > 0
+                      && !pendingPlacement
+                      && !loadingPageEdits
+                      && (
+                        (openingStart === 0 && !canFillOlderDuringOpening)
+                        || openingRows.reduce(
+                          (sum, row) => sum + (row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row) ? 28 : 31),
+                          0,
+                        ) >= openingViewportHeightPx
+                      )
+                    }
                     measureKey={openingMeasureKey}
                     header={pendingPlacement?.header ? <><span hidden data-flow-layout-pending />{timelineHeader}</> : timelineHeader}
                     footer={

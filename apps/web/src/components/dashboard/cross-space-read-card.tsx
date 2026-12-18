@@ -13,6 +13,7 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { AskCard, AskError, HandleInSidePanelButton } from "./ask-card";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
+import { usePostPaintScopeReady } from "./use-post-paint-scope-ready";
 
 /**
  * The approval card for a cross-Space read grant (docs/cross-space-read-grants.md).
@@ -79,9 +80,10 @@ function useGrantFetch(userId: string, token: string | null | undefined) {
 export function useChannelPendingCrossSpaceReads(userId: string, channelId: string | undefined,
   token: string | null | undefined, enabled: boolean): CrossSpaceReadMetadata[] {
   const queryClient = useQueryClient();
+  const postPaintReady = usePostPaintScopeReady(channelId, Boolean(enabled && token && channelId && userId));
   const query = useQuery({
     queryKey: ["channel-pending-cross-space-reads", userId, channelId],
-    enabled: Boolean(enabled && token && channelId && userId),
+    enabled: postPaintReady,
     staleTime: 60_000,
     retry: false,
     refetchInterval: () => refetchUnlessHumanPush(10_000),

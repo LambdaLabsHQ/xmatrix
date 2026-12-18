@@ -365,6 +365,7 @@ export * from "./channel-block-yjs.js";
 export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
+export * from "./channel-load-plan.js";
 export {
   commentAstRunMapRange,
   commentCrystallizeTransition,

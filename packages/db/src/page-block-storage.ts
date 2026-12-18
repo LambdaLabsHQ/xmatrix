@@ -7,6 +7,7 @@ import {
   sha256Hex,
   splitPageMarkdownToBlocks,
   utf8ByteLength,
+  verifyOpenBundleBatchRowCap,
   type PageAuthor,
   type PageMarkdownBlock,
   type PageRevision,
@@ -32,6 +33,16 @@ const MAX_BLOCK_BYTES = PAGE_BODY_SAFETY_MAX_BYTES;
 const MAX_PAGE_BLOCKS = 2_000;
 /** Both body and title reads return at most one row per requested page. */
 const PAGES_PER_ACTIVE_BLOCKS_BATCH = 20;
+
+if (
+  !verifyOpenBundleBatchRowCap({
+    maxBlocksPerPage: MAX_PAGE_BLOCKS,
+    perPageActiveBlockLimit: MAX_PAGE_BLOCKS,
+    sharedActiveBlockRowCap: null,
+  })
+) {
+  throw new Error("Invalid openBundle page-block row-cap configuration");
+}
 
 export type PageBlockKind = "heading" | "program" | "prose";
 
@@ -1075,19 +1086,24 @@ async function assembleBodiesFromManifests(
   return out;
 }
 
+export interface BundlePagesBlockLayoutRow {
+  readonly page_id: string;
+  readonly revision: string | number;
+  readonly indices: number[];
+}
+
 export interface BundlePagesEnvelopeRow extends QueryResultRow {
   readonly revisions_json: Array<Record<string, unknown>> | null;
-  readonly active_blocks_json: Array<{ page_id: string; bodies: string[] }> | null;
-  readonly manifests_json: ContainerRevisionManifestRow[] | null;
-  readonly historical_blocks_json: Array<{ block_id: string; revision: string | number; body: string }> | null;
+  readonly blocks_json: Array<string | null> | null;
+  readonly block_layouts_json: BundlePagesBlockLayoutRow[] | null;
 }
 
 /**
  * Single-round-trip batch read of `page_revisions`, active `container_blocks`
- * heads (home-scoped), historical `container_revisions` manifests, and
- * deduplicated `block_revisions` for a caller-authorized `treeById` set.
- * Omits discarded mirrored `page_revisions.body` on block-backed pages and
- * `head - 1` baselines for pages not edited in `autoDiffConversationId`.
+ * heads (home-scoped, per-page bounded by `MAX_PAGE_BLOCKS`), historical
+ * `container_revisions` manifests (expanded once per revision via
+ * `jsonb_each_text`), and one shared deduplicated `blocks_json` body table
+ * referenced by per-`(page_id, revision)` ordered integer `indices`.
  */
 export async function queryBundlePagesEnvelopeInTx(
   tx: DatabaseTransaction,
@@ -1153,42 +1169,130 @@ export async function queryBundlePagesEnvelopeInTx(
           AND cr.revision = r.revision AND cr.container_kind = 'page'
       ),
       block_head_pages AS (
-        SELECT DISTINCT page_id FROM revs
+        SELECT DISTINCT page_id, revision FROM revs
         WHERE should_keep AND use_active_blocks AND kind <> 'suggestion'
       ),
-      active_blocks AS (
-        SELECT cb.container_id AS page_id, COALESCE(br.body, '') AS body, cb.position, cb.block_id
-        FROM data.container_blocks cb
-        JOIN data.messages m
-          ON m.space_id = cb.space_id AND m.message_id = cb.block_id
-        JOIN data.block_revisions br
-          ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
-        WHERE cb.space_id = $1 AND cb.container_id IN (SELECT page_id FROM block_head_pages)
-          AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
-          AND cb.removed_at IS NULL
-          AND m.container_kind = 'page' AND m.deleted_at IS NULL
-        ORDER BY cb.container_id, cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
-        LIMIT 10000
+      active_blocks AS MATERIALIZED (
+        SELECT
+          bhp.page_id,
+          bhp.revision,
+          ab.ord,
+          ab.block_id,
+          ab.block_rev,
+          ab.body
+        FROM block_head_pages bhp
+        CROSS JOIN LATERAL (
+          SELECT
+            row_number() OVER (ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC) AS ord,
+            cb.block_id,
+            m.entity_version AS block_rev,
+            COALESCE(br.body, '') AS body
+          FROM data.container_blocks cb
+          JOIN LATERAL (
+            SELECT m.entity_version FROM data.messages m
+            WHERE m.space_id = cb.space_id AND m.message_id = cb.block_id
+              AND m.container_kind = 'page' AND m.deleted_at IS NULL
+            LIMIT 1
+          ) m ON TRUE
+          JOIN LATERAL (
+            SELECT br.body FROM data.block_revisions br
+            WHERE br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+            LIMIT 1
+          ) br ON TRUE
+          WHERE cb.space_id = $1 AND cb.container_id = bhp.page_id
+            AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
+            AND cb.removed_at IS NULL
+          ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
+          LIMIT ${MAX_PAGE_BLOCKS}
+        ) ab
       ),
-      hist_manifests AS (
+      hist_manifests AS MATERIALIZED (
         SELECT page_id, revision, order_checkpoint_json, block_revisions_json
         FROM revs
         WHERE should_keep AND is_blocks AND NOT use_active_blocks AND kind <> 'suggestion'
           AND order_checkpoint_json IS NOT NULL
+          AND jsonb_typeof(order_checkpoint_json) = 'array'
+          AND jsonb_typeof(block_revisions_json) = 'object'
       ),
-      needed_hist_blocks AS (
-        SELECT DISTINCT
-          elem.block_id,
-          (hm.block_revisions_json ->> elem.block_id)::bigint AS block_rev
+      hist_refs AS MATERIALIZED (
+        SELECT
+          hm.page_id,
+          hm.revision,
+          ref.ord,
+          ref.block_id,
+          ref.block_rev
         FROM hist_manifests hm
-        CROSS JOIN LATERAL jsonb_array_elements_text(hm.order_checkpoint_json) AS elem(block_id)
-        WHERE (hm.block_revisions_json ->> elem.block_id) ~ '^[1-9][0-9]*$'
+        CROSS JOIN LATERAL (
+          SELECT
+            ord.ord,
+            ord.block_id,
+            (CASE WHEN kv.value ~ '^[1-9][0-9]*$' THEN kv.value END)::bigint AS block_rev
+          FROM jsonb_array_elements_text(hm.order_checkpoint_json) WITH ORDINALITY AS ord(block_id, ord)
+          JOIN jsonb_each_text(hm.block_revisions_json) AS kv(key, value)
+            ON kv.key = ord.block_id
+          WHERE kv.value ~ '^[1-9][0-9]*$'
+        ) ref
       ),
-      hist_blocks AS (
-        SELECT br.block_id, br.revision, COALESCE(br.body, '') AS body
-        FROM needed_hist_blocks nb
-        JOIN data.block_revisions br
-          ON br.space_id = $1 AND br.block_id = nb.block_id AND br.revision = nb.block_rev
+      ranked_refs AS MATERIALIZED (
+        SELECT
+          r.page_id,
+          r.revision,
+          r.ord,
+          r.block_id,
+          r.block_rev,
+          r.active_body,
+          (dense_rank() OVER (ORDER BY r.block_id, r.block_rev) - 1)::integer AS idx,
+          row_number() OVER (
+            PARTITION BY r.block_id, r.block_rev
+            ORDER BY (r.active_body IS NULL) ASC
+          ) AS rn
+        FROM (
+          SELECT ab.page_id, ab.revision, ab.ord, ab.block_id, ab.block_rev, ab.body AS active_body
+          FROM active_blocks ab
+          UNION ALL
+          SELECT hr.page_id, hr.revision, hr.ord, hr.block_id, hr.block_rev, NULL::text AS active_body
+          FROM hist_refs hr
+        ) r
+      ),
+      unique_blocks AS MATERIALIZED (
+        SELECT
+          rr.idx,
+          CASE
+            WHEN rr.active_body IS NOT NULL THEN rr.active_body
+            WHEN br.found THEN COALESCE(br.body, '')
+            ELSE NULL
+          END AS body
+        FROM ranked_refs rr
+        LEFT JOIN LATERAL (
+          SELECT TRUE AS found, br.body
+          FROM data.block_revisions br
+          WHERE rr.active_body IS NULL
+            AND br.space_id = $1 AND br.block_id = rr.block_id AND br.revision = rr.block_rev
+          LIMIT 1
+        ) br ON TRUE
+        WHERE rr.rn = 1
+      ),
+      ref_layouts AS (
+        SELECT
+          rr.page_id,
+          rr.revision,
+          json_agg(rr.idx ORDER BY rr.ord) AS indices
+        FROM ranked_refs rr
+        GROUP BY rr.page_id, rr.revision
+      ),
+      target_block_revs AS (
+        SELECT page_id, revision FROM block_head_pages
+        UNION
+        SELECT page_id, revision FROM hist_manifests
+      ),
+      block_layouts AS (
+        SELECT
+          t.page_id,
+          t.revision,
+          COALESCE(rl.indices, '[]'::json) AS indices
+        FROM target_block_revs t
+        LEFT JOIN ref_layouts rl
+          ON rl.page_id = t.page_id AND rl.revision = t.revision
       )
       SELECT
         COALESCE((
@@ -1200,26 +1304,13 @@ export async function queryBundlePagesEnvelopeInTx(
           )) FROM revs r WHERE r.should_keep
         ), '[]'::json) AS revisions_json,
         COALESCE((
-          SELECT json_agg(json_build_object('page_id', g.page_id, 'bodies', g.bodies))
-          FROM (
-            SELECT ab.page_id,
-              json_agg(ab.body ORDER BY ab.position COLLATE "C" ASC, ab.block_id COLLATE "C" ASC) AS bodies
-            FROM active_blocks ab
-            GROUP BY ab.page_id
-          ) g
-        ), '[]'::json) AS active_blocks_json,
+          SELECT json_agg(ub.body ORDER BY ub.idx) FROM unique_blocks ub
+        ), '[]'::json) AS blocks_json,
         COALESCE((
           SELECT json_agg(json_build_object(
-            'container_id', hm.page_id, 'revision', hm.revision::text,
-            'order_checkpoint_json', hm.order_checkpoint_json,
-            'block_revisions_json', hm.block_revisions_json
-          )) FROM hist_manifests hm
-        ), '[]'::json) AS manifests_json,
-        COALESCE((
-          SELECT json_agg(json_build_object(
-            'block_id', hb.block_id, 'revision', hb.revision::text, 'body', hb.body
-          )) FROM hist_blocks hb
-        ), '[]'::json) AS historical_blocks_json`,
+            'page_id', bl.page_id, 'revision', bl.revision::text, 'indices', bl.indices
+          )) FROM block_layouts bl
+        ), '[]'::json) AS block_layouts_json`,
     values: [
       spaceId,
       pairs.map((p) => p.pageId),

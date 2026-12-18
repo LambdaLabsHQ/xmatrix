@@ -9,6 +9,7 @@ import { userErrorMessage } from "@/lib/user-facing-error";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
+import { usePostPaintScopeReady } from "./use-post-paint-scope-ready";
 
 type Proposal = {
   id: string; sourceSpaceId: string; targetSpaceId: string; channelId: string;
@@ -23,8 +24,12 @@ export const ChannelTransferQueue = memo(function ChannelTransferQueue({ token, 
 }) {
   const client = useQueryClient();
   const fetch = useXMatrixQueryFetch(userId);
+  const postPaintReady = usePostPaintScopeReady(
+    `${spaceId}:${channelId ?? ""}`,
+    Boolean(enabled && token && spaceId),
+  );
   const query = useQuery({ queryKey: ["channel-transfers", userId, spaceId, channelId ?? ""],
-    enabled: Boolean(enabled && token && spaceId), staleTime: 60_000, refetchInterval: () => refetchUnlessHumanPush(15_000),
+    enabled: postPaintReady, staleTime: 60_000, refetchInterval: () => refetchUnlessHumanPush(15_000),
     queryFn: async ({ signal }) => {
       const querySuffix = channelId ? `?channelId=${encodeURIComponent(channelId)}` : "";
       const response = await xmatrixHubRead<{ proposals: Proposal[] }>({

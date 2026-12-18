@@ -1,4 +1,21 @@
+import {
+  CHANNEL_LOAD_PLAN_SPEC,
+  evaluateChannelLoadPlanDag,
+  evaluateHubOpenObservedDag,
+  verifyChannelLoadPlanBudget,
+} from "@xmatrix/protocol";
 import type { Env } from "./types";
+
+const HUB_DECLARED_OPEN_PLAN_BOUND = evaluateChannelLoadPlanDag("hub_channel_open", {
+  maxViolBps: CHANNEL_LOAD_PLAN_SPEC.targets.switchP95.maxViolBps,
+});
+if (
+  HUB_DECLARED_OPEN_PLAN_BOUND.upperUs < HUB_DECLARED_OPEN_PLAN_BOUND.lowerUs ||
+  verifyChannelLoadPlanBudget("switch_hit", "switchP50", { workload: { openingRows: 18 } }).verdict !== "verified" ||
+  verifyChannelLoadPlanBudget("switch_hit", "switchP95").verdict !== "verified"
+) {
+  throw new Error("Declared channel-load-plan budget invariant violated");
+}
 
 export const CHANNEL_OPEN_OBSERVABILITY_SCHEMA = "channel_open_observability_v1" as const;
 
@@ -16,6 +33,7 @@ export type ChannelOpenMode =
  */
 export interface ChannelOpenPhaseMetrics {
   mode: ChannelOpenMode;
+  authParseWallMs: number;
   historyWallMs: number;
   bundleWallMs: number;
   privateResultsWallMs: number;
@@ -25,6 +43,8 @@ export interface ChannelOpenPhaseMetrics {
   editsAndPagesWallMs: number;
   launchesWallMs: number;
   memoryContextWallMs: number;
+  sidecarsWallMs: number;
+  revocationWallMs: number;
   historyRowCount: number;
   privateResultCount: number;
 }
@@ -32,6 +52,7 @@ export interface ChannelOpenPhaseMetrics {
 export function createChannelOpenPhaseMetrics(mode: ChannelOpenMode = "initial"): ChannelOpenPhaseMetrics {
   return {
     mode,
+    authParseWallMs: 0,
     historyWallMs: 0,
     bundleWallMs: 0,
     privateResultsWallMs: 0,
@@ -41,6 +62,8 @@ export function createChannelOpenPhaseMetrics(mode: ChannelOpenMode = "initial")
     editsAndPagesWallMs: 0,
     launchesWallMs: 0,
     memoryContextWallMs: 0,
+    sidecarsWallMs: 0,
+    revocationWallMs: 0,
     historyRowCount: 0,
     privateResultCount: 0,
   };
@@ -67,6 +90,17 @@ export function recordChannelOpenObservation(
   const version = env.CF_VERSION_METADATA?.id?.trim().slice(0, 40) || "unknown";
   const m = input.metrics;
   try {
+    const dagEval = evaluateHubOpenObservedDag({
+      totalWallMs: input.totalWallMs,
+      authParseWallMs: m.authParseWallMs,
+      historyWallMs: m.historyWallMs,
+      memoryContextWallMs: m.memoryContextWallMs,
+      editsAndPagesWallMs: m.editsAndPagesWallMs,
+      launchesWallMs: m.launchesWallMs,
+      privateResultsWallMs: m.privateResultsWallMs,
+      sidecarsWallMs: m.sidecarsWallMs,
+      revocationWallMs: m.revocationWallMs,
+    });
     dataset.writeDataPoint({
       indexes: [CHANNEL_OPEN_OBSERVABILITY_SCHEMA],
       blobs: [outcome, version, m.mode],
@@ -83,6 +117,10 @@ export function recordChannelOpenObservation(
         clampWallMs(m.privateRefsFirstWallMs),
         clampWallMs(m.privateObjectsWallMs),
         clampWallMs(m.privateRefsReauthWallMs),
+        clampWallMs(m.authParseWallMs),
+        clampWallMs(m.revocationWallMs),
+        clampWallMs(m.sidecarsWallMs),
+        clampWallMs(dagEval.unaccountedWallMs),
       ],
     });
   } catch {
