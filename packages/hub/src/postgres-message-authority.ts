@@ -46,8 +46,8 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
-  questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
+import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
+  plainRecord, questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -58,6 +58,7 @@ import {
   RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
 } from "./relay-v2-message-record";
 import { appConnectorMessageSenderSnapshot, getAppConnectorProvider } from "./app-connectors";
+import { armAppResultRetention } from "./connectors/result-retention";
 import {
   base64UrlDecodeBytes,
   base64UrlEncodeBytes,
@@ -3197,13 +3198,21 @@ export async function postgresMessagePatchSystemAnnotation(
     env, input.channelId, requestId, dependencies.database ?? database(env),
     dependencies.requestScoped === true, input.spaceId,
   );
-  return messages.patchSystemAnnotation({
+  const annotation = await messages.patchSystemAnnotation({
     requestId, spaceId, channelId,
     messageId: input.messageId,
     namespace: input.namespace,
     annotationId: input.annotationId,
     transform: input.transform,
   });
+  if (annotation && input.namespace === COMMAND_RESULT_ANNOTATION_NAMESPACE) {
+    const receipt = plainRecord(plainRecord(annotation.payload)?.connectorReceipt);
+    if (typeof receipt?.appId === "string") {
+      await armAppResultRetention(env, spaceId, receipt.appId).catch((error: unknown) =>
+        console.warn("App result retention could not be armed", { error: error instanceof Error ? error.message : String(error) }));
+    }
+  }
+  return annotation;
 }
 
 /**

@@ -5,7 +5,7 @@ import { storedIso } from "./stored-values.js";
 import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-channel-access.js";
 import { initialMessageSource } from "./runtime-initial-input.js";
 import {
-  channelVisibilityScope, lowercaseHex,
+  channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, lowercaseHex,
   immutableContentObjectKey, PAGE_MEDIA_OWNER_KIND, parseRestrictedChannelContentScope, restrictedChannelContentScope,
   uploadScopeCoversRefScope } from "@xmatrix/protocol";
 import { commandDigest as digest, commandJson as stable } from "./command-digest.js";
@@ -29,6 +29,7 @@ import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
 import { BLOB_STORAGE_CATEGORY, meterBlobStorage } from "./storage-usage.js";
 import { expireAppAuthoredMessages } from "./message-control.js";
+import { expireAppConnectorReceiptAnnotations } from "./app-result-retention.js";
 
 
 const MAX_BLOB_BYTES = RELAY_V2_BLOB_MAX_BYTES;
@@ -153,6 +154,7 @@ export class PostgresContentRepository {
   private readonly channelDirectory: PostgresChannelSpaceDirectory;
   private readonly entityDirectory: PostgresEntitySpaceDirectory;
   private readonly channelSpaceCache = new Map<string, string>();
+  private readonly shardId: string;
 
   constructor(
     private readonly database: AuthorityDatabase,
@@ -162,7 +164,7 @@ export class PostgresContentRepository {
     if (database.cacheMode !== "disabled") throw new ContentControlError(
       "cached_authority_forbidden", 500, "Content authority requires uncached PostgreSQL",
     );
-    text(shardId, "shardId");
+    this.shardId = text(shardId, "shardId");
     this.spaces = new WritableSpacePlacements(
       database,
       () => new ContentControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
@@ -1318,7 +1320,7 @@ export class PostgresContentRepository {
    * no longer connected expires everything it left.
    */
   async expireAppResults(input: { requestId: string; spaceId: string; appId: string; retentionDays: number; limit?: number }):
-    Promise<{ messages: number; executions: number; refs: number; cutoff: string }> {
+    Promise<{ messages: number; annotations: number; executions: number; refs: number; cutoff: string }> {
     const { requestId, spaceId } = spaceRequest(input);
     const appId = text(input.appId, "appId", 80);
     const retentionDays = positive(input.retentionDays, "retentionDays", 3_650);
@@ -1346,6 +1348,7 @@ export class PostgresContentRepository {
       const cutoff = executionPass?.cutoff ? storedIso(executionPass.cutoff) : now;
       const executions = Number(executionPass?.executions ?? 0);
       const messages = await expireAppAuthoredMessages(tx, { spaceId, appId, cutoff, now, limit });
+      const annotations = await expireAppConnectorReceiptAnnotations(tx, { spaceId, appId, cutoff, now, limit });
       // Private originals are owned by the receipt (`…:<app>`) or the inbound event (`app:<app>:…`).
       const rows = await tx.query<QueryResultRow>({ name: "content_app_results_ref_lock_v2",
         text: `SELECT r.ref_id,r.root_set_id,r.child_object_id,o.storage_key,o.checksum,o.byte_length
@@ -1362,10 +1365,13 @@ export class PostgresContentRepository {
         spaceId, commandId: `app-results-expiry:${crypto.randomUUID()}`,
         kind: "expire-app-results", requestDigest: await digest({ spaceId, appId, cutoff, refIds }),
         aggregateId: spaceId, result: { expired: refIds.length, refIds }, now }) : undefined;
-      return { messages, executions, refIds, cutoff, routeSource };
+      return { messages, annotations, executions, refIds, cutoff, routeSource };
     });
     await this.publishDeletedRefRoutes(requestId, placement, result.refIds, result.routeSource);
-    return { messages: result.messages, executions: result.executions, refs: result.refIds.length, cutoff: result.cutoff };
+    return {
+      messages: result.messages, annotations: result.annotations,
+      executions: result.executions, refs: result.refIds.length, cutoff: result.cutoff,
+    };
   }
 
   /** When `expireAppResults` next has work for this provider, or null. */
@@ -1377,7 +1383,7 @@ export class PostgresContentRepository {
     return this.spaces.transaction(requestId, "content.app-results.next", spaceId, async tx => {
       const now = new Date().toISOString();
       const retainedCutoff = retentionCutoffTimestamp(now, retentionDays);
-      const rows = await tx.query<QueryResultRow>({ name: "content_app_results_next_v4",
+      const rows = await tx.query<QueryResultRow>({ name: "content_app_results_next_v5",
         text: `WITH cutoff_row AS MATERIALIZED (
             SELECT CASE WHEN EXISTS (
               SELECT 1 FROM data.app_connector_connections
@@ -1387,19 +1393,97 @@ export class PostgresContentRepository {
           SELECT (SELECT cutoff FROM cutoff_row) AS cutoff, MIN(created_at) AS oldest FROM (
             SELECT MIN(created_at) AS created_at FROM data.messages
               WHERE space_id=$1 AND container_kind='channel' AND author_kind='app' AND author_id=$2 AND deleted_at IS NULL
+            UNION ALL SELECT MIN(created_at) FROM data.message_annotations
+              WHERE space_id=$1 AND namespace=$5 AND payload_json->'connectorReceipt'->>'appId'=$2
             UNION ALL SELECT MIN(created_at) FROM data.app_connector_executions
               WHERE space_id=$1 AND provider_id=$2 AND status IN ('completed','failed','blocked')
                 AND (result_summary IS NOT NULL OR reason IS NOT NULL)
             UNION ALL SELECT MIN(created_at) FROM data.content_refs
               WHERE space_id=$1 AND generation=0 AND owner_kind='connector_result'
                 AND (right(owner_id, length($2)+1)=':'||$2 OR left(owner_id, length($2)+5)='app:'||$2||':')
-          ) oldest`, values: [spaceId, appId, retainedCutoff, now], maxRows: 1 });
+          ) oldest`, values: [spaceId, appId, retainedCutoff, now, COMMAND_RESULT_ANNOTATION_NAMESPACE], maxRows: 1 });
       if (!rows[0]?.oldest) return null;
       const cutoff = rows[0].cutoff ? storedIso(rows[0].cutoff) : now;
       const oldest = new Date(rows[0].oldest as string | Date).getTime();
       // The cutoff trails now by the retention; whatever is older is due now.
       return Math.max(Date.parse(now), oldest + (Date.parse(now) - Date.parse(cutoff)));
     });
+  }
+
+  /** Active Spaces on this shard that currently have due retained-provider results. */
+  async listSpacesWithDueAppResults(input: {
+    requestId: string;
+    providers: ReadonlyMap<string, number>;
+    limit?: number;
+  }): Promise<string[]> {
+    const requestId = text(input.requestId, "requestId", 200);
+    const limit = positive(input.limit ?? 25, "limit", 100);
+    const entries = [...input.providers.entries()].map(([appId, retentionDays]) => ({
+      app_id: text(appId, "appId", 80),
+      retention_days: positive(retentionDays, "retentionDays", 3_650),
+    }));
+    if (entries.length === 0) return [];
+    const now = new Date().toISOString();
+    const rows = await this.database.transaction(
+      { requestId, operation: "content.app-results.due-spaces", statement: "single_read" },
+      (tx) => tx.query<QueryResultRow & { space_id: string }>({
+        name: "content_app_results_due_spaces_v1",
+        text: `WITH providers AS (
+            SELECT p.app_id, p.retention_days,
+              ($1::timestamptz - (p.retention_days::text || ' days')::interval) AS retained_cutoff
+            FROM jsonb_to_recordset($2::jsonb) AS p(app_id text, retention_days int)
+          ),
+          candidates AS (
+            SELECT c.space_id, c.provider_id AS app_id,
+              CASE WHEN c.status <> 'disconnected' THEN p.retained_cutoff ELSE $1::timestamptz END AS cutoff
+            FROM data.app_connector_connections c
+            JOIN providers p ON p.app_id = c.provider_id
+            UNION
+            SELECT DISTINCT m.space_id, m.author_id AS app_id,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM data.app_connector_connections c
+                WHERE c.space_id = m.space_id AND c.provider_id = m.author_id AND c.status <> 'disconnected'
+              ) THEN p.retained_cutoff ELSE $1::timestamptz END AS cutoff
+            FROM providers p
+            JOIN data.messages m ON m.container_kind = 'channel' AND m.author_kind = 'app' AND m.author_id = p.app_id
+              AND m.deleted_at IS NULL AND m.created_at <= p.retained_cutoff
+          )
+          SELECT DISTINCT cand.space_id
+          FROM candidates cand
+          JOIN control.space_placement pl ON pl.space_id = cand.space_id
+            AND pl.state = 'active' AND pl.target_shard_id IS NULL AND pl.shard_id = $3
+          WHERE EXISTS (
+              SELECT 1 FROM data.messages m
+              WHERE m.space_id = cand.space_id AND m.container_kind = 'channel' AND m.author_kind = 'app' AND m.author_id = cand.app_id
+                AND m.deleted_at IS NULL AND m.created_at <= cand.cutoff
+            )
+            OR EXISTS (
+              SELECT 1 FROM data.message_annotations a
+              WHERE a.space_id = cand.space_id AND a.namespace = $4
+                AND a.payload_json->'connectorReceipt'->>'appId' = cand.app_id
+                AND a.created_at <= cand.cutoff
+            )
+            OR EXISTS (
+              SELECT 1 FROM data.app_connector_executions e
+              WHERE e.space_id = cand.space_id AND e.provider_id = cand.app_id
+                AND e.status IN ('completed','failed','blocked')
+                AND (e.result_summary IS NOT NULL OR e.reason IS NOT NULL)
+                AND e.created_at <= cand.cutoff
+            )
+            OR EXISTS (
+              SELECT 1 FROM data.content_refs r
+              WHERE r.space_id = cand.space_id AND r.generation = 0 AND r.owner_kind = 'connector_result'
+                AND (right(r.owner_id, length(cand.app_id)+1) = ':' || cand.app_id
+                     OR left(r.owner_id, length(cand.app_id)+5) = 'app:' || cand.app_id || ':')
+                AND r.created_at <= cand.cutoff
+            )
+          ORDER BY cand.space_id
+          LIMIT $5`,
+        values: [now, JSON.stringify(entries), this.shardId, COMMAND_RESULT_ANNOTATION_NAMESPACE, limit],
+        maxRows: limit,
+      }),
+    );
+    return rows.map((row) => String(row.space_id));
   }
 
   async releaseRef(input: {
