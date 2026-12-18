@@ -145,7 +145,6 @@ jobs:
               "xMatrix-$RELEASE_VERSION-x64.exe.blockmap" \
               "latest.yml" \
               "xMatrix-$RELEASE_VERSION-x64.AppImage" \
-              "xMatrix-$RELEASE_VERSION-x64.AppImage.blockmap" \
               "xMatrix-$RELEASE_VERSION-x64.tar.gz" \
               "latest-linux.yml"
             do

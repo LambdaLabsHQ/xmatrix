@@ -99,7 +99,6 @@ export function hasCompleteDesktopLinuxReleaseAssets(release) {
   if (!version) return false;
   return hasReleaseAssets(release, [
     `xMatrix-${version}-x64.AppImage`,
-    `xMatrix-${version}-x64.AppImage.blockmap`,
     `xMatrix-${version}-x64.tar.gz`,
     "latest-linux.yml",
   ]);
