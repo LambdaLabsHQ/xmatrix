@@ -1077,13 +1077,19 @@ export async function queryBundlePagesEnvelopeInTx(
   },
 ): Promise<BundlePagesEnvelopeRow | undefined> {
   const { spaceId, pairs, autoDiffConversationId } = input;
+  // A tree-selected head may have advanced since the previous statement.
+  // Only use active blocks when this snapshot still has that exact head.
   const [envelope] = await tx.query<BundlePagesEnvelopeRow>({
     name: "page_bundle_pages_batch_read_v1",
     text: `WITH want AS (
-        SELECT w.page_id, w.revision, w.is_blocks, w.is_head, w.is_explicit, w.is_always_prev
+        SELECT w.page_id, w.revision, w.is_blocks, w.is_head, w.is_explicit, w.is_always_prev,
+          p.page_id IS NOT NULL AS use_active_blocks
         FROM unnest(
           $2::text[], $3::bigint[], $4::boolean[], $5::boolean[], $6::boolean[], $7::boolean[]
         ) AS w(page_id, revision, is_blocks, is_head, is_explicit, is_always_prev)
+        LEFT JOIN data.pages p
+          ON w.is_blocks AND w.is_head AND p.space_id = $1 AND p.page_id = w.page_id
+          AND p.head_revision = w.revision AND p.storage_mode = 'blocks'
       ),
       head_flow AS (
         SELECT r.page_id,
@@ -1098,13 +1104,13 @@ export async function queryBundlePagesEnvelopeInTx(
           r.page_id, r.revision, r.kind, r.authors_json, r.conversation_ids,
           r.based_on_revision, r.created_at,
           pr.kind AS result_kind, pr.text AS result_text,
-          w.is_blocks, w.is_head,
+          w.is_blocks, w.use_active_blocks,
           cr.order_checkpoint_json, cr.block_revisions_json,
           (w.is_head OR w.is_explicit OR w.is_always_prev OR COALESCE(hf.in_flow, false)) AS should_keep,
           CASE
             WHEN NOT (w.is_head OR w.is_explicit OR w.is_always_prev OR COALESCE(hf.in_flow, false)) THEN NULL
             WHEN NOT w.is_blocks OR r.kind = 'suggestion' THEN r.body
-            WHEN NOT w.is_head AND cr.order_checkpoint_json IS NULL THEN r.body
+            WHEN NOT w.use_active_blocks AND cr.order_checkpoint_json IS NULL THEN r.body
             ELSE NULL
           END AS body
         FROM want w
@@ -1114,13 +1120,13 @@ export async function queryBundlePagesEnvelopeInTx(
         LEFT JOIN data.page_results pr
           ON pr.space_id = r.space_id AND pr.page_id = r.page_id AND pr.revision = r.revision
         LEFT JOIN data.container_revisions cr
-          ON w.is_blocks AND NOT w.is_head AND r.kind <> 'suggestion'
+          ON w.is_blocks AND NOT w.use_active_blocks AND r.kind <> 'suggestion'
           AND cr.space_id = $1 AND cr.container_id = r.page_id
           AND cr.revision = r.revision AND cr.container_kind = 'page'
       ),
       block_head_pages AS (
         SELECT DISTINCT page_id FROM revs
-        WHERE should_keep AND is_blocks AND is_head AND kind <> 'suggestion'
+        WHERE should_keep AND use_active_blocks AND kind <> 'suggestion'
       ),
       active_blocks AS (
         SELECT cb.container_id AS page_id, COALESCE(br.body, '') AS body, cb.position, cb.block_id
@@ -1139,7 +1145,7 @@ export async function queryBundlePagesEnvelopeInTx(
       hist_manifests AS (
         SELECT page_id, revision, order_checkpoint_json, block_revisions_json
         FROM revs
-        WHERE should_keep AND is_blocks AND NOT is_head AND kind <> 'suggestion'
+        WHERE should_keep AND is_blocks AND NOT use_active_blocks AND kind <> 'suggestion'
           AND order_checkpoint_json IS NOT NULL
       ),
       needed_hist_blocks AS (
