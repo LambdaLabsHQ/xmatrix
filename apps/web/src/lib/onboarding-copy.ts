@@ -107,6 +107,14 @@ const en = {
   connectComputer: "Connect computer",
   connectionNeeded: "This computer isn’t connected to your account. Choose Reconnect this computer before enabling an agent.",
   checkingConnection: "Sign-in saved. Checking that this computer has connected…",
+  switchingAccount: "Switching this computer to your account…",
+  ownerBusy: (count: number) => count > 0
+    ? `Another account is running ${count} active ${count === 1 ? "task" : "tasks"} on this computer. Your local sign-in and background service were left untouched. You can keep browsing here, or switch once ${count === 1 ? "it finishes" : "they finish"}.`
+    : "Another account is currently using this computer’s background service. Your local sign-in and background service were left untouched.",
+  switchAndRestart: "Switch and restart",
+  switchAndRestartWarning: (count: number) => count > 0
+    ? `Switch this computer to your account and restart the background service? This will interrupt ${count} active ${count === 1 ? "task" : "tasks"} on the other account.`
+    : "Switch this computer to your account and restart the background service? This can interrupt running agents on the other account.",
   stillDisconnected: "This computer still hasn’t connected. The background service may be using an earlier sign-in.",
   restartService: "Restart background service",
   restartWarning: "Restart the xMatrix background service on this computer? This can interrupt running agents across all accounts. Wait until their tasks finish.",
@@ -287,6 +295,14 @@ const zh: OnboardingCopy = {
   connectComputer: "连接电脑",
   connectionNeeded: "这台电脑还没连到你的账号。请先点「重新连接这台电脑」，连上后再开启 Agent。",
   checkingConnection: "已保存登录信息，正在确认这台电脑是否连上…",
+  switchingAccount: "正在将这台电脑切换到你的账号…",
+  ownerBusy: (count) => count > 0
+    ? `这台电脑正在运行另一个账号的 ${count} 个任务。为避免中断，你的本地会话和后台服务未被改动。你可以先继续在这里浏览，或等任务结束后再切换。`
+    : "这台电脑的后台服务当前正由另一个账号使用。为避免中断，你的本地会话和后台服务未被改动。",
+  switchAndRestart: "中断并切换到此账号",
+  switchAndRestartWarning: (count) => count > 0
+    ? `确定要将这台电脑切换到当前账号并重启后台服务吗？这会中断另一个账号正在运行的 ${count} 个任务。`
+    : "确定要将这台电脑切换到当前账号并重启后台服务吗？这可能中断另一个账号正在运行的 Agent。",
   stillDisconnected: "这台电脑仍未连上。后台服务可能还在使用之前的账号。",
   restartService: "重启后台服务",
   restartWarning: "要重启这台电脑的 xMatrix 后台服务吗？这可能中断所有账号正在运行的 Agent，请先等任务结束。",

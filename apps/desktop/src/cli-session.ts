@@ -1,13 +1,12 @@
-export type { DesktopCliSessionPayload } from "@xmatrix/protocol";
+export type {
+  DesktopCliSessionDaemonOutcome,
+  DesktopCliSessionPayload,
+  DesktopCliSessionSaveResult,
+  DesktopSessionHandoff,
+} from "@xmatrix/protocol";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-
-export type DesktopCliSessionSaveResult = {
-  ok: boolean;
-  machineId?: string;
-  updatedAt: string;
-};
 
 /** Atomic, owner-only JSON write for the App's own state files. */
 export async function writePrivateJsonAtomic(filePath: string, value: unknown) {

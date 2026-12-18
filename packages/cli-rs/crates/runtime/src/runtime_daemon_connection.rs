@@ -3420,7 +3420,9 @@ async fn handle_daemon_auth_broker_request<
         return;
     }
 
-    if method == "POST" && path == daemon_auth::SESSION_RELOAD_PATH {
+    if method == "POST"
+        && (path == daemon_auth::SESSION_OWNER_PATH || path == daemon_auth::SESSION_RELOAD_PATH)
+    {
         let authorized = request
             .header(daemon_auth::SESSION_RELOAD_CAPABILITY_HEADER)
             .is_some_and(|value| value == session_reload_capability);
@@ -3434,24 +3436,44 @@ async fn handle_daemon_auth_broker_request<
             return;
         }
         let Some(session_state) = session_state.as_ref() else {
-            write_daemon_auth_broker_response(
-                &mut stream,
-                "409 Conflict",
-                r#"{"error":"running daemon has no reloadable session"}"#,
-            )
-            .await;
+            let (status, body) = if path == daemon_auth::SESSION_OWNER_PATH {
+                ("404 Not Found", r#"{"error":"running daemon has no active session"}"#)
+            } else {
+                ("409 Conflict", r#"{"error":"running daemon has no reloadable session"}"#)
+            };
+            write_daemon_auth_broker_response(&mut stream, status, body).await;
             return;
         };
+        if path == daemon_auth::SESSION_OWNER_PATH {
+            let user_id = session_state.read().await.session.user.id.clone();
+            let active_runs = capabilities.lock().map(|grants| grants.len()).unwrap_or(0);
+            let body = serde_json::json!({ "userId": user_id, "activeRuns": active_runs });
+            write_daemon_auth_broker_response(&mut stream, "200 OK", &body.to_string()).await;
+            return;
+        }
         let result = reload_daemon_session_from_saved_session(&hub_url, session_state, &relay)
             .await
             .map(|result| serde_json::json!({ "reloaded": result.reloaded() }));
         // A new owner cannot replace the running owner's credentials. Signal
-        // a profile restart only if this broker holds no Agent grants.
-        if matches!(result, Err(CliError::DaemonOwnerChanged))
-            && capabilities.lock().is_ok_and(|grants| grants.is_empty())
-        {
-            let body = serde_json::json!({ "code": daemon_auth::IDLE_OWNER_CHANGED,
-                "error": CliError::DaemonOwnerChanged.to_string() });
+        // whether the broker is idle (safe to restart) or still holding grants.
+        if matches!(result, Err(CliError::DaemonOwnerChanged)) {
+            let active_runs = capabilities.lock().map(|grants| grants.len()).unwrap_or(0);
+            eprintln!(
+                "{} daemon session reload refused: active owner differs (active_runs={active_runs})",
+                "⚠".yellow().bold()
+            );
+            let body = if active_runs == 0 {
+                serde_json::json!({
+                    "code": daemon_auth::IDLE_OWNER_CHANGED,
+                    "error": CliError::DaemonOwnerChanged.to_string(),
+                })
+            } else {
+                serde_json::json!({
+                    "code": daemon_auth::BUSY_OWNER_CHANGED,
+                    "activeRuns": active_runs,
+                    "error": CliError::DaemonOwnerBusy { active_runs }.to_string(),
+                })
+            };
             write_daemon_auth_broker_response(&mut stream, "409 Conflict", &body.to_string()).await;
         } else {
             write_daemon_json_result(&mut stream, result, "409 Conflict").await;

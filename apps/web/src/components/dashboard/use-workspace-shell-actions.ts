@@ -1521,14 +1521,18 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         }
       };
       checkAccount();
-      const saved = await bridge.saveCliSession(session);
+      const payload = action === "restart" ? { ...session, forceReplaceOwner: true } : session;
+      const saved = await bridge.saveCliSession(payload);
       const context = await bridge.getContext();
       checkAccount();
+      setDesktopContext(context);
+      if (saved.daemon === "owner-busy") {
+        return false;
+      }
       const machineId = context.machineId;
       if (!saved.ok || !machineId || (saved.machineId && saved.machineId !== machineId)) {
         throw new UserFacingProblem("Update xMatrix to connect this computer.");
       }
-      setDesktopContext(context);
       const name = await readLocalMachineName(machineId);
       checkAccount();
       if (name) {
@@ -1542,13 +1546,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         }
         await saveLocalMachineName(machineId, hostname);
         checkAccount();
-        const retry = await bridge.saveCliSession(session);
+        const retry = await bridge.saveCliSession(payload);
         if (!retry.ok || retry.machineId !== machineId) throw new UserFacingProblem("The computer changed. Try again.");
       }
       const current = await bridge.getContext();
       checkAccount();
       if (current.machineId !== machineId) throw new UserFacingProblem("The computer changed. Try again.");
-      setDesktopDaemonStatus(await start());
+      if (saved.daemon !== "restarting") {
+        setDesktopDaemonStatus(await start());
+      }
       return true;
     } catch (error) {
       setLocalActionError(userErrorMessage(error, "Couldn't refresh the local daemon session"));

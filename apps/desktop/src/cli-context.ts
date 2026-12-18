@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { DesktopCliSessionDaemonOutcome } from "@xmatrix/protocol";
 
 /**
  * The App's view of the CLI's credential store, read from `xmatrix session
@@ -43,7 +44,8 @@ export type DesktopCliSessionImportOutcome = {
   userId: string;
   updatedAt: string;
   expiresAt: string;
-  daemon: "reloaded" | "already-current" | "unavailable" | "unsupported" | "machine-name-required";
+  daemon: DesktopCliSessionDaemonOutcome;
+  activeRuns?: number;
 };
 
 export type CliRunner = (
@@ -215,11 +217,20 @@ export async function importCliSession(options: {
   );
   const report = lastJsonLine(stdout);
   const daemon = report?.daemon;
+  const activeRuns = typeof report?.activeRuns === "number" && Number.isInteger(report.activeRuns) && report.activeRuns >= 0
+    ? report.activeRuns
+    : undefined;
   if (
     !report
     || typeof report.hubUrl !== "string"
     || typeof report.userId !== "string"
-    || (daemon !== "reloaded" && daemon !== "already-current" && daemon !== "unavailable" && daemon !== "unsupported" && daemon !== "machine-name-required")
+    || (daemon !== "reloaded"
+      && daemon !== "already-current"
+      && daemon !== "restarting"
+      && daemon !== "owner-busy"
+      && daemon !== "unavailable"
+      && daemon !== "unsupported"
+      && daemon !== "machine-name-required")
   ) {
     throw new Error("The xMatrix CLI did not report a session import result.");
   }
@@ -229,6 +240,7 @@ export async function importCliSession(options: {
     updatedAt: stringOrNull(report.updatedAt) ?? "",
     expiresAt: stringOrNull(report.expiresAt) ?? "",
     daemon,
+    ...(activeRuns !== undefined ? { activeRuns } : {}),
   };
 }
 

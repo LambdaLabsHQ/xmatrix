@@ -105,6 +105,26 @@ test("an unnamed Machine import is saved without reporting a running daemon", as
   assert.equal(outcome.daemon, "machine-name-required");
 });
 
+test("session import parses owner-busy activeRuns and restarting states", async () => {
+  const busy = await cliContext.importCliSession({
+    executable: "xmatrix", payload: {}, env: {},
+    run: async () => ({ stdout: JSON.stringify({ hubUrl: "https://hub", userId: "user:2", updatedAt: "", expiresAt: "", daemon: "owner-busy", activeRuns: 2 }), stderr: "" }),
+  });
+  assert.deepEqual(busy, { hubUrl: "https://hub", userId: "user:2", updatedAt: "", expiresAt: "", daemon: "owner-busy", activeRuns: 2 });
+
+  const badCount = await cliContext.importCliSession({
+    executable: "xmatrix", payload: {}, env: {},
+    run: async () => ({ stdout: JSON.stringify({ hubUrl: "https://hub", userId: "user:2", updatedAt: "", expiresAt: "", daemon: "owner-busy", activeRuns: -1 }), stderr: "" }),
+  });
+  assert.equal(badCount.activeRuns, undefined);
+
+  const restarting = await cliContext.importCliSession({
+    executable: "xmatrix", payload: {}, env: {},
+    run: async () => ({ stdout: JSON.stringify({ hubUrl: "https://hub", userId: "user:2", updatedAt: "3", expiresAt: "4", daemon: "restarting" }), stderr: "" }),
+  });
+  assert.equal(restarting.daemon, "restarting");
+});
+
 test("only a replaced daemon process asks for the CLI context again", () => {
   const changed = cliContext.daemonProcessChangeTracker();
   assert.equal(changed(undefined), false, "no process yet");
