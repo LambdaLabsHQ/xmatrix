@@ -109,6 +109,145 @@ const NORN_ASK_END_PREFIX = `norn-end:${NORN_ASK_MESSAGE_PREFIX}`;
 /** Whether a message is the program or the end of a question an Agent asked with a command. */
 export const isNornAskProgramMessage = (messageId: string): boolean =>
   messageId.startsWith(NORN_ASK_MESSAGE_PREFIX) || messageId.startsWith(NORN_ASK_END_PREFIX);
+
+export interface RuntimeRecordClassificationInput {
+  readonly messageId?: string;
+  readonly body?: string;
+  readonly metadata?: Record<string, unknown> | null;
+}
+
+/**
+ * Single protocol-owned classifier for retired or already-settled system
+ * transition records (e.g. legacy `norn-end:` answered receipts, `settings-ready:`
+ * wakes, withdrawn questionnaire notices, switch continuations, retry notices,
+ * recovered stall notices, and routine clean stop confirmations).
+ */
+export function isSettledSystemTransitionRecord(entry: RuntimeRecordClassificationInput): boolean {
+  const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
+  const body = typeof entry.body === "string" ? entry.body : "";
+  if (messageId.startsWith("norn-end:") && /\bThe program finished:\s*Answered\(/u.test(body)) {
+    return true;
+  }
+  const metadata = entry.metadata ?? undefined;
+  if (!metadata || metadata.xmatrixSystemNotice !== true) return false;
+  if (
+    metadata.source === "machine_stop_result" &&
+    metadata.stopOutcome === "completed" &&
+    metadata.startupFailed !== true &&
+    !metadata.stopCause
+  ) {
+    return true;
+  }
+  if (metadata.xmatrixSettingsReady !== undefined || messageId.startsWith("settings-ready:")) {
+    return true;
+  }
+  if (metadata.xmatrixSwitchContinuation !== undefined) {
+    return true;
+  }
+  if (metadata.xmatrixTurnRetry !== undefined) {
+    return true;
+  }
+  if (metadata.xmatrixStallRecoveredAt !== undefined) {
+    return true;
+  }
+  if (
+    metadata.xmatrixQuestionnaireState !== undefined ||
+    metadata.kind === "xmatrix.questionnaire.withdrawn" ||
+    messageId.startsWith("questionnaire-withdrawn:")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Single authoritative boundary predicate distinguishing non-document Agent
+ * runtime coordination / retired transition records from human Document Blocks.
+ * Consumed by Hub live delivery, blockless document projection, fold-aware
+ * pagination, and Web/Voice views so no consumer maintains a drifting blacklist.
+ */
+export function isNonDocumentRuntimeRecord(entry: RuntimeRecordClassificationInput): boolean {
+  const metadata = entry.metadata ?? undefined;
+  const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
+  if (isAgentInstruction(metadata)) return true;
+  if (messageId && isNornAskProgramMessage(messageId)) return true;
+  return isSettledSystemTransitionRecord(entry);
+}
+
+export interface AgentInboxWakeSpec {
+  readonly wakeKind: string;
+  readonly targetInstanceId: string | null;
+  readonly sourceBlockId: string | null;
+}
+
+/**
+ * Extracts structured `data.agent_inbox` routing metadata from an Agent runtime
+ * instruction record, or returns `undefined` for ordinary Document Blocks.
+ */
+export function extractAgentInboxWakeSpec(input: {
+  readonly metadata?: Record<string, unknown> | null;
+  readonly replyToMessageId?: string | null;
+}): AgentInboxWakeSpec | undefined {
+  const metadata = input.metadata ?? undefined;
+  if (!isAgentInstruction(metadata) || !metadata) return undefined;
+  const str = (value: unknown): string | null =>
+    typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  const switchCont = metadata.xmatrixSwitchContinuation as { instanceId?: unknown } | undefined;
+  if (switchCont !== undefined) {
+    return {
+      wakeKind: "switch-continuation",
+      targetInstanceId: str(switchCont?.instanceId),
+      sourceBlockId: str(metadata.sourceMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  const retry = metadata.xmatrixTurnRetry as { instanceId?: unknown } | undefined;
+  if (retry !== undefined) {
+    return {
+      wakeKind: "capacity-retry",
+      targetInstanceId: str(retry?.instanceId),
+      sourceBlockId: str(input.replyToMessageId),
+    };
+  }
+  if (metadata.xmatrixPageCoWrite !== undefined) {
+    return {
+      wakeKind: "page-co-write",
+      targetInstanceId: str(metadata.xmatrixRequesterInstanceId),
+      sourceBlockId: str(input.replyToMessageId),
+    };
+  }
+  const nornWake = metadata.xmatrixNornEndWake as { programId?: unknown } | undefined;
+  if (nornWake !== undefined) {
+    return {
+      wakeKind: "norn-end-wake",
+      targetInstanceId: str(metadata.xmatrixOnlyInstanceId) ?? str(metadata.xmatrixRequesterInstanceId),
+      sourceBlockId: str(input.replyToMessageId) ?? str(nornWake?.programId),
+    };
+  }
+  const receiptWake = metadata.xmatrixConnectorReceiptWake as { commandMessageId?: unknown } | undefined;
+  if (receiptWake !== undefined) {
+    return {
+      wakeKind: "connector-receipt-wake",
+      targetInstanceId: str(metadata.xmatrixConnectorRequesterInstanceId),
+      sourceBlockId: str(receiptWake?.commandMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  const settingsReady = metadata.xmatrixSettingsReady as { cardMessageId?: unknown } | undefined;
+  if (settingsReady !== undefined) {
+    return {
+      wakeKind: "settings-ready",
+      targetInstanceId: str(metadata.xmatrixConnectorRequesterInstanceId),
+      sourceBlockId: str(settingsReady?.cardMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  if (metadata.xmatrixCollaboratorGoalSync === true) {
+    return {
+      wakeKind: "collaborator-goal-sync",
+      targetInstanceId: str(metadata.target),
+      sourceBlockId: str(input.replyToMessageId),
+    };
+  }
+  return undefined;
+}
 /**
  * How the Hub's note on a person's Norn request card begins once they
  * delegated the request from it, followed by to whom: the card then asks the

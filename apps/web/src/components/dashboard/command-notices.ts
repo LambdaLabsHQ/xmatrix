@@ -1,4 +1,5 @@
 import {
+  isSettledSystemTransitionRecord,
   parseHandoffInstanceMentions,
   parseMessageInteraction,
   parseNornMessageProgramId,
@@ -62,52 +63,9 @@ function controlOutcomes(value: unknown): AgentControlOutcomeRecord[] | undefine
 
 /**
  * Which loaded system notices answer a command in a loaded message, keyed by
- * that message. A notice whose command is not loaded, edited or recalled
- * keeps its own row: there is nothing on screen to draw it on. A switch's
- * continuation is the Instance's instruction to resume, not news for anyone
- * reading: it folds away with the switch it follows. Historical routine stop
- * confirmations are redundant with Instance state even without a loaded command.
+ * that message. Settled transition records are classified by the single
+ * protocol-owned `isSettledSystemTransitionRecord` predicate (`@xmatrix/protocol`).
  */
-/**
- * Routine system transition logs that are already reflected in place on their
- * target card or Agent collaborator state (e.g. settled `norn-end:` receipts,
- * `settings-ready:` wakes, withdrawn questionnaire logs, switch continuations,
- * transient retry notices, and routine stop confirmations). Folding them out
- * keeps the live document free of append-only chat-room receipt tails while
- * preserving Hub wake delivery semantics.
- */
-function isSettledSystemTransitionLog(message: ChannelMessage): boolean {
-  if (message.messageId.startsWith("norn-end:") && /\bThe program finished:\s*Answered\(/u.test(message.body)) {
-    return true;
-  }
-  const metadata = message.metadata ?? {};
-  if (metadata.xmatrixSystemNotice !== true) return false;
-  if (metadata.source === "machine_stop_result" &&
-      metadata.stopOutcome === "completed" && metadata.startupFailed !== true && !metadata.stopCause) {
-    return true;
-  }
-  if (metadata.xmatrixSettingsReady !== undefined || message.messageId.startsWith("settings-ready:")) {
-    return true;
-  }
-  if (metadata.xmatrixSwitchContinuation !== undefined) {
-    return true;
-  }
-  if (metadata.xmatrixTurnRetry !== undefined) {
-    return true;
-  }
-  if (metadata.xmatrixStallRecoveredAt !== undefined) {
-    return true;
-  }
-  if (
-    metadata.xmatrixQuestionnaireState !== undefined ||
-    metadata.kind === "xmatrix.questionnaire.withdrawn" ||
-    message.messageId.startsWith("questionnaire-withdrawn:")
-  ) {
-    return true;
-  }
-  return false;
-}
-
 export function foldCommandNotices(history: readonly ChannelMessage[]): {
   noticesBySource: Map<string, CommandNotice[]>;
   questionnaireStatesByCard: Map<string, QuestionnaireState>;
@@ -145,7 +103,7 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
         });
       }
     }
-    if (isSettledSystemTransitionLog(message)) {
+    if (isSettledSystemTransitionRecord(message)) {
       folded.add(message.messageId);
       continue;
     }

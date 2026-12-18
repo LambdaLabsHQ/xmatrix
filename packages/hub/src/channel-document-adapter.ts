@@ -10,6 +10,7 @@ import {
   compareMessagePosition,
   effectiveBlockPosition,
   extractChannelDocumentOutline,
+  isNonDocumentRuntimeRecord,
   isRetiredPlanActivity,
   parseChannelDocumentCommentPayload,
   type ChannelDocumentCommentPayload,
@@ -99,6 +100,9 @@ export type ChannelDocumentPatchPlan =
 export function isVisibleDocumentChunk(chunk: StorageChunkInput): boolean {
   if (!chunk.messageId || chunk.recalledAt || chunk.deletedAt) return false;
   const meta = chunk.metadata ?? undefined;
+  if (isNonDocumentRuntimeRecord({ messageId: chunk.messageId, body: chunk.body, metadata: meta })) {
+    return false;
+  }
   if (meta) {
     if (isRetiredPlanActivity(meta)) return false;
     const activity = channelActivityOf(meta);
