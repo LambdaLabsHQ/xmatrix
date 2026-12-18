@@ -305,6 +305,7 @@ export const ROUTES: readonly RouteSpec[] = [
   }],
   ["observable/onboarding-step", P, HUB_ROUTES.observable_onboarding_step, WEB_POST],
   ["observable/startup-timing", P, HUB_ROUTES.observable_startup_timing],
+  ["observable/channel-switch-timing", P, HUB_ROUTES.observable_channel_switch_timing],
   ["personal-space", P, HUB_ROUTES.personal_space, WEB_POST],
   ["push/config", G, HUB_ROUTES.push_config],
   ["push/devices", P, HUB_ROUTES.push_devices],

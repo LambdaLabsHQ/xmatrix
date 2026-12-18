@@ -1,7 +1,8 @@
 "use client";
 
 import {
-  parseStartupTimingReport, STARTUP_TIMING_MAX_MS, WEB_PROXY_ROUTES, type StartupCache, type StartupTimingStage,
+  parseChannelSwitchTimingReport, parseStartupTimingReport, STARTUP_TIMING_MAX_MS, WEB_PROXY_ROUTES,
+  type ChannelSwitchCache, type StartupCache, type StartupTimingStage,
 } from "@xmatrix/protocol";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { diagnosticsMaySendNow } from "@/lib/diagnostics-preference";
@@ -47,4 +48,33 @@ export function reportStartupTiming(token: string | null | undefined, cache: Sta
     return xmatrixApiRequest({ url: WEB_PROXY_ROUTES.observable_startup_timing, token, method: "POST", body: body || report });
   })
     .catch((error: unknown) => console.warn("[xmatrix] startup timing not counted", error));
+}
+
+/**
+ * Reports one in-app Channel switch duration once its opening frame is visible.
+ * Carries no Channel or Space identifier; failures never affect the UI.
+ */
+export function reportChannelSwitchTiming(
+  token: string | null | undefined,
+  input: { cache: ChannelSwitchCache; visibleMs: number; messagesMs?: number },
+): void {
+  if (!token) return;
+  const report = parseChannelSwitchTimingReport({
+    device: onboardingDevice(),
+    cache: input.cache,
+    visibleMs: Math.min(STARTUP_TIMING_MAX_MS, Math.max(0, input.visibleMs)),
+    ...(input.messagesMs !== undefined
+      ? { messagesMs: Math.min(STARTUP_TIMING_MAX_MS, Math.max(0, input.messagesMs)) }
+      : {}),
+  });
+  if (!report) return;
+  void diagnosticsMaySendNow().then((send) => {
+    if (!send) return;
+    return xmatrixApiRequest({
+      url: WEB_PROXY_ROUTES.observable_channel_switch_timing,
+      token,
+      method: "POST",
+      body: report,
+    });
+  }).catch(() => undefined);
 }

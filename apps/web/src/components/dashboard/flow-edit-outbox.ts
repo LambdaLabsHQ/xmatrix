@@ -69,3 +69,15 @@ export function flowEditOutbox(account: string) {
     },
   };
 }
+
+export const flowChangesStorageKey = (account: string) => `xmatrix:flow-changes:v1:${account}`;
+
+export function flowChangesTabStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
+  try { return typeof window === "undefined" ? null : window.sessionStorage; } catch { return null; }
+}
+
+export function clearFlowChanges(account?: string | null) {
+  if (!account) return;
+  try { flowChangesTabStorage()?.removeItem(flowChangesStorageKey(account)); } catch { /* storage disabled */ }
+  if (typeof indexedDB !== "undefined") void flowEditOutbox(account).clear().catch(() => undefined);
+}

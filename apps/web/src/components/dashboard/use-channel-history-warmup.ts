@@ -3,7 +3,6 @@ import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { warmupDispatchCount } from "@xmatrix/core-mbt";
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 import {
-  HISTORY_WARMUP_BATCH_GAP_MS,
   HISTORY_WARMUP_BATCH_SIZE,
   HISTORY_WARMUP_CHANNELS,
   HISTORY_WARMUP_CONCURRENCY,
@@ -40,7 +39,7 @@ import { requireSnapshot } from "./channel-history-input";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
 
-const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 8;
+const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 16;
 const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
 
 /** Read recent tails in catalog order. Sidebar and search can supply
@@ -239,6 +238,9 @@ export function useChannelHistoryWarmup(input: {
       if (!userId || !targetSpaceId) return false;
       const held = historyBook.get(channelId);
       if (!held?.messages.length) return false;
+      if (held.hasOlderMessages && held.messages.length < WARMUP_TAIL_HISTORY_LIMIT) {
+        return true;
+      }
       const identity = { userId };
       const hasLinks = queryClient.getQueryData(
         xmatrixQueryKeys.domain(identity, "conversation-page-links", [targetSpaceId, channelId]),
@@ -304,7 +306,8 @@ export function useChannelHistoryWarmup(input: {
     ) => {
       if (!userId || !topPrimaryChannelIds.has(channelId)) return;
       if (selectedChannelIdRef.current === channelId) return;
-      if (page.messages.length === 0 || page.emptyMemoryContext || page.openBundle) return;
+      const sparseByteTrimmedTail = page.hasMore && page.messages.length < WARMUP_TAIL_HISTORY_LIMIT;
+      if (page.messages.length === 0 || (!sparseByteTrimmedTail && (page.emptyMemoryContext || page.openBundle))) return;
       if (isMobileThermalShell() || isUnderThermalPressure() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
         return;
       }
@@ -326,33 +329,12 @@ export function useChannelHistoryWarmup(input: {
         void runBundleLane();
       }
     };
-    const waitBatchGap = (): Promise<void> => new Promise((resolve) => {
-      if (signal.aborted || HISTORY_WARMUP_BATCH_GAP_MS <= 0) {
-        resolve();
-        return;
-      }
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      }, HISTORY_WARMUP_BATCH_GAP_MS);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
     const readLane = async (): Promise<void> => {
       queue.lanes += 1;
-      let batchesRun = 0;
       try {
         while (!signal.aborted) {
-          if (batchesRun > 0) {
-            await waitBatchGap();
-            if (signal.aborted) break;
-          }
           const batch = queue.nextBatch();
           if (!batch) break;
-          batchesRun += 1;
           const now = Date.now();
           const retries = new Set<string>();
           const ids = batch.targets.map(({ id, head, contentRevision }) => {

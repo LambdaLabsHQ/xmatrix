@@ -1,7 +1,8 @@
 import type { Hono } from "hono";
 import {
-  HUB_ROUTES, parseDesktopDaemonFailureReport, parseOnboardingFunnelEvent, parseStartupTimingReport,
-  STARTUP_TIMING_STAGES, type DesktopDaemonFailureReport, type OnboardingFunnelEvent, type StartupTimingReport,
+  HUB_ROUTES, parseChannelSwitchTimingReport, parseDesktopDaemonFailureReport, parseOnboardingFunnelEvent,
+  parseStartupTimingReport, STARTUP_TIMING_STAGES, type ChannelSwitchTimingReport, type DesktopDaemonFailureReport,
+  type OnboardingFunnelEvent, type StartupTimingReport,
 } from "@xmatrix/protocol";
 import type { Env } from "./types";
 import { diagnosticsDataPoint } from "./diagnostics";
@@ -24,6 +25,9 @@ export function registerOnboardingFunnelRoutes(app: Hono<{ Bindings: Env }>): vo
   // How long the app took to open, as the person's own screen measured it.
   diagnosticsReportRoute(app, HUB_ROUTES.observable_startup_timing, parseStartupTimingReport,
     { error: "Not a startup timing", code: "invalid_startup_timing" }, startupTimingDataPoint);
+  // How long switching between Channels took to paint a visible frame.
+  diagnosticsReportRoute(app, HUB_ROUTES.observable_channel_switch_timing, parseChannelSwitchTimingReport,
+    { error: "Not a channel switch timing", code: "invalid_channel_switch_timing" }, channelSwitchTimingDataPoint);
 }
 
 function diagnosticsReportRoute<T>(
@@ -71,4 +75,15 @@ export async function startupTimingDataPoint(report: StartupTimingReport, userId
   const point = await diagnosticsDataPoint({ userId, hashKey, routeGroup: "startup", eventType: "startup_timing",
     clientKind: report.device, reason: report.cache });
   return { ...point, doubles: [...point.doubles ?? [], ...STARTUP_TIMING_STAGES.map((stage) => report[stage] ?? -1)] };
+}
+
+/** index1 the person's keyed hash; blob1 `channel`, blob2 the device, blob3
+ * `channel_switch_timing`, blob4 `hit` / `preload` / `miss`; double2 and
+ * double3 the visible-frame latency in ms, double4 messages-landed ms (-1 when immediate). */
+export async function channelSwitchTimingDataPoint(report: ChannelSwitchTimingReport, userId: string, hashKey: string | undefined) {
+  const point = await diagnosticsDataPoint({
+    userId, hashKey, routeGroup: "channel", eventType: "channel_switch_timing",
+    clientKind: report.device, reason: report.cache, durationMs: report.visibleMs,
+  });
+  return { ...point, doubles: [...point.doubles ?? [], report.visibleMs, report.messagesMs ?? -1] };
 }

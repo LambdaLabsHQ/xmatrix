@@ -8,7 +8,7 @@ import {
   loadingBudgetReport,
 } from "./channel-loading-budget-report.mjs";
 
-test("startup and DB measurements inside every budget pass with zero failures", () => {
+test("startup, switch, session, and query-byte measurements inside every budget pass with zero failures", () => {
   const result = assessLoadingReport({
     startup: [
       {
@@ -24,20 +24,33 @@ test("startup and DB measurements inside every budget pass with zero failures", 
         entry_to_list_p95: 90,
         entry_to_visible_p50: 80,
         entry_to_visible_p95: 220,
+        with_list: 24,
         with_messages: 24,
+        with_visible: 24,
+        with_entry_to_list: 24,
+        with_entry_to_visible: 24,
         missing_visible: 1,
       },
+    ],
+    switches: [
+      { cache: "hit", samples: 30, visible_p50: 18, visible_p95: 42, messages_p50: 0, messages_p95: 0, with_visible: 30, with_messages: 30 },
+      { cache: "preload", samples: 12, visible_p50: 95, visible_p95: 280, messages_p50: 60, messages_p95: 210, with_visible: 12, with_messages: 12 },
     ],
     operations: [
       { operation: "message.batch-tails", sessions: 50, avg_ms: 190, over_1s: 1, round_trips: 1.0 },
       { operation: "message.history", sessions: 120, avg_ms: 110, over_1s: 2, round_trips: 1.0 },
       { operation: "channel-catalog.page", sessions: 40, avg_ms: 180, over_1s: 1, round_trips: 2.0 },
     ],
+    queryBytes: [
+      { operation: "message.batch-tails", queries: 50, avg_bytes: 420_000, p95_bytes: 760_000, max_bytes: 980_000 },
+      { operation: "message.history", queries: 120, avg_bytes: 140_000, p95_bytes: 410_000, max_bytes: 720_000 },
+    ],
   });
   assert.deepEqual(result.failures, []);
+  assert.deepEqual(result.insufficientSamples, []);
 });
 
-test("catches warm startup stalls, unrecorded visible timeline, and slow batch-tails regressions", () => {
+test("catches warm startup stalls, slow hit switches, unrecorded visible timeline, and oversized batch-tails payloads", () => {
   const result = assessLoadingReport({
     startup: [
       {
@@ -53,36 +66,57 @@ test("catches warm startup stalls, unrecorded visible timeline, and slow batch-t
         missing_visible: 4,
       },
     ],
+    switches: [
+      { cache: "hit", samples: 15, visible_p50: 60, visible_p95: 240, with_visible: 15 },
+    ],
     operations: [
       { operation: "message.batch-tails", sessions: 20, avg_ms: 2_400, over_1s: 12, round_trips: 2.0 },
     ],
+    queryBytes: [
+      { operation: "message.batch-tails", queries: 20, avg_bytes: 2_400_000, p95_bytes: 3_215_584, max_bytes: 4_133_694 },
+    ],
   });
-  assert.equal(result.failures.length, 6);
+  assert.equal(result.failures.length, 9);
   assert.match(result.failures[0], /warm startup list p95 is 9270 ms/);
   assert.match(result.failures[1], /warm startup messages p95 is 11490 ms/);
   assert.match(result.failures[2], /warm startup visible p95 is 12000 ms/);
   assert.match(result.failures[3], /warm startup missing-visible share is 40\.0%/);
-  assert.match(result.failures[4], /message\.batch-tails avg duration is 2400 ms/);
-  assert.match(result.failures[5], /message\.batch-tails >=1s share is 60\.0%/);
+  assert.match(result.failures[4], /channel switch \(hit\) visible p95 is 240 ms/);
+  assert.match(result.failures[5], /message\.batch-tails avg duration is 2400 ms/);
+  assert.match(result.failures[6], /message\.batch-tails >=1s share is 60\.0%/);
+  assert.match(result.failures[7], /message\.batch-tails avg wire bytes is 2344 KiB/);
+  assert.match(result.failures[8], /message\.batch-tails p95 wire bytes is 3140 KiB/);
 });
 
-test("skips noisy buckets below minSamples", () => {
+test("skips noisy buckets below minSamples while explicitly recording INSUFFICIENT SAMPLES notices", () => {
   const result = assessLoadingReport({
     startup: [
       { cache: "warm", samples: 2, list_p95: 9_999, messages_p95: 9_999, visible_p95: 9_999, with_messages: 2, missing_visible: 2 },
     ],
+    switches: [
+      { cache: "hit", samples: 3, visible_p95: 999, with_visible: 3 },
+    ],
     operations: [
       { operation: "message.batch-tails", sessions: 2, avg_ms: 5_820, over_1s: 2, round_trips: 2.0 },
     ],
+    queryBytes: [
+      { operation: "message.batch-tails", queries: 4, avg_bytes: 3_000_000, max_bytes: 4_000_000 },
+    ],
   });
   assert.deepEqual(result.failures, []);
+  assert.equal(result.insufficientSamples.length, 4);
+  const text = formatLoadingBudgetReport({ hours: 4, ...result });
+  assert.match(text, /INSUFFICIENT SAMPLES/);
+  assert.match(text, /warm startup has 2 sample\(s\)/);
+  assert.match(text, /channel_switch_timing\(hit\) has 3 sample\(s\)/);
 });
 
-test("loadingBudgetReport queries both Analytics Engine datasets and formats OVER BUDGET summary", async () => {
+test("loadingBudgetReport queries Analytics Engine datasets for startup, switches, sessions, and query bytes", async () => {
   const queries = [];
   const fetchImpl = async (url, init) => {
-    queries.push({ url: String(url), sql: String(init.body) });
-    if (String(init.body).includes("startup_timing")) {
+    const sql = String(init.body);
+    queries.push({ url: String(url), sql });
+    if (sql.includes("startup_timing")) {
       return Response.json({
         data: [
           {
@@ -94,10 +128,28 @@ test("loadingBudgetReport queries both Analytics Engine datasets and formats OVE
             messages_p95: 800,
             visible_p50: 550,
             visible_p95: 900,
+            entry_to_list_p50: 32,
+            entry_to_list_p95: 78,
+            entry_to_visible_p50: 70,
+            entry_to_visible_p95: 140,
+            with_list: 12,
             with_messages: 12,
+            with_visible: 12,
+            with_entry_to_list: 12,
+            with_entry_to_visible: 12,
             missing_visible: 0,
           },
         ],
+      });
+    }
+    if (sql.includes("channel_switch_timing")) {
+      return Response.json({
+        data: [{ cache: "hit", samples: 10, visible_p50: 22, visible_p95: 38, messages_p50: 0, messages_p95: 0, with_visible: 10, with_messages: 10 }],
+      });
+    }
+    if (sql.includes("blob1 = 'query'")) {
+      return Response.json({
+        data: [{ operation: "message.batch-tails", queries: 20, avg_bytes: 512_000, p95_bytes: 768_000, max_bytes: 900_000 }],
       });
     }
     return Response.json({
@@ -105,16 +157,21 @@ test("loadingBudgetReport queries both Analytics Engine datasets and formats OVE
     });
   };
   const report = await loadingBudgetReport({ account: "a".repeat(32), token: "t", hours: 24 }, fetchImpl);
-  assert.equal(queries.length, 2);
+  assert.equal(queries.length, 4);
   assert.equal(report.failures.length, 1);
   const text = formatLoadingBudgetReport(report);
   assert.match(text, /Channel loading performance baseline, last 24 h/);
+  assert.match(text, /entry->list p50\/p95 ms/);
+  assert.match(text, /32\/78 \| 70\/140/);
+  assert.match(text, /switch cache \| samples \| visible p50\/p95 ms/);
+  assert.match(text, /query op \| queries \| avg KiB \| p95 KiB \| peak KiB/);
   assert.match(text, /OVER BUDGET:\n- warm startup list p95 is 1400 ms/);
 });
 
-test("startup SQL filters missing -1 stages with zero weights instead of nullable if(..., NULL)", () => {
-  const { startup } = loadingBudgetQueries(24);
+test("startup and switch SQL filter missing -1 stages with zero weights instead of nullable if(..., NULL)", () => {
+  const { startup, switches } = loadingBudgetQueries(24);
   assert.doesNotMatch(startup, /\bNULL\b/iu, "Cloudflare Analytics Engine rejects nullable if(..., NULL) in quantileExactWeighted");
+  assert.doesNotMatch(switches, /\bNULL\b/iu);
   assert.match(startup, /if\(double5 >= double7, double5 - double7, 0\.0\)/u, "Analytics Engine requires matching Double 0.0 branch in if()");
   for (const col of ["double5", "double6", "double8"]) {
     assert.match(
@@ -143,6 +200,8 @@ test("zero valid visible samples render as '-' without tripping p95 while still 
         with_list: 10,
         with_messages: 10,
         with_visible: 0,
+        with_entry_to_list: 0,
+        with_entry_to_visible: 0,
         missing_visible: 10,
       },
     ],
@@ -151,7 +210,7 @@ test("zero valid visible samples render as '-' without tripping p95 while still 
   assert.equal(report.failures.length, 1);
   assert.match(report.failures[0], /warm startup missing-visible share is 100\.0%/u);
   const text = formatLoadingBudgetReport({ hours: 24, ...report });
-  assert.match(text, /warm \| 10 \| 400\/700 \| 600\/850 \| -\/- \| 100\.0%/u);
+  assert.match(text, /warm \| 10 \| 400\/700 \| 600\/850 \| -\/- \| -\/- \| -\/- \| 100\.0%/u);
 });
 
 test("loadingBudgetReport surfaces Analytics Engine error details on non-2xx responses", async () => {

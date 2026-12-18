@@ -78,3 +78,32 @@ test("desktop-daemon-failure route writes valid reports and refuses invalid shap
   }
   assert.equal(written.length, 1, "invalid daemon failure payloads must never write diagnostics points");
 });
+
+test("channel-switch-timing route writes anonymous hit/preload/miss durations and refuses channel or person identifiers", async () => {
+  const { post, written } = createOnboardingApp();
+  assert.equal((await post("/api/observable/channel-switch-timing", {
+    device: "desktop_app", cache: "hit", visibleMs: 18.4, messagesMs: 0,
+  })).status, 204);
+  assert.equal((await post("/api/observable/channel-switch-timing", {
+    device: "phone", cache: "miss", visibleMs: 312.6,
+  })).status, 204);
+  assert.equal(written.length, 2);
+  assert.equal(written[0].blobs[0], "channel");
+  assert.equal(written[0].blobs[1], "desktop_app");
+  assert.equal(written[0].blobs[2], "channel_switch_timing");
+  assert.equal(written[0].blobs[3], "hit");
+  assert.deepEqual(written[0].doubles.slice(-2), [18, 0]);
+  assert.deepEqual(written[1].doubles.slice(-2), [313, -1]);
+
+  for (const invalid of [
+    { device: "desktop_app", cache: "hit", visibleMs: -1 },
+    { device: "desktop_app", cache: "stale", visibleMs: 25 },
+    { device: "desktop_app", cache: "hit", visibleMs: 25, channelId: "f3feeab5" },
+    { device: "desktop_app", cache: "hit", visibleMs: 25, email: "ada@example.com" },
+  ]) {
+    const refused = await post("/api/observable/channel-switch-timing", invalid);
+    assert.equal(refused.status, 400, JSON.stringify(invalid));
+    assert.equal(refused.body.code, "invalid_channel_switch_timing");
+  }
+  assert.equal(written.length, 2);
+});
