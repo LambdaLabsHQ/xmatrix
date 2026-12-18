@@ -106,6 +106,7 @@ export const HUB_TRANSPORT_ROUTES: readonly Rule[] = [
   ["GET", "read", "spaces/:spaceId/faces"],
   ["GET", "read", "spaces/:spaceId/pages"],
   ["GET", "read", "spaces/:spaceId/pages/overview/dream"],
+  ["GET", "read", "spaces/:spaceId/pages/overview/live"],
   ["GET", "read", "spaces/:spaceId/pages/:pageId"],
   ["GET", "read", "spaces/:spaceId/pages/:pageId/awareness"],
   ["GET", "read", "spaces/:spaceId/pages/:pageId/blame"],

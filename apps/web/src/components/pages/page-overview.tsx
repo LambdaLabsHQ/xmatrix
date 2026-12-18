@@ -30,10 +30,12 @@ import { commentBody, commentTaker } from "./page-comment";
 import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, BriefingSelectionPopover, OVERVIEW_CARD_CLASS, OVERVIEW_SUGGESTED_ACTIONS_TITLE,
   OverviewBriefings, OverviewSuggestedActionsCard, formatBriefingAsOf, useBriefingStretch,
   useOverviewBriefingStretches, type BriefingSelection } from "./page-overview-briefing";
+import { LiveOverviewArchiveBriefings, LiveOverviewDocumentPanel, OverviewPersonalRestrictedCard,
+  useSpaceLiveOverview } from "./page-overview-live";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, overviewAttentionKey, overviewBriefingDiscussion, overviewChanges,
-  overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough,
-  overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey, type OverviewHandled, type OverviewNeed,
-  type OverviewSystemStatus } from "./page-overview-model";
+  overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge, overviewPhoneSummary,
+  overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey, type OverviewHandled,
+  type OverviewNeed, type OverviewSystemStatus } from "./page-overview-model";
 
 /**
  * The Overview (docs/design/pages-overview.md): what changed in this Space
@@ -68,6 +70,8 @@ export interface PageOverviewProps {
   onDiscuss: (input: { spaceId: string; pageId?: string; pageIds?: readonly string[]; blockId?: string; name: string;
     restricted: boolean; anchor?: PageLinkAnchor; firstMessage?: string; quote?: DiscussionQuote; open?: boolean;
     autoName?: boolean; planned?: (conversationId: string) => void; existing?: ChannelSnapshot }) => Promise<unknown>;
+  /** Navigates internal `channel:` / `page:` links inside the Live Overview document surface. */
+  onOpenInternalLink?: (href: string) => boolean;
 }
 
 const NO_REQUESTS: WaitingRequest[] = [];
@@ -129,6 +133,7 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
   const [now] = useState(() => new Date());
   const [dayWindow, weekWindow] = useMemo(() => overviewWindows(now), [now]);
   const moved = useMemo(() => overviewTreeKey(pages), [pages]);
+  const liveOverviewQuery = useSpaceLiveOverview(spaceId, token, pages.length > 0 && live);
   const dayRead = useBriefingStretch({ spaceId, token, stretch: dayWindow!, moved, enabled: pages.length > 0, live });
   const weekRead = useBriefingStretch({ spaceId, token, stretch: weekWindow!, moved,
     enabled: pages.length > 0 && dayRead.data?.state === "none", live });
@@ -137,10 +142,17 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
     : dayRead.data?.state === "none" && weekRead.data?.state === "written"
       ? { key: "week" as const, briefing: weekRead.data.briefing, behind: weekRead.data.behind }
       : null), [dayRead.data, weekRead.data]);
-  const writing = dayRead.data?.state === "writing" || (dayRead.data?.state === "none" && weekRead.data?.state === "writing");
-  const briefingLoading = dayRead.isLoading || (dayRead.data?.state === "none" && weekRead.isLoading);
+  const summary = useMemo(
+    () => overviewPhoneSummary(
+      liveOverviewQuery.data,
+      active ? { label: BRIEFING_WINDOW_NAME[active.key], briefing: active.briefing, behind: active.behind } : null,
+    ),
+    [active, liveOverviewQuery.data],
+  );
+  const writing = !summary && (dayRead.data?.state === "writing" || (dayRead.data?.state === "none" && weekRead.data?.state === "writing"));
+  const briefingLoading = !summary && (dayRead.isLoading || (dayRead.data?.state === "none" && weekRead.isLoading));
   const signals = useMemo(() => {
-    if (active || !overview || !waitingRequests) return [];
+    if (summary || !overview || !waitingRequests) return [];
     const cards = waitingRequests.flatMap((item) => {
       const card = nornRequestMetadata({ nornRequest: item.card });
       return card ? [{ ...item, card }] : [];
@@ -156,22 +168,20 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
       })),
       changes: overviewChanges(pages, overview, now),
     }, 2);
-  }, [active, channels, compactInFlow, now, overview, pages, waitingRequests]);
+  }, [channels, compactInFlow, now, overview, pages, summary, waitingRequests]);
 
   const toHandle = left ? left.needs + left.problems : 0;
   const forReader = toHandle + (left?.changed ?? 0) > 0;
-  const label = active ? BRIEFING_WINDOW_NAME[active.key]
+  const label = summary ? summary.label
     : (forReader || writing || !left ? OVERVIEW_AWAY_LABEL : "Up to date");
   const mark = toHandle > 0 ? { icon: Clock, tone: "attention" as const }
-    : { icon: !active && left && !forReader && !writing ? Check : Clock, tone: "plain" as const };
-  const briefing = active?.briefing;
-  const topCall = briefing ? (briefing.calls.find((call) => call.urgency === "now") ?? briefing.calls[0] ?? null) : null;
+    : { icon: !summary && left && !forReader && !writing ? Check : Clock, tone: "plain" as const };
   const metaParts = [
-    !briefing && left && left.changed > 0 && `${left.changed} changed`,
+    !summary && left && left.changed > 0 && `${left.changed} changed`,
     left && left.needs > 0 && `${left.needs} need you`,
     left && left.problems > 0 && `${left.problems} ${left.problems === 1 ? "problem" : "problems"}`,
-    briefing ? `${formatBriefingAsOf(briefing.writtenAt)}${active?.behind === "writing" ? " · updating…" : ""}` : null,
-    !briefing && writing && "Writing briefing…",
+    summary ? `${summary.source === "live" ? "Live · " : ""}${formatBriefingAsOf(summary.writtenAt)}${summary.updating ? " · updating…" : ""}` : null,
+    !summary && writing && "Writing briefing…",
   ].filter(Boolean).join(" · ");
   const renderFooter = (text: ReactNode, spacing: "mt-1" | "mt-2" = "mt-2", size = "text-[12.5px]") => (
     <div className={cn(spacing, "flex min-w-0 items-center justify-between gap-2 text-[var(--app-panel-ink-muted,var(--muted-foreground))]", size)}
@@ -203,17 +213,17 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
               onOpen();
             }}
             className="app-page-overview-row app-list-row flex min-w-0 cursor-pointer flex-col justify-center">
-            {briefing ? (
+            {summary ? (
               <>
-                {briefing.lead && (
+                {summary.lead && (
                   <p className={phoneLeadClass}
                     data-testid="phone-overview-lead">
-                    {briefing.lead}
+                    {summary.lead}
                   </p>
                 )}
-                {briefing.items.length > 0 ? (
-                  <ul className={cn(phoneItemListClass, briefing.lead && "mt-2")} data-testid="phone-overview-items">
-                    {briefing.items.slice(0, compactInFlow ? 2 : 3).map((item, index) => (
+                {summary.items.length > 0 ? (
+                  <ul className={cn(phoneItemListClass, summary.lead && "mt-2")} data-testid="phone-overview-items">
+                    {summary.items.slice(0, compactInFlow ? 2 : 3).map((item, index) => (
                       <li key={index} className={phoneItemRowClass}>
                         <span className={cn(phoneAccentBarClass, BRIEFING_TONE[item.tone].ink)}
                           role="img" aria-label={BRIEFING_TONE[item.tone].word} />
@@ -232,9 +242,9 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
                       </li>
                     ))}
                   </ul>
-                ) : briefing.notes.length > 0 ? (
-                  <ul className={cn("flex min-w-0 flex-col gap-1", briefing.lead && "mt-2")} data-testid="phone-overview-items">
-                    {briefing.notes.slice(0, 2).map((note, index) => (
+                ) : summary.notes.length > 0 ? (
+                  <ul className={cn("flex min-w-0 flex-col gap-1", summary.lead && "mt-2")} data-testid="phone-overview-items">
+                    {summary.notes.slice(0, 2).map((note, index) => (
                       <li key={index} className="flex min-w-0 items-baseline gap-1.5 text-[13.5px] leading-snug">
                         {note.label && <b className="shrink-0 font-semibold">{note.label}</b>}
                         <span className="min-w-0 truncate text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{note.text}</span>
@@ -242,10 +252,10 @@ export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingReq
                     ))}
                   </ul>
                 ) : null}
-                {topCall && (
+                {summary.topCallTitle && (
                   <div className="mt-2 flex min-w-0 items-center gap-1.5 text-[13px] leading-snug" data-testid="phone-overview-call">
                     <span className={cn("shrink-0 font-bold", statusInkClass("attention"))}>{OVERVIEW_SUGGESTED_ACTIONS_TITLE}</span>
-                    <span className="min-w-0 flex-1 truncate font-medium">{topCall.title}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{summary.topCallTitle}</span>
                   </div>
                 )}
                 {renderFooter(metaParts)}
@@ -598,13 +608,16 @@ function ProblemRow({ result, onOpen, onReply, onGotIt }: { result: PageResult; 
 
 export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages, harnesses, channels, restricted, onOpenSection,
   onOpenConversation, openConversationId = null, onMarkDone, onSend, conversation, onResolveConversation,
-  systemStatus = null, onDiscuss }: PageOverviewProps) {
+  systemStatus = null, onDiscuss, onOpenInternalLink }: PageOverviewProps) {
   const { user } = useAuth();
   const userId = user?.id ?? "";
   const phone = layout === "phone";
   const queryClient = useQueryClient();
   const overviewQuery = usePageOverview(spaceId, token, pages);
   const requestsQuery = useWaitingRequests(spaceId, token, channels);
+  const liveOverviewQuery = useSpaceLiveOverview(spaceId, token, Boolean(spaceId && token));
+  const liveOverview = liveOverviewQuery.data ?? null;
+  const hybridLiveActive = Boolean(liveOverview?.enabled && liveOverview.channelId);
   // Where the reader stood when the Overview opened. What is new stays new for the whole visit, though
   // turning away from the tab already records it as seen.
   const [stood, setStood] = useState<{ seenAt: string | null } | null>(null);
@@ -753,6 +766,10 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   // A problem answered on this visit stands as its receipt above; it is in motion from the next visit on.
   const moving = lists.moving.filter(({ result }) => !problems.handled.has(resultKey(result)));
   const hasSystemStatus = Boolean(systemStatus && (systemStatus.totalMachines > 0 || systemStatus.workingAgents > 0));
+  const hasPersonalRestricted = Boolean(
+    hybridLiveActive && liveOverview
+    && (liveOverview.personalRestricted.flows.length > 0 || liveOverview.personalRestricted.pages.length > 0),
+  );
   const todo = (
     <div className="min-w-0" data-testid="overview-todo">
       {skeleton && <OverviewTodoSkeleton />}
@@ -869,7 +886,14 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
           </div>
         </section>
       )}
-      {!loading && left === 0 && !briefingState.suggestedActions && !hasSystemStatus && (
+      {hasPersonalRestricted && liveOverview && (
+        <OverviewPersonalRestrictedCard
+          personalRestricted={liveOverview.personalRestricted}
+          onOpenConversation={(conversationId) => open(conversationId)}
+          onOpenSection={onOpenSection}
+        />
+      )}
+      {!loading && left === 0 && !briefingState.suggestedActions && !hasSystemStatus && !hasPersonalRestricted && (
         <div className="mt-3 flex items-start gap-3 rounded-2xl bg-foreground/[0.04] px-5 py-4 text-sm text-muted-foreground"
           data-testid="overview-clear">
           <CircleCheck className="size-6 shrink-0 text-[oklch(0.5_0.12_155)]" aria-hidden="true" />
@@ -958,8 +982,31 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
               reader is working through what waits. */}
           {openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
           <div className="min-w-0 @[760px]:col-start-1">
-            <OverviewBriefings windows={briefingState.windows} opened={briefingState.opened} onToggle={briefingState.toggle}
-              reads={briefingState.reads} title={titleOf} onOpenSection={onOpenSection} scrollerRef={scrollerRef} />
+            {hybridLiveActive && liveOverview ? (
+              <>
+                <LiveOverviewDocumentPanel
+                  spaceId={spaceId}
+                  token={token}
+                  liveOverview={liveOverview}
+                  pages={pages}
+                  onOpenConversation={(conversationId) => open(conversationId)}
+                  onOpenSection={onOpenSection}
+                  onOpenInternalLink={onOpenInternalLink}
+                />
+                <LiveOverviewArchiveBriefings
+                  windows={briefingState.windows}
+                  opened={briefingState.opened}
+                  onToggle={briefingState.toggle}
+                  reads={briefingState.reads}
+                  title={titleOf}
+                  onOpenSection={onOpenSection}
+                  scrollerRef={scrollerRef}
+                />
+              </>
+            ) : (
+              <OverviewBriefings windows={briefingState.windows} opened={briefingState.opened} onToggle={briefingState.toggle}
+                reads={briefingState.reads} title={titleOf} onOpenSection={onOpenSection} scrollerRef={scrollerRef} />
+            )}
           </div>
           {!openConversationId && <div ref={todoSectionRef} className="min-w-0 @[760px]:col-start-2">{todo}</div>}
         </div>
