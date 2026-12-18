@@ -57,6 +57,10 @@ const resolvedVisibilityRoots = new WeakSet<HTMLElement>();
 /** @testonly */
 export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void {
   if (host.parentElement === slot) return;
+  if (!host.isConnected) {
+    slot.appendChild(host);
+    return;
+  }
   const doc = host.ownerDocument;
   const active = doc?.activeElement as ComposerFieldHostElement | null | undefined;
   const activeInHost = Boolean(active && typeof host.contains === "function" && host.contains(active));
@@ -164,6 +168,7 @@ const SAME_HEIGHT_PX = 0.5;
 export interface OpeningRowHeightHint {
   readonly body: string;
   readonly isCompactRow: boolean;
+  readonly isZeroHeightRow?: boolean;
 }
 
 /**
@@ -171,9 +176,9 @@ export interface OpeningRowHeightHint {
  * measured `openingScreenRows` cache entry exists yet. Short 1-line rows keep
  * the full `fallbackCount` so they never pay a second local-expansion pass,
  * while long multi-paragraph rows stop mounting dozens of off-screen rows
- * before Frame 0. If the lower bound ever comes up short of the real viewport,
- * `openingNeedsLocalExpansion` still holds `hidden={true}` and expands locally
- * before first paint.
+ * before Frame 0. Folded 0-px member rows (`isZeroHeightRow`) contribute 0 px
+ * and do not consume the visible-row scan cap so connector-heavy stretches
+ * include enough visible rows on the first pass.
  */
 export function estimateOpeningTailRowCount(
   rows: readonly OpeningRowHeightHint[],
@@ -183,15 +188,19 @@ export function estimateOpeningTailRowCount(
   minRowPx: number,
   spareRows: number,
 ): number {
-  const maxScan = Math.min(rows.length, fallbackCount);
-  if (maxScan <= 6 || viewportHeightPx <= 0) return maxScan;
+  if (rows.length <= 6 || viewportHeightPx <= 0) return Math.min(rows.length, fallbackCount);
   const charsPerLine = viewportWidthPx >= 1280 ? 84 : viewportWidthPx >= 768 ? 72 : 44;
   const targetPx = viewportHeightPx * 1.25;
   let accumulatedPx = 0;
-  let needed = 0;
-  for (let i = rows.length - 1; i >= rows.length - maxScan; i -= 1) {
+  let rawSpan = 0;
+  let visibleCount = 0;
+  for (let i = rows.length - 1; i >= 0 && visibleCount < fallbackCount; i -= 1) {
     const row = rows[i]!;
-    needed += 1;
+    rawSpan += 1;
+    if (row.isZeroHeightRow) {
+      continue;
+    }
+    visibleCount += 1;
     if (row.isCompactRow) {
       accumulatedPx += minRowPx;
     } else {
@@ -216,10 +225,17 @@ export function estimateOpeningTailRowCount(
       const conservativePx = Math.min(320, Math.max(minRowPx, Math.floor(visualLines * 15) + 14));
       accumulatedPx += conservativePx;
     }
-    if (accumulatedPx >= targetPx) break;
+    if (accumulatedPx >= targetPx && visibleCount >= 6) break;
   }
-  if (accumulatedPx < targetPx) return maxScan;
-  return Math.min(maxScan, Math.max(6, needed + spareRows));
+  if (accumulatedPx < targetPx) return rawSpan;
+  let spareRemaining = spareRows;
+  let cursor = rows.length - 1 - rawSpan;
+  while (cursor >= 0 && spareRemaining > 0) {
+    rawSpan += 1;
+    if (!rows[cursor]!.isZeroHeightRow) spareRemaining -= 1;
+    cursor -= 1;
+  }
+  return Math.min(rows.length, Math.max(6, rawSpan));
 }
 /* Settling takes the list a few frames. One whose rows never stop changing
    size takes over as it is after this long: the tail does not scroll, and a
@@ -289,6 +305,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
   const headerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const measureNowRef = useRef<(() => void) | null>(null);
+  const measuredKeyRef = useRef<string | undefined>(undefined);
+  const measureKeyRef = useRef(measureKey);
+  measureKeyRef.current = measureKey;
   const [listAttachTick, setListAttachTick] = useState(0);
 
   useLayoutEffect(() => {
@@ -301,7 +320,11 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
       return () => cancelAnimationFrame(frame);
     }
     const list = holdSettle ? null : scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
-    viewport.style.height = `${scrollRoot.clientHeight}px`;
+    const syncViewportHeight = () => {
+      const nextHeight = `${scrollRoot.clientHeight}px`;
+      if (viewport.style.height !== nextHeight) viewport.style.height = nextHeight;
+    };
+    syncViewportHeight();
 
     // Both scrollports clamp at their own edges. A question near the top or
     // bottom stays as close to the center as the document allows.
@@ -335,12 +358,17 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
       }
       // Only a visible row can delay this screen. A zero-height edit card
       // and an inline label can both reflow the rest of their containing row.
-      const view = viewport.getBoundingClientRect();
-      const headerPending = headerRef.current && (tops[0] ?? view.bottom) >= view.top
-        && Boolean(headerRef.current.querySelector("[data-flow-layout-pending]"));
-      const layoutPending = Boolean(headerPending) || rows.some((row, index) =>
-        tops[index]! < view.bottom && tops[index + 1]! > view.top
-        && (row.hasAttribute("data-flow-layout-pending") || Boolean(row.querySelector("[data-flow-layout-pending]"))));
+      // Fast-path the common case where no subtree inside header/content is pending.
+      const headerHasPending = Boolean(headerRef.current?.querySelector("[data-flow-layout-pending]"));
+      const contentHasPending = Boolean(content.querySelector("[data-flow-layout-pending]"));
+      let layoutPending = false;
+      if (headerHasPending || contentHasPending) {
+        const view = viewport.getBoundingClientRect();
+        const headerPending = headerHasPending && (tops[0] ?? view.bottom) >= view.top;
+        layoutPending = Boolean(headerPending) || (contentHasPending && rows.some((row, index) =>
+          tops[index]! < view.bottom && tops[index + 1]! > view.top
+          && (row.hasAttribute("data-flow-layout-pending") || Boolean(row.querySelector("[data-flow-layout-pending]")))));
+      }
       return {
         layoutPending,
         rowHeights,
@@ -350,22 +378,24 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
       };
     };
     let measured = measure();
+    measuredKeyRef.current = measureKeyRef.current;
     onMeasured(measured);
     /** Says so when a row here is no longer the height the list was told. */
     const measureAgain = (): boolean => {
       const current = measure();
+      measuredKeyRef.current = measureKeyRef.current;
       if (sameOpeningMeasure(measured, current)) return false;
       measured = current;
       onMeasured(current);
       return true;
     };
     measureNowRef.current = () => {
-      viewport.style.height = `${scrollRoot.clientHeight}px`;
+      syncViewportHeight();
       measureAgain();
     };
     if (holdSettle || !list) {
       const holdSizes = new ResizeObserver(() => {
-        viewport.style.height = `${scrollRoot.clientHeight}px`;
+        syncViewportHeight();
         measureAgain();
       });
       for (const element of [content, footerNode, scrollRoot]) {
@@ -577,7 +607,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
     });
     // The composer and the bars around the timeline settle after it mounts.
     const resize = new ResizeObserver(() => {
-      viewport.style.height = `${scrollRoot.clientHeight}px`;
+      syncViewportHeight();
       centerPreview();
     });
     resize.observe(scrollRoot);
@@ -605,6 +635,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
   }, [deferCapGesture, edit, focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
 
   useLayoutEffect(() => {
+    if (measuredKeyRef.current === measureKey) return;
     measureNowRef.current?.();
   }, [measureKey]);
 
@@ -618,7 +649,11 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
         hidden && "invisible pointer-events-none",
       )}
     >
-      <div ref={viewportRef} className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden bg-background", focusIndex === null && "justify-end")}>
+      <div
+        ref={viewportRef}
+        style={scrollRoot.clientHeight > 0 ? { height: `${scrollRoot.clientHeight}px` } : undefined}
+        className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden bg-background", focusIndex === null && "justify-end")}
+      >
         <div ref={contentRef} className={cn("shrink-0", includesHeader && "min-h-full")}>
           {includesHeader && <div ref={headerRef}>{header}</div>}
           {children}
