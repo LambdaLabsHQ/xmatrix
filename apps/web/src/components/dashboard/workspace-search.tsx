@@ -11,7 +11,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import type { RealtimeCollection } from "./realtime-collection";
-import { ArrowRight, AtSign, Clock, FileText, Hash, MessageSquare, Plus, X } from "lucide-react";
+import { ArrowRight, AtSign, Clock, FileText, Hash, MessageSquare, X } from "lucide-react";
 import type {
   MessageSearchHit,
   ObservabilityEvent,
@@ -194,8 +194,8 @@ function ActiveFilterChip({
       data-search-filter-chip={kind}
       data-selected={selected ? "true" : undefined}
       className={cn(
-        "inline-flex min-w-0 items-center overflow-hidden rounded-md bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] text-xs font-semibold text-[oklch(0.32_0.06_58)] transition-colors",
-        kind === "in" ? "max-w-[14rem] md:max-w-[20rem]" : "max-w-[12rem] md:max-w-[16rem]",
+        "app-search-chip inline-flex min-w-0 shrink items-center overflow-hidden rounded-md bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] text-xs font-semibold text-[oklch(0.32_0.06_58)] transition-colors",
+        kind === "in" ? "max-w-[11rem] sm:max-w-[13rem] md:max-w-[15rem]" : "max-w-[9.5rem] sm:max-w-[11rem] md:max-w-[12rem]",
         selected && "ring-1 ring-[oklch(0.32_0.06_58/0.45)]",
       )}
     >
@@ -599,42 +599,15 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
         : undefined
     : undefined;
 
-  const quickChannel = !filters.channel ? (initialFilters.channel ?? currentChannel ?? null) : null;
   const addChipClass = (picking: boolean) => cn(
-    "inline-flex min-w-0 max-w-[14rem] items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors md:max-w-[18rem]",
+    "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
     picking
       ? "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_22%,transparent)] font-semibold text-[oklch(0.32_0.06_58)]"
       : "bg-[oklch(0.42_0.012_238/0.06)] font-medium text-muted-foreground hover:bg-[oklch(0.42_0.012_238/0.11)] hover:text-foreground",
   );
-  const scopeBar = (
-    <div role="group" aria-label="Search filters" className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {activeChips.map((chip, chipIndex) => (
-        <ActiveFilterChip
-          key={chip.kind}
-          kind={chip.kind}
-          label={chip.label}
-          title={chip.title}
-          selected={chipIndex === selectedChipIndex}
-          onEdit={() => toggleFilterPicker(chip.kind)}
-          onRemove={() => removeFilter(chip.kind)}
-        />
-      ))}
-      {quickChannel && (
-        <button
-          type="button"
-          title={`Search in #${quickChannel.label}`}
-          aria-label={`Add in #${quickChannel.label}`}
-          onClick={() => {
-            setFilters((current) => ({ ...current, channel: quickChannel }));
-            if (pending?.kind === "in") setText(stripPendingFilter(text, pending.start));
-            focusInputAtEnd();
-          }}
-          className={addChipClass(false)}
-        >
-          <Plus className="size-3 shrink-0 opacity-70" />
-          <span className="truncate">#{quickChannel.label}</span>
-        </button>
-      )}
+  const hasAddButtons = !filters.channel || !filters.from;
+  const renderAddButtons = () => (
+    <>
       {!filters.channel && (
         <button
           type="button"
@@ -659,8 +632,33 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
           <span>From</span>
         </button>
       )}
-    </div>
+    </>
   );
+  const inlineChips = activeChips.length > 0 ? (
+    <>
+      {activeChips.map((chip, chipIndex) => (
+        <ActiveFilterChip
+          key={chip.kind}
+          kind={chip.kind}
+          label={chip.label}
+          title={chip.title}
+          selected={chipIndex === selectedChipIndex}
+          onEdit={() => toggleFilterPicker(chip.kind)}
+          onRemove={() => removeFilter(chip.kind)}
+        />
+      ))}
+    </>
+  ) : null;
+  const fieldTrailing = hasAddButtons ? (
+    <div role="group" aria-label="Add search filter" className="hidden shrink-0 items-center gap-1.5 md:flex">
+      {renderAddButtons()}
+    </div>
+  ) : null;
+  const mobileScopeBar = hasAddButtons ? (
+    <div role="group" aria-label="Add search filter" className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {renderAddButtons()}
+    </div>
+  ) : null;
 
   let index = -1;
   return (
@@ -669,14 +667,16 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       title="Search workspace"
       query={text}
       inputRef={inputRef}
-      placeholder={filters.channel ? `Search #${filters.channel.label}` : scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
+      placeholder={scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
       emptyLabel={pending
         ? pending.kind === "in" ? "No conversation by that name" : "Nobody by that name"
         : runnable ? status ?? "No results"
           : "Search messages, pages, conversations and people. Type in: or from: to narrow it."}
       activeIndex={activeIndex}
       resultCount={rows.length}
-      scopeBar={scopeBar}
+      chips={inlineChips}
+      fieldTrailing={fieldTrailing}
+      scopeBar={mobileScopeBar}
       onInputKeyDown={handleScopeKeyDown}
       onInputMouseDown={() => setSelectedChipIndex(null)}
       onEscape={handleEscape}
