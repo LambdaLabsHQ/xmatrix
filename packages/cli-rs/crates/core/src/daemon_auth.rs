@@ -51,7 +51,7 @@ struct ErrorResponse {
 }
 
 pub(crate) fn broker_state_path() -> PathBuf {
-    config::profile_state_dir().join("daemon-auth-broker.json")
+    config::config_dir().join("daemon-auth-broker.json")
 }
 
 pub async fn reload_saved_session_in_local_daemon() -> Result<DaemonSessionReloadOutcome> {
@@ -124,7 +124,7 @@ async fn send_broker_control_request(
     let request = format!(
         "POST {path} HTTP/1.1\r\nhost: {address}\r\n{SESSION_RELOAD_CAPABILITY_HEADER}: {capability}\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
     );
-    let Some(response) = crate::daemon_host::send_loopback_http(
+    let Some(response) = crate::daemon_control::send_loopback_http(
         address,
         request.as_bytes(),
         b"",
@@ -136,7 +136,7 @@ async fn send_broker_control_request(
         return Ok(None);
     };
     let response = String::from_utf8_lossy(&response);
-    let status = crate::daemon_host::http_response_status(&response)
+    let status = crate::daemon_control::http_response_status(&response)
         .ok_or_else(|| CliError::Auth("Malformed local daemon control response".into()))?;
     let body = response
         .split_once("\r\n\r\n")
@@ -185,7 +185,7 @@ async fn reload_saved_session_from_broker_state(
 }
 
 pub(crate) fn normalize_loopback_broker_url(value: &str) -> Option<String> {
-    crate::daemon_host::normalize_loopback_control_url(value)
+    crate::daemon_control::normalize_loopback_control_url(value)
 }
 
 #[cfg(test)]

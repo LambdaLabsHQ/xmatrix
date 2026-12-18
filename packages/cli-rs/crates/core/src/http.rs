@@ -394,7 +394,7 @@ async fn request_daemon_json_over_socket(
     if crate::config::agent_cli_hub().is_some() {
         return Ok(None);
     }
-    let record = match crate::daemon_record::read_record_for_active_profile() {
+    let record = match crate::daemon_record::read_record() {
         Ok(record) => match record {
             Some(record) => record,
             None => return Ok(None),

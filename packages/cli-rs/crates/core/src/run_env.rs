@@ -114,12 +114,12 @@ pub async fn fetch(url: &str, capability: &str) -> Option<BTreeMap<String, Strin
     {
         return None;
     }
-    let url = crate::daemon_host::normalize_loopback_control_url(url)?;
+    let url = crate::daemon_control::normalize_loopback_control_url(url)?;
     let address = url.strip_prefix("http://")?;
     let request = format!(
         "GET {RUN_ENV_PATH} HTTP/1.1\r\nhost: {address}\r\n{RUN_ENV_CAPABILITY_HEADER}: {capability}\r\nconnection: close\r\n\r\n"
     );
-    let response = crate::daemon_host::send_loopback_http(
+    let response = crate::daemon_control::send_loopback_http(
         address,
         request.as_bytes(),
         b"",
@@ -128,7 +128,7 @@ pub async fn fetch(url: &str, capability: &str) -> Option<BTreeMap<String, Strin
     )
     .await?;
     let response = String::from_utf8_lossy(&response);
-    let status = crate::daemon_host::http_response_status(&response)?;
+    let status = crate::daemon_control::http_response_status(&response)?;
     if status != 200 {
         return None;
     }

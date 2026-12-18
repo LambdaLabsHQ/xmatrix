@@ -1,6 +1,6 @@
 //! `xmatrix session` — how the Desktop App hands a Hub session to the CLI's
 //! credential store and reads back the resolved local context, so session
-//! files, their migration, and profile roots have exactly one implementation.
+//! files and their migration have exactly one implementation.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,7 +10,6 @@ use xmatrix_cli_core::config::{
 };
 use xmatrix_cli_core::daemon_auth::{self, DaemonSessionReloadOutcome};
 use xmatrix_cli_core::error::{self, CliError};
-use xmatrix_cli_core::profile::{ProfileContext, ProfileStateKind};
 use xmatrix_cli_core::protocol::AuthUser;
 
 /// The Hub's CLI session exchange response, as the App receives it.
@@ -47,14 +46,14 @@ pub(crate) fn parse_session_import(payload: &str) -> error::Result<SessionImport
     Ok(import)
 }
 
-/// A profile is bound to one Hub; credentials for another Hub are refused
-/// rather than stored under the wrong root.
+/// Credentials for another Hub are refused rather than stored against the
+/// wrong target origin.
 pub(crate) fn ensure_hub_matches(payload_hub: &str, admitted_hub: &str) -> error::Result<()> {
     let payload = normalized_hub_origin(payload_hub);
     let admitted = normalized_hub_origin(admitted_hub);
     if payload != admitted {
         return Err(CliError::Auth(format!(
-            "This profile is bound to {admitted}; refusing credentials for {payload}"
+            "This session targets {admitted}; refusing credentials for {payload}"
         )));
     }
     Ok(())
@@ -85,50 +84,27 @@ pub(crate) fn session_summary(session: &CliSession, with_token: bool) -> Value {
     summary
 }
 
-pub(crate) fn profile_summary(context: &ProfileContext) -> Value {
-    json!({
-        "id": context.id.as_str(),
-        "name": context.name,
-        "hubUrl": context.hub_origin,
-        "stateRoot": context.state_root.as_path(),
-        "revision": context.registry_revision,
-        "stateKind": match context.state_kind {
-            ProfileStateKind::LegacyRoot => "legacy-root",
-            ProfileStateKind::Isolated => "isolated",
-        },
-    })
-}
-
 #[derive(Debug, Eq, PartialEq)]
 struct SessionConnectOutcome {
     daemon: &'static str,
     active_runs: Option<usize>,
 }
 
-async fn restart_active_profile_if_current(saved: &CliSession) -> error::Result<&'static str> {
-    use xmatrix_cli_core::daemon_host::{
-        DaemonHostQueryOutcome, ProfileControlAction, daemon_profile_control,
-    };
-    use xmatrix_cli_core::profile::InstallationRoot;
-    // Only the selected profile starts over, never the shared host.
+async fn restart_local_daemon_if_current(saved: &CliSession) -> error::Result<&'static str> {
+    use xmatrix_cli_core::daemon_control::{DaemonControlOutcome, request_daemon_restart};
     // A later sign-in supersedes this request.
-    if let Some(profile) = config::active_profile_context()
-        && profile.hub_origin == normalized_hub_origin(&saved.hub_url)
+    if normalized_hub_origin(&config::active_hub_url().await)
+        == normalized_hub_origin(&saved.hub_url)
         && load_session_for_hub(&saved.hub_url)
             .await
             .is_some_and(|held| held.token == saved.token && held.user.id == saved.user.id)
     {
-        let outcome = daemon_profile_control(
-            &InstallationRoot::discover(),
-            ProfileControlAction::Restart,
-            &profile.id,
-        )
-        .await?;
-        if matches!(outcome, DaemonHostQueryOutcome::Available(_)) {
+        let outcome = request_daemon_restart(&config::config_dir()).await?;
+        if matches!(outcome, DaemonControlOutcome::Available(_)) {
             return Ok("restarting");
         }
     }
-    // Either no DaemonHost is reachable or a newer sign-in superseded this one.
+    // Either no daemon control server is reachable or a newer sign-in superseded this one.
     Ok("unavailable")
 }
 
@@ -162,13 +138,13 @@ async fn connect_imported_session(
             active_runs: None,
         }),
         Err(CliError::DaemonOwnerChanged) if setup_machine => Ok(SessionConnectOutcome {
-            daemon: restart_active_profile_if_current(saved).await?,
+            daemon: restart_local_daemon_if_current(saved).await?,
             active_runs: None,
         }),
         Err(CliError::DaemonOwnerBusy { active_runs }) => {
             if setup_machine && force_replace_owner {
                 Ok(SessionConnectOutcome {
-                    daemon: restart_active_profile_if_current(saved).await?,
+                    daemon: restart_local_daemon_if_current(saved).await?,
                     active_runs: None,
                 })
             } else {
@@ -271,15 +247,6 @@ pub(crate) async fn cmd_session(hub_url: &str, command: SessionCommand) -> error
                 println!("{report}");
             } else {
                 println!("Hub: {}", report["hubUrl"].as_str().unwrap_or_default());
-                match report["profile"].as_object() {
-                    Some(profile) => println!(
-                        "Profile: {} ({}) revision {}",
-                        profile["name"].as_str().unwrap_or_default(),
-                        profile["id"].as_str().unwrap_or_default(),
-                        profile["revision"]
-                    ),
-                    None => println!("Profile: (installation default)"),
-                }
                 match report["session"].as_object() {
                     Some(session) => println!(
                         "Session: {} (expires {})",
@@ -311,7 +278,6 @@ pub(crate) async fn session_show_report(hub_url: &str, with_token: bool) -> Valu
     };
     json!({
         "hubUrl": normalized_hub_origin(hub_url),
-        "profile": config::process_profile_context().map(profile_summary),
         "session": session
             .as_ref()
             .map(|session| session_summary(session, with_token)),
@@ -366,7 +332,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("bound to https://xmatrix-hub.xmatrix.sh"),
+            error.contains("targets https://xmatrix-hub.xmatrix.sh"),
             "{error}"
         );
         assert!(error.contains("https://other.example"), "{error}");
@@ -444,10 +410,17 @@ mod tests {
         });
     }
 
-    fn with_desktop_profile(test: impl std::future::Future<Output = ()>) {
+    fn with_desktop_config(
+        hub_env: Option<&str>,
+        test: impl std::future::Future<Output = ()>,
+    ) {
         use xmatrix_test_support::{EnvGuard, TempDir};
         let dir = TempDir::new("desktop-import");
-        let _config = EnvGuard::new().set("XMATRIX_CONFIG_DIR", dir.path());
+        let guard = EnvGuard::new().set("XMATRIX_CONFIG_DIR", dir.path());
+        let _guard = match hub_env {
+            Some(hub) => guard.set("XMATRIX_HUB_URL", hub),
+            None => guard,
+        };
         let _ = rustls::crypto::ring::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -459,7 +432,7 @@ mod tests {
     #[test]
     fn desktop_setup_names_the_new_owners_machine_before_daemon_enrollment() {
         use xmatrix_test_support::http;
-        with_desktop_profile(async {
+        with_desktop_config(None, async {
             let identity = config::machine_identity_for_owner("new-owner")
                 .await
                 .unwrap();
@@ -532,148 +505,131 @@ mod tests {
     }
 
     #[test]
-    fn desktop_switch_reconnects_only_the_idle_selected_profile() {
+    fn desktop_switch_reconnects_only_the_idle_daemon() {
         use crate::{
-            DaemonAgentAuthContext, DaemonHostControlServer, DaemonSessionValue,
-            MachineDaemonConnectionClient, ProfileManager, spawn_daemon_auth_broker,
+            DaemonAgentAuthContext, DaemonControlServer, DaemonSessionValue, DaemonStateTracker,
+            MachineDaemonConnectionClient, spawn_daemon_auth_broker,
         };
         use std::sync::Arc;
-        use xmatrix_cli_core::daemon_host::ProfileControlAction;
-        use xmatrix_cli_core::profile::{InstallationRoot, ProfileStore};
         use xmatrix_test_support::http;
-        with_desktop_profile(async {
-            let root = InstallationRoot::discover();
-            let store = ProfileStore::new(root.clone());
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let hub = format!("http://{}", listener.local_addr().unwrap());
-            let registry = store.load_or_bootstrap().unwrap();
-            let registry = store
-                .create(registry.revision, "second", &hub, true)
-                .unwrap();
-            let profile = store
-                .context_for_selector(&registry, "second", false)
-                .unwrap();
-            store.prepare_context_state_root(&profile).unwrap();
-            let manager = ProfileManager::load(root).unwrap();
-            let (_host, mut commands) = DaemonHostControlServer::spawn(manager.clone())
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hub = format!("http://{}", listener.local_addr().unwrap());
+        with_desktop_config(Some(&hub), async {
+            let root = config::config_dir();
+            let tracker = DaemonStateTracker::new(root, hub.clone());
+            let (_control, mut commands) =
+                DaemonControlServer::spawn(tracker.clone()).await.unwrap();
+            let user = parse_session_import(&payload()).unwrap().user;
+            let saved = save_session(
+                "fixture".into(),
+                None,
+                user,
+                hub.clone(),
+                String::new(),
+                None,
+            )
+            .await
+            .unwrap();
+            let mut old = saved.clone();
+            old.user.id = "old-owner".into();
+            let machine = config::machine_identity_for_owner(&saved.user.id)
                 .await
                 .unwrap();
-            config::scope_profile_context(profile.clone(), async {
-                let user = parse_session_import(&payload()).unwrap().user;
-                let saved = save_session(
-                    "fixture".into(),
-                    None,
-                    user,
-                    hub.clone(),
-                    String::new(),
-                    None,
-                )
+            let session = Arc::new(tokio::sync::RwLock::new(DaemonSessionValue {
+                session: old,
+                source: None,
+                generation: 0,
+                saved_session_reload_gate: Default::default(),
+            }));
+            let relay = Arc::new(MachineDaemonConnectionClient::new(
+                "ws://localhost".into(),
+                "fixture".into(),
+                "daemon".into(),
+                "old-machine".into(),
+                "host".into(),
+                None,
+                vec![],
+            ));
+            let broker = spawn_daemon_auth_broker(hub.clone(), Some(session.clone()), relay)
                 .await
+                .unwrap()
                 .unwrap();
-                let mut old = saved.clone();
-                old.user.id = "old-owner".into();
-                let machine = config::machine_identity_for_owner(&saved.user.id)
-                    .await
-                    .unwrap();
-                let session = Arc::new(tokio::sync::RwLock::new(DaemonSessionValue {
-                    session: old,
-                    source: None,
-                    generation: 0,
-                    saved_session_reload_gate: Default::default(),
-                }));
-                let relay = Arc::new(MachineDaemonConnectionClient::new(
-                    "ws://localhost".into(),
-                    "fixture".into(),
-                    "daemon".into(),
-                    "old-machine".into(),
-                    "host".into(),
-                    None,
-                    vec![],
-                ));
-                let broker = spawn_daemon_auth_broker(hub.clone(), Some(session.clone()), relay)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let grant = broker.issue_grant(
-                    DaemonAgentAuthContext {
-                        agent_id: "agent".into(),
-                        agent_name: "codex".into(),
-                        space_id: "space".into(),
-                        channel_id: "channel".into(),
-                        run_id: "run".into(),
-                        execution_key: "key".into(),
-                    },
-                    "fixture".into(),
-                );
-                listener.set_nonblocking(true).unwrap();
-                let server = std::thread::spawn(move || {
-                    for _ in 0..3 {
-                        let mut socket = http::accept_before(
-                            &listener,
-                            std::time::Duration::from_secs(8),
-                            "expected name check",
-                        );
-                        assert!(http::read_request(&mut socket).0.starts_with("GET "));
-                        http::write_response(
-                            &mut socket,
-                            "200 OK",
-                            "application/json",
-                            &serde_json::to_vec(
-                                &json!({"machineId": machine.machine_id, "name": "Office"}),
-                            )
-                            .unwrap(),
-                        );
-                    }
-                });
-                // Existing grants protect an active profile and report exact owner state.
-                let owner = daemon_auth::local_daemon_session_owner()
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(owner.user_id, "old-owner");
-                assert_eq!(owner.active_runs, 1);
-                assert_eq!(
-                    connect_imported_session(&saved, true, false).await.unwrap(),
-                    SessionConnectOutcome {
-                        daemon: "owner-busy",
-                        active_runs: Some(1),
-                    }
-                );
-                drop(grant);
-                assert_eq!(
-                    connect_imported_session(&saved, false, false)
-                        .await
-                        .unwrap()
-                        .daemon,
-                    "unavailable"
-                );
-                assert!(commands.try_recv().is_err());
-                let receive = async {
-                    let command = commands.recv().await.unwrap();
-                    assert_eq!(command.action, ProfileControlAction::Restart);
-                    assert_eq!(command.profile_id, profile.id);
-                    command
-                        .response
-                        .send(manager.profile_control_response(&command.profile_id))
-                        .unwrap();
-                };
-                tokio::time::timeout(std::time::Duration::from_secs(7), async {
-                    let (result, ()) =
-                        tokio::join!(connect_imported_session(&saved, true, false), receive);
-                    assert_eq!(
-                        result.unwrap(),
-                        SessionConnectOutcome {
-                            daemon: "restarting",
-                            active_runs: None,
-                        }
+            let grant = broker.issue_grant(
+                DaemonAgentAuthContext {
+                    agent_id: "agent".into(),
+                    agent_name: "codex".into(),
+                    space_id: "space".into(),
+                    channel_id: "channel".into(),
+                    run_id: "run".into(),
+                    execution_key: "key".into(),
+                },
+                "fixture".into(),
+            );
+            listener.set_nonblocking(true).unwrap();
+            let server = std::thread::spawn(move || {
+                for _ in 0..3 {
+                    let mut socket = http::accept_before(
+                        &listener,
+                        std::time::Duration::from_secs(8),
+                        "expected name check",
                     );
-                })
+                    assert!(http::read_request(&mut socket).0.starts_with("GET "));
+                    http::write_response(
+                        &mut socket,
+                        "200 OK",
+                        "application/json",
+                        &serde_json::to_vec(
+                            &json!({"machineId": machine.machine_id, "name": "Office"}),
+                        )
+                        .unwrap(),
+                    );
+                }
+            });
+            // Existing grants protect an active daemon and report exact owner state.
+            let owner = daemon_auth::local_daemon_session_owner()
                 .await
+                .unwrap()
                 .unwrap();
-                assert_eq!(session.read().await.session.user.id, "old-owner");
-                server.join().unwrap();
+            assert_eq!(owner.user_id, "old-owner");
+            assert_eq!(owner.active_runs, 1);
+            assert_eq!(
+                connect_imported_session(&saved, true, false).await.unwrap(),
+                SessionConnectOutcome {
+                    daemon: "owner-busy",
+                    active_runs: Some(1),
+                }
+            );
+            drop(grant);
+            assert_eq!(
+                connect_imported_session(&saved, false, false)
+                    .await
+                    .unwrap()
+                    .daemon,
+                "unavailable"
+            );
+            assert!(commands.try_recv().is_err());
+            let receive = async {
+                let command = commands.recv().await.unwrap();
+                command
+                    .response
+                    .send(tracker.control_response())
+                    .unwrap();
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(7), async {
+                let (result, ()) =
+                    tokio::join!(connect_imported_session(&saved, true, false), receive);
+                assert_eq!(
+                    result.unwrap(),
+                    SessionConnectOutcome {
+                        daemon: "restarting",
+                        active_runs: None,
+                    }
+                );
             })
-            .await;
+            .await
+            .unwrap();
+            assert_eq!(session.read().await.session.user.id, "old-owner");
+            server.join().unwrap();
         });
     }
 

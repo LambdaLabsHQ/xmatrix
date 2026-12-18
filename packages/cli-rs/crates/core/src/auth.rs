@@ -568,7 +568,7 @@ impl Drop for SessionRefreshLock {
 }
 
 async fn acquire_session_refresh_lock() -> Result<SessionRefreshLock> {
-    let dir = crate::config::profile_state_dir();
+    let dir = crate::config::config_dir();
     tokio::fs::create_dir_all(&dir).await?;
     let path = dir.join("session-refresh.lock");
     let deadline = tokio::time::Instant::now() + SESSION_REFRESH_LOCK_TIMEOUT;

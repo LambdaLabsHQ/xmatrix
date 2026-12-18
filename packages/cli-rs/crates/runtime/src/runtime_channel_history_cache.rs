@@ -88,7 +88,7 @@ struct HubContentAuthority {
 }
 
 fn history_cache_dir() -> error::Result<PathBuf> {
-    Ok(history_cache_dir_at(&config::profile_state_dir()))
+    Ok(history_cache_dir_at(&config::config_dir()))
 }
 
 /// Channel ids are UUIDs; anything else must not become a filename.

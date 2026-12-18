@@ -198,8 +198,6 @@ async fn daemon_stop_without_a_registry_row_is_idempotently_complete() {
 
 #[tokio::test]
 async fn daemon_stop_checks_supplied_execution_before_touching_the_process() {
-    use xmatrix_cli_core::profile::{InstallationRoot, ProfileStore};
-
     for (registered_execution, requested_execution, should_stop) in [
         (Some("execution:new"), Some("execution:old"), false),
         (None, Some("execution:old"), false),
@@ -207,9 +205,6 @@ async fn daemon_stop_checks_supplied_execution_before_touching_the_process() {
         (Some("execution:new"), None, true),
     ] {
         let root = TempDir::new("xmatrix-stop-fence");
-        let store = ProfileStore::new(InstallationRoot::new(root.to_path_buf()));
-        let profiles = store.load_or_bootstrap().unwrap();
-        let context = store.context_for_default(&profiles).unwrap();
         #[cfg(unix)]
         let mut command = std::process::Command::new("sleep");
         #[cfg(unix)]
@@ -233,8 +228,8 @@ async fn daemon_stop_checks_supplied_execution_before_touching_the_process() {
                 ..test_empty_daemon_run_child()
             },
         )])));
-        let outcome = super::config::scope_profile_context(
-            context,
+        let outcome = super::config::scope_config_dir_for_test(
+            root.to_path_buf(),
             super::stop_daemon_child(
                 &registry,
                 Some("run:reused"),
@@ -2428,23 +2423,15 @@ async fn the_offline_deadline_runs_only_while_the_control_connection_is_down() {
 }
 
 // A restart used to wait forever inside the initial registration retry loop.
-// Exercise the real profile and its status endpoint while the name check stalls.
+// Exercise the real daemon control status endpoint while the name check stalls.
 #[tokio::test]
 async fn a_stalled_first_enrollment_can_be_diagnosed_and_stopped() {
-    use xmatrix_cli_core::profile::{InstallationRoot, ProfileStore};
     let _ = rustls::crypto::ring::default_provider().install_default();
     let root = TempDir::new("daemon-first-enrollment");
-    let installation = InstallationRoot::new(root.to_path_buf());
-    let profiles = ProfileStore::new(installation.clone());
     let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", hub.local_addr().unwrap());
-    let registry = profiles.load_or_bootstrap().unwrap();
-    let registry = profiles.create(registry.revision, "offline", &url, true).unwrap();
-    let profile = profiles.context_for_selector(&registry, "offline", false).unwrap();
-    profiles.prepare_context_state_root(&profile).unwrap();
-    let manager = ProfileManager::load(installation.clone()).unwrap();
-    let (_server, _commands) = DaemonHostControlServer::spawn(manager.clone()).await.unwrap();
-    manager.set_runtime_state(&registry.default_profile_id, ProfileRuntimeLifecycleState::Ready, None).unwrap();
+    let tracker = DaemonStateTracker::new(root.to_path_buf(), url.clone());
+    let (_server, _commands) = DaemonControlServer::spawn(tracker.clone()).await.unwrap();
     let (stop, mut shutdown) = tokio::sync::watch::channel(false);
     let mut session = daemon_test_session("fixture");
     session.hub_url = url.clone();
@@ -2452,17 +2439,19 @@ async fn a_stalled_first_enrollment_can_be_diagnosed_and_stopped() {
         session, source: None, generation: 0,
         saved_session_reload_gate: Arc::new(AsyncMutex::new(())),
     }));
-    let runtime = config::scope_profile_context(profile.clone(), run_daemon_connection(
-        &url, None, None, None, &manager, false, &mut shutdown, Some(state),
-    ));
+    let runtime = config::scope_config_dir_for_test(
+        root.to_path_buf(),
+        run_daemon_connection(&url, None, None, None, &tracker, &mut shutdown, Some(state)),
+    );
     tokio::pin!(runtime);
     let check = async {
         let (mut stream, _) = hub.accept().await.unwrap();
         let request = read_daemon_local_http_request(&mut stream).await.unwrap();
         assert!(request.path.ends_with("/name"));
-        let advice = xmatrix_cli_account::pending_connection_advice(&installation, &profile)
-            .await.expect("a ready sibling must not hide an offline profile");
-        assert!(advice.contains("daemon profile-status") && advice.contains("daemon restart-profile"));
+        let advice = xmatrix_cli_account::pending_connection_advice(root.path(), &url)
+            .await
+            .expect("a stalled enrollment should report actionable advice");
+        assert!(advice.contains("daemon status") && advice.contains("daemon restart"));
         stop.send(true).unwrap();
         stream
     };
@@ -2472,7 +2461,7 @@ async fn a_stalled_first_enrollment_can_be_diagnosed_and_stopped() {
     };
     let exit = tokio::time::timeout(Duration::from_secs(2), runtime)
         .await.expect("restart interrupts enrollment").unwrap();
-    assert_eq!(exit, ProfileRuntimeExit::LocalShutdown);
+    assert_eq!(exit, DaemonRuntimeExit::LocalShutdown);
 }
 
 #[tokio::test(start_paused = true)]

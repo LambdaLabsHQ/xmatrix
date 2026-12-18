@@ -138,7 +138,7 @@ impl DaemonCommandLeaseHeartbeat {
         let task_hub_url = hub_url.to_string();
         let task_request_id = request_id.to_string();
         let task_relay_lease = relay_lease.clone();
-        config::spawn_profile_task(async move {
+        config::spawn_daemon_task(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(
                 DAEMON_COMMAND_LEASE_RENEW_INTERVAL_SECS,
             ));

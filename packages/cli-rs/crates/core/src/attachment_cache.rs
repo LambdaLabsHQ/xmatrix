@@ -7,7 +7,7 @@ use crate::protocol::ChannelAttachment;
 /// Durable machine-local attachment bodies, keyed by identity or URL path so
 /// signed-token rotation and later views reuse bytes instead of re-downloading.
 pub fn attachment_cache_dir() -> PathBuf {
-    attachment_cache_dir_at(&crate::config::profile_state_dir())
+    attachment_cache_dir_at(&crate::config::config_dir())
 }
 
 /// The same directory under an explicitly supplied profile state root, for
