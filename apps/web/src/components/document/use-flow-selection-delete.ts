@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { clearSelectionWithin } from "@/lib/clear-selection-within";
 import {
   lookupLiveBlockEditorView,
@@ -27,12 +27,45 @@ const CROSS_SELECT_HIGHLIGHT_NAME = "flow-cross-select";
 interface CrossBlockEndpoint {
   readonly blockId: string;
   readonly rowIndex: number;
+  readonly body: string;
   readonly offset: number;
 }
 
 interface CrossBlockSelectionState {
   readonly anchor: CrossBlockEndpoint;
   readonly focus: CrossBlockEndpoint;
+}
+
+interface FlowGesture {
+  readonly rows: readonly TimelineItem[];
+  readonly dragAnchor: CrossBlockEndpoint | null;
+  readonly activeCross: CrossBlockSelectionState | null;
+}
+
+// The timeline shares unchanged rows by identity. A prepend can shift both
+// endpoints together, but never extend a selection over a new or changed row.
+function restoreGesture(
+  previous: FlowGesture | null,
+  rows: readonly TimelineItem[],
+  indices: ReadonlyMap<string, number>,
+) {
+  const anchor = previous?.activeCross?.anchor ?? previous?.dragAnchor;
+  if (!previous || !anchor) return null;
+  const index = indices.get(anchor.blockId);
+  if (index === undefined) return null;
+  const shift = index - anchor.rowIndex;
+  const focus = previous.activeCross?.focus ?? anchor;
+  const last = Math.max(anchor.rowIndex, focus.rowIndex);
+  for (let i = Math.min(anchor.rowIndex, focus.rowIndex); i <= last; i += 1) {
+    if (rows[i + shift] !== previous.rows[i]) return null;
+  }
+  const nextAnchor = { ...anchor, rowIndex: index };
+  return {
+    dragAnchor: previous.dragAnchor ? nextAnchor : null,
+    activeCross: previous.activeCross
+      ? { anchor: nextAnchor, focus: { ...focus, rowIndex: focus.rowIndex + shift } }
+      : null,
+  };
 }
 
 function isExcludedNode(node: Node | null): boolean {
@@ -159,23 +192,21 @@ function clearCrossHighlight(): void {
 
 function paintCrossHighlight(
   container: HTMLElement,
-  ordered: readonly { readonly el: HTMLElement; readonly blockId: string; readonly body: string }[],
-  startIdx: number,
-  endIdx: number,
-  startOffset: number,
-  endOffset: number,
+  mounted: readonly { readonly el: HTMLElement; readonly rowIndex: number }[],
+  start: CrossBlockEndpoint,
+  end: CrossBlockEndpoint,
 ): void {
   if (typeof CSS === "undefined" || !("highlights" in CSS) || typeof Highlight === "undefined") return;
   const doc = container.ownerDocument;
   const ranges: Range[] = [];
-  for (let i = startIdx; i <= endIdx; i += 1) {
-    const entry = ordered[i];
-    if (!entry) continue;
+  for (const entry of mounted) {
+    const i = entry.rowIndex;
+    if (i < start.rowIndex || i > end.rowIndex) continue;
     const view = lookupLiveBlockEditorViewInside(entry.el);
     if (view && !view.isDestroyed) {
       const md = editableMarkdownOf(view.state.doc);
-      const fromOff = i === startIdx ? startOffset : 0;
-      const toOff = i === endIdx ? endOffset : md.length;
+      const fromOff = i === start.rowIndex ? start.offset : 0;
+      const toOff = i === end.rowIndex ? end.offset : md.length;
       const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, fromOff, md);
       const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, toOff, md);
       if (pmTo > pmFrom) {
@@ -233,37 +264,40 @@ export function useFlowSelectionDelete({
   readonly isRowStreaming: (item: TimelineItem) => boolean;
   readonly onApplyPlan: (plan: FlowSelectionDeletePlan) => void;
 }) {
-  useEffect(() => {
+  const gesture = useRef<FlowGesture | null>(null);
+  useLayoutEffect(() => {
+    const previous = gesture.current;
+    gesture.current = null;
     if (!enabled) return;
     const container = containerRef.current;
     if (!container) return;
 
     const ownerDoc = container.ownerDocument;
-    const rowsById = new Map<string, TimelineItem>();
     const rowIndexById = new Map<string, number>();
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
       if (row.messageId) {
-        rowsById.set(row.messageId, row);
         rowIndexById.set(row.messageId, i);
       }
-      rowsById.set(row.id, row);
       rowIndexById.set(row.id, i);
     }
 
-    let dragAnchor: CrossBlockEndpoint | null = null;
-    let activeCross: CrossBlockSelectionState | null = null;
+    const restored = restoreGesture(previous, rows, rowIndexById);
+    let dragAnchor = restored?.dragAnchor ?? null;
+    let activeCross = restored?.activeCross ?? null;
 
-    const readOrderedRowElements = () => {
+    const readMountedRows = () => {
       const els = Array.from(container.querySelectorAll<HTMLElement>("[data-timeline-row-id]"));
-      const out: { readonly el: HTMLElement; readonly blockId: string; readonly item: TimelineItem; readonly body: string }[] = [];
+      const out: { readonly el: HTMLElement; readonly rowIndex: number; readonly blockId: string; readonly item: TimelineItem; readonly body: string }[] = [];
       for (const el of els) {
         const id = resolveRowMessageId(el);
-        const item = rowsById.get(id);
+        const rowIndex = rowIndexById.get(id);
+        if (rowIndex === undefined) continue;
+        const item = rows[rowIndex];
         if (!item?.messageId) continue;
         const liveView = lookupLiveBlockEditorViewInside(el);
         const body = liveView && !liveView.isDestroyed ? editableMarkdownOf(liveView.state.doc) : item.body;
-        out.push({ el, blockId: item.messageId, item, body });
+        out.push({ el, rowIndex, blockId: item.messageId, item, body });
       }
       return out;
     };
@@ -285,27 +319,35 @@ export function useFlowSelectionDelete({
         : { start: sel.focus, end: sel.anchor };
     };
 
+    const paintSelection = (selection: CrossBlockSelectionState) => {
+      const { start, end } = orderedEndpointsOf(selection);
+      paintCrossHighlight(container, readMountedRows(), start, end);
+    };
+    if (activeCross) paintSelection(activeCross);
+
     const buildPlanFromCrossState = (
       sel: CrossBlockSelectionState,
       replacement: string,
     ): FlowSelectionDeletePlan | null => {
       const { start, end } = orderedEndpointsOf(sel);
       if (start.blockId === end.blockId) return null;
-      const ordered = readOrderedRowElements();
-      const startDomIdx = ordered.findIndex((entry) => entry.blockId === start.blockId);
-      const endDomIdx = ordered.findIndex((entry) => entry.blockId === end.blockId);
-      if (startDomIdx < 0 || endDomIdx < 0 || startDomIdx >= endDomIdx) return null;
-
+      // Virtuoso can recycle either endpoint and any number of intervening
+      // rows during a drag. The timeline owns the interval. Mounted editors
+      // contribute live Markdown, never the membership or order of the range.
+      const mounted = new Map(readMountedRows().map(entry => [entry.rowIndex, entry.body]));
       const slices: SelectedFlowBlockSlice[] = [];
-      for (let i = startDomIdx; i <= endDomIdx; i += 1) {
-        const entry = ordered[i]!;
+      for (let i = start.rowIndex; i <= end.rowIndex; i += 1) {
+        const item = rows[i]!;
+        const boundary = i === start.rowIndex ? start : i === end.rowIndex ? end : null;
+        const body = mounted.get(i) ?? boundary?.body ?? item.body;
+        if (boundary && body !== boundary.body) return null;
         slices.push({
-          blockId: entry.blockId,
-          body: entry.body,
-          editable: isCoEditableFlowRow(entry.item, isRowStreaming),
-          hasAttachments: Boolean(entry.item.attachments?.length),
-          startOffset: i === startDomIdx ? start.offset : 0,
-          endOffset: i === endDomIdx ? end.offset : entry.body.length,
+          blockId: item.messageId ?? item.id,
+          body,
+          editable: isCoEditableFlowRow(item, isRowStreaming),
+          hasAttachments: Boolean(item.attachments?.length),
+          startOffset: i === start.rowIndex ? start.offset : 0,
+          endOffset: i === end.rowIndex ? end.offset : body.length,
         });
       }
       return planFlowSelectionDelete(slices, replacement);
@@ -327,7 +369,7 @@ export function useFlowSelectionDelete({
         }
       }
 
-      const ordered = readOrderedRowElements();
+      const ordered = readMountedRows();
       const touched = ordered.filter((entry) => {
         try {
           return range.intersectsNode(entry.el);
@@ -370,13 +412,14 @@ export function useFlowSelectionDelete({
       const rowEl = hit.closest<HTMLElement>("[data-timeline-row-id]");
       if (!rowEl || !container.contains(rowEl)) return null;
       const blockId = resolveRowMessageId(rowEl);
-      const item = rowsById.get(blockId);
       const rowIndex = rowIndexById.get(blockId);
-      if (!item?.messageId || rowIndex === undefined) return null;
+      if (rowIndex === undefined) return null;
+      const item = rows[rowIndex];
+      if (!item?.messageId) return null;
       const liveView = lookupLiveBlockEditorViewInside(rowEl);
       const body = liveView && !liveView.isDestroyed ? editableMarkdownOf(liveView.state.doc) : item.body;
       const offset = resolveMarkdownOffsetAtCoords(rowEl, body, clientX, clientY);
-      return { blockId: item.messageId, rowIndex, offset };
+      return { blockId: item.messageId, rowIndex, body, offset };
     };
 
     const handlePointerDown = (event: PointerEvent) => {
@@ -403,13 +446,7 @@ export function useFlowSelectionDelete({
       }
       clearSelectionWithin(container);
       activeCross = { anchor: dragAnchor, focus: current };
-      const { start, end } = orderedEndpointsOf(activeCross);
-      const ordered = readOrderedRowElements();
-      const startDomIdx = ordered.findIndex((entry) => entry.blockId === start.blockId);
-      const endDomIdx = ordered.findIndex((entry) => entry.blockId === end.blockId);
-      if (startDomIdx >= 0 && endDomIdx > startDomIdx) {
-        paintCrossHighlight(container, ordered, startDomIdx, endDomIdx, start.offset, end.offset);
-      }
+      paintSelection(activeCross);
     };
 
     const handlePointerUp = () => {
@@ -484,7 +521,8 @@ export function useFlowSelectionDelete({
     ownerDoc.addEventListener("copy", handleCopy, true);
     ownerDoc.addEventListener("cut", handleCut, true);
     return () => {
-      clearCrossSelection();
+      if (dragAnchor || activeCross) gesture.current = { rows, dragAnchor, activeCross };
+      clearCrossHighlight();
       ownerDoc.removeEventListener("pointerdown", handlePointerDown, true);
       ownerDoc.removeEventListener("pointermove", handlePointerMove, true);
       ownerDoc.removeEventListener("pointerup", handlePointerUp, true);
