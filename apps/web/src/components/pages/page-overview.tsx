@@ -30,9 +30,9 @@ import { commentBody, commentTaker } from "./page-comment";
 import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, BriefingSelectionPopover, OVERVIEW_CARD_CLASS, OVERVIEW_SUGGESTED_ACTIONS_TITLE,
   OverviewBriefings, OverviewSuggestedActionsCard, formatBriefingAsOf, useBriefingStretch,
   useOverviewBriefingStretches, type BriefingSelection } from "./page-overview-briefing";
-import { LiveOverviewArchiveBriefings, LiveOverviewDocumentPanel, OverviewPersonalRestrictedCard,
+import { LiveOverviewArchiveBriefings, LiveOverviewControlButton, LiveOverviewDocumentPanel, OverviewPersonalRestrictedCard,
   useSpaceLiveOverview } from "./page-overview-live";
-import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, overviewAttentionKey, overviewBriefingDiscussion, overviewChanges,
+import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, canShowLiveOverviewControl, overviewAttentionKey, overviewBriefingDiscussion, overviewChanges,
   overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge, overviewPhoneSummary,
   overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey, type OverviewHandled,
   type OverviewNeed, type OverviewSystemStatus } from "./page-overview-model";
@@ -921,6 +921,11 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const todoSectionRef = useRef<HTMLDivElement | null>(null);
   const total = handled + left;
+  const showLiveOverviewControl = canShowLiveOverviewControl({
+    spaceId,
+    liveOverview,
+    hostname: typeof window !== "undefined" ? window.location.hostname : null,
+  });
   const strip = (
     <div className="flex min-w-0 flex-1 items-center gap-3 text-sm" data-testid="overview-strip">
       {!phone && (
@@ -930,6 +935,17 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
         </span>
       )}
       <span className="ml-auto inline-flex items-center gap-3 text-[13.5px] text-muted-foreground">
+        {showLiveOverviewControl && liveOverview && (
+          <LiveOverviewControlButton
+            spaceId={spaceId}
+            token={token}
+            liveOverview={liveOverview}
+            channels={channels}
+            pages={pages}
+            onOpenConversation={(conversationId) => open(conversationId)}
+            onOpenSection={onOpenSection}
+          />
+        )}
         {left === 0 ? (
           <span className="inline-flex items-center gap-1.5 font-bold text-[oklch(0.45_0.12_155)]">
             <CircleCheck className="size-[17px]" aria-hidden="true" />All caught up
@@ -988,9 +1004,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
                   spaceId={spaceId}
                   token={token}
                   liveOverview={liveOverview}
-                  pages={pages}
                   onOpenConversation={(conversationId) => open(conversationId)}
-                  onOpenSection={onOpenSection}
                   onOpenInternalLink={onOpenInternalLink}
                 />
                 <LiveOverviewArchiveBriefings

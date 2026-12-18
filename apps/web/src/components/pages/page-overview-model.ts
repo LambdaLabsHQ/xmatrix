@@ -1,4 +1,4 @@
-import { PAGE_BRIEFING_WINDOWS, pageBriefingWindow, type LiveOverviewDigest, type PageBriefing, type PageBriefingCall, type PageBriefingRead, type PageBriefingTone, type PageBriefingWindowKey, type PageOverview, type PageResult, type SpaceLiveOverviewRead } from "@xmatrix/protocol";
+import { PAGE_BRIEFING_WINDOWS, pageBriefingWindow, type ChannelSnapshot, type LiveOverviewDigest, type PageBriefing, type PageBriefingCall, type PageBriefingRead, type PageBriefingTone, type PageBriefingWindowKey, type PageOverview, type PageResult, type SpaceLiveOverviewRead } from "@xmatrix/protocol";
 import { discussionQuote, discussionTitle, type DiscussionQuote } from "../dashboard/selection-discussion";
 
 /**
@@ -396,4 +396,60 @@ export function overviewPhoneSummary(
     writtenAt: briefing.briefing.writtenAt,
     updating: briefing.behind === "writing",
   };
+}
+
+const LIVE_OVERVIEW_DOGFOOD_SPACE_IDS = new Set([
+  "6430eab0-adba-411e-bb17-573afc5c8e8d",
+]);
+
+/**
+ * Decides whether the in-app Live Overview switch/setup control is shown in
+ * Overview's header strip. External Spaces on stable `xmatrix.page` stay
+ * untouched until internal dogfooding graduates.
+ */
+export function canShowLiveOverviewControl(input: {
+  readonly spaceId: string;
+  readonly liveOverview: Pick<SpaceLiveOverviewRead, "canManage" | "enabled" | "channelId"> | null | undefined;
+  readonly hostname?: string | null;
+}): boolean {
+  if (!input.liveOverview?.canManage) return false;
+  if (input.liveOverview.enabled || Boolean(input.liveOverview.channelId)) return true;
+  if (LIVE_OVERVIEW_DOGFOOD_SPACE_IDS.has(input.spaceId)) return true;
+  const host = (input.hostname ?? "").trim().toLowerCase();
+  if (!host) return false;
+  return host === "localhost"
+    || host === "127.0.0.1"
+    || host.startsWith("beta.")
+    || host.endsWith(".pages.dev")
+    || host.endsWith(".workers.dev");
+}
+
+/**
+ * Ranks open Flows in `spaceId` for the Live Overview Flow picker: bound Flow
+ * first, then existing Live Overview Flows (e.g. `Live Overview（实验）`), then
+ * most recently active open Flows (excluding Memory Dream system Flows).
+ */
+export function rankLiveOverviewFlowCandidates(
+  channels: readonly ChannelSnapshot[],
+  spaceId: string,
+  boundChannelId: string | null,
+): ChannelSnapshot[] {
+  const isOverviewNamed = (channel: ChannelSnapshot) =>
+    channel.metadata?.createdBy === "xmatrix-live-overview"
+    || /live\s*overview|实时总览/iu.test(channel.name ?? "");
+  return channels
+    .filter((channel) =>
+      channel.spaceId === spaceId
+      && channel.mode === "open"
+      && channel.metadata?.createdBy !== "xmatrix-memory-dream",
+    )
+    .sort((left, right) => {
+      const leftBound = left.id === boundChannelId ? 1 : 0;
+      const rightBound = right.id === boundChannelId ? 1 : 0;
+      if (leftBound !== rightBound) return rightBound - leftBound;
+      const leftMatch = isOverviewNamed(left) ? 1 : 0;
+      const rightMatch = isOverviewNamed(right) ? 1 : 0;
+      if (leftMatch !== rightMatch) return rightMatch - leftMatch;
+      return Date.parse(right.updatedAt || "") - Date.parse(left.updatedAt || "");
+    });
 }
