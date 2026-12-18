@@ -838,13 +838,22 @@ function useRowAuthorGutterData(message: TimelineItem) {
   return { authors, meta };
 }
 
-function HydratedFastRowGutter({ message }: { readonly message: TimelineItem }) {
+type InitialContextMenuReturnFocus = "resting_block" | "author_gutter" | { readonly external: HTMLElement };
+
+function HydratedFastRowGutter({
+  message,
+  autoFocus,
+}: {
+  readonly message: TimelineItem;
+  readonly autoFocus: boolean;
+}) {
   const gutter = useRowAuthorGutterData(message);
   return (
     <BlockAuthorGutter
       authors={gutter.authors}
       timestamp={message.sentAt}
       meta={gutter.meta}
+      autoFocus={autoFocus}
       className={FLOW_AUTHOR_GUTTER_CLASS_NAME}
     />
   );
@@ -856,7 +865,7 @@ function FastRestingProseMessageRow({
   onPromoteToFull,
 }: {
   readonly props: FullMessageRowProps;
-  readonly onOpenContextMenu: (point: BlockContextMenuPoint) => void;
+  readonly onOpenContextMenu: (point: BlockContextMenuPoint, returnFocus: InitialContextMenuReturnFocus) => void;
   readonly onPromoteToFull: () => void;
 }) {
   const { message } = props;
@@ -866,7 +875,10 @@ function FastRestingProseMessageRow({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pressedInBlockRef = useRef(false);
   const nonPrimaryPressRef = useRef(false);
-  const [gutterHydrated, setGutterHydrated] = useState(false);
+  const touchSwipeStartRef = useRef<{ x: number; y: number; moved: boolean; canceled: boolean } | null>(null);
+  const suppressTouchClickRef = useRef(false);
+  const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
+  const [gutterState, setGutterState] = useState<"dormant" | "hovered" | "focused">("dormant");
   const reportReadingCursor = useReportHumanWorkingCursor();
 
   const promoteEdit = (caret: LiveBlockCaretTarget) => {
@@ -891,7 +903,7 @@ function FastRestingProseMessageRow({
 
   return (
     <div
-      onMouseEnter={!props.compactLayout && !props.hideAuthorGutter && !gutterHydrated ? () => setGutterHydrated(true) : undefined}
+      onMouseEnter={!props.compactLayout && !props.hideAuthorGutter && gutterState === "dormant" ? () => setGutterState("hovered") : undefined}
       onClick={() => reportReadingCursor({ blockId: messageId, verb: "reading" })}
       onMouseDown={(event) => {
         if (event.button !== 2 && !(event.button === 0 && isAppleContextMenuCtrlClick(event))) return;
@@ -900,13 +912,23 @@ function FastRestingProseMessageRow({
       onContextMenu={(event) => {
         if (!allowRowContextMenu(event.target)) return;
         event.preventDefault();
+        void preloadLiveBlockEditor();
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const targetEl = event.target instanceof Element ? event.target : null;
+        const onGutter =
+          Boolean(targetEl?.closest("[data-testid='block-author-gutter']"))
+          || Boolean(active && event.currentTarget.contains(active) && active.dataset.testid === "block-author-gutter");
+        const returnFocus: InitialContextMenuReturnFocus = onGutter
+          ? "author_gutter"
+          : targetEl?.closest("[data-live-block-resting='true']") || !active || active === document.body || event.currentTarget.contains(active)
+            ? "resting_block"
+            : { external: active };
         const rect = event.currentTarget.getBoundingClientRect();
         const point = event.clientX === 0 && event.clientY === 0
           ? { x: rect.left + 20, y: rect.top + 8 }
           : { x: event.clientX, y: event.clientY };
-        onOpenContextMenu(point);
+        onOpenContextMenu(point, returnFocus);
       }}
-      onTouchStart={props.onQuickCommentBlock ? (event) => { if (event.touches.length === 1) onPromoteToFull(); } : undefined}
       data-continuation={message.continuation ? "true" : undefined}
       className={cn(
         props.compactLayout ? "app-message-row group/row relative block px-5" : MESSAGE_ROW_CLASS_NAME,
@@ -917,8 +939,8 @@ function FastRestingProseMessageRow({
       <div data-message-row-content="true" className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
         <div className="relative">
           {!props.compactLayout && !props.hideAuthorGutter && Boolean(message.author) && (
-            gutterHydrated ? (
-              <HydratedFastRowGutter message={message} />
+            gutterState !== "dormant" ? (
+              <HydratedFastRowGutter message={message} autoFocus={gutterState === "focused"} />
             ) : (
               <div
                 data-testid="block-author-gutter"
@@ -927,7 +949,7 @@ function FastRestingProseMessageRow({
                 tabIndex={0}
                 role="group"
                 aria-label={message.author}
-                onFocus={() => setGutterHydrated(true)}
+                onFocus={() => setGutterState("focused")}
                 className={FAST_DORMANT_GUTTER_CLASS_NAME}
               />
             )
@@ -935,8 +957,68 @@ function FastRestingProseMessageRow({
           <div
             className="relative"
             data-coeditable-block="true"
+            style={swipeState ? { transform: `translateX(${swipeState.offsetPx}px)`, transition: "none" } : undefined}
+            onTouchStart={(event: ReactTouchEvent<HTMLDivElement>) => {
+              if (event.touches.length !== 1) {
+                touchSwipeStartRef.current = null;
+                return;
+              }
+              const touch = event.touches[0]!;
+              touchSwipeStartRef.current = { x: touch.clientX, y: touch.clientY, moved: false, canceled: false };
+              suppressTouchClickRef.current = false;
+            }}
+            onTouchMove={(event: ReactTouchEvent<HTMLDivElement>) => {
+              const start = touchSwipeStartRef.current;
+              if (!start || event.touches.length !== 1) return;
+              const touch = event.touches[0]!;
+              const dx = touch.clientX - start.x;
+              const dy = touch.clientY - start.y;
+              if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                start.moved = true;
+                pressedInBlockRef.current = false;
+              }
+              if (!props.onQuickCommentBlock || start.canceled) return;
+              const result = evaluateSwipeCommentGesture(dx, dy);
+              if (!result.active) {
+                if (Math.abs(dy) > 14) start.canceled = true;
+                setSwipeState((prev) => (prev ? null : prev));
+                return;
+              }
+              setSwipeState({ offsetPx: result.offsetPx, triggered: result.triggered });
+            }}
+            onTouchEnd={() => {
+              const start = touchSwipeStartRef.current;
+              const shouldTriggerComment = Boolean(swipeState?.triggered && props.onQuickCommentBlock);
+              touchSwipeStartRef.current = null;
+              if (swipeState) setSwipeState(null);
+              if (start?.moved || shouldTriggerComment) {
+                suppressTouchClickRef.current = true;
+                pressedInBlockRef.current = false;
+              }
+              if (shouldTriggerComment) {
+                props.onQuickCommentBlock!(message);
+              }
+            }}
+            onTouchCancel={() => {
+              touchSwipeStartRef.current = null;
+              pressedInBlockRef.current = false;
+              if (swipeState) setSwipeState(null);
+            }}
             {...{ [MESSAGE_BODY_ATTRIBUTE]: messageId }}
           >
+            {swipeState && (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute -left-8 top-1 inline-flex size-6 items-center justify-center rounded-full border text-xs transition-colors",
+                  swipeState.triggered
+                    ? "border-[var(--m-ink-attention,var(--accent))] bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_16%,transparent)] text-[var(--m-ink-attention,var(--accent))]"
+                    : "border-border bg-background/90 text-muted-foreground",
+                )}
+              >
+                <MessageSquare className="size-3.5" />
+              </span>
+            )}
             <div className="relative" data-testid="live-block-editor-shell">
               <div className="relative">
                 <div
@@ -954,6 +1036,7 @@ function FastRestingProseMessageRow({
                       pressedInBlockRef.current = false;
                       return;
                     }
+                    suppressTouchClickRef.current = false;
                     nonPrimaryPressRef.current = false;
                     pressedInBlockRef.current = true;
                     void preloadLiveBlockEditor();
@@ -963,7 +1046,10 @@ function FastRestingProseMessageRow({
                     );
                   }}
                   onPointerUp={() => { nonPrimaryPressRef.current = false; }}
-                  onPointerCancel={() => { nonPrimaryPressRef.current = false; }}
+                  onPointerCancel={() => {
+                    nonPrimaryPressRef.current = false;
+                    pressedInBlockRef.current = false;
+                  }}
                   onMouseDown={(event: ReactMouseEvent<HTMLDivElement>) => {
                     if (event.button === 0 && isCrossDocumentPointerIntent(draftId, event.currentTarget.ownerDocument)) {
                       event.preventDefault();
@@ -974,8 +1060,9 @@ function FastRestingProseMessageRow({
                     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
                     const wasPressed = pressedInBlockRef.current;
                     pressedInBlockRef.current = false;
+                    if (suppressTouchClickRef.current) return;
                     const root = rootRef.current;
-                    if (!root) return;
+                    if (!root || isCrossDocumentPointerIntent(draftId, root.ownerDocument)) return;
                     const sel = root.ownerDocument.defaultView?.getSelection?.();
                     if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
                       if (!sel.anchorNode || !sel.focusNode || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) {
@@ -998,6 +1085,13 @@ function FastRestingProseMessageRow({
                   onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
                     const root = rootRef.current;
                     if (!root || event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
+                    if (suppressTouchClickRef.current) {
+                      suppressTouchClickRef.current = false;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      clearPointerDownEditIntent(root.ownerDocument);
+                      return;
+                    }
                     if (isCrossDocumentPointerIntent(draftId, root.ownerDocument)) {
                       event.preventDefault();
                       event.stopPropagation();
@@ -1010,6 +1104,14 @@ function FastRestingProseMessageRow({
                         return;
                       }
                     }
+                    const resolution = resolveClickEditCaretTarget(
+                      draftId,
+                      root,
+                      displayBody,
+                      event.clientX,
+                      event.clientY,
+                    );
+                    if (resolution.action === "abort") return;
                     promoteEdit({ kind: "coords", left: event.clientX, top: event.clientY });
                   }}
                   onFocus={(event: ReactFocusEvent<HTMLDivElement>) => {
@@ -1047,6 +1149,7 @@ export const MessageRow = memo(function MessageRow(props: FullMessageRowProps) {
   const [promotedState, setPromotedState] = useState<{
     readonly id: string;
     readonly menuPoint: BlockContextMenuPoint | null;
+    readonly returnFocus: InitialContextMenuReturnFocus | null;
   } | null>(null);
   const blockStreamEntry = useBlockStreamEntry(props.message.messageId);
   const cursorAssignment = use(RowCursorContext);
@@ -1057,29 +1160,32 @@ export const MessageRow = memo(function MessageRow(props: FullMessageRowProps) {
     return (
       <FastRestingProseMessageRow
         props={props}
-        onOpenContextMenu={(point) => {
+        onOpenContextMenu={(point, returnFocus) => {
           flushSync(() => {
-            setPromotedState({ id: props.message.id, menuPoint: point });
+            setPromotedState({ id: props.message.id, menuPoint: point, returnFocus });
           });
         }}
         onPromoteToFull={() => {
           flushSync(() => {
-            setPromotedState({ id: props.message.id, menuPoint: null });
+            setPromotedState({ id: props.message.id, menuPoint: null, returnFocus: null });
           });
         }}
       />
     );
   }
+  const activePromotion = promotedState?.id === props.message.id ? promotedState : null;
   return (
     <FullMessageRow
       {...props}
-      initialContextMenu={promotedState?.id === props.message.id ? promotedState.menuPoint : null}
+      initialContextMenu={activePromotion?.menuPoint ?? null}
+      initialContextMenuReturnFocus={activePromotion?.returnFocus ?? null}
     />
   );
 });
 
 function FullMessageRow({
   initialContextMenu = null,
+  initialContextMenuReturnFocus = null,
   message,
   agentLaunches,
   pageEdits,
@@ -1160,7 +1266,10 @@ function FullMessageRow({
   onOpenAgentTrace,
   onOpenHumanProfile,
   onOpenInternalAppLink,
-}: FullMessageRowProps & { readonly initialContextMenu?: BlockContextMenuPoint | null }) {
+}: FullMessageRowProps & {
+  readonly initialContextMenu?: BlockContextMenuPoint | null;
+  readonly initialContextMenuReturnFocus?: InitialContextMenuReturnFocus | null;
+}) {
   const rowScopeRef = useMountScope("visit", "message-row");
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
 
@@ -1177,11 +1286,26 @@ function FullMessageRow({
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
   const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(initialContextMenu);
   const contextMenuReturnFocusRef = useRef<HTMLElement | null>(null);
+  const initialMenuReturnFocusRef = useRef<InitialContextMenuReturnFocus | null>(
+    initialContextMenu ? (initialContextMenuReturnFocus ?? "resting_block") : null,
+  );
   const closeContextMenu = useCallback((reason?: "escape") => {
-    const returnTarget = contextMenuReturnFocusRef.current;
+    const explicitTarget = contextMenuReturnFocusRef.current;
+    const initialFallback = initialMenuReturnFocusRef.current;
     contextMenuReturnFocusRef.current = null;
+    initialMenuReturnFocusRef.current = null;
+    const returnTarget =
+      (explicitTarget?.isConnected ? explicitTarget : null)
+      ?? (initialFallback === "author_gutter"
+        ? actionsRef.current?.querySelector<HTMLElement>("[data-testid='block-author-gutter']") ?? null
+        : initialFallback === "resting_block"
+          ? actionsRef.current?.querySelector<HTMLElement>("[data-live-block-resting='true']") ?? null
+          : initialFallback && "external" in initialFallback
+            ? (actionsRef.current?.querySelector<HTMLElement>("[data-live-block-resting='true']") ?? initialFallback.external)
+            : null);
     setContextMenu(null);
     if (reason === "escape" && returnTarget?.isConnected) {
       if (returnTarget.dataset.liveBlockResting === "true") {
@@ -1214,7 +1338,6 @@ function FullMessageRow({
   });
 
   const attachmentMediaMountedRef = useRef(true);
-  const actionsRef = useRef<HTMLDivElement | null>(null);
   const attachmentGridRef = useRef<HTMLDivElement | null>(null);
   const messageAvatarRef = useRef<HTMLDivElement | null>(null);
   const rebornToolbarRef = useRef<HTMLDivElement | null>(null);

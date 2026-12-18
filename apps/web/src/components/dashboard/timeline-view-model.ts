@@ -18,19 +18,47 @@ import { normalizeMessageBodyForDisplay } from "./message-text";
 import { sameValue } from "../../lib/same-value";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
-interface InvocationRevision {
-  readonly body: string;
+export interface InvocationRevision {
+  readonly key: string;
   readonly editedAt?: string;
   readonly recalledAt?: string;
 }
 
+const INLINE_INVOCATION_BODY_KEY_MAX_CHARS = 48;
+
 const invocationRevisions = new WeakMap<TimelineItem, InvocationRevision>();
+const invocationRevisionBodies = new WeakMap<InvocationRevision, string>();
 const invocationSummonsSignatures = new WeakMap<InvocationRevision, string>();
+
+function compactInvocationBodyKey(body: string): string {
+  if (body.length <= INLINE_INVOCATION_BODY_KEY_MAX_CHARS) return body;
+  let h1 = 0xdeadbeef ^ body.length;
+  let h2 = 0x41c6ce57 ^ body.length;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hash53 = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return `\0${body.length.toString(36)}:${hash53.toString(36)}`;
+}
+
+function sameInvocationRevision(
+  a: InvocationRevision | undefined,
+  b: InvocationRevision | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.key !== b.key || a.editedAt !== b.editedAt || a.recalledAt !== b.recalledAt) return false;
+  return invocationRevisionBodies.get(a) === invocationRevisionBodies.get(b);
+}
 
 function operationalSummonsSignatureOf(revision: InvocationRevision): string {
   const hit = invocationSummonsSignatures.get(revision);
   if (hit !== undefined) return hit;
-  const body = revision.body;
+  const body = invocationRevisionBodies.get(revision) ?? "";
   if (!body || (!body.includes("@") && !body.includes("\uff20"))) {
     invocationSummonsSignatures.set(revision, "");
     return "";
@@ -48,11 +76,13 @@ function operationalSummonsSignatureOf(revision: InvocationRevision): string {
 export function invocationRevisionOf(message: TimelineItem): InvocationRevision {
   const cached = invocationRevisions.get(message);
   if (cached) return cached;
+  const body = message.body ?? "";
   const revision: InvocationRevision = {
-    body: message.body,
+    key: compactInvocationBodyKey(body),
     editedAt: message.editedAt,
     recalledAt: message.recalledAt,
   };
+  invocationRevisionBodies.set(revision, body);
   invocationRevisions.set(message, revision);
   return revision;
 }
@@ -108,7 +138,7 @@ export function selectInvocationPlaceholderData(
   for (const [id, after] of current) {
     const before = prior.get(id);
     if (!before) continue;
-    if (sameValue(before, after)) {
+    if (sameInvocationRevision(before, after)) {
       selected.add(id);
     } else if (!before.recalledAt && !after.recalledAt) {
       const afterSummons = operationalSummonsSignatureOf(after);
@@ -631,7 +661,7 @@ export function useChannelAgentLaunches(
     const asked = askedRef.current;
     if (asked && asked.channelId === channelId && shownMessageIds.length > 0) {
       const askedRevision = new Map(asked.ids.map((id, i) => [id, asked.revisions[i]]));
-      if (shownMessageIds.every((id, i) => sameValue(askedRevision.get(id), shownRevisionKey[i]))) return asked;
+      if (shownMessageIds.every((id, i) => sameInvocationRevision(askedRevision.get(id), shownRevisionKey[i]))) return asked;
     }
     return (askedRef.current = { channelId, ids: shownMessageIds, revisions: shownRevisionKey });
   }, [channelId, shownMessageIds, shownRevisionKey]);
