@@ -14,11 +14,15 @@ import {
   ADMIN_OPERATIONS_WEB_ROUTE,
   ADMIN_OVERVIEW_WEB_ROUTE,
   adminSpaceDetailWebRoute,
+  adminUserDeleteWebRoute,
+  adminUserDeletionWebRoute,
   adminUserDetailWebRoute,
   type AdminAuditEvent,
   type AdminOperations,
   type AdminSpaceDetail,
   type AdminPlatformOverview,
+  type AdminUserDeletionPreview,
+  type AdminUserDeletionResult,
   type AdminUserDetail,
 } from "@xmatrix/protocol";
 
@@ -124,6 +128,31 @@ export function useAdminUserDetail(token: string | undefined, userId: string) {
     enabled: Boolean(token && user?.id && userId),
     staleTime: 60_000,
   });
+}
+
+export function useAdminUserDeletionPreview(token: string | undefined, userId: string, enabled: boolean) {
+  const { user } = useAuth();
+  return useQuery({
+    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "platform-user-deletion", [userId]),
+    queryFn: ({ signal }) => xmatrixApiRequest<{ preview?: AdminUserDeletionPreview }>({
+      url: adminUserDeletionWebRoute(userId), token, signal,
+    }).then((payload) => payload.preview ?? null),
+    enabled: Boolean(enabled && token && user?.id && userId),
+    staleTime: 0,
+  });
+}
+
+export function deleteAdminUser(
+  token: string | undefined,
+  userId: string,
+  body: { email: string; confirmation: string; acknowledge: boolean },
+): Promise<AdminUserDeletionResult> {
+  return xmatrixApiRequest<{ result: AdminUserDeletionResult }>({
+    url: adminUserDeleteWebRoute(userId),
+    method: "POST",
+    token,
+    body,
+  }).then((payload) => payload.result);
 }
 
 export function useAdminAudit(token: string | undefined) {
