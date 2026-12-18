@@ -573,7 +573,10 @@ export function useFlowSelectionDelete({
 
     const handlePointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || event.pointerType === "touch") return;
-      clearCrossSelection();
+      if (dragAnchor || activeCross || highlightedFlowMedia.size > 0) {
+        clearCrossSelection();
+      }
+      if (event.target instanceof Node && !container.contains(event.target)) return;
       if (isMediaControlHit(event.target, event.clientY)) return;
       const ep = resolveEndpointAtPoint(event.clientX, event.clientY);
       if (ep) dragAnchor = ep;

@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 
+import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { mapRawRangeToRendered } from "./working-cursor-state";
 import { cn } from "@/lib/utils";
 
@@ -57,7 +58,7 @@ const resolvedVisibilityRoots = new WeakSet<HTMLElement>();
 /** @testonly */
 export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void {
   if (host.parentElement === slot) return;
-  if (!host.isConnected) {
+  if (!host.isConnected || host.firstChild === null) {
     slot.appendChild(host);
     return;
   }
@@ -90,11 +91,13 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
       // mounts these slots. Resolve the ancestor list's style ONCE per microtask
       // commit instead of interleaved per row (eliminating N× forced style/layout
       // thrash while still preventing Chromium from dropping `:hover` on moveBefore).
-      const root = (slot.closest?.("[data-virtuoso-scroller], .app-message-surface") as HTMLElement | null) ?? slot;
-      if (!resolvedVisibilityRoots.has(root)) {
-        resolvedVisibilityRoots.add(root);
+      // Only `<Virtuoso>` (`[data-virtuoso-scroller]`) cycles `invisible`; skip
+      // forced style recalc when adopting into `<TimelineOpeningTail>` on Frame 0.
+      const virtuosoRoot = slot.closest?.("[data-virtuoso-scroller]") as HTMLElement | null;
+      if (virtuosoRoot && !resolvedVisibilityRoots.has(virtuosoRoot)) {
+        resolvedVisibilityRoots.add(virtuosoRoot);
         void slot.ownerDocument.defaultView?.getComputedStyle(slot).visibility;
-        const clear = () => { resolvedVisibilityRoots.delete(root); };
+        const clear = () => { resolvedVisibilityRoots.delete(virtuosoRoot); };
         if (typeof queueMicrotask === "function") queueMicrotask(clear);
         else void Promise.resolve().then(clear);
       }
@@ -275,7 +278,7 @@ function changedLine(target: HTMLElement, edit: { body: string; start?: number }
   }
 }
 
-export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, edit, hidden = false, holdSettle = false, deferCapGesture = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, edit, hidden = false, holdSettle = false, deferCapGesture = false, guaranteedViewportFilled = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** The preview includes the first row and needs the real header above it. */
   includesHeader: boolean;
@@ -287,6 +290,8 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
   /** Prevents premature handover to the virtual list while filling the opening viewport. */
   holdSettle?: boolean;
   deferCapGesture?: boolean;
+  /** Lower-bound height of rendered rows already guarantees the viewport is filled without pre-paint measurement. */
+  guaranteedViewportFilled?: boolean;
   /** Changes whenever the set of rendered opening rows changes, triggering synchronous re-measurement before paint. */
   measureKey?: string;
   header: ReactNode;
@@ -308,7 +313,16 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
   const measuredKeyRef = useRef<string | undefined>(undefined);
   const measureKeyRef = useRef(measureKey);
   measureKeyRef.current = measureKey;
+  const onMeasuredRef = useRef(onMeasured);
+  onMeasuredRef.current = onMeasured;
+  const onListLandedRef = useRef(onListLanded);
+  onListLandedRef.current = onListLanded;
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
   const [listAttachTick, setListAttachTick] = useState(0);
+  const initialViewportHeight = scrollRoot.clientHeight;
+  const initialViewportHeightRef = useRef(initialViewportHeight);
+  initialViewportHeightRef.current = initialViewportHeight;
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -316,7 +330,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
     const footerNode = footerRef.current;
     if (!viewport || !content || !footerNode) {
       // Never invoke `onSettled()` (which calls `flushSync`) synchronously inside `useLayoutEffect`.
-      const frame = requestAnimationFrame(() => onSettled());
+      const frame = requestAnimationFrame(() => onSettledRef.current());
       return () => cancelAnimationFrame(frame);
     }
     const list = holdSettle ? null : scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
@@ -324,7 +338,6 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
       const nextHeight = `${scrollRoot.clientHeight}px`;
       if (viewport.style.height !== nextHeight) viewport.style.height = nextHeight;
     };
-    syncViewportHeight();
 
     // Both scrollports clamp at their own edges. A question near the top or
     // bottom stays as close to the center as the document allows.
@@ -342,7 +355,12 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
     const measure = (): TimelineOpeningMeasure => {
       centerPreview();
       // A row's height is the distance to the next one, so margins between rows count.
-      const rows = Array.from(content.querySelectorAll<HTMLElement>(`:scope > [${TIMELINE_OPENING_ROW_ATTRIBUTE}]`));
+      const rows: HTMLElement[] = [];
+      const contentChildren = content.children;
+      for (let i = 0; i < contentChildren.length; i += 1) {
+        const child = contentChildren[i] as HTMLElement;
+        if (child.hasAttribute(TIMELINE_OPENING_ROW_ATTRIBUTE)) rows.push(child);
+      }
       const tops = [...rows, footerNode].map((element) => element.getBoundingClientRect().top);
       const rowHeights = new Map<string, number>();
       rows.forEach((row, index) => {
@@ -377,29 +395,59 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
         screenRows,
       };
     };
-    let measured = measure();
-    measuredKeyRef.current = measureKeyRef.current;
-    onMeasured(measured);
+    const canDeferInitialMeasure =
+      !holdSettle
+      && !list
+      && focusIndex === null
+      && !deferCapGesture
+      && guaranteedViewportFilled
+      && initialViewportHeightRef.current > 0
+      && !headerRef.current?.querySelector("[data-flow-layout-pending]")
+      && !content.querySelector("[data-flow-layout-pending]");
+    let measured: TimelineOpeningMeasure | null = null;
     /** Says so when a row here is no longer the height the list was told. */
     const measureAgain = (): boolean => {
       const current = measure();
       measuredKeyRef.current = measureKeyRef.current;
-      if (sameOpeningMeasure(measured, current)) return false;
+      if (measured && sameOpeningMeasure(measured, current)) return false;
       measured = current;
-      onMeasured(current);
+      onMeasuredRef.current(current);
       return true;
     };
+    if (!canDeferInitialMeasure) {
+      syncViewportHeight();
+      measureAgain();
+    } else {
+      measuredKeyRef.current = measureKeyRef.current;
+    }
     measureNowRef.current = () => {
       syncViewportHeight();
       measureAgain();
     };
     if (holdSettle || !list) {
-      const holdSizes = new ResizeObserver(() => {
-        syncViewportHeight();
-        measureAgain();
-      });
-      for (const element of [content, footerNode, scrollRoot]) {
-        holdSizes.observe(element, { box: "border-box" });
+      let holdSizes: ResizeObserver | null = null;
+      const attachHoldSizes = () => {
+        if (holdSizes) return;
+        holdSizes = new ResizeObserver(() => {
+          syncViewportHeight();
+          measureAgain();
+        });
+        for (const element of [content, footerNode, scrollRoot]) {
+          holdSizes.observe(element, { box: "border-box" });
+        }
+      };
+      let deferredMeasure: ReturnType<typeof createPostPaintScheduler> | null = null;
+      if (canDeferInitialMeasure) {
+        deferredMeasure = createPostPaintScheduler(() => {
+          if (!measured) {
+            syncViewportHeight();
+            measureAgain();
+          }
+          attachHoldSizes();
+        });
+        deferredMeasure.enqueue();
+      } else {
+        attachHoldSizes();
       }
       if (holdSettle) {
         // A label can resolve to the same width or an unavailable card
@@ -409,9 +457,10 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
           subtree: true, childList: true, attributes: true, attributeFilter: ["data-flow-layout-pending"],
         });
         return () => {
+          deferredMeasure?.cancel();
           dependencies.disconnect();
           measureNowRef.current = null;
-          holdSizes.disconnect();
+          holdSizes?.disconnect();
         };
       }
       // Virtuoso mounts on a later animation frame. A busy or background
@@ -420,12 +469,17 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
       const waitObserver = new MutationObserver(() => {
         if (!scrollRoot.querySelector(VIRTUAL_ITEM_LIST)) return;
         waitObserver.disconnect();
+        if (!measured) {
+          syncViewportHeight();
+          measureAgain();
+        }
         setListAttachTick((n) => n + 1);
       });
       waitObserver.observe(scrollRoot, { childList: true, subtree: true });
       return () => {
+        deferredMeasure?.cancel();
         measureNowRef.current = null;
-        holdSizes.disconnect();
+        holdSizes?.disconnect();
         waitObserver.disconnect();
       };
     }
@@ -476,7 +530,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
         window.clearTimeout(finishTimer);
         finishTimer = null;
       }
-      onSettled();
+      onSettledRef.current();
     };
     const onPointerDown = () => {
       pointerActive = true;
@@ -561,7 +615,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
          from these: at the handover the reader's message jumped that far. */
       alignTail();
       settleBy = performance.now() + SETTLE_WITHIN_MS;
-      onListLanded();
+      onListLandedRef.current();
       if (userInteracted) {
         finish();
         return;
@@ -632,7 +686,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [deferCapGesture, edit, focusIndex, holdSettle, listAttachTick, onListLanded, onMeasured, onSettled, scrollRoot]);
+  }, [deferCapGesture, edit, focusIndex, guaranteedViewportFilled, holdSettle, listAttachTick, scrollRoot]);
 
   useLayoutEffect(() => {
     if (measuredKeyRef.current === measureKey) return;
@@ -651,7 +705,7 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
     >
       <div
         ref={viewportRef}
-        style={scrollRoot.clientHeight > 0 ? { height: `${scrollRoot.clientHeight}px` } : undefined}
+        style={initialViewportHeight > 0 ? { height: `${initialViewportHeight}px` } : undefined}
         className={cn("absolute inset-x-0 top-0 flex flex-col overflow-hidden bg-background", focusIndex === null && "justify-end")}
       >
         <div ref={contentRef} className={cn("shrink-0", includesHeader && "min-h-full")}>

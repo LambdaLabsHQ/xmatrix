@@ -403,6 +403,52 @@ export function channel_frame_dependency_step(previous: MoonBit.Int,
                                               required: MoonBit.Int64,
                                               received: MoonBit.Int64): MoonBit.Int;
 
+export function load_verify_batch_row_cap(page_count: MoonBit.Int,
+                                          max_blocks_per_page: MoonBit.Int,
+                                          per_page_limit: MoonBit.Int,
+                                          has_shared_row_cap: MoonBit.Bool,
+                                          shared_row_cap: MoonBit.Int): MoonBit.Bool;
+
+export function load_decide_quantile_budget(dag_lower_us: MoonBit.Int64,
+                                            dag_upper_us: MoonBit.Int64,
+                                            dag_viol_bps: MoonBit.Int,
+                                            missing_sample_bps: MoonBit.Int,
+                                            observed_total_us: MoonBit.Int64,
+                                            modeled_total_us: MoonBit.Int64,
+                                            target_us: MoonBit.Int64,
+                                            max_viol_bps: MoonBit.Int): any;
+
+export function load_compose_parallel_race(a_lower_us: MoonBit.Int64,
+                                           a_upper_us: MoonBit.Int64,
+                                           a_viol_bps: MoonBit.Int,
+                                           b_lower_us: MoonBit.Int64,
+                                           b_upper_us: MoonBit.Int64,
+                                           b_viol_bps: MoonBit.Int,
+                                           max_viol_bps: MoonBit.Int): any;
+
+export function load_compose_parallel_all(a_lower_us: MoonBit.Int64,
+                                          a_upper_us: MoonBit.Int64,
+                                          a_viol_bps: MoonBit.Int,
+                                          b_lower_us: MoonBit.Int64,
+                                          b_upper_us: MoonBit.Int64,
+                                          b_viol_bps: MoonBit.Int): any;
+
+export function load_compose_serial(a_lower_us: MoonBit.Int64,
+                                    a_upper_us: MoonBit.Int64,
+                                    a_viol_bps: MoonBit.Int,
+                                    b_lower_us: MoonBit.Int64,
+                                    b_upper_us: MoonBit.Int64,
+                                    b_viol_bps: MoonBit.Int): any;
+
+export function load_stage_linear_bound(min_fixed_us: MoonBit.Int64,
+                                        base_upper_us: MoonBit.Int64,
+                                        queue_wait_us: MoonBit.Int64,
+                                        per_item_us: MoonBit.Int64,
+                                        item_count: MoonBit.Int64,
+                                        per_kib_us: MoonBit.Int64,
+                                        wire_kib: MoonBit.Int64,
+                                        tail_viol_bps: MoonBit.Int): any;
+
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
                                     version_cmp_valid: MoonBit.Bool,

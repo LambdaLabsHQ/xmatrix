@@ -1826,3 +1826,125 @@ export const hasTrailingHandoffIncomplete = (text: string): boolean =>
 export const findTrailingConditionSummonField = (text: string): string | null =>
   text && text.includes(":") ? sliceScanBounds(text, mbt.find_trailing_condition_summon_field) : null;
 
+
+// --- Channel Load & Switch Critical-Path Cost Algebra ---
+
+export type LoadBudgetVerdict = "verified" | "unverified_gap" | "infeasible";
+const LOAD_BUDGET_VERDICTS: readonly LoadBudgetVerdict[] = ["verified", "unverified_gap", "infeasible"];
+
+export interface LoadStageBound {
+  readonly lowerUs: number;
+  readonly upperUs: number;
+  readonly tailViolBps: number;
+}
+
+export interface LoadBudgetDecision {
+  readonly verdict: LoadBudgetVerdict;
+  readonly lowerUs: number;
+  readonly upperUs: number;
+  readonly totalViolBps: number;
+  readonly unaccountedUs: number;
+}
+
+const clampStageNum = (us: number): number =>
+  Math.max(0, Math.min(600_000_000, Math.round(Number.isFinite(us) ? us : 0)));
+const clampUnitNum = (us: number): number =>
+  Math.max(0, Math.min(1_000_000, Math.round(Number.isFinite(us) ? us : 0)));
+const clampBps = (bps: number): number =>
+  Math.max(0, Math.min(10_000, Math.round(Number.isFinite(bps) ? bps : 0)));
+
+function mapLoadStageBound(raw: { lower_us: unknown; upper_us: unknown; tail_viol_bps: number }): LoadStageBound {
+  return {
+    lowerUs: num(raw.lower_us as Parameters<typeof num>[0]),
+    upperUs: num(raw.upper_us as Parameters<typeof num>[0]),
+    tailViolBps: raw.tail_viol_bps,
+  };
+}
+
+export function loadStageLinearBound(input: {
+  readonly minFixedUs: number;
+  readonly baseUpperUs: number;
+  readonly queueWaitUs: number;
+  readonly perItemUs: number;
+  readonly itemCount: number;
+  readonly perKibUs: number;
+  readonly wireKib: number;
+  readonly tailViolBps: number;
+}): LoadStageBound {
+  const minFixed = clampStageNum(input.minFixedUs);
+  const baseUpper = Math.max(minFixed, clampStageNum(input.baseUpperUs));
+  const raw = mbt.load_stage_linear_bound(
+    i64(minFixed),
+    i64(baseUpper),
+    i64(clampStageNum(input.queueWaitUs)),
+    i64(clampUnitNum(input.perItemUs)),
+    i64(clampUnitNum(input.itemCount)),
+    i64(clampUnitNum(input.perKibUs)),
+    i64(clampUnitNum(input.wireKib)),
+    clampBps(input.tailViolBps),
+  );
+  return mapLoadStageBound(raw);
+}
+
+function clampPairArgs(a: LoadStageBound, b: LoadStageBound) {
+  const aLow = clampStageNum(a.lowerUs);
+  const aUp = Math.max(aLow, clampStageNum(a.upperUs));
+  const bLow = clampStageNum(b.lowerUs);
+  const bUp = Math.max(bLow, clampStageNum(b.upperUs));
+  return [i64(aLow), i64(aUp), clampBps(a.tailViolBps), i64(bLow), i64(bUp), clampBps(b.tailViolBps)] as const;
+}
+
+export function loadComposeSerial(a: LoadStageBound, b: LoadStageBound): LoadStageBound {
+  return mapLoadStageBound(mbt.load_compose_serial(...clampPairArgs(a, b)));
+}
+
+export function loadComposeParallelAll(a: LoadStageBound, b: LoadStageBound): LoadStageBound {
+  return mapLoadStageBound(mbt.load_compose_parallel_all(...clampPairArgs(a, b)));
+}
+
+export function loadComposeParallelRace(a: LoadStageBound, b: LoadStageBound, maxViolBps: number): LoadStageBound {
+  return mapLoadStageBound(mbt.load_compose_parallel_race(...clampPairArgs(a, b), clampBps(maxViolBps)));
+}
+
+export function loadDecideQuantileBudget(input: {
+  readonly dag: LoadStageBound;
+  readonly missingSampleBps: number;
+  readonly observedTotalUs: number;
+  readonly modeledTotalUs: number;
+  readonly targetUs: number;
+  readonly maxViolBps: number;
+}): LoadBudgetDecision {
+  const low = clampStageNum(input.dag.lowerUs);
+  const up = Math.max(low, clampStageNum(input.dag.upperUs));
+  const raw = mbt.load_decide_quantile_budget(
+    i64(low),
+    i64(up),
+    clampBps(input.dag.tailViolBps),
+    clampBps(input.missingSampleBps),
+    i64(clampStageNum(input.observedTotalUs)),
+    i64(clampStageNum(input.modeledTotalUs)),
+    i64(clampStageNum(input.targetUs)),
+    clampBps(input.maxViolBps),
+  );
+  return {
+    verdict: LOAD_BUDGET_VERDICTS[raw.verdict] ?? "unverified_gap",
+    lowerUs: num(raw.lower_us),
+    upperUs: num(raw.upper_us),
+    totalViolBps: raw.total_viol_bps,
+    unaccountedUs: num(raw.unaccounted_us),
+  };
+}
+
+export function loadVerifyBatchRowCap(input: {
+  readonly pageCount: number;
+  readonly maxBlocksPerPage: number;
+  readonly perPageLimit: number;
+  readonly sharedRowCap: number | null;
+}): boolean {
+  const pages = Math.max(1, Math.min(10_000, Math.trunc(input.pageCount)));
+  const maxBlocks = Math.max(1, Math.min(100_000, Math.trunc(input.maxBlocksPerPage)));
+  const perPage = Math.max(0, Math.min(1_000_000_000, Math.trunc(input.perPageLimit)));
+  const hasShared = input.sharedRowCap !== null;
+  const shared = hasShared ? Math.max(0, Math.min(1_000_000_000, Math.trunc(input.sharedRowCap!))) : 0;
+  return mbt.load_verify_batch_row_cap(pages, maxBlocks, perPage, hasShared, shared);
+}
