@@ -10,7 +10,7 @@ import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
 import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
-import { CHANNEL_QUIET_MESSAGE_KIND, ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
+import { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import {
   ACTIVE_RUN_STATUS_SQL,
@@ -4862,7 +4862,7 @@ export class PostgresMessageRepository {
       requestId, operation: "message.outline", statement: "single_read",
       placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
     }, (transaction) => transaction.query<QueryResultRow>({
-      name: "message_outline_candidates_v1",
+      name: "message_outline_candidates_v2",
       text: `WITH outline_input AS (
           SELECT $1::text AS space_id, $2::text AS channel_id,
             $3::text AS principal_kind, $4::text AS principal_id
@@ -4879,6 +4879,7 @@ export class PostgresMessageRepository {
             AND space_id = $1 AND channel_id = $2
             AND deleted_at IS NULL AND recalled_at IS NULL
             AND author_kind <> 'system'
+            AND message_kind NOT IN ('${CHANNEL_ACTIVITY_MESSAGE_KIND}', '${CHANNEL_QUIET_MESSAGE_KIND}', 'event')
           ORDER BY ${effectivePositionSql} ASC, (message_id COLLATE "C") ASC
           LIMIT $5
         )
