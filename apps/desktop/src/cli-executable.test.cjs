@@ -6,12 +6,14 @@ const test = require("node:test");
 
 let augmentPath;
 let resolveCliExecutable;
+let resolveLauncherCandidates;
 let resolveWindowsExecutableFromPath;
 
 test.before(async () => {
   const loaded = await import("./cli-executable.ts");
   augmentPath = loaded.augmentPath;
   resolveCliExecutable = loaded.resolveCliExecutable;
+  resolveLauncherCandidates = loaded.resolveLauncherCandidates;
   resolveWindowsExecutableFromPath = loaded.resolveWindowsExecutableFromPath;
 });
 
@@ -92,5 +94,68 @@ test("Unix PATH augmentation discovers existing nvm and volta bin directories in
     assert.equal(parts.includes(path.join(home, ".asdf", "shims")), false);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Unix PATH augmentation places ~/.local/bin before toolchains and Homebrew and includes native installer dirs", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-desktop-order-"));
+  try {
+    const localBin = path.join(home, ".local", "bin");
+    const volta = path.join(home, ".volta", "bin");
+    const opencode = path.join(home, ".opencode", "bin");
+    const codexNative = path.join(home, "Library", "Application Support", "xmatrix", "codex", "current", "bin");
+    fs.mkdirSync(localBin, { recursive: true });
+    fs.mkdirSync(volta, { recursive: true });
+    fs.mkdirSync(opencode, { recursive: true });
+    fs.mkdirSync(codexNative, { recursive: true });
+
+    const parts = augmentPath("", { platform: "darwin", homeDir: home }).split(":");
+    assert.ok(parts.includes(opencode));
+    assert.ok(parts.includes(codexNative));
+    assert.ok(parts.indexOf(localBin) < parts.indexOf(volta));
+    assert.ok(parts.indexOf(localBin) < parts.indexOf("/opt/homebrew/bin"));
+    assert.ok(parts.indexOf(volta) < parts.indexOf("/opt/homebrew/bin"));
+    assert.ok(parts.indexOf(opencode) < parts.indexOf("/opt/homebrew/bin"));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("resolveLauncherCandidates returns ordered fallback executables, deduplicates names and symlinks, and skips non-executable files", () => {
+  if (process.platform === "win32") return;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-desktop-candidates-"));
+  try {
+    const home = path.join(root, "home");
+    const localBin = path.join(home, ".local", "bin");
+    const extraDir = path.join(root, "extra");
+    const aliasDir = path.join(root, "alias");
+    fs.mkdirSync(localBin, { recursive: true });
+    fs.mkdirSync(extraDir, { recursive: true });
+    fs.mkdirSync(aliasDir, { recursive: true });
+
+    const localCodex = path.join(localBin, "codex");
+    const extraCodex = path.join(extraDir, "codex");
+    const symlinkCodex = path.join(aliasDir, "codex");
+    const nonExec = path.join(localBin, "broken");
+    fs.writeFileSync(localCodex, "#!/bin/sh\necho local\n", { mode: 0o755 });
+    fs.writeFileSync(extraCodex, "#!/bin/sh\necho extra\n", { mode: 0o755 });
+    fs.symlinkSync(localCodex, symlinkCodex);
+    fs.writeFileSync(nonExec, "not executable\n", { mode: 0o644 });
+
+    const candidates = resolveLauncherCandidates(["codex", "codex", "broken"], {
+      platform: "darwin",
+      homeDir: home,
+      envPath: `${aliasDir}:${extraDir}`,
+    });
+    assert.deepEqual(candidates, [symlinkCodex, extraCodex]);
+
+    const defaultOrder = resolveLauncherCandidates(["codex"], {
+      platform: "darwin",
+      homeDir: home,
+      envPath: "",
+    });
+    assert.equal(defaultOrder[0], localCodex);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

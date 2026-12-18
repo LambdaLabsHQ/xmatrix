@@ -7,6 +7,9 @@ type CliPathOptions = {
   platform?: Platform;
   homeDir: string;
   envCliPath?: string;
+  localAppData?: string;
+  xdgDataHome?: string;
+  programFiles?: string;
 };
 
 type ResolveCliExecutableOptions = CliPathOptions & {
@@ -122,16 +125,70 @@ function discoveredToolchainBinPaths(options: CliPathOptions): string[] {
   return candidates.filter(isExistingDir);
 }
 
+function isExistingFile(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function userLocalDataDir(options: CliPathOptions): string {
+  const platform = options.platform || process.platform;
+  const pathApi = platformPath(platform);
+  if (platform === "win32") {
+    return options.localAppData?.trim() || pathApi.join(options.homeDir, "AppData", "Local");
+  }
+  if (platform === "darwin") {
+    return pathApi.join(options.homeDir, "Library", "Application Support");
+  }
+  return options.xdgDataHome?.trim() || pathApi.join(options.homeDir, ".local", "share");
+}
+
+/** Mirrors Rust `native_launcher_dirs()` so desktop preset discovery sees
+ * official-installer directories outside standard PATH entries. */
+function nativeLauncherBinPaths(options: CliPathOptions): string[] {
+  const platform = options.platform || process.platform;
+  const pathApi = platformPath(platform);
+  const local = userLocalDataDir(options);
+  const candidates = [
+    pathApi.join(local, "xmatrix", "codex", "current", "bin"),
+    pathApi.join(local, "cursor-agent"),
+    pathApi.join(options.homeDir, ".opencode", "bin"),
+    pathApi.join(options.homeDir, ".kimi-code", "bin"),
+    pathApi.join(options.homeDir, ".qoder", "bin"),
+    pathApi.join(options.homeDir, ".qoder", "bin", "qodercli"),
+  ];
+  if (platform === "win32") {
+    const programFiles = options.programFiles?.trim() || "C:\\Program Files";
+    candidates.push(
+      pathApi.join(local, "agy", "bin"),
+      pathApi.join(local, "devin", "cli", "bin"),
+      pathApi.join(options.homeDir, ".grok", "bin"),
+      pathApi.join(local, "jcode", "bin"),
+      pathApi.join(programFiles, "Kiro-Cli", "bin"),
+      pathApi.join(programFiles, "Kiro-Cli"),
+      pathApi.join(local, "hermes", "bin"),
+      pathApi.join(local, "Programs", "TraeCLI", "bin"),
+    );
+  }
+  return candidates.filter(isExistingDir);
+}
+
 export function defaultUserBinPaths(options: CliPathOptions): string[] {
   const platform = options.platform || process.platform;
   const pathApi = platformPath(platform);
+  // Match Rust `common_user_bin_paths()` precedence: user-local bins precede
+  // toolchain managers, native harness installers, and Homebrew/system bins so
+  // a shadowed package-manager binary does not mask ~/.local/bin.
   return [
     pathApi.join(options.homeDir, ".cargo", "bin"),
-    ...discoveredToolchainBinPaths(options),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
     pathApi.join(options.homeDir, ".local", "bin"),
     pathApi.join(options.homeDir, "bin"),
+    ...discoveredToolchainBinPaths(options),
+    ...nativeLauncherBinPaths(options),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
     "/usr/bin",
     "/bin",
     "/usr/sbin",
@@ -239,6 +296,80 @@ export function resolveWindowsExecutableFromPath(
   }
 
   return null;
+}
+
+function isRunnableLauncherFile(
+  candidate: string,
+  options: Pick<ResolveCliExecutableOptions, "platform" | "exists">,
+): boolean {
+  if (options.exists) {
+    return options.exists(candidate);
+  }
+  if (!isExistingFile(candidate)) {
+    return false;
+  }
+  if (options.platform === "win32") {
+    return true;
+  }
+  try {
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Return every matching executable for `launcherNames` along the augmented
+ * PATH in precedence order, deduplicated so a caller can fall back to the next
+ * copy when an earlier binary fails or times out. */
+export function resolveLauncherCandidates(
+  launcherNames: readonly string[],
+  options: ResolveCliExecutableOptions,
+): string[] {
+  const platform = options.platform || process.platform;
+  const pathApi = platformPath(platform);
+  const delimiter = pathDelimiter(platform);
+  const searchDirs = augmentPath(options.envPath, options).split(delimiter).filter(Boolean);
+  const seenNames = new Set<string>();
+  const seenPaths = new Set<string>();
+  const results: string[] = [];
+
+  const pushIfRunnable = (candidate: string) => {
+    if (!isRunnableLauncherFile(candidate, options)) return;
+    if (options.desktopExecPath && isDesktopExecutablePath(candidate, { platform, desktopExecPath: options.desktopExecPath })) {
+      return;
+    }
+    let resolved = pathApi.normalize(candidate);
+    if (!options.exists) {
+      try {
+        resolved = fs.realpathSync(candidate);
+      } catch {
+        // Keep normalized path when realpath fails on a dangling/restricted link.
+      }
+    }
+    const key = platform === "win32" ? resolved.toLowerCase() : resolved;
+    if (seenPaths.has(key)) return;
+    seenPaths.add(key);
+    results.push(candidate);
+  };
+
+  for (const raw of launcherNames) {
+    const launcher = raw.trim();
+    if (!launcher) continue;
+    const nameKey = platform === "win32" ? launcher.toLowerCase() : launcher;
+    if (seenNames.has(nameKey)) continue;
+    seenNames.add(nameKey);
+
+    const hasSeparator = launcher.includes("/") || launcher.includes("\\") || pathApi.isAbsolute(launcher);
+    const bases = hasSeparator ? [launcher] : searchDirs.map((dir) => pathApi.join(dir, launcher));
+    for (const base of bases) {
+      const variants = platform === "win32" ? windowsExecutableVariants(base) : [base];
+      for (const variant of variants) {
+        pushIfRunnable(variant);
+      }
+    }
+  }
+  return results;
 }
 
 export function resolveCliExecutable(options: ResolveCliExecutableOptions): string | null {

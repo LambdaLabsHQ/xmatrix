@@ -156,6 +156,14 @@ export type DesktopWorkspaceCandidateFields = {
   gitBranch?: string;
 };
 
+/** Result of probing one executable candidate during local desktop preset discovery. */
+export type DesktopLauncherProbeAttempt = {
+  path: string;
+  status: "ok" | "timeout" | "error";
+  durationMs: number;
+  exitCode?: number | null;
+};
+
 export type DesktopAgentPresetDiscoveryShape<Workspace> = {
   presetId: string;
   displayName: string;
@@ -164,4 +172,7 @@ export type DesktopAgentPresetDiscoveryShape<Workspace> = {
   runtimeAvailable: boolean;
   configDirs: string[];
   workspaces: Workspace[];
+  /** Ordered probe attempts for matching executables found on PATH.
+   * Omitted by older desktop bridges; empty when no executable was found. */
+  runtimeProbes?: DesktopLauncherProbeAttempt[];
 };

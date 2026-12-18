@@ -1,5 +1,20 @@
 # Release Updates
 
+## Unreleased — Align desktop agent discovery PATH order, timeout, and probe details
+
+Desktop local agent discovery now places `~/.local/bin` and `~/bin` ahead of
+toolchain managers and Homebrew (matching the CLI daemon's `common_user_bin_paths`),
+includes official native installer directories such as `~/.opencode/bin`, probes
+all matching executables in order instead of stopping at the first shadowed copy,
+raises the per-probe timeout to 15 seconds with bounded concurrency and one
+automatic retry on timeout (so cold-start OS verification recovers without manual
+rescanning), and returns redacted per-candidate `runtimeProbes` outcomes (`~`
+home paths, no raw command output) so the UI can transparently report remaining
+timeouts, failures, or fallback choices.
+
+Verify with `pnpm --filter @xmatrix/desktop test` and `pnpm --filter @xmatrix/desktop build`.
+Ship Desktop (protocol change is type-only). Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Complete mentions in Flow comments and replies
 
 Both comment inputs now offer the same `@` and `＠` targets and launch conditions as the Flow editor. Enter accepts a highlighted option, Escape closes the list, and Shift+Enter inserts a line break. Each posted entry shows its own mention and invocation receipts. Sending, authorization and thread placement are unchanged.
