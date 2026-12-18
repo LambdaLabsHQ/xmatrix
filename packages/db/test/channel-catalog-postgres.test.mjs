@@ -6,6 +6,7 @@ import { Client } from "pg";
 import {
   ControlError,
   createAuthorityDatabase,
+  describePageConversations,
   PostgresChannelCatalogRepository,
   PostgresSpaceControlRepository,
 } from "../dist/index.js";
@@ -1190,10 +1191,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v26");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v26");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v26");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v26");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v27");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v27");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v27");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v27");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1420,8 +1421,8 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
     });
 
     const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
-    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v26");
-    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v25");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v27");
+    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v26");
     for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
       assert.ok(stmt, "expected recorded catalog statement");
       for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {
@@ -1480,6 +1481,77 @@ integration("catalog resolve bounds Channel reads and skips messages without a w
         [n["Index Cond"], n.Filter].some((expr) => expr?.includes("last_attention_sequence")));
       assert.ok(waiting.length > 0, "expected a waiting-message lookup");
       for (const scan of waiting) assert.equal(scan["Actual Loops"], 0, `${mode}: read a missing wait`);
+    }
+  });
+});
+
+// XMATRIX-HUB-HV: correlated `m.space_id = c.space_id` inside LATERAL head
+// lookups hid `$1`'s MCV selectivity under multi-space skew, so PostgreSQL
+// estimated 1 row/channel and chose partial `messages_channel_position_idx` +
+// Sort (scanning every live message) instead of `messages_channel_history_idx`.
+integration("head message lateral lookups bind $1 and scan messages_channel_history_idx", async () => {
+  await withRecordedCatalog(async ({ client, recording, repository }) => {
+    await client.query(`INSERT INTO data.spaces
+      (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      SELECT 'decoy-'||i,'owner','Decoy '||i,'decoy-rank-'||i,1,'{}',$1,$1 FROM generate_series(1,60) i`, [now]);
+    await client.query(`INSERT INTO data.channels
+      (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      SELECT 'decoy-ch-'||i,'decoy-'||i,'D '||i,'d-'||i,'open','drank-'||i,1,'{}',$1,$1
+      FROM generate_series(1,60) i`, [now]);
+    await client.query(`INSERT INTO data.messages
+      (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+       message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,created_at)
+      SELECT 'decoy-'||i,'decoy-ch-'||i,'dm-'||i,1,1,'user','owner','xmatrix.message.text',
+        repeat('b',64),'hot-inline','inline',$1,$1,'dm-'||i,$1 FROM generate_series(1,60) i`, [now]);
+    await client.query(`INSERT INTO data.messages
+      (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+       message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,
+       deleted_at,created_at)
+      SELECT 'space-catalog','root-00','hist-'||i,100+i,1,'user','owner','xmatrix.message.text',
+        repeat('c',64),'hot-inline','inline',$1::timestamptz + i * interval '1 second',
+        $1::timestamptz + i * interval '1 second','hist-'||i,
+        CASE WHEN i % 50 = 0 THEN $1::timestamptz ELSE NULL END,$1
+      FROM generate_series(1,250) i`, [now]);
+    await client.query("ANALYZE data.messages");
+    await client.query("ANALYZE data.channels");
+
+    const session = recording.openSession();
+    try {
+      await session.transaction({ requestId: "head-plan-page", operation: "page.links", spaceId: "space-catalog",
+        statement: "single_read", readOnly: true }, (tx) =>
+        describePageConversations(tx, "space-catalog", "owner", ["root-00", "child"], { includeAgents: false }));
+    } finally {
+      await session.close();
+    }
+    await repository.page({
+      requestId: "head-plan-catalog", spaceId: "space-catalog",
+      principal: { kind: "user", id: "owner" }, view: "flat", filter: "all", limit: 5, includeCounts: false,
+    });
+    await repository.resolve({
+      requestId: "head-plan-resolve", spaceId: "space-catalog",
+      principal: { kind: "user", id: "owner" }, channelIds: ["root-00"], includeParticipants: false,
+    });
+    await new PostgresSpaceControlRepository(recording, "shard-0").listChannels({
+      requestId: "head-plan-list", spaceId: "space-catalog",
+      principal: { kind: "user", id: "owner" }, limit: 10,
+    });
+
+    for (const name of [
+      "page_conversations_v2",
+      "channel_catalog_page_flat_all_v27",
+      "channel_catalog_resolve_v26",
+      "channel_list_v14",
+    ]) {
+      const stmt = recording.statements.find((query) => query.name === name);
+      assert.ok(stmt, `expected recorded ${name}`);
+      await client.query("RESET ALL");
+      const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values))
+        .rows[0]["QUERY PLAN"][0].Plan;
+      const nodes = [...planNodes(plan)];
+      const posScans = nodes.filter((n) => n["Index Name"] === "messages_channel_position_idx");
+      assert.equal(posScans.length, 0, `${name}: must not scan messages_channel_position_idx for head lookup`);
+      const histScans = nodes.filter((n) => n["Index Name"] === "messages_channel_history_idx");
+      assert.ok(histScans.length > 0, `${name}: expected Index Scan on messages_channel_history_idx`);
     }
   });
 });

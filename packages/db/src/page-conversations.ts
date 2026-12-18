@@ -51,18 +51,18 @@ export async function describePageConversations(tx: DatabaseTransaction, spaceId
   }
   if (conversationIds.length === 0) return [];
   const rows = await tx.query<ConversationRow>({
-    name: "page_conversations_v1",
+    name: "page_conversations_v2",
     text: `SELECT c.channel_id, c.name, c.activity_at, cursor_row.acknowledged_sequence AS read_sequence,
         head.message_id, head.timeline_sequence, head.author_kind, head.author_id, head.sent_at,
         head.recalled_at, head.preview_json, head.payload_bundle_base64, head.legacy_body
       FROM data.channels c
-      LEFT JOIN data.delivery_cursors cursor_row ON cursor_row.space_id=c.space_id
+      LEFT JOIN data.delivery_cursors cursor_row ON cursor_row.space_id=$1
         AND cursor_row.channel_id=c.channel_id AND cursor_row.subject_id='user:'||$3
       LEFT JOIN LATERAL (
         SELECT m.message_id, m.timeline_sequence, m.author_kind, m.author_id, m.sent_at, m.recalled_at,
           ${messagePreviewColumnsSql("m")}
         FROM data.messages m
-        WHERE m.space_id=c.space_id AND m.channel_id=c.channel_id AND m.deleted_at IS NULL
+        WHERE m.space_id=$1 AND m.channel_id=c.channel_id AND m.deleted_at IS NULL
         ORDER BY m.timeline_sequence DESC LIMIT 1
       ) head ON TRUE
       WHERE c.space_id=$1 AND c.channel_id = ANY($2::text[])

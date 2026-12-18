@@ -768,7 +768,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v26`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v27`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -817,7 +817,7 @@ export class PostgresChannelCatalogRepository {
           CROSS JOIN catalog_input input
           LEFT JOIN LATERAL (
             SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-            WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+            WHERE message.space_id=$1::text AND message.channel_id=channel.channel_id
               AND message.deleted_at IS NULL
             ORDER BY message.timeline_sequence DESC LIMIT 1
           ) head ON TRUE
@@ -1002,7 +1002,7 @@ export class PostgresChannelCatalogRepository {
       requestId, "channel-catalog.resolve", spaceId, async (transaction, placement) => {
       activePlacement = placement;
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v25",
+        name: "channel_catalog_resolve_v26",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
@@ -1065,7 +1065,7 @@ export class PostgresChannelCatalogRepository {
             FROM requested_targets channel
             LEFT JOIN LATERAL (
               SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-              WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+              WHERE message.space_id=$1::text AND message.channel_id=channel.channel_id
                 AND message.deleted_at IS NULL
               ORDER BY message.timeline_sequence DESC LIMIT 1
             ) head ON TRUE
