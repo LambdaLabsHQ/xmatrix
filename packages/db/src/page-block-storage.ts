@@ -7,6 +7,7 @@ import {
   sha256Hex,
   splitPageMarkdownToBlocks,
   utf8ByteLength,
+  verifyOpenBundleBatchRowCap,
   type PageAuthor,
   type PageMarkdownBlock,
   type PageRevision,
@@ -32,6 +33,16 @@ const MAX_BLOCK_BYTES = PAGE_BODY_SAFETY_MAX_BYTES;
 const MAX_PAGE_BLOCKS = 2_000;
 /** Both body and title reads return at most one row per requested page. */
 const PAGES_PER_ACTIVE_BLOCKS_BATCH = 20;
+
+if (
+  !verifyOpenBundleBatchRowCap({
+    maxBlocksPerPage: MAX_PAGE_BLOCKS,
+    perPageActiveBlockLimit: MAX_PAGE_BLOCKS,
+    sharedActiveBlockRowCap: null,
+  })
+) {
+  throw new Error("Invalid openBundle page-block row-cap configuration");
+}
 
 export type PageBlockKind = "heading" | "program" | "prose";
 

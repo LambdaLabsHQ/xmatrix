@@ -25,7 +25,7 @@ export function buildAgentFaceAvatarsModule(jsonText) {
     }
   }
   return [
-    `const AVATARS = ${JSON.stringify(avatars)};`,
+    `const AVATARS = Object.assign(Object.create(null), ${JSON.stringify(avatars)});`,
     "function stem(value) {",
     '  const fileName = value.replace(/\\\\/gu, "/").split("/").pop() || value;',
     '  return fileName.toLowerCase().replace(/\\.(exe|cmd|bat)$/u, "");',
@@ -34,7 +34,7 @@ export function buildAgentFaceAvatarsModule(jsonText) {
     '  const raw = runtimeOrType == null ? "" : String(runtimeOrType).trim();',
     "  if (!raw) return undefined;",
     "  const avatarUrl = AVATARS[stem(raw)];",
-    "  return avatarUrl ? { avatarUrl } : undefined;",
+    '  return typeof avatarUrl === "string" && avatarUrl ? { avatarUrl } : undefined;',
     "}",
   ].join("\n");
 }

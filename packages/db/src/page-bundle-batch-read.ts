@@ -446,7 +446,7 @@ export async function readHumanOpenBundleGateAndEditsInTx(
       SELECT
         ${HUMAN_OPEN_BUNDLE_GATE_SELECT_SQL},
         CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
-          SELECT json_agg(row_to_json(matched)) FROM matched
+          SELECT json_agg(row_to_json(matched) ORDER BY matched.message_id, matched.page_id, matched.revision::bigint) FROM matched
         ), '[]'::json) ELSE '[]'::json END AS edit_rows_json`,
     values: [
       input.spaceId,

@@ -27,6 +27,10 @@ test("declarative channel-load-plan DSL proves warm hit and ready preload meet P
 
 test("declarative channel-load-plan DSL proves cold network miss is mathematically infeasible for P95 <= 50 ms without pre-click local materialization", () => {
   const coldMiss = verifyChannelLoadPlanBudget("switch_miss_network", "switchP95");
+  const hubOpenBound = evaluateChannelLoadPlanDag("hub_channel_open", {
+    maxViolBps: CHANNEL_LOAD_PLAN_SPEC.targets.switchP95.maxViolBps,
+  });
+  assert.ok(hubOpenBound.lowerUs >= 36_000);
   assert.equal(coldMiss.verdict, "infeasible");
   assert.ok(
     coldMiss.lowerUs > CHANNEL_LOAD_PLAN_SPEC.targets.switchP95.targetUs,
