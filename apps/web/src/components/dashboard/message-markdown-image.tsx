@@ -1,5 +1,6 @@
 "use client";
 import { useLayoutEffect, useRef, useState } from "react";
+import { isFlowMediaDragClickSuppressed } from "@/components/document/flow-media-selection";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { LoadingImage } from "./content-skeleton";
 
@@ -15,7 +16,7 @@ export function MessageMarkdownImage({ src, alt }: { src: string; alt: string })
     setLinked(Boolean(frameRef.current?.closest("a")));
   }, []);
 
-  const image = <LoadingImage src={src} alt={alt} className="max-h-[28rem] max-w-full object-contain" />;
+  const image = <LoadingImage src={src} alt={alt} draggable={false} className="max-h-[28rem] max-w-full object-contain" />;
   if (linked) {
     return <span ref={frameRef} className="mt-2 inline-block max-w-full align-top">{image}</span>;
   }
@@ -27,7 +28,10 @@ export function MessageMarkdownImage({ src, alt }: { src: string; alt: string })
         tabIndex={0}
         aria-label={alt ? `Open ${alt}` : "Open image"}
         className="message-markdown-image mt-2 inline-block max-w-full cursor-zoom-in align-top"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (isFlowMediaDragClickSuppressed()) return;
+          setOpen(true);
+        }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();

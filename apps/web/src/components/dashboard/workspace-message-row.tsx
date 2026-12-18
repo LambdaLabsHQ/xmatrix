@@ -1,6 +1,7 @@
 "use client";
 
 import { FOREIGN_EDITOR_UI_SELECTOR } from "@/components/document/editor-foreign-ui";
+import { isFlowMediaDragClickSuppressed } from "@/components/document/flow-media-selection";
 import {
   channelDocClampCharSpan,
   channelEditMediaSurfaceState,
@@ -1445,10 +1446,11 @@ export const MessageRow = memo(function MessageRow({
           </button>
         ) : (
           <button type="button" aria-label={`Open ${display.name}`}
-            onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
+            onClick={() => { if (!isFlowMediaDragClickSuppressed()) void openMessageAttachment(display); }}
+            data-lightbox-origin={display.id}
             className={MESSAGE_IMAGE_ATTACHMENT_CLASS}>
             {upload && <SentUploadProgress upload={upload} media />}
-            {imageSurfaceState === "media" ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
+            {imageSurfaceState === "media" ? <LoadingImage src={source} alt={display.name} draggable={false} className="block aspect-square w-full object-cover" />
               : imageSurfaceState === "unavailable" ? <AttachmentMediaUnavailable />
               : <MediaSkeleton label="Loading image" className="app-media-skeleton-image aspect-square min-h-0" />}
           </button>
@@ -2679,7 +2681,7 @@ export const MessageRow = memo(function MessageRow({
           </button>
         )}
         {!recalled && underWords.length > 0 && (
-          <div ref={attachmentGridRef} className="mt-2 grid w-full max-w-[min(42rem,100%)] min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
+          <div ref={attachmentGridRef} data-attachment-grid="true" className="mt-2 grid w-full max-w-[min(42rem,100%)] min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
             {underWords.map(renderAttachment)}
           </div>
         )}

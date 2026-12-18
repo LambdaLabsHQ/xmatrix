@@ -6,6 +6,7 @@ import { Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { sha256BlobWithPartStates, type PreparedBlobHash } from "@/lib/relay-v2/message-attachment-upload-client";
+import { isMediaControlHit } from "../document/flow-media-selection";
 import { releaseMediaElement } from "../dashboard/live-block-node-views";
 import {
   readNativeClipboardImageFiles,
@@ -164,9 +165,21 @@ class ImageView implements NodeView {
     mediaElementCleanups.delete(this.dom);
   }
 
-  /** A video's controls are its own. */
+  /** Keep native `<video controls>` transport interactive while letting marquee drags pass through. */
   stopEvent(event: Event) {
-    return event.target instanceof HTMLVideoElement;
+    if (
+      event.type === "pointermove"
+      || event.type === "mousemove"
+      || event.type === "pointerup"
+      || event.type === "mouseup"
+      || event.type === "pointercancel"
+    ) {
+      return false;
+    }
+    const clientY = "clientY" in event && typeof (event as MouseEvent).clientY === "number"
+      ? (event as MouseEvent).clientY
+      : undefined;
+    return isMediaControlHit(event.target, clientY);
   }
 
   ignoreMutation() {

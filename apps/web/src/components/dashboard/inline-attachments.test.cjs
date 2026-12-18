@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { draftPictures, sentPictures, withoutPendingPictures } = require("./inline-attachments.ts");
+const { countUnplacedAttachments, draftPictures, hasUnplacedAttachments, sentPictures, withoutPendingPictures } = require("./inline-attachments.ts");
 
 test("a sent draft names each picture by its place among the message's files, a row a paragraph of its own", () => {
   const places = new Map([["r1", 1], ["r2", 2]]);
@@ -93,4 +93,15 @@ test("multiple videos on one line canonicalize cleanly in draftPictures and sent
   const mixed = "see ![clip1.mp4](attachment:u1)![clip2.mp4](attachment:u2)";
   assert.deepEqual(draftPictures(mixed), []);
   assert.equal(sentPictures({ body: mixed, selections: [] }, (ref) => places.get(ref)).body, mixed);
+});
+
+test("countUnplacedAttachments and hasUnplacedAttachments distinguish inline media from unplaced under-words attachments", () => {
+  assert.equal(countUnplacedAttachments("![clip.mp4](attachment:1)", 1), 0);
+  assert.equal(hasUnplacedAttachments("![clip.mp4](attachment:1)", 1), false);
+  assert.equal(countUnplacedAttachments("![a.png](attachment:1)![b.mp4](attachment:2)", 2), 0);
+  assert.equal(countUnplacedAttachments("Two clips", 2), 2);
+  assert.equal(hasUnplacedAttachments("Two clips", 2), true);
+  assert.equal(countUnplacedAttachments("![a.png](attachment:1)", 2), 1);
+  // Code blocks do not count as placed inline attachments
+  assert.equal(countUnplacedAttachments("```md\n![clip.mp4](attachment:1)\n```", 1), 1);
 });

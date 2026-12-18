@@ -107,6 +107,7 @@ type TimelineEditBridge,
 import { useFlowAllSelection } from "@/components/document/use-flow-all-selection";
 import { useFlowSelectionDelete } from "@/components/document/use-flow-selection-delete";
 import type { FlowSelectionDeletePlan } from "@/components/document/flow-selection-delete-plan";
+import { hasUnplacedAttachments } from "./inline-attachments";
 import { channelMentionCandidates,type MentionLocalContext } from "./mention-complete";
 import { InvocationAccessError } from "./mention-invocation-query";
 import {
@@ -3169,7 +3170,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       .then(receipt => Boolean(receipt && receipt.blockId === target.messageId && receipt.body === body), () => false));
 
   const removeMergedSource = useStableCallback((source: TimelineItem, afterMerge?: Promise<boolean>) => {
-    if (source.attachments?.length) {
+    if (hasUnplacedAttachments(source.body, source.attachments?.length ?? 0)) {
       void Promise.resolve(stableOnEdit(source, "", { baseBody: source.body, afterMerge })).catch(() => undefined);
     } else {
       stableOnRecall(source, { expectedEntityVersion: source.entityVersion, afterMerge });

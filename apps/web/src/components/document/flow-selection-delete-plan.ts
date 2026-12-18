@@ -8,6 +8,8 @@ export interface SelectedFlowBlockSlice {
   readonly body: string;
   readonly editable: boolean;
   readonly hasAttachments: boolean;
+  /** True when the selection covers this block's attachments (either all inline or explicitly dragged across unplaced media). */
+  readonly deleteAttachments?: boolean;
   readonly startOffset: number;
   readonly endOffset: number;
 }
@@ -57,13 +59,18 @@ export function planFlowSelectionDelete(
     return { ...slice, startOffset, endOffset };
   });
 
+  const preservesAttachments = (slice: SelectedFlowBlockSlice): boolean =>
+    slice.hasAttachments && !slice.deleteAttachments;
+  const isTouched = (slice: SelectedFlowBlockSlice): boolean =>
+    slice.startOffset < slice.endOffset || Boolean(slice.hasAttachments && slice.deleteAttachments);
+
   // Trim untouched boundary slices (e.g., browser Range ending at offset 0 of the next block).
   let firstIdx = 0;
-  while (firstIdx < clamped.length && clamped[firstIdx]!.startOffset >= clamped[firstIdx]!.endOffset) {
+  while (firstIdx < clamped.length && !isTouched(clamped[firstIdx]!)) {
     firstIdx += 1;
   }
   let lastIdx = clamped.length - 1;
-  while (lastIdx >= firstIdx && clamped[lastIdx]!.startOffset >= clamped[lastIdx]!.endOffset) {
+  while (lastIdx >= firstIdx && !isTouched(clamped[lastIdx]!)) {
     lastIdx -= 1;
   }
   if (firstIdx > lastIdx) return null;
@@ -74,6 +81,15 @@ export function planFlowSelectionDelete(
   if (effective.length === 1) {
     const only = effective[0]!;
     if (!only.editable) return null;
+    if (only.body.length === 0 && only.hasAttachments && only.deleteAttachments) {
+      if (replacement.length > 0) return null;
+      return {
+        ops: [{ kind: "recall", blockId: only.blockId }],
+        cutMarkdown: "",
+        focusBlockId: null,
+        focusCaretOffset: 0,
+      };
+    }
     const bounds = flowBlockSelectionSpliceBounds({
       bodyLen: only.body.length,
       rawStart: only.startOffset,
@@ -83,7 +99,7 @@ export function planFlowSelectionDelete(
     if (!bounds.valid) return null;
     const cutMarkdown = only.body.slice(bounds.start, bounds.end);
     const nextBody = only.body.slice(0, bounds.start) + replacement + only.body.slice(bounds.end);
-    if (nextBody.trim().length === 0 && !only.hasAttachments) {
+    if (nextBody.trim().length === 0 && !preservesAttachments(only)) {
       return {
         ops: [{ kind: "recall", blockId: only.blockId }],
         cutMarkdown,
@@ -130,7 +146,17 @@ export function planFlowSelectionDelete(
     hasMiddleBarrier,
     replacementLen: replacement.length,
   });
-  if (!plan.valid) return null;
+  if (!plan.valid) {
+    if (replacement.length > 0) return null;
+    const ops: FlowSelectionMutationOp[] = [];
+    for (const item of span) {
+      if (!item.editable || !item.hasAttachments || !item.deleteAttachments) continue;
+      ops.push({ kind: "recall", blockId: item.blockId });
+    }
+    return ops.length > 0
+      ? { ops, cutMarkdown: "", focusBlockId: null, focusCaretOffset: 0 }
+      : null;
+  }
 
   const cutParts: string[] = [];
   const firstCut = first.body.slice(plan.firstStart);
@@ -148,14 +174,14 @@ export function planFlowSelectionDelete(
 
   if (!hasMiddleBarrier) {
     const mergedBody = prefix + replacement + suffix;
-    if (mergedBody.trim().length === 0 && !first.hasAttachments) {
+    if (mergedBody.trim().length === 0 && !preservesAttachments(first)) {
       ops.push({ kind: "recall", blockId: first.blockId });
       for (const mid of middle) {
-        ops.push(mid.hasAttachments
+        ops.push(preservesAttachments(mid)
           ? { kind: "edit", blockId: mid.blockId, baseBody: mid.body, nextBody: "" }
           : { kind: "recall", blockId: mid.blockId });
       }
-      ops.push(last.hasAttachments
+      ops.push(preservesAttachments(last)
         ? { kind: "edit", blockId: last.blockId, baseBody: last.body, nextBody: "" }
         : { kind: "recall", blockId: last.blockId });
       return {
@@ -166,13 +192,34 @@ export function planFlowSelectionDelete(
       };
     }
 
+    // When `first` is an attachment block being completely deleted (empty prefix) while
+    // `last` retains surviving text, recall `first` so its deleted media disappears
+    // instead of keeping `first` alive to host `last`'s suffix.
+    if (first.hasAttachments && first.deleteAttachments && prefix.trim().length === 0) {
+      const nextLastBody = replacement + suffix;
+      ops.push({ kind: "recall", blockId: first.blockId });
+      for (const mid of middle) {
+        ops.push(preservesAttachments(mid)
+          ? { kind: "edit", blockId: mid.blockId, baseBody: mid.body, nextBody: "" }
+          : { kind: "recall", blockId: mid.blockId });
+      }
+      ops.push({ kind: "edit", blockId: last.blockId, baseBody: last.body, nextBody: nextLastBody });
+      return {
+        ops,
+        cutMarkdown,
+        focusBlockId: last.blockId,
+        focusCaretOffset: replacement.length,
+        focusBodyOverride: nextLastBody,
+      };
+    }
+
     ops.push({ kind: "edit", blockId: first.blockId, baseBody: first.body, nextBody: mergedBody });
     for (const mid of middle) {
-      ops.push(mid.hasAttachments
+      ops.push(preservesAttachments(mid)
         ? { kind: "edit", blockId: mid.blockId, baseBody: mid.body, nextBody: "" }
         : { kind: "recall", blockId: mid.blockId });
     }
-    ops.push(last.hasAttachments
+    ops.push(preservesAttachments(last)
       ? { kind: "edit", blockId: last.blockId, baseBody: last.body, nextBody: "" }
       : { kind: "recall", blockId: last.blockId });
 
@@ -192,7 +239,7 @@ export function planFlowSelectionDelete(
   let focusCaretOffset = 0;
   let focusBodyOverride: string | undefined;
 
-  if (firstNextBody.trim().length === 0 && !first.hasAttachments) {
+  if (firstNextBody.trim().length === 0 && !preservesAttachments(first)) {
     ops.push({ kind: "recall", blockId: first.blockId });
   } else {
     ops.push({ kind: "edit", blockId: first.blockId, baseBody: first.body, nextBody: firstNextBody });
@@ -203,12 +250,12 @@ export function planFlowSelectionDelete(
 
   for (const mid of middle) {
     if (!mid.editable) continue;
-    ops.push(mid.hasAttachments
+    ops.push(preservesAttachments(mid)
       ? { kind: "edit", blockId: mid.blockId, baseBody: mid.body, nextBody: "" }
       : { kind: "recall", blockId: mid.blockId });
   }
 
-  if (suffix.trim().length === 0 && !last.hasAttachments) {
+  if (suffix.trim().length === 0 && !preservesAttachments(last)) {
     ops.push({ kind: "recall", blockId: last.blockId });
   } else {
     ops.push({ kind: "edit", blockId: last.blockId, baseBody: last.body, nextBody: suffix });

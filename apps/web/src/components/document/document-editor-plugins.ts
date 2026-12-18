@@ -63,6 +63,7 @@ import { taskListFoldKey, type DocumentBlockFoldStore } from "./block-fold-store
 import { isElementOwnedByEditorRoot, isTargetOwnedByEditorDom } from "./editor-foreign-ui";
 import { attributedQuotePlugin } from "./attributed-quote-dom";
 import { BlockquoteCalloutView, calloutMarkerPlugin } from "./callout-dom";
+import { liveBlockMediaSelectionPlugin } from "./flow-media-selection";
 
 export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable };
 
@@ -683,6 +684,18 @@ export function buildSharedFormattingBindings(
   };
 }
 
+/** Deletes an immediately adjacent inline leaf/atom node (such as an image or inline video) on Backspace/Delete. */
+export function deleteAdjacentInlineAtom(backward: boolean): Command {
+  return (state, dispatch) => {
+    const { empty, $from } = state.selection;
+    const node = backward ? $from.nodeBefore : $from.nodeAfter;
+    if (!empty || !node?.isInline || !node.isAtom || node.isText) return false;
+    const start = backward ? $from.pos - node.nodeSize : $from.pos;
+    dispatch?.(state.tr.delete(start, start + node.nodeSize).scrollIntoView());
+    return true;
+  };
+}
+
 /** Shared markdown, table, reference-chip, and base editing plugin core for both Memory and Flow. */
 export function buildSharedMarkdownPlugins(options: {
   readonly references: () => PageReferenceTargets | undefined;
@@ -690,6 +703,11 @@ export function buildSharedMarkdownPlugins(options: {
   readonly postMarkdownPlugins?: readonly Plugin[];
   readonly preBaseKeymapPlugins?: readonly Plugin[];
 }): Plugin[] {
+  const sharedBaseKeymap: Record<string, Command> = {
+    ...baseKeymap,
+    Backspace: chainCommands(baseKeymap.Backspace!, deleteAdjacentInlineAtom(true)),
+    Delete: chainCommands(baseKeymap.Delete!, deleteAdjacentInlineAtom(false)),
+  };
   return [
     typoraKeymap(),
     ...(options.preMarkdownPlugins ?? []),
@@ -702,10 +720,11 @@ export function buildSharedMarkdownPlugins(options: {
     tableEditing(),
     tableCells(),
     tableHorizontalScrollPlugin(),
+    liveBlockMediaSelectionPlugin(),
     referenceChips(options.references),
     ...(options.postMarkdownPlugins ?? []),
     ...(options.preBaseKeymapPlugins ?? []),
-    keymap(sealKeymapCommands(baseKeymap)),
+    keymap(sealKeymapCommands(sharedBaseKeymap)),
     dropCursor(),
     gapCursor(),
   ];
