@@ -4,7 +4,10 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
   computeLocalHumanCursorLayout,
+  isValidCaretViewportRect,
   localHumanEditorSurfaceFocus,
+  measureEdgeFromRects,
+  shouldIgnoreLocalCursorMutation,
   shouldShowLocalHumanCursor,
   shouldShowLocalHumanCursorFlag,
   shouldUseCustomLocalCaret,
@@ -194,4 +197,51 @@ test("computeLocalHumanCursorLayout clips and clamps cursor inside horizontal ta
   assert.equal(nearClipRight.visible, true);
   assert.equal(nearClipRight.placement, "above");
   assert.equal(nearClipRight.pillLeft, 760 - 96);
+});
+
+test("isValidCaretViewportRect rejects degenerate zero-height rects from display:none nodes", () => {
+  assert.equal(isValidCaretViewportRect(null), false);
+  assert.equal(isValidCaretViewportRect({ left: 0, top: 0, bottom: 0 }), false);
+  assert.equal(isValidCaretViewportRect({ left: 440, top: 100, bottom: 100 }), false);
+  assert.equal(isValidCaretViewportRect({ left: NaN, top: 100, bottom: 120 }), false);
+  assert.equal(isValidCaretViewportRect({ left: 440, top: 100, bottom: 122 }), true);
+});
+
+test("measureEdgeFromRects anchors to the painted edge on single-line mixed-height and wrapped inline boxes", () => {
+  // Single line with a taller label box and a shorter inline-flex status badge extending to the right.
+  const singleLineEnd = measureEdgeFromRects([
+    { left: 440, right: 562, top: 100, bottom: 124 },
+    { left: 570, right: 654.5, top: 103, bottom: 120 },
+  ], "end");
+  assert.deepEqual(singleLineEnd, { left: 654.5, top: 100, bottom: 124 });
+
+  // Multi-line wrapped inline element: "end" uses the last visual line's rightmost edge (not line 1's wider right edge).
+  const wrappedEnd = measureEdgeFromRects([
+    { left: 440, right: 920, top: 100, bottom: 124 },
+    { left: 440, right: 560, top: 126, bottom: 150 },
+    { left: 568, right: 632, top: 129, bottom: 146 },
+  ], "end");
+  assert.deepEqual(wrappedEnd, { left: 632, top: 126, bottom: 150 });
+
+  // Multi-line "start" uses the first visual line's leftmost edge.
+  const wrappedStart = measureEdgeFromRects([
+    { left: 480, right: 920, top: 100, bottom: 124 },
+    { left: 440, right: 632, top: 126, bottom: 150 },
+  ], "start");
+  assert.deepEqual(wrappedStart, { left: 480, top: 100, bottom: 124 });
+
+  // Zero-sized rects are ignored.
+  assert.equal(measureEdgeFromRects([{ left: 0, right: 0, top: 0, bottom: 0 }], "end"), null);
+});
+
+test("shouldIgnoreLocalCursorMutation ignores only the controller's own surface attributes", () => {
+  const surface = {};
+  const child = {};
+  assert.equal(shouldIgnoreLocalCursorMutation({ type: "attributes", target: surface, attributeName: "data-local-human-caret" }, surface), true);
+  assert.equal(shouldIgnoreLocalCursorMutation({ type: "attributes", target: surface, attributeName: "data-local-human-selection" }, surface), true);
+  assert.equal(shouldIgnoreLocalCursorMutation({ type: "attributes", target: surface, attributeName: "style" }, surface), true);
+  assert.equal(shouldIgnoreLocalCursorMutation({ type: "attributes", target: surface, attributeName: "data-live-block-focused" }, surface), false);
+  assert.equal(shouldIgnoreLocalCursorMutation({ type: "attributes", target: child, attributeName: "style" }, surface), false);
+  assert.equal(shouldIgnoreLocalCursorMutation({ type: "childList", target: surface, attributeName: null }, surface), false);
+  assert.equal(shouldIgnoreLocalCursorMutation({ type: "characterData", target: child, attributeName: null }, surface), false);
 });

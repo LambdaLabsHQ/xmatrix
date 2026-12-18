@@ -13,13 +13,18 @@ import { findVerticalScrollContainer } from "./cursor-motion";
 import { CURSOR_FLAG_FADE } from "./page-cursor-dom";
 import {
   computeLocalHumanCursorLayout,
+  isValidCaretViewportRect,
   LOCAL_CURSOR_DEFAULT_PILL_WIDTH_PX,
   isLocalHumanEditorSurfaceFocus,
+  measureEdgeFromRects,
+  shouldIgnoreLocalCursorMutation,
   shouldShowLocalHumanCursor,
   shouldShowLocalHumanCursorFlag,
   shouldUseCustomLocalCaret,
+  type LocalHumanCursorCaretBox,
   type LocalHumanCursorHorizontalClip,
   type LocalHumanCursorPillPlacement,
+  type LocalHumanCursorViewportRect,
 } from "./local-human-cursor-layout";
 
 export interface LocalHumanEditorCursorProps {
@@ -202,6 +207,7 @@ export function useLocalHumanCursorController(params: {
     let lastMoveAt = 0;
     let repeatNavActive = false;
     let instantNextFrame = true;
+    let userDrivenMovePending = false;
     let isTyping = false;
     let isVisible = false;
     let isBarShown = false;
@@ -220,7 +226,7 @@ export function useLocalHumanCursorController(params: {
       : null;
     let finePointer = finePointerMql ? finePointerMql.matches : isLocalCursorFinePointerDevice();
     let reducedMotion = reducedMotionMql ? reducedMotionMql.matches : localCursorPrefersReducedMotion();
-    const onFinePointerChange = (e: MediaQueryListEvent) => { finePointer = e.matches; schedule(true); };
+    const onFinePointerChange = (e: MediaQueryListEvent) => { finePointer = e.matches; schedule(true, false); };
     const onReducedMotionChange = (e: MediaQueryListEvent) => { reducedMotion = e.matches; };
     finePointerMql?.addEventListener?.("change", onFinePointerChange);
     reducedMotionMql?.addEventListener?.("change", onReducedMotionChange);
@@ -289,6 +295,8 @@ export function useLocalHumanCursorController(params: {
     };
 
     const place = () => {
+      const isUserDriven = userDrivenMovePending;
+      userDrivenMovePending = false;
       const cfg = configRef.current;
       const focused = adapter.isFocused();
       const surfaceEditable = cfg.editable && adapter.isEditable();
@@ -360,9 +368,9 @@ export function useLocalHumanCursorController(params: {
       const now = performance.now();
       const caretKey = `${layout.barLeft}:${layout.barTop}:${layout.barHeight}`;
       const moved = hasPaintedOnce && caretKey !== lastCaretKey;
-      const rapidContinuousMove = moved && (repeatNavActive || (now - lastMoveAt) <= LOCAL_HUMAN_CURSOR_RAPID_MOVE_MS);
+      const rapidContinuousMove = moved && isUserDriven && (repeatNavActive || (now - lastMoveAt) <= LOCAL_HUMAN_CURSOR_RAPID_MOVE_MS);
       const wrappedLine = moved && Math.abs(layout.barTop - lastBarTop) > 4;
-      if (moved) {
+      if (moved && isUserDriven) {
         lastMoveAt = now;
         markTypingActive();
       }
@@ -417,8 +425,13 @@ export function useLocalHumanCursorController(params: {
       commitVisible(true);
     };
 
-    const schedule = (instant = false) => {
-      if (instant) instantNextFrame = true;
+    const schedule = (instant = false, userDriven = true) => {
+      if (userDriven) {
+        userDrivenMovePending = true;
+        if (instant) instantNextFrame = true;
+      } else if (!userDrivenMovePending) {
+        instantNextFrame = true;
+      }
       if (frameId !== 0) return;
       frameId = window.requestAnimationFrame(() => {
         frameId = 0;
@@ -428,11 +441,11 @@ export function useLocalHumanCursorController(params: {
 
     const onSync = () => {
       if (!isVisible && !adapter.isFocused()) return;
-      schedule(false);
+      schedule(false, true);
     };
     const onInstantSync = () => {
       if (!isVisible && !adapter.isFocused()) return;
-      schedule(true);
+      schedule(true, false);
     };
     const onSurfaceSync = (event: Event) => {
       if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
@@ -448,7 +461,7 @@ export function useLocalHumanCursorController(params: {
       } else if (!event.repeat) {
         repeatNavActive = false;
       }
-      schedule(false);
+      schedule(false, true);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
@@ -457,12 +470,12 @@ export function useLocalHumanCursorController(params: {
     const onCompositionStart = (event: CompositionEvent) => {
       if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
       composing = true;
-      schedule(true);
+      schedule(true, true);
     };
     const onCompositionEnd = (event: CompositionEvent) => {
       if (!isTargetOwnedByEditorDom(surfaceEl, event.target)) return;
       composing = false;
-      schedule(true);
+      schedule(true, true);
     };
     const onFocus = () => {
       instantNextFrame = true;
@@ -492,6 +505,31 @@ export function useLocalHumanCursorController(params: {
     const scrollTarget: EventTarget = scrollParent ?? window;
     scrollTarget.addEventListener("scroll", onInstantSync, { passive: true });
     surfaceEl.addEventListener("scroll", onInstantSync, { capture: true, passive: true });
+    surfaceEl.addEventListener("load", onInstantSync, { capture: true });
+    surfaceEl.addEventListener("transitionend", onInstantSync, { capture: true });
+    surfaceEl.addEventListener("animationend", onInstantSync, { capture: true });
+    const fontSet = ownerDoc.fonts;
+    fontSet?.addEventListener?.("loadingdone", onInstantSync);
+
+    // Observe inline DOM changes inside the editable surface (e.g. React portals,
+    // dynamic inline widgets, attribute/class flips) that shift caret geometry
+    // on the same line without resizing the outer container or changing selection.
+    const mutationObserver = typeof MutationObserver === "function"
+      ? new MutationObserver((records) => {
+          if (!isVisible && !adapter.isFocused()) return;
+          for (const record of records) {
+            if (shouldIgnoreLocalCursorMutation(record, surfaceEl)) continue;
+            onInstantSync();
+            return;
+          }
+        })
+      : null;
+    mutationObserver?.observe(surfaceEl, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    });
 
     const resizeObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(onInstantSync)
@@ -520,6 +558,11 @@ export function useLocalHumanCursorController(params: {
       surfaceEl.removeEventListener("compositionend", onCompositionEnd);
       scrollTarget.removeEventListener("scroll", onInstantSync);
       surfaceEl.removeEventListener("scroll", onInstantSync, { capture: true });
+      surfaceEl.removeEventListener("load", onInstantSync, { capture: true });
+      surfaceEl.removeEventListener("transitionend", onInstantSync, { capture: true });
+      surfaceEl.removeEventListener("animationend", onInstantSync, { capture: true });
+      fontSet?.removeEventListener?.("loadingdone", onInstantSync);
+      mutationObserver?.disconnect();
       resizeObserver?.disconnect();
       delete surfaceEl.dataset.localHumanCaret;
       delete surfaceEl.dataset.localHumanSelection;
@@ -650,6 +693,117 @@ function findCaretHorizontalScrollport(view: EditorView): HTMLElement | null {
   return null;
 }
 
+const UNRENDERED_SIBLING_SKIP_SELECTOR =
+  ".ProseMirror-trailingBreak, .ProseMirror-separator, [data-working-cursor-caret]";
+const BLOCK_FALLBACK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, pre, td, th, blockquote, div";
+
+function collectNodeRenderedRects(node: Node): LocalHumanCursorViewportRect[] {
+  const out: LocalHumanCursorViewportRect[] = [];
+  const push = (r: DOMRect) => {
+    if (r.width > 0 && r.height > 0.5) {
+      out.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+    }
+  };
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (!node.nodeValue) return out;
+    const range = node.ownerDocument?.createRange();
+    if (!range) return out;
+    range.selectNodeContents(node);
+    for (const r of Array.from(range.getClientRects())) push(r);
+    range.detach?.();
+    return out;
+  }
+  if (!(node instanceof Element)) return out;
+  if (node.matches(UNRENDERED_SIBLING_SKIP_SELECTOR)) return out;
+  const box = node.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0.5) return out;
+  for (const r of Array.from(node.getClientRects())) push(r);
+  if (node.childNodes.length > 0) {
+    const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_ELEMENT);
+    for (let cur = walker.nextNode(); cur; cur = walker.nextNode()) {
+      const el = cur as Element;
+      if (el.matches(UNRENDERED_SIBLING_SKIP_SELECTOR)) continue;
+      for (const r of Array.from(el.getClientRects())) push(r);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves caret viewport geometry directly from rendered neighboring boxes
+ * whenever `view.coordsAtPos` lands on an unrendered (`display: none`) DOM node
+ * and returns a degenerate zero-height box. Purely DOM-geometric — carries no
+ * knowledge of any specific inline widget or decoration class.
+ */
+function measureCaretBoxFromRenderedNeighbors(
+  view: EditorView,
+  domNode: Node,
+  domOffset: number,
+  fallbackLineHeight: number,
+): LocalHumanCursorCaretBox | null {
+  let block: Element | null = domNode instanceof Element ? domNode : domNode.parentElement;
+  while (block && block !== view.dom) {
+    const rect = block.getBoundingClientRect();
+    if (rect.height > 0.5 && block.matches(BLOCK_FALLBACK_SELECTOR)) break;
+    block = block.parentElement;
+  }
+  if (!block) block = view.dom;
+
+  const scanSiblings = (start: Node | null, dir: "prev" | "next"): LocalHumanCursorCaretBox | null => {
+    for (let cur = start; cur; cur = dir === "prev" ? cur.previousSibling : cur.nextSibling) {
+      const rects = collectNodeRenderedRects(cur);
+      const measured = measureEdgeFromRects(rects, dir === "prev" ? "end" : "start");
+      if (measured) return measured;
+    }
+    return null;
+  };
+
+  if (domNode === block) {
+    const prevStart = domOffset > 0 ? block.childNodes[domOffset - 1] ?? null : null;
+    const nextStart = block.childNodes[domOffset] ?? null;
+    const fromPrev = scanSiblings(prevStart, "prev");
+    if (fromPrev) return fromPrev;
+    const fromNext = scanSiblings(nextStart, "next");
+    if (fromNext) return fromNext;
+  } else {
+    let cur: Node | null = domNode;
+    while (cur && cur !== block) {
+      const fromPrev = scanSiblings(cur.previousSibling, "prev");
+      if (fromPrev) return fromPrev;
+      cur = cur.parentNode;
+    }
+    cur = domNode;
+    while (cur && cur !== block) {
+      const fromNext = scanSiblings(cur.nextSibling, "next");
+      if (fromNext) return fromNext;
+      cur = cur.parentNode;
+    }
+  }
+
+  const blockRect = block.getBoundingClientRect();
+  if (blockRect.height <= 0.5) return null;
+  const style = getComputedStyle(block);
+  const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+  const padTop = Number.parseFloat(style.paddingTop) || 0;
+  return {
+    left: blockRect.left + padLeft,
+    top: blockRect.top + padTop,
+    bottom: blockRect.top + padTop + Math.max(16, fallbackLineHeight),
+  };
+}
+
+function resolveCaretLineHeight(line: Element, block: Element | null, editorDom: HTMLElement, caretHeight: number): number {
+  const lineParsed = parseFloat(getComputedStyle(line).lineHeight);
+  if (Number.isFinite(lineParsed) && lineParsed > 0) return lineParsed;
+  if (block) {
+    const blockParsed = parseFloat(getComputedStyle(block).lineHeight);
+    if (Number.isFinite(blockParsed) && blockParsed > 0) return blockParsed;
+  }
+  const editorParsed = parseFloat(getComputedStyle(editorDom).lineHeight);
+  if (Number.isFinite(editorParsed) && editorParsed > 0) return editorParsed;
+  return Math.max(16, caretHeight);
+}
+
 /**
  * Renders the local human editor's own cursor with the exact same visual language as AI
  * collaborative cursors (`2.5px` pure solid vertical bar + `24px` pure solid rounded-full
@@ -692,13 +846,33 @@ export function LocalHumanEditorCursor({
         isComposing: () => Boolean(view.composing),
         measureCaret: (hostRect, scale) => {
           if (view.isDestroyed) return null;
-          let caretBox: { left: number; top: number; bottom: number } | null = null;
+          const head = view.state.selection.head;
+          let caretBox: LocalHumanCursorCaretBox | null = null;
           try {
-            caretBox = view.coordsAtPos(view.state.selection.head);
+            const forward = view.coordsAtPos(head, 1);
+            if (isValidCaretViewportRect(forward)) {
+              caretBox = forward;
+            } else {
+              const backward = view.coordsAtPos(head, -1);
+              if (isValidCaretViewportRect(backward)) caretBox = backward;
+            }
           } catch {
             return null;
           }
-          if (!caretBox) return null;
+          let domPos: { node: Node; offset: number };
+          try {
+            domPos = view.domAtPos(head);
+          } catch {
+            return null;
+          }
+          const line = domPos.node instanceof Element ? domPos.node : domPos.node.parentElement ?? view.dom;
+          const block = line.closest("p, h1, h2, h3, h4, h5, h6");
+          const prelimLineHeight = resolveCaretLineHeight(line, block, view.dom, 20);
+          if (!caretBox) {
+            caretBox = measureCaretBoxFromRenderedNeighbors(view, domPos.node, domPos.offset, prelimLineHeight * scale);
+          }
+          if (!isValidCaretViewportRect(caretBox)) return null;
+          const lineHeight = resolveCaretLineHeight(line, block, view.dom, (caretBox.bottom - caretBox.top) / scale);
           const horizontalScrollport = findCaretHorizontalScrollport(view);
           const horizontalClip = horizontalScrollport
             ? (() => {
@@ -709,11 +883,7 @@ export function LocalHumanEditorCursor({
                 };
               })()
             : null;
-          const { node } = view.domAtPos(view.state.selection.head);
-          const line = node instanceof Element ? node : node.parentElement ?? view.dom;
-          const lineHeight = parseFloat(getComputedStyle(line).lineHeight);
           const { empty, $head } = view.state.selection;
-          const block = line.closest("p, h1, h2, h3, h4, h5, h6");
           return {
             left: caretBox.left,
             top: caretBox.top,
