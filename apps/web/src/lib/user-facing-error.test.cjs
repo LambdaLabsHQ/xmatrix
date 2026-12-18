@@ -4,7 +4,7 @@ const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { XMatrixApiError, unexpectedResponse } = require("./query/api-client.ts");
-const { UserFacingProblem, describeError, isSessionEndedMessage, userErrorMessage } = require("./user-facing-error.ts");
+const { UserFacingProblem, describeError, isAbort, isSessionEndedMessage, userErrorMessage } = require("./user-facing-error.ts");
 const { parseClientDefectReport } = require("@xmatrix/protocol");
 const { capturedDiagnosticPosts } = require("./diagnostic-posts-test-capture.cjs");
 
@@ -177,4 +177,29 @@ test("XMATRIX-WEB-1F: dropped live editing connection is a retryable UserFacingP
   const editorSrc = fs.readFileSync(path.resolve(__dirname, "../components/dashboard/live-block-session.ts"), "utf8");
   assert.doesNotMatch(editorSrc, /throw new Error\("Live editing connection dropped before saving"\)/);
   assert.match(editorSrc, /throw new UserFacingProblem\("The live editing connection dropped before saving\. Try again\.", true\)/);
+});
+
+test("XMATRIX-WEB-1Q: TanStack Query CancelledError from removeQueries is treated as an abort, not a browser defect", async (t) => {
+  const { QueryClient } = require("@tanstack/react-query");
+  const errorLog = t.mock.method(console, "error", () => {});
+  const sent = capturedDiagnosticPosts(t);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const pending = client.fetchQuery({
+      queryKey: ["message-history", "ch-1"],
+      queryFn: () => new Promise(() => {}),
+    });
+    client.removeQueries({ queryKey: ["message-history", "ch-1"] });
+    const cancelled = await pending.catch((err) => err);
+    assert.ok(cancelled instanceof Error);
+    assert.equal(cancelled.name, "Error", "query-core CancelledError inherits Error.name");
+    assert.equal(isAbort(cancelled), true);
+    assert.equal(describeError(cancelled, "Couldn't load messages"), null);
+    assert.equal(userErrorMessage(cancelled, "Couldn't load messages"), null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(errorLog.mock.callCount(), 0);
+    assert.equal(sent.length, 0);
+  } finally {
+    client.clear();
+  }
 });

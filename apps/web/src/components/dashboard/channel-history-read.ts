@@ -363,7 +363,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         historyFailure = null;
         return true;
       } catch (error) {
-        historyFailure = error;
+        if (readStillCurrent(read)) historyFailure = error;
         return false;
       }
     }
@@ -418,6 +418,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     });
     const stopRefreshWatch = subscribeAuthoritativeRefresh?.((targetChannelId: string) => {
       if (targetChannelId !== channelId || selectedChannelIdRef.current !== channelId) return;
+      if (held().length === 0) setLoadingHistory(true);
       windowRead.abort();
       windowRead = new AbortController();
       return readLatestHistory(true, true);
