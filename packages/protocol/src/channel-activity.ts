@@ -160,6 +160,32 @@ export function isSettledSystemTransitionRecord(entry: RuntimeRecordClassificati
   return false;
 }
 
+export type ChannelRecordSurface =
+  | "document_block"
+  | "agent_inbox_wake"
+  | "settled_transition"
+  | "execution_activity";
+
+/**
+ * Classifies any stored or live Channel record into one of the three orthogonal
+ * Live Document surfaces (`document_block`, `agent_inbox_wake`, `execution_activity`)
+ * plus retired historical `settled_transition` rows.
+ */
+export function classifyChannelRecordSurface(entry: RuntimeRecordClassificationInput): ChannelRecordSurface {
+  const metadata = entry.metadata ?? undefined;
+  const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
+  if (isAgentInstruction(metadata) || (messageId && isNornAskProgramMessage(messageId))) {
+    return "agent_inbox_wake";
+  }
+  if (isSettledSystemTransitionRecord(entry) || isRetiredPlanActivity(metadata)) {
+    return "settled_transition";
+  }
+  if (channelActivityOf(metadata) !== undefined) {
+    return "execution_activity";
+  }
+  return "document_block";
+}
+
 /**
  * Single authoritative boundary predicate distinguishing non-document Agent
  * runtime coordination / retired transition records from human Document Blocks.
@@ -167,11 +193,17 @@ export function isSettledSystemTransitionRecord(entry: RuntimeRecordClassificati
  * pagination, and Web/Voice views so no consumer maintains a drifting blacklist.
  */
 export function isNonDocumentRuntimeRecord(entry: RuntimeRecordClassificationInput): boolean {
-  const metadata = entry.metadata ?? undefined;
-  const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
-  if (isAgentInstruction(metadata)) return true;
-  if (messageId && isNornAskProgramMessage(messageId)) return true;
-  return isSettledSystemTransitionRecord(entry);
+  const surface = classifyChannelRecordSurface(entry);
+  return surface === "agent_inbox_wake" || surface === "settled_transition";
+}
+
+/**
+ * Positive Live Document domain predicate: true when a record belongs to the
+ * reader-facing Document surface (`document_block` or block-attached `execution_activity`),
+ * false for `agent_inbox_wake` signals and retired `settled_transition` rows.
+ */
+export function isDocumentBlockRecord(entry: RuntimeRecordClassificationInput): boolean {
+  return !isNonDocumentRuntimeRecord(entry);
 }
 
 export interface AgentInboxWakeSpec {

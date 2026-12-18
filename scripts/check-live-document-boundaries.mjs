@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+/**
+ * Whole-repo structural boundary gate enforcing the Live Document de-messaging
+ * invariants documented in `docs/architecture/live-document-boundaries.md`:
+ *
+ *   1. Zero generic unanchored Hub system-notice helpers (`appendHubNotice`,
+ *      `publishSystemNotice`) or standalone message writes for retired
+ *      in-place transition kinds (`xmatrix.questionnaire.withdrawn`,
+ *      `xmatrix.system.parameter-control`, `xmatrix.system.turn-retry`,
+ *      `xmatrix.system.settings-ready`) anywhere in `packages/hub/src/`.
+ *   2. Single Agent Inbox write boundary & human live/document isolation:
+ *      - Only `packages/hub/src/agent-inbox.ts` may instantiate `PostgresAgentInboxRepository`.
+ *      - `packages/hub/src/channel-messages.ts` must invoke `mirrorAgentInboxWake(`
+ *        and gate human delivery on `isNonDocumentRuntimeRecord(`.
+ *      - `packages/hub/src/runtime-transport/human-port.ts` must gate live human
+ *        delivery on `isNonDocumentRuntimeRecord(`.
+ *      - `packages/hub/src/channel-document-adapter.ts` must gate `isVisibleDocumentChunk`
+ *        on `isDocumentBlockRecord(`.
+ *      - `data.agent_inbox` must stay registered in channel deletion, cross-Space
+ *        channel move, Space deletion, and shard movement manifests.
+ *   3. Zero scattered client-side runtime blacklists in `apps/web/src/`:
+ *      - Web/Voice modules must delegate to `@xmatrix/protocol`
+ *        (`isDocumentBlockRecord`, `isNonDocumentRuntimeRecord`, `isSettledSystemTransitionRecord`),
+ *        never re-declaring local `isSettledSystemTransition*` helpers, ad-hoc
+ *        `isNornAskProgramMessage(` timeline filters, or `metadata.kind === "xmatrix.questionnaire.withdrawn"`.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { stripComments, walkFiles } from "./check-declarative-control-invariants.mjs";
+
+function tsFiles(dir) {
+  return walkFiles(
+    dir,
+    (name) => /\.(?:ts|tsx)$/u.test(name) && !/\.(?:test|spec|d)\./u.test(name),
+  ).sort();
+}
+
+export function scanLiveDocumentBoundaries(repoRoot) {
+  const violations = [];
+  const readCode = (rel) => {
+    const full = path.join(repoRoot, rel);
+    return fs.existsSync(full) ? stripComments(fs.readFileSync(full, "utf8")) : "";
+  };
+
+  // 1. Hub production code: zero unanchored system-notice helpers or retired transition message appends.
+  const hubForbidden = [
+    { re: /\bappendHubNotice\b/u, label: "generic unanchored `appendHubNotice` helper" },
+    { re: /\bpublishSystemNotice\b/u, label: "chat-room `publishSystemNotice` helper" },
+    { re: /["'`]xmatrix\.questionnaire\.withdrawn["'`]/u, label: "retired `xmatrix.questionnaire.withdrawn` standalone message write" },
+    { re: /["'`]xmatrix\.system\.parameter-control["'`]/u, label: "retired `xmatrix.system.parameter-control` standalone message write" },
+    { re: /["'`]xmatrix\.system\.turn-retry["'`]/u, label: "retired `xmatrix.system.turn-retry` standalone message write" },
+    { re: /["'`]xmatrix\.system\.settings-ready["'`]/u, label: "retired `xmatrix.system.settings-ready` standalone message write" },
+  ];
+  for (const full of tsFiles(path.join(repoRoot, "packages/hub/src"))) {
+    const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
+    const code = stripComments(fs.readFileSync(full, "utf8"));
+    for (const { re, label } of hubForbidden) {
+      if (re.test(code)) {
+        violations.push(`${rel}: forbidden ${label}; mutate the target Document Block in place instead`);
+      }
+    }
+    if (rel !== "packages/hub/src/agent-inbox.ts" && /\bnew\s+PostgresAgentInboxRepository\b/u.test(code)) {
+      violations.push(`${rel}: only \`packages/hub/src/agent-inbox.ts\` may instantiate \`PostgresAgentInboxRepository\``);
+    }
+  }
+
+  // 2. Mandatory Hub & DB lifecycle boundary wiring.
+  const requiredBindings = [
+    {
+      file: "packages/hub/src/agent-inbox.ts",
+      mustContain: "new PostgresAgentInboxRepository(",
+      reason: "Hub Agent inbox boundary must persist runtime wakes into `data.agent_inbox`",
+    },
+    {
+      file: "packages/hub/src/channel-messages.ts",
+      mustContain: "mirrorAgentInboxWake(",
+      reason: "Single Hub append boundary must mirror Agent runtime wakes into `data.agent_inbox`",
+    },
+    {
+      file: "packages/hub/src/channel-messages.ts",
+      mustContain: "isNonDocumentRuntimeRecord(",
+      reason: "Human live delivery and push notifications must exclude non-document runtime records",
+    },
+    {
+      file: "packages/hub/src/runtime-transport/human-port.ts",
+      mustContain: "isNonDocumentRuntimeRecord(",
+      reason: "`HumanRuntimeTransport.deliverChannelMessage` must drop non-document runtime records",
+    },
+    {
+      file: "packages/hub/src/channel-document-adapter.ts",
+      mustContain: "isDocumentBlockRecord(",
+      reason: "Blockless `/doc` projection must filter storage rows via `isDocumentBlockRecord`",
+    },
+    {
+      file: "packages/db/src/channel-deletion.ts",
+      mustContain: "\"data.agent_inbox\"",
+      reason: "`data.agent_inbox` must stay registered in channel deletion manifests",
+    },
+    {
+      file: "packages/db/src/space-control.ts",
+      mustContain: "channel_move_agent_inbox_v1",
+      reason: "`data.agent_inbox` must stay registered in cross-Space channel move steps",
+    },
+    {
+      file: "packages/db/src/space-deletion.ts",
+      mustContain: "\"data.agent_inbox\"",
+      reason: "`data.agent_inbox` must stay registered in Space deletion manifests",
+    },
+    {
+      file: "packages/db/scripts/space-shard-move.mjs",
+      mustContain: "\"agent_inbox\"",
+      reason: "`agent_inbox` must stay registered in online Space shard movement tables",
+    },
+  ];
+  for (const { file, mustContain, reason } of requiredBindings) {
+    const code = readCode(file);
+    if (!code.includes(mustContain)) {
+      violations.push(`${file}: missing required Live Document boundary \`${mustContain}\` (${reason})`);
+    }
+  }
+
+  // 3. Web/Voice production code: zero local transition blacklists or field-drifted kind checks.
+  const webForbidden = [
+    {
+      re: /\b(?:function|const|let)\s+isSettledSystemTransition(?:Log|Record)?\b/u,
+      label: "Web-local `isSettledSystemTransition*` blacklist (import `isSettledSystemTransitionRecord` from `@xmatrix/protocol`)",
+    },
+    {
+      re: /\bisNornAskProgramMessage\s*\(/u,
+      label: "ad-hoc `isNornAskProgramMessage(` filter in Web (use `isDocumentBlockRecord` / `isNonDocumentRuntimeRecord` from `@xmatrix/protocol`)",
+    },
+    {
+      re: /["'`]xmatrix\.questionnaire\.withdrawn["'`]/u,
+      label: "drifted `xmatrix.questionnaire.withdrawn` metadata check in Web",
+    },
+  ];
+  for (const full of tsFiles(path.join(repoRoot, "apps/web/src"))) {
+    const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
+    const code = stripComments(fs.readFileSync(full, "utf8"));
+    for (const { re, label } of webForbidden) {
+      if (re.test(code)) {
+        violations.push(`${rel}: forbidden ${label}`);
+      }
+    }
+  }
+
+  return violations;
+}
+
+function main() {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const violations = scanLiveDocumentBoundaries(repoRoot);
+  for (const violation of violations) {
+    console.error(`live-document-boundary: ${violation}`);
+  }
+  if (violations.length > 0) {
+    process.exitCode = 1;
+    return;
+  }
+  console.log("OK: Live Document de-messaging boundaries verified (0 violations).");
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
