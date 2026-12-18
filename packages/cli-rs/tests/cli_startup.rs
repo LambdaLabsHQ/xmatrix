@@ -27,16 +27,16 @@ fn cli_help_starts_without_overflowing_the_platform_stack() {
 }
 
 #[test]
-fn daemon_profile_status_reserves_stdout_for_json_only_when_requested() {
+fn daemon_wake_metrics_reserves_stdout_for_json_only_when_requested() {
     let dir = std::env::temp_dir().join(format!("xmatrix-daemon-output-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let status = |flags: &[&str]| {
         let output = support::standalone_cli()
-            .args(["daemon", "profile-status"])
+            .args(["daemon", "wake-metrics"])
             .args(flags)
             .env("XMATRIX_CONFIG_DIR", &dir)
             .output()
-            .expect("profile-status starts");
+            .expect("wake-metrics starts");
         assert!(
             output.status.success(),
             "{}",
@@ -48,8 +48,7 @@ fn daemon_profile_status_reserves_stdout_for_json_only_when_requested() {
     let json = status(&["--json"]);
     std::fs::remove_dir_all(dir).unwrap();
 
-    assert!(plain.contains("Environment:") && plain.contains("State: unavailable"));
+    assert!(plain.contains("Environment:"));
     let value: serde_json::Value = serde_json::from_str(&json).expect("one JSON document");
-    assert_eq!(value["state"], "unavailable");
-    assert!(value["hubUrl"].is_string());
+    assert!(value.is_object());
 }

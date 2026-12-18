@@ -13,21 +13,8 @@ pub use harness::{HarnessApplyAction, HarnessAutoUpdateState, HarnessCommand, Ha
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
-    /// Select a local connection profile
-    #[arg(
-        long,
-        env = "XMATRIX_PROFILE",
-        global = true,
-        conflicts_with = "hub_url"
-    )]
-    pub profile: Option<String>,
     /// Hub URL override for a custom deployment
-    #[arg(
-        long,
-        env = "XMATRIX_HUB_URL",
-        global = true,
-        conflicts_with = "profile"
-    )]
+    #[arg(long, env = "XMATRIX_HUB_URL", global = true)]
     pub hub_url: Option<String>,
     /// Auth token override
     #[arg(long, env = "XMATRIX_TOKEN")]
@@ -89,56 +76,6 @@ pub enum SessionCommand {
     },
 }
 
-#[derive(Subcommand)]
-pub enum ProfileCommand {
-    /// List local connection profiles
-    List {
-        /// Print machine-readable JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Show the selected default profile
-    Current {
-        /// Print machine-readable JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Create a local connection profile
-    Create {
-        name: String,
-        /// Hub HTTP(S) origin
-        #[arg(long)]
-        hub_url: String,
-        /// Create the profile without starting its runtime
-        #[arg(long)]
-        disabled: bool,
-    },
-    /// Show one local connection profile
-    Show {
-        name: String,
-        /// Print machine-readable JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Change the persistent default profile
-    Use { name: String },
-    /// Rename a profile without changing its immutable ID
-    Rename { old: String, new: String },
-    /// Enable a profile
-    Enable { name: String },
-    /// Disable a non-default profile
-    Disable { name: String },
-    /// Remove a disabled profile from ordinary selection
-    Remove { name: String },
-    /// Permanently delete one removed profile's isolated local state
-    Purge {
-        name_or_id: String,
-        /// Confirm permanent deletion
-        #[arg(long)]
-        yes: bool,
-    },
-}
-
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 pub enum SecretAccessArg {
     /// Any live Agent Run in the Space reads it when it asks.
@@ -168,14 +105,11 @@ pub enum Commands {
         #[arg(long, env = "XMATRIX_CONNECT", value_name = "SETUP_ID")]
         connect: Option<String>,
     },
-    /// Remove stored credentials for the selected environment
+    /// Remove stored credentials for the selected Hub
     Logout {
-        /// Remove every Hub session stored inside the selected profile
+        /// Remove every stored Hub session
         #[arg(long)]
         all: bool,
-        /// Remove sessions from every local connection profile
-        #[arg(long, conflicts_with = "all")]
-        all_profiles: bool,
     },
     /// Hand a Hub session to the local credential store, or read the
     /// resolved local context (used by the Desktop App)
@@ -191,11 +125,6 @@ pub enum Commands {
     Billing {
         #[command(subcommand)]
         command: BillingCommand,
-    },
-    /// Manage local connection profiles
-    Profile {
-        #[command(subcommand)]
-        command: ProfileCommand,
     },
     /// Answer a Git credential request for this run's repository.
     ///
@@ -579,54 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_profile_is_global_and_conflicts_with_legacy_selectors() {
-        let cli = parse(&["--profile", "isolated", "status"]);
-        assert_eq!(cli.profile.as_deref(), Some("isolated"));
-        parse_err(&[
-            "--profile",
-            "isolated",
-            "--hub-url",
-            "https://hub.example",
-            "status",
-        ]);
-    }
-
-    #[test]
-    fn profile_commands_parse_mutations_and_confirmation() {
-        let cli = parse(&[
-            "profile",
-            "create",
-            "isolated",
-            "--hub-url",
-            "https://hub.example",
-            "--disabled",
-        ]);
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Profile {
-                command: ProfileCommand::Create {
-                    name,
-                    hub_url,
-                    disabled: true,
-                },
-            }) if name == "isolated" && hub_url == "https://hub.example"
-        ));
-        parse_ok(&["profile", "purge", "isolated"]);
-    }
-
-    #[test]
-    fn cross_profile_logout_requires_the_explicit_new_flag() {
-        assert!(matches!(
-            parse(&["logout", "--all-profiles"]).command,
-            Some(Commands::Logout {
-                all: false,
-                all_profiles: true,
-            })
-        ));
-        parse_err(&["logout", "--all", "--all-profiles"]);
-    }
-
-    #[test]
     fn workspace_bind_command_is_not_available() {
         parse_err(&["workspace", "bind", "repo", "channel-1"]);
     }
@@ -941,37 +822,6 @@ mod tests {
     }
 
     #[test]
-    fn daemon_profile_control_commands_parse_with_global_selector() {
-        for (name, expected) in [
-            ("start-profile", "start"),
-            ("stop-profile", "stop"),
-            ("restart-profile", "restart"),
-        ] {
-            let cli = parse(&["daemon", name, "--profile", "test"]);
-            assert_eq!(cli.profile.as_deref(), Some("test"));
-            assert!(matches!(
-                (expected, cli.command),
-                (
-                    "start",
-                    Some(Commands::Daemon {
-                        command: Some(DaemonCommand::StartProfile)
-                    })
-                ) | (
-                    "stop",
-                    Some(Commands::Daemon {
-                        command: Some(DaemonCommand::StopProfile)
-                    })
-                ) | (
-                    "restart",
-                    Some(Commands::Daemon {
-                        command: Some(DaemonCommand::RestartProfile)
-                    })
-                )
-            ));
-        }
-    }
-
-    #[test]
     fn attachment_fetch_parses_signed_url() {
         let signed = "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=abc";
         assert!(matches!(
@@ -1190,18 +1040,6 @@ pub enum DaemonCommand {
     },
     /// Reload the saved login into the running daemon without restarting agents
     SyncSession,
-    /// Show the admitted runtime state for the selected local profile
-    ProfileStatus {
-        /// Print machine-readable JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Start the selected enabled local profile runtime
-    StartProfile,
-    /// Stop the selected local profile runtime without changing the registry
-    StopProfile,
-    /// Restart only the selected local profile runtime
-    RestartProfile,
     /// Summarize per-harness wake metrics: first response time, first-turn
     /// input tokens and compactions of woken Runs versus cold starts
     WakeMetrics {

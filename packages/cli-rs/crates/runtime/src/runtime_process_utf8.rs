@@ -57,7 +57,7 @@ use agent_presentation::{
     resolve_switchable_model,
 };
 use cli::{
-    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode, NotionDuplicatePolicy, ProfileCommand, RequestCommand, SecretCommand,
+    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode, NotionDuplicatePolicy, RequestCommand, SecretCommand,
     SetupCommand,
 };
 use config::CliSession;
@@ -645,7 +645,7 @@ impl MacosSleepGuard {
     }
 }
 
-pub async fn run(mut cli: Cli) -> error::Result<()> {
+pub async fn run(cli: Cli) -> error::Result<()> {
     if (env_flag("XMATRIX_HEADLESS") || env_flag("XMATRIX_AGENT_SESSION"))
         && matches!(
             &cli.command,
@@ -686,17 +686,6 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
     if !xmatrix_cli_core::run_env::awaits_standby_run() {
         spawn_run_watchers();
     }
-    if matches!(&cli.command, Some(Commands::Profile { .. })) {
-        if env_flag("XMATRIX_HEADLESS") || env_flag("XMATRIX_AGENT_SESSION") {
-            return Err(CliError::Auth(
-                "Agent runs cannot inspect or mutate the installation profile registry".into(),
-            ));
-        }
-        let Some(Commands::Profile { command }) = cli.command.take() else {
-            unreachable!("profile command shape changed after inspection");
-        };
-        return cmd_profile(command).await;
-    }
     if matches!(&cli.command, Some(Commands::Star)) {
         // Starring talks to GitHub, not to a Hub, so it needs no profile or session.
         return crate::runtime_star::cmd_star().await;
@@ -714,11 +703,9 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
         admit_agent_cli_hub(&cli)?
     } else {
         let pinned_profile_id = xmatrix_cli_core::run_env::var("XMATRIX_RUN_PROFILE_ID").ok();
-        let admitted_selector = cli.profile.as_deref().or_else(|| {
-            agent_runtime
-                .then_some(pinned_profile_id.as_deref())
-                .flatten()
-        });
+        let admitted_selector = agent_runtime
+            .then_some(pinned_profile_id.as_deref())
+            .flatten();
         let (hub_url, profile_context) =
             resolve_target_profile(admitted_selector, cli.hub_url.as_deref())
                 .await?;
@@ -758,14 +745,7 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
         Some(Commands::Session { command }) => {
             crate::runtime_session_commands::cmd_session(&hub_url, command).await
         }
-        Some(Commands::Logout { all, all_profiles }) => {
-            if all_profiles && agent_runtime {
-                return Err(CliError::Auth(
-                    "Agent runs cannot clear credentials across local profiles".into(),
-                ));
-            }
-            cmd_logout(&hub_url, all, all_profiles).await
-        }
+        Some(Commands::Logout { all }) => cmd_logout(&hub_url, all).await,
         Some(Commands::Whoami) => cmd_whoami(&hub_url).await,
         Some(Commands::Billing { command }) => {
             use xmatrix_cli_account::billing::{self, Query};
@@ -825,7 +805,6 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
                 }
             }
         }
-        Some(Commands::Profile { .. }) => unreachable!("profile commands return before admission"),
         Some(Commands::Star) => unreachable!("star returns before admission"),
         Some(Commands::GitCredential { operation }) => cmd_git_credential(&operation).await,
         Some(Commands::Status) => cmd_status(&hub_url).await,
@@ -989,11 +968,7 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
             command: Some(command),
         }) => {
             // JSON output stays parseable: no banner before it.
-            if !matches!(
-                command,
-                DaemonCommand::ProfileStatus { json: true }
-                    | DaemonCommand::WakeMetrics { json: true, .. }
-            ) {
+            if !matches!(command, DaemonCommand::WakeMetrics { json: true, .. }) {
                 print_daemon_environment(&hub_url);
             }
             cmd_daemon_command(command).await
@@ -1165,436 +1140,6 @@ fn resolve_target_hub(hub_url: &str) -> error::Result<String> {
         "Hub URL must be an absolute HTTP(S) URL",
         "Hub URL must be an absolute HTTP(S) origin without credentials, query, or fragment",
     )
-}
-
-async fn cmd_profile(command: ProfileCommand) -> error::Result<()> {
-    use xmatrix_cli_core::profile::ProfileStore;
-
-    let store = ProfileStore::discover();
-    match command {
-        ProfileCommand::List { json } => {
-            let registry = store.load_or_bootstrap()?;
-            let daemon_state =
-                xmatrix_cli_core::daemon_host::daemon_host_status(store.installation())
-                    .await?
-                    .into_available();
-            let applied_revision = daemon_state
-                .as_ref()
-                .map(|state| state.loaded_registry_revision);
-            let profiles = registry
-                .profiles
-                .iter()
-                .filter(|profile| profile.is_selectable())
-                .map(|profile| {
-                    serde_json::json!({
-                        "id": profile.id,
-                        "name": profile.name,
-                        "hubUrl": profile.hub_url,
-                        "enabled": profile.enabled,
-                        "stateKind": profile.state_kind,
-                        "default": profile.id == registry.default_profile_id,
-                        "runtimeState": if !profile.enabled {
-                            "disabled"
-                        } else {
-                            daemon_state
-                                .as_ref()
-                                .and_then(|state| state.profiles.iter().find(|runtime| runtime.profile_id == profile.id))
-                                .map(|runtime| runtime.lifecycle.as_str())
-                                .unwrap_or("not-started")
-                        },
-                    })
-                })
-                .collect::<Vec<_>>();
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "schemaVersion": registry.schema_version,
-                        "revision": registry.revision,
-                        "defaultProfileId": registry.default_profile_id,
-                        "daemonAppliedRevision": applied_revision,
-                        "profiles": profiles,
-                    }))?
-                );
-            } else {
-                for profile in &profiles {
-                    let marker = if profile["default"].as_bool() == Some(true) {
-                        "*"
-                    } else {
-                        " "
-                    };
-                    println!(
-                        "{marker} {:<20} {:<9} {}  {}",
-                        profile["name"].as_str().unwrap_or_default(),
-                        if profile["enabled"].as_bool() == Some(true) {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        },
-                        profile["hubUrl"].as_str().unwrap_or_default(),
-                        profile["id"].as_str().unwrap_or_default(),
-                    );
-                }
-            }
-            Ok(())
-        }
-        ProfileCommand::Current { json } => {
-            let registry = store.load_or_bootstrap()?;
-            let context = store.context_for_default(&registry)?;
-            let daemon_state =
-                xmatrix_cli_core::daemon_host::daemon_host_status(store.installation())
-                    .await?
-                    .into_available();
-            let applied_revision = daemon_state
-                .as_ref()
-                .map(|state| state.loaded_registry_revision);
-            let runtime_state = daemon_state.as_ref().and_then(|state| {
-                state
-                    .profiles
-                    .iter()
-                    .find(|profile| profile.profile_id == context.id)
-                    .map(|runtime| runtime.lifecycle.as_str())
-            });
-            let pending = !daemon_state.as_ref().is_some_and(|state| {
-                state.loaded_registry_revision == registry.revision
-                    && state.default_profile_id == registry.default_profile_id
-            });
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "id": context.id,
-                        "name": context.name,
-                        "hubUrl": context.hub_origin,
-                        "registryRevision": registry.revision,
-                        "daemonAppliedRevision": applied_revision,
-                        "liveSwitchPending": pending,
-                        "runtimeState": runtime_state,
-                    }))?
-                );
-            } else {
-                println!("Profile: {}", context.name);
-                println!("ID: {}", context.id);
-                println!("Hub: {}", context.hub_origin);
-                println!("Registry revision: {}", registry.revision);
-                println!(
-                    "Daemon applied revision: {}",
-                    applied_revision
-                        .map(|revision| revision.to_string())
-                        .unwrap_or_else(|| "unavailable".to_string())
-                );
-                println!("Runtime state: {}", runtime_state.unwrap_or("unavailable"));
-                if pending {
-                    println!("Status: live switch pending");
-                }
-            }
-            Ok(())
-        }
-        ProfileCommand::Create {
-            name,
-            hub_url,
-            disabled,
-        } => {
-            let registry = store.load_or_bootstrap()?;
-            let updated = store.create(registry.revision, &name, &hub_url, !disabled)?;
-            let context = store.context_for_selector(&updated, &name, true)?;
-            println!("{} created profile {}", "✓".green().bold(), context.name);
-            println!("  ID: {}", context.id);
-            println!("  Hub: {}", context.hub_origin);
-            reconcile_profile_mutation(&store, updated.revision).await?;
-            Ok(())
-        }
-        ProfileCommand::Show { name, json } => {
-            let registry = store.load_or_bootstrap()?;
-            let context = store.context_for_selector(&registry, &name, true)?;
-            let profile = registry
-                .profiles
-                .iter()
-                .find(|profile| profile.id == context.id)
-                .expect("resolved profile remains present");
-            if json {
-                println!("{}", serde_json::to_string_pretty(profile)?);
-            } else {
-                println!("Profile: {}", profile.name);
-                println!("ID: {}", profile.id);
-                println!("Hub: {}", profile.hub_url);
-                println!("Enabled: {}", profile.enabled);
-                println!("State: {:?}", profile.state_kind);
-                println!("Default: {}", profile.id == registry.default_profile_id);
-                println!("Registry revision: {}", registry.revision);
-            }
-            Ok(())
-        }
-        ProfileCommand::Use { name } => {
-            let registry = store.load_or_bootstrap()?;
-            let before = registry.revision;
-            let updated = store.set_default(before, &name)?;
-            let context = store.context_for_default(&updated)?;
-            report_default_profile_apply(
-                &store,
-                &context,
-                updated.revision,
-                updated.revision == before,
-            )
-            .await
-        }
-        ProfileCommand::Rename { old, new } => {
-            let registry = store.load_or_bootstrap()?;
-            let updated = store.rename(registry.revision, &old, &new)?;
-            let context = store.context_for_selector(&updated, &new, true)?;
-            println!(
-                "{} renamed profile to {} ({})",
-                "✓".green().bold(),
-                context.name,
-                context.id
-            );
-            reconcile_profile_mutation(&store, updated.revision).await?;
-            Ok(())
-        }
-        ProfileCommand::Enable { name } => {
-            let registry = store.load_or_bootstrap()?;
-            let updated = store.set_enabled(registry.revision, &name, true)?;
-            let context = store.context_for_selector(&updated, &name, true)?;
-            println!("{} enabled profile {}", "✓".green().bold(), context.name);
-            reconcile_profile_mutation(&store, updated.revision).await?;
-            Ok(())
-        }
-        ProfileCommand::Disable { name } => {
-            let registry = store.load_or_bootstrap()?;
-            let updated = store.set_enabled(registry.revision, &name, false)?;
-            let context = store.context_for_selector(&updated, &name, true)?;
-            println!("{} disabled profile {}", "✓".green().bold(), context.name);
-            reconcile_profile_mutation(&store, updated.revision).await?;
-            Ok(())
-        }
-        ProfileCommand::Remove { name } => {
-            let registry = store.load_or_bootstrap()?;
-            let context = store.context_for_selector(&registry, &name, true)?;
-            let id = context.id.clone();
-            let live_host_status = stop_profile_for_retirement(&store, &id).await?;
-            let updated = store.remove_with_host_status(
-                registry.revision,
-                &name,
-                live_host_status.as_ref(),
-            )?;
-            println!(
-                "{} removed profile {} ({id}); local state is retained",
-                "✓".green().bold(),
-                context.name
-            );
-            reconcile_profile_mutation(&store, updated.revision).await?;
-            Ok(())
-        }
-        ProfileCommand::Purge { name_or_id, yes } => {
-            if !yes {
-                return Err(CliError::Auth(
-                    "Profile purge is permanent; pass `--yes` to confirm".into(),
-                ));
-            }
-            let registry = store.load_or_bootstrap()?;
-            let live_host_status =
-                xmatrix_cli_core::daemon_host::daemon_host_status(store.installation())
-                    .await?
-                    .into_available();
-            let updated = store.purge_with_host_status(
-                registry.revision,
-                &name_or_id,
-                live_host_status.as_ref(),
-            )?;
-            println!(
-                "{} purged exact profile state for {} at registry revision {}",
-                "✓".green().bold(),
-                name_or_id,
-                updated.revision
-            );
-            reconcile_profile_mutation(&store, updated.revision).await?;
-            Ok(())
-        }
-    }
-}
-
-async fn stop_profile_for_retirement(
-    store: &xmatrix_cli_core::profile::ProfileStore,
-    profile_id: &xmatrix_cli_core::profile::ProfileId,
-) -> error::Result<Option<xmatrix_cli_core::daemon_host::DaemonHostStatus>> {
-    use xmatrix_cli_core::daemon_host::{DaemonHostQueryOutcome, ProfileControlAction};
-
-    match xmatrix_cli_core::daemon_host::daemon_profile_control(
-        store.installation(),
-        ProfileControlAction::Stop,
-        profile_id,
-    )
-    .await?
-    {
-        DaemonHostQueryOutcome::Unavailable | DaemonHostQueryOutcome::Unsupported => {
-            return Ok(None);
-        }
-        DaemonHostQueryOutcome::Available(_) => {}
-    }
-    for _ in 0..40 {
-        tokio::time::sleep(Duration::from_millis(125)).await;
-        match xmatrix_cli_core::daemon_host::daemon_host_status(store.installation()).await? {
-            DaemonHostQueryOutcome::Available(status)
-                if status
-                    .profiles
-                    .iter()
-                    .find(|profile| &profile.profile_id == profile_id)
-                    .is_none_or(|profile| profile.lifecycle == "disabled") =>
-            {
-                return Ok(Some(status));
-            }
-            DaemonHostQueryOutcome::Unavailable | DaemonHostQueryOutcome::Unsupported => {
-                return Ok(None);
-            }
-            DaemonHostQueryOutcome::Available(_) => {}
-        }
-    }
-    Err(CliError::Launch(format!(
-        "Timed out waiting for profile {profile_id} runtime to stop"
-    )))
-}
-
-async fn report_default_profile_apply(
-    store: &xmatrix_cli_core::profile::ProfileStore,
-    context: &xmatrix_cli_core::profile::ProfileContext,
-    revision: u64,
-    already_default: bool,
-) -> error::Result<()> {
-    use xmatrix_cli_core::daemon_host::ApplyDefaultRevisionOutcome;
-
-    let mut outcome =
-        xmatrix_cli_core::daemon_host::apply_default_revision(store.installation(), revision)
-            .await?;
-    if matches!(outcome, ApplyDefaultRevisionOutcome::Unavailable)
-        && request_os_managed_daemon_start()
-    {
-        for _ in 0..20 {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            outcome = xmatrix_cli_core::daemon_host::apply_default_revision(
-                store.installation(),
-                revision,
-            )
-            .await?;
-            if !matches!(outcome, ApplyDefaultRevisionOutcome::Unavailable) {
-                break;
-            }
-        }
-    }
-    match outcome {
-        ApplyDefaultRevisionOutcome::Applied(response) => {
-            println!(
-                "{} default profile {} is live at revision {}",
-                "✓".green().bold(),
-                context.name,
-                response.applied_revision
-            );
-            Ok(())
-        }
-        ApplyDefaultRevisionOutcome::Pending(response) => {
-            println!(
-                "{} {}",
-                "✓".green().bold(),
-                if already_default {
-                    format!("{} remains the persistent default profile", context.name)
-                } else {
-                    format!("default profile is now {}", context.name)
-                }
-            );
-            println!(
-                "  Persistent revision {} committed; live switch pending (runtime: {})",
-                revision,
-                response.runtime_state.as_deref().unwrap_or("unknown")
-            );
-            Ok(())
-        }
-        ApplyDefaultRevisionOutcome::Superseded(response) => Err(CliError::Launch(format!(
-            "Default switch revision {revision} was superseded by revision {} for profile {}",
-            response.applied_revision, response.default_profile_id
-        ))),
-        ApplyDefaultRevisionOutcome::Unavailable => {
-            println!(
-                "{} {}",
-                "✓".green().bold(),
-                if already_default {
-                    format!("{} remains the persistent default profile", context.name)
-                } else {
-                    format!("default profile is now {}", context.name)
-                }
-            );
-            println!(
-                "  Persistent revision {revision} committed; live switch pending (DaemonHost unavailable)"
-            );
-            Ok(())
-        }
-        ApplyDefaultRevisionOutcome::Unsupported => {
-            println!(
-                "{} default profile is now {}",
-                "✓".green().bold(),
-                context.name
-            );
-            println!(
-                "  Persistent revision {revision} committed; live switch pending (running daemon needs an update)"
-            );
-            Ok(())
-        }
-    }
-}
-
-fn request_os_managed_daemon_start() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        let uid = unsafe { libc::getuid() };
-        xmatrix_cli_update::quiet_service_status(
-            "launchctl",
-            &["kickstart", &format!("gui/{uid}/sh.xmatrix.daemon")],
-        )
-    }
-    #[cfg(target_os = "linux")]
-    {
-        xmatrix_cli_update::quiet_service_status(
-            "systemctl",
-            &["--user", "start", "xmatrix-daemon.service"],
-        )
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let Ok(executable) = std::env::current_exe() else {
-            return false;
-        };
-        std::process::Command::new(executable)
-            .args(["machine", "supervisor", "start-daemon"])
-            .env_remove("XMATRIX_PROFILE")
-            .env_remove("XMATRIX_HUB_URL")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    false
-}
-
-async fn reconcile_profile_mutation(
-    store: &xmatrix_cli_core::profile::ProfileStore,
-    revision: u64,
-) -> error::Result<()> {
-    use xmatrix_cli_core::daemon_host::DaemonHostQueryOutcome;
-
-    match xmatrix_cli_core::daemon_host::reconcile_daemon_host(store.installation()).await? {
-        DaemonHostQueryOutcome::Available(response) if response.applied_revision < revision => {
-            Err(CliError::Launch(format!(
-                "Daemon host reconciled registry revision {}, older than committed revision {revision}",
-                response.applied_revision
-            )))
-        }
-        DaemonHostQueryOutcome::Available(_)
-        | DaemonHostQueryOutcome::Unavailable
-        | DaemonHostQueryOutcome::Unsupported => Ok(()),
-    }
 }
 
 /// A variable's trimmed value, or `None` when it is unset or blank.
