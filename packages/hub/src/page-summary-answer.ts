@@ -18,18 +18,29 @@ export async function pageSummaryAnswered(env: Env, task: { requestId: string; r
   const request = pageSummaryRequest(task.requestId);
   if (!request) return;
   const answer = task.result.status === "completed" && task.result.text ? pageSummaryAnswer(task.result.text) : null;
-  let openEvent: Awaited<ReturnType<ReturnType<typeof summaryPages>["recordSummary"]>>["openEvent"];
+  let recorded = false;
   if (answer?.line) {
-    const recorded = await summaryPages(env).recordSummary({ requestId: crypto.randomUUID(), spaceId: request.spaceId, pageId: request.pageId,
+    const write = await summaryPages(env).recordSummary({ requestId: crypto.randomUUID(), spaceId: request.spaceId, pageId: request.pageId,
       revision: request.revision, summary: answer.line, ...(answer.result ? { result: answer.result } : {}) });
-    openEvent = recorded.openEvent;
+    recorded = write.recorded;
   }
-  if (openEvent && env.RELAY_RUNTIME) {
-    await fanoutSpacePageSummaryEvent(env, appRepository(env), {
-      requestId: task.requestId,
-      event: openEvent,
-    }).catch((error: unknown) =>
-      reportError(error, { operation: "space pages feed: fanout after summary" }));
+  if (recorded && env.RELAY_RUNTIME) {
+    const openEvent = await summaryPages(env).readOpenPageSummaryEvent({
+      requestId: crypto.randomUUID(),
+      spaceId: request.spaceId,
+      pageId: request.pageId,
+      revision: request.revision,
+    }).catch((error: unknown) => {
+      reportError(error, { operation: "space pages feed: load open event" });
+      return null;
+    });
+    if (openEvent) {
+      await fanoutSpacePageSummaryEvent(env, appRepository(env), {
+        requestId: task.requestId,
+        event: openEvent,
+      }).catch((error: unknown) =>
+        reportError(error, { operation: "space pages feed: fanout after summary" }));
+    }
   }
   // The page's session still hears that its summary ended when this cannot be written.
   await briefingsDueAfterChange(env, request.spaceId).catch((error: unknown) =>

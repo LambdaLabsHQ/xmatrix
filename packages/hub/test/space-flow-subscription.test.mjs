@@ -8,7 +8,6 @@ import {
 
 import {
   SPACE_CONNECTOR,
-  SPACE_FLOW_SOURCE,
   SPACE_PAGE_SOURCE,
   parseConnectorInvocation,
   blockFoldOf,
