@@ -64,11 +64,36 @@ export function routeAccountCallsThroughApp(on: boolean): void {
   accountCallsThroughApp = on;
 }
 
-/** Where an account call goes: straight to the Hub, or through the app's own session route. */
+/** Whether two HTTPS origins are distinct hosts under the same site (e.g. `xmatrix.page` / `auth.xmatrix.page`). */
+function sharesAuthSite(pageOrigin: string, authOrigin: string): boolean {
+  if (pageOrigin === authOrigin) return false;
+  try {
+    const page = new URL(pageOrigin);
+    const auth = new URL(authOrigin);
+    if (page.protocol !== "https:" || auth.protocol !== "https:") return false;
+    const p = page.hostname.toLowerCase().split(".");
+    const a = auth.hostname.toLowerCase().split(".");
+    let shared = 0;
+    while (shared < p.length && shared < a.length && p[p.length - 1 - shared] === a[a.length - 1 - shared]) {
+      shared += 1;
+    }
+    return shared >= 2;
+  } catch {
+    return false;
+  }
+}
+
+/** Where an account call goes: through the app's route, same-origin browser auth proxy, or straight to the Hub. */
 function accountUrl(hubUrl: string): string {
-  const prefix = `${authBaseUrl()}/api/auth/`;
-  return accountCallsThroughApp && hubUrl.startsWith(prefix)
-    ? `${WEB_PROXY_ROUTES.native_auth}/${hubUrl.slice(prefix.length)}` : hubUrl;
+  const authOrigin = authBaseUrl();
+  const prefix = `${authOrigin}/api/auth/`;
+  if (!hubUrl.startsWith(prefix)) return hubUrl;
+  const suffix = hubUrl.slice(prefix.length);
+  if (accountCallsThroughApp) return `${WEB_PROXY_ROUTES.native_auth}/${suffix}`;
+  if (typeof window !== "undefined" && sharesAuthSite(window.location.origin, authOrigin)) {
+    return `${window.location.origin}${WEB_PROXY_ROUTES.browser_auth}/${suffix}`;
+  }
+  return hubUrl;
 }
 
 const authClient = createAuthClient({

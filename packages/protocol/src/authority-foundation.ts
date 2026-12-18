@@ -618,6 +618,8 @@ export const WEB_PROXY_ROUTES = {
   /** A native app page's account calls, sent on with the app's own session cookie. */
   
   native_auth: "/api/xmatrix/native-auth",
+  /** A browser page's Better Auth calls, proxied same-origin so mobile WKWebView keeps session cookies. */
+  browser_auth: "/api/xmatrix/browser-auth",
   me: "/api/xmatrix/me",
   space_secrets: (spaceId: string, secretRef?: string) => `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/secrets${
     secretRef ? `/${encodeURIComponent(secretRef)}` : ""}`,

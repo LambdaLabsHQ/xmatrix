@@ -816,16 +816,19 @@ function authUserFromBetterAuthUser(user: BetterAuthUser): AuthUser {
   };
 }
 
-function buildLoginCodeEmail(email: string, code: string) {
+function buildLoginCodeEmail(email: string, code: string, loginUrl: string) {
   const safeEmail = escapeHtml(email);
   const safeCode = escapeHtml(code);
+  const safeLoginUrl = escapeHtml(loginUrl);
   const subject = "Your xMatrix sign-in code";
   const text = [
     "Use this code to sign in to xMatrix:",
     "",
     code,
     "",
-    "This code expires soon. If you did not request it, you can ignore this email.",
+    `Return to sign in: ${loginUrl}`,
+    "",
+    "This code works for 5 minutes. If you did not request it, you can ignore this email. Need help? Contact support@xmatrix.page.",
   ].join("\n");
 
   const html = `<!doctype html>
@@ -846,7 +849,8 @@ function buildLoginCodeEmail(email: string, code: string) {
                 <h1 style="margin:0 0 14px;font-size:24px;line-height:1.25;color:#111827;">Sign in to xMatrix</h1>
                 <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#344054;">Use this code for ${safeEmail}:</p>
                 <div style="display:inline-block;letter-spacing:6px;font-size:30px;line-height:1;font-weight:700;color:#111827;background:#f2f4f7;border:1px solid #e4e7ec;border-radius:10px;padding:16px 18px;">${safeCode}</div>
-                <p style="margin:24px 0 0;font-size:13px;line-height:1.6;color:#667085;">This code expires soon. If you did not request it, you can ignore this email.</p>
+                <p style="margin:20px 0 0;font-size:14px;line-height:1.6;color:#344054;"><a href="${safeLoginUrl}" style="color:#111827;text-decoration:underline;">Return to xMatrix sign in</a></p>
+                <p style="margin:18px 0 0;font-size:13px;line-height:1.6;color:#667085;">This code works for 5 minutes. If you did not request it, you can ignore this email. Need help? Contact <a href="mailto:support@xmatrix.page" style="color:#667085;">support@xmatrix.page</a>.</p>
               </td>
             </tr>
           </table>
@@ -860,5 +864,5 @@ function buildLoginCodeEmail(email: string, code: string) {
 }
 
 async function sendLoginCodeEmail(env: Env, email: string, code: string) {
-  await sendEmail(env, email, buildLoginCodeEmail(email, code));
+  await sendEmail(env, email, buildLoginCodeEmail(email, code, `${appOrigin(env)}/login`));
 }
