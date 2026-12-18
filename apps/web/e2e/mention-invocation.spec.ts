@@ -363,8 +363,8 @@ test("a handoff that took over keeps the successor its author wrote and what xMa
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const successor = page.locator(".app-mention-handoff .app-mention-invocation").nth(1);
   await expect(successor).toContainText("Took over");
-  // The author's own condition stays where it was written; the picks follow it.
-  await expect(successor.locator(".app-summon-condition:not([data-jev]):not([data-routing])")).toHaveText("model:claude-fable-5-2");
+  // The successor starts with an option, so its @ stays on that option.
+  await expect(successor.locator(".app-summon-condition:not([data-jev]):not([data-routing])")).toHaveText("@model:claude-fable-5-2");
   await expect(successor.locator('[data-jev="true"]')).toHaveText(["harness:claude", "effort:high", "repo:LambdaLabsHQ/xmatrix"]);
 });
 
@@ -639,6 +639,12 @@ test("a condition-first summon keeps @ with its first option and separates the n
     const pieces = Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition"));
     const rects = [...pieces, el.querySelector('[role="status"]')!].map(node => node.getBoundingClientRect());
     return {
+      keyGaps: pieces.map(node => {
+        const key = node.querySelector(".app-summon-condition-key")!;
+        const value = document.createRange();
+        value.selectNodeContents(node.lastChild!);
+        return value.getBoundingClientRect().left - key.getBoundingClientRect().right;
+      }),
       background: getComputedStyle(el).backgroundColor,
       fills: pieces.map(node => {
         const { backgroundColor, backgroundImage, boxShadow } = getComputedStyle(node);
@@ -655,6 +661,7 @@ test("a condition-first summon keeps @ with its first option and separates the n
     expect(fill.boxShadow).toBe("none");
   }
   expect(spacing.fills[0]).not.toEqual(spacing.fills[1]);
+  for (const gap of spacing.keyGaps) expect(gap).toBeGreaterThanOrEqual(2);
   for (const gap of spacing.gaps) expect(gap).toBeGreaterThanOrEqual(3);
   await expect(status).toHaveText("Starting");
 });
