@@ -7,6 +7,7 @@ import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
+import { unwrapMarkdownLinks } from "@xmatrix/protocol";
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { PageComment } from "@/lib/pages/page-client";
 import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
@@ -110,8 +111,7 @@ function fallbackPosForSection(doc: DocNode, blockId: string, defaultPos: number
 }
 
 function stripSimpleInlineMarkdown(quote: string): string {
-  return quote
-    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+  return unwrapMarkdownLinks(quote)
     .replace(/[*_`~]+/gu, "")
     .replace(/\s+/gu, " ")
     .trim();

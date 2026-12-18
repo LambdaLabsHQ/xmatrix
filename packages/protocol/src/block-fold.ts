@@ -12,6 +12,7 @@
  * - Legacy ` ```superseded ` fenced blocks resolve into the exact same
  *   `ResolvedBlockFold` shape so clients render one unified disclosure shell.
  */
+import { unwrapMarkdownLinks } from "./conversation-name.js";
 import { parseSupersededBlock } from "./superseded-block.js";
 
 /** Reserved metadata key storing a block's shared default fold declaration. */
@@ -77,13 +78,14 @@ function sanitizeSingleLine(value: unknown, maxChars: number): string | undefine
 export function deriveDefaultBlockFoldSummary(body: string, maxChars = 120): string {
   const lines = body.replace(/\r\n/gu, "\n").split("\n");
   for (const rawLine of lines) {
-    const stripped = rawLine
-      .trim()
-      .replace(/^#{1,6}\s+/u, "")
-      .replace(/^(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?/u, "")
-      .replace(/^>\s*/u, "")
-      .replace(/^```[\w-]*$/u, "")
-      .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    const stripped = unwrapMarkdownLinks(
+      rawLine
+        .trim()
+        .replace(/^#{1,6}\s+/u, "")
+        .replace(/^(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?/u, "")
+        .replace(/^>\s*/u, "")
+        .replace(/^```[\w-]*$/u, ""),
+    )
       .replace(/[*_`~]/gu, "")
       .trim();
     if (!stripped) continue;

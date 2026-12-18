@@ -16,6 +16,8 @@ import {
 import {
   agentFailureEvidence,
   compactMessageBodyPreview,
+  deriveDefaultBlockFoldSummary,
+  extractLiveOverviewDigest,
   extractNotionIdFromUrl,
   extractShareShortLinkMatches,
   genericConnectorEventCard,
@@ -27,6 +29,7 @@ import {
   rewriteNotionMarkdownLinks,
   slugifyChannelDocumentHeading,
   stripNotionIdSuffix,
+  unwrapMarkdownLinks,
 } from "../dist/index.js";
 import { launchConditionWords } from "../dist/launch-condition-syntax.js";
 import { sanitizeMachineFailureDetail } from "../dist/machine-failure-detail.js";
@@ -64,6 +67,10 @@ const BANNED_REDOS_PATTERNS = [
   {
     name: "Backtracking Markdown image regex with `[^\\]]` (use Z3-verified stripMarkdownImages / replaceMarkdownBracketTargets or non-overlapping `[^[\\]]`)",
     pattern: /\/!\\\[[^/\n]*\[\^\\\]\][^/\n]*\\\]\\\([^/\n]*\\\)\/[dgimsuvy]*/u,
+  },
+  {
+    name: "Backtracking Markdown link regex with `[^\\]]` (use Z3-verified unwrapMarkdownLinks / replaceMarkdownBracketTargets)",
+    pattern: /\/\\\[[^/\n]*\[\^\\\]\][^/\n]*\\\]\\\([^/\n]*\\\)\/[dgimsuvy]*/u,
   },
   {
     name: "Unanchored trailing whitespace/newline regex `/\\s[+*]$/`, `/[ \\t][+*]$/`, `/\\n[+*]$/` (use Z3-verified trim helpers from @xmatrix/core-mbt)",
@@ -196,6 +203,15 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.equal(
     parseGenericDocsExport([{ path: "a.md", text: `${"![](".repeat(5_000)} ${"[[".repeat(5_000)}` }]).pages.length,
     1,
+  );
+  const badLinks = `[${"[\\".repeat(5_000)} [\\](${"[(](".repeat(5_000)}`;
+  assert.equal(unwrapMarkdownLinks("[ok](https://example.com) tail"), "ok tail");
+  assert.equal(unwrapMarkdownLinks(badLinks), badLinks);
+  assert.ok(deriveDefaultBlockFoldSummary(badLinks).length > 0);
+  assert.ok(
+    extractLiveOverviewDigest([
+      { body: `#${tabs}\n*${tabs}x\n- **)**${tabs}x\n- ${badLinks}`, sentAt: "2026-12-18T08:00:00.000Z" },
+    ]),
   );
 
   const elapsedMs = performance.now() - start;
