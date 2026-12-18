@@ -47,6 +47,7 @@ const channelScopedMessageAuthorities = [
   "message-invocation-selections.ts",
   "message-move.ts",
   "norn-programs.ts",
+  "page-bundle-batch-read.ts",
   "page-control.ts",
   "page-conversations.ts",
   "registration-reborn.ts",

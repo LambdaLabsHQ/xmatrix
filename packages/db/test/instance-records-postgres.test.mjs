@@ -198,11 +198,14 @@ integration("each distinct catalog leaves PostgreSQL once per read, and every In
       [added.launching.instanceId, JSON.stringify({ ...shared, parameters, commands: null })]);
     const transaction = boundedPostgresTransaction(f.client);
     const shipped = [];
+    let queryCount = 0;
     const window = await loadChannelInstanceRecords({ async query(input) {
+      queryCount += 1;
       const rows = await transaction.query(input);
-      shipped.push(...rows);
+      shipped.push(...rows[0].live_rows, ...rows[0].resting_rows);
       return rows;
     } }, f.ids.space, [f.ids.channel]);
+    assert.equal(queryCount, 1, "live and resting instances load in 1 SQL round trip");
     const records = window.get(f.ids.channel);
     assert.deepEqual(records.map((record) => record.id).sort(),
       [f.ids.instance, added.sleeping.instanceId, added.launching.instanceId].sort());
@@ -240,8 +243,10 @@ integration("each distinct catalog leaves PostgreSQL once per read, and every In
     assert.equal(compactById.get(added.sleeping.instanceId).models, undefined);
     assert.equal(compactById.get(added.sleeping.instanceId).commands, undefined);
     assert.equal(compactById.get(added.launching.instanceId).parameters, undefined);
-    const restingBatch = compactShipped.find((batch) => batch.name === "channel_agent_resting_presence_compact_v2");
-    assert.ok(restingBatch && restingBatch.rows.every((row) =>
+    assert.equal(compactShipped.length, 1);
+    const restingBatch = compactShipped[0];
+    assert.equal(restingBatch.name, "channel_agent_presence_window_live_only_v1");
+    assert.ok(restingBatch.rows[0].resting_rows.every((row) =>
       !Object.hasOwn(row, "catalog_models") && !Object.hasOwn(row, "catalog_digest_models")));
 
     await f.client.query(

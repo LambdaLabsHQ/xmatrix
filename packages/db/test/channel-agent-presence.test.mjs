@@ -12,6 +12,8 @@ async function loadChannelAgentPresence(transaction, spaceId, channelIds) {
   return (await readChannelInstances(transaction, spaceId, channelIds)).memberPresence;
 }
 
+const envelope = (live = [], resting = []) => [{ live_rows: live, resting_rows: resting }];
+
 function row(overrides = {}) {
   return {
     instance_id: "instance-1",
@@ -38,16 +40,15 @@ test("PostgreSQL Channel Presence keys each registered Run by its Instance", asy
   let query;
   const transaction = {
     async query(input) {
-      if (input.name === "channel_agent_resting_presence_v10") return [];
       query = input;
-      return [
+      return envelope([
         row({ run_metadata_json: { machineId: "machine-runtime", hostname: "current-computer" } }),
         row({
           instance_id: "instance-2", channel_instance_id: "7", status: "busy",
           created_at: "2026-09-05T00:02:00.000Z",
           updated_at: "2026-09-05T00:03:00.000Z",
         }),
-      ];
+      ]);
     },
   };
   const result = await loadChannelAgentPresence(
@@ -71,17 +72,16 @@ test("PostgreSQL Channel Presence keys each registered Run by its Instance", asy
   // The member carries its registration, the identity clients read.
   assert.deepEqual(presence["instance-1"].registration,
     { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" });
-  assert.deepEqual(query.values, ["space-1", ["channel-1"]]);
-  assert.equal(query.maxRows, 513);
+  assert.deepEqual(query.values, ["space-1", ["channel-1"], 12]);
+  assert.equal(query.maxRows, 1);
 });
 
 test("an Instance is labelled by its registration, whatever its Run was routed as", async () => {
   const transaction = {
-    async query(input) {
-      if (input.name === "channel_agent_resting_presence_v10") return [];
-      return [row({
+    async query() {
+      return envelope([row({
         run_metadata_json: { routedAs: "management_assistant_mention", managementSpaceId: "space-1" },
-      })];
+      })]);
     },
   };
   const result = await loadChannelAgentPresence(transaction, "space-1", ["channel-1"]);
@@ -92,14 +92,15 @@ test("an Instance is labelled by its registration, whatever its Run was routed a
 });
 
 test("live and sleeping repo Instances project the Run repository without checkout or credential leakage", async () => {
-  const presence = (await loadChannelAgentPresence({ async query(input) {
-    return [row({
-      instance_id: input.name === "channel_agent_presence_v13" ? "live" : "sleeping",
-      status: input.name === "channel_agent_presence_v13" ? "online" : "offline",
-      rest_state: input.name === "channel_agent_presence_v13" ? undefined : "sleeping",
+  const presence = (await loadChannelAgentPresence({ async query() {
+    const shared = {
       workspace_canonical_cwd: ".xmatrix-management/registration-123",
       run_metadata_json: { remoteRepo: "https://token:private@github.com/LambdaLabsHQ/xmatrix.git?secret=hidden" },
-    })];
+    };
+    return envelope(
+      [row({ instance_id: "live", status: "online", ...shared })],
+      [row({ instance_id: "sleeping", status: "offline", rest_state: "sleeping", ...shared })],
+    );
   } }, "space-1", ["channel-1"])).get("channel-1");
   for (const member of Object.values(presence)) {
     assert.equal(member.instances[0].repository, "LambdaLabsHQ/xmatrix");
@@ -107,10 +108,12 @@ test("live and sleeping repo Instances project the Run repository without checko
 });
 
 test("a Run in its managed directory names only the repositories it checked out", async () => {
-  const read = async (metadata) => (await loadChannelAgentPresence({ async query(input) {
-    return [row({ status: input.name === "channel_agent_presence_v13" ? "online" : "offline",
-      rest_state: input.name === "channel_agent_presence_v13" ? undefined : "sleeping",
-      workspace_canonical_cwd: ".xmatrix-management/registration-123", run_metadata_json: metadata })];
+  const read = async (metadata) => (await loadChannelAgentPresence({ async query() {
+    const shared = { workspace_canonical_cwd: ".xmatrix-management/registration-123", run_metadata_json: metadata };
+    return envelope(
+      [row({ status: "online", ...shared })],
+      [row({ status: "offline", rest_state: "sleeping", ...shared })],
+    );
   } }, "space-1", ["channel-1"])).get("channel-1");
   for (const member of Object.values(await read({ managedWorkspaceKey: "registration-123" }))) {
     assert.equal(member.instances[0].managedWorkspace, true);
@@ -129,10 +132,10 @@ test("a Run in its managed directory names only the repositories it checked out"
 });
 
 test("PostgreSQL Channel Presence fails closed instead of truncating active Instances", async () => {
-  const transaction = { async query() { return Array.from({ length: 513 }, (_, index) => row({
+  const transaction = { async query() { return envelope(Array.from({ length: 513 }, (_, index) => row({
     instance_id: `instance-${index}`,
     channel_instance_id: index + 1,
-  })); } };
+  }))); } };
   await assert.rejects(
     loadChannelAgentPresence(transaction, "space-1", ["channel-1"]),
     (error) => error instanceof DatabaseContractError &&
@@ -145,8 +148,7 @@ test("a resting Instance stays in its Channel's Presence as offline with its res
   const transaction = {
     async query(input) {
       queries.push(input);
-      if (input.name === "channel_agent_presence_v13") return [row()];
-      return [
+      return envelope([row()], [
         row({ instance_id: "instance-2", channel_instance_id: 7, status: "offline", rest_state: "sleeping",
           waking: false }),
         row({ instance_id: "instance-3", channel_instance_id: 8, status: "offline", rest_state: "interrupted",
@@ -156,7 +158,7 @@ test("a resting Instance stays in its Channel's Presence as offline with its res
         // A failed wake's successor Run may still read `starting`: the failure wins.
         row({ instance_id: "instance-5", channel_instance_id: 10, status: "offline", rest_state: "wake_failed",
           rest_reason: "reborn_spawn_failed: slot reclaimed", waking: true }),
-      ];
+      ]);
     },
   };
   const presence = (await loadChannelAgentPresence(transaction, "space-1", ["channel-1"])).get("channel-1");
@@ -171,16 +173,16 @@ test("a resting Instance stays in its Channel's Presence as offline with its res
     { status: "offline", rest: "waking", restReason: undefined },
     { status: "offline", rest: "wake_failed", restReason: "reborn_spawn_failed: slot reclaimed" },
   ]);
-  const resting = queries.find((query) => query.name === "channel_agent_resting_presence_v10");
+  assert.equal(queries.length, 1);
+  assert.equal(queries[0].name, "channel_agent_presence_window_v1");
   // Bounded per Channel.
-  assert.deepEqual(resting.values, ["space-1", ["channel-1"], 12]);
+  assert.deepEqual(queries[0].values, ["space-1", ["channel-1"], 12]);
 });
 
 test("a launched Instance that has not connected yet is waking from the summon onwards", async () => {
-  const presence = await loadChannelAgentPresence({ async query(input) {
-    return input.name === "channel_agent_resting_presence_v10"
-      ? [row({ instance_id: "launching", status: "offline", run_status: "starting", rest_state: null, waking: true,
-        launch_in_flight: true })] : [];
+  const presence = await loadChannelAgentPresence({ async query() {
+    return envelope([], [row({ instance_id: "launching", status: "offline", run_status: "starting", rest_state: null, waking: true,
+      launch_in_flight: true })]);
   } }, "space-1", ["channel-1"]);
   const [member] = Object.values(presence.get("channel-1"));
   assert.equal(member.instances[0].id, "launching");
@@ -190,8 +192,8 @@ test("a launched Instance that has not connected yet is waking from the summon o
 
 test("a resting Presence row with a live or stopped state fails closed", async () => {
   for (const bad of [{ status: "online", rest_state: "sleeping" }, { status: "offline", rest_state: "stopped" }]) {
-    const transaction = { async query(input) {
-      return input.name === "channel_agent_resting_presence_v10" ? [row(bad)] : [];
+    const transaction = { async query() {
+      return envelope([], [row(bad)]);
     } };
     await assert.rejects(loadChannelAgentPresence(transaction, "space-1", ["channel-1"]),
       (error) => error instanceof DatabaseContractError &&
@@ -202,9 +204,11 @@ test("a resting Presence row with a live or stopped state fails closed", async (
 test("sleeping and live catalogs keep Instance counters while discarding a legacy quota copy", async () => {
   const usage = { totalTokens: 7, contextUsedTokens: 3, quotaSource: "provider_api", quotaObservedAt: "2026-09-05T00:00:00Z",
     quotaUsages: [{ label: "5h", percent: 99 }] };
-  const result = await loadChannelAgentPresence({ async query(input) {
-    return input.name === "channel_agent_presence_v13" ? [row({ instance_presentation: { usage } })]
-      : [row({ instance_id: "sleeping", status: "offline", rest_state: "sleeping", instance_presentation: { usage } })];
+  const result = await loadChannelAgentPresence({ async query() {
+    return envelope(
+      [row({ instance_presentation: { usage } })],
+      [row({ instance_id: "sleeping", status: "offline", rest_state: "sleeping", instance_presentation: { usage } })],
+    );
   } }, "space-1", ["channel-1"]);
   for (const presence of Object.values(result.get("channel-1"))) {
     assert.deepEqual(presence.instances[0].usage, { totalTokens: 7, contextUsedTokens: 3 });
@@ -214,12 +218,11 @@ test("sleeping and live catalogs keep Instance counters while discarding a legac
 
 test("durable presentation projects model, effort and chips, and drops a chip it cannot show", async () => {
   const chips = [{ id: "model", label: "Model", value: "gpt-5.4", source: "codex", parameterKind: "enum" }];
-  const result = await loadChannelAgentPresence({ async query(input) {
-    if (input.name === "channel_agent_resting_presence_v10") return [];
-    return [
+  const result = await loadChannelAgentPresence({ async query() {
+    return envelope([
       row({ instance_presentation: { model: "gpt-5.4", effort: "high", statusChips: chips } }),
       row({ instance_id: "instance-2", channel_instance_id: 7, instance_presentation: { statusChips: [{ id: "quota", label: "", percent: 120 }] } }),
-    ];
+    ]);
   } }, "space-1", ["channel-1"]);
   const presence = result.get("channel-1");
   assert.equal(presence["instance-1"].instances[0].model, "gpt-5.4");
@@ -232,16 +235,15 @@ test("durable presentation projects model, effort and chips, and drops a chip it
 test("a catalog shared by several Instances is read once and shown on each of them", async () => {
   const models = [{ id: "gpt-5.4", displayName: "GPT-5.4" }];
   const commands = [{ token: "/review" }];
-  const result = await loadChannelAgentPresence({ async query(input) {
+  const result = await loadChannelAgentPresence({ async query() {
     // The read ships each distinct catalog on the first row naming its digest only.
-    if (input.name === "channel_agent_presence_v13") {
-      return [
-        row({ catalog_digest_models: "m1", catalog_models: models, catalog_digest_commands: "c1", catalog_commands: commands }),
-        row({ instance_id: "instance-2", channel_instance_id: 7, catalog_digest_models: "m1", catalog_digest_commands: "c1" }),
-      ];
-    }
-    return [row({ instance_id: "sleeping", channel_instance_id: 8, status: "offline", rest_state: "sleeping",
-      catalog_digest_models: "m1", catalog_models: models })];
+    return envelope([
+      row({ catalog_digest_models: "m1", catalog_models: models, catalog_digest_commands: "c1", catalog_commands: commands }),
+      row({ instance_id: "instance-2", channel_instance_id: 7, catalog_digest_models: "m1", catalog_digest_commands: "c1" }),
+    ], [
+      row({ instance_id: "sleeping", channel_instance_id: 8, status: "offline", rest_state: "sleeping",
+        catalog_digest_models: "m1", catalog_models: models }),
+    ]);
   } }, "space-1", ["channel-1"]);
   const instances = Object.values(result.get("channel-1")).map((presence) => presence.instances[0]);
   assert.equal(instances.length, 3);
@@ -256,17 +258,18 @@ test("live-only catalog reads keep active catalogs and omit resting catalogs fro
   const statements = [];
   const recordsByChannel = await loadChannelInstanceRecords({ async query(input) {
     statements.push(input);
-    return input.name === "channel_agent_presence_v13"
-      ? [row({ instance_presentation: { model: "gpt-5.4", effort: "high" }, catalog_digest_models: "m1", catalog_models: models })]
-      : [row({ instance_id: "sleeping", channel_instance_id: 8, status: "offline", rest_state: "sleeping",
-        instance_presentation: { model: "gpt-5.4" } })];
+    return envelope(
+      [row({ instance_presentation: { model: "gpt-5.4", effort: "high" }, catalog_digest_models: "m1", catalog_models: models })],
+      [row({ instance_id: "sleeping", channel_instance_id: 8, status: "offline", rest_state: "sleeping",
+        instance_presentation: { model: "gpt-5.4" } })],
+    );
   } }, "space-1", ["channel-1"], { includeCatalogs: "live-only" });
   assert.deepEqual(statements.map((statement) => statement.name), [
-    "channel_agent_presence_v13",
-    "channel_agent_resting_presence_compact_v2",
+    "channel_agent_presence_window_live_only_v1",
   ]);
-  assert.equal(statements[0].text.includes("catalog_digest_"), true);
-  assert.equal(statements[1].text.includes("catalog_digest_"), false,
+  const [livePart, restingPart] = statements[0].text.split("AS live_rows,");
+  assert.equal(livePart.includes("catalog_digest_"), true);
+  assert.equal(restingPart.includes("catalog_digest_"), false,
     "resting compact read must not hash or fetch runtime catalogs");
   const records = recordsByChannel.get("channel-1");
   assert.equal(records.length, 2);
@@ -276,8 +279,8 @@ test("live-only catalog reads keep active catalogs and omit resting catalogs fro
 });
 
 test("a catalog digest no row of the read carries fails closed", async () => {
-  await assert.rejects(loadChannelAgentPresence({ async query(input) {
-    return input.name === "channel_agent_presence_v13" ? [row({ catalog_digest_models: "m1" })] : [];
+  await assert.rejects(loadChannelAgentPresence({ async query() {
+    return envelope([row({ catalog_digest_models: "m1" })]);
   } }, "space-1", ["channel-1"]), DatabaseContractError);
 });
 

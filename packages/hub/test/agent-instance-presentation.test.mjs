@@ -833,8 +833,8 @@ test("registration catalog and live presence retain one card per Instance throug
     workspace_canonical_cwd: "/workspace", run_metadata_json: { identityKind: "instance", remoteRepo: "LambdaLabsHQ/xmatrix" },
     profile_name: "Claude", profile_runtime: "claude", profile_metadata_json: {}, owner_email: null,
   }));
-  const { memberPresence: catalog } = await readChannelInstances({ async query(statement) {
-    return statement.name === "channel_agent_resting_presence_v10" ? [] : rows;
+  const { memberPresence: catalog } = await readChannelInstances({ async query() {
+    return [{ live_rows: rows, resting_rows: [] }];
   } }, "space-1", ["channel-1"]);
   let channel = { id: "channel-1", memberPresence: catalog.get("channel-1") };
   const sessions = rows.map(row => ({

@@ -1,18 +1,19 @@
 import type { QueryResultRow } from "pg";
-import type {
-  PageAuthor,
-  PageDocument,
-  PageLink,
-  PageLinkAnchor,
-  PageMessageEdit,
-  PageResultKind,
-  PageRevision,
-  PageSummary,
+import {
+  reassemblePageMarkdownFromBlocks,
+  type PageAuthor,
+  type PageDocument,
+  type PageLink,
+  type PageLinkAnchor,
+  type PageMessageEdit,
+  type PageResultKind,
+  type PageRevision,
+  type PageSummary,
 } from "@xmatrix/protocol";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { DatabaseTransaction } from "./contracts.js";
-import { assemblePageHeadBodies, assemblePageRevisionTargetsBatch } from "./page-block-storage.js";
 import type { DatabasePlacementContext } from "./context.js";
+import { queryBundlePagesEnvelopeInTx } from "./page-block-storage.js";
 
 export interface BundleBatchPageRow {
   readonly page_id: string;
@@ -95,11 +96,35 @@ export interface HumanMemoryContextSeed {
   readonly trailPageIds: string[];
 }
 
+export interface RawOpenBundleTreeRow extends QueryResultRow {
+  readonly page_id: string;
+  readonly parent_page_id: string | null;
+  readonly access_mode: "open" | "restricted";
+  readonly head_revision: string | number;
+  readonly agent_suggest_only: boolean;
+  readonly storage_mode?: "legacy" | "blocks" | null;
+  readonly title: string | null;
+  readonly has_mirrored_body?: boolean | null;
+  readonly position: string;
+  readonly updated_at: Date | string;
+  readonly version: string | number;
+  readonly published_at: Date | string | null;
+  readonly public_id?: string | null;
+  readonly public_slug?: string | null;
+  readonly public_history_enabled?: boolean | null;
+  readonly summary?: string | null;
+  readonly summary_revision?: string | number | null;
+  readonly summary_at?: Date | string | null;
+  readonly actor_access: "read" | "edit" | null;
+  readonly is_governance: boolean;
+}
+
 export interface HumanOpenBundleGate {
   readonly role: string | null;
   readonly channelAuthorized: boolean;
   readonly contentRevision: number | null;
   readonly editedIds: string[];
+  readonly treeRows: RawOpenBundleTreeRow[];
 }
 
 const HUMAN_READ_CAPABILITY_SQL = channelCapabilityPredicate({
@@ -174,9 +199,11 @@ export async function readHumanMemoryContextSeedInTx(
 }
 
 /**
- * Combines `pageActor` (`space_members`), `requireChannelCapability`, and
- * `readPageEditWindow` into ONE single PostgreSQL round-trip for human Wave-2
- * `ChannelOpenBundle` reads.
+ * Combines `pageActor` (`space_members`), `requireChannelCapability`,
+ * `readPageEditWindow`, and the ancestor-chain page tree rows for
+ * `editedIds ∪ staticCandidateIds` into ONE single PostgreSQL round-trip for
+ * human Wave-2 `ChannelOpenBundle` and `conversationPageEdits` reads.
+ * Inherited access resolution stays in the caller's single `resolveAccessibleTreeRows` owner.
  */
 export async function readHumanOpenBundleGateInTx(
   tx: DatabaseTransaction,
@@ -185,16 +212,21 @@ export async function readHumanOpenBundleGateInTx(
     readonly conversationId: string;
     readonly userId: string;
     readonly maxLinks: number;
+    readonly staticCandidateIds?: readonly string[];
+    readonly maxPages?: number;
   },
 ): Promise<HumanOpenBundleGate> {
+  const staticCandidateIds = input.staticCandidateIds ? [...input.staticCandidateIds] : [];
+  const maxPages = input.maxPages ?? 5_000;
   const [row] = await tx.query<QueryResultRow & {
     role: string | null;
     channel_authorized: boolean;
     content_revision: string | number | null;
     edited_ids: string[] | null;
+    tree_rows_json: RawOpenBundleTreeRow[] | null;
   }>({
-    name: "page_open_bundle_human_gate_v1",
-    text: `WITH member AS (
+    name: "page_open_bundle_human_gate_v2",
+    text: `WITH RECURSIVE member AS (
         SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $3 LIMIT 1
       ),
       auth_channel AS (
@@ -202,6 +234,54 @@ export async function readHumanOpenBundleGateInTx(
           SELECT 1 FROM data.channels c
           WHERE c.space_id = $1 AND c.channel_id = $2 AND ${HUMAN_READ_CAPABILITY_SQL}
         ) AS ok
+      ),
+      edited AS MATERIALIZED (
+        SELECT DISTINCT page_id FROM (
+          SELECT page_id, source FROM data.page_links
+          WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
+          ORDER BY last_seen_at DESC, link_id LIMIT $4
+        ) links WHERE source = 'edit' ORDER BY page_id
+      ),
+      target_ids AS MATERIALIZED (
+        SELECT page_id FROM edited
+        UNION
+        SELECT unnest($5::text[]) AS page_id WHERE (SELECT ok FROM auth_channel)
+      ),
+      chain AS (
+        SELECT page.page_id, page.parent_page_id FROM data.pages page
+        WHERE (SELECT ok FROM auth_channel) AND page.space_id = $1
+          AND page.page_id IN (SELECT page_id FROM target_ids)
+        UNION
+        SELECT parent.page_id, parent.parent_page_id FROM chain
+        JOIN data.pages parent ON parent.space_id = $1 AND parent.page_id = chain.parent_page_id
+      ),
+      tree_rows AS (
+        SELECT p.page_id, p.parent_page_id, p.access_mode, p.head_revision, p.agent_suggest_only, p.storage_mode,
+          CASE WHEN t.page_id IS NOT NULL THEN data.page_title(r.body) END AS title,
+          CASE WHEN t.page_id IS NOT NULL THEN COALESCE(r.body <> '', false) END AS has_mirrored_body,
+          CASE WHEN t.page_id IS NOT NULL THEN p.position END AS position,
+          CASE WHEN t.page_id IS NOT NULL THEN p.updated_at END AS updated_at,
+          CASE WHEN t.page_id IS NOT NULL THEN p.version END AS version,
+          CASE WHEN t.page_id IS NOT NULL THEN p.published_at END AS published_at,
+          CASE WHEN t.page_id IS NOT NULL THEN p.public_id END AS public_id,
+          CASE WHEN t.page_id IS NOT NULL THEN p.public_slug END AS public_slug,
+          CASE WHEN t.page_id IS NOT NULL THEN p.public_history_enabled END AS public_history_enabled,
+          CASE WHEN t.page_id IS NOT NULL THEN p.summary END AS summary,
+          CASE WHEN t.page_id IS NOT NULL THEN p.summary_revision END AS summary_revision,
+          CASE WHEN t.page_id IS NOT NULL THEN p.summary_at END AS summary_at,
+          (SELECT a.access FROM data.page_access a WHERE a.space_id = p.space_id AND a.page_id = p.page_id
+            AND a.subject_kind = 'user' AND a.subject_id = $3) AS actor_access,
+          COALESCE(p.page_id = (SELECT s.metadata_json->>'governancePageId' FROM data.spaces s WHERE s.space_id = $1),
+            false) AS is_governance
+        FROM data.pages p
+        JOIN chain ch ON ch.page_id = p.page_id
+        LEFT JOIN target_ids t ON t.page_id = p.page_id
+        LEFT JOIN data.page_revisions r
+          ON t.page_id IS NOT NULL
+          AND r.space_id = p.space_id AND r.page_id = p.page_id AND r.revision = p.head_revision
+        WHERE p.space_id = $1
+        ORDER BY p.parent_page_id NULLS FIRST, p.position, p.page_id
+        LIMIT $6
       )
       SELECT
         (SELECT role FROM member) AS role,
@@ -210,14 +290,12 @@ export async function readHumanOpenBundleGateInTx(
           SELECT content_revision FROM data.channel_content_counters
           WHERE space_id = $1 AND channel_id = $2
         ), 0) ELSE NULL END AS content_revision,
-        CASE WHEN (SELECT ok FROM auth_channel) THEN ARRAY(
-          SELECT DISTINCT page_id FROM (
-            SELECT page_id, source FROM data.page_links
-            WHERE space_id = $1 AND conversation_id = $2
-            ORDER BY last_seen_at DESC, link_id LIMIT $4
-          ) links WHERE source = 'edit' ORDER BY page_id
-        ) ELSE ARRAY[]::text[] END AS edited_ids`,
-    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks],
+        CASE WHEN (SELECT ok FROM auth_channel) THEN ARRAY(SELECT page_id FROM edited ORDER BY page_id)
+          ELSE ARRAY[]::text[] END AS edited_ids,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
+          SELECT json_agg(row_to_json(tr)) FROM tree_rows tr
+        ), '[]'::json) ELSE '[]'::json END AS tree_rows_json`,
+    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks, staticCandidateIds, maxPages + 1],
     maxRows: 1,
   });
   const parsedRev = row?.content_revision == null ? null : Number(row.content_revision);
@@ -226,6 +304,7 @@ export async function readHumanOpenBundleGateInTx(
     channelAuthorized: row?.channel_authorized === true,
     contentRevision: parsedRev !== null && Number.isSafeInteger(parsedRev) && parsedRev >= 0 ? parsedRev : null,
     editedIds: Array.isArray(row?.edited_ids) ? row.edited_ids : [],
+    treeRows: Array.isArray(row?.tree_rows_json) ? row.tree_rows_json : [],
   };
 }
 
@@ -287,11 +366,16 @@ export async function executeOpenBundleEditsAndPagesInTx<Row extends BundleBatch
     readonly agentMessageIds: readonly string[];
     readonly expectedContentRevision: number | null;
     readonly staticCandidateIds: readonly string[];
+    readonly initialTree?: {
+      readonly treeById: Map<string, Row>;
+      readonly checkedIds: ReadonlySet<string>;
+    };
     readonly readEdits: (extraTreeIds: readonly string[]) => Promise<{
       spaceId: string;
       edits: PageMessageEdit[];
       contentAuthority: { protocolVersion: 1; contentRevision: number };
       treeById?: Map<string, Row>;
+      checkedIds?: ReadonlySet<string>;
     } | undefined>;
     readonly loadTree: (pageIds: readonly string[]) => Promise<Map<string, Row>>;
     readonly summaryOf: (row: Row) => PageSummary;
@@ -299,11 +383,15 @@ export async function executeOpenBundleEditsAndPagesInTx<Row extends BundleBatch
   },
 ): Promise<ReadOpenBundleEditsAndPagesResult> {
   let pageEdits: ReadOpenBundleEditsAndPagesResult["pageEdits"];
-  let treeById: Map<string, Row> | undefined;
+  let treeById: Map<string, Row> | undefined = input.initialTree?.treeById;
+  let checkedIds: ReadonlySet<string> | undefined = input.initialTree?.checkedIds;
   if (input.agentMessageIds.length > 0) {
     const read = await input.readEdits(input.staticCandidateIds);
     if (read) {
-      treeById = read.treeById;
+      if (read.treeById) {
+        treeById = read.treeById;
+        checkedIds = read.checkedIds;
+      }
       if (input.expectedContentRevision !== null && read.contentAuthority.contentRevision === input.expectedContentRevision) {
         pageEdits = { spaceId: read.spaceId, edits: read.edits, contentAuthority: read.contentAuthority };
       }
@@ -321,7 +409,9 @@ export async function executeOpenBundleEditsAndPagesInTx<Row extends BundleBatch
   if (neededIds.length === 0) {
     return { pageDocuments: {}, pageRevisions: {}, summaries: [], ...(pageEdits ? { pageEdits } : {}) };
   }
-  if (!treeById || neededIds.some((id) => !treeById!.has(id))) {
+  if (!treeById || (checkedIds
+    ? neededIds.some((id) => !checkedIds!.has(id))
+    : neededIds.some((id) => !treeById!.has(id)))) {
     treeById = await input.loadTree(neededIds);
   }
   const batch = await readBundlePagesInTx({
@@ -429,11 +519,139 @@ export function planOpenBundlePageBatchTargets(
   };
 }
 
+interface WantedRevisionPair {
+  readonly pageId: string;
+  readonly revision: number;
+  readonly isBlocks: boolean;
+  isHead: boolean;
+  isExplicit: boolean;
+  isAlwaysPrev: boolean;
+}
+
+export interface PageMessageEditRow {
+  readonly message_id: string;
+  readonly page_id: string;
+  readonly revision: string;
+  readonly based_on_revision: string | null;
+  readonly result_kind: PageResultKind | null;
+  readonly result_text: string | null;
+  readonly cursor_anchor_json: unknown;
+}
+
+/**
+ * Queries Agent message-to-page-edit attributions together with the channel's
+ * bracketing `(content_revision, edited_ids)` window inside ONE single
+ * PostgreSQL statement snapshot (`page_message_edits_v6`).
+ */
+export async function queryMessageEditsWithWindowInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly conversationId: string;
+    readonly messageIds: readonly string[];
+    readonly pageIds: readonly string[];
+    readonly maxEditRevisions: number;
+    readonly maxLinks: number;
+  },
+): Promise<{ contentRevision: number | null; editedIds: string[]; rows: PageMessageEditRow[] }> {
+  const [envelope] = await tx.query<QueryResultRow & {
+    content_revision: string | number;
+    edited_ids: string[];
+    rows_json: PageMessageEditRow[] | null;
+  }>({
+    name: "page_message_edits_v6",
+    text: `WITH sent AS (
+          SELECT message_id, author_id, sent_at, edited_at FROM data.messages
+          WHERE space_id=$1 AND channel_id=$2 AND message_id = ANY($3::text[]) AND author_kind='agent'
+            AND message_kind='xmatrix.message.text' AND deleted_at IS NULL AND recalled_at IS NULL
+        ), spans AS MATERIALIZED (
+          SELECT sent.message_id, sent.author_id,
+            (SELECT LEAST(GREATEST(before.sent_at, COALESCE(before.edited_at, before.sent_at)), sent.sent_at)
+              FROM data.messages before
+              WHERE before.space_id=$1 AND before.author_kind='agent' AND before.author_id=sent.author_id
+                AND before.sent_at < sent.sent_at AND before.channel_id=$2
+                AND before.message_kind='xmatrix.message.text' AND before.deleted_at IS NULL
+              ORDER BY before.sent_at DESC LIMIT 1) AS since,
+            COALESCE(
+              (SELECT LEAST(GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at)), after.sent_at)
+                FROM data.messages after
+                WHERE after.space_id=$1 AND after.author_kind='agent' AND after.author_id=sent.author_id
+                  AND after.sent_at > sent.sent_at AND after.channel_id=$2
+                  AND after.message_kind='xmatrix.message.text' AND after.deleted_at IS NULL
+                ORDER BY after.sent_at ASC LIMIT 1),
+              GREATEST(sent.sent_at, COALESCE(sent.edited_at, sent.sent_at))
+            ) AS until
+          FROM sent
+        ), revs AS MATERIALIZED (
+          SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at,
+            r.authors_json, r.cursor_anchor_json
+          FROM data.page_revisions r
+          WHERE r.space_id=$1 AND r.page_id = ANY($4::text[])
+            AND r.conversation_ids @> ARRAY[$2::text] AND r.kind IN ('edit', 'accepted', 'restore')
+        ), matched AS (
+          SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
+            pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
+          FROM spans JOIN revs r
+            ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
+            AND (
+              (
+                r.cursor_anchor_json IS NOT NULL
+                AND r.cursor_anchor_json->>'blockId' = spans.message_id
+                AND EXISTS (
+                  SELECT 1 FROM data.messages anchored
+                  WHERE anchored.space_id=$1 AND anchored.channel_id=$2
+                    AND anchored.message_id = r.cursor_anchor_json->>'blockId'
+                    AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
+                    AND anchored.message_kind='xmatrix.message.text'
+                    AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
+                )
+              )
+              OR (
+                (
+                  r.cursor_anchor_json IS NULL
+                  OR r.cursor_anchor_json->>'blockId' IS NULL
+                  OR NOT EXISTS (
+                    SELECT 1 FROM data.messages anchored
+                    WHERE anchored.space_id=$1 AND anchored.channel_id=$2
+                      AND anchored.message_id = r.cursor_anchor_json->>'blockId'
+                      AND anchored.author_kind='agent' AND anchored.author_id=spans.author_id
+                      AND anchored.message_kind='xmatrix.message.text'
+                      AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
+                  )
+                )
+                AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
+              )
+            )
+            LEFT JOIN data.page_results pr
+              ON pr.space_id=r.space_id AND pr.page_id=r.page_id AND pr.revision=r.revision
+          ORDER BY spans.message_id, r.page_id, r.revision
+          LIMIT $5
+        )
+        SELECT
+          COALESCE((SELECT content_revision FROM data.channel_content_counters
+            WHERE space_id=$1 AND channel_id=$2), 0) AS content_revision,
+          ARRAY(SELECT DISTINCT page_id FROM (
+            SELECT page_id, source FROM data.page_links
+            WHERE space_id=$1 AND conversation_id=$2
+            ORDER BY last_seen_at DESC, link_id LIMIT $6
+          ) links WHERE source='edit' ORDER BY page_id) AS edited_ids,
+          COALESCE((SELECT json_agg(row_to_json(matched)) FROM matched), '[]'::json) AS rows_json`,
+    values: [input.spaceId, input.conversationId, [...input.messageIds], [...input.pageIds], input.maxEditRevisions, input.maxLinks],
+    maxRows: 1,
+  });
+  const revision = Number(envelope?.content_revision);
+  return {
+    contentRevision: envelope && envelope.content_revision != null && Number.isSafeInteger(revision) && revision >= 0 ? revision : null,
+    editedIds: Array.isArray(envelope?.edited_ids) ? envelope.edited_ids : [],
+    rows: Array.isArray(envelope?.rows_json) ? envelope.rows_json : [],
+  };
+}
+
 /**
  * Reads all open-bundle head PageDocuments, historical PageDocument revisions,
- * and chip-only summaries inside ONE single `readInSpace` transaction:
- * 1 batch `page_revisions` query + 1 batch active blocks query + 1 deduplicated
- * historical block revisions query (replacing up to 40+ per-page sessions).
+ * active/historical `blocks`-mode content, and chip-only summaries in ONE
+ * single PostgreSQL round-trip, omitting discarded mirrored `page_revisions.body`
+ * on block-backed pages and `head - 1` baselines for pages not edited in this Flow.
  */
 export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
   input: ReadBundlePagesInTxInput<Row>,
@@ -465,11 +683,31 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
 
   const accessibleDocIds: string[] = [];
   const docIdSet = new Set<string>();
-  const wantedRevPairs = new Map<string, { pageId: string; revision: number }>();
-  const addWanted = (pageId: string, revision: number) => {
+  const wantedRevPairs = new Map<string, WantedRevisionPair>();
+  const addWanted = (
+    pageId: string,
+    revision: number,
+    row: Row,
+    flags: { isHead?: boolean; isExplicit?: boolean; isAlwaysPrev?: boolean },
+  ) => {
     if (!Number.isSafeInteger(revision) || revision < 1) return;
     const key = `${pageId}:${revision}`;
-    if (!wantedRevPairs.has(key)) wantedRevPairs.set(key, { pageId, revision });
+    const existing = wantedRevPairs.get(key);
+    const isHead = flags.isHead === true || revision === Number(row.head_revision);
+    if (existing) {
+      existing.isHead ||= isHead;
+      existing.isExplicit ||= flags.isExplicit === true;
+      existing.isAlwaysPrev ||= flags.isAlwaysPrev === true;
+      return;
+    }
+    wantedRevPairs.set(key, {
+      pageId,
+      revision,
+      isBlocks: row.storage_mode === "blocks",
+      isHead,
+      isExplicit: flags.isExplicit === true,
+      isAlwaysPrev: flags.isAlwaysPrev === true,
+    });
   };
 
   for (const pageId of documentPageIds) {
@@ -478,9 +716,10 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     docIdSet.add(pageId);
     accessibleDocIds.push(pageId);
     const head = Number(row.head_revision);
-    addWanted(pageId, head);
-    if (head > 1 && (alwaysPrevRevisionPageIds.has(pageId) || Boolean(autoDiffConversationId))) {
-      addWanted(pageId, head - 1);
+    addWanted(pageId, head, row, { isHead: true });
+    const alwaysPrev = alwaysPrevRevisionPageIds.has(pageId);
+    if (head > 1 && (alwaysPrev || Boolean(autoDiffConversationId))) {
+      addWanted(pageId, head - 1, row, { isAlwaysPrev: alwaysPrev });
     }
   }
 
@@ -493,7 +732,7 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     if (seenExplicit.has(key)) continue;
     seenExplicit.add(key);
     explicitTargets.push({ pageId: target.pageId, revision: target.revision });
-    addWanted(target.pageId, target.revision);
+    addWanted(target.pageId, target.revision, row, { isExplicit: true });
   }
 
   if (wantedRevPairs.size === 0) {
@@ -501,18 +740,9 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
   }
 
   const pairs = [...wantedRevPairs.values()];
-  const revRows = await tx.query<BundleBatchRevisionRow>({
-    name: "page_revisions_bundle_batch_read_v1",
-    text: `SELECT r.page_id, r.revision, r.kind, r.body, r.authors_json, r.conversation_ids,
-        r.based_on_revision, r.created_at, pr.kind AS result_kind, pr.text AS result_text
-      FROM unnest($2::text[], $3::bigint[]) AS want(page_id, revision)
-      JOIN data.page_revisions r
-        ON r.space_id = $1 AND r.page_id = want.page_id AND r.revision = want.revision
-      LEFT JOIN data.page_results pr
-        ON pr.space_id = r.space_id AND pr.page_id = r.page_id AND pr.revision = r.revision`,
-    values: [spaceId, pairs.map((p) => p.pageId), pairs.map((p) => String(p.revision))],
-    maxRows: pairs.length,
-  });
+  const envelope = await queryBundlePagesEnvelopeInTx(tx, { spaceId, pairs, autoDiffConversationId });
+
+  const revRows = Array.isArray(envelope?.revisions_json) ? envelope.revisions_json as BundleBatchRevisionRow[] : [];
   const revByKey = new Map<string, BundleBatchRevisionRow>();
   for (const rev of revRows) {
     revByKey.set(`${rev.page_id}:${Number(rev.revision)}`, rev);
@@ -553,30 +783,35 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     }
   }
 
-  // Batch-assemble `blocks`-mode bodies: active heads in one query, historical revisions in one deduplicated query.
-  const blockHeadIds = new Set<string>();
-  const blockHistoricalTargets: Array<{ pageId: string; revision: number }> = [];
-  for (const { pageId, row, headRev } of headEntries) {
-    if (row.storage_mode === "blocks" && headRev.kind !== "suggestion") {
-      blockHeadIds.add(pageId);
-    }
+  const headBodies = new Map<string, string>();
+  for (const entry of pairs) {
+    if (entry.isBlocks && entry.isHead) headBodies.set(entry.pageId, "");
   }
-  for (const { pageId, revision, revRow } of keptRevisionTargets.values()) {
-    const row = treeById.get(pageId)!;
-    if (row.storage_mode !== "blocks" || revRow.kind === "suggestion") continue;
-    if (revision === Number(row.head_revision)) {
-      blockHeadIds.add(pageId);
-    } else {
-      blockHistoricalTargets.push({ pageId, revision });
+  for (const group of Array.isArray(envelope?.active_blocks_json) ? envelope.active_blocks_json : []) {
+    if (Array.isArray(group.bodies)) {
+      headBodies.set(group.page_id, reassemblePageMarkdownFromBlocks(group.bodies.map((body) => ({ body }))));
     }
   }
 
-  const headBodies = blockHeadIds.size > 0
-    ? await assemblePageHeadBodies(tx, spaceId, [...blockHeadIds])
-    : new Map<string, string>();
-  const historicalBodies = blockHistoricalTargets.length > 0
-    ? await assemblePageRevisionTargetsBatch(tx, { spaceId, targets: blockHistoricalTargets })
-    : new Map<string, string>();
+  const histBlockByKey = new Map<string, string>();
+  for (const block of Array.isArray(envelope?.historical_blocks_json) ? envelope.historical_blocks_json : []) {
+    histBlockByKey.set(`${block.block_id}:${Number(block.revision)}`, block.body ?? "");
+  }
+  const historicalBodies = new Map<string, string>();
+  for (const manifest of Array.isArray(envelope?.manifests_json) ? envelope.manifests_json : []) {
+    if (!Array.isArray(manifest.order_checkpoint_json)) continue;
+    const revMap = (manifest.block_revisions_json && typeof manifest.block_revisions_json === "object"
+      ? manifest.block_revisions_json : {}) as Record<string, unknown>;
+    const bodies: Array<{ body: string }> = [];
+    for (const blockId of manifest.order_checkpoint_json) {
+      if (typeof blockId !== "string") continue;
+      const rev = Number(revMap[blockId]);
+      if (!Number.isSafeInteger(rev) || rev < 1) continue;
+      const body = histBlockByKey.get(`${blockId}:${rev}`);
+      if (body !== undefined) bodies.push({ body });
+    }
+    historicalBodies.set(`${manifest.container_id}:${Number(manifest.revision)}`, reassemblePageMarkdownFromBlocks(bodies));
+  }
 
   const resolveBody = (row: Row, revision: number, revRow: BundleBatchRevisionRow): string => {
     if (row.storage_mode === "blocks" && revRow.kind !== "suggestion") {
