@@ -13,6 +13,7 @@ import process from "node:process";
 
 import { isCliMain } from "./cli-entrypoint.mjs";
 import { listRunJobs } from "./ci-ledger.mjs";
+import { formatGitErrorSummary, gitRemote, isGitLeaseConflictError } from "./git-remote.mjs";
 import { githubRead } from "./github-read.mjs";
 import { rootDir } from "./repository-paths.mjs";
 
@@ -480,11 +481,11 @@ function git(args, { cwd, input } = {}) {
   return execFileSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 1 << 26 });
 }
 
-function readMetricsHistory({ cwd = process.cwd() } = {}) {
-  const ls = git(["ls-remote", "origin", CI_METRICS_REF], { cwd }).trim();
+async function readMetricsHistory({ cwd = process.cwd() } = {}) {
+  const ls = (await gitRemote(["ls-remote", "origin", CI_METRICS_REF], { cwd })).trim();
   if (!ls) return { history: emptyMetricsHistory(), previousCommit: "" };
   const previousCommit = ls.split(/\s+/u)[0];
-  git(["fetch", "--no-tags", "--depth=1", "origin", CI_METRICS_REF], { cwd });
+  await gitRemote(["fetch", "--no-tags", "--depth=1", "origin", CI_METRICS_REF], { cwd });
   try {
     const raw = git(["show", `${previousCommit}:${CI_METRICS_FILENAME}`], { cwd });
     const parsed = JSON.parse(raw);
@@ -497,7 +498,7 @@ function readMetricsHistory({ cwd = process.cwd() } = {}) {
   return { history: emptyMetricsHistory(), previousCommit };
 }
 
-function writeMetricsHistory(history, { cwd = process.cwd(), previousCommit = "" } = {}) {
+async function writeMetricsHistory(history, { cwd = process.cwd(), previousCommit = "" } = {}) {
   const payload = `${JSON.stringify(history, null, 2)}\n`;
   const blobSha = git(["hash-object", "-w", "--stdin"], { cwd, input: payload }).trim();
   const treeSha = git(["mktree"], { cwd, input: `100644 blob ${blobSha}\t${CI_METRICS_FILENAME}\n` }).trim();
@@ -512,7 +513,7 @@ function writeMetricsHistory(history, { cwd = process.cwd(), previousCommit = ""
   const lease = previousCommit
     ? `--force-with-lease=${CI_METRICS_REF}:${previousCommit}`
     : `--force-with-lease=${CI_METRICS_REF}:`;
-  git(["push", "--no-verify", lease, "origin", `${commitSha}:${CI_METRICS_REF}`], { cwd });
+  await gitRemote(["push", "--no-verify", lease, "origin", `${commitSha}:${CI_METRICS_REF}`], { cwd });
   return commitSha;
 }
 
@@ -540,19 +541,19 @@ async function recordAndCheck(runId) {
     return;
   }
 
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const { history, previousCommit } = readMetricsHistory();
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const { history, previousCommit } = await readMetricsHistory();
     const updated = appendHistoryEntry(history, entry, budgets.maxHistoryEntries);
     const evaluation = evaluateBudgets(updated, budgets);
     const persisted = { ...updated, alerts: evaluation.nextAlerts };
     try {
-      writeMetricsHistory(persisted, { previousCommit });
+      await writeMetricsHistory(persisted, { previousCommit });
       emitReport(formatBudgetReport(evaluation, entry, budgets));
       if (!evaluation.passed) process.exit(1);
       return;
     } catch (error) {
-      if (attempt === 2) throw error;
-      console.error(`Retrying metrics push after lease conflict: ${error instanceof Error ? error.message.split("\n")[0] : error}`);
+      if (attempt === 3 || !isGitLeaseConflictError(error)) throw error;
+      console.error(`Retrying metrics push after lease conflict (attempt ${attempt}/3): ${formatGitErrorSummary(error)}`);
     }
   }
 }
@@ -571,7 +572,7 @@ async function seedHistory(limit = 30) {
     .filter((run) => run.conclusion === "success" && run.head_repository?.full_name === repo)
     .reverse();
 
-  const { history: initial, previousCommit } = readMetricsHistory();
+  const { history: initial, previousCommit } = await readMetricsHistory();
   let current = initial;
   let latestEntry = null;
   for (const run of successfulRuns) {
@@ -585,13 +586,13 @@ async function seedHistory(limit = 30) {
   }
   const evaluation = evaluateBudgets(current, budgets);
   // Seeding initializes historical baselines without consuming cooldowns or failing.
-  writeMetricsHistory(current, { previousCommit });
+  await writeMetricsHistory(current, { previousCommit });
   emitReport(formatBudgetReport(evaluation, latestEntry ?? current.runs.at(-1) ?? null, budgets));
 }
 
-function reportOnly() {
+async function reportOnly() {
   const budgets = loadCiBudgets();
-  const { history } = readMetricsHistory();
+  const { history } = await readMetricsHistory();
   const evaluation = evaluateBudgets(history, budgets);
   emitReport(formatBudgetReport(evaluation, history.runs.at(-1) ?? null, budgets));
 }
@@ -603,7 +604,7 @@ if (isCliMain(import.meta.url)) {
   } else if (command === "seed") {
     await seedHistory(arg);
   } else if (command === "report") {
-    reportOnly();
+    await reportOnly();
   } else {
     console.error("Usage: node scripts/ci-budget.mjs record-and-check <ci-run-id> | seed [count] | report");
     process.exit(2);
