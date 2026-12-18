@@ -39,6 +39,11 @@ pub enum CliError {
     #[error("{0}")]
     Auth(String),
 
+    #[error(
+        "The running profile belongs to a different account. Restart this profile to switch accounts."
+    )]
+    DaemonOwnerChanged,
+
     #[error("{0}")]
     Http(String),
 
