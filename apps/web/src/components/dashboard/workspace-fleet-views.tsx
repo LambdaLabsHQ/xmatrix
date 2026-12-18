@@ -17,6 +17,10 @@ import {
   setMachineAutoAssign,
 } from "./workspace-admin-views";
 
+import { ScanResults, VersionCheckHint } from "./agent-scan-results";
+import { localScanNotices } from "./space-agent-setup";
+import { ONBOARDING_COPY } from "@/lib/onboarding-copy";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { takeGitHubConnectOutcome } from "@/lib/github-connect-return";
 import { currentWebRelease } from "@/lib/web-release-meta";
@@ -398,6 +402,12 @@ export function LocalMacView({
     localSetupReady: setupReady,
     localMachineName: machineName,
   } = model;
+  const copy = ONBOARDING_COPY[useReaderLocale()];
+  const mac = desktopContext?.platform === "darwin";
+  const checks = localScanNotices(discoveries);
+  const selected = runtimeCheck && "presetId" in runtimeCheck
+    ? discoveries.find(d => d.presetId === runtimeCheck.presetId) : undefined;
+  const checkedVersion = selected?.runtimeProbes?.find(p => p.status === "ok")?.version;
   const desktopAvailable = Boolean(model.desktopBridge);
   const onNameMachine = (name: string) => void model.nameLocalMachine(name);
   const onStartDaemon = () => void model.startDesktopDaemon();
@@ -545,8 +555,8 @@ export function LocalMacView({
                   trailing={(
                     <>
                       <Button size="icon-sm" variant="ghost" className={iconButton} title="Check runtime"
-                        aria-label="Check runtime" disabled={busy === `runtime:${runtime}`} onClick={() => onCheckRuntime(runtime)}>
-                        <Wrench />
+                        aria-label="Check runtime" disabled={Boolean(busy) || loadingDiscoveries} onClick={() => onCheckRuntime(runtime)}>
+                        {busy === `runtime:${runtime}` ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : <Wrench />}
                       </Button>
                       <Button size="icon-sm" variant="ghost" className={iconButton} title="Edit agent" aria-label="Edit agent"
                         onClick={onEditAgent}>
@@ -565,7 +575,17 @@ export function LocalMacView({
             })}
           </ul>
         )}
-        {runtimeCheck && (
+        {selected && !loadingDiscoveries && <>
+          {selected.runtimeAvailable && <p role="status" className="mt-2 text-xs text-muted-foreground">
+            {selected.displayName} · {copy.probeResults.ok}{checkedVersion && ` · ${checkedVersion}`}
+          </p>}
+          {!selected.runtimeAvailable && !selected.runtimeProbes?.length && <p role="status" className="mt-2 text-sm">
+            {selected.displayName} · {copy.noAgentMatch}
+            <VersionCheckHint presetId={selected.presetId} copy={copy} />
+          </p>}
+          <ScanResults notices={checks.filter(n => n.presetId === selected.presetId)} copy={copy} mac={mac} />
+        </>}
+        {runtimeCheck && "ok" in runtimeCheck && (
           <p className={cn("mt-2 text-xs", runtimeCheck.ok ? "text-muted-foreground" : "text-destructive")} role="status">
             {runtimeCheck.ok
               ? `${runtimeCheck.runtime} is available${runtimeCheck.version ? `: ${runtimeCheck.version}` : ""}`
@@ -625,20 +645,22 @@ export function LocalMacView({
         concealAction={discoveries.length > 0 && !loadingDiscoveries}
         action={(
           <Button size="icon-xs" variant="ghost" className={iconButton} onClick={onRefreshDiscoveries}
-            disabled={loadingDiscoveries} title="Scan again" aria-label="Scan again">
+            disabled={loadingDiscoveries || Boolean(busy)} title="Scan again" aria-label="Scan again">
             <AnimatedIcon icon={RefreshCw} className={cn(loadingDiscoveries && "animate-spin")} />
           </Button>
         )}
       >
         {discoveries.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {loadingDiscoveries ? "Scanning for Codex and Claude Code…" : "No Codex or Claude Code setup found on this machine."}
+            {loadingDiscoveries ? copy.discoveringTitle : copy.noAgentMatch}
           </p>
         ) : (
           <ul className="app-tool-lines">
             {discoveries.map((discovery) => {
               const agentImported = importedPresetIds.has(discovery.presetId);
               const importing = busy === `agent:import:${discovery.presetId}`;
+              const notice = checks.find(n => n.presetId === discovery.presetId);
+              const failed = !discovery.runtimeAvailable && Boolean(discovery.runtimeProbes?.length);
               const configDirs = discovery.configDirs.join(", ");
               return (
                 <li key={discovery.presetId} className="py-1">
@@ -653,7 +675,7 @@ export function LocalMacView({
                           <span className="truncate font-semibold">{discovery.displayName}</span>
                           <span className="flex shrink-0 items-center gap-1.5 self-center text-xs text-muted-foreground">
                             <ToolStateDot state={discovery.runtimeAvailable ? "running" : "attention"} />
-                            {discovery.runtimeAvailable ? "Installed" : "Not installed"}
+                            {discovery.runtimeAvailable ? "Installed" : failed ? copy.probeFailedLabel : copy.probeMissing}
                           </span>
                         </>
                       )}
@@ -670,6 +692,9 @@ export function LocalMacView({
                         </Button>
                       )}
                     />
+                    {!loadingDiscoveries && notice && selected?.presetId !== discovery.presetId && <li>
+                      <ScanResults notices={[notice]} copy={copy} mac={mac} />
+                    </li>}
                     <DiscoveredAgentWorkspaceList
                       presetId={discovery.presetId}
                       workspaces={discovery.workspaces}

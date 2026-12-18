@@ -220,3 +220,28 @@ test("a failed daemon start names its cause only from the words Windows reported
   assert.equal(daemonProblem({ stage: "cli_install", detail: "Permission denied", exitCode: 1 }), "unknown");
   assert.equal(daemonProblem({ stage: "service_start", detail: "Command failed: launchctl kickstart -k gui/501/sh.xmatrix.daemon" }), "unknown");
 });
+
+test("each built-in runtime gets its own discovery check with its version recipe, custom paths stay literal", async () => {
+  const { AGENT_PRESETS } = require("@xmatrix/protocol");
+  const { checkLocalHarness } = require("./space-agent-setup.ts");
+  const bridge = {
+    discoverAgentPresets: async (presets) => {
+      assert.equal(presets.length, 1);
+      const [preset] = presets;
+      assert.ok(preset.management.version);
+      return [discovery({ presetId: preset.id, runtime: preset.runtime, runtimeAvailable: false,
+        runtimeProbes: [{ path: "~/bin/tool", status: "timeout", durationMs: 15000 }] })];
+    },
+    checkRuntime: async runtime => ({ ok: true, runtime }),
+  };
+  for (const preset of AGENT_PRESETS.filter(p => p.id !== "custom")) {
+    const result = await checkLocalHarness(bridge, preset.runtime);
+    assert.equal(result.presetId, preset.id);
+    assert.equal(result.runtimeProbes[0].status, "timeout");
+  }
+  const path = "/opt/custom/grok";
+  assert.deepEqual(await checkLocalHarness(bridge, path), { ok: true, runtime: path });
+  assert.deepEqual(await checkLocalHarness({ checkRuntime: bridge.checkRuntime }, "grok"), { ok: true, runtime: "grok" });
+  const absent = await checkLocalHarness({ ...bridge, discoverAgentPresets: async () => [discovery()] }, "grok");
+  assert.equal(absent.ok, false);
+});

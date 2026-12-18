@@ -111,6 +111,7 @@ import {
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { checkLocalHarness } from "./space-agent-setup";
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
 import { mergeChannelOutlineEntries } from "./document-heading-outline-model";
 import { createPersonalSpaceForStart } from "./workspace-admin-views";
@@ -1691,11 +1692,21 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   }
 
   async function checkLocalRuntime(runtime: string) {
-    if (!s.desktopBridge?.checkRuntime || s.localActionBusy) return;
+    if (!s.desktopBridge || s.localActionBusy || s.loadingAgentPresetDiscoveries) return;
     setLocalActionBusy(`runtime:${runtime}`);
     setLocalActionError(null);
+    setRuntimeCheck(null);
     try {
-      setRuntimeCheck(await s.desktopBridge.checkRuntime(runtime));
+      const result = await checkLocalHarness(s.desktopBridge, runtime);
+      if ("presetId" in result) {
+        setAgentPresetDiscoveries(rows => rows.some(row => row.presetId === result.presetId)
+          ? rows.map(row => row.presetId === result.presetId ? result : row) : [...rows, result]);
+        setRuntimeCheck({ presetId: result.presetId });
+      } else {
+        setRuntimeCheck(result);
+      }
+    } catch {
+      setLocalActionError("The desktop app could not complete the check. Try scanning again.");
     } finally {
       setLocalActionBusy(null);
     }
