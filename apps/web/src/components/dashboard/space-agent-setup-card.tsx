@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { agentPresetById } from "@xmatrix/protocol";
 import { useDesktopDaemonFailureDelivered } from "@/lib/desktop-daemon-failure-report";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
@@ -42,6 +43,8 @@ export function agentAddCommand(spaceId: string | null | undefined): string {
 export function SpaceAgentSetupCard({
   state,
   localMachineId,
+  canRestart,
+  scanning,
   onReconnect,
   spaceId,
   token,
@@ -61,7 +64,9 @@ export function SpaceAgentSetupCard({
 }: {
   state: SpaceAgentSetupState;
   localMachineId?: string;
-  onReconnect?: () => Promise<void>;
+  canRestart?: boolean;
+  scanning?: boolean;
+  onReconnect?: (action: "connect" | "restart") => Promise<boolean>;
   spaceId: string | null;
   token: string | undefined;
   userId: string | undefined;
@@ -80,22 +85,36 @@ export function SpaceAgentSetupCard({
   onReportDaemonFailure?: (failure: DesktopDaemonFailure) => void;
 }) {
   const copy = useOnboardingCopy(spaceId, token, userId);
-  if (fleet && ((fleet.ready && fleet.candidates.length > 0) || fleet.enablingAll)) return <SetupCardShell>
-    <SetupCardHeader title={copy.installedTitle} body={copy.installedBody} />
-    <InstalledHarnessSwitchList fleet={fleet} />
-    <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll}
-      onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
-      {fleet.enablingAll ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Check className="size-4" />}
-      {fleet.enablingAll ? copy.enabling : copy.bringThemIn}
-    </button>
-    <button type="button" onClick={onManageMachines} className={actionClass({ variant: "secondary", size: "md" }, "mt-4 ml-2")}>{copy.manageMachines}</button>
-  </SetupCardShell>;
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const findAgent = <input type="search" aria-label={copy.findAgent} placeholder={copy.findAgent} value={search}
+    onChange={event => setSearch(event.target.value)}
+    className="min-w-0 flex-1 rounded-lg border border-border bg-transparent px-3 py-2 text-sm" />;
+  const matchesQuery = (...values: string[]) => values.some(value => value.toLowerCase().includes(query));
+  if (fleet && ((fleet.ready && fleet.candidates.length > 0) || fleet.enablingAll)) {
+    const candidates = fleet.candidates.filter(({ preset }) => matchesQuery(preset.displayName, preset.runtime, preset.id));
+    return <SetupCardShell>
+      <SetupCardHeader title={copy.installedTitle} body={copy.installedBody} />
+      {(fleet.candidates.length > 4 || search) && <div className="mt-4 flex">{findAgent}</div>}
+      {query && candidates.length === 0 && <p role="status" className="mt-4 text-sm">{copy.noReportedMatch}</p>}
+      <InstalledHarnessSwitchList fleet={{ ...fleet, candidates }} />
+      {!query && <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll}
+        onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
+        {fleet.enablingAll ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Check className="size-4" />}
+        {fleet.enablingAll ? copy.enabling : copy.bringThemIn}
+      </button>}
+      <button type="button" onClick={onManageMachines} className={actionClass({ variant: "secondary", size: "md" }, "mt-4 ml-2")}>{copy.manageMachines}</button>
+    </SetupCardShell>;
+  }
   if (state.kind === "hidden") return null;
   // A live process can still belong to the previous account. Local discovery
   // can stand in for a missing inventory only after this owner and Machine
   // appear together in the Hub's directory.
   const connected = fleet?.ready && localMachineId && fleet.daemons.data?.some(
     daemon => daemon.userId === userId && daemon.machineId === localMachineId);
+  const matches = state.kind === "ready-to-bind" || state.kind === "daemon-stopped"
+    ? state.candidates.filter(candidate => matchesQuery(candidate.displayName, candidate.runtime, candidate.presetId)) : [];
+  const probe = agentPresetById(query)?.management?.version;
   const canEnable = state.kind === "ready-to-bind" && connected && !busy;
   const daemonFailure = state.kind === "unreachable" || state.kind === "no-local-machine"
     ? null : shownDaemonFailure(daemonStatus);
@@ -128,8 +147,8 @@ export function SpaceAgentSetupCard({
               body={state.kind === "ready-to-bind" && !connected ? copy.waitingForMachine : copy.turnOnInstalled}
             />
             {state.kind === "ready-to-bind" && !connected && fleet && (
-              <CheckMachineConnection copy={copy} refetch={fleet.daemons.refetch}
-                busy={Boolean(busy)} onReconnect={onReconnect} />
+              <CheckMachineConnection key={userId} copy={copy} refetch={fleet.daemons.refetch}
+                busy={Boolean(busy)} onReconnect={onReconnect} canRestart={canRestart && !fleet.daemons.isError} />
             )}
             {state.kind === "daemon-stopped" && daemonFailure && (
               <DaemonFailureNotice copy={copy} failure={daemonFailure} starting={daemonStatus?.state === "starting"} onRetry={onStartDaemon}
@@ -151,8 +170,20 @@ export function SpaceAgentSetupCard({
                 </button>
               </div>
             )}
+            {error && <ErrorSlip className="mt-4" message={error} />}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {findAgent}
+              <button type="button" disabled={Boolean(busy) || scanning} onClick={onRefresh}
+                className={actionClass({ variant: "secondary", size: "md" })}>
+                <RefreshCw className="size-4" /> {scanning ? copy.discoveringTitle : copy.scanAgain}
+              </button>
+            </div>
             <div className="mt-4">
-              {state.candidates.map((candidate) => (
+              {matches.length === 0 && !scanning && <p role="status" className="text-sm">
+                {copy.noAgentMatch}
+                {probe && <code className="mt-2 block">{[probe.command, ...probe.args].join(" ")}</code>}
+              </p>}
+              {matches.map((candidate) => (
                 <CandidateRow
                   key={candidate.presetId}
                   candidate={candidate}
@@ -162,16 +193,16 @@ export function SpaceAgentSetupCard({
                 />
               ))}
             </div>
-            <button type="button" disabled={!canEnable}
+            {!query && <button type="button" disabled={!canEnable}
               onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
               <Check className="size-4" /> {copy.bringThemIn}
-            </button>
+            </button>}
             <p className="mt-4 text-xs text-muted-foreground">
               {copy.detectedBy}
             </p>
           </>
         )}
-        {error && (
+        {error && state.kind !== "daemon-stopped" && state.kind !== "ready-to-bind" && (
           <ErrorSlip className="mt-4" message={error} />
         )}
     </SetupCardShell>
@@ -180,22 +211,42 @@ export function SpaceAgentSetupCard({
 
 /** A first connection may land just after the initial directory read. Recheck
  * briefly while this card is visible. Never replay an add or an access choice. */
-function CheckMachineConnection({ copy, refetch, busy, onReconnect }: {
-  busy: boolean; onReconnect?: () => Promise<void>;
+function CheckMachineConnection({ copy, refetch, busy, onReconnect, canRestart }: {
+  busy: boolean; canRestart?: boolean;
+  onReconnect?: (action: "connect" | "restart") => Promise<boolean>;
   copy: OnboardingCopy; refetch: ReturnType<typeof useInstalledHarnesses>["daemons"]["refetch"];
 }) {
+  const [requested, setRequested] = useState(false);
+  const [delayed, setDelayed] = useState(false);
   useEffect(() => {
     if (busy) return;
     const checks = [500, 1500, 3500, 7500, 15000].map(delay =>
       window.setTimeout(() => void refetch({ cancelRefetch: false }), delay));
+    if (requested) checks.push(window.setTimeout(() => setDelayed(true), 5000));
     return () => checks.forEach(timer => window.clearTimeout(timer));
-  }, [refetch, busy]);
+  }, [refetch, busy, requested]);
+  async function connect(action: "connect" | "restart") {
+    if (!onReconnect) return void refetch({ cancelRefetch: false });
+    // Older desktop bridges can only restart the entire service. A reconnect
+    // never does this by itself, even if directory reads keep coming up empty.
+    if (action === "restart" && !window.confirm(copy.restartWarning)) return;
+    setDelayed(false);
+    setRequested(false);
+    setRequested(await onReconnect(action));
+  }
   return (
-    <button type="button" disabled={busy} onClick={() => onReconnect ? void onReconnect() : void refetch({ cancelRefetch: false })}
-      className={actionClass({ variant: "secondary", size: "md" }, "mt-4")}>
-      <RefreshCw className="size-4" />
-      {busy ? copy.tryingAgain : onReconnect ? copy.reconnectMachine : copy.checkAgain}
-    </button>
+    <div className="mt-4">
+      {requested && <p role="status" className="mb-3 text-sm">{delayed ? copy.stillDisconnected : copy.checkingConnection}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => void connect("connect")}
+          className={actionClass({ variant: "secondary", size: "md" })}>
+          <RefreshCw className="size-4" />
+          {busy ? copy.tryingAgain : onReconnect ? copy.reconnectMachine : copy.checkAgain}
+        </button>
+        {requested && delayed && canRestart && <button type="button" disabled={busy} onClick={() => void connect("restart")}
+          className={actionClass({ variant: "secondary", size: "md" })}>{copy.restartService}</button>}
+      </div>
+    </div>
   );
 }
 
