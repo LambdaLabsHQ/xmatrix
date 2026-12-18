@@ -45,6 +45,7 @@ const submissions = {
   POST: [
     "governance/participation", "page-migration/apply", "page-migration/import", "page-links",
     "pages", "pages/overview/dream/run", "pages/overview/dream/:dreamId/proposals/:proposalId/apply",
+    "pages/overview/live/initialize", "pages/overview/live/rotate",
     "pages/:pageId/guests", "pages/:pageId/revisions/:revision/promote", "pages/:pageId/co-writing",
     "pages/:pageId/co-writing/:conversationId/undo", "pages/:pageId/suggestions/review",
     "pages/:pageId/comments", "pages/:pageId/comments/:commentId/replies",
@@ -52,7 +53,7 @@ const submissions = {
   PUT: [
     "governance", "page-migration/draft", "page-links/:linkId/resolution", "secrets", "pages/:pageId",
     "pages/:pageId/publication", "pages/overview/handled", "pages/overview/dream/rules",
-    "pages/overview/dream/:dreamId/proposals/:proposalId/state",
+    "pages/overview/dream/:dreamId/proposals/:proposalId/state", "pages/overview/live",
   ],
   PATCH: ["page-migration/draft", "pages/:pageId", "pages/:pageId/comments/:commentId"],
   DELETE: ["page-links", "secrets/:ref", "pages/:pageId", "pages/:pageId/guests/:email", "pages/:pageId/co-writing/:conversationId"],
