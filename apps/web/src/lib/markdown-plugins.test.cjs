@@ -68,3 +68,15 @@ test("a dense run of adjacent links terminates without recursive traversal", () 
   assert.equal((html.match(/<a /g) || []).length, count);
   assert.equal(html.split(/<[^>]*>/).join(""), Array(count).fill(url).join("，"));
 });
+
+test("remarkMath emits data-math-formula for inline and display formulas while preserving code and currency", () => {
+  const inlineHtml = render("Graph $G_m = (V_m, E_m)$ and set $m \\in \\{\\text{hit}\\}$ plus `$raw$` and $5 to $10.");
+  assert.ok(inlineHtml.includes('data-math-formula="inline"'), "inline math must carry data-math-formula=inline");
+  assert.ok(inlineHtml.includes("m \\in \\{\\text{hit}\\}"), "TeX backslashes must survive remark parsing");
+  assert.ok(inlineHtml.includes("<code>$raw$</code>"), "inline code must stay literal");
+  assert.ok(inlineHtml.includes("$5 to $10."), "currency ranges must stay plain prose");
+
+  const blockHtml = render("$$T_{\\max}(m, e) \\;:=\\; \\sum_{v \\in \\pi} c_0(v)$$");
+  assert.ok(blockHtml.includes('<pre data-math-formula="block"'), "single-line $$...$$ must emit block math");
+  assert.ok(blockHtml.includes("\\;:=\\;"), "display math backslashes must stay intact");
+});

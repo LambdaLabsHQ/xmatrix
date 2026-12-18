@@ -20,7 +20,7 @@ import org.json.JSONObject;
 
 final class PackagedWebAssets implements WebViewAssetLoader.PathHandler {
   private static final String ASSET_ROOT = "xmatrix-web";
-  private static final String[] STATIC_PREFIXES = {"assets/", "_astro/", "static/mermaid/"};
+  private static final String[] STATIC_PREFIXES = {"assets/", "_astro/", "static/mermaid/", "static/katex/"};
   private static final String MANIFEST_ASSET = ASSET_ROOT + "/xmatrix-android-web-manifest.json";
   private static final Map<String, String> IMMUTABLE_HEADERS =
     Collections.singletonMap("Cache-Control", "public, max-age=31536000, immutable");
