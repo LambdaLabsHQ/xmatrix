@@ -53,6 +53,19 @@ export function stripMarkdownImages(text: string): string {
 }
 
 /**
+ * Replaces Markdown links (`[label](url)`) with their visible label in O(n)
+ * time via the Z3-verified MoonBit scanner, avoiding polynomial regex
+ * backtracking on repeated unclosed `[` or `[(` sequences.
+ */
+export function unwrapMarkdownLinks(text: string): string {
+  return replaceMarkdownBracketTargets(text, {
+    isImage: false,
+    allowEmptyLabel: false,
+    replace: (label) => label,
+  });
+}
+
+/**
  * A conversation's name until xMatrix names it from what it is about: the
  * first line of what its first message says, without addresses or markup. A
  * discussion's first message says what was written besides the passages it

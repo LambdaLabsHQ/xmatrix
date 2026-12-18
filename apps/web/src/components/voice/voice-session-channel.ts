@@ -1,6 +1,7 @@
 import {
   formatAutoLaunchMention,
   machineMentionValue,
+  unwrapMarkdownLinks,
   type AgentRegistrationSummary,
 } from "@xmatrix/protocol";
 import type { SpaceLiveEvent } from "./space-live-events";
@@ -246,7 +247,7 @@ export function formatVoiceChannelTaskBody(input: {
 /** Strips noisy markdown/code syntax so proactive voice playback sounds natural and concise. */
 export function formatAgentReplyForSpeech(rawBody: string, maxChars = 1_100): string {
   const withoutFences = rawBody.replace(/```[\s\S]*?```/gu, " [code omitted] ");
-  const unwrappedLinks = withoutFences.replace(/\[([^\]]+)\]\((?:[^)]+)\)/gu, "$1");
+  const unwrappedLinks = unwrapMarkdownLinks(withoutFences);
   const strippedMarkdown = unwrappedLinks
     .replace(/^#{1,6}\s+/gmu, "")
     .replace(/[*_`~>]+/gu, "")
