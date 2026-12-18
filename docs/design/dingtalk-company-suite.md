@@ -28,7 +28,7 @@ lists third-party enterprise support. Newer developerpedia says old documentatio
 will gradually go offline, without a dated API shutdown. No product/sign-up
 retirement date was established. The actual company-console mode remains
 unverified, so production metadata stays unset. Company registration, login,
-contacts, support and test identities use `hello@xmatrix.sh`; attribution is
+contacts, support and test identities use `hello@xmatrix.page`; attribution is
 `Made by Robot`.
 
 ## Registration and signed SyncHTTP receipts
