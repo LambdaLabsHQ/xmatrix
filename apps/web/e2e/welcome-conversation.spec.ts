@@ -206,24 +206,51 @@ test.describe("a Windows browser in Chinese", () => {
 test.describe("desktop app", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
-  async function openDesktopWelcome(page: import("@playwright/test").Page, discoveries: DesktopAgentPresetDiscovery[]) {
-    const machine = laptop();
-    await page.addInitScript(({ presets, machineId }) => {
+  async function installDesktopBridgeStub(
+    page: import("@playwright/test").Page,
+    options: {
+      presets: DesktopAgentPresetDiscovery[];
+      machineId: string;
+      platform?: string;
+      initialDaemonStatus?: Record<string, unknown>;
+    },
+  ) {
+    await page.addInitScript(({ presets, machineId, platform, initialDaemonStatus }) => {
       const now = new Date().toISOString();
+      const listeners = new Set<(status: Record<string, unknown>) => void>();
+      let currentStatus: Record<string, unknown> = initialDaemonStatus ?? { state: "running", pid: 1, updatedAt: now };
+      (window as unknown as { pushDesktopDaemonStatus: (next: Record<string, unknown>) => void }).pushDesktopDaemonStatus = (next) => {
+        currentStatus = next;
+        for (const listener of listeners) listener(next);
+      };
       (window as unknown as Record<string, unknown>).xmatrixDesktop = {
-        client: "desktop", platform: "darwin",
-        getContext: async () => ({ client: "desktop", platform: "darwin", version: "5.0.2", machineId, hostId: "host-laptop",
-          hostName: "Laptop", isPackaged: true, startUrl: "" }),
+        client: "desktop", platform,
+        getContext: async () => ({ client: "desktop", platform, version: "5.1.26", machineId, hostId: "host-laptop",
+          hostname: "Laptop", hostName: "Laptop", isPackaged: true, startUrl: "" }),
         setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
         openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),
         openCliInstall: async () => undefined, checkForUpdates: async () => undefined,
         getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
-        getDaemonStatus: async () => ({ state: "running", pid: 1, updatedAt: now }),
-        startDaemon: async () => ({ state: "running", pid: 1, updatedAt: now }),
+        getDaemonStatus: async () => currentStatus,
+        startDaemon: async () => currentStatus,
+        onDaemonStatus: (listener: (status: Record<string, unknown>) => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
         getSetupStatus: async () => ({ setupVersion: 1, completedAt: now }),
         discoverAgentPresets: async () => presets,
       };
-    }, { presets: discoveries, machineId: machine.machineId });
+    }, {
+      presets: options.presets,
+      machineId: options.machineId,
+      platform: options.platform ?? "darwin",
+      initialDaemonStatus: options.initialDaemonStatus,
+    });
+  }
+
+  async function openDesktopWelcome(page: import("@playwright/test").Page, discoveries: DesktopAgentPresetDiscovery[]) {
+    const machine = laptop();
+    await installDesktopBridgeStub(page, { presets: discoveries, machineId: machine.machineId });
     await welcomeOnFirstOpen(page, [machine]);
   }
 
@@ -253,37 +280,19 @@ test.describe("desktop app", () => {
     await expect(page.getByText("Updated welcome", { exact: true }).first()).toBeVisible();
     await expect(enable).toBeFocused();
   });
+
   test("shows detailed live setup steps inside the desktop app as the daemon starts, connects, and scans", async ({ page }) => {
-    await page.addInitScript(({ now }) => {
-      const listeners = new Set<(status: Record<string, unknown>) => void>();
-      let currentStatus: Record<string, unknown> = {
+    await installDesktopBridgeStub(page, {
+      presets: [],
+      machineId: "machine:laptop",
+      platform: "win32",
+      initialDaemonStatus: {
         state: "starting",
         phase: "installing_cli",
         message: "Installing the xMatrix CLI from this App...",
-        updatedAt: now,
-      };
-      (window as unknown as { pushDesktopDaemonStatus: (next: Record<string, unknown>) => void }).pushDesktopDaemonStatus = (next) => {
-        currentStatus = next;
-        for (const listener of listeners) listener(next);
-      };
-      (window as unknown as Record<string, unknown>).xmatrixDesktop = {
-        client: "desktop", platform: "win32",
-        getContext: async () => ({ client: "desktop", platform: "win32", version: "5.1.26", machineId: "machine:laptop",
-          hostId: "host-laptop", hostname: "Laptop", hostName: "Laptop", isPackaged: true, startUrl: "" }),
-        setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
-        openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),
-        openCliInstall: async () => undefined, checkForUpdates: async () => undefined,
-        getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
-        getDaemonStatus: async () => currentStatus,
-        startDaemon: async () => currentStatus,
-        onDaemonStatus: (listener: (status: Record<string, unknown>) => void) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-        getSetupStatus: async () => ({ setupVersion: 1, completedAt: now }),
-        discoverAgentPresets: async () => [],
-      };
-    }, { now: E2E_NOW });
+        updatedAt: E2E_NOW,
+      },
+    });
 
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [] });
     await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
