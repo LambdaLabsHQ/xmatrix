@@ -88,7 +88,10 @@ const options = {
   target: "es2022",
   conditions: ["workerd", "worker"],
   external: ["node:*"],
-  alias: { "@/components/document/mermaid-library-loader": root + "mermaid-server-stub.mjs" },
+  alias: {
+    "@/components/document/mermaid-library-loader": root + "mermaid-server-stub.mjs",
+    "@/components/document/katex-library-loader": root + "katex-server-stub.mjs",
+  },
   define: {
     ...publicDefines,
     "import.meta.env.DEV": "false",

@@ -1,9 +1,13 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { createElement } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+require("./typescript-require.cjs").installTypeScriptRequire();
 const { markdownToPageJson } = require("@xmatrix/protocol");
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const { pageJsonToHast } = require("./page-doc-hast.ts");
 const { applyCollaborativeSelectionsToHast } = require("./collaborative-selection.ts");
+const { renderPageHastToReact } = require("./page-doc-react-renderer.tsx");
 
 test("markdownToPageJson and markdownToPageDoc produce identical pageSchema AST across all GFM constructs", () => {
   const sample = [
@@ -187,10 +191,6 @@ test("pageJsonToHast anchors comments on backtick-wrapped page references and fe
 });
 
 test("renderPageHastToReact renders canonical #doc: and #section: links in-place without target=_blank and strips unknown hashes", () => {
-  require("./typescript-require.cjs").installTypeScriptRequire();
-  const { renderPageHastToReact } = require("./page-doc-react-renderer.tsx");
-  const { createElement } = require("react");
-  const { renderToStaticMarkup } = require("react-dom/server");
   const sample = "已在「重试策略」补上超时示例。[查看改动 ↗](#doc:b10) · [重试策略](#section:retry-policy) · [ignored](#arbitrary) · [bad](javascript:alert(1))";
   const doc = markdownToPageJson(sample, { includeSourceSpans: true });
   const hast = pageJsonToHast(doc, new Set(), { count: 0 });
@@ -200,4 +200,14 @@ test("renderPageHastToReact renders canonical #doc: and #section: links in-place
   assert.doesNotMatch(html, /target="_blank"/u);
   assert.doesNotMatch(html, /#arbitrary/u);
   assert.doesNotMatch(html, /javascript:/u);
+});
+
+test("renderPageHastToReact renders inline and display math nodes via MathFormula while keeping code literal", () => {
+  const sample = "Graph $G_m = (V_m, E_m)$ and `$raw$`.\n\n$$T_{\\max}(m, e) \\;:=\\; \\sum_{v \\in \\pi} c_0(v)$$\n";
+  const doc = markdownToPageJson(sample, { includeSourceSpans: true });
+  const hast = pageJsonToHast(doc, new Set(), { count: 0 });
+  const html = renderToStaticMarkup(createElement("div", null, renderPageHastToReact(hast, {})));
+  assert.match(html, /data-math-formula="inline"/u);
+  assert.match(html, /data-math-formula="block"/u);
+  assert.match(html, /<code>\$raw\$<\/code>/u);
 });

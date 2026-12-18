@@ -1,6 +1,11 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import {
+  mathFromMarkdown,
+  mathMicromarkExtension,
+  promoteStandaloneDisplayMath,
+} from "./markdown-math.js";
 
 const CJK_PROSE_BOUNDARY = /[，。！？；：、（）［］【】《》〈〉「」『』“”‘’…]/u;
 
@@ -71,8 +76,8 @@ function rebaseNodePositions(nodes: readonly MarkdownNodeLike[], base: SourcePoi
   }
 }
 
-const GFM_MICROMARK_EXTENSIONS = [gfm()];
-const GFM_MDAST_EXTENSIONS = [gfmFromMarkdown()];
+const GFM_MICROMARK_EXTENSIONS = [gfm(), mathMicromarkExtension() as never];
+const GFM_MDAST_EXTENSIONS = [gfmFromMarkdown(), mathFromMarkdown() as never];
 
 function parseRawMarkdown(markdown: string): MarkdownRoot {
   return fromMarkdown(markdown, {
@@ -149,6 +154,7 @@ export function splitCjkAutolinks<TNode extends MarkdownNodeLike>(
 /** The GFM tree shared by source-aware consumers, matching the message renderer. */
 export function parseMarkdown(markdown: string): MarkdownRoot {
   const tree = parseRawMarkdown(markdown);
+  promoteStandaloneDisplayMath(tree as unknown as Parameters<typeof promoteStandaloneDisplayMath>[0]);
   splitCjkAutolinks(tree as unknown as MarkdownNodeLike, markdown);
   return tree;
 }

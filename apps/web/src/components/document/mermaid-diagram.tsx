@@ -26,6 +26,7 @@ import {
   normalizeMermaidSource,
   renderMermaidSvg,
 } from "./mermaid-renderer";
+import { MathFormula } from "./math-formula";
 
 const MERMAID_STREAM_DEBOUNCE_MS = 180;
 
@@ -267,12 +268,19 @@ function MermaidStandaloneCard({
 /**
  * Drop-in `pre` override for `react-markdown` surfaces (Public Pages and User
  * Guide docs): upgrades `mermaid` fences to the shared interactive diagram card
- * while passing every other `<pre>` through unchanged.
+ * and `data-math-formula="block"` blocks to rendered KaTeX while passing every
+ * other `<pre>` through unchanged.
  */
 export function MermaidMarkdownPre({
   children,
   ...props
-}: ComponentPropsWithoutRef<"pre">) {
+}: ComponentPropsWithoutRef<"pre"> & { "data-math-formula"?: string; "data-math-raw"?: string }) {
+  if (props["data-math-formula"] === "block") {
+    const tex = extractReactText(children);
+    if (tex.trim()) {
+      return <MathFormula tex={tex} displayMode raw={props["data-math-raw"]} />;
+    }
+  }
   const mermaid = extractMermaidChild(children);
   if (!mermaid) {
     return <pre {...props}>{children}</pre>;
