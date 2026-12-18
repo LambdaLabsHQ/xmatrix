@@ -175,6 +175,30 @@ and checks that a cached row opens only once the Hub resolves the Channel.
 Track process launch and real network conditions separately with startup
 timing reports.
 
+### Production switch target and evidence
+
+The daily `scripts/channel-loading-budget-report.mjs` check evaluates completed
+`channel_switch_timing` reports separately for hits, preloads and misses. The
+target for each is a median of at most 30 ms and P95 of at most 50 ms including
+network waits. These targets are stricter than the synthetic release checks.
+The deployed client determines when timing starts and how it classifies the
+cache. Compare the same build against a pointer-down to painted-frame recording
+before claiming a speedup. Switches abandoned before visibility have no report.
+
+Each measured stage or bucket needs at least five actual observations for the
+daily alert. Missing data gives an inconclusive report and a workflow warning.
+A measured violation still fails the check even if another bucket is missing.
+The minimum for an alert is separate from the 30-run comparison above.
+
+SQL result sizes include only history and message SQL stages. Connection
+checkout and other phases carry no result payload and would dilute the mean.
+The report shows observed counts and estimated volume separately, weighting
+latencies, rates and byte distributions by both the Hub retention weight and
+Analytics Engine sampling interval. Shorten the window if the distribution
+reaches the 10,000-group query limit.
+
+### Route metadata and background work
+
 The current route resolves with `includeParticipants: false`. This additive
 request option skips closed-member enumeration, Agent presence, open-Space member
 lists, and live Human presence. Participant fields are omitted rather than set to
