@@ -11,11 +11,17 @@ import { getChannel } from "./spaces";
 import { connectionActionRefusal } from "./connectors/connector-commands";
 import { publishCommandStatus } from "./connectors/command-support";
 import {
+  githubIssueUnsubscribeFeaturesFromCommand,
+  githubSubscriptionAnchor,
   githubSubscriptionExceptions,
   githubSubscriptionSelectionFromCommand,
+  githubSubscriptionSubscribers,
   githubRequiredCapabilities,
   nextGitHubRepositoryFeatures,
+  withGitHubSubscriptionAnchor,
+  withGitHubSubscriptionSubscribers,
 } from "./github-subscription-domain";
+import { githubIssueSourceRef } from "./github-pull-request-subscription";
 
 interface ProductGitHubConnectorInput {
   env: Env;
@@ -286,6 +292,48 @@ async function runGitHubConnectorStatement(
   if (action !== "subscribe" && action !== "unsubscribe") {
     await finalizeExecution(executionId, input, "failed", "unexpected_provider_result");
     input.status(`GitHub ${action}: failed; unexpected provider result.`);
+    return;
+  }
+  if (result.type === "github_unsubscribe_issue") {
+    const repositoryName = `${result.issue.ref.owner}/${result.issue.ref.repo}`;
+    const issueLabel = `${repositoryName}#${result.issue.ref.issueNumber}`;
+    const issueSource = githubIssueSourceRef(repositoryName, result.issue.ref.issueNumber);
+    const relations = await listAppSourceRelations(input.env, { channelId: input.channelId, principal });
+    const currentRelation = relations.map(record).find((candidate) =>
+      candidate?.connectionId === connection.id && candidate?.kind === "issue" &&
+      candidate?.source === issueSource,
+    );
+    const dropFeatures = githubIssueUnsubscribeFeaturesFromCommand(input.body);
+    const nextBase = nextGitHubRepositoryFeatures(currentRelation?.features, dropFeatures, "unsubscribe");
+    if (nextBase.length > 0 && currentRelation) {
+      const nextFeatures = withGitHubSubscriptionAnchor(
+        withGitHubSubscriptionSubscribers(nextBase, githubSubscriptionSubscribers(currentRelation.features)),
+        githubSubscriptionAnchor(currentRelation.features),
+      );
+      await appCommand(input.env, "put-relation", {
+        commandId: `product:github-issue-relation:${input.messageId}${input.statementKey}:put`.slice(0, 200),
+        connectionId: connection.id,
+        channelId: input.channelId,
+        sourceKind: "issue",
+        sourceRef: issueSource,
+        features: nextFeatures,
+        principal,
+      });
+      const summary = `Updated ${issueLabel} subscription (${nextBase.join(", ")})`;
+      await finalizeExecution(executionId, input, "completed", undefined, summary);
+      input.status(`GitHub unsubscribe: completed; ${summary}.`);
+      return;
+    }
+    if (typeof currentRelation?.id === "string") {
+      await appCommand(input.env, "remove-relation", {
+        commandId: `product:github-issue-relation:${input.messageId}${input.statementKey}:remove`.slice(0, 200),
+        relationId: currentRelation.id,
+        principal,
+      });
+    }
+    const summary = `Unsubscribed from ${issueLabel}`;
+    await finalizeExecution(executionId, input, "completed", undefined, summary);
+    input.status(`GitHub unsubscribe: completed; ${summary}.`);
     return;
   }
   if (result.type !== "github_subscribe_repository" && result.type !== "github_unsubscribe_repository") {

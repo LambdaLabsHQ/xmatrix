@@ -247,6 +247,8 @@ export interface SerializedAppConnectorConnection {
 }
 
 export interface SerializedAppConnectorChannelSubscription {
+  /** Stable relation id in `data.app_source_relations` when returned by the Hub. */
+  id?: string;
   kind: "repository" | "issue" | "workflow_run";
   source: string;
   features: string[];

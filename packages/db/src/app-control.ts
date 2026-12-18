@@ -124,7 +124,7 @@ async function connectionChannel(tx: DatabaseTransaction, channelId: string, use
 const RELATIONS_PER_CONNECTION = 500;
 const CONNECTIONS_PER_RELATION_QUERY = 20;
 
-type Subscription = { kind: string; source: string; features: unknown; updatedAt: string };
+type Subscription = { id: string; kind: string; source: string; features: unknown; updatedAt: string };
 
 /**
  * A Channel's subscriptions of each connection. One query per batch, not one
@@ -136,9 +136,9 @@ async function relationsByConnection(tx: DatabaseTransaction, connectionIds: str
   const byConnection = new Map<string, Subscription[]>();
   for (let start = 0; start < connectionIds.length; start += CONNECTIONS_PER_RELATION_QUERY) {
     const batch = connectionIds.slice(start, start + CONNECTIONS_PER_RELATION_QUERY);
-    const rows = await tx.query<QueryResultRow>({ name: "app_connection_relations_v2", text: `SELECT
-      connection_id,source_kind,source_ref,features_json,updated_at FROM (SELECT
-        connection_id,source_kind,source_ref,features_json,updated_at,row_number() OVER (
+    const rows = await tx.query<QueryResultRow>({ name: "app_connection_relations_v3", text: `SELECT
+      relation_id,connection_id,source_kind,source_ref,features_json,updated_at FROM (SELECT
+        relation_id,connection_id,source_kind,source_ref,features_json,updated_at,row_number() OVER (
           PARTITION BY connection_id ORDER BY source_kind,source_ref) AS position
         FROM data.app_source_relations WHERE connection_id=ANY($1::text[]) AND channel_id=$2) ranked
       WHERE position<=$3 ORDER BY connection_id,source_kind,source_ref`,
@@ -146,7 +146,7 @@ async function relationsByConnection(tx: DatabaseTransaction, connectionIds: str
     for (const row of rows) {
       const id = String(row.connection_id);
       const list = byConnection.get(id) ?? [];
-      list.push({ kind: String(row.source_kind), source: String(row.source_ref),
+      list.push({ id: String(row.relation_id), kind: String(row.source_kind), source: String(row.source_ref),
         features: row.features_json, updatedAt: iso(row.updated_at as string | Date) });
       byConnection.set(id, list);
     }

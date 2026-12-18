@@ -2,20 +2,15 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 /* The channel rail's Subscriptions block: what outside events this channel
- * receives. Each row is a source — a repository and the events it delivers —
- * not a provider. Whether the Space is connected to the provider at all is the
- * Apps page's question; the rail only raises it when a connection a
- * subscription depends on is broken. The rail edits subscriptions but does not
- * start them: Agents subscribe the channel to what they work on.
+ * receives. Each row is a source — a repository, PR, workflow run, Space feed,
+ * or connected app resource — and the events it delivers.
  *
- * Every write goes out as the same `@github:subscribe:<owner>/<repo> <features>`
- * channel message a human would type — one message per decision, carrying a
- * statement per line when the edit both adds and drops events. That keeps one
- * write path for one piece
- * of state: the Hub's connector adapter still runs the capability check,
- * registers the webhook routes, records the execution and posts the audit line,
- * and the panel re-reads itself off that completion message (connectorRevision).
- * A direct HTTP mutation would need a second copy of all of it.
+ * Editing GitHub repository event kinds still posts `@github:subscribe` /
+ * `@github:unsubscribe` so feature selection goes through the connector
+ * capability check and leaves a single audit line. Removing any subscription
+ * directly (PRs, workflow runs, App Store Connect, Space feeds, or broken
+ * connections) calls the Hub's channel subscription DELETE endpoint so every
+ * row in the rail can be unsubscribed cleanly.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -51,8 +46,8 @@ import { COUNT_CHIP_MATERIAL_CLASS } from "./workspace-shell-constants";
    would stay locked forever without a ceiling. */
 const CONNECTOR_COMMAND_TIMEOUT_MS = 45_000;
 
-/* The only provider whose subscriptions the rail can write. Every other
-   connection's subscriptions still list here, read-only. */
+/* The only provider whose per-feature chips the rail can edit inline.
+   Every subscription row (across all providers and kinds) can be unsubscribed. */
 const SUBSCRIBABLE_PROVIDER_ID = "github";
 
 /* The rail's actions are the same glass as its tags and the composer's
@@ -142,20 +137,25 @@ function SubscriptionRow({
   capabilities,
   editable,
   busy,
+  removing,
   onRunCommand,
+  onUnsubscribe,
 }: {
   connection: SerializedAppConnectorConnection;
   subscription: SerializedAppConnectorChannelSubscription;
   capabilities: Set<string>;
   editable: boolean;
   busy: boolean;
+  removing: boolean;
   onRunCommand?: (command: ChannelConnectorCommand) => void;
+  onUnsubscribe?: () => void;
 }) {
   const [draft, setDraft] = useState<GitHubRepositoryFeature[] | null>(null);
   const Icon = providerIcon(connection);
   const repository = githubSubscriptionRepository(subscription.source);
-  /* Only a repository subscription is addressable by `@github:subscribe:owner/repo`.
-     An issue subscription reads here but is edited where it was made. */
+  /* Only a GitHub repository subscription edits individual event kinds inline.
+     Every other subscription (PRs, workflow runs, App Store Connect, Space
+     feeds, etc.) offers a direct Unsubscribe action on the row. */
   const editableHere = editable && subscription.kind === "repository";
   const current = githubSubscriptionFeatures(subscription.features);
   const providerFeatures = CONNECTOR_MANIFESTS_BY_ID.get(connection.providerId)?.events?.features;
@@ -198,6 +198,22 @@ function SubscriptionRow({
               className="shrink-0 pt-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
             >
               {open ? "Cancel" : "Edit"}
+            </button>
+          ) : onUnsubscribe ? (
+            <button
+              type="button"
+              disabled={busy || removing}
+              title={`Unsubscribe ${repository} from this channel`}
+              aria-label={`Unsubscribe ${repository}`}
+              onClick={onUnsubscribe}
+              className="inline-flex shrink-0 items-center gap-1 pt-0.5 text-[11px] font-medium text-muted-foreground hover:text-destructive disabled:pointer-events-none disabled:opacity-50"
+            >
+              {removing ? (
+                <AnimatedIcon icon={Loader2} className="size-3 animate-spin" />
+              ) : (
+                <X className="size-3" />
+              )}
+              <span>Unsubscribe</span>
             </button>
           ) : null}
         </div>
@@ -296,6 +312,7 @@ export function ChannelSubscriptionsBlock({
   channelId,
   connectorRevision,
   onRunConnectorCommand,
+  onUnsubscribeSubscription,
   onManageApps,
 }: {
   connections: SerializedAppConnectorConnection[];
@@ -303,9 +320,15 @@ export function ChannelSubscriptionsBlock({
   /** Id of the connector completion message the current state was read at. */
   connectorRevision?: string;
   onRunConnectorCommand?: (body: string) => void;
+  onUnsubscribeSubscription?: (
+    connection: SerializedAppConnectorConnection,
+    subscription: SerializedAppConnectorChannelSubscription,
+  ) => Promise<void>;
   onManageApps: () => void;
 }) {
   const [pending, setPending] = useState<{ source: string; at: number } | null>(null);
+  const [removingKeys, setRemovingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [unsubscribeError, setUnsubscribeError] = useState<string | null>(null);
   const subscribed = useMemo(
     () => connections.filter((connection) => (connection.channelState?.subscriptions?.length ?? 0) > 0),
     [connections],
@@ -315,6 +338,10 @@ export function ChannelSubscriptionsBlock({
   /* The confirming message is what the connector query is keyed on, so a new
      revision means this panel is already showing the result. */
   useEffect(() => setPending(null), [connectorRevision, channelId]);
+  useEffect(() => {
+    setRemovingKeys(new Set());
+    setUnsubscribeError(null);
+  }, [channelId]);
   useEffect(() => {
     if (!pending) return;
     const timer = setTimeout(
@@ -326,8 +353,40 @@ export function ChannelSubscriptionsBlock({
 
   const runCommand = onRunConnectorCommand
     ? (command: ChannelConnectorCommand) => {
+        setUnsubscribeError(null);
         setPending({ source: command.source, at: Date.now() });
         onRunConnectorCommand(command.body);
+      }
+    : undefined;
+
+  const handleUnsubscribe = onUnsubscribeSubscription
+    ? (
+        rowKey: string,
+        connection: SerializedAppConnectorConnection,
+        subscription: SerializedAppConnectorChannelSubscription,
+      ) => {
+        setUnsubscribeError(null);
+        setRemovingKeys((prev) => {
+          const next = new Set(prev);
+          next.add(rowKey);
+          return next;
+        });
+        void onUnsubscribeSubscription(connection, subscription)
+          .catch((error: unknown) => {
+            setUnsubscribeError(
+              error instanceof Error && error.message
+                ? error.message
+                : "Could not remove subscription.",
+            );
+          })
+          .finally(() => {
+            setRemovingKeys((prev) => {
+              if (!prev.has(rowKey)) return prev;
+              const next = new Set(prev);
+              next.delete(rowKey);
+              return next;
+            });
+          });
       }
     : undefined;
 
@@ -350,20 +409,35 @@ export function ChannelSubscriptionsBlock({
               const editable = Boolean(runCommand)
                 && connection.providerId === SUBSCRIBABLE_PROVIDER_ID
                 && connection.status === "configured";
-              return (connection.channelState?.subscriptions || []).map((subscription) => (
-                <SubscriptionRow
-                  key={`${connection.id}:${subscription.kind}:${subscription.source}`}
-                  connection={connection}
-                  subscription={subscription}
-                  capabilities={capabilities}
-                  editable={editable}
-                  busy={pending?.source === subscription.source.toLowerCase()}
-                  onRunCommand={runCommand}
-                />
-              ));
+              return (connection.channelState?.subscriptions || []).map((subscription) => {
+                const rowKey = `${connection.id}:${subscription.kind}:${subscription.source}`;
+                return (
+                  <SubscriptionRow
+                    key={rowKey}
+                    connection={connection}
+                    subscription={subscription}
+                    capabilities={capabilities}
+                    editable={editable}
+                    busy={pending?.source === subscription.source.toLowerCase()}
+                    removing={removingKeys.has(rowKey)}
+                    onRunCommand={runCommand}
+                    onUnsubscribe={
+                      handleUnsubscribe
+                        ? () => handleUnsubscribe(rowKey, connection, subscription)
+                        : undefined
+                    }
+                  />
+                );
+              });
             })}
           </div>
         )}
+
+        {unsubscribeError ? (
+          <p role="alert" className="text-[11px] text-destructive">
+            {unsubscribeError}
+          </p>
+        ) : null}
 
         {pending ? (
           <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">

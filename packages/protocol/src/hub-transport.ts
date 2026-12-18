@@ -38,6 +38,7 @@ export const HUB_TRANSPORT_ROUTES: readonly Rule[] = [
   ["GET", "read", "channels/:channelId/outline"],
   ["GET", "read", "channels/:channelId/annotations"],
   ["GET", "read", "channels/:channelId/github-file"],
+  ["GET", "read", "channels/:channelId/subscriptions"],
   ["GET", "read", "channels/:channelId/sharing"],
   ["GET", "read", "channels/:channelId/reader"],
   ["GET", "read", "channels/:channelId/document/history"],
