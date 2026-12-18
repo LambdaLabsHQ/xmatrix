@@ -199,15 +199,26 @@ export async function completeRegistrationAccessChanges(tx: DatabaseTransaction,
             WHERE touched_run.channel_id=$1 AND touched.space_id=d.space_id AND touched.owner_user_id=d.owner_user_id
               AND touched.machine_id=d.machine_id AND touched.harness=d.harness)`
     : `d.space_id=$1 AND d.owner_user_id=$2 AND d.machine_id=$3 AND d.harness=$4`;
-  const rows = await tx.query({ name: byChannel ? "registration_revocation_changes_complete_channel_v2"
-    : "registration_revocation_changes_complete_key_v2", text: `WITH settled AS (
+  // Materialize pending changes after applying the cheap scope and
+  // pending-stop-intent guards so PostgreSQL never runs the full per-
+  // registration Run/stop-intent anti-join for unrelated pending changes.
+  const rows = await tx.query({ name: byChannel ? "registration_revocation_changes_complete_channel_v3"
+    : "registration_revocation_changes_complete_key_v3", text: `WITH candidate_changes AS MATERIALIZED (
         SELECT d.space_id,d.owner_user_id,d.machine_id,d.harness,d.authority,d.revision
         FROM data.registration_access_changes d
         WHERE d.reconcile_state='pending'
-          AND ${scopeSql}
           AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s
             WHERE s.space_id=d.space_id AND s.owner_user_id=d.owner_user_id
               AND s.machine_id=d.machine_id AND s.harness=d.harness AND s.state='pending')
+          AND ${scopeSql}
+      ), settled AS (
+        SELECT d.space_id,d.owner_user_id,d.machine_id,d.harness,d.authority,d.revision
+        FROM candidate_changes cand
+        JOIN data.registration_access_changes d
+          ON d.space_id=cand.space_id AND d.owner_user_id=cand.owner_user_id
+          AND d.machine_id=cand.machine_id AND d.harness=cand.harness
+          AND d.authority=cand.authority AND d.revision=cand.revision
+        WHERE d.reconcile_state='pending'
           AND NOT EXISTS (SELECT 1 FROM data.run_agent_registrations b
             JOIN data.runs r ON r.run_id=b.run_id
             JOIN data.channels c ON c.channel_id=r.channel_id AND c.space_id=b.space_id
