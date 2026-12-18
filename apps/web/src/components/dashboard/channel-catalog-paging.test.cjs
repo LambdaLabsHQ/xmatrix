@@ -665,19 +665,22 @@ function loadPageFromCache() {
   return evalTypeScriptModule(source, { bindings: {} }).pageFromCache;
 }
 
-test("startup sees loading, errors, empty vs non-empty readiness and ignores reordered or newly resolved positive row counts", () => {
+test("startup sees errors and empty vs non-empty readiness, independent of background refresh and reordering", () => {
   const source = extractFunctionSource(pagingSource, "catalogStatusReader", { fileName: "use-channel-catalog-paging.ts" });
   const { catalogStatusReader } = evalTypeScriptModule(source + "\nexports.catalogStatusReader = catalogStatusReader;", {
     bindings: { CONVERSATION_QUERY: { view: "flat", filter: "all" } },
   });
   let page = { loaded: false, loading: true, error: null, rows: [] };
   const read = catalogStatusReader({ page: () => page });
-  assert.deepEqual(read(), { loaded: false, loading: true, error: null, hasRows: false });
+  assert.deepEqual(read(), { loaded: false, error: null, hasRows: false });
   page = { ...page, loading: false, error: "unavailable" };
   assert.equal(read().error, "unavailable");
   page = { ...page, loaded: true, error: null };
-  assert.deepEqual(read(), { loaded: true, loading: false, error: null, hasRows: false });
-  page = { ...page, rows: [catalogRow("a", 1)] };
+  const empty = read();
+  assert.deepEqual(empty, { loaded: true, error: null, hasRows: false });
+  page = { ...page, loading: true };
+  assert.equal(read(), empty);
+  page = { ...page, loading: false, rows: [catalogRow("a", 1)] };
   const ready = read();
   assert.equal(ready.hasRows, true);
   page = { ...page, rows: [catalogRow("a", 1), catalogRow("b", 2)] };
@@ -685,7 +688,9 @@ test("startup sees loading, errors, empty vs non-empty readiness and ignores reo
   page = { ...page, rows: [...page.rows].reverse() };
   assert.equal(read(), ready);
   page = { ...page, loading: true };
-  assert.notEqual(read(), ready);
+  assert.equal(read(), ready);
+  page = { ...page, loading: false, error: "unavailable" };
+  assert.equal(read().error, "unavailable");
 });
 
 test("a page is loaded once the catalog has answered, even when it is empty", () => {

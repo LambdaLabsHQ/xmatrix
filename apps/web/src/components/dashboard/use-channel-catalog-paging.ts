@@ -265,17 +265,15 @@ export function useCatalogPage(catalog: SpaceChannelCatalog, query: ChannelCatal
   return useSyncExternalStore(catalog.subscribe, read, read);
 }
 
-// Startup and empty-Space onboarding need readiness and whether any conversation
-// exists (`hasRows`), including an authoritative empty page. Reordering or
-// resolving additional background conversations (`1 -> 55 -> 1,000`) never changes that answer.
+// The first answered page (even an empty one) settles startup. Background
+// fetches and pagination belong to the list and must not unmount onboarding.
 function catalogStatusReader(catalog: SpaceChannelCatalog) {
-  let held: { loaded: boolean; loading: boolean; error: string | null; hasRows: boolean } | undefined;
+  let held: { loaded: boolean; error: string | null; hasRows: boolean } | undefined;
   return () => {
-    const { loaded, loading, error, rows } = catalog.page(CONVERSATION_QUERY);
+    const { loaded, error, rows } = catalog.page(CONVERSATION_QUERY);
     const hasRows = rows.length > 0;
-    if (held && held.loaded === loaded && held.loading === loading && held.error === error &&
-        held.hasRows === hasRows) return held;
-    held = { loaded, loading, error, hasRows };
+    if (held && held.loaded === loaded && held.error === error && held.hasRows === hasRows) return held;
+    held = { loaded, error, hasRows };
     return held;
   };
 }
