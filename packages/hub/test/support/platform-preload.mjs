@@ -8,7 +8,7 @@ import Module, { createRequire, register, registerHooks } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { loadSync, resolveSync } from "./platform-preload-hooks.mjs";
+import { loadSync, readProtocolExportEntries, resolveSync } from "./platform-preload-hooks.mjs";
 
 if (typeof registerHooks === "function") {
   registerHooks({ resolve: resolveSync, load: loadSync });
@@ -19,9 +19,15 @@ if (typeof registerHooks === "function") {
 // When Hub sources are pre-transpiled (`XMATRIX_HUB_PRETRANSPILED_SRC`), the
 // suite runs without `--import tsx`. Support the handful of tests that use
 // `createRequire(new URL("../src/...", import.meta.url))` to load sibling `.ts`
-// files via CommonJS, while leaving `node_modules` (e.g. miniflare) untouched.
+// files (and workspace `@xmatrix/protocol` / `@xmatrix/db` TypeScript sources)
+// via CommonJS, while leaving `node_modules` (e.g. miniflare) untouched.
 if (process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() && !Module._extensions[".ts"]) {
-  const hubSrcPrefix = `${fileURLToPath(new URL("../../src", import.meta.url))}${path.sep}`;
+  const packagesDir = fileURLToPath(new URL("../../..", import.meta.url));
+  const workspaceSrcPrefixes = [
+    `${path.join(packagesDir, "hub", "src")}${path.sep}`,
+    `${path.join(packagesDir, "db", "src")}${path.sep}`,
+    `${path.join(packagesDir, "protocol", "src")}${path.sep}`,
+  ];
   let cachedEsbuild;
   const loadEsbuild = () => {
     if (cachedEsbuild) return cachedEsbuild;
@@ -36,8 +42,19 @@ if (process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() && !Module._extensions[".t
       return false;
     }
   };
+  const protocolCjsTargets = new Map();
+  if (process.env.XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC?.trim()) {
+    for (const { specifier, relTs } of readProtocolExportEntries(packagesDir)) {
+      const sourcePath = path.join(packagesDir, "protocol", "src", relTs);
+      if (isFile(sourcePath)) {
+        protocolCjsTargets.set(specifier, sourcePath);
+      }
+    }
+  }
   const originalResolveFilename = Module._resolveFilename;
   Module._resolveFilename = function resolveHubTypeScript(request, parent, isMain, options) {
+    const protocolTarget = protocolCjsTargets.get(request);
+    if (protocolTarget) return protocolTarget;
     try {
       return originalResolveFilename.call(this, request, parent, isMain, options);
     } catch (error) {
@@ -45,11 +62,17 @@ if (process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() && !Module._extensions[".t
       if (
         error?.code === "MODULE_NOT_FOUND"
         && parentFilename
-        && parentFilename.startsWith(hubSrcPrefix)
+        && workspaceSrcPrefixes.some((prefix) => parentFilename.startsWith(prefix))
         && (request.startsWith(".") || request.endsWith(".ts"))
       ) {
         const candidate = path.resolve(path.dirname(parentFilename), request);
-        for (const next of [candidate, `${candidate}.ts`, `${candidate}${path.sep}index.ts`]) {
+        const tsPeer = candidate.endsWith(".js") ? `${candidate.slice(0, -3)}.ts` : null;
+        for (const next of [
+          candidate,
+          ...(tsPeer ? [tsPeer] : []),
+          `${candidate}.ts`,
+          `${candidate}${path.sep}index.ts`,
+        ]) {
           if (isFile(next)) return next;
         }
       }

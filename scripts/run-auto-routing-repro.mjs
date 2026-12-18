@@ -177,54 +177,68 @@ if (hubSuitePackages) {
   }
 }
 const skipBootstrapForCachedPackages = hubSuitePackages && !hubSuiteFiles && hubPackagesAllCached && !saveSeed;
+let hubPrebundleIncludeWorkers = true;
+if (hubSuiteFiles && shouldPrebundle && !process.env.XMATRIX_HUB_TEST_SHARD) {
+  const hubFiles = listHubSuiteFiles(join(root, "packages/hub/test"))
+    .map((file) => `packages/hub/test/${file}`);
+  const plan = partitionCachedTests({
+    rootDir: root,
+    scope: "hub-files",
+    files: hubFiles,
+    extraFiles: [
+      "packages/hub/test/run-suite.mjs",
+      "packages/hub/test/hub-suite-inventory.mjs",
+      "packages/hub/test/support/platform-preload.mjs",
+      "packages/hub/test/support/platform-preload-hooks.mjs",
+      "packages/hub/test/support/prebundle-worker.mjs",
+    ],
+  });
+  if (plan.enabled && plan.uncachedFiles.length === 0) {
+    hubFilesAllCached = true;
+    console.log(`[hub-tests] content cache: ${plan.cachedFiles.length}/${hubFiles.length} unchanged, 0 to run`);
+  } else if (plan.enabled) {
+    hubPrebundleIncludeWorkers = plan.uncachedFiles.some((file) => file.endsWith(".e2e.mjs"));
+    const planPath = join(directory, "hub-content-cache-plan.json");
+    if (writeTestContentCachePlan(plan, planPath)) {
+      hubContentCachePlanFile = planPath;
+    }
+  }
+}
+const skipBuildForCachedFiles = hubSuiteFiles && !hubSuitePackages && hubFilesAllCached;
+const skipPostgresBootstrap = skipBootstrapForCachedPackages || (skipBuildForCachedFiles && !saveSeed);
+const skipBuildAndPrebundle = skipBootstrapForCachedPackages || skipBuildForCachedFiles;
+// When running `hub-files` with prebundling enabled, `prebundleHubTestWorkers`
+// transpiles `packages/{hub,db,protocol}/src/**/*.ts` with esbuild and aliases
+// `@xmatrix/protocol` (plus `packages/{db,protocol}/dist/*.js`) directly to those
+// pre-transpiled/source files. Skip redundant `tsc` builds of `@xmatrix/db`,
+// `@xmatrix/protocol`, and `@xmatrix/billing-official` here (`hub (static)` and
+// `node-tests` still run full `tsc` builds and typechecks on parallel runners).
+const hubFilesPrebundledOnly = hubSuiteFiles && !hubSuitePackages && shouldPrebundle;
 try {
   // Overlap workspace package builds (and Hub test worker prebundling once
   // those dist artifacts are ready) with PostgreSQL bootstrap and migration
   // so fresh CI runners never pay both setups serially.
-  buildAndPrebundlePromise = skipBootstrapForCachedPackages ? Promise.resolve() : (async () => {
+  buildAndPrebundlePromise = skipBuildAndPrebundle ? Promise.resolve() : (async () => {
+    const turboFilters = hubFilesPrebundledOnly
+      ? ["--filter=@xmatrix/core-mbt", "--filter=@xmatrix/billing"]
+      : ["--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official"];
     const buildResult = await spawnBuffered("pnpm", [
-      "exec", "turbo", "run", "build", "--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official",
+      "exec", "turbo", "run", "build", ...turboFilters,
       "--output-logs=new-only", ...turboCacheArgs(),
     ]);
     if (buildResult.output.length > 0) process.stdout.write(buildResult.output);
     if (buildResult.status !== 0) {
       throw new Error(`pnpm exited ${buildResult.status ?? buildResult.signal}`);
     }
-    if (shouldPrebundle) {
-      let includeWorkers = true;
-      if (!process.env.XMATRIX_HUB_TEST_SHARD) {
-        const hubFiles = listHubSuiteFiles(join(root, "packages/hub/test"))
-          .map((file) => `packages/hub/test/${file}`);
-        const plan = partitionCachedTests({
-          rootDir: root,
-          scope: "hub-files",
-          files: hubFiles,
-          extraFiles: [
-            "packages/hub/test/run-suite.mjs",
-            "packages/hub/test/hub-suite-inventory.mjs",
-            "packages/hub/test/support/platform-preload.mjs",
-            "packages/hub/test/support/platform-preload-hooks.mjs",
-            "packages/hub/test/support/prebundle-worker.mjs",
-          ],
-        });
-        if (plan.enabled && plan.uncachedFiles.length === 0) {
-          hubFilesAllCached = true;
-          console.log(`[hub-tests] content cache: ${plan.cachedFiles.length}/${hubFiles.length} unchanged, 0 to run`);
-          return;
-        }
-        if (plan.enabled) {
-          includeWorkers = plan.uncachedFiles.some((file) => file.endsWith(".e2e.mjs"));
-          const planPath = join(directory, "hub-content-cache-plan.json");
-          if (writeTestContentCachePlan(plan, planPath)) {
-            hubContentCachePlanFile = planPath;
-          }
-        }
-      }
-      prebundle = await prebundleHubTestWorkers({ hubDir: join(root, "packages/hub"), includeWorkers });
+    if (shouldPrebundle && !hubFilesAllCached) {
+      prebundle = await prebundleHubTestWorkers({
+        hubDir: join(root, "packages/hub"),
+        includeWorkers: hubPrebundleIncludeWorkers,
+      });
     }
   })();
 
-  const setupPostgresPromise = skipBootstrapForCachedPackages ? Promise.resolve() : (async () => {
+  const setupPostgresPromise = skipPostgresBootstrap ? Promise.resolve() : (async () => {
     const pgStartArgs = ["-D", data, "-l", join(directory, "postgres.log"),
       "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
       "-w", "start"];

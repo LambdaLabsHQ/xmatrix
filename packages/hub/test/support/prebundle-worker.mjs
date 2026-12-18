@@ -1,9 +1,21 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { readProtocolExportEntries } from "./platform-preload-hooks.mjs";
+
+function protocolSourceAliases(packagesDir) {
+  const aliases = {};
+  for (const { specifier, relTs } of readProtocolExportEntries(packagesDir)) {
+    const sourcePath = path.join(packagesDir, "protocol", "src", relTs);
+    if (existsSync(sourcePath)) {
+      aliases[specifier] = sourcePath;
+    }
+  }
+  return aliases;
+}
 
 function loadHubEsbuild(hubDir) {
   const hubRequire = createRequire(path.join(hubDir, "package.json"));
@@ -62,7 +74,7 @@ async function pretranspileHubSources({ hubDir, outDir }) {
   return { hubSrc, dbSrc, protocolSrc };
 }
 
-async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile }) {
+async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, protocolAliases, outFile }) {
   mkdirSync(path.dirname(outFile), { recursive: true });
   const withSourceMap = Boolean(process.env.NODE_V8_COVERAGE);
   await loadHubEsbuild(hubDir).build({
@@ -76,7 +88,7 @@ async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, out
     target: "node22",
     external: ["cloudflare:*", "node:*"],
     loader: { ".md": "text" },
-    alias: { "@xmatrix/decision-model": decisionModel },
+    alias: { "@xmatrix/decision-model": decisionModel, ...protocolAliases },
     banner: {
       js: 'import { createRequire as __hubInProcCreateRequire } from "node:module"; const require = __hubInProcCreateRequire(import.meta.url);',
     },
@@ -152,6 +164,8 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
       };
     }
 
+    const packagesDir = path.resolve(hubDir, "..");
+    const protocolAliases = protocolSourceAliases(packagesDir);
     const baseConfigPath = path.join(hubDir, "wrangler.test.toml");
     const baseConfigText = readFileSync(baseConfigPath, "utf8");
     const entrypoint = path.join(hubDir, "src/index-scoped-authority-test.ts");
@@ -160,16 +174,21 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
     const pgOutDir = path.join(rootDir, "pg");
     const inprocEntry = path.join(rootDir, "inproc", "index-scoped-authority-test.mjs");
     const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
+    const wranglerAliasLines = Object.entries({
+      "@xmatrix/decision-model": decisionModel,
+      ...protocolAliases,
+    })
+      .map(([key, value]) => `${JSON.stringify(key)} = ${JSON.stringify(value)}`)
+      .join("\n");
     writeFileSync(
       pgBuildConfigPath,
-      `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n`
-        + `"@xmatrix/decision-model" = ${JSON.stringify(decisionModel)}\n`,
+      `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n${wranglerAliasLines}\n`,
       "utf8",
     );
 
     const [, , transpiled] = await Promise.all([
       runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint }),
-      buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile: inprocEntry }),
+      buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, protocolAliases, outFile: inprocEntry }),
       pretranspileHubSources({ hubDir, outDir: transpiledOutDir }),
     ]);
 
