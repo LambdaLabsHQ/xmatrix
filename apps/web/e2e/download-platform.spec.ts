@@ -11,7 +11,7 @@ const cases = [
   { name: "Android", ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8)", href: googlePlay },
   { name: "iOS", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", href: appStore },
   { name: "iPadOS desktop mode", ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", href: appStore, ipad: true },
-  { name: "Linux", ua: "Mozilla/5.0 (X11; Linux x86_64)", href: "/app" },
+  { name: "Linux", ua: "Mozilla/5.0 (X11; Linux x86_64)", href: "/api/desktop/releases/stable/latest-x64.AppImage" },
   { name: "unknown", ua: "UnknownBrowser", href: "/app" },
 ];
 
@@ -46,6 +46,8 @@ for (const scenario of cases) {
       [`macOS Apple Silicon${suffix}`]: `/api/desktop/releases/${channel}/latest-arm64.dmg`,
       [`macOS Intel${suffix}`]: `/api/desktop/releases/${channel}/latest-x64.dmg`,
       [`Windows Installer${suffix}`]: `/api/desktop/releases/${channel}/latest-x64.exe`,
+      [`Linux AppImage${suffix}`]: `/api/desktop/releases/${channel}/latest-x64.AppImage`,
+      [`Linux tar.gz${suffix}`]: `/api/desktop/releases/${channel}/latest-x64.tar.gz`,
       [`Android APK${suffix}`]: `/api/android/releases/${channel}/latest.apk`,
       // The stores carry Stable only: App Store stays in both lists, Google Play only in Stable's.
       ["iPhone & iPad App Store"]: appStore,
