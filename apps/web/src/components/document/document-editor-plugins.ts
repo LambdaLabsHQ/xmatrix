@@ -64,6 +64,7 @@ import { isElementOwnedByEditorRoot, isTargetOwnedByEditorDom } from "./editor-f
 import { attributedQuotePlugin } from "./attributed-quote-dom";
 import { BlockquoteCalloutView, calloutMarkerPlugin } from "./callout-dom";
 import { liveBlockMediaSelectionPlugin } from "./flow-media-selection";
+import { mathBlockFocusPlugin, mathBlockNodeView, mathInlineNodeView } from "./math-node-views";
 
 export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable };
 
@@ -715,6 +716,7 @@ export function buildSharedMarkdownPlugins(options: {
     taskShortcut,
     pasteLink,
     codeHighlight(),
+    mathBlockFocusPlugin(),
     calloutMarkerPlugin(),
     attributedQuotePlugin(),
     tableEditing(),
@@ -742,6 +744,8 @@ export function createSharedDocumentNodeViews<
     bullet_list: (node: DocNode, view: EditorView, getPos: () => number | undefined) =>
       new BulletListView(node, view, getPos, options?.getBlockFoldStore),
     list_item: (node: DocNode, view: EditorView, getPos: () => number | undefined) => new ListItemView(node, view, getPos),
+    markdown: mathBlockNodeView(),
+    markdown_inline: mathInlineNodeView(),
     table: liveBlockTableView(),
     ...extra,
   };

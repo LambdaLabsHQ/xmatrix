@@ -48,6 +48,8 @@
         "src/web/desktop-start.ts!",
         "mermaid-server-stub.mjs!",
         "mermaid-browser-loader.mjs!",
+        "katex-server-stub.mjs!",
+        "katex-browser-loader.mjs!",
         "worker.mjs!",
         "worker/*.test.mjs",
         "postcss.config.mjs",

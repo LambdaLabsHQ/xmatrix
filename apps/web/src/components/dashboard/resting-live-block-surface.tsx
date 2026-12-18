@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { pageSchema } from "@xmatrix/protocol/page-document";
+import { parseMathMarkdownSource } from "@xmatrix/protocol";
 import { DOMSerializer, type Node as DocNode } from "prosemirror-model";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { codeBlockFoldKey, useDocumentBlockFoldStore } from "@/components/document/block-fold-store";
@@ -12,6 +13,12 @@ import {
   isMermaidLanguage,
   normalizeMermaidSource,
 } from "@/components/document/mermaid-renderer";
+import {
+  MATH_BLOCK_CLASS,
+  MATH_INLINE_CLASS,
+  getCachedMathHtml,
+  hydrateMathElement,
+} from "@/components/document/math-renderer";
 import type { CollaborativeCursorNodeOptions } from "@/components/pages/collaborative-cursor";
 import {
   LiveBlockCollaborativeCursorPortals,
@@ -184,6 +191,69 @@ const restingSerializer = new DOMSerializer(
 const restingPlainHtmlCache = new WeakMap<DocNode, string>();
 const restingHighlightedHtmlCache = new WeakMap<DocNode, string>();
 const restingHasCodeCache = new WeakMap<DocNode, boolean>();
+const restingHasMathCache = new WeakMap<DocNode, boolean>();
+
+function docHasMath(doc: DocNode): boolean {
+  const cached = restingHasMathCache.get(doc);
+  if (cached !== undefined) return cached;
+  let found = false;
+  doc.descendants((node) => {
+    if (found) return false;
+    if (node.type === pageSchema.nodes.markdown && parseMathMarkdownSource(node.textContent, true)) {
+      found = true;
+      return false;
+    }
+    if (node.type === pageSchema.nodes.markdown_inline && parseMathMarkdownSource(String(node.attrs.source ?? ""), false)) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  restingHasMathCache.set(doc, found);
+  return found;
+}
+
+function decorateRestingMathElements(target: HTMLElement): void {
+  const doc = target.ownerDocument;
+  for (const pre of Array.from(target.querySelectorAll<HTMLPreElement>("pre[data-markdown]"))) {
+    const raw = pre.textContent ?? "";
+    const parsed = parseMathMarkdownSource(raw, true);
+    if (!parsed) continue;
+    const host = doc.createElement("div");
+    host.className = MATH_BLOCK_CLASS;
+    host.dataset.mathFormula = "block";
+    host.dataset.mathTex = parsed.tex;
+    host.dataset.mathRaw = raw;
+    const cached = getCachedMathHtml(parsed.tex, true);
+    if (cached !== null) {
+      host.innerHTML = cached;
+      host.dataset.mathState = "ready";
+    } else {
+      host.textContent = raw;
+      host.dataset.mathState = "loading";
+    }
+    pre.replaceWith(host);
+  }
+  for (const code of Array.from(target.querySelectorAll<HTMLElement>("code[data-markdown]"))) {
+    const raw = code.textContent ?? "";
+    const parsed = parseMathMarkdownSource(raw, false);
+    if (!parsed) continue;
+    const host = doc.createElement("span");
+    host.className = MATH_INLINE_CLASS;
+    host.dataset.mathFormula = "inline";
+    host.dataset.mathTex = parsed.tex;
+    host.dataset.mathRaw = raw;
+    const cached = getCachedMathHtml(parsed.tex, false);
+    if (cached !== null) {
+      host.innerHTML = cached;
+      host.dataset.mathState = "ready";
+    } else {
+      host.textContent = raw;
+      host.dataset.mathState = "loading";
+    }
+    code.replaceWith(host);
+  }
+}
 
 function docHasCodeBlock(doc: DocNode): boolean {
   const cached = restingHasCodeCache.get(doc);
@@ -352,6 +422,7 @@ export function renderRestingBlockHtml(doc: DocNode): string {
     }
   }
   if (docHasCodeBlock(doc)) decorateRestingCodeBlocks(container, hljs);
+  if (docHasMath(doc)) decorateRestingMathElements(container);
   if (container.querySelector("li.page-task")) decorateDocumentTaskLists(container);
   if (container.querySelector("blockquote")) {
     decorateDocumentCallouts(container);
@@ -483,6 +554,7 @@ export function RestingLiveBlockSurface({
     [initialBody, documentSessionPool],
   );
   const hasCode = useMemo(() => docHasCodeBlock(doc), [doc]);
+  const hasMath = useMemo(() => docHasMath(doc), [doc]);
   const html = useMemo(() => {
     void hljsReadyTick;
     return renderRestingBlockHtml(doc);
@@ -609,6 +681,23 @@ export function RestingLiveBlockSurface({
       for (const cancel of cancels) cancel();
     };
   }, [foldStore, hasCode, html]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !hasMath) return;
+    const hosts = Array.from(root.querySelectorAll<HTMLElement>("[data-math-formula][data-math-tex]"));
+    if (hosts.length === 0) return;
+    const cancels: Array<() => void> = [];
+    for (const host of hosts) {
+      if (host.dataset.mathState === "ready") continue;
+      const tex = host.dataset.mathTex ?? "";
+      const displayMode = host.dataset.mathFormula === "block";
+      cancels.push(hydrateMathElement(host, tex, displayMode, host.dataset.mathRaw ?? tex));
+    }
+    return () => {
+      for (const cancel of cancels) cancel();
+    };
+  }, [hasMath, html]);
 
   const clearNonPrimaryPointer = () => {
     nonPrimaryPointerDownRef.current = false;

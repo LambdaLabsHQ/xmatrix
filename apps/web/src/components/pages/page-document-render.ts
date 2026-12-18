@@ -8,6 +8,7 @@ import {
   decorateDocumentTaskLists,
 } from "@/components/document/static-document-decorators";
 import { renderDrawnMermaidBlocks } from "@/components/document/mermaid-renderer";
+import { renderDrawnMathElements } from "@/components/document/math-renderer";
 import { pageMediaElement, resolvePageFileDownloadHref, type PageMediaUrl } from "./page-media";
 import { drawPageReferences, type PageReferenceTargets } from "./page-reference-chips";
 import { markShortCells } from "./page-table-cells";
@@ -93,10 +94,12 @@ function draw(
     requestAnimationFrame(() => {
       if (!target.isConnected) return;
       renderDrawnMermaidBlocks(target);
+      renderDrawnMathElements(target);
       highlightDrawnCode(target);
     });
   } else {
     renderDrawnMermaidBlocks(target);
+    renderDrawnMathElements(target);
     highlightDrawnCode(target);
   }
   if (references) drawPageReferences(target, references);

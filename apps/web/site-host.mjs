@@ -20,7 +20,7 @@ const LOCALE_PREFIX = /^\/(?:zh|zh-tw|ja|ko|es)(?=\/|$)/u;
 
 /** Path prefixes of the site's pages, its assets, published reader pages/flows, and the public API its pages read. */
 const SITE_PREFIXES = [
-  "/docs/", "/releases/", "/p/", "/f/", "/assets/", "/_astro/", "/static/mermaid/", "/api/",
+  "/docs/", "/releases/", "/p/", "/f/", "/assets/", "/_astro/", "/static/mermaid/", "/static/katex/", "/api/",
   "/brand/", "/fonts/", "/textures/", "/agent-vendors/", "/app-connectors/", "/role-avatars/", "/skills/", "/prompts/",
 ];
 
