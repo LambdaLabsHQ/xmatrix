@@ -4,7 +4,7 @@ The first native release supports commercial-cloud personal and groupChat conver
 
 ## Company registration
 
-Use hello@xmatrix.sh in the Made by Robot company Entra tenant and name the application xMatrix. A personal Microsoft account is not a substitute. The company tenant and hello@ organizational identity are still prerequisites; do not buy a subscription or bypass administrator verification to obtain them.
+Use hello@xmatrix.page in the Made by Robot company Entra tenant and name the application xMatrix. A personal Microsoft account is not a substitute. The company tenant and hello@ organizational identity are still prerequisites; do not buy a subscription or bypass administrator verification to obtain them.
 
 The current official [Teams registration guide](https://learn.microsoft.com/en-us/microsoftteams/platform/teams-sdk/getting-started/running-in-teams/overview) offers a Teams-managed registration through the Teams Developer CLI without an Azure subscription. The Laptop registration owner should verify this supported route in the actual company tenant, using endpoint `https://xmatrix-hub.xmatrix.sh/api/connectors/teams/events`. If existing authorized Azure resources are used instead, create a [SingleTenant bot](https://learn.microsoft.com/en-gb/azure/bot-service/provision-and-publish-a-bot?tabs=singletenant%2Cpython&view=azure-bot-service-4.0), enable the Microsoft Teams channel and set that same endpoint. New multi-tenant bot creation is deprecated. Neither path is claimed to have been completed here.
 

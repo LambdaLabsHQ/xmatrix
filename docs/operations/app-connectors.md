@@ -992,7 +992,7 @@ for signed-token validation and current discovery evidence.
 
 ## Discord company bot registration and acceptance
 
-Use the company `hello@xmatrix.sh` identity after its native account challenge is
+Use the company `hello@xmatrix.page` identity after its native account challenge is
 completed. Register xMatrix with its official avatar, Guild Install support,
 Public Bot enabled and Requires OAuth2 Code Grant enabled. Register the exact
 callback `https://xmatrix-hub.xmatrix.sh/api/connectors/oauth/callback`. The Connect
