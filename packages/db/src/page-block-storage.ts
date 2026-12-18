@@ -653,14 +653,20 @@ export async function readActivePageBlocks(
     text: `SELECT cb.block_id, cb.position, cb.local_sequence, cb.heading_slug,
         m.entity_version, m.block_kind, m.content_hash, br.body
       FROM data.container_blocks cb
-      JOIN data.messages m
-        ON m.space_id = cb.space_id AND m.message_id = cb.block_id
-      JOIN data.block_revisions br
-        ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+      JOIN LATERAL (
+        SELECT m.entity_version, m.block_kind, m.content_hash FROM data.messages m
+        WHERE m.space_id = cb.space_id AND m.message_id = cb.block_id
+          AND m.container_kind = 'page' AND m.deleted_at IS NULL
+        LIMIT 1
+      ) m ON TRUE
+      JOIN LATERAL (
+        SELECT br.body FROM data.block_revisions br
+        WHERE br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+        LIMIT 1
+      ) br ON TRUE
       WHERE cb.space_id = $1 AND cb.container_id = $2
         AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
         AND cb.removed_at IS NULL
-        AND m.container_kind = 'page' AND m.deleted_at IS NULL
       ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
       LIMIT ${MAX_PAGE_BLOCKS + 1}`,
     values: [spaceId, pageId],
@@ -903,19 +909,27 @@ export async function assemblePageHeadBodies(
   const out = new Map<string, string>(pageIds.map((id) => [id, ""]));
   for (let start = 0; start < pageIds.length; start += PAGES_PER_ACTIVE_BLOCKS_BATCH) {
     const batch = pageIds.slice(start, start + PAGES_PER_ACTIVE_BLOCKS_BATCH);
+    // Both lookups are unique by primary key. Keep them parameterized by block
+    // even before ANALYZE sees a new space, when it may estimate one row in it.
     const rows = await tx.query<QueryResultRow & { container_id: string; bodies: string[] }>({
       name: "page_blocks_active_batch_read_v3",
       text: `SELECT cb.container_id,
           json_agg(COALESCE(br.body, '') ORDER BY cb.position COLLATE "C", cb.block_id COLLATE "C") AS bodies
         FROM data.container_blocks cb
-        JOIN data.messages m
-          ON m.space_id = cb.space_id AND m.message_id = cb.block_id
-        JOIN data.block_revisions br
-          ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+        JOIN LATERAL (
+          SELECT m.entity_version FROM data.messages m
+          WHERE m.space_id = cb.space_id AND m.message_id = cb.block_id
+            AND m.container_kind = 'page' AND m.deleted_at IS NULL
+          LIMIT 1
+        ) m ON TRUE
+        JOIN LATERAL (
+          SELECT br.body FROM data.block_revisions br
+          WHERE br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+          LIMIT 1
+        ) br ON TRUE
         WHERE cb.space_id = $1 AND cb.container_id = ANY($2::text[])
           AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
           AND cb.removed_at IS NULL
-          AND m.container_kind = 'page' AND m.deleted_at IS NULL
         GROUP BY cb.container_id`,
       values: [spaceId, [...batch]],
       maxRows: batch.length,
@@ -948,8 +962,11 @@ export async function readBlockPageTitlesAtRevisions(
           )
           SELECT data.page_title(string_agg(br.body, E'\\n\\n' ORDER BY b.ord))
           FROM layout b
-          JOIN data.block_revisions br
-            ON br.space_id = cr.space_id AND br.block_id = b.block_id AND br.revision = b.block_rev
+          JOIN LATERAL (
+            SELECT r.body FROM data.block_revisions r
+            WHERE r.space_id = cr.space_id AND r.block_id = b.block_id AND r.revision = b.block_rev
+            LIMIT 1
+          ) br ON TRUE
         ) AS title
         FROM unnest($2::text[], $3::bigint[]) AS w(page_id, revision)
         JOIN data.container_revisions cr
