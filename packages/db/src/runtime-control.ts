@@ -1035,21 +1035,17 @@ export class PostgresRuntimeRepository {
     const current = ownedInstanceRow(rows, actorUserId);
     if (current.channel_id !== discovered.channel_id) throw new RuntimeControlError(
       "conflict", 409, "Instance Channel changed before connection claim");
-    const currentVersion = Number(current.instance_version);
-    if (input.expectedVersion !== undefined &&
-        integer(input.expectedVersion, "expectedVersion", 1) !== currentVersion) {
-      const liveRun = new Set(["starting", "running"]).has(String(current.run_status));
-      const connectable = isAgentStatus(current.instance_status);
-      // A timed-out handshake retries with the version it observed before the
-      // predecessor committed. Continue from the live row instead of 409.
-      if (!liveRun || !connectable) {
-        throw new RuntimeControlError("conflict", 409, "Instance changed before connection claim");
-      }
+    if (input.expectedVersion !== undefined) integer(input.expectedVersion, "expectedVersion", 1);
+    const liveRun = current.run_status === "starting" || current.run_status === "running";
+    // A timed-out handshake retries with the version it observed before the
+    // predecessor committed, so a stale expectedVersion continues from the live
+    // row. Once the Run is stopping or terminal (or the Instance cannot connect),
+    // reject with the typed lifecycle code instead of a generic conflict (HUB-HR/HS).
+    if (!liveRun) {
+      throw new RuntimeControlError("agent_run_not_live", 409, "A terminal Run cannot connect an Instance");
     }
-    if (!new Set(["starting", "running"]).has(String(current.run_status))) throw new RuntimeControlError(
-      "conflict", 409, "A terminal Run cannot connect an Instance");
     if (!isAgentStatus(current.instance_status)) {
-      throw new RuntimeControlError("conflict", 409, "Instance state cannot connect");
+      throw new RuntimeControlError("agent_instance_not_live", 409, "Instance state cannot connect");
     }
     await requireRunRegistrationAccess(tx, { runId: String(current.run_id), channelId: String(current.channel_id),
       phase: current.run_status === "starting" ? "admission" : "continuation",

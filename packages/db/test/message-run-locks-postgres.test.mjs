@@ -180,7 +180,7 @@ integration("Run and message operations order behind Channel stops and recheck c
             await writer.query("ROLLBACK");
             outcome = await pending;
           }
-          if (operation === "connect") assert.equal(outcome.error?.code, "conflict");
+          if (operation === "connect") assert.equal(outcome.error?.code, "agent_run_not_live");
           else { assert.ifError(outcome.error); assert.equal(outcome.value, false); }
           assert.deepEqual((await sql(`SELECT r.status AS run,i.status AS instance FROM data.runs r
             JOIN data.instances i ON i.run_id=r.run_id WHERE r.run_id='a:1#1'`)).rows[0],
