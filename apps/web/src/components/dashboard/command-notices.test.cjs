@@ -125,6 +125,7 @@ test("settled Norn completion receipts, settings-ready wakes, switch continuatio
     notice("settings-ready:card-1", undefined, "**codex**, the settings you asked for are in.", { xmatrixSettingsReady: { cardMessageId: "card-1", settings: ["secret:API_KEY"] } }),
     notice("switch-cont-1", "unloaded-source", "[xMatrix] resume on new model", { xmatrixSwitchContinuation: { version: 1 } }),
     notice("retry-1", undefined, "Retrying after transient capacity limit", { xmatrixTurnRetry: { state: "waiting", attempt: 1 } }),
+    notice("stalled-recovered-1", undefined, "@codex:1 has shown no progress on this for 6 minutes.", { source: "turn_stalled", xmatrixStallRecoveredAt: sentAt }),
     // Real wire shape from historical Hub writes: `messageKind` is NOT projected to `metadata.kind`;
     // only `xmatrixQuestionnaireState` rides `metadata`.
     {
@@ -158,6 +159,7 @@ test("settled Norn completion receipts, settings-ready wakes, switch continuatio
     "questionnaire-withdrawn:message:card-1",
     "retry-1",
     "settings-ready:card-1",
+    "stalled-recovered-1",
     "switch-cont-1",
   ]);
   assert.deepEqual(questionnaireStatesByCard.get("message:card-1"), {

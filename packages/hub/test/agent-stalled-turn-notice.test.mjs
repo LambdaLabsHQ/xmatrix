@@ -167,13 +167,17 @@ test("consecutive stalled turns without recovery update one living notice in pla
   });
   assert.equal(settledCalls.length, 1, "idle transition settles running traces once per idle stretch");
 
-  // Posting a real channel message clears the active stall episode so a later stall starts a fresh notice.
+  // Posting a real channel message settles the active stall notice in place (`xmatrixStallRecoveredAt`)
+  // and clears the active stall episode so a later stall starts a fresh notice.
   await port.execute(session, {
     type: "channel_message",
     requestId: "req-msg-1",
     channelId: "channel",
     body: "Recovered!",
   });
+  assert.equal(updatedNotices.length, 2, "recovery updates the stall notice in place with xmatrixStallRecoveredAt");
+  assert.equal(updatedNotices[1].messageId, appends[0].input.messageId);
+  assert.equal(typeof updatedNotices[1].appMetadata.xmatrixStallRecoveredAt, "string");
   session.presentation = { runtimeState: { status: "idle" } };
   await port.execute(session, {
     type: "presence_update",

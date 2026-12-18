@@ -1048,6 +1048,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
             lastSinceMillis: next.issue.sinceMillis,
             lastReplyToMessageId: notice.replyToMessageId,
             stalledTurns: notice.stalledTurns,
+            body: notice.body,
+            appMetadata,
           });
           return;
         }
@@ -1081,11 +1083,36 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         lastSinceMillis: next.issue.sinceMillis,
         lastReplyToMessageId: notice.replyToMessageId,
         stalledTurns: notice.stalledTurns,
+        body: notice.body,
+        appMetadata,
       });
     } catch (error) {
       // Saying it is best-effort: presence itself has already been applied.
       console.error("Stalled turn notice could not be posted", error);
     }
+  }
+
+  /**
+   * Settles an active stalled-turn notice in place (`xmatrixStallRecoveredAt`)
+   * once the Instance produces real document progress, so recovered stall blocks
+   * fold away durably across all readers rather than lingering as raw tombstones.
+   */
+  private async recoverActiveStallNotice(session: Readonly<AgentInstanceRuntimeSession>): Promise<void> {
+    const active = this.activeStallNotices.get(session.run.instanceId);
+    if (!active) return;
+    this.activeStallNotices.delete(session.run.instanceId);
+    if (!this.dependencies.messages.updateSystemNotice || !active.body || !active.appMetadata) return;
+    const recoveredAt = new Date().toISOString();
+    await this.dependencies.messages.updateSystemNotice({
+      commandId: runtimeCommandId("turn-stalled-recovered", `${active.noticeId}:${recoveredAt}`),
+      channelId: active.channelId,
+      messageId: active.noticeId,
+      principal: { kind: "user", id: session.principal.ownerUserId },
+      source: "turn_stalled",
+      instanceId: session.run.instanceId,
+      body: active.body,
+      appMetadata: { ...active.appMetadata, xmatrixStallRecoveredAt: recoveredAt },
+    }).catch(() => undefined);
   }
 
   /**
@@ -1451,7 +1478,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         },
       });
       if (activity.steps.length > 0) {
-        this.activeStallNotices.delete(session.run.instanceId);
+        await this.recoverActiveStallNotice(session);
       }
       return {
         type: "channel_message_dispatched",
@@ -1580,7 +1607,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ...(input.waitsOnUserIds ? { waitsOnUserIds: input.waitsOnUserIds } : {}),
     }, { actorUserId: session.principal.ownerUserId, senderRunId: session.principal.runId });
     requiredNonnegativeInteger(result.sequence, "append-message.sequence");
-    this.activeStallNotices.delete(session.run.instanceId);
+    await this.recoverActiveStallNotice(session);
     return {
       type: "channel_message_dispatched",
       requestId,
@@ -2040,7 +2067,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       this.untrackActiveBlockStream(session.run.instanceId, parsed.blockId);
     }
     if (res.ok) {
-      this.activeStallNotices.delete(session.run.instanceId);
+      await this.recoverActiveStallNotice(session);
       this.lastBlockStreamLiveRev.delete(parsed.blockId);
     } else if (res.stateFrame) {
       this.recordBlockStreamLiveRev(parsed.blockId, res.stateFrame.liveRev);

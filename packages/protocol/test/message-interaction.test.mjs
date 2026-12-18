@@ -254,8 +254,11 @@ test("Hub instructions to one Agent Instance are recognized; notices people read
   assert.equal(isAgentInstruction({ ...notice, xmatrixTurnRetry: { version: 1, state: "issued" } }), true);
   assert.equal(isAgentInstruction({ ...notice, xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: "ship" }), true);
   assert.equal(isAgentInstruction({ xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: null }), true);
+  assert.equal(isAgentInstruction({ ...notice, xmatrixQuiet: true, xmatrixSettingsReady: { cardMessageId: "c1", settings: ["secret:KEY"] } }), true);
+  assert.equal(isAgentInstruction({ ...notice, xmatrixSettingsReady: { cardMessageId: "c1", settings: ["secret:KEY"] } }), true);
   // The people-facing retry notice and a caller's look-alike metadata are not instructions.
   assert.equal(isAgentInstruction({ ...notice, xmatrixTurnRetry: { state: "waiting", attempt: 1 } }), false);
+  assert.equal(isAgentInstruction({ xmatrixSettingsReady: { cardMessageId: "c1" } }), false);
   assert.equal(isAgentInstruction({ xmatrixPageCoWrite: { version: 1 } }), false);
   assert.equal(isAgentInstruction({ xmatrixNornEndWake: { version: 1 } }), false);
   assert.equal(isAgentInstruction({ xmatrixConnectorReceiptWake: { version: 1 } }), false);
