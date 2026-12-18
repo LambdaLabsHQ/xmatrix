@@ -132,16 +132,26 @@ function handleNativeSessionPrefetch(sessionResponse: Response): void {
   }).catch(() => undefined);
 }
 
-function handleBrowserSessionPrefetch(sessionResponse: Response): void {
+type BrowserSessionPrefetchEntry = {
+  url: string;
+  promise: Promise<Response>;
+  resolved?: { token: string; payload: unknown };
+};
+
+function handleBrowserSessionPrefetch(sessionResponse: Response, entry: BrowserSessionPrefetchEntry): void {
   if (!sessionResponse.ok) return;
   const token = sessionResponse.headers.get("set-auth-jwt")?.trim();
   if (!token) return;
   void sessionResponse.clone().json().then((payload: unknown) => {
     const record = payload && typeof payload === "object"
-      ? (payload as { user?: { id?: unknown } })
+      ? (payload as { user?: { id?: unknown; email?: unknown } })
       : null;
     const userId = record?.user?.id;
+    const email = record?.user?.email;
     if (typeof userId !== "string" || !userId) return;
+    if (typeof email === "string" && email) {
+      entry.resolved = { token, payload };
+    }
     startPreReactWorkspacePrefetch(token, userId);
   }).catch(() => undefined);
 }
@@ -170,9 +180,9 @@ if (
       credentials: "include",
       signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
     });
-    const entry = { url, promise };
+    const entry: BrowserSessionPrefetchEntry = { url, promise };
     Reflect.set(window, BROWSER_SESSION_SLOT, entry);
-    void promise.then(handleBrowserSessionPrefetch).catch(() => undefined);
+    void promise.then((res) => handleBrowserSessionPrefetch(res, entry)).catch(() => undefined);
     window.setTimeout(() => {
       if (Reflect.get(window, BROWSER_SESSION_SLOT) === entry) Reflect.deleteProperty(window, BROWSER_SESSION_SLOT);
     }, SESSION_TIMEOUT_MS);

@@ -207,4 +207,4 @@ export function createFaceDirectory(options: FaceDirectoryOptions = {}) {
   };
 }
 
-export const faceDirectory = createFaceDirectory();
+export const faceDirectory = createFaceDirectory({ flushDelayMs: 48 });

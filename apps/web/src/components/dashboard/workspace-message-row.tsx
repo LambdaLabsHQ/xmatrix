@@ -771,6 +771,8 @@ type FullMessageRowProps = {
   onSelectAllFlowDocument?: () => boolean;
   onNavigateAdjacentBlock?: (message: TimelineItem, direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
+  hasBlockStream?: boolean;
+  cursorAssignment?: BlockCursorAssignment;
 } & MessageRowProps;
 
 function canRenderFastRestingProseRow(
@@ -818,13 +820,22 @@ function canRenderFastRestingProseRow(
   }
   if (m.commandNotices?.length || m.interruptedInstances?.length || m.reusedInstances?.length) return false;
   if (m.foldedWorkTraces?.length || m.foldedStalledNotices?.length) return false;
-  if (m.ownedConnectorGroups?.length || m.connectorCalls?.length || m.connectorResults?.length) return false;
+  if (m.connectorCalls?.length || m.connectorResults?.length) return false;
   const displayBody = normalizeMessageBodyForDisplay(m.body, m.senderKind);
   return isFastPlainSingleLineRowBody(displayBody);
 }
 
 const FAST_RESTING_SURFACE_CLASS_NAME = cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME);
 const FLOW_AUTHOR_GUTTER_CLASS_NAME = cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[4px]");
+const FAST_ROW_CLASS_DEFAULT = cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME);
+const FAST_ROW_CLASS_WRITE_TARGET = cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME, "bg-foreground/[0.035]");
+const FAST_ROW_CLASS_COMPACT = cn("app-message-row group/row relative block px-5", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME);
+const FAST_ROW_CLASS_COMPACT_WRITE_TARGET = cn(
+  "app-message-row group/row relative block px-5",
+  DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
+  "bg-foreground/[0.035]",
+);
+const FAST_ROW_CONTENT_CLASS_NAME = cn("relative", MESSAGE_COLUMN_CLASS_NAME);
 const FAST_DORMANT_GUTTER_CLASS_NAME = cn(
   "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
   "flex-col items-center justify-start gap-1 @[1000px]/doc-surface:items-end",
@@ -871,15 +882,23 @@ function FastRestingProseMessageRow({
   readonly onOpenContextMenu: (point: BlockContextMenuPoint, returnFocus: InitialContextMenuReturnFocus) => void;
   readonly onPromoteToFull: () => void;
 }) {
+  "use no memo";
   const { message } = props;
   const messageId = message.messageId!;
   const draftId = `edit:${props.channel?.id ?? "ch"}:${messageId}`;
   const displayBody = normalizeMessageBodyForDisplay(message.body, message.senderKind);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const pressedInBlockRef = useRef(false);
-  const nonPrimaryPressRef = useRef(false);
-  const touchSwipeStartRef = useRef<{ x: number; y: number; moved: boolean; canceled: boolean } | null>(null);
-  const suppressTouchClickRef = useRef(false);
+  const gestureRef = useRef<{
+    pressedInBlock: boolean;
+    nonPrimaryPress: boolean;
+    touchSwipeStart: { x: number; y: number; moved: boolean; canceled: boolean } | null;
+    suppressTouchClick: boolean;
+  }>({
+    pressedInBlock: false,
+    nonPrimaryPress: false,
+    touchSwipeStart: null,
+    suppressTouchClick: false,
+  });
   const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
   const [gutterState, setGutterState] = useState<"dormant" | "hovered" | "focused">("dormant");
   const reportReadingCursor = useReportHumanWorkingCursor();
@@ -898,7 +917,10 @@ function FastRestingProseMessageRow({
   const allowRowContextMenu = (target: EventTarget | null): boolean => {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
     if (!hasHover) return false;
-    if (target instanceof Element && target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']")) {
+    if (
+      target instanceof Element
+      && target.closest("a, button, img, video, audio, input, textarea, select, [data-testid='connector-calls-fold'], [data-live-block-editor='insert']")
+    ) {
       return false;
     }
     return window.getSelection()?.isCollapsed !== false;
@@ -933,14 +955,13 @@ function FastRestingProseMessageRow({
         onOpenContextMenu(point, returnFocus);
       }}
       data-continuation={message.continuation ? "true" : undefined}
-      className={cn(
-        props.compactLayout ? "app-message-row group/row relative block px-5" : MESSAGE_ROW_CLASS_NAME,
-        DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
-        props.isWriteTarget && "bg-foreground/[0.035]",
-      )}
+      className={
+        props.compactLayout
+          ? (props.isWriteTarget ? FAST_ROW_CLASS_COMPACT_WRITE_TARGET : FAST_ROW_CLASS_COMPACT)
+          : (props.isWriteTarget ? FAST_ROW_CLASS_WRITE_TARGET : FAST_ROW_CLASS_DEFAULT)
+      }
     >
-      <div data-message-row-content="true" className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
-        <div className="relative">
+      <div data-message-row-content="true" className={FAST_ROW_CONTENT_CLASS_NAME}>
           {!props.compactLayout && !props.hideAuthorGutter && Boolean(message.author) && (
             gutterState !== "dormant" ? (
               <HydratedFastRowGutter message={message} autoFocus={gutterState === "focused"} />
@@ -963,22 +984,22 @@ function FastRestingProseMessageRow({
             style={swipeState ? { transform: `translateX(${swipeState.offsetPx}px)`, transition: "none" } : undefined}
             onTouchStart={(event: ReactTouchEvent<HTMLDivElement>) => {
               if (event.touches.length !== 1) {
-                touchSwipeStartRef.current = null;
+                gestureRef.current.touchSwipeStart = null;
                 return;
               }
               const touch = event.touches[0]!;
-              touchSwipeStartRef.current = { x: touch.clientX, y: touch.clientY, moved: false, canceled: false };
-              suppressTouchClickRef.current = false;
+              gestureRef.current.touchSwipeStart = { x: touch.clientX, y: touch.clientY, moved: false, canceled: false };
+              gestureRef.current.suppressTouchClick = false;
             }}
             onTouchMove={(event: ReactTouchEvent<HTMLDivElement>) => {
-              const start = touchSwipeStartRef.current;
+              const start = gestureRef.current.touchSwipeStart;
               if (!start || event.touches.length !== 1) return;
               const touch = event.touches[0]!;
               const dx = touch.clientX - start.x;
               const dy = touch.clientY - start.y;
               if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
                 start.moved = true;
-                pressedInBlockRef.current = false;
+                gestureRef.current.pressedInBlock = false;
               }
               if (!props.onQuickCommentBlock || start.canceled) return;
               const result = evaluateSwipeCommentGesture(dx, dy);
@@ -990,21 +1011,21 @@ function FastRestingProseMessageRow({
               setSwipeState({ offsetPx: result.offsetPx, triggered: result.triggered });
             }}
             onTouchEnd={() => {
-              const start = touchSwipeStartRef.current;
+              const start = gestureRef.current.touchSwipeStart;
               const shouldTriggerComment = Boolean(swipeState?.triggered && props.onQuickCommentBlock);
-              touchSwipeStartRef.current = null;
+              gestureRef.current.touchSwipeStart = null;
               if (swipeState) setSwipeState(null);
               if (start?.moved || shouldTriggerComment) {
-                suppressTouchClickRef.current = true;
-                pressedInBlockRef.current = false;
+                gestureRef.current.suppressTouchClick = true;
+                gestureRef.current.pressedInBlock = false;
               }
               if (shouldTriggerComment) {
                 props.onQuickCommentBlock!(message);
               }
             }}
             onTouchCancel={() => {
-              touchSwipeStartRef.current = null;
-              pressedInBlockRef.current = false;
+              gestureRef.current.touchSwipeStart = null;
+              gestureRef.current.pressedInBlock = false;
               if (swipeState) setSwipeState(null);
             }}
             {...{ [MESSAGE_BODY_ATTRIBUTE]: messageId }}
@@ -1023,7 +1044,6 @@ function FastRestingProseMessageRow({
               </span>
             )}
             <div className="relative" data-testid="live-block-editor-shell">
-              <div className="relative">
                 <div
                   ref={rootRef}
                   role="textbox"
@@ -1035,23 +1055,23 @@ function FastRestingProseMessageRow({
                   className={FAST_RESTING_SURFACE_CLASS_NAME}
                   onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
                     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) {
-                      nonPrimaryPressRef.current = true;
-                      pressedInBlockRef.current = false;
+                      gestureRef.current.nonPrimaryPress = true;
+                      gestureRef.current.pressedInBlock = false;
                       return;
                     }
-                    suppressTouchClickRef.current = false;
-                    nonPrimaryPressRef.current = false;
-                    pressedInBlockRef.current = true;
+                    gestureRef.current.suppressTouchClick = false;
+                    gestureRef.current.nonPrimaryPress = false;
+                    gestureRef.current.pressedInBlock = true;
                     void preloadLiveBlockEditor();
                     armPointerDownEditIntent(
                       { targetKey: draftId, anchor: null, clientX: event.clientX, clientY: event.clientY },
                       event.currentTarget.ownerDocument,
                     );
                   }}
-                  onPointerUp={() => { nonPrimaryPressRef.current = false; }}
+                  onPointerUp={() => { gestureRef.current.nonPrimaryPress = false; }}
                   onPointerCancel={() => {
-                    nonPrimaryPressRef.current = false;
-                    pressedInBlockRef.current = false;
+                    gestureRef.current.nonPrimaryPress = false;
+                    gestureRef.current.pressedInBlock = false;
                   }}
                   onMouseDown={(event: ReactMouseEvent<HTMLDivElement>) => {
                     if (event.button === 0 && isCrossDocumentPointerIntent(draftId, event.currentTarget.ownerDocument)) {
@@ -1061,9 +1081,9 @@ function FastRestingProseMessageRow({
                   }}
                   onMouseUp={(event: ReactMouseEvent<HTMLDivElement>) => {
                     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
-                    const wasPressed = pressedInBlockRef.current;
-                    pressedInBlockRef.current = false;
-                    if (suppressTouchClickRef.current) return;
+                    const wasPressed = gestureRef.current.pressedInBlock;
+                    gestureRef.current.pressedInBlock = false;
+                    if (gestureRef.current.suppressTouchClick) return;
                     const root = rootRef.current;
                     if (!root || isCrossDocumentPointerIntent(draftId, root.ownerDocument)) return;
                     const sel = root.ownerDocument.defaultView?.getSelection?.();
@@ -1088,8 +1108,8 @@ function FastRestingProseMessageRow({
                   onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
                     const root = rootRef.current;
                     if (!root || event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
-                    if (suppressTouchClickRef.current) {
-                      suppressTouchClickRef.current = false;
+                    if (gestureRef.current.suppressTouchClick) {
+                      gestureRef.current.suppressTouchClick = false;
                       event.preventDefault();
                       event.stopPropagation();
                       clearPointerDownEditIntent(root.ownerDocument);
@@ -1123,14 +1143,14 @@ function FastRestingProseMessageRow({
                       delete rootRef.current.dataset.liveBlockFocusReturn;
                       return;
                     }
-                    if (nonPrimaryPressRef.current) {
-                      nonPrimaryPressRef.current = false;
+                    if (gestureRef.current.nonPrimaryPress) {
+                      gestureRef.current.nonPrimaryPress = false;
                       return;
                     }
-                    if (pressedInBlockRef.current) return;
+                    if (gestureRef.current.pressedInBlock) return;
                     promoteEdit({ kind: "end" });
                   }}
-                  onBlur={() => { nonPrimaryPressRef.current = false; }}
+                  onBlur={() => { gestureRef.current.nonPrimaryPress = false; }}
                   onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
                     if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
                       promoteEdit({ kind: "end" });
@@ -1139,23 +1159,32 @@ function FastRestingProseMessageRow({
                 >
                   <p>{displayBody}</p>
                 </div>
-              </div>
             </div>
           </div>
-        </div>
+          {message.ownedConnectorGroups?.length && props.renderConnectorGroup ? (
+            <FlowUnplacedEmbeddedCards
+              connectorGroups={message.ownedConnectorGroups}
+              renderConnectorGroup={props.renderConnectorGroup}
+            />
+          ) : null}
       </div>
     </div>
   );
 }
 
-export const MessageRow = memo(function MessageRow(props: FullMessageRowProps) {
-  const [promotedState, setPromotedState] = useState<{
-    readonly id: string;
-    readonly menuPoint: BlockContextMenuPoint | null;
-    readonly returnFocus: InitialContextMenuReturnFocus | null;
-  } | null>(null);
-  const blockStreamEntry = useBlockStreamEntry(props.message.messageId);
-  const cursorAssignment = use(RowCursorContext);
+type RowPromotedState = {
+  readonly id: string;
+  readonly menuPoint: BlockContextMenuPoint | null;
+  readonly returnFocus: InitialContextMenuReturnFocus | null;
+};
+
+function renderResolvedMessageRow(
+  props: FullMessageRowProps,
+  blockStreamEntry: ReturnType<typeof useBlockStreamEntry>,
+  cursorAssignment: BlockCursorAssignment | undefined,
+  promotedState: RowPromotedState | null,
+  setPromotedState: (next: RowPromotedState | null) => void,
+) {
   if (
     promotedState?.id !== props.message.id
     && canRenderFastRestingProseRow(props, blockStreamEntry, cursorAssignment)
@@ -1184,6 +1213,29 @@ export const MessageRow = memo(function MessageRow(props: FullMessageRowProps) {
       initialContextMenuReturnFocus={activePromotion?.returnFocus ?? null}
     />
   );
+}
+
+function SubscribedBlockStreamMessageRow({
+  props,
+  promotedState,
+  setPromotedState,
+}: {
+  readonly props: FullMessageRowProps;
+  readonly promotedState: RowPromotedState | null;
+  readonly setPromotedState: (next: RowPromotedState | null) => void;
+}) {
+  const blockStreamEntry = useBlockStreamEntry(props.message.messageId);
+  const cursorAssignment = props.hasBlockStream !== undefined ? props.cursorAssignment : use(RowCursorContext);
+  return renderResolvedMessageRow(props, blockStreamEntry, cursorAssignment, promotedState, setPromotedState);
+}
+
+export const MessageRow = memo(function MessageRow(props: FullMessageRowProps) {
+  "use no memo";
+  const [promotedState, setPromotedState] = useState<RowPromotedState | null>(null);
+  if (props.hasBlockStream === false) {
+    return renderResolvedMessageRow(props, undefined, props.cursorAssignment, promotedState, setPromotedState);
+  }
+  return <SubscribedBlockStreamMessageRow props={props} promotedState={promotedState} setPromotedState={setPromotedState} />;
 });
 
 function FullMessageRow({

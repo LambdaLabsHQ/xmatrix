@@ -116,7 +116,7 @@ import { checkLocalHarness } from "./space-agent-setup";
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
 import { mergeChannelOutlineEntries } from "./document-heading-outline-model";
 import { createPersonalSpaceForStart } from "./workspace-admin-views";
-import { clearBrowserHash } from "./workspace-shell-navigation";
+import { appRouteInfo, clearBrowserHash } from "./workspace-shell-navigation";
 import type {
   ChannelMessage,
   SerializedAgentInstance,
@@ -230,6 +230,7 @@ import {
   olderPageAdvancedCursor,
 } from "./older-history-prefetch";
 import { SentUploadFailed, settleSentUploads } from "./sent-upload";
+import { getPrecomputedTimelineBase } from "./timeline-precompute-cache";
 import {
   promoteLocationHashJump,
   promoteLocationHashSectionJump,
@@ -237,6 +238,42 @@ import {
   type TimelineJumpTarget,
 } from "./use-message-jump";
 
+
+const EMPTY_REFERENCED_CHANNELS: ChannelSnapshot[] = [];
+const EMPTY_TIMELINE_READ_COUNTS: Record<string, number> = {};
+
+function snapshotChannelReadCounts(
+  counts: WorkspaceShellState["channelReadCounts"],
+): Record<string, number> {
+  return counts.getSnapshot();
+}
+
+function resolveReferencedChannelsForMessages(
+  targetId: string | undefined,
+  messages: readonly ChannelMessage[],
+  allChannels: readonly ChannelSnapshot[],
+): ChannelSnapshot[] {
+  let linkOriginIds: Set<string> | null = null;
+  for (const message of messages) {
+    if (message.from.kind === "agent" && message.from.originChannelId && message.from.originChannelId !== targetId) {
+      (linkOriginIds ??= new Set()).add(message.from.originChannelId);
+    }
+    const relayed = crossChannelReplyRelay(message.metadata);
+    if (relayed && relayed.sourceChannelId !== targetId) {
+      (linkOriginIds ??= new Set()).add(relayed.sourceChannelId);
+    }
+  }
+  let matched: ChannelSnapshot[] | null = null;
+  for (const candidate of allChannels) {
+    if (
+      (targetId && candidate.metadata?.kind === "thread" && metadataString(candidate.metadata, "threadRootChannelId") === targetId)
+      || Boolean(linkOriginIds?.has(candidate.id))
+    ) {
+      (matched ??= []).push(candidate);
+    }
+  }
+  return matched ?? EMPTY_REFERENCED_CHANNELS;
+}
 
 export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const fetch = useXMatrixQueryFetch(s.authenticatedUserId);
@@ -568,35 +605,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       !senderDirectory.knows(selectedChannelId, id)).join("\n"), [agentSenderIds, selectedChannelId, senderDirectory]),
     s.realtimeChannels);
   const previousTimelineRef = useRef<readonly TimelineItem[]>([]);
-  const timelineReferencedChannelsRef = useRef<ChannelSnapshot[]>([]);
+  const previousTimelineChannelIdRef = useRef<string | undefined>(undefined);
+  const timelineReferencedChannelsRef = useRef<ChannelSnapshot[]>(EMPTY_REFERENCED_CHANNELS);
   // `buildTimeline` only consults other Channels for child threads of the open
   // Flow and cross-Channel link/reply origins named in its loaded messages.
   // Scoping that slice with reference preservation keeps 500ms background
   // catalog promotes across 1,000 Flows from rebuilding the open timeline.
-  const timelineLinkOriginIds = useMemo(() => {
-    let ids: Set<string> | null = null;
-    const openId = s.selectedChannel?.id;
-    for (const message of s.renderableHistory) {
-      if (message.from.kind === "agent" && message.from.originChannelId && message.from.originChannelId !== openId) {
-        (ids ??= new Set()).add(message.from.originChannelId);
-      }
-      const relayed = crossChannelReplyRelay(message.metadata);
-      if (relayed && relayed.sourceChannelId !== openId) {
-        (ids ??= new Set()).add(relayed.sourceChannelId);
-      }
-    }
-    return ids;
-  }, [s.renderableHistory, s.selectedChannel?.id]);
   const timelineReferencedChannels = useMemo(() => {
-    const openId = s.selectedChannel?.id;
-    const next: ChannelSnapshot[] = [];
-    for (const candidate of s.channels) {
-      if (
-        (openId && candidate.metadata?.kind === "thread" && metadataString(candidate.metadata, "threadRootChannelId") === openId)
-        || Boolean(timelineLinkOriginIds?.has(candidate.id))
-      ) {
-        next.push(candidate);
-      }
+    const next = resolveReferencedChannelsForMessages(s.selectedChannel?.id, s.renderableHistory, s.channels);
+    if (next.length === 0) {
+      timelineReferencedChannelsRef.current = EMPTY_REFERENCED_CHANNELS;
+      return EMPTY_REFERENCED_CHANNELS;
     }
     const prev = timelineReferencedChannelsRef.current;
     if (prev.length === next.length && prev.every((item, index) => item === next[index])) {
@@ -604,7 +623,68 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
     timelineReferencedChannelsRef.current = next;
     return next;
-  }, [s.channels, s.selectedChannel?.id, timelineLinkOriginIds]);
+  }, [s.channels, s.renderableHistory, s.selectedChannel?.id]);
+  const prewarmQueueRef = useRef<Map<string, readonly ChannelMessage[]>>(new Map());
+  const prewarmTimerRef = useRef(0);
+  const prewarmStateRef = useRef({
+    user: s.user,
+    readCounts: s.channelReadCounts,
+    spaceMembers: s.currentSpace?.members,
+  });
+  prewarmStateRef.current = {
+    user: s.user,
+    readCounts: s.channelReadCounts,
+    spaceMembers: s.currentSpace?.members,
+  };
+  useEffect(() => {
+    const prewarmHandlerRef = s.prewarmTimelineHandlerRef;
+    const prewarmQueue = prewarmQueueRef.current;
+    const drainOne = () => {
+      prewarmTimerRef.current = 0;
+      const first = prewarmQueueRef.current.entries().next();
+      if (first.done) return;
+      const [cid, msgs] = first.value;
+      prewarmQueueRef.current.delete(cid);
+      const catalogCh = s.channelsRef.current.find((ch) => ch.id === cid) ?? s.realtimeChannels.get(cid);
+      const liveCh = s.realtimeChannels.get(cid) ?? catalogCh;
+      if (catalogCh && !isThreadChannel(catalogCh) && msgs.length > 0 && s.selectedChannelIdRef.current !== cid) {
+        const tlChannel = senderDirectory.read(catalogCh, liveCh);
+        const rawRefs = resolveReferencedChannelsForMessages(cid, msgs, s.channelsRef.current);
+        const refs = rawRefs.length === 0 ? EMPTY_REFERENCED_CHANNELS : rawRefs;
+        const needsReads = msgs.some((m) => m.mentionReadStatuses?.length);
+        const built = buildTimeline(
+          msgs as ChannelMessage[],
+          tlChannel,
+          refs,
+          prewarmStateRef.current.user,
+          needsReads ? snapshotChannelReadCounts(prewarmStateRef.current.readCounts) : EMPTY_TIMELINE_READ_COUNTS,
+          undefined,
+          undefined,
+          undefined,
+          prewarmStateRef.current.spaceMembers,
+        );
+        getPrecomputedTimelineBase(built);
+      }
+      if (prewarmQueueRef.current.size > 0 && typeof window !== "undefined") {
+        prewarmTimerRef.current = window.setTimeout(drainOne, 0);
+      }
+    };
+    prewarmHandlerRef.current = (cid, msgs) => {
+      if (typeof window === "undefined" || msgs.length === 0) return;
+      prewarmQueue.set(cid, msgs);
+      if (!prewarmTimerRef.current) {
+        prewarmTimerRef.current = window.setTimeout(drainOne, 0);
+      }
+    };
+    return () => {
+      prewarmHandlerRef.current = null;
+      prewarmQueue.clear();
+      if (prewarmTimerRef.current && typeof window !== "undefined") {
+        window.clearTimeout(prewarmTimerRef.current);
+        prewarmTimerRef.current = 0;
+      }
+    };
+  }, [s.channelsRef, s.prewarmTimelineHandlerRef, s.realtimeChannels, s.selectedChannelIdRef, senderDirectory]);
   // Unpersisted `block_stream_v1` rows change only when a block opens, commits, or aborts,
   // never on body deltas, so each streaming frame redraws only its own row.
   const blockStreamNew = useBlockStreamNewBlocks(s.channelLive.blockStream);
@@ -626,18 +706,38 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       const writingIds = new Set(
         blockStreamNew.filter((row) => row.writing && provisionalRowIds.has(row.blockId)).map((row) => row.blockId),
       );
+      const built = buildTimeline(
+        provisional.length ? [...s.renderableHistory, ...provisional] : s.renderableHistory,
+        timelineChannel,
+        timelineReferencedChannels,
+        s.user,
+        timelineReadCounts,
+        renderableHistoryCache,
+        s.outboundClientIdsByMessageIdRef.current,
+        s.outboundPreviewByClientIdRef.current,
+        s.currentSpace?.members,
+      );
+      const openChannelId = s.selectedChannel?.id;
+      const hasLocalEdits = Boolean(openChannelId && s.historyBook.hasLocalChanges(openChannelId));
+      const hasChannelOutgoing = Boolean(
+        openChannelId && renderableOutgoingMessages.some((item) => item.channelId === openChannelId),
+      );
+      if (!hasLocalEdits && writingIds.size === 0 && !hasChannelOutgoing) {
+        if (previousTimelineChannelIdRef.current !== openChannelId) {
+          previousTimelineChannelIdRef.current = openChannelId;
+          previousTimelineRef.current = built;
+          return built;
+        }
+        if (previousTimelineRef.current === built) return built;
+        const sharedClean = previousTimelineRef.current.length === 0
+          ? built
+          : shareByKey(previousTimelineRef.current, built, (item) => item.id);
+        previousTimelineRef.current = sharedClean;
+        return sharedClean;
+      }
+      previousTimelineChannelIdRef.current = openChannelId;
       const shared = shareByKey(previousTimelineRef.current, appendOutgoingTimelineItems(
-        buildTimeline(
-          provisional.length ? [...s.renderableHistory, ...provisional] : s.renderableHistory,
-          timelineChannel,
-          timelineReferencedChannels,
-          s.user,
-          timelineReadCounts,
-          renderableHistoryCache,
-          s.outboundClientIdsByMessageIdRef.current,
-          s.outboundPreviewByClientIdRef.current,
-          s.currentSpace?.members,
-        ).map((item) => {
+        built.map((item) => {
           if (!item.messageId || !item.channelId) return item;
           const local = s.historyBook.localChange(item.channelId, item.messageId);
           if (local) {
@@ -652,7 +752,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           return writingIds.has(item.messageId) ? { ...item, writing: true as const } : item;
         }),
         renderableOutgoingMessages,
-        s.selectedChannel?.id,
+        openChannelId,
         s.user
       ), (item) => item.id);
       previousTimelineRef.current = shared;
@@ -1816,6 +1916,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   function selectSpace(spaceId: string) {
     /* Switching workspace lands on its channels, not a summary page, with
        none of them opened for the reader: they pick one from the list. */
+    s.fastChannelSwitchStore.cancel();
     setPendingExplicitSpaceId(spaceId);
     setWorkingSpaceId(spaceId);
     setView("messages");
@@ -1847,12 +1948,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       queryKey: xmatrixQueryKeys.domain({ userId }, "page-links", [space.id]),
       refetchType: "all",
     });
+    const nextPath = `${spaceAppPath(space.id, nextSpaces)}/pages`;
+    const nextRouteSpaceId = resolveSpaceRouteKey(nextSpaces, appRouteInfo(nextPath).spaceKey);
     s.setSelectedPageId(null);
-    setPendingExplicitSpaceId(space.id);
+    setPendingExplicitSpaceId(nextRouteSpaceId === space.id ? null : space.id);
     setWorkingSpaceId(space.id);
     setView("pages");
     setSelectedChannelId(null);
-    const nextPath = `${spaceAppPath(space.id, nextSpaces)}/pages`;
     pushBrowserPath(nextPath);
     setBrowserPath(nextPath);
     setBrowserHash("");
@@ -1889,7 +1991,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       documentAddress ?? (messageId ? { kind: "block", blockId: messageId } : undefined);
     const hasDocumentTarget = Boolean(resolvedAddress);
     const includeUrlHash = options?.includeUrlHash ?? true;
-    setComposingConversation(false);
+    if (s.composingConversation) {
+      setComposingConversation(false);
+    }
     // Row events are deduplicated when the navigation is requested. A
     // pending request resuming after catalog resolution is the original
     // press, even if the Hub answered within the double-click interval.
@@ -1899,28 +2003,30 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (changingChannel) {
       s.noteChannelSwitchIntent(channelId);
     }
-    sendHumanChannelFocus({
-      channelId,
-      socket: s.relaySocketRef.current,
-      connected: s.relayPushConnectedRef.current,
-      selectedChannelIdRef: s.selectedChannelIdRef,
-      historyChannelIdRef: s.historyChannelIdRef,
-      lastHumanFocusRequestRef: s.lastHumanFocusRequestRef,
-      channelLive: s.channelLive,
-      historyBook: s.historyBook,
-      getAuthoritativeHistoryHead: s.getAuthoritativeHistoryHead,
-    });
     const navigationSpaces = channelInState ? s.spaces : s.spacesRef.current;
 
     const nextHash = resolvedAddress && includeUrlHash ? formatChannelDocumentHash(resolvedAddress) : "";
     const nextPath = `${channelAppPath(channel, navigationSpaces)}${nextHash}`;
     const commitNavigation = () => {
+      sendHumanChannelFocus({
+        channelId,
+        socket: s.relaySocketRef.current,
+        connected: s.relayPushConnectedRef.current,
+        selectedChannelIdRef: s.selectedChannelIdRef,
+        historyChannelIdRef: s.historyChannelIdRef,
+        lastHumanFocusRequestRef: s.lastHumanFocusRequestRef,
+        channelLive: s.channelLive,
+        historyBook: s.historyBook,
+        getAuthoritativeHistoryHead: s.getAuthoritativeHistoryHead,
+      });
       const hasImmediateHistory = Boolean(
         s.mobileListFixture?.history[channelId] || s.historyBook.has(channelId)
       );
+      const nextRouteSpaceId = resolveSpaceRouteKey(navigationSpaces, appRouteInfo(nextPath).spaceKey);
       setView("messages");
+      setComposingConversation(false);
       setMobileChannelDetailsOpen(false);
-      setPendingExplicitSpaceId(channel.spaceId);
+      setPendingExplicitSpaceId(nextRouteSpaceId === channel.spaceId ? null : channel.spaceId);
       setWorkingSpaceId(channel.spaceId);
       setHistoryError(null);
       setLoadingHistory(!hasImmediateHistory);
@@ -1986,8 +2092,95 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       }
     };
     if (changingChannel) {
+      const existingTargetDraft = !hasDocumentTarget && !s.isMobileViewportRef.current
+        ? composerDraftAtom.read(channelKey(channelId))
+        : null;
+      const hasExistingTargetDraft = Boolean(
+        existingTargetDraft
+        && (
+          existingTargetDraft.text.length > 0
+          || existingTargetDraft.attachments.length > 0
+          || existingTargetDraft.replyTarget !== null
+          || existingTargetDraft.discussionQuote !== null
+        ),
+      );
+      const nextRouteSpaceIdForSwitch = resolveSpaceRouteKey(navigationSpaces, appRouteInfo(nextPath).spaceKey);
+      const isCleanPreviewBlockTarget = !hasDocumentTarget || (!includeUrlHash && resolvedAddress?.kind === "block");
+      const canStageFastFrame0Switch = Boolean(
+        channelInState
+        && !s.isMobileViewportRef.current
+        && !s.mobileListFixture
+        && !isExtensionCompanion()
+        && s.viewRef.current === "messages"
+        && !s.composingConversation
+        && s.selectedPageId === null
+        && channel.spaceId === s.currentSpaceId
+        && nextRouteSpaceIdForSwitch === channel.spaceId
+        && isCleanPreviewBlockTarget
+        && !nextHash
+        && !hasExistingTargetDraft
+        && !isThreadChannel(channel)
+        && !(s.selectedChannel && isThreadChannel(s.selectedChannel))
+        && !s.historyBook.hasLocalChanges(channelId),
+      );
+      if (canStageFastFrame0Switch) {
+        const pendingPreviewTarget = !includeUrlHash && resolvedAddress?.kind === "block"
+          ? {
+              messageId: resolvedAddress.blockId,
+              ...(sequence !== undefined ? { sequence } : {}),
+              source: "preview" as const,
+            }
+          : null;
+        const prepared = s.prepareFastChannelSwitch(channelId, channelInState!, pendingPreviewTarget);
+        const tailMsgId = prepared?.heldWindow.messages[prepared.heldWindow.messages.length - 1]?.messageId;
+        const targetMatchesTail = !hasDocumentTarget || (resolvedAddress?.kind === "block" && resolvedAddress.blockId === tailMsgId);
+        if (prepared && targetMatchesTail) {
+          if (prewarmTimerRef.current && typeof window !== "undefined") {
+            window.clearTimeout(prewarmTimerRef.current);
+            prewarmTimerRef.current = 0;
+          }
+          s.selectedChannelIdRef.current = channelId;
+          const liveCh = s.realtimeChannels.get(channelId) ?? channelInState!;
+          const timelineChannel = senderDirectory.read(channelInState!, liveCh);
+          const rawReferencedChannels = resolveReferencedChannelsForMessages(
+            channelId,
+            prepared.heldWindow.messages,
+            s.channelsRef.current,
+          );
+          const referencedChannels = rawReferencedChannels.length === 0 ? EMPTY_REFERENCED_CHANNELS : rawReferencedChannels;
+          const needsReads = prepared.heldWindow.messages.some((m) => m.mentionReadStatuses?.length);
+          const previewTimeline = buildTimeline(
+            prepared.heldWindow.messages,
+            timelineChannel,
+            referencedChannels,
+            s.user,
+            needsReads ? snapshotChannelReadCounts(s.channelReadCounts) : EMPTY_TIMELINE_READ_COUNTS,
+            undefined,
+            undefined,
+            undefined,
+            s.currentSpace?.members,
+          );
+          s.fastChannelSwitchStore.stage(
+            {
+              channel: channelInState!,
+              timeline: previewTimeline,
+              hasOlderMessages: prepared.heldWindow.hasOlderMessages,
+              openingFrameVersion: prepared.openingFrameVersion,
+              openingJumpTarget: prepared.openingJumpTarget ?? undefined,
+            },
+            commitNavigation,
+          );
+          return;
+        }
+      }
+      s.fastChannelSwitchStore.cancel();
       runMobileScreenTransition("forward", commitNavigation);
     } else {
+      if (s.fastChannelSwitchStore.getSnapshot()?.channel.id === channelId) {
+        s.fastChannelSwitchStore.flush();
+        return;
+      }
+      s.fastChannelSwitchStore.cancel();
       commitNavigation();
     }
   }

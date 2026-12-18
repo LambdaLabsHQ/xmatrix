@@ -528,7 +528,111 @@ export function appendOutgoingTimelineItems(
   return next;
 }
 
-const EMPTY_TIMELINE_CHANNELS: ChannelSnapshot[] = [];
+const timelineChannelsIndexCache = new WeakMap<
+  ChannelSnapshot[],
+  {
+    readonly channelsById: Map<string, ChannelSnapshot>;
+    readonly threadsByRoot: Map<string, ChannelSnapshot>;
+  }
+>();
+
+function getTimelineChannelsIndex(channels: ChannelSnapshot[]) {
+  if (channels.length === 0) {
+    return { channelsById: new Map<string, ChannelSnapshot>(), threadsByRoot: new Map<string, ChannelSnapshot>() };
+  }
+  const cached = timelineChannelsIndexCache.get(channels);
+  if (cached) return cached;
+  const channelsById = new Map(channels.map((c) => [c.id, c]));
+  const threadsByRoot = new Map<string, ChannelSnapshot>();
+  for (const candidate of channels) {
+    if (candidate.metadata?.kind !== "thread") continue;
+    const parent = metadataString(candidate.metadata, "threadRootChannelId");
+    const root = metadataString(candidate.metadata, "threadRootMessageId");
+    if (parent && root) {
+      const key = JSON.stringify([parent, root]);
+      if (!threadsByRoot.has(key)) threadsByRoot.set(key, candidate);
+    }
+  }
+  const next = { channelsById, threadsByRoot };
+  timelineChannelsIndexCache.set(channels, next);
+  return next;
+}
+
+interface CachedBuiltChannelTimeline {
+  readonly history: readonly ChannelMessage[];
+  readonly channel: LiveChannel;
+  readonly channelsIndex: ReturnType<typeof getTimelineChannelsIndex>;
+  readonly channelsEmpty: boolean;
+  readonly userId: string | undefined;
+  readonly userEmail: string | undefined;
+  readonly userName: string | undefined;
+  readonly readCount: number | undefined;
+  readonly spaceMembers: SerializedSpace["members"];
+  readonly items: TimelineItem[];
+}
+
+const builtTimelineCacheByTailMessage = new WeakMap<ChannelMessage, CachedBuiltChannelTimeline>();
+const builtTimelineCacheByUser = new WeakMap<object, Map<string, CachedBuiltChannelTimeline>>();
+
+function sameHistoryMessages(a: readonly ChannelMessage[], b: readonly ChannelMessage[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const m = a[i]!;
+    const o = b[i]!;
+    if (m === o) continue;
+    if (
+      m.messageId !== o.messageId
+      || m.sequence !== o.sequence
+      || m.entityVersion !== o.entityVersion
+      || m.editedAt !== o.editedAt
+      || m.recalledAt !== o.recalledAt
+      || m.sentAt !== o.sentAt
+      || m.body !== o.body
+      || m.afterMessageId !== o.afterMessageId
+      || m.parentMessageId !== o.parentMessageId
+      || (m.reactions?.length ?? 0) !== (o.reactions?.length ?? 0)
+      || m.thread?.replyCount !== o.thread?.replyCount
+      || m.thread?.updatedAt !== o.thread?.updatedAt
+      || (m.attachments?.length ?? 0) !== (o.attachments?.length ?? 0)
+      || (m.mentionReadStatuses?.length ?? 0) !== (o.mentionReadStatuses?.length ?? 0)
+      || m.questionnaireState !== o.questionnaireState
+      || m.commandResult !== o.commandResult
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesCachedBuiltTimeline(
+  cached: CachedBuiltChannelTimeline | undefined,
+  history: readonly ChannelMessage[],
+  channel: LiveChannel,
+  channels: readonly ChannelSnapshot[],
+  channelsIndex: ReturnType<typeof getTimelineChannelsIndex>,
+  currentUser: { id: string; email: string; name?: string } | null | undefined,
+  readCount: number | undefined,
+  spaceMembers: SerializedSpace["members"],
+): cached is CachedBuiltChannelTimeline {
+  if (!cached) return false;
+  const sameChannel =
+    cached.channel === channel
+    || (
+      cached.channel.id === channel.id
+      && cached.channel.presence === channel.presence
+    );
+  if (!sameChannel) return false;
+  if (!(cached.channelsIndex === channelsIndex || (cached.channelsEmpty && channels.length === 0))) return false;
+  if (cached.userId !== currentUser?.id || cached.userEmail !== currentUser?.email || cached.userName !== currentUser?.name) {
+    return false;
+  }
+  if (cached.readCount !== readCount) return false;
+  if (!(cached.spaceMembers === spaceMembers || (cached.spaceMembers.length === 0 && spaceMembers.length === 0))) {
+    return false;
+  }
+  return sameHistoryMessages(cached.history, history);
+}
 
 export function buildTimeline(
   history: ChannelMessage[],
@@ -541,17 +645,26 @@ export function buildTimeline(
   outboundPreviewByClientId?: Map<string, { sentAt: string; attachments: ChannelAttachment[] }>,
   spaceMembers: SerializedSpace["members"] = [],
 ): TimelineItem[] {
-  const channelsById = channels.length > 0
-    ? new Map(channels.map(channel => [channel.id, channel]))
-    : EMPTY_TIMELINE_CHANNELS;
-  const threadsByRoot = new Map<string, ChannelSnapshot>();
-  for (const candidate of channels) {
-    if (candidate.metadata?.kind !== "thread") continue;
-    const parent = metadataString(candidate.metadata, "threadRootChannelId");
-    const root = metadataString(candidate.metadata, "threadRootMessageId");
-    if (parent && root) {
-      const key = JSON.stringify([parent, root]);
-      if (!threadsByRoot.has(key)) threadsByRoot.set(key, candidate);
+  const channelsIndex = getTimelineChannelsIndex(channels);
+  const { channelsById, threadsByRoot } = channelsIndex;
+  const tailMessage = history.length > 0 ? history[history.length - 1] : undefined;
+  const canUseChannelCache = Boolean(
+    channel
+    && tailMessage
+    && threadsByRoot.size === 0
+    && (!outboundClientIdsByMessageId || outboundClientIdsByMessageId.size === 0)
+    && (!outboundPreviewByClientId || outboundPreviewByClientId.size === 0),
+  );
+  if (canUseChannelCache && channel && tailMessage) {
+    const readCount = channelReadCounts[channel.id];
+    const byTail = builtTimelineCacheByTailMessage.get(tailMessage);
+    if (matchesCachedBuiltTimeline(byTail, history, channel, channels, channelsIndex, currentUser, readCount, spaceMembers)) {
+      return byTail.items;
+    }
+    const byUser = currentUser ? builtTimelineCacheByUser.get(currentUser)?.get(channel.id) : undefined;
+    if (matchesCachedBuiltTimeline(byUser, history, channel, channels, channelsIndex, currentUser, readCount, spaceMembers)) {
+      builtTimelineCacheByTailMessage.set(tailMessage, byUser);
+      return byUser.items;
     }
   }
   const currentUserEmail = currentUser?.email.trim().toLowerCase();
@@ -819,7 +932,34 @@ export function buildTimeline(
     };
   });
 
-  return messageItems.sort(compareHistoryOrder);
+  const sortedItems = messageItems.sort(compareHistoryOrder);
+  if (canUseChannelCache && channel && tailMessage) {
+    const cacheEntry: CachedBuiltChannelTimeline = {
+      history,
+      channel,
+      channelsIndex,
+      channelsEmpty: channels.length === 0,
+      userId: currentUser?.id,
+      userEmail: currentUser?.email,
+      userName: currentUser?.name,
+      readCount: channelReadCounts[channel.id],
+      spaceMembers,
+      items: sortedItems,
+    };
+    builtTimelineCacheByTailMessage.set(tailMessage, cacheEntry);
+    if (currentUser) {
+      let byChannel = builtTimelineCacheByUser.get(currentUser);
+      if (!byChannel) {
+        byChannel = new Map();
+        builtTimelineCacheByUser.set(currentUser, byChannel);
+      } else if (byChannel.size >= 32 && !byChannel.has(channel.id)) {
+        const oldest = byChannel.keys().next().value;
+        if (oldest !== undefined) byChannel.delete(oldest);
+      }
+      byChannel.set(channel.id, cacheEntry);
+    }
+  }
+  return sortedItems;
 }
 
 export function effectiveMentionReadStatuses(

@@ -1224,6 +1224,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!shouldDeferEmptyInsert) return;
     const focusRef = props.focusComposerRef;
     const seedRef = props.seedEarlyInputRef;
+    const uploadRef = props.uploadHandleRef;
     const deferredFocus = () => {
       flushSync(() => setPromoted({ draftId: props.draftId }));
     };
@@ -1231,36 +1232,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       pendingEarlySeedRef.current = { text, focus, appendAtEnd };
       flushSync(() => setPromoted({ draftId: props.draftId }));
     };
-    if (focusRef) {
-      focusRef.current = deferredFocus;
-    }
-    if (seedRef) {
-      seedRef.current = deferredSeed;
-    }
+    const deferredUploadHandle: LiveBlockUploadHandle = {
+      uploadFiles: (files, at) => {
+        flushSync(() => setPromoted({ draftId: props.draftId }));
+        props.uploadHandleRef?.current?.uploadFiles(files, at);
+      },
+      openPicker: () => {
+        flushSync(() => setPromoted({ draftId: props.draftId }));
+        props.uploadHandleRef?.current?.openPicker();
+      },
+    };
+    if (focusRef) focusRef.current = deferredFocus;
+    if (seedRef) seedRef.current = deferredSeed;
+    if (uploadRef) uploadRef.current = deferredUploadHandle;
     return () => {
       if (focusRef && focusRef.current === deferredFocus) focusRef.current = null;
       if (seedRef && seedRef.current === deferredSeed) seedRef.current = null;
+      if (uploadRef && uploadRef.current === deferredUploadHandle) uploadRef.current = null;
     };
-  }, [props.draftId, props.focusComposerRef, props.seedEarlyInputRef, shouldDeferEmptyInsert]);
-  useEffect(() => {
-    if (!shouldDeferEmptyInsert || typeof window === "undefined") return;
-    let cancelled = false;
-    const ch = new MessageChannel();
-    ch.port1.onmessage = () => {
-      ch.port1.close();
-      ch.port2.close();
-      if (!cancelled) setHydratedInsertDraftId(props.draftId);
-    };
-    const raf = window.requestAnimationFrame(() => {
-      if (!cancelled) ch.port2.postMessage(null);
-    });
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(raf);
-      ch.port1.close();
-      ch.port2.close();
-    };
-  }, [props.draftId, shouldDeferEmptyInsert]);
+  }, [props.draftId, props.focusComposerRef, props.seedEarlyInputRef, props.uploadHandleRef, shouldDeferEmptyInsert]);
   if (shouldRenderResting && props.onTaskEdit) {
     return (
       <RestingLiveBlockSurface
@@ -1296,6 +1286,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               aria-label={props.ariaLabel}
               aria-multiline="true"
               className={cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME)}
+              onPointerEnter={() => setHydratedInsertDraftId(props.draftId)}
               onPointerDown={() => flushSync(() => setPromoted({ draftId: props.draftId }))}
               onFocus={() => flushSync(() => setPromoted({ draftId: props.draftId }))}
             >

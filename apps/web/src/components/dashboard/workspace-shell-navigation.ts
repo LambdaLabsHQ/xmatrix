@@ -12,6 +12,7 @@ export function mobileBackState(view: AppView, input: {
     showBack: conversationOpen || pageOpen || composingOpen };
 }
 
+import { isAppShellPath } from "@/lib/app-shell-route";
 import {
   decodePathSegment,
 } from "./workspace-shell-path";
@@ -152,7 +153,7 @@ export function usePendingChannelNavigation(
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    setPendingChannelNavigationId(null);
+    setPendingChannelNavigationId((prev) => (prev === null ? prev : null));
   }, []);
 
   const requestChannelNavigation = useCallback((
@@ -459,6 +460,36 @@ function entryState(state: Record<string, unknown> | null): Record<string, unkno
  * stacking another. Elsewhere it is an ordinary browser step tracked in the
  * workspace viewing stack.
  */
+const nativeHistoryPushState =
+  typeof History !== "undefined" ? History.prototype.pushState : undefined;
+const nativeHistoryReplaceState =
+  typeof History !== "undefined" ? History.prototype.replaceState : undefined;
+
+function pathnameOnly(path: string): string {
+  const q = path.indexOf("?");
+  const h = path.indexOf("#");
+  const end = q >= 0 && h >= 0 ? Math.min(q, h) : q >= 0 ? q : h >= 0 ? h : path.length;
+  return path.slice(0, end) || "/";
+}
+
+function writeHistoryEntry(mode: "push" | "replace", data: unknown, path: string): void {
+  const stayInAppShell =
+    isAppShellPath(window.location.pathname) && isAppShellPath(pathnameOnly(path));
+  if (mode === "push") {
+    if (stayInAppShell && nativeHistoryPushState) {
+      nativeHistoryPushState.call(window.history, data, "", path);
+      return;
+    }
+    window.history.pushState(data, "", path);
+    return;
+  }
+  if (stayInAppShell && nativeHistoryReplaceState) {
+    nativeHistoryReplaceState.call(window.history, data, "", path);
+    return;
+  }
+  window.history.replaceState(data, "", path);
+}
+
 export function pushBrowserPath(path: string, state?: Record<string, unknown>) {
   if (currentLoginReturnPath() === path) return;
   if (!path.includes("#") && currentBrowserLocation() === path) return;
@@ -466,14 +497,14 @@ export function pushBrowserPath(path: string, state?: Record<string, unknown>) {
   const navId = isPhone ? recordNavHistoryReplace(path) : recordNavHistoryPush(path);
   const baseData = state ? { ...window.history.state, ...state } : null;
   const data = withNavEntryId(baseData, navId);
-  if (isPhone) window.history.replaceState(entryState(data), "", path);
-  else window.history.pushState(data, "", path);
+  if (isPhone) writeHistoryEntry("replace", entryState(data), path);
+  else writeHistoryEntry("push", data, path);
 }
 
 export function replaceBrowserPath(path: string, options?: { readonly preserveMeta?: boolean }) {
   if (currentLoginReturnPath() === path) return;
   const navId = recordNavHistoryReplace(path, options);
-  window.history.replaceState(entryState(withNavEntryId(null, navId)), "", path);
+  writeHistoryEntry("replace", entryState(withNavEntryId(null, navId)), path);
 }
 
 

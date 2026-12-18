@@ -140,3 +140,60 @@ test("CEGAR #188: asymmetric WS focus vs preload openBundle race eliminates 3s+ 
   );
   assert.ok(preservedPreload.upperUs < droppedPreload.upperUs / 4);
 });
+
+test("CEGAR #204: 3x pre-paint React commit amplification + unpooled portal listeners + sync EditorView.destroy + 60Hz VSync quantization fails 30/50 ms switch budget, while sub-8.33ms pre-paint path verifies", () => {
+  const counterexample204 = verifyChannelLoadPlanBudget("switch_hit", "switchP95", {
+    workload: { openingRows: 25 },
+    stageOverrides: {
+      client_shell_isolated_commit: { baseUpperUs: 4_500, queueWaitUs: 2_000, perItemUs: 450 },
+    },
+    frame0CommitOverride: {
+      commitPasses: 3,
+      unpooledPortalRowUs: 140,
+      syncEditorTeardownUs: 4_000,
+    },
+  });
+  assert.equal(counterexample204.verdict, "unverified_gap");
+  assert.ok(
+    counterexample204.upperUs > 65_000,
+    `expected 3x pre-paint commit amplification to exceed 65 ms (matching 65.7 ms benchmark), got ${counterexample204.upperUs} us`,
+  );
+
+  // 60Hz VSync counterexample: even with 1 commit pass, uncached 25.6 ms pre-paint work misses VSync #1 (8.33 ms)
+  // and VSync #2 (25.0 ms), forcing P50 >= 41.9 ms (> 30 ms) and P95 > 50 ms!
+  const uncachedPrePaintP50 = verifyChannelLoadPlanBudget("switch_hit", "switchP50", {
+    workload: { openingRows: 28 },
+    stageOverrides: {
+      client_shell_isolated_commit: { minFixedUs: 25_200, baseUpperUs: 25_600, queueWaitUs: 0, perItemUs: 0 },
+    },
+  });
+  assert.equal(uncachedPrePaintP50.verdict, "infeasible");
+  assert.ok(uncachedPrePaintP50.lowerUs > 40_000);
+
+  const doubleCommitOnly = verifyChannelLoadPlanBudget("switch_hit", "switchP50", {
+    workload: { openingRows: 18 },
+    frame0CommitOverride: { commitPasses: 2 },
+  });
+  assert.equal(doubleCommitOnly.verdict, "unverified_gap");
+  assert.ok(doubleCommitOnly.upperUs > 30_000);
+
+  const doubleCommitWithPreempt = verifyChannelLoadPlanBudget("switch_hit", "switchP95", {
+    workload: { openingRows: 25 },
+    frame0CommitOverride: {
+      commitPasses: 2,
+      syncEditorTeardownUs: 3_760,
+      deferredPreemptUs: 12_100,
+    },
+  });
+  assert.equal(doubleCommitWithPreempt.verdict, "unverified_gap");
+  assert.ok(
+    doubleCommitWithPreempt.upperUs > 56_000,
+    `expected passive catalog-resolve re-render + useDeferredValue MessageChannel preemption to exceed 56 ms (matching 56.2/61.6 ms counterexample), got ${doubleCommitWithPreempt.upperUs} us`,
+  );
+
+  const singleCommitPooled = verifyChannelLoadPlanBudget("switch_hit", "switchP50", {
+    workload: { openingRows: 18 },
+  });
+  assert.equal(singleCommitPooled.verdict, "verified");
+  assert.ok(singleCommitPooled.upperUs <= 30_000);
+});

@@ -6,6 +6,7 @@ type Preload<T> = {
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
   promise: Promise<T | undefined>;
+  settled?: { readonly value: T | undefined };
 };
 
 function cancel(entry?: Preload<unknown>): void {
@@ -29,7 +30,7 @@ export class ChannelHistoryPreload<T extends {
     if (this.opening?.key === key && this.opening.expiresAt > now) return;
     cancel(this.pending);
     const controller = new AbortController();
-    this.pending = {
+    const entry: Preload<T> = {
       key, controller, expiresAt: now + 15_000,
       timer: setTimeout(() => {
         if (this.pending?.controller === controller) this.pending = undefined;
@@ -38,8 +39,19 @@ export class ChannelHistoryPreload<T extends {
       }, 15_000),
       // A speculative failure must not become an unhandled rejection or poison
       // the normal authorized read's retry path.
-      promise: read(controller.signal).catch(() => undefined),
+      promise: Promise.resolve(undefined),
     };
+    entry.promise = read(controller.signal).then(
+      (value) => {
+        if (!controller.signal.aborted) entry.settled = { value };
+        return value;
+      },
+      () => {
+        entry.settled = { value: undefined };
+        return undefined;
+      },
+    );
+    this.pending = entry;
   }
 
   has(key: string, now = Date.now()): boolean {
@@ -47,6 +59,18 @@ export class ChannelHistoryPreload<T extends {
       (this.pending?.key === key && this.pending.expiresAt > now)
       || (this.opening?.key === key && this.opening.expiresAt > now)
     );
+  }
+
+  takeResolved(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): T | undefined {
+    const entry =
+      (this.opening?.key === key && this.opening.expiresAt > now ? this.opening : undefined)
+      ?? (this.pending?.key === key && this.pending.expiresAt > now ? this.pending : undefined);
+    if (!entry || !entry.settled || entry.controller.signal.aborted) return undefined;
+    if (this.pending === entry) this.pending = undefined;
+    if (this.opening === entry) this.opening = undefined;
+    clearTimeout(entry.timer);
+    const page = entry.settled.value;
+    return page && !isCachedHistoryStaleForChannel(page, catalog()) ? page : undefined;
   }
 
   async take(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): Promise<T | undefined> {

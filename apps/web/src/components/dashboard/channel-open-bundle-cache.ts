@@ -86,13 +86,26 @@ const BUNDLE_SIDECAR_TTL_MS = 60_000;
  * Whether an older-history Channel's cached slice still lacks enough visible
  * blocks after connector/receipt folding and can gain more from `/open`.
  */
+const openingRowsCache = new WeakMap<
+  readonly ChannelMessage[],
+  { readonly len: number; readonly firstId: string | undefined; readonly lastId: string | undefined; readonly result: boolean }
+>();
+
 export function needsMoreOpeningRows(messages: readonly ChannelMessage[]): boolean {
   if (messages.length < WARMUP_TAIL_HISTORY_LIMIT) return true;
   if (messages.length >= MAX_FOLD_EXPANDED_HISTORY_LIMIT) return false;
-  return selectFoldAwareHistoryWindow(messages, {
+  const firstId = messages[0]?.messageId;
+  const lastId = messages[messages.length - 1]?.messageId;
+  const cached = openingRowsCache.get(messages);
+  if (cached && cached.len === messages.length && cached.firstId === firstId && cached.lastId === lastId) {
+    return cached.result;
+  }
+  const result = selectFoldAwareHistoryWindow(messages, {
     targetVisibleBlocks: WARMUP_TAIL_HISTORY_LIMIT,
     minRawRows: messages.length,
   }).visibleBlocks < WARMUP_TAIL_HISTORY_LIMIT;
+  openingRowsCache.set(messages, { len: messages.length, firstId, lastId, result });
+  return result;
 }
 
 interface CachedBundledLaunches {
@@ -540,6 +553,16 @@ export function seedBundledPageEdits(
 }
 
 /** Returns a fresh bundled `AgentInvocationQueryPage` when 100% of `sourceMessageIds` were already fetched on open/region load. */
+export function hasBundledAgentLaunches(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  channelId: string | undefined,
+): boolean {
+  if (!userId || !channelId) return false;
+  const cached = queryClient.getQueryData<CachedBundledLaunches>(bundledLaunchesKey(userId, channelId));
+  return Boolean(cached && Date.now() - cached.receivedAt <= BUNDLE_SIDECAR_TTL_MS && cached.sourceMessageIds.length > 0);
+}
+
 export function readBundledAgentLaunches(
   queryClient: QueryClient,
   userId: string | null | undefined,
