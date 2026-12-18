@@ -69,6 +69,9 @@ test("sidebar click to visible message stays within the warm, partial and cold b
       samples[kind].push(await switchTime(page, id));
     }
     const origin = new URL(page.url()).origin;
+    // The fixture log survives navigation in sessionStorage. Its previous two
+    // requests must not satisfy the next round's warmup check.
+    await page.evaluate(() => sessionStorage.clear());
     await page.goto("about:blank");
     await storage.send("Storage.clearDataForOrigin", { origin, storageTypes: "indexeddb,local_storage" });
   }
