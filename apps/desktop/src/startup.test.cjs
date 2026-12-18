@@ -15,23 +15,22 @@ const javascript = ts.transpileModule(`${bridge.getText(parsed)}\n${startup.getT
 }).outputText;
 
 function harness() {
-  let resolveProfile;
-  let rejectProfile;
-  const profile = new Promise((resolve, reject) => { resolveProfile = resolve; rejectProfile = reject; });
+  let resolveCliContext;
+  let rejectCliContext;
+  const cliContext = new Promise((resolve, reject) => { resolveCliContext = resolve; rejectCliContext = reject; });
   const calls = [];
   let completion;
   const context = vm.createContext({
-    desktopProfileReady: Promise.resolve(),
+    desktopCliContextReady: Promise.resolve(),
     appIsQuitting: false,
     // A synchronous whenReady() double, so the test holds startup's own promise.
     // oxlint-disable-next-line unicorn/no-thenable
     app: { whenReady: () => ({ then: callback => { completion = callback(); } }), on() {} },
     applyDesktopNativeTheme() {},
     installDesktopPermissionHandlers() {},
-    loadDesktopProfileSelection: () => { calls.push("profile-start"); return profile; },
+    refreshCliContext: () => { calls.push("cli-context-start"); return cliContext; },
     registerIpcHandlers: () => calls.push("bridge-registered"),
     createWindow: () => calls.push("window-load"),
-    startProfileRegistryWatcher: () => calls.push("watcher"),
     buildMenu() {},
     startDaemonBestEffort: async () => calls.push("daemon"),
     configureAutoUpdates: async () => null,
@@ -40,20 +39,20 @@ function harness() {
     isTrustedSender: event => event.trusted,
   });
   vm.runInContext(javascript, context);
-  return { context, calls, completion, resolveProfile, rejectProfile };
+  return { context, calls, completion, resolveCliContext, rejectCliContext };
 }
 
-test("window navigation overlaps profile loading; services and bridge wait for the profile", async () => {
+test("window navigation overlaps CLI context loading; services and bridge wait for it", async () => {
   const h = harness();
-  assert.deepEqual(h.calls, ["profile-start", "bridge-registered", "window-load"]);
+  assert.deepEqual(h.calls, ["cli-context-start", "bridge-registered", "window-load"]);
   let invoked = false;
   const request = h.context.secureIpc((_event, value) => { invoked = true; return value; })({ trusted: true }, 42);
   await Promise.resolve();
   assert.equal(invoked, false);
-  h.resolveProfile();
+  h.resolveCliContext();
   await h.completion;
   assert.equal(await request, 42);
-  assert.deepEqual(h.calls.slice(3), ["watcher", "daemon"]);
+  assert.deepEqual(h.calls.slice(3), ["daemon"]);
 });
 
 test("bridge rejects untrusted callers before waiting and rechecks after navigation", async () => {
@@ -64,27 +63,27 @@ test("bridge rejects untrusted callers before waiting and rechecks after navigat
   const event = { trusted: true };
   const pending = handler(event);
   event.trusted = false;
-  h.resolveProfile();
+  h.resolveCliContext();
   await assert.rejects(pending, /Untrusted/);
   await h.completion;
   assert.equal(calls, 0);
 });
 
-test("failed profile initialization never admits bridge work or starts services", async () => {
+test("failed CLI context initialization never admits bridge work or starts services", async () => {
   const h = harness();
   const request = h.context.secureIpc(() => assert.fail("must not run"))({ trusted: true });
-  const checks = [assert.rejects(request, /profile failure/), assert.rejects(h.completion, /profile failure/)];
-  h.rejectProfile(new Error("profile failure"));
+  const checks = [assert.rejects(request, /cli context failure/), assert.rejects(h.completion, /cli context failure/)];
+  h.rejectCliContext(new Error("cli context failure"));
   await Promise.all(checks);
   assert.equal(h.calls.includes("daemon"), false);
 });
 
-test("quitting while the profile loads does not start background services", async () => {
+test("quitting while the CLI context loads does not start background services", async () => {
   const h = harness();
   h.context.appIsQuitting = true;
-  h.resolveProfile();
+  h.resolveCliContext();
   await h.completion;
-  assert.deepEqual(h.calls, ["profile-start", "bridge-registered", "window-load"]);
+  assert.deepEqual(h.calls, ["cli-context-start", "bridge-registered", "window-load"]);
 });
 
 test("cold launch defers electron-updater loading via AOT CJS module and exposes synchronous version in preload", () => {

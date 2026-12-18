@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Remove unused local connection profile selection from Desktop
+
+Removed the unused `desktop:get-local-profile`, `desktop:set-local-profile`, `desktop:default-profile-changed`, and `desktop:local-profile-selection-changed` IPC surface, `local-profile-selection.json` persistence, `profiles.json` watcher, and `--profile` argument forwarding from `apps/desktop`. The Desktop app now loads the single installation CLI context directly on startup.
+
+Verify with `pnpm --filter @xmatrix/desktop test` and `pnpm --filter @xmatrix/desktop build`.
+Ship Desktop. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Avoid overwriting a busy account's CLI session and surface exact account-switch state
 
 Switching accounts in the desktop app no longer silently overwrites an active owner's on-disk CLI session (`sessions/*.json`) when the running daemon still holds Agent grants, nor hides the cross-owner refusal behind `{ ok: true }`. The daemon auth broker now exposes a capability-authenticated `POST /auth/session/owner` check, logs cross-owner reload refusals with the active run count, and returns `busy_profile_owner_changed` (with `activeRuns`) alongside `idle_profile_owner_changed`. `xmatrix session import` reports `owner-busy` (without overwriting disk credentials unless `forceReplaceOwner: true` is passed after user confirmation) and `restarting` when `DaemonHost` restarts an idle profile. Desktop forwards the outcome to Web (`sessionHandoff`), and the setup card shows either an automatic switching state or a single explicit `Switch and restart` confirmation naming the active task count instead of the three ambiguous reconnect buttons.
