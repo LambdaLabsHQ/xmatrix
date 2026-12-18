@@ -689,3 +689,201 @@ test("a rich choice NornRequestCard renders as a calm warm paper slip with hairl
     }
   }
 });
+
+test("block-attached cursors on a NornRequestCard and ConnectorCallsFoldRow never overlap adjacent rows", async ({ page }) => {
+  const agent = {
+    kind: "agent",
+    identityId: "agent:antigravity",
+    agentInstanceId: "inst-antigravity-20",
+    userId: "",
+    email: "",
+    label: "antigravity:20",
+    name: "antigravity:20",
+  };
+  const cfApp = {
+    kind: "app",
+    identityId: "app:cloudflare",
+    userId: "",
+    email: "",
+    label: "Cloudflare",
+    name: "Cloudflare",
+  };
+  const requestMsg = card(
+    request({
+      ref: "rbilling01",
+      verb: "run",
+      holder: "@antigravity:20",
+      holderKind: "agent",
+      holderUserId: null,
+      asker: "Daniel",
+      text: "Check first billing window cutoff across production Cloudflare D1 databases.",
+      about: "Billing cutoff",
+      by: null,
+      options: [],
+    }),
+    { messageId: "norn:rbilling01:0", sequence: 1 },
+  );
+  const messages = [
+    requestMsg,
+    {
+      messageId: "cf-call-1",
+      channelId: CHANNEL.id,
+      sequence: 2,
+      sentAt: E2E_NOW,
+      from: agent,
+      body: "@cloudflare:query_database:prod SELECT count(*) FROM billing_windows",
+      metadata: { xmatrixConnectorResultVisibility: "private" },
+    },
+    {
+      messageId: "cf-rcpt-1",
+      channelId: CHANNEL.id,
+      sequence: 3,
+      sentAt: E2E_NOW,
+      from: cfApp,
+      body: "App connector command status:\n- Query database: failed; D1 timeout",
+      replyToMessageId: "cf-call-1",
+      metadata: { xmatrixProvenance: "system_fact" },
+    },
+    {
+      messageId: "cf-call-2",
+      channelId: CHANNEL.id,
+      sequence: 4,
+      sentAt: E2E_NOW,
+      from: agent,
+      body: "@cloudflare:query_database:prod SELECT min(created_at) FROM billing_windows",
+      metadata: { xmatrixConnectorResultVisibility: "private" },
+    },
+    {
+      messageId: "cf-rcpt-2",
+      channelId: CHANNEL.id,
+      sequence: 5,
+      sentAt: E2E_NOW,
+      from: cfApp,
+      body: "App connector command status:\n- Query database: completed; Result: [hidden — private call].",
+      replyToMessageId: "cf-call-2",
+      metadata: { xmatrixProvenance: "system_fact" },
+    },
+    {
+      messageId: "after-fold",
+      channelId: CHANNEL.id,
+      sequence: 6,
+      sentAt: E2E_NOW,
+      from: { kind: "user", identityId: "user:e2e-user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester", name: "E2E Tester" },
+      body: "Follow-up note right after the folded connector calls.",
+    },
+  ];
+  const multiChannel = { ...CHANNEL, messageCount: messages.length, lastMessageSequence: 6, historyHeadSequence: 6 };
+
+  for (const viewport of CARD_VIEWPORTS) {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const socket = await routeHumanSocket(page, () => {});
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [multiChannel] });
+    await fixtureJson(page, `history-overlap-${viewport.name}`, `**/api/xmatrix/channels/${multiChannel.id}/history**`, {
+      messages,
+      hasMore: false,
+    });
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+
+    const askCard = page.locator("[data-ask-card]").first();
+    const fold = page.getByTestId("connector-calls-fold");
+    const foldToggle = fold.getByTestId("connector-calls-fold-toggle");
+    const nextRow = page.locator('[id="message:after-fold"]');
+    await expect(askCard).toBeVisible({ timeout: 20_000 });
+    await expect(foldToggle).toBeVisible();
+    await expect(nextRow).toBeVisible();
+
+    // 1. Agent cursor anchored to the NornRequestCard right above ConnectorCallsFoldRow.
+    socket.send({
+      type: "working_presence",
+      channelId: multiChannel.id,
+      record: {
+        actor: { kind: "agent", id: "inst-antigravity-20", name: "antigravity:20" },
+        blockId: requestMsg.messageId,
+        verb: "tool",
+        object: "execute · Check first billing window cutoff",
+        since: Date.now() - 3000,
+      },
+    });
+
+    const cardRow = page.locator(`[id="message:${requestMsg.messageId}"]`);
+    const cardCaret = cardRow.locator('[data-working-cursor-caret][data-cursor-actor-key="agent:inst-antigravity-20"]');
+    const cardFlag = cardRow.locator('[data-working-cursor-flag="true"]');
+    await expect(cardCaret).toBeVisible();
+    await expect(cardFlag).toBeVisible();
+    await expect(cardCaret).toHaveCSS("transform", "none");
+
+    await expect.poll(async () => {
+      const [cardBox, caretBox, flagBox, toggleBox] = await Promise.all([
+        askCard.boundingBox(),
+        cardCaret.boundingBox(),
+        cardFlag.boundingBox(),
+        foldToggle.boundingBox(),
+      ]);
+      if (!cardBox || !caretBox || !flagBox || !toggleBox) return null;
+      return {
+        flagBelowCard: flagBox.y >= cardBox.y + cardBox.height - 0.5,
+        flagAboveFold: flagBox.y + flagBox.height <= toggleBox.y + 0.5,
+        caretAboveFold: caretBox.y + caretBox.height <= toggleBox.y + 0.5,
+        flagCenteredOnCaret: Math.abs((flagBox.y + flagBox.height / 2) - (caretBox.y + caretBox.height / 2)) <= 2,
+        flagRightOfCaret: flagBox.x >= caretBox.x + 4,
+      };
+    }).toEqual({
+      flagBelowCard: true,
+      flagAboveFold: true,
+      caretAboveFold: true,
+      flagCenteredOnCaret: true,
+      flagRightOfCaret: true,
+    });
+
+    // Both the cursor pill and the folded connector row below remain unobstructed and clickable.
+    await foldToggle.click();
+    await expect(fold).toHaveAttribute("data-connector-calls-expanded", "true");
+    await foldToggle.click();
+    await expect(fold).toHaveAttribute("data-connector-calls-expanded", "false");
+
+    await page.screenshot({ path: test.info().outputPath(`norn-card-cursor-above-fold-${viewport.name}.png`) });
+
+    // 2. Agent cursor anchored to ConnectorCallsFoldRow itself right above a prose row.
+    socket.send({
+      type: "working_presence",
+      channelId: multiChannel.id,
+      record: {
+        actor: { kind: "agent", id: "inst-antigravity-20", name: "antigravity:20" },
+        blockId: "cf-call-1",
+        verb: "tool",
+        object: "execute · Check first billing window cutoff",
+        since: Date.now() - 3000,
+      },
+    });
+
+    const foldWrapper = fold.locator("..");
+    const foldCaret = foldWrapper.locator('[data-working-cursor-caret][data-cursor-actor-key="agent:inst-antigravity-20"]');
+    const foldFlag = foldWrapper.locator('[data-working-cursor-flag="true"]');
+    await expect(foldCaret).toBeVisible();
+    await expect(foldFlag).toBeVisible();
+    await expect(foldCaret).toHaveCSS("transform", "none");
+
+    await expect.poll(async () => {
+      const [toggleBox, caretBox, flagBox, nextBox] = await Promise.all([
+        foldToggle.boundingBox(),
+        foldCaret.boundingBox(),
+        foldFlag.boundingBox(),
+        nextRow.boundingBox(),
+      ]);
+      if (!toggleBox || !caretBox || !flagBox || !nextBox) return null;
+      return {
+        flagBelowToggle: flagBox.y >= toggleBox.y + toggleBox.height - 0.5,
+        flagAboveNextRow: flagBox.y + flagBox.height <= nextBox.y + 0.5,
+        caretAboveNextRow: caretBox.y + caretBox.height <= nextBox.y + 0.5,
+        flagCenteredOnCaret: Math.abs((flagBox.y + flagBox.height / 2) - (caretBox.y + caretBox.height / 2)) <= 2,
+      };
+    }).toEqual({
+      flagBelowToggle: true,
+      flagAboveNextRow: true,
+      caretAboveNextRow: true,
+      flagCenteredOnCaret: true,
+    });
+
+    await page.screenshot({ path: test.info().outputPath(`fold-cursor-above-prose-${viewport.name}.png`) });
+  }
+});

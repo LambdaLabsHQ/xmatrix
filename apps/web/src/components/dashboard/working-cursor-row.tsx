@@ -566,6 +566,15 @@ export function collectBlockAttachedCursors(
 }
 
 /**
+ * Shared layout contract for standalone (non-prose) cursor strips placed below
+ * cards, folded rows, comment threads, or at the channel tail: reserves a 24px
+ * band with the 18px caret bar centered beside the 24px pill so neither
+ * overlaps the host above or the next row below.
+ */
+export const WORKING_CURSOR_STRIP_CLASS_NAME =
+  "relative mt-1.5 h-6 [--cursor-flag-top:50%] [&>[data-working-cursor-caret]]:top-0 [&>[data-working-cursor-caret]]:h-full!";
+
+/**
  * Renders unified pure solid-color `PageCollaborativeCursor` pills attached to a
  * non-prose block (PR/GitHub slips, cards, folded rows, event rows, or blocks
  * currently open in `LiveBlockEditor` with active Agent cursors) so scrolling to
@@ -586,7 +595,8 @@ export const BlockAttachedCursors = memo(function BlockAttachedCursors({
   return (
     <div
       data-block-attached-cursors={blockId}
-      className={cn("relative h-0", className)}
+      data-working-cursor-strip="true"
+      className={cn(WORKING_CURSOR_STRIP_CLASS_NAME, className)}
     >
       {cursors.map((cursor) => {
         const actorKey = `${cursor.actorKind}:${cursor.actorId}`;
