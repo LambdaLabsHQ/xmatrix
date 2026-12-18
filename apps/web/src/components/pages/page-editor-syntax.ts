@@ -1,10 +1,11 @@
 import { sealKeymapCommands } from "../document/document-transaction";
+import { parseMathMarkdownSource } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { setBlockType, lift } from "prosemirror-commands";
 import { InputRule, inputRules, textblockTypeInputRule, wrappingInputRule } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
 import type { MarkType, Node as DocNode } from "prosemirror-model";
-import { type Command, type EditorState, Plugin, PluginKey, type Transaction } from "prosemirror-state";
+import { type Command, type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import { findWrapping } from "prosemirror-transform";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 
@@ -283,6 +284,20 @@ export const typoraBackspace: Command = (state, dispatch) => {
     return setBlockType(nodes.paragraph)(state, dispatch);
   }
   if (parent.type.spec.code) return false;
+  if ($from.nodeBefore?.type === nodes.markdown_inline) {
+    const raw = String($from.nodeBefore.attrs.source ?? "");
+    if (parseMathMarkdownSource(raw, false)) {
+      const unwrapped = raw.endsWith("$$") ? raw.slice(0, -2) : raw.slice(0, -1);
+      dispatch?.(
+        state.tr.replaceWith(
+          $from.pos - $from.nodeBefore.nodeSize,
+          $from.pos,
+          state.schema.text(unwrapped),
+        ),
+      );
+      return true;
+    }
+  }
   const opening = edgeSpan(state, "from");
   if (opening) return removeSpan(state, dispatch, opening);
   if ($from.parentOffset !== 0) return false;
@@ -323,7 +338,31 @@ export function typoraKeymap(): Plugin {
 export const openFence: Command = (state, dispatch) => {
   const { $from, empty } = state.selection;
   if (!empty || $from.parent.type !== nodes.paragraph) return false;
-  const match = /^```(.*)$/u.exec($from.parent.textContent);
+  const text = $from.parent.textContent;
+  const trimmed = text.trim();
+  if (trimmed === "$$" || parseMathMarkdownSource(trimmed, true)) {
+    const start = $from.start();
+    const $start = state.doc.resolve(start);
+    if (!$start.node(-1).canReplaceWith($start.index(-1), $start.indexAfter(-1), nodes.markdown)) return false;
+    if (dispatch) {
+      const mathSource = trimmed === "$$" ? "$$\n\n$$" : trimmed;
+      const mathBlock = nodes.markdown.create(null, state.schema.text(mathSource));
+      const tr = state.tr.replaceWith($from.before(), $from.after(), mathBlock);
+      const caretPos = trimmed === "$$" ? $from.before() + 4 : $from.before() + mathBlock.nodeSize;
+      if (trimmed === "$$") {
+        tr.setSelection(TextSelection.create(tr.doc, caretPos));
+      } else {
+        const afterBlock = $from.before() + mathBlock.nodeSize;
+        if (afterBlock >= tr.doc.content.size) {
+          tr.insert(afterBlock, nodes.paragraph.create());
+        }
+        tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(afterBlock + 1, tr.doc.content.size))));
+      }
+      dispatch(tr.scrollIntoView());
+    }
+    return true;
+  }
+  const match = /^```(.*)$/u.exec(text);
   if (!match) return false;
   const start = $from.start();
   const $start = state.doc.resolve(start);
@@ -407,6 +446,13 @@ export function markdownShortcuts(): Plugin {
     markRule(/(?<![_\w])_([^_\s][^_]*)_$/u, marks.em),
     markRule(/~~([^~]+)~~$/u, marks.strike),
     markRule(/`([^`]+)`$/u, marks.code),
+    new InputRule(/(?<![\d$\\])\$([^\s$]|[^\s$](?:\\\$|[^$\n])*?[^\s$])\$$/u, (state, match, start, end) => {
+      const raw = match[0];
+      const $start = state.doc.resolve(start);
+      if ($start.parent.type.spec.code || marks.code.isInSet($start.marks())) return null;
+      if (!parseMathMarkdownSource(raw, false)) return null;
+      return state.tr.replaceWith(start, end, nodes.markdown_inline.create({ source: raw }));
+    }),
     autolink,
   ] });
 }

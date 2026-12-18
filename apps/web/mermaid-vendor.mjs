@@ -26,7 +26,7 @@ export function mermaidStaticEntryRelativePath(version) {
   return `static/mermaid/${version}/mermaid.esm.min.mjs`;
 }
 
-function copyIfChanged(src, dest) {
+export function copyIfChanged(src, dest) {
   const srcStat = statSync(src);
   if (existsSync(dest)) {
     const destStat = statSync(dest);

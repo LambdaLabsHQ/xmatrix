@@ -408,3 +408,43 @@ test("channel renders mermaid xychart-beta diagrams with Diagram/Code toggle and
   await expect(brokenCard.locator("pre code")).toContainText("A[Invalid -->");
   await expect(page.locator("body > [id^='dxm-mmd'], body > [id^='xm-mmd'], body > svg[aria-roledescription='error']")).toHaveCount(0);
 });
+
+const LATEX_MATH_BODY = [
+  "把从用户 `pointerdown` 到首帧可见的完整执行定义为有向无环图 $G_m = (V_m, E_m)$（模式 $m \\in \\{\\text{hit},\\ \\text{preload},\\ \\text{miss}\\}$），预算 $5 到 $10，行内代码 `$G_m$` 保持原文：",
+  "",
+  "$$T_{\\max}(m, e) \\;:=\\; \\max_{\\pi \\in \\text{Paths}(G_m)} \\sum_{v \\in \\pi} \\Big( c_0(v) \\;+\\; c_{\\text{item}}(v)\\cdot N(v, e) \\Big)$$",
+  "",
+  "```tex",
+  "$$x^2 + y^2 = 1$$",
+  "```",
+].join("\n");
+
+test("channel renders inline and display LaTeX formulas via KaTeX while preserving code and currency", async ({ page }) => {
+  await openSingleMessageChannel(page, "message-latex-math", LATEX_MATH_BODY);
+  const row = page.locator(".app-message-row").first();
+
+  const inlineMath = row.locator('[data-math-formula="inline"]');
+  await expect(inlineMath).toHaveCount(2);
+  await expect(inlineMath.nth(0)).toHaveAttribute("data-math-state", "ready", { timeout: 15_000 });
+  await expect(inlineMath.nth(1)).toHaveAttribute("data-math-state", "ready", { timeout: 15_000 });
+  await expect(inlineMath.nth(0).locator(".katex")).toBeVisible();
+  await expect(inlineMath.nth(1).locator(".katex")).toBeVisible();
+
+  const blockMath = row.locator('[data-math-formula="block"]');
+  await expect(blockMath).toHaveCount(1);
+  await expect(blockMath).toHaveAttribute("data-math-state", "ready", { timeout: 15_000 });
+  await expect(blockMath.locator(".katex-display")).toBeVisible();
+  const blockBox = await blockMath.locator(".katex-display").boundingBox();
+  expect(blockBox?.width ?? 0).toBeGreaterThan(100);
+  expect(blockBox?.height ?? 0).toBeGreaterThan(20);
+
+  // Lazy KaTeX stylesheet must be injected once into <head>.
+  await expect(page.locator('head link[data-xmatrix-katex-css="true"]')).toHaveCount(1);
+
+  // Currency prose, inline code, and fenced code blocks must stay literal text.
+  await expect(row).toContainText("预算 $5 到 $10");
+  await expect(row.locator("p code", { hasText: "$G_m$" })).toHaveCount(1);
+  const codeBlock = row.locator(".message-code-block pre code");
+  await expect(codeBlock).toContainText("$$x^2 + y^2 = 1$$");
+  await expect(codeBlock.locator(".katex")).toHaveCount(0);
+});

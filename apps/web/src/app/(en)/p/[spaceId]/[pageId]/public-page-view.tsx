@@ -10,6 +10,7 @@ import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { isShortCell, SHORT_CELL_CLASS } from "@/components/pages/page-table-cells";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
 import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
+import { MathMarkdownCode } from "@/components/document/math-formula";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import {
   publicPageLanguage,
@@ -88,6 +89,7 @@ const publicPageComponents: Components = {
     ? <video src={src} title={alt} controls preload="metadata" playsInline className="max-w-full rounded-md" />
     : <img src={src} alt={alt ?? ""} title={title} />,
   a: ({ href, children, ...props }) => <a href={href} {...withoutNode(props)}>{children}</a>,
+  code: ({ children, ...props }) => <MathMarkdownCode {...withoutNode(props)}>{children}</MathMarkdownCode>,
   pre: ({ children, ...props }) => <MermaidMarkdownPre {...withoutNode(props)}>{children}</MermaidMarkdownPre>,
   table: (props) => (
     <div

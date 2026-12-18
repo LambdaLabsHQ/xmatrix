@@ -42,6 +42,7 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "highlight.js": "11.11.1",
+    "katex": "0.19.1",
     "lib0": "0.2.118",
     "lucide-react": "1.7.0",
     "mediabunny": "1.61.5",
