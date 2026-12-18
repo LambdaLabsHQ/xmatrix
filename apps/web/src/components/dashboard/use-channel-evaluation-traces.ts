@@ -8,6 +8,7 @@ import {
   type ChannelEvaluationTracesResponse,
 } from "@xmatrix/protocol";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { usePostPaintScopeReady } from "./use-post-paint-scope-ready";
 
 const EMPTY_TRACES: readonly BlockEvaluationTraceRecord[] = [];
 
@@ -16,9 +17,10 @@ export function useChannelEvaluationTraces(
   token: string | null | undefined,
   enabled = true,
 ): readonly BlockEvaluationTraceRecord[] {
+  const postPaintReady = usePostPaintScopeReady(channelId, Boolean(enabled && channelId && token));
   const query = useQuery({
     queryKey: ["channel-evaluation-traces", channelId],
-    enabled: Boolean(enabled && channelId && token),
+    enabled: postPaintReady,
     staleTime: 60_000,
     retry: false,
     queryFn: ({ signal }) =>

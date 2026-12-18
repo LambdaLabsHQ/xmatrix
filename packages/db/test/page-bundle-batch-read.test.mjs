@@ -5,6 +5,7 @@ import {
   executeOpenBundleEditsAndPagesInTx,
   planOpenBundlePageBatchTargets,
   readBundlePagesInTx,
+  readHumanOpenBundleGateAndEditsInTx,
   readHumanOpenBundleGateInTx,
 } from "../dist/page-bundle-batch-read.js";
 import { listConversationCursorTrailCandidatePageIdsInTx } from "../dist/page-cursor-trail.js";
@@ -66,9 +67,18 @@ test("readBundlePagesInTx batches head docs, historical blocks revisions, auto-d
           if (r && autoDiffConv && r.conversation_ids.includes(autoDiffConv)) headInFlow.set(ids[i], true);
         }
         const revisions_json = [];
-        const active_blocks_json = [];
-        const manifests_json = [];
-        const neededBlocks = new Map();
+        const blocks_json = [];
+        const blockIdxByKey = new Map();
+        const ensureBlock = (key, body) => {
+          let idx = blockIdxByKey.get(key);
+          if (idx === undefined) {
+            idx = blocks_json.length;
+            blocks_json.push(body);
+            blockIdxByKey.set(key, idx);
+          }
+          return idx;
+        };
+        const block_layouts_json = [];
         for (let i = 0; i < ids.length; i += 1) {
           const keep = isHead[i] || isExplicit[i] || isAlwaysPrev[i] || Boolean(headInFlow.get(ids[i]));
           if (!keep) continue;
@@ -78,20 +88,30 @@ test("readBundlePagesInTx batches head docs, historical blocks revisions, auto-d
           const manifest = isBlocks[i] && !isHead[i] && r.kind !== "suggestion" ? manifests.get(key) : undefined;
           revisions_json.push({ ...r, body: (!isBlocks[i] || r.kind === "suggestion" || (!isHead[i] && !manifest)) ? r.body : null });
           if (isBlocks[i] && isHead[i] && r.kind !== "suggestion") {
-            active_blocks_json.push({ page_id: ids[i], bodies: ["# Release Handbook", "Status v3"] });
+            block_layouts_json.push({
+              page_id: ids[i],
+              revision: String(revs[i]),
+              indices: [
+                ensureBlock("b-shared:1", "# Release Handbook"),
+                ensureBlock("b-status:3", "Status v3"),
+              ],
+            });
           }
           if (manifest) {
-            manifests_json.push(manifest);
+            const indices = [];
             for (const bid of manifest.order_checkpoint_json) {
               const brev = manifest.block_revisions_json[bid];
-              neededBlocks.set(`${bid}:${brev}`, [bid, brev]);
+              const bkey = `${bid}:${brev}`;
+              indices.push(ensureBlock(bkey, blockBodies.get(bkey)));
             }
+            block_layouts_json.push({
+              page_id: manifest.container_id,
+              revision: String(manifest.revision),
+              indices,
+            });
           }
         }
-        const historical_blocks_json = [...neededBlocks.values()].map(([bid, brev]) => ({
-          block_id: bid, revision: String(brev), body: blockBodies.get(`${bid}:${brev}`),
-        }));
-        return [{ revisions_json, active_blocks_json, manifests_json, historical_blocks_json }];
+        return [{ revisions_json, blocks_json, block_layouts_json }];
       }
       throw new Error(`Unexpected query: ${q.name}`);
     },
@@ -190,9 +210,8 @@ test("executeOpenBundleEditsAndPagesInTx reuses preloaded tree from readEdits an
             based_on_revision: Number(q.values[2][idx]) - 1 || null,
             created_at: "2026-12-15T00:00:00.000Z",
           })),
-          active_blocks_json: [],
-          manifests_json: [],
-          historical_blocks_json: [],
+          blocks_json: [],
+          block_layouts_json: [],
         }];
       }
       throw new Error(`unexpected query: ${q.name}`);
@@ -315,4 +334,45 @@ test("readHumanOpenBundleGateInTx returns role, channel capability, contentRevis
   }, { spaceId: "sp-1", conversationId: "ch-1", userId: "u1", maxLinks: 200 });
   assert.deepEqual(seen, ["page_open_bundle_human_gate_v2"]);
   assert.deepEqual(gate, { role: "owner", channelAuthorized: true, contentRevision: 12, editedIds: ["pg-1"], treeRows: [] });
+});
+
+test("readHumanOpenBundleGateAndEditsInTx combines gate, tree rows, and message edit attribution into 1 SQL query", async () => {
+  const seen = [];
+  let capturedValues = null;
+  const gate = await readHumanOpenBundleGateAndEditsInTx({
+    query: async (q) => {
+      seen.push(q.name);
+      capturedValues = q.values;
+      return [{
+        role: "owner",
+        channel_authorized: true,
+        content_revision: "15",
+        edited_ids: ["pg-1"],
+        tree_rows_json: [],
+        edit_rows_json: [{
+          message_id: "m-1",
+          page_id: "pg-1",
+          revision: "2",
+          based_on_revision: "1",
+          result_kind: null,
+          result_text: null,
+          cursor_anchor_json: null,
+        }],
+      }];
+    },
+  }, {
+    spaceId: "sp-1",
+    conversationId: "ch-1",
+    userId: "u1",
+    maxLinks: 200,
+    staticCandidateIds: ["pg-2"],
+    agentMessageIds: ["m-1"],
+    maxEditRevisions: 500,
+  });
+  assert.deepEqual(seen, ["page_open_bundle_human_gate_edits_v1"]);
+  assert.deepEqual(capturedValues, ["sp-1", "ch-1", "u1", 200, ["pg-2"], 5001, ["m-1"], 501]);
+  assert.equal(gate.contentRevision, 15);
+  assert.deepEqual(gate.editedIds, ["pg-1"]);
+  assert.equal(gate.editRows.length, 1);
+  assert.equal(gate.editRows[0].message_id, "m-1");
 });

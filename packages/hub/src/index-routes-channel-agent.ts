@@ -531,6 +531,7 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     const beforeMessageId = typeof body?.beforeMessageId === "string" && body.beforeMessageId.trim()
       ? body.beforeMessageId.trim() : undefined;
     const metrics = createChannelOpenPhaseMetrics();
+    metrics.authParseWallMs = Math.max(0, performance.now() - startedAt);
     try {
       const result = await openChannelBootstrap(c.env, {
         channelId,
@@ -545,7 +546,9 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
         includeOutline: body?.includeOutline === true,
         metrics,
       });
+      const revocationStartedAt = performance.now();
       await auth.assertNotRevoked();
+      metrics.revocationWallMs = Math.max(0, performance.now() - revocationStartedAt);
       const totalWallMs = performance.now() - startedAt;
       recordChannelOpenObservation(c.env, { outcome: "ok", totalWallMs, metrics });
       return c.json(result, 200, {

@@ -427,8 +427,11 @@ export function usePointerFirstSelect(select: () => void) {
       const rowId = channelRowIdFromEventTarget(event.currentTarget);
       if (pointerActivationAlreadyHandled(rowId)) return true;
       event.currentTarget.classList.add("app-channel-row-active");
-      select();
-      rememberPointerActivation(rowId);
+      try {
+        select();
+      } finally {
+        rememberPointerActivation(rowId);
+      }
       return true;
     },
     onRowClick: () => {
@@ -448,6 +451,13 @@ export function scrollTimelineToBottom(
   endMarker: HTMLDivElement | null
 ) {
   if (scrollContainer) {
+    if (
+      scrollContainer.querySelector(".app-message-timeline-opening-tail")
+      && !scrollContainer.querySelector("[data-testid='virtuoso-item-list']")
+    ) {
+      timelineBottomLandings.delete(scrollContainer);
+      return;
+    }
     scrollContainer.scrollTop = scrollContainer.scrollHeight;
     timelineBottomLandings.set(scrollContainer,
       { scrollTop: scrollContainer.scrollTop, clientHeight: scrollContainer.clientHeight });
@@ -509,7 +519,7 @@ export function observeTimelineContentResize(
      each report. */
   const observed = new Set<Element>();
   const observedChildren = new Set<Element>();
-  let lastViewportHeight = scrollContainer.clientHeight;
+  let lastViewportHeight: number | null = null;
   const observe = (element: Element) => {
     if (observed.has(element)) return;
     observed.add(element);
@@ -541,8 +551,15 @@ export function observeTimelineContentResize(
   };
   const observer = new ResizeObserver((entries) => {
     const hasLeafProbes = observeContent();
+    if (
+      !hasLeafProbes
+      && scrollContainer.querySelector(".app-message-timeline-opening-tail")
+      && !scrollContainer.querySelector("[data-testid='virtuoso-item-list']")
+    ) {
+      return;
+    }
     const viewportHeight = scrollContainer.clientHeight;
-    const viewportChanged = Math.abs(viewportHeight - lastViewportHeight) >= 0.5;
+    const viewportChanged = lastViewportHeight !== null && Math.abs(viewportHeight - lastViewportHeight) >= 0.5;
     lastViewportHeight = viewportHeight;
     if (
       hasLeafProbes &&

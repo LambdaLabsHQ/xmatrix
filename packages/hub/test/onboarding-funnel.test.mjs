@@ -61,6 +61,7 @@ test("channelSwitchTimingDataPoint and recordChannelOpenObservation record versi
 
   const written = [];
   const metrics = createChannelOpenPhaseMetrics("initial");
+  metrics.authParseWallMs = 3;
   metrics.historyWallMs = 22;
   metrics.bundleWallMs = 14;
   metrics.privateResultsWallMs = 95;
@@ -68,6 +69,8 @@ test("channelSwitchTimingDataPoint and recordChannelOpenObservation record versi
   metrics.privateObjectsWallMs = 70;
   metrics.privateRefsReauthWallMs = 11;
   metrics.editsAndPagesWallMs = 11;
+  metrics.sidecarsWallMs = 9;
+  metrics.revocationWallMs = 2;
   metrics.historyRowCount = 50;
   metrics.privateResultCount = 2;
   recordChannelOpenObservation(
@@ -76,10 +79,11 @@ test("channelSwitchTimingDataPoint and recordChannelOpenObservation record versi
       CF_VERSION_METADATA: { id: "hub-ver-1" },
       RELAY_AUTHORITY_OBSERVABILITY_AE: { writeDataPoint: (dp) => written.push(dp) },
     },
-    { outcome: "ok", totalWallMs: 38, metrics },
+    { outcome: "ok", totalWallMs: 130, metrics },
   );
   assert.equal(written.length, 1);
   assert.deepEqual(written[0].indexes, ["channel_open_observability_v1"]);
   assert.deepEqual(written[0].blobs, ["ok", "hub-ver-1", "initial"]);
-  assert.deepEqual(written[0].doubles, [38, 22, 14, 95, 11, 0, 0, 50, 2, 12, 70, 11]);
+  // Modeled DAG: auth(3) + max(22 + 11, 22 + 95, 9) + revoc(2) = 122 ms -> unaccounted = 130 - 122 = 8 ms.
+  assert.deepEqual(written[0].doubles, [130, 22, 14, 95, 11, 0, 0, 50, 2, 12, 70, 11, 3, 2, 9, 8]);
 });
