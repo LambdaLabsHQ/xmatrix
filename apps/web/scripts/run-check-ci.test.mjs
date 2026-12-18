@@ -238,7 +238,7 @@ test("IFC pass cache tracks web production sources, gate scripts, protocol d.ts,
   assert.equal(fs.existsSync(writeOnly.ifcPassPath), false);
 });
 
-test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual disk writes, and keeps tsc --noEmit parity", async (t) => {
+function makeTsFixtureRepo(t, extraBaseCompilerOptions = {}) {
   const { root, webDir, cacheDir } = makeFixtureRepo(t);
   const srcDir = path.join(webDir, "src");
   fs.mkdirSync(srcDir, { recursive: true });
@@ -252,8 +252,7 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
         strict: true,
         skipLibCheck: true,
         declaration: true,
-        declarationMap: true,
-        sourceMap: true,
+        ...extraBaseCompilerOptions,
       },
     }, null, 2)}\n`,
   );
@@ -261,19 +260,30 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
     path.join(webDir, "tsconfig.json"),
     `${JSON.stringify({
       extends: "../../tsconfig.base.json",
-      compilerOptions: {
-        noEmit: true,
-        incremental: true,
-      },
+      compilerOptions: { noEmit: true, incremental: true },
       include: ["src/**/*.ts"],
     }, null, 2)}\n`,
   );
+  return { root, webDir, srcDir, cacheDir, tsBuildInfoPath: path.join(cacheDir, "tsconfig.tsbuildinfo") };
+}
+
+function evalCurrentIfcCache(cacheState, { root, webDir, baseFp }) {
+  const snap = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  return evaluateIfcPassCache(cacheState, {
+    repoRoot: root,
+    webDir,
+    baseFingerprint: baseFp,
+    inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
+    webFileHashes: snap.hashes,
+  });
+}
+
+test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual disk writes, and keeps tsc --noEmit parity", async (t) => {
+  const { webDir, srcDir, tsBuildInfoPath } = makeTsFixtureRepo(t, { declarationMap: true, sourceMap: true });
   const depPath = path.join(srcDir, "dep.ts");
   const consumerPath = path.join(srcDir, "consumer.ts");
   fs.writeFileSync(depPath, "export function greet(name: string): string { return `hi ${name}`; }\n");
   fs.writeFileSync(consumerPath, 'import { greet } from "./dep";\nexport const msg: string = greet("world");\n');
-
-  const tsBuildInfoPath = path.join(cacheDir, "tsconfig.tsbuildinfo");
 
   // 1. Cold run succeeds, writes only tsbuildinfo, clears affectedFilesPendingEmit, and creates no virtual dts dir.
   const cold = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
@@ -321,36 +331,11 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
 });
 
 test("runIncrementalTypecheck stops transitive cascade when direct importer .d.ts is unchanged and propagates inferred/referenced types", async (t) => {
-  const { root, webDir, cacheDir } = makeFixtureRepo(t);
-  const srcDir = path.join(webDir, "src");
-  fs.mkdirSync(srcDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(root, "tsconfig.base.json"),
-    `${JSON.stringify({
-      compilerOptions: {
-        target: "ES2022",
-        module: "ESNext",
-        moduleResolution: "bundler",
-        strict: true,
-        isolatedModules: true,
-        skipLibCheck: true,
-        declaration: true,
-      },
-    }, null, 2)}\n`,
-  );
-  fs.writeFileSync(
-    path.join(webDir, "tsconfig.json"),
-    `${JSON.stringify({
-      extends: "../../tsconfig.base.json",
-      compilerOptions: { noEmit: true, incremental: true },
-      include: ["src/**/*.ts"],
-    }, null, 2)}\n`,
-  );
+  const { webDir, srcDir, tsBuildInfoPath } = makeTsFixtureRepo(t, { isolatedModules: true });
   const aPath = path.join(srcDir, "a.ts");
   const bPath = path.join(srcDir, "b.ts");
   const cPath = path.join(srcDir, "c.ts");
   const gPath = path.join(srcDir, "global-aug.ts");
-  const tsBuildInfoPath = path.join(cacheDir, "tsconfig.tsbuildinfo");
 
   // Case 1: A adds a new export; B uses A internally only (B.d.ts doesn't reference A).
   // C must NOT be re-checked even under `isolatedModules: true`.
@@ -434,29 +419,14 @@ test("evaluateIfcPassCache hits on benign non-watched edits and misses fail-clos
   const warm = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
 
   // Benign edit to non-watched file hits scoped cache.
+  const ctx = { root, webDir, baseFp };
   fs.writeFileSync(leafFile, "export const l = 2;\n");
-  const snap2 = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-  const scopedHit = await evaluateIfcPassCache(warm, {
-    repoRoot: root,
-    webDir,
-    baseFingerprint: baseFp,
-    inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
-    webFileHashes: snap2.hashes,
-  });
-  assert.equal(scopedHit?.hitKind, "scoped");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
 
   // Adding a benign non-watched file also hits scoped cache.
   const newLeaf = path.join(srcDir, "new-leaf.ts");
   fs.writeFileSync(newLeaf, "export const n = 1;\n");
-  const snap3 = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-  const addedHit = await evaluateIfcPassCache(warm, {
-    repoRoot: root,
-    webDir,
-    baseFingerprint: baseFp,
-    inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
-    webFileHashes: snap3.hashes,
-  });
-  assert.equal(addedHit?.hitKind, "scoped");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
   fs.rmSync(newLeaf);
 
   // Risky edits to non-watched file miss fail-closed.
@@ -472,46 +442,18 @@ test("evaluateIfcPassCache hits on benign non-watched edits and misses fail-clos
     ["dynamic import", 'export const p = import("./leaf");\n'],
   ]) {
     fs.writeFileSync(leafFile, content);
-    const snap = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-    const miss = await evaluateIfcPassCache(warm, {
-      repoRoot: root,
-      webDir,
-      baseFingerprint: baseFp,
-      inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
-      webFileHashes: snap.hashes,
-    });
-    assert.equal(miss, null, `${label} must miss IFC pass cache`);
+    assert.equal(await evalCurrentIfcCache(warm, ctx), null, `${label} must miss IFC pass cache`);
   }
   fs.writeFileSync(leafFile, "export const l = 1;\n");
 
   // Editing a watched file misses fail-closed.
   fs.writeFileSync(watchedFile, "export const w = 2;\n");
-  const snapWatched = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-  assert.equal(
-    await evaluateIfcPassCache(warm, {
-      repoRoot: root,
-      webDir,
-      baseFingerprint: baseFp,
-      inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
-      webFileHashes: snapWatched.hashes,
-    }),
-    null,
-  );
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
   fs.writeFileSync(watchedFile, "export const w = 1;\n");
 
   // Removing a previously tracked file misses fail-closed.
   fs.rmSync(leafFile);
-  const snapRemoved = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-  assert.equal(
-    await evaluateIfcPassCache(warm, {
-      repoRoot: root,
-      webDir,
-      baseFingerprint: baseFp,
-      inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
-      webFileHashes: snapRemoved.hashes,
-    }),
-    null,
-  );
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
 
   // When `importRoots` is recorded separately from `watchedHashes`, importing a
   // helper watched only for callee summary edits does not force a miss, while
@@ -530,26 +472,8 @@ test("evaluateIfcPassCache hits on benign non-watched edits and misses fail-clos
     importRoots: ["apps/web/src/components/dashboard/watched.ts"],
   });
   fs.writeFileSync(leafFile, 'import { h } from "./helper";\nexport const l = h + 1;\n');
-  const snapImportHelper = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-  const helperHit = await evaluateIfcPassCache(warm, {
-    repoRoot: root,
-    webDir,
-    baseFingerprint: baseFp,
-    inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
-    webFileHashes: snapImportHelper.hashes,
-  });
-  assert.equal(helperHit?.hitKind, "scoped");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
 
   fs.writeFileSync(leafFile, 'import { w } from "./watched";\nexport const l = w + 1;\n');
-  const snapImportRoot = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-  assert.equal(
-    await evaluateIfcPassCache(warm, {
-      repoRoot: root,
-      webDir,
-      baseFingerprint: baseFp,
-      inputFingerprint: computeIfcInputFingerprint({ repoRoot: root, webDir }),
-      webFileHashes: snapImportRoot.hashes,
-    }),
-    null,
-  );
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
 });
