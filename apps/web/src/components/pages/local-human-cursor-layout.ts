@@ -132,6 +132,123 @@ function isNestedOwnCaretControl(editorDom: HTMLElement, active: Element): boole
   return isNodeInsideForeignEditorUi(editorDom, active);
 }
 
+export interface LocalHumanCursorViewportRect {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+export interface LocalHumanCursorCaretBox {
+  readonly left: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+const MIN_RENDERED_CARET_HEIGHT_PX = 0.5;
+const SAME_LINE_OVERLAP_TOLERANCE_PX = 2;
+
+/**
+ * True when a viewport rect returned by `coordsAtPos` represents a real painted
+ * caret box rather than the degenerate `{0, 0, 0, 0}` box produced for a
+ * `display: none` / unrendered DOM node.
+ */
+export function isValidCaretViewportRect(
+  rect: LocalHumanCursorCaretBox | null | undefined,
+): rect is LocalHumanCursorCaretBox {
+  return Boolean(
+    rect
+    && Number.isFinite(rect.left)
+    && Number.isFinite(rect.top)
+    && Number.isFinite(rect.bottom)
+    && rect.bottom - rect.top > MIN_RENDERED_CARET_HEIGHT_PX,
+  );
+}
+
+/**
+ * Computes a caret box anchored at the visual start or end of a rendered inline
+ * element's client rects. Handles both single-line boxes with mixed-height
+ * inline children (e.g. badges/icons) and multi-line wrapped inline elements.
+ */
+export function measureEdgeFromRects(
+  rects: readonly LocalHumanCursorViewportRect[],
+  edge: "start" | "end",
+): LocalHumanCursorCaretBox | null {
+  const valid = rects.filter(
+    (r) =>
+      Number.isFinite(r.left)
+      && Number.isFinite(r.right)
+      && Number.isFinite(r.top)
+      && Number.isFinite(r.bottom)
+      && r.right - r.left > 0
+      && r.bottom - r.top > MIN_RENDERED_CARET_HEIGHT_PX,
+  );
+  if (valid.length === 0) return null;
+
+  if (edge === "end") {
+    let anchor = valid[0]!;
+    for (let i = 1; i < valid.length; i += 1) {
+      const candidate = valid[i]!;
+      if (candidate.bottom > anchor.bottom || (candidate.bottom === anchor.bottom && candidate.right > anchor.right)) {
+        anchor = candidate;
+      }
+    }
+    const lineCutoffTop = anchor.top + SAME_LINE_OVERLAP_TOLERANCE_PX;
+    let right = anchor.right;
+    let top = anchor.top;
+    let bottom = anchor.bottom;
+    for (const r of valid) {
+      if (r.bottom <= lineCutoffTop) continue;
+      if (r.right > right) right = r.right;
+      if (r.top < top) top = r.top;
+      if (r.bottom > bottom) bottom = r.bottom;
+    }
+    return { left: right, top, bottom };
+  }
+
+  let anchor = valid[0]!;
+  for (let i = 1; i < valid.length; i += 1) {
+    const candidate = valid[i]!;
+    if (candidate.top < anchor.top || (candidate.top === anchor.top && candidate.left < anchor.left)) {
+      anchor = candidate;
+    }
+  }
+  const lineCutoffBottom = anchor.bottom - SAME_LINE_OVERLAP_TOLERANCE_PX;
+  let left = anchor.left;
+  let top = anchor.top;
+  let bottom = anchor.bottom;
+  for (const r of valid) {
+    if (r.top >= lineCutoffBottom) continue;
+    if (r.left < left) left = r.left;
+    if (r.top < top) top = r.top;
+    if (r.bottom > bottom) bottom = r.bottom;
+  }
+  return { left, top, bottom };
+}
+
+const LOCAL_CURSOR_OWN_SURFACE_ATTRS = new Set([
+  "data-local-human-caret",
+  "data-local-human-selection",
+  "style",
+]);
+
+/**
+ * Ignores attribute mutations written by `useLocalHumanCursorController` itself
+ * on the root editable surface (`caret-color`, `--local-human-selection-bg`,
+ * `data-local-human-*`) so observing `surfaceEl` never self-triggers.
+ */
+export function shouldIgnoreLocalCursorMutation(
+  record: { readonly type: string; readonly target: unknown; readonly attributeName: string | null },
+  surfaceEl: unknown,
+): boolean {
+  return (
+    record.type === "attributes"
+    && record.target === surfaceEl
+    && record.attributeName !== null
+    && LOCAL_CURSOR_OWN_SURFACE_ATTRS.has(record.attributeName)
+  );
+}
+
 /**
  * True when keyboard focus is on the ProseMirror surface itself (not a nested
  * comment/composer/embed/program control living inside a decoration widget).
