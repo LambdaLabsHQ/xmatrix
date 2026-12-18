@@ -311,7 +311,7 @@ function collectDefinitions(node: MdNodeLike, into: Map<string, MdNodeLike>): Ma
  * loading ProseMirror. Consumed directly by Channel Read rendering and wrapped
  * by `markdownToPageDoc` for ProseMirror editing.
  */
-const PLAIN_SINGLE_LINE_FALLBACK_RE = /[\r\n\t*_`~\[\]!<>&\\|:@]|^(?:[#>\-+=]|\d+[.)]\s)/u;
+const PLAIN_SINGLE_LINE_FALLBACK_RE = /[\r\n\t*_`~[\]!<>&\\|:@]|^(?:[#>\-+=]|\d+[.)]\s)/u;
 
 function canBuildPlainParagraphFast(
   markdown: string,
