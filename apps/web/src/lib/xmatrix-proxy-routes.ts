@@ -6,6 +6,8 @@ import {
   HUB_ROUTES,
   SUPPORT_HANDOFF_PARTS,
   adminSpaceDetailHubRoute,
+  adminUserDeleteHubRoute,
+  adminUserDeletionHubRoute,
   adminUserDetailHubRoute,
   type AppConnectorCompletionDynamicSource,
   type SupportHandoffPart,
@@ -121,6 +123,8 @@ export const ROUTES: readonly RouteSpec[] = [
   ["admin/overview", G, picked(ADMIN_OVERVIEW_HUB_ROUTE, ["spaceLimit", "userLimit", "activityDays"]), { GET: "administration" }],
   ["admin/spaces/:spaceId", G, (p) => adminSpaceDetailHubRoute(p.spaceId), { GET: "administration" }],
   ["admin/users/:userId", G, (p) => adminUserDetailHubRoute(p.userId), { GET: "administration" }],
+  ["admin/users/:userId/deletion", G, (p) => adminUserDeletionHubRoute(p.userId), { GET: "administration" }],
+  ["admin/users/:userId/delete", P, (p) => adminUserDeleteHubRoute(p.userId), { POST: "administration" }],
 
   // Agents, launches & traces
   ["agent-environments/commands", P, HUB_ROUTES.agent_environment_command, WEB_POST],
