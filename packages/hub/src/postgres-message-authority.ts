@@ -1374,11 +1374,10 @@ export async function postgresBatchChannelHistoryTails(
       const entry = decoded[i]!;
       const bytes = utf8ByteLength(JSON.stringify(entry)) + 256;
       const isNewestChannelRow = kept.length === 0;
-      const isFirstBatchRow = tails.length === 0 && isNewestChannelRow;
-      if (!isFirstBatchRow && (
+      if (
         (!isNewestChannelRow && channelBytes + bytes > BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET)
         || totalBytes + bytes > BATCH_TAILS_TOTAL_BYTE_BUDGET
-      )) {
+      ) {
         break;
       }
       kept.push(entry);

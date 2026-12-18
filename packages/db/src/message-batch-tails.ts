@@ -22,8 +22,8 @@ const MAX_BATCH_TAIL_LIMIT = MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT;
 const DEFAULT_BATCH_TAIL_LIMIT = 25;
 /** Default estimated wire-byte cap per Channel inside one batch tail SQL query. */
 export const DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES = 256 * 1024;
-/** Default estimated total wire-byte cap across all Channels inside one batch tail SQL query (leaves headroom for outer JSONB column framing under 1 MiB). */
-export const DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES = 768 * 1024;
+/** Default exact SQL JSONB wire-byte cap across all Channels inside one batch tail SQL query (1 MiB). */
+export const DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES = 1024 * 1024;
 const MIN_BATCH_TAIL_BYTE_BUDGET = 16 * 1024;
 const MAX_BATCH_TAIL_BYTE_BUDGET = 8 * 1024 * 1024;
 
@@ -73,7 +73,7 @@ interface BatchTailsEnvelope extends QueryResultRow {
 }
 
 const SELECT_TAIL_COLUMNS = qualifiedMessageHistoryColumns("m");
-const SELECT_KEPT_TAIL_COLUMNS = qualifiedMessageHistoryColumns("k");
+const SELECT_SERIALIZED_TAIL_COLUMNS = qualifiedMessageHistoryColumns("r");
 
 function iso(value: Date | string | null | undefined): string | null {
   return value === null || value === undefined
@@ -254,15 +254,40 @@ export async function readBatchChannelHistoryTails(
         UNION ALL
         SELECT * FROM extra_rows
       ),
+      budget_ceiling AS MATERIALIZED (
+        SELECT GREATEST(
+          (SELECT total_max_bytes FROM batch_input)
+          - 64
+          - COALESCE((
+              SELECT SUM((octet_length(s.channel_id) + 384)::bigint)
+              FROM channel_base_stats s
+              WHERE s.base_count = 0
+            ), 0),
+          0
+        )::bigint AS effective_total_max_bytes
+      ),
+      serialized_rows AS (
+        SELECT r.channel_id, r.channel_ordinal, r.message_id, r.eff_pos, r.row_rank,
+          serialized.row_json,
+          (
+            octet_length(serialized.row_json::text) + 2
+            + CASE WHEN r.row_rank = 1 THEN octet_length(r.channel_id) + 384 ELSE 0 END
+          )::bigint AS exact_wire_bytes
+        FROM all_rows r
+        CROSS JOIN LATERAL (
+          SELECT to_jsonb(out_row) AS row_json
+          FROM (SELECT ${SELECT_SERIALIZED_TAIL_COLUMNS}, r.eff_pos) out_row
+        ) serialized
+      ),
       per_channel_budgeted AS (
         SELECT r.*,
           CASE WHEN s.should_expand
             THEN (SELECT expand_limit FROM batch_input)
             ELSE (SELECT per_channel_limit FROM batch_input)
           END AS effective_limit,
-          SUM(r.est_bytes) OVER (PARTITION BY r.channel_id ORDER BY r.row_rank ASC) AS per_ch_cum_bytes,
+          SUM(r.exact_wire_bytes) OVER (PARTITION BY r.channel_id ORDER BY r.row_rank ASC) AS per_ch_cum_bytes,
           (COUNT(*) OVER (PARTITION BY r.channel_id))::integer AS fetched_count
-        FROM all_rows r
+        FROM serialized_rows r
         JOIN channel_base_stats s ON s.channel_id = r.channel_id
       ),
       per_channel_eligible AS (
@@ -271,18 +296,20 @@ export async function readBatchChannelHistoryTails(
             THEN 0 ELSE 1 END AS budget_tier
         FROM per_channel_budgeted p
         WHERE p.row_rank <= p.effective_limit
-          AND (p.row_rank = 1 OR p.per_ch_cum_bytes <= (SELECT per_channel_max_bytes FROM batch_input))
+          AND (
+            (p.row_rank = 1 AND p.per_ch_cum_bytes <= (SELECT effective_total_max_bytes FROM budget_ceiling))
+            OR p.per_ch_cum_bytes <= (SELECT per_channel_max_bytes FROM batch_input)
+          )
       ),
       total_budgeted AS (
         SELECT e.*,
-          ROW_NUMBER() OVER (ORDER BY e.budget_tier ASC, e.channel_ordinal ASC, e.row_rank ASC)::integer AS batch_budget_rank,
-          SUM(e.est_bytes) OVER (ORDER BY e.budget_tier ASC, e.channel_ordinal ASC, e.row_rank ASC) AS total_cum_bytes
+          SUM(e.exact_wire_bytes) OVER (ORDER BY e.budget_tier ASC, e.channel_ordinal ASC, e.row_rank ASC) AS total_cum_bytes
         FROM per_channel_eligible e
       ),
       kept_rows AS MATERIALIZED (
         SELECT *
         FROM total_budgeted
-        WHERE batch_budget_rank = 1 OR total_cum_bytes <= (SELECT total_max_bytes FROM batch_input)
+        WHERE total_cum_bytes <= (SELECT effective_total_max_bytes FROM budget_ceiling)
       ),
       kept_stats AS (
         SELECT channel_id,
@@ -313,12 +340,9 @@ export async function readBatchChannelHistoryTails(
           (COALESCE(ks.kept_count, 0) < LEAST(COALESCE(ks.fetched_count, 0),
             COALESCE(ks.effective_limit, (SELECT per_channel_limit FROM batch_input)))) AS byte_trimmed,
           COALESCE((
-            SELECT jsonb_agg(to_jsonb(out_row) ORDER BY out_row.eff_pos ASC, out_row.message_id ASC)
-            FROM (
-              SELECT ${SELECT_KEPT_TAIL_COLUMNS}, k.eff_pos
-              FROM kept_rows k
-              WHERE k.channel_id = s.channel_id
-            ) out_row
+            SELECT jsonb_agg(k.row_json ORDER BY k.eff_pos ASC, k.message_id ASC)
+            FROM kept_rows k
+            WHERE k.channel_id = s.channel_id
           ), '[]'::jsonb) AS raw_rows
         FROM channel_base_stats s
         LEFT JOIN kept_stats ks ON ks.channel_id = s.channel_id

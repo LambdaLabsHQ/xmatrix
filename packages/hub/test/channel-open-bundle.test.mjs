@@ -530,7 +530,7 @@ test("Hub post-decode fold expansion expands encoded connector tails in single-c
   assert.equal(batchQueries[0].limit, 10);
   assert.equal(batchQueries[0].expandLimit, 100);
   assert.equal(batchQueries[0].perChannelMaxBytes, 256 * 1024);
-  assert.equal(batchQueries[0].totalMaxBytes, 768 * 1024);
+  assert.equal(batchQueries[0].totalMaxBytes, 1024 * 1024);
 
   // 4b. Omitting `limit` in batch warmup uses the DB default (25 visible blocks), matching explicit `limit: 25`.
   const defaultBatch = await postgresBatchChannelHistoryTails(env, {

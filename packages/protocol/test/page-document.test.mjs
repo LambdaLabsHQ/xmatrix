@@ -273,3 +273,48 @@ test("pageDocToMarkdown strips trailing hard_break inside paragraphs and heading
   ]);
   assert.equal(pageDocToMarkdown(docWithTrailingBreak), "@codex\n");
 });
+
+test("markdownToPageJson plain-paragraph fast path matches full parser across autolinks, bare list markers, BOM, NUL, and prose", async () => {
+  const { markdownToPageJson } = await import("../dist/page-document-ast.js");
+  const cases = [
+    "",
+    "Note mail-40-1-15009",
+    "Reading channel-warm-1",
+    "刚拉完线上遥测，确认 P95 已压到 43.2 ms。",
+    "Issue #12 mid-line hash and 2 + 2 = 4",
+    "WWW.example.com",
+    "Www.Example.com",
+    "Visit WWW.example.com/docs today",
+    "www.example.com",
+    "1.",
+    "42)",
+    "1. item",
+    "42) item",
+    "\uFEFF# Title",
+    "\uFEFFPlain with BOM",
+    "Embedded\u0000NUL",
+    "\u00A0# Heading after NBSP",
+    "\u3000Ideographic space",
+    "   Indented line",
+    "Trailing spaces   ",
+    "---",
+    "===",
+    "- bullet",
+    "+ bullet",
+    "> quote",
+    "# Heading",
+    "foo@bar.com",
+    "https://xmatrix.page",
+    "&amp; entity",
+    "a\\*escaped",
+  ];
+  for (const sample of cases) {
+    const fastOrDefault = markdownToPageJson(sample);
+    const forcedFull = markdownToPageJson(sample, { onSourceText: () => {} });
+    assert.deepEqual(
+      fastOrDefault,
+      forcedFull,
+      `fast path diverged from full parser for ${JSON.stringify(sample)}`,
+    );
+  }
+});

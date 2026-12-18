@@ -94,13 +94,18 @@ integration("channel loading DB baseline: bounded SQL bytes, 32-channel fairness
     const principal = { kind: "user", id: seeded.reader };
 
     let batchQueryCount = 0;
+    let rawBatchTailsSqlBytes = 0;
     const capturedBatch = captureQuery(session, "message_history_batch_tails_v5");
     const countedBatchDb = {
       ...capturedBatch.database,
       transaction: (ctx, cb) => capturedBatch.database.transaction(ctx, (tx) => cb({
-        query: (q) => {
+        query: async (q) => {
           if (q.name === "message_history_batch_tails_v5") batchQueryCount += 1;
-          return tx.query(q);
+          const rows = await tx.query(q);
+          if (q.name === "message_history_batch_tails_v5" && rows[0]?.tails !== undefined) {
+            rawBatchTailsSqlBytes = Buffer.byteLength(JSON.stringify(rows[0].tails), "utf8");
+          }
+          return rows;
         },
       })),
     };
@@ -113,7 +118,6 @@ integration("channel loading DB baseline: bounded SQL bytes, 32-channel fairness
       limit: 10,
       expandFoldedTo: 100,
       perChannelMaxBytes: 128 * 1024,
-      totalMaxBytes: 1024 * 1024,
       principal,
     });
     const batchMs = performance.now() - batchStart;
@@ -140,7 +144,8 @@ integration("channel loading DB baseline: bounded SQL bytes, 32-channel fairness
     assert.equal(proseTail?.messages.length, 10);
 
     const wireBytes = Buffer.byteLength(JSON.stringify(batch), "utf8");
-    assert.ok(wireBytes < 2 * 1024 * 1024, `batch wire payload ${wireBytes} bytes exceeded 2 MB budget`);
+    assert.ok(rawBatchTailsSqlBytes <= 1024 * 1024, `raw SQL tails bytes ${rawBatchTailsSqlBytes} exceeded 1 MiB budget`);
+    assert.ok(wireBytes <= 1024 * 1024, `batch wire payload ${wireBytes} bytes exceeded 1 MiB budget`);
     assert.ok(batchMs < 2_500, `batch tails query took ${batchMs.toFixed(1)} ms (budget 2500 ms)`);
 
     assert.ok(capturedBatch.captured, "captured batch SQL");
