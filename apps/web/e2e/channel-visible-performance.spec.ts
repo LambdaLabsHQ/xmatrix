@@ -69,6 +69,7 @@ test("sidebar click to visible message stays within the warm, partial and cold b
       samples[kind].push(await switchTime(page, id));
     }
     const origin = new URL(page.url()).origin;
+    await page.evaluate(() => sessionStorage.clear());
     await page.goto("about:blank");
     await storage.send("Storage.clearDataForOrigin", { origin, storageTypes: "indexeddb,local_storage" });
   }
