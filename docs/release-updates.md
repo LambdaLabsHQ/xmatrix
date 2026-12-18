@@ -26,6 +26,14 @@ timeouts, failures, or fallback choices.
 Verify with `pnpm --filter @xmatrix/desktop test` and `pnpm --filter @xmatrix/desktop build`.
 Ship Desktop (protocol change is type-only). Recovery is a CI-validated beta revert. No migration is required.
 
+## Unreleased — Flat send buttons for inline comments
+
+Flow and Memory use the same solid ink button for new comments and replies.
+Hovering changes only the fill. Flow keeps Cancel as a quiet text action.
+Verify with the inline comment cases in `message-passage-discuss.spec.ts`
+and `pages.spec.ts`. Ship Web only. A CI-validated revert restores the
+previous styling without a migration.
+
 ## Unreleased — Complete mentions in Flow comments and replies
 
 Both comment inputs now offer the same `@` and `＠` targets and launch conditions as the Flow editor. Enter accepts a highlighted option, Escape closes the list, and Shift+Enter inserts a line break. Each posted entry shows its own mention and invocation receipts. Sending, authorization and thread placement are unchanged.
