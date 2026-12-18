@@ -19,6 +19,7 @@ import {
   type CollaboratorReconcileResponse,
   type ObservabilityEvent,
   type SerializedAgentInstance,
+  type SerializedAppConnectorChannelSubscription,
   type SerializedAppConnectorConnection,
   type SerializedSpace,
   type SerializedWorkspace,
@@ -338,6 +339,40 @@ export const ChannelDetails = memo(function ChannelDetails({
     enabled: Boolean(token && channelId && channelSpaceId && !channelCreating),
   });
   const connectorConnections = connectorsQuery.data ?? [];
+  const refetchConnectors = connectorsQuery.refetch;
+  const handleUnsubscribeSubscription = useCallback(
+    async (
+      connection: SerializedAppConnectorConnection,
+      subscription: SerializedAppConnectorChannelSubscription,
+    ) => {
+      if (!token || !channelId) return;
+      try {
+        if (subscription.id) {
+          await xmatrixApiRequest({
+            url: WEB_PROXY_ROUTES.channel_subscription(channelId, subscription.id),
+            method: "DELETE",
+            token,
+          });
+        } else {
+          await xmatrixApiRequest({
+            url: WEB_PROXY_ROUTES.channel_subscriptions(channelId),
+            method: "DELETE",
+            token,
+            body: {
+              providerId: connection.providerId,
+              kind: subscription.kind,
+              source: subscription.source,
+            },
+          });
+        }
+        await refetchConnectors();
+      } catch (error) {
+        const message = userErrorMessage(error, "That didn't work");
+        if (message) throw new Error(message);
+      }
+    },
+    [channelId, refetchConnectors, token],
+  );
   const runsOnlyOverlay = Boolean(
     mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
   );
@@ -714,6 +749,7 @@ export const ChannelDetails = memo(function ChannelDetails({
               channelId={channelId}
               connectorRevision={connectorRevision}
               onRunConnectorCommand={onRunChannelCommand}
+              onUnsubscribeSubscription={token && channelId ? handleUnsubscribeSubscription : undefined}
               onManageApps={onManageApps}
             />
           )}

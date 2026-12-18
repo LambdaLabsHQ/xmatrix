@@ -109,6 +109,27 @@ export function githubSubscriptionSelectionFromCommand(body: string): GitHubSubs
   };
 }
 
+/**
+ * The features an issue/PR unsubscribe command drops. Naming none (or `all`)
+ * drops every feature so the issue/PR subscription is removed completely.
+ */
+export function githubIssueUnsubscribeFeaturesFromCommand(body: string): GitHubRepositoryFeature[] {
+  const afterTarget =
+    body.match(/(?:^|\s)[@＠][\u200B-\u200D\uFEFF]*github:unsubscribe:[^:\s]+:#?[1-9][0-9]*\b([\s\S]*)$/iu)?.[1] ??
+    body.match(/https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:issues|pull)\/[1-9][0-9]*\b([\s\S]*)$/iu)?.[1] ??
+    body.match(/\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*\b([\s\S]*)$/iu)?.[1] ??
+    "";
+  const features: GitHubRepositoryFeature[] = [];
+  for (const token of afterTarget.split(/[\s,]+/u)) {
+    const normalized = token.trim().toLowerCase();
+    if (!normalized) continue;
+    if (normalized === "all") return [...GITHUB_REPOSITORY_FEATURES];
+    if (!(GITHUB_REPOSITORY_FEATURES as readonly string[]).includes(normalized)) break;
+    features.push(normalized as GitHubRepositoryFeature);
+  }
+  return features.length > 0 ? [...new Set(features)] : [...GITHUB_REPOSITORY_FEATURES];
+}
+
 /** The excepted logins a stored relation's features carry. */
 export function githubSubscriptionExceptions(stored: unknown): string[] {
   if (!Array.isArray(stored)) return [];

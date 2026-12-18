@@ -264,6 +264,10 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/leave`,
     channel_space_flows: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/space-flows`,
+    channel_subscriptions: (channelId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/subscriptions`,
+    channel_subscription: (channelId: string, relationId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/subscriptions/${encodeURIComponent(relationId)}`,
     channel_messages: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/messages`,
     channel_agent_launches: (channelId: string) =>

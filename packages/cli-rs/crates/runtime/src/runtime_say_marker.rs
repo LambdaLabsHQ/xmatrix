@@ -974,7 +974,9 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
             let mut after = None;
             for token in tail.split_ascii_whitespace() {
                 if let Some(val) = token.strip_prefix("url:") {
-                    if url.is_some() || !val.starts_with("https://") {
+                    let is_space_source = val.eq_ignore_ascii_case("space:flows")
+                        || val.eq_ignore_ascii_case("space:pages");
+                    if url.is_some() || (!val.starts_with("https://") && !is_space_source) {
                         return None;
                     }
                     url = Some(val.to_string());
@@ -1001,6 +1003,39 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
                 channel,
                 under,
                 after,
+            })
+        }
+        "unsubscribe" => {
+            let mut target = None;
+            let mut is_relation_id = false;
+            let mut channel = None;
+            for token in tail.split_ascii_whitespace() {
+                if let Some(val) = token
+                    .strip_prefix("url:")
+                    .or_else(|| token.strip_prefix("source:"))
+                {
+                    if target.is_some() || val.is_empty() || val.len() > 500 {
+                        return None;
+                    }
+                    target = Some(val.to_string());
+                } else if let Some(val) = token.strip_prefix("id:") {
+                    if target.is_some() || val.is_empty() || val.len() > 300 {
+                        return None;
+                    }
+                    target = Some(val.to_string());
+                    is_relation_id = true;
+                } else {
+                    let val = token.strip_prefix("channel:")?;
+                    if channel.is_some() || !is_identifier(val, MAX_CHANNEL_ID) {
+                        return None;
+                    }
+                    channel = Some(val.to_string());
+                }
+            }
+            Some(MarkedControl::ChannelUnsubscribe {
+                target: target?,
+                is_relation_id,
+                channel,
             })
         }
         "rename" => Some(MarkedControl::ChannelRename {
@@ -2023,6 +2058,63 @@ mod tests {
                         channel: None,
                         under: None,
                         after: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦doc channel subscribe url:space:flows⟧⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ChannelSubscribe {
+                        url: "space:flows".into(),
+                        channel: None,
+                        under: None,
+                        after: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦doc channel unsubscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/9⟧⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ChannelUnsubscribe {
+                        target: "https://github.com/LambdaLabsHQ/xmatrix/pull/9".into(),
+                        is_relation_id: false,
+                        channel: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦doc channel unsubscribe source:appstoreconnect:sh.xmatrix.app channel:ch-1⟧⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ChannelUnsubscribe {
+                        target: "appstoreconnect:sh.xmatrix.app".into(),
+                        is_relation_id: false,
+                        channel: Some("ch-1".into()),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦doc channel unsubscribe id:rel-42⟧⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ChannelUnsubscribe {
+                        target: "rel-42".into(),
+                        is_relation_id: true,
+                        channel: None,
                     })),
                     ..SayAttrs::default()
                 }),
