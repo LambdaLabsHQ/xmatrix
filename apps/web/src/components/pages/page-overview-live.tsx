@@ -1,10 +1,9 @@
 "use client";
 
-import { useMemo, useState, type RefObject } from "react";
-import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   markdownToPageJson,
-  type PageBriefingRead,
   type PageSummary,
   type SpaceLiveOverviewRead,
 } from "@xmatrix/protocol";
@@ -25,13 +24,13 @@ import { pageJsonToHast } from "@/components/dashboard/page-doc-hast";
 import { renderPageHastToReact } from "@/components/dashboard/page-doc-react-renderer";
 import { RICH_MESSAGE_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
+import { actionClass } from "@/components/ui/action-tone";
 import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
-import { formatBriefingAsOf, OVERVIEW_CARD_CLASS, OverviewBriefings } from "./page-overview-briefing";
-import type { OverviewWindow } from "./page-overview-model";
+import { formatBriefingAsOf, OVERVIEW_CARD_CLASS, OverviewBriefings, type OverviewBriefingsProps } from "./page-overview-briefing";
 
 /** Reads the Space's opt-in Live Overview state, real-time digest, document blocks, and personal restricted overlay. */
 export function useSpaceLiveOverview(spaceId: string | null, token: string, enabled = true) {
@@ -226,7 +225,7 @@ export function LiveOverviewDocumentPanel({
                 type="button"
                 disabled={saveRules.isPending}
                 onClick={() => saveRules.mutate(rulesPageDraft || null)}
-                className="inline-flex h-8 items-center gap-1 rounded-md bg-foreground px-3 text-[12.5px] font-semibold text-background hover:opacity-85 disabled:opacity-50"
+                className={actionClass({ variant: "primary", size: "sm" })}
               >
                 {saveRules.isPending && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
                 <span>Save</span>
@@ -282,15 +281,7 @@ export function LiveOverviewArchiveBriefings({
   title,
   onOpenSection,
   scrollerRef,
-}: {
-  windows: readonly OverviewWindow[];
-  opened: ReadonlySet<string>;
-  onToggle: (key: OverviewWindow["key"]) => void;
-  reads: readonly UseQueryResult<PageBriefingRead>[];
-  title: (pageId: string) => string | null;
-  onOpenSection: (pageId: string, blockId: string | null) => void;
-  scrollerRef: RefObject<HTMLDivElement | null>;
-}) {
+}: OverviewBriefingsProps) {
   const [expanded, setExpanded] = useState(false);
   const archiveIndices = useMemo(
     () => windows.map((win, idx) => ({ win, idx })).filter(({ win }) => win.key !== "day"),
