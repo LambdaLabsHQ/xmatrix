@@ -540,7 +540,6 @@ test("platform admin deletes an onboarding test account with solo Space cleanup,
     const { events } = await json(await worker.fetch("/api/admin/audit?limit=30", { headers: auth }));
     assert.ok(events.some((event) => event.action === "user.delete" && event.targetKind === "user" && event.targetId === testUserId));
   } finally {
-    await authorityDb.close();
     await client.end();
   }
 });
