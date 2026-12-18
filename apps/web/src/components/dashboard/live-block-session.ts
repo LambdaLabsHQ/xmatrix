@@ -13,7 +13,7 @@ import { ChannelBlockYjsSession } from "./channel-block-yjs-client";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
 import { type ComposerField } from "./composer-editor";
 import { composerSendDraft, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
-import { sentPictures, withoutPendingPictures } from "./inline-attachments";
+import { countUnplacedAttachments, sentPictures, withoutPendingPictures } from "./inline-attachments";
 import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_AUTOCOMMIT_MS, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, LIVE_BLOCK_BROADCAST_THROTTLE_MS, LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS, LIVE_BLOCK_KEEPALIVE_MS, planReferenceBindingRewrites, proseMirrorPosOfMarkdownOffset, liveBlockPauseLanding, shouldBufferLiveBlockAutoCommit, shouldKeepLiveBlockOpenOnBlur } from "./live-block-editor-helpers";
 import { createLiveBlockWriteLoop, planLiveBlockCommit, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
 import { BlockHistory, buildInitialDoc, docHasTable, isInsideCompletionSurface } from "./live-block-editor-utils";
@@ -847,6 +847,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       ? allAttachments.filter((item) => !committedAttachmentIds.has(item.id))
       : allAttachments;
     const remainingExistingAttachments = (propsRef.current.existingAttachments ?? []).length;
+    const unplacedExistingAttachments = countUnplacedAttachments(baselineMarkdown, remainingExistingAttachments);
     const canDeleteEmpty = Boolean(
       (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
       || (isBoundInsert && propsRef.current.onDeleteBoundBlock),
@@ -866,7 +867,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       hasUserDocChange,
       initialDirty: Boolean(propsRef.current.initialDirty),
       allowUnchangedShortcutCommit: propsRef.current.allowUnchangedShortcutCommit,
-      totalAttachmentCount: allAttachments.length + remainingExistingAttachments,
+      totalAttachmentCount: allAttachments.length + unplacedExistingAttachments,
       // Restored files are part of the opening draft. A new upload marks
       // hasUserDocChange, but merely mounting or blurring the draft must not send it.
       pendingAttachmentCount: restoredUploads && !hasUserDocChange ? 0 : attachments.length,
@@ -887,7 +888,14 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
     if (decision.kind === "delete_empty") {
       const flushReason = reason === "keepup" ? "pause" : reason;
-      if (isCrdtActive() && propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock) {
+      // Hub's `ChannelBlockSession` DO refuses empty tombstones whenever `hasAttachments` is true,
+      // so deleting all inline media of an attachment-bearing block recalls via HTTP `DELETE` instead.
+      if (
+        remainingExistingAttachments === 0
+        && isCrdtActive()
+        && propsRef.current.mode === "edit"
+        && propsRef.current.onDeleteEmptyBlock
+      ) {
         const deleteFlush = crdtSession!.flushDelete(flushReason);
         if (deleteFlush) {
           flushedBeforeDestroy = true;
@@ -1526,6 +1534,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id))
       : attachedFilesRef.current;
     const remainingExistingAttachmentsOnUnmount = (propsRef.current.existingAttachments ?? []).length;
+    const unplacedExistingAttachmentsOnUnmount = countUnplacedAttachments(
+      baselineMarkdown,
+      remainingExistingAttachmentsOnUnmount,
+    );
     const canDeleteEmptyOnUnmount = Boolean(
       (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
       || (boundBlockId !== null && propsRef.current.onDeleteBoundBlock),
@@ -1533,8 +1545,8 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     // A destroyed view also reads as empty. Only capture an actual user edit.
     const clearedBody = isBoundOrEdit && hasUserDocChange && !view.isDestroyed
       && currentMdOnUnmount.trim().length === 0 && unsentOnUnmount.length === 0;
-    const clearsCaption = clearedBody && remainingExistingAttachmentsOnUnmount > 0;
-    const hasEmptyDeleteOnUnmount = clearedBody && canDeleteEmptyOnUnmount && !remainingExistingAttachmentsOnUnmount;
+    const clearsCaption = clearedBody && unplacedExistingAttachmentsOnUnmount > 0;
+    const hasEmptyDeleteOnUnmount = clearedBody && canDeleteEmptyOnUnmount && unplacedExistingAttachmentsOnUnmount === 0;
     const hasPendingSettleOnUnmount =
       pendingAutoSummonSettle && isBoundOrEdit && isZeroAgentChannel();
     const hasDirtyOnUnmount =

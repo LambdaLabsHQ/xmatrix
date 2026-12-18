@@ -10,9 +10,18 @@ import {
 import { resolveMarkdownCaretOffsetInSlice } from "@/components/dashboard/live-block-dom-helpers";
 import { editableMarkdownOf, markdownCursorOffsetsOf, proseMirrorPosOfMarkdownOffset } from "@/components/dashboard/live-block-editor-helpers";
 import { MESSAGE_BODY_ATTRIBUTE } from "@/components/dashboard/selection-discussion";
+import { hasUnplacedAttachments } from "@/components/dashboard/inline-attachments";
 import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
 import { isCoEditableFlowRow } from "./document-flow-continuity";
+import {
+  FLOW_MEDIA_SELECTED_CLASSES,
+  isFlowMediaDragClickSuppressed,
+  isMediaControlHit,
+  rectIntersectsDragSweep,
+  selectInlineMediaByDragSweep,
+  suppressFlowMediaClickAfterDrag,
+} from "./flow-media-selection";
 import {
   planFlowSelectionDelete,
   type FlowSelectionDeletePlan,
@@ -29,11 +38,17 @@ interface CrossBlockEndpoint {
   readonly rowIndex: number;
   readonly body: string;
   readonly offset: number;
+  readonly mediaStartOffset?: number;
+  readonly mediaEndOffset?: number;
+  readonly inAttachmentGrid?: boolean;
+  readonly clientX?: number;
+  readonly clientY?: number;
 }
 
 interface CrossBlockSelectionState {
   readonly anchor: CrossBlockEndpoint;
   readonly focus: CrossBlockEndpoint;
+  readonly singleRowAttachmentGrid?: boolean;
 }
 
 interface FlowGesture {
@@ -48,7 +63,7 @@ function restoreGesture(
   previous: FlowGesture | null,
   rows: readonly TimelineItem[],
   indices: ReadonlyMap<string, number>,
-) {
+): { readonly dragAnchor: CrossBlockEndpoint | null; readonly activeCross: CrossBlockSelectionState | null } | null {
   const anchor = previous?.activeCross?.anchor ?? previous?.dragAnchor;
   if (!previous || !anchor) return null;
   const index = indices.get(anchor.blockId);
@@ -63,7 +78,11 @@ function restoreGesture(
   return {
     dragAnchor: previous.dragAnchor ? nextAnchor : null,
     activeCross: previous.activeCross
-      ? { anchor: nextAnchor, focus: { ...focus, rowIndex: focus.rowIndex + shift } }
+      ? {
+          anchor: nextAnchor,
+          focus: { ...focus, rowIndex: focus.rowIndex + shift },
+          ...(previous.activeCross.singleRowAttachmentGrid ? { singleRowAttachmentGrid: true } : {}),
+        }
       : null,
   };
 }
@@ -185,9 +204,41 @@ function resolveMarkdownOffsetAtCoords(
   return clientY < rect.top + rect.height / 2 ? 0 : body.length;
 }
 
-function clearCrossHighlight(): void {
+function clearFlowMediaHighlights(highlightedFlowMedia: Set<HTMLElement>): void {
+  for (const el of highlightedFlowMedia) {
+    delete el.dataset.flowMediaSelected;
+    el.classList.remove(...FLOW_MEDIA_SELECTED_CLASSES);
+  }
+  highlightedFlowMedia.clear();
+}
+
+function markFlowMediaHighlight(highlightedFlowMedia: Set<HTMLElement>, el: HTMLElement): void {
+  el.dataset.flowMediaSelected = "true";
+  el.classList.add(...FLOW_MEDIA_SELECTED_CLASSES);
+  highlightedFlowMedia.add(el);
+}
+
+function clearCrossHighlight(highlightedFlowMedia: Set<HTMLElement>): void {
+  clearFlowMediaHighlights(highlightedFlowMedia);
   if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
   (CSS as unknown as { highlights: Map<string, unknown> }).highlights.delete(CROSS_SELECT_HIGHLIGHT_NAME);
+}
+
+function rowCoversUnderWordsGrid(
+  rowIndex: number,
+  start: CrossBlockEndpoint,
+  end: CrossBlockEndpoint,
+  singleRowAttachmentGrid: boolean,
+): boolean {
+  if (singleRowAttachmentGrid) return rowIndex === start.rowIndex;
+  if (rowIndex > start.rowIndex && rowIndex < end.rowIndex) return true;
+  if (rowIndex === start.rowIndex && rowIndex < end.rowIndex) {
+    return Boolean(start.inAttachmentGrid) || start.offset < start.body.length || start.body.length === 0;
+  }
+  if (rowIndex === end.rowIndex && rowIndex > start.rowIndex) {
+    return Boolean(end.inAttachmentGrid);
+  }
+  return false;
 }
 
 function paintCrossHighlight(
@@ -195,21 +246,32 @@ function paintCrossHighlight(
   mounted: readonly { readonly el: HTMLElement; readonly rowIndex: number }[],
   start: CrossBlockEndpoint,
   end: CrossBlockEndpoint,
+  highlightedFlowMedia: Set<HTMLElement>,
+  singleRowAttachmentGrid = false,
 ): void {
-  if (typeof CSS === "undefined" || !("highlights" in CSS) || typeof Highlight === "undefined") return;
+  clearFlowMediaHighlights(highlightedFlowMedia);
   const doc = container.ownerDocument;
   const ranges: Range[] = [];
+  const startOff = start.mediaStartOffset ?? start.offset;
+  const endOff = end.mediaEndOffset ?? end.offset;
   for (const entry of mounted) {
     const i = entry.rowIndex;
     if (i < start.rowIndex || i > end.rowIndex) continue;
     const view = lookupLiveBlockEditorViewInside(entry.el);
-    if (view && !view.isDestroyed) {
+    if (view && !view.isDestroyed && !singleRowAttachmentGrid) {
       const md = editableMarkdownOf(view.state.doc);
-      const fromOff = i === start.rowIndex ? start.offset : 0;
-      const toOff = i === end.rowIndex ? end.offset : md.length;
+      const fromOff = i === start.rowIndex ? startOff : 0;
+      const toOff = i === end.rowIndex ? endOff : md.length;
       const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, fromOff, md);
       const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, toOff, md);
       if (pmTo > pmFrom) {
+        view.state.doc.nodesBetween(pmFrom, pmTo, (node, pos) => {
+          if (node.type.name === "image" && pos >= pmFrom && pos + node.nodeSize <= pmTo) {
+            const nodeDom = view.nodeDOM(pos);
+            if (nodeDom instanceof HTMLElement) markFlowMediaHighlight(highlightedFlowMedia, nodeDom);
+          }
+          return true;
+        });
         try {
           const domStart = view.domAtPos(pmFrom);
           const domEnd = view.domAtPos(pmTo);
@@ -221,17 +283,29 @@ function paintCrossHighlight(
           // Ignore detached DOM ranges.
         }
       }
-      continue;
+    } else if (!singleRowAttachmentGrid) {
+      const bodyHost = entry.el.querySelector<HTMLElement>(`[${MESSAGE_BODY_ATTRIBUTE}]`) ?? entry.el;
+      try {
+        const r = doc.createRange();
+        r.selectNodeContents(bodyHost);
+        ranges.push(r);
+      } catch {
+        // Ignore detached ranges.
+      }
+      for (const media of bodyHost.querySelectorAll<HTMLElement>(".message-image-attachment, .message-video-attachment, .message-markdown-image")) {
+        markFlowMediaHighlight(highlightedFlowMedia, media);
+      }
     }
-    const bodyHost = entry.el.querySelector<HTMLElement>(`[${MESSAGE_BODY_ATTRIBUTE}]`) ?? entry.el;
-    try {
-      const r = doc.createRange();
-      r.selectNodeContents(bodyHost);
-      ranges.push(r);
-    } catch {
-      // Ignore detached ranges.
+    if (rowCoversUnderWordsGrid(i, start, end, singleRowAttachmentGrid)) {
+      const grid = entry.el.querySelector<HTMLElement>("[data-attachment-grid='true']");
+      if (grid) {
+        for (const media of grid.querySelectorAll<HTMLElement>(".message-image-attachment, .message-video-attachment")) {
+          markFlowMediaHighlight(highlightedFlowMedia, media);
+        }
+      }
     }
   }
+  if (typeof CSS === "undefined" || !("highlights" in CSS) || typeof Highlight === "undefined") return;
   const registry = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
   if (ranges.length > 0) {
     registry.set(CROSS_SELECT_HIGHLIGHT_NAME, new Highlight(...ranges));
@@ -273,6 +347,7 @@ export function useFlowSelectionDelete({
     if (!container) return;
 
     const ownerDoc = container.ownerDocument;
+    const highlightedFlowMedia = new Set<HTMLElement>();
     const rowIndexById = new Map<string, number>();
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
@@ -283,8 +358,8 @@ export function useFlowSelectionDelete({
     }
 
     const restored = restoreGesture(previous, rows, rowIndexById);
-    let dragAnchor = restored?.dragAnchor ?? null;
-    let activeCross = restored?.activeCross ?? null;
+    let dragAnchor: CrossBlockEndpoint | null = restored?.dragAnchor ?? null;
+    let activeCross: CrossBlockSelectionState | null = restored?.activeCross ?? null;
 
     const readMountedRows = () => {
       const els = Array.from(container.querySelectorAll<HTMLElement>("[data-timeline-row-id]"));
@@ -305,7 +380,7 @@ export function useFlowSelectionDelete({
     const clearCrossSelection = () => {
       dragAnchor = null;
       activeCross = null;
-      clearCrossHighlight();
+      clearCrossHighlight(highlightedFlowMedia);
     };
 
     const orderedEndpointsOf = (sel: CrossBlockSelectionState): {
@@ -321,7 +396,7 @@ export function useFlowSelectionDelete({
 
     const paintSelection = (selection: CrossBlockSelectionState) => {
       const { start, end } = orderedEndpointsOf(selection);
-      paintCrossHighlight(container, readMountedRows(), start, end);
+      paintCrossHighlight(container, readMountedRows(), start, end, highlightedFlowMedia, Boolean(selection.singleRowAttachmentGrid));
     };
     if (activeCross) paintSelection(activeCross);
 
@@ -330,7 +405,9 @@ export function useFlowSelectionDelete({
       replacement: string,
     ): FlowSelectionDeletePlan | null => {
       const { start, end } = orderedEndpointsOf(sel);
-      if (start.blockId === end.blockId) return null;
+      if (start.blockId === end.blockId && !sel.singleRowAttachmentGrid) return null;
+      const startOff = start.mediaStartOffset ?? start.offset;
+      const endOff = end.mediaEndOffset ?? end.offset;
       // Virtuoso can recycle either endpoint and any number of intervening
       // rows during a drag. The timeline owns the interval. Mounted editors
       // contribute live Markdown, never the membership or order of the range.
@@ -341,13 +418,28 @@ export function useFlowSelectionDelete({
         const boundary = i === start.rowIndex ? start : i === end.rowIndex ? end : null;
         const body = mounted.get(i) ?? boundary?.body ?? item.body;
         if (boundary && body !== boundary.body) return null;
+        const attachmentCount = item.attachments?.length ?? 0;
+        const hasAttachments = attachmentCount > 0;
+        const coversUnderWords = rowCoversUnderWordsGrid(i, start, end, Boolean(sel.singleRowAttachmentGrid));
+        const allInline = hasAttachments && !hasUnplacedAttachments(body, attachmentCount);
+        const sliceStart = sel.singleRowAttachmentGrid
+          ? 0
+          : i === start.rowIndex ? startOff : 0;
+        const sliceEnd = sel.singleRowAttachmentGrid
+          ? body.length
+          : i === end.rowIndex ? endOff : body.length;
+        const deleteAttachments = hasAttachments && (
+          allInline
+          || (coversUnderWords && (body.trim().length === 0 || (sliceStart === 0 && sliceEnd >= body.length)))
+        );
         slices.push({
           blockId: item.messageId ?? item.id,
           body,
           editable: isCoEditableFlowRow(item, isRowStreaming),
-          hasAttachments: Boolean(item.attachments?.length),
-          startOffset: i === start.rowIndex ? start.offset : 0,
-          endOffset: i === end.rowIndex ? end.offset : body.length,
+          hasAttachments,
+          deleteAttachments,
+          startOffset: sliceStart,
+          endOffset: sliceEnd,
         });
       }
       return planFlowSelectionDelete(slices, replacement);
@@ -394,11 +486,28 @@ export function useFlowSelectionDelete({
           resolvedBody = end.body;
           endOffset = end.offset;
         }
+        const attachmentCount = entry.item.attachments?.length ?? 0;
+        const hasAttachments = attachmentCount > 0;
+        const gridEl = entry.el.querySelector<HTMLElement>("[data-attachment-grid='true']");
+        let gridTouched = false;
+        if (gridEl) {
+          try {
+            gridTouched = range.intersectsNode(gridEl);
+          } catch {
+            gridTouched = false;
+          }
+        }
+        const allInline = hasAttachments && !hasUnplacedAttachments(resolvedBody, attachmentCount);
+        const deleteAttachments = hasAttachments && (
+          allInline
+          || (gridTouched && (resolvedBody.trim().length === 0 || (startOffset === 0 && endOffset >= resolvedBody.length)))
+        );
         return {
           blockId: entry.blockId,
           body: resolvedBody,
           editable: isCoEditableFlowRow(entry.item, isRowStreaming),
-          hasAttachments: Boolean(entry.item.attachments?.length),
+          hasAttachments,
+          deleteAttachments,
           startOffset,
           endOffset,
         };
@@ -418,13 +527,54 @@ export function useFlowSelectionDelete({
       if (!item?.messageId) return null;
       const liveView = lookupLiveBlockEditorViewInside(rowEl);
       const body = liveView && !liveView.isDestroyed ? editableMarkdownOf(liveView.state.doc) : item.body;
+      const inAttachmentGrid = Boolean(hit.closest("[data-attachment-grid='true']"));
+      if (inAttachmentGrid) {
+        return {
+          blockId: item.messageId,
+          rowIndex,
+          body,
+          offset: body.length,
+          inAttachmentGrid: true,
+          clientX,
+          clientY,
+        };
+      }
+      const mediaEl = hit.closest<HTMLElement>("[data-attachment-src]");
+      if (mediaEl && liveView && !liveView.isDestroyed && liveView.dom.contains(mediaEl)) {
+        let mediaSpan: { start: number; end: number } | null = null;
+        liveView.state.doc.descendants((node, pos) => {
+          if (mediaSpan || node.type.name !== "image") return false;
+          if (liveView.nodeDOM(pos) === mediaEl) {
+            const mapped = markdownCursorOffsetsOf(liveView.state.doc, pos, pos + node.nodeSize, pos);
+            mediaSpan = { start: mapped.selectionStart, end: mapped.selectionEnd };
+            return false;
+          }
+          return true;
+        });
+        if (mediaSpan) {
+          const rect = mediaEl.getBoundingClientRect();
+          const { start: mStart, end: mEnd } = mediaSpan as { start: number; end: number };
+          const offset = clientX < rect.left + rect.width / 2 ? mStart : mEnd;
+          return {
+            blockId: item.messageId,
+            rowIndex,
+            body,
+            offset,
+            mediaStartOffset: mStart,
+            mediaEndOffset: mEnd,
+            clientX,
+            clientY,
+          };
+        }
+      }
       const offset = resolveMarkdownOffsetAtCoords(rowEl, body, clientX, clientY);
-      return { blockId: item.messageId, rowIndex, body, offset };
+      return { blockId: item.messageId, rowIndex, body, offset, clientX, clientY };
     };
 
     const handlePointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || event.pointerType === "touch") return;
       clearCrossSelection();
+      if (isMediaControlHit(event.target, event.clientY)) return;
       const ep = resolveEndpointAtPoint(event.clientX, event.clientY);
       if (ep) dragAnchor = ep;
     };
@@ -434,13 +584,63 @@ export function useFlowSelectionDelete({
       const current = resolveEndpointAtPoint(event.clientX, event.clientY);
       if (!current) return;
       if (current.blockId === dragAnchor.blockId) {
+        const startX = dragAnchor.clientX ?? event.clientX;
+        const startY = dragAnchor.clientY ?? event.clientY;
+        const movedEnough = Math.hypot(event.clientX - startX, event.clientY - startY) > 6;
+        const hitRow = ownerDoc.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-timeline-row-id]") ?? null;
+        const liveView = hitRow ? lookupLiveBlockEditorViewInside(hitRow) : null;
+        if (movedEnough && liveView && !liveView.isDestroyed) {
+          const anchorHit = ownerDoc.elementFromPoint(startX, startY);
+          const anchorOutsideEditor = !anchorHit || !liveView.dom.contains(anchorHit);
+          if (
+            anchorOutsideEditor
+            && selectInlineMediaByDragSweep(liveView, {
+              startX,
+              startY,
+              endX: event.clientX,
+              endY: event.clientY,
+            })
+          ) {
+            event.preventDefault();
+            suppressFlowMediaClickAfterDrag();
+            if (activeCross) {
+              activeCross = null;
+              clearCrossHighlight(highlightedFlowMedia);
+            }
+            return;
+          }
+        }
+        const gridEl = hitRow?.querySelector<HTMLElement>("[data-attachment-grid='true']") ?? null;
+        const sweepsUnderWordsGrid = Boolean(
+          movedEnough
+          && gridEl
+          && Array.from(gridEl.querySelectorAll<HTMLElement>(".message-image-attachment, .message-video-attachment"))
+            .some((el) => rectIntersectsDragSweep(el.getBoundingClientRect(), {
+              startX,
+              startY,
+              endX: event.clientX,
+              endY: event.clientY,
+            })),
+        );
+        if (sweepsUnderWordsGrid) {
+          event.preventDefault();
+          suppressFlowMediaClickAfterDrag();
+          if (ownerDoc.activeElement instanceof HTMLElement && container.contains(ownerDoc.activeElement)) {
+            ownerDoc.activeElement.blur();
+          }
+          clearSelectionWithin(container);
+          activeCross = { anchor: dragAnchor, focus: current, singleRowAttachmentGrid: true };
+          paintSelection(activeCross);
+          return;
+        }
         if (activeCross) {
           activeCross = null;
-          clearCrossHighlight();
+          clearCrossHighlight(highlightedFlowMedia);
         }
         return;
       }
       event.preventDefault();
+      suppressFlowMediaClickAfterDrag();
       if (ownerDoc.activeElement instanceof HTMLElement && container.contains(ownerDoc.activeElement)) {
         ownerDoc.activeElement.blur();
       }
@@ -450,7 +650,21 @@ export function useFlowSelectionDelete({
     };
 
     const handlePointerUp = () => {
+      if (activeCross) suppressFlowMediaClickAfterDrag();
       dragAnchor = null;
+    };
+
+    const handleClickCapture = (event: MouseEvent) => {
+      if (!isFlowMediaDragClickSuppressed()) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target
+        && container.contains(target)
+        && target.closest("[data-attachment-src], [data-attachment-grid='true'], .message-image-attachment, .message-video-attachment, .message-markdown-image")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     };
 
     const isEventInExcludedSurface = (target: EventTarget | null): boolean =>
@@ -517,15 +731,17 @@ export function useFlowSelectionDelete({
     ownerDoc.addEventListener("pointerdown", handlePointerDown, true);
     ownerDoc.addEventListener("pointermove", handlePointerMove, true);
     ownerDoc.addEventListener("pointerup", handlePointerUp, true);
+    ownerDoc.addEventListener("click", handleClickCapture, true);
     ownerDoc.addEventListener("keydown", handleKeyDown, true);
     ownerDoc.addEventListener("copy", handleCopy, true);
     ownerDoc.addEventListener("cut", handleCut, true);
     return () => {
       if (dragAnchor || activeCross) gesture.current = { rows, dragAnchor, activeCross };
-      clearCrossHighlight();
+      clearCrossHighlight(highlightedFlowMedia);
       ownerDoc.removeEventListener("pointerdown", handlePointerDown, true);
       ownerDoc.removeEventListener("pointermove", handlePointerMove, true);
       ownerDoc.removeEventListener("pointerup", handlePointerUp, true);
+      ownerDoc.removeEventListener("click", handleClickCapture, true);
       ownerDoc.removeEventListener("keydown", handleKeyDown, true);
       ownerDoc.removeEventListener("copy", handleCopy, true);
       ownerDoc.removeEventListener("cut", handleCut, true);

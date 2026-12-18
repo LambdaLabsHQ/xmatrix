@@ -3,8 +3,11 @@ const test = require("node:test");
 
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
+const { EditorState, TextSelection } = require("prosemirror-state");
+const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const {
   buildSharedFormattingBindings,
+  deleteAdjacentInlineAtom,
   REMOTE_CHANGE_MS,
 } = require("./document-editor-plugins.ts");
 
@@ -43,4 +46,22 @@ test("buildSharedFormattingBindings supplies unified mark/block/table shortcuts 
 
 test("REMOTE_CHANGE_MS keeps remote edit tint transient (4s) with no 5-minute persistent wash", () => {
   assert.equal(REMOTE_CHANGE_MS, 4000);
+});
+
+test("deleteAdjacentInlineAtom deletes inline image/video nodes on hardware Backspace and Delete while leaving text untouched", () => {
+  const runDelete = (markdown, pos, backward) => {
+    const doc = markdownToPageDoc(markdown);
+    const state = EditorState.create({
+      schema: pageSchema,
+      doc,
+      selection: TextSelection.create(doc, pos),
+    });
+    let dispatched = null;
+    const handled = deleteAdjacentInlineAtom(backward)(state, (tr) => { dispatched = tr; });
+    return { handled, nextSize: dispatched ? state.apply(dispatched).doc.child(0).content.size : null };
+  };
+
+  assert.deepEqual(runDelete("![clip.mp4](attachment:1)", 2, true), { handled: true, nextSize: 0 });
+  assert.deepEqual(runDelete("![clip.mp4](attachment:1)", 1, false), { handled: true, nextSize: 0 });
+  assert.deepEqual(runDelete("hello", 6, true), { handled: false, nextSize: null });
 });

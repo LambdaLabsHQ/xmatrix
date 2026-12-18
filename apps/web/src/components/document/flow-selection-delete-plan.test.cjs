@@ -105,3 +105,46 @@ test("planFlowSelectionDelete returns null when only non-editable blocks are sel
   );
   assert.equal(plan, null);
 });
+
+test("planFlowSelectionDelete recalls an attachment block when deleteAttachments is true, while preserving unplaced attachments on caption-only clear", () => {
+  // Caption-only delete keeps unplaced attachments (`deleteAttachments: false`)
+  const keepFiles = planFlowSelectionDelete(
+    [{ blockId: "m-cap", body: "Two clips", editable: true, hasAttachments: true, deleteAttachments: false, startOffset: 0, endOffset: 9 }],
+    "",
+  );
+  assert.ok(keepFiles);
+  assert.deepEqual(keepFiles.ops, [{ kind: "edit", blockId: "m-cap", baseBody: "Two clips", nextBody: "" }]);
+
+  // Inline video-only block deleted in full (`deleteAttachments: true`) recalls cleanly
+  const inlineMedia = planFlowSelectionDelete(
+    [{ blockId: "m-vid", body: "![clip.mp4](attachment:1)", editable: true, hasAttachments: true, deleteAttachments: true, startOffset: 0, endOffset: 25 }],
+    "",
+  );
+  assert.ok(inlineMedia);
+  assert.deepEqual(inlineMedia.ops, [{ kind: "recall", blockId: "m-vid" }]);
+
+  // Empty-body under-words media block explicitly marquee-selected recalls cleanly
+  const underWordsOnly = planFlowSelectionDelete(
+    [{ blockId: "m-under", body: "", editable: true, hasAttachments: true, deleteAttachments: true, startOffset: 0, endOffset: 0 }],
+    "",
+  );
+  assert.ok(underWordsOnly);
+  assert.deepEqual(underWordsOnly.ops, [{ kind: "recall", blockId: "m-under" }]);
+
+  // Cross-block selection starting at a fully selected media block and ending mid-next-block
+  // recalls the media block instead of moving surviving text into the media block.
+  const mediaFirst = planFlowSelectionDelete(
+    [
+      { blockId: "m-media", body: "![clip.mp4](attachment:1)", editable: true, hasAttachments: true, deleteAttachments: true, startOffset: 0, endOffset: 25 },
+      { blockId: "m-text", body: "drop Keep", editable: true, hasAttachments: false, startOffset: 0, endOffset: 5 },
+    ],
+    "",
+  );
+  assert.ok(mediaFirst);
+  assert.deepEqual(mediaFirst.ops, [
+    { kind: "recall", blockId: "m-media" },
+    { kind: "edit", blockId: "m-text", baseBody: "drop Keep", nextBody: "Keep" },
+  ]);
+  assert.equal(mediaFirst.focusBlockId, "m-text");
+  assert.equal(mediaFirst.focusCaretOffset, 0);
+});
