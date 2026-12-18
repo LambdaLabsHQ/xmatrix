@@ -2637,6 +2637,7 @@ function FullMessageRow({
                 allowReplCell={!recalled && !hasCardBody && !parsedReductionRequest} channelId={channel?.id} programSpaceId={programSpaceId}
                 messageId={message.messageId} token={token} userId={viewerUserId} hasRunBlocks={richMessage.nornRunBlockCount > 0}
                 nornStartRefusal={message.commandNotices?.find((notice) => notice.code === "norn_start_refused")?.body}
+                parameterControlNotes={message.commandNotices?.filter((notice) => notice.code === "parameter_control" && Boolean(notice.body)).map((notice) => notice.body)}
                 renderProgramText={renderProgramText} onOpenInternalAppLink={onOpenInternalAppLink}>
                 {richMessage.content}
               </ExecutableBlockSurface>

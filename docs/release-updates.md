@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Settle withdrawn harness questions and parameter controls in place and seal collaborator goal instruction leaks
+
+Withdrawing a harness questionnaire card (`withdrawQuestion`) and reporting `/config` or `/fast` runtime parameter outcomes (`reportParameterControl`) no longer append separate `xmatrix.questionnaire.withdrawn` or `xmatrix.system.parameter-control` message rows to `data.messages`. Questionnaire settlements (`settleQuestionnaireInPlace`) now broadcast `questionnaireState` directly onto the card block over `channel_message_interactions_updated`, parameter control results record in place on `sourceMessageId` via `recordCommandResult` (`code: "parameter_control"`), and `PostgresAgentInstancePort`'s generic `appendHubNotice` helper is removed. Collaborator goal sync instructions (`xmatrix.agent.instruction` / `xmatrixCollaboratorGoalSync`) are now registered in `AGENT_INSTRUCTION_MESSAGE_KINDS` and `isAgentInstruction`, and historical `xmatrixQuestionnaireState` and `parameter-control:` rows fold onto their target blocks and are excluded from catalog previews and unread counts.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `pnpm --filter @xmatrix/hub test`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Remove internal multi-profile store and `DaemonHost` machinery from `cli-rs`
 
 Removed the internal multi-profile modules (`crates/core/src/profile.rs`, `crates/core/src/daemon_host.rs`, `crates/runtime/src/runtime_daemon_host.rs`), `ProfileContext` / `ProfileStore` / `ProfileManager` / `XMATRIX_RUN_PROFILE_ID`, and `profiles.json` registry reconciliation from `packages/cli-rs`. The daemon now runs a single actor directly under `~/.config/xmatrix` with a minimal loopback control server (`GET /daemon/status`, `POST /daemon/restart` via `daemon-control.json`), keeping live single-machine state, `daemon-ready.json`, update recovery sealing, and account-switch restarts working with zero migration.

@@ -12,6 +12,7 @@ import {
   channelVisibilityScope,
   CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_QUIET_MESSAGE_KIND,
+  COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
   AGENT_INSTRUCTION_MESSAGE_KINDS,
   NORN_ASK_MESSAGE_PREFIX,
   type ChannelCatalogPageFilter,
@@ -426,15 +427,27 @@ function pageChannelFilterSql(view: ChannelCatalogPageView): string {
   return "AND (input.search_query='' OR LOWER(c.name) LIKE '%'||input.search_query||'%')";
 }
 
+/* Historical system transition message kinds retired in favor of in-place block
+   state mutations (`questionnaireState` / `commandResult`) or `xmatrix.quiet`.
+   Kept out of list previews while `NOT_FOR_READING_KINDS` stays locked to the
+   exact partial-index predicate of `messages_channel_readable_timeline_v3_idx`
+   (0323) so unread probes remain pure Index-Only Scans (`Heap Fetches: 0`). */
+const RETIRED_TRANSITION_NOTICE_KINDS = [
+  "xmatrix.system.control-switch",
+  "xmatrix.questionnaire.withdrawn",
+  "xmatrix.system.parameter-control",
+  COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
+] as const;
+
 /* Messages nobody needs to read: activity entries (docs/design/conversation-activity.md
    §3.2), human-side quiet live sources (`xmatrix.quiet`), instructions to one Agent
    Instance, and the switch receipt an older Hub posted before a command's answer sat on
-   the command itself. */
+   the command itself. Must match `messages_channel_readable_timeline_v3_idx` (0323). */
 const NOT_FOR_READING_KINDS = [CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND,
   ...AGENT_INSTRUCTION_MESSAGE_KINDS, "xmatrix.system.control-switch"].map((kind) => `'${kind}'`).join(",");
 /* What a list row previews: the newest message a person reads, never an instruction or quiet live source. */
 const NOT_FOR_PREVIEW_KINDS = [CHANNEL_QUIET_MESSAGE_KIND, ...AGENT_INSTRUCTION_MESSAGE_KINDS,
-  "xmatrix.system.control-switch"].map((kind) => `'${kind}'`).join(",");
+  ...RETIRED_TRANSITION_NOTICE_KINDS].map((kind) => `'${kind}'`).join(",");
 /* A question an Agent asked with a command is read on its card: its program and its end are the asker's
    alone (isNornAskProgramMessage), so they neither preview nor need reading. */
 const notNornAskSql = (alias: string): string => `${alias}.message_id NOT LIKE '${NORN_ASK_MESSAGE_PREFIX}%'

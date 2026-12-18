@@ -463,10 +463,8 @@ test("harness_question_closed with reason=interrupted marks card cancelled due t
     reason: "interrupted",
   });
   assert.equal(settlements.length, 1);
-  assert.equal(settlements[0].settlement.state, "cancelled");
-  assert.equal(notices.length, 1);
-  assert.match(notices[0].body, /已随中断取消/u);
-  assert.equal(notices[0].residual?.appMetadata?.xmatrixQuestionnaireState?.reason, "interrupted");
+  assert.deepEqual(settlements[0].settlement, { state: "cancelled", reason: "interrupted" });
+  assert.equal(notices.length, 0, "interrupted withdrawal settles the card in place without appending a timeline message");
 });
 
 test("interrupt timeout never escalates to stop and old CLI without capability returns unsupported", async () => {

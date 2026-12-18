@@ -39,7 +39,7 @@ import {
 } from "./runtime-transport/channel-message-frame";
 export { addedSummonTexts } from "./runtime-transport/channel-message-frame";
 import { armAppResultRetention } from "./connectors/result-retention";
-import { recordCommandResult } from "./command-result";
+import { recordCommandResult, settleQuestionnaireInPlace } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
@@ -101,7 +101,6 @@ import {
   postgresMessageUpdateSystemNotice,
   postgresMessageUpdateWorkActivity,
   postgresQuestionnaireState,
-  postgresSettleQuestionnaire,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
 
@@ -1391,12 +1390,12 @@ export async function questionnaireCardState(
   return withPostgresMessageRequestScope(env, (scope) => postgresQuestionnaireState(env, input, scope));
 }
 
-/** Settle a questionnaire card once, as answered or withdrawn. */
+/** Settle a questionnaire card once, in place, as answered or withdrawn. */
 export async function settleQuestionnaireCard(
   env: Env,
-  input: Parameters<typeof postgresSettleQuestionnaire>[1],
+  input: Parameters<typeof settleQuestionnaireInPlace>[1],
 ) {
-  return postgresSettleQuestionnaire(env, input);
+  return settleQuestionnaireInPlace(env, input);
 }
 
 export async function appendChannelMessage(
