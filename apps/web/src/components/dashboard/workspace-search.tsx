@@ -752,6 +752,100 @@ function addChipClass(picking: boolean) {
   );
 }
 
+const SEARCH_SCOPES = [
+  { id: "all", label: "All" },
+  { id: "flow", label: "Flow" },
+  { id: "memory", label: "Memory" },
+] as const;
+
+function SearchScopeButtons({
+  scope,
+  onChange,
+  compact = false,
+}: {
+  scope: SearchResultScope;
+  onChange: (next: SearchResultScope) => void;
+  compact?: boolean;
+}) {
+  return (
+    <>
+      {SEARCH_SCOPES.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          aria-pressed={scope === item.id}
+          data-search-scope={compact ? undefined : item.id}
+          data-sidebar-search-scope={compact ? item.id : undefined}
+          onClick={() => onChange(item.id)}
+          className={scopePillClass(scope === item.id)}
+        >
+          {item.label}
+        </button>
+      ))}
+    </>
+  );
+}
+
+function SearchFilterActionButtons({
+  filters,
+  pendingKind,
+  currentChannel,
+  compact = false,
+  onTogglePicker,
+  onApplyCurrentChannel,
+}: {
+  filters: SearchFilters;
+  pendingKind?: FilterKind;
+  currentChannel?: { id: string; label: string } | null;
+  compact?: boolean;
+  onTogglePicker: (kind: FilterKind) => void;
+  onApplyCurrentChannel?: () => void;
+}) {
+  return (
+    <>
+      {currentChannel && !filters.channel && onApplyCurrentChannel && (
+        <button
+          type="button"
+          aria-label={`Search in #${currentChannel.label}`}
+          title={`Scope to #${currentChannel.label}`}
+          onClick={onApplyCurrentChannel}
+          className={cn(
+            "inline-flex shrink items-center gap-1 rounded-md bg-[oklch(0.42_0.012_238/0.06)] px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-[oklch(0.42_0.012_238/0.11)] hover:text-foreground",
+            compact ? "max-w-[9rem]" : "max-w-[11rem]",
+          )}
+        >
+          <Hash className="size-3 shrink-0 opacity-70" />
+          <span className="truncate">{currentChannel.label}</span>
+        </button>
+      )}
+      {!filters.channel && (
+        <button
+          type="button"
+          aria-label="Filter by channel"
+          aria-pressed={pendingKind === "in"}
+          onClick={() => onTogglePicker("in")}
+          className={addChipClass(pendingKind === "in")}
+        >
+          <Hash className="size-3 shrink-0 opacity-70" />
+          <span>In</span>
+        </button>
+      )}
+      {!filters.from && (
+        <button
+          type="button"
+          aria-label="Filter by sender"
+          aria-pressed={pendingKind === "from"}
+          onClick={() => onTogglePicker("from")}
+          className={addChipClass(pendingKind === "from")}
+        >
+          <AtSign className="size-3 shrink-0 opacity-70" />
+          <span>From</span>
+        </button>
+      )}
+    </>
+  );
+}
+
 function SearchResultSections({
   sections,
   activeIndex,
@@ -937,35 +1031,6 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog(props: 
     </>
   ) : null;
 
-  const renderAddButtons = () => (
-    <>
-      {!filters.channel && (
-        <button
-          type="button"
-          aria-label="Filter by channel"
-          aria-pressed={engine.pending?.kind === "in"}
-          onClick={() => engine.toggleFilterPicker("in")}
-          className={addChipClass(engine.pending?.kind === "in")}
-        >
-          <Hash className="size-3 shrink-0 opacity-70" />
-          <span>In</span>
-        </button>
-      )}
-      {!filters.from && (
-        <button
-          type="button"
-          aria-label="Filter by sender"
-          aria-pressed={engine.pending?.kind === "from"}
-          onClick={() => engine.toggleFilterPicker("from")}
-          className={addChipClass(engine.pending?.kind === "from")}
-        >
-          <AtSign className="size-3 shrink-0 opacity-70" />
-          <span>From</span>
-        </button>
-      )}
-    </>
-  );
-
   const emptyLabel = engine.pending
     ? engine.pending.kind === "in" ? "No conversation by that name" : "Nobody by that name"
     : engine.runnable ? engine.status ?? "No results"
@@ -1001,7 +1066,11 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog(props: 
     const hasAddButtons = !filters.channel || !filters.from;
     const mobileScopeBar = hasAddButtons ? (
       <div role="group" aria-label="Add search filter" className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {renderAddButtons()}
+        <SearchFilterActionButtons
+          filters={filters}
+          pendingKind={engine.pending?.kind}
+          onTogglePicker={engine.toggleFilterPicker}
+        />
       </div>
     ) : null;
     return (
@@ -1034,37 +1103,16 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog(props: 
   const desktopFilterBar = (
     <>
       <div role="group" aria-label="Filter by type" className="flex items-center gap-1">
-        {([
-          { id: "all", label: "All" },
-          { id: "flow", label: "Flow" },
-          { id: "memory", label: "Memory" },
-        ] as const).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={scope === item.id}
-            data-search-scope={item.id}
-            onClick={() => engine.changeScope(item.id)}
-            className={scopePillClass(scope === item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
+        <SearchScopeButtons scope={scope} onChange={engine.changeScope} />
       </div>
       <div role="group" aria-label="Add search filter" className="flex items-center gap-1.5">
-        {currentChannel && !filters.channel && (
-          <button
-            type="button"
-            aria-label={`Search in #${currentChannel.label}`}
-            title={`Scope to #${currentChannel.label}`}
-            onClick={engine.applyQuickCurrentChannel}
-            className="inline-flex max-w-[11rem] shrink items-center gap-1 rounded-md bg-[oklch(0.42_0.012_238/0.06)] px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-[oklch(0.42_0.012_238/0.11)] hover:text-foreground"
-          >
-            <Hash className="size-3 shrink-0 opacity-70" />
-            <span className="truncate">{currentChannel.label}</span>
-          </button>
-        )}
-        {renderAddButtons()}
+        <SearchFilterActionButtons
+          filters={filters}
+          pendingKind={engine.pending?.kind}
+          currentChannel={currentChannel}
+          onTogglePicker={engine.toggleFilterPicker}
+          onApplyCurrentChannel={engine.applyQuickCurrentChannel}
+        />
       </div>
     </>
   );
@@ -1266,58 +1314,15 @@ export const DesktopSearchSidebar = memo(function DesktopSearchSidebar(props: Sh
 
         {/* Scope tabs + add filter chips */}
         <div className="mt-2 flex flex-wrap items-center gap-1">
-          {([
-            { id: "all", label: "All" },
-            { id: "flow", label: "Flow" },
-            { id: "memory", label: "Memory" },
-          ] as const).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={scope === item.id}
-              data-sidebar-search-scope={item.id}
-              onClick={() => engine.changeScope(item.id)}
-              className={scopePillClass(scope === item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-          {!filters.channel && (
-            <button
-              type="button"
-              aria-label="Filter by channel"
-              aria-pressed={engine.pending?.kind === "in"}
-              onClick={() => engine.toggleFilterPicker("in")}
-              className={addChipClass(engine.pending?.kind === "in")}
-            >
-              <Hash className="size-3 shrink-0 opacity-70" />
-              <span>In</span>
-            </button>
-          )}
-          {!filters.from && (
-            <button
-              type="button"
-              aria-label="Filter by sender"
-              aria-pressed={engine.pending?.kind === "from"}
-              onClick={() => engine.toggleFilterPicker("from")}
-              className={addChipClass(engine.pending?.kind === "from")}
-            >
-              <AtSign className="size-3 shrink-0 opacity-70" />
-              <span>From</span>
-            </button>
-          )}
-          {currentChannel && !filters.channel && (
-            <button
-              type="button"
-              aria-label={`Search in #${currentChannel.label}`}
-              title={`Scope to #${currentChannel.label}`}
-              onClick={engine.applyQuickCurrentChannel}
-              className="inline-flex max-w-[9rem] shrink items-center gap-1 rounded-md bg-[oklch(0.42_0.012_238/0.06)] px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-[oklch(0.42_0.012_238/0.11)] hover:text-foreground"
-            >
-              <Hash className="size-3 shrink-0 opacity-70" />
-              <span className="truncate">{currentChannel.label}</span>
-            </button>
-          )}
+          <SearchScopeButtons scope={scope} onChange={engine.changeScope} compact />
+          <SearchFilterActionButtons
+            filters={filters}
+            pendingKind={engine.pending?.kind}
+            currentChannel={currentChannel}
+            compact
+            onTogglePicker={engine.toggleFilterPicker}
+            onApplyCurrentChannel={engine.applyQuickCurrentChannel}
+          />
         </div>
       </div>
 

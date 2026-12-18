@@ -79,7 +79,7 @@ test("desktop Ctrl+Shift+F opens centered warm-paper Spotlight with zero layout 
     header.boundingBox(),
     dialog.evaluate((node) => {
       const s = getComputedStyle(node);
-      return [s.backdropFilter, s.borderTopWidth, s.backgroundColor];
+      return [s.backdropFilter, s.borderTopWidth, s.boxShadow, s.backgroundColor];
     }),
   ]);
   const viewport = page.viewportSize()!;
@@ -89,7 +89,8 @@ test("desktop Ctrl+Shift+F opens centered warm-paper Spotlight with zero layout 
   expect(headerWhileOpen!.y).toBeCloseTo(headerBefore.y, 0);
   expect(style[0]).toBe("none");
   expect(style[1]).toBe("0px");
-  expect(style[2]).not.toBe("rgba(0, 0, 0, 0)");
+  expect(style[2]).toBe("none");
+  expect(style[3]).not.toBe("rgba(0, 0, 0, 0)");
 
   const field = dialog.locator(".app-search-panel-field");
   const filterBar = dialog.locator("[data-search-filter-bar]");
