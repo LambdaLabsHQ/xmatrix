@@ -96,7 +96,7 @@ const OFFLINE_RECONCILE_GRACE_MS = 600;
 
 /** What the human relay reads and writes in the workspace shell. */
 export interface HumanRelayContext {
-  productTailCacheGapRef: React.RefObject<Map<string, number>>;
+  onFocusHistoryApplied: (channelId: string) => void;
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
   applyFocusHistory: ApplyFocusHistory;
@@ -184,7 +184,7 @@ export interface HumanRelayContext {
  */
 export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefined {
   const {
-    applyFocusHistory, productTailCacheGapRef, productTailCacheHydratedStampsRef,
+    applyFocusHistory, onFocusHistoryApplied, productTailCacheHydratedStampsRef,
     agentTraceTargetRef, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
     channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, invalidateStaleChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, getAuthoritativeHistoryHead, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
@@ -908,8 +908,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             if (typeof message.historyHeadSequence === "number") {
               historyBook.confirmHead(decodeHistoryHead(message));
             }
-            productTailCacheGapRef.current.delete(message.channelId);
-            productTailCacheHydratedStampsRef.current.delete(message.channelId);
+            onFocusHistoryApplied(message.channelId);
             recordHistoryTailBase(message.channelId);
             setHistoryError(null);
             setLoadingHistory(false);
