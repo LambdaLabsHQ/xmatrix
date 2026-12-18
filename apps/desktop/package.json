@@ -14,7 +14,8 @@
     "dist": "pnpm build && electron-builder",
     "dist:mac": "pnpm build && electron-builder --mac --arm64",
     "dist:mac:arm64": "pnpm build && electron-builder --mac --arm64",
-    "dist:win": "pnpm build && electron-builder --win --x64 --config.compression=maximum"
+    "dist:win": "pnpm build && electron-builder --win --x64 --config.compression=maximum",
+    "dist:linux": "pnpm build && electron-builder --linux --x64"
   },
   "build": {
     "appId": "net.madebyrobot.xmatrix",
@@ -128,6 +129,52 @@
       "perMachine": false,
       "allowElevation": true,
       "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "icon": "build/icon-source.png",
+      "category": "Utility;Development",
+      "mimeTypes": [
+        "x-scheme-handler/xmatrix"
+      ],
+      "desktop": {
+        "entry": {
+          "Name": "xMatrix",
+          "Comment": "Collaborate with AI coding agents",
+          "StartupWMClass": "xMatrix"
+        }
+      },
+      "extraResources": [
+        {
+          "from": "resources/app-update.yml",
+          "to": "app-update.yml"
+        },
+        {
+          "from": "resources/cli",
+          "to": "cli",
+          "filter": [
+            "**/*",
+            "!.gitkeep"
+          ]
+        },
+        {
+          "from": "build/icon-source.png",
+          "to": "icon.png"
+        }
+      ],
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
     },
     "protocols": [
       {

@@ -14,7 +14,10 @@ export async function writePrivateJsonAtomic(filePath: string, value: unknown) {
   await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
   const temporaryPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   try {
-    await fs.promises.writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    await fs.promises.writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
     if (process.platform !== "win32") {
       await fs.promises.chmod(temporaryPath, 0o600);
     }
