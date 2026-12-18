@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
-import { AppControlError, appRequestFields } from "./app-control.js";
+import { AppControlError, appRequestFields } from "./app-control-shared.js";
 
 export const MAIL_SNAPSHOT_KEY_PREFIX = "connector-mail-snapshots/";
 export const MAIL_SNAPSHOT_KEY_PATTERN = /^connector-mail-snapshots\/[A-Za-z0-9_-]{43}$/u;

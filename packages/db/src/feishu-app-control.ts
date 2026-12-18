@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
 import { PostgresAppTicketRepository, appTicketEventTime as at } from "./app-ticket-control.js";
 import { feishuAppIdentity, type FeishuAppIdentity } from "./googlechat-room-control.js";

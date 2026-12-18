@@ -2,7 +2,7 @@ import type { QueryResultRow } from "pg";
 import { RESOURCE_PAGE_SIZE, resourcePages } from "./resource-pages.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { AppOAuthInstallation } from "./app-credential-control.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 
 const ID = /^[1-9][0-9]{14,24}$/u;
 function identity(appClientId: string, userId: string) {

@@ -1,8 +1,8 @@
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
-import { NORN_REMOVED_FROM_PAGE } from "./norn-programs.js";
-import { commitRuntime, expireInstanceTraceAccess } from "./runtime-control.js";
+import { NORN_REMOVED_FROM_PAGE } from "./norn-program-constants.js";
+import { commitRuntime, expireInstanceTraceAccess } from "./runtime-control-shared.js";
 import { parseAgentStopCommand } from "@xmatrix/protocol";
 import { resolveMessageAgentTargets } from "./message-agent-targets.js";
 import { messageSpeechSql } from "./message-attention-wait.js";

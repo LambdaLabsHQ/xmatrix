@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
-import { inActiveSpace, readInActiveSpace } from "./page-control.js";
+import { inActiveSpace, readInActiveSpace } from "./active-space.js";
 
 /**
  * An open project's standing rules (docs/design/open-project-governance.md):

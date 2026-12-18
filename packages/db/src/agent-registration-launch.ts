@@ -81,7 +81,7 @@ import { initialMessageSource, withInitialMessageSource } from "./runtime-initia
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { instanceOrdinalFor, reserveNaturalKey } from "./natural-keys.js";
-import { commitRuntime } from "./runtime-control.js";
+import { commitRuntime } from "./runtime-control-shared.js";
 import { machineUnansweredAtSql, textTaskFailedAtSql } from "./machine-control.js";
 import {
   REUSABLE_CHANNEL_INSTANCES_SQL,

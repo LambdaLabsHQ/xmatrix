@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as protocol from "@xmatrix/protocol";
-import { appRequestFields } from "../../db/src/app-control.ts";
+import { appRequestFields } from "../../db/src/app-control-shared.ts";
 import { ControlError } from "../../db/src/control-error.ts";
 import { SENTRY_ACTIONS } from "../src/connectors/actions/sentry.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";

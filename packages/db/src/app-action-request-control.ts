@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import { isXDurableAction, utf8ByteLength, X_DURABLE_ACTIONS } from "@xmatrix/protocol";
 import { channelCapabilityCte, requireChannelCapability } from "./channel-capability-policy.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { appCredentialValueLimit } from "./app-credential-control.js";
 import { appRequestText as text } from "./app-request-text.js";
 import { decryptSecretValue, encryptSecretValue } from "./secret-value-control.js";

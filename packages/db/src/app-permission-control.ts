@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import { connectorPermission, type ConnectorPermission } from "@xmatrix/protocol";
 import type { AuthorityDatabase } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
 
 function storedPermission(rows: readonly QueryResultRow[]): ConnectorPermission | null {

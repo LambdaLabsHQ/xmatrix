@@ -1,7 +1,7 @@
 import { sha256Hex } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { wecomAppIdentity, type WeComAppIdentity } from "./wecom-suite-control.js";
 import { encryptSecretValue, decryptSecretValue } from "./secret-value-control.js";
 

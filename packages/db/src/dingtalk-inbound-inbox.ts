@@ -4,7 +4,7 @@ import { dingtalkInboundCleanup, dingtalkInboundLock, dingtalkInboundMaintain, d
 import { dingtalkInboundBinding, dingtalkInboundCandidate, dingtalkInboundDecrypt, dingtalkInboundDigests, dingtalkInboundEncrypt,
   dingtalkInboundHandle, dingtalkInboundJob, dingtalkInboundScope, dingtalkInboundScopeDigest,
   type DingTalkInboundCandidate, type DingTalkInboundJob, type DingTalkInboundScope } from "./dingtalk-inbound-values.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { QueryResultRow } from "pg";

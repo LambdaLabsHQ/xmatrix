@@ -1,6 +1,6 @@
 import { sha256Hex, utf8ByteLength } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { DINGTALK_CORP, DINGTALK_MEMBER, dingtalkDenied } from "./dingtalk-company-values.js";
 import { dingtalkAppIdentity, type DingTalkAppIdentity } from "./dingtalk-suite-control.js";
 import { decryptSecretValue, encryptSecretValue } from "./secret-value-control.js";

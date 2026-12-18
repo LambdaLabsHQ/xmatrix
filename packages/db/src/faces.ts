@@ -2,7 +2,7 @@ import type { QueryResultRow } from "pg";
 import { agentFaceUrl, type FacesRead } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { ControlError } from "./control-error.js";
-import { readInActiveSpace } from "./page-control.js";
+import { readInActiveSpace } from "./active-space.js";
 import { spaceMemberRole } from "./space-members.js";
 
 /**

@@ -3,7 +3,7 @@ import { agentPresetForLauncher, createInstanceMentions, deriveHarnessInvocation
 import type { DatabaseTransaction } from "./contracts.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
-import { NORN_DELIVERY_SOURCE_SQL } from "./norn-programs.js";
+import { NORN_DELIVERY_SOURCE_SQL } from "./norn-program-constants.js";
 import { messageChoiceSourceCurrentSql } from "./message-choice-source.js";
 
 /** The append/edit transaction supplies its authenticated actor and canonical

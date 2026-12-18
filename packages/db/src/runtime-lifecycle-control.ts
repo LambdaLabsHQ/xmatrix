@@ -28,7 +28,7 @@ import {
   type SpacePlacement,
 } from "./placement.js";
 import { invocationProgress, readInvocationProgress } from "./runtime-invocation-progress.js";
-import { RuntimeControlError, SUMMON_LAUNCH_COMMAND } from "./runtime-control.js";
+import { RuntimeControlError, SUMMON_LAUNCH_COMMAND } from "./runtime-control-shared.js";
 import { resumableChannelRun, runEndRestState, type InstanceRestState } from "./instance-rest-state.js";
 import { releaseDeclaredWaits } from "./channel-stop-fence.js";
 import { commandFields } from "./command-fields.js";

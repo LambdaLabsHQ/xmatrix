@@ -1,7 +1,7 @@
 import { lowercaseHex, sha256Hex } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
 import { wecomAppIdentity, type WeComAppIdentity } from "./wecom-suite-control.js";
 import { lockWeComCompany, validateWeComGrant, wecomAdmin, wecomCompanyDigest, wecomConnection,

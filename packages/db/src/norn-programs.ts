@@ -3,7 +3,8 @@ import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
 import { ControlError } from "./control-error.js";
-import { readInActiveSpace } from "./page-control.js";
+import { readInActiveSpace } from "./active-space.js";
+import { NORN_AUTHORITY_LEFT_SPACE, NORN_REMOVED_FROM_PAGE } from "./norn-program-constants.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 
 /**
@@ -147,10 +148,6 @@ const NORN_REQUEST_WORKED_SQL = `(${NORN_REQUEST_HELD_BY_PERSON_SQL} OR ${NORN_R
     OR (r.instance_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM data.agent_message_executions taken
         WHERE taken.instance_id=r.instance_id AND taken.source_message_id=r.delivery_message_id)
       AND EXISTS (SELECT 1 FROM data.instances held WHERE held.instance_id=r.instance_id AND ${instanceTakesMessages("held")})))`;
-/** Why a program whose block left its Page stopped (or drains in-flight work before stopping): what its ledger ends with, and what lets the block bring it back. */
-export const NORN_REMOVED_FROM_PAGE = "Removed from its page";
-/** Why a program whose author left the Space stopped: ends the entire program and cancels open requests. */
-export const NORN_AUTHORITY_LEFT_SPACE = "The program's author left the Space";
 /**
  * Why the ledger's evidence holds a holding that was given up on: the host
  * handed the request to a new Instance because the work on it broke off.
@@ -275,12 +272,6 @@ export const NORN_CHANNEL_DUE_SQL = `LEAST(
     (SELECT MIN(d.next_attempt_at) FROM data.norn_event_deliveries d WHERE d.channel_id=$1 AND d.delivered_at IS NULL))`;
 /** The Channels with any program still running or unreported: `p` is the program. */
 export const NORN_PROGRAM_OPEN_SQL = "(p.state='running' OR p.reported_at IS NULL)";
-
-/** A delivery message of a program whose authority is this user: xMatrix's own message that may start a Run. */
-export const NORN_DELIVERY_SOURCE_SQL = `EXISTS (SELECT 1 FROM data.norn_requests request
-    JOIN data.norn_programs program ON program.space_id=request.space_id AND program.program_id=request.program_id
-    WHERE request.space_id=$1 AND request.channel_id=$2 AND request.delivery_message_id=$3
-      AND request.settled_at IS NULL AND program.authority_user_id=$4)`;
 
 const requestRow = (row: QueryResultRow): NornRequestRow => ({ requestId: String(row.request_id), requestRef: String(row.request_ref),
   epoch: Number(row.epoch), holder: String(row.holder), deliveryMessageId: String(row.delivery_message_id),
