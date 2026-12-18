@@ -228,3 +228,42 @@ test("empty-entry delete is fail-closed before readAll completes and skipped in 
   queue.schedule("ch-never-persisted", true);
   assert.equal(store.ops.length, opsBefore, "known-absent key must not open a redundant IDB delete transaction");
 });
+
+test("holdTimersForPostPaintFlush cancels in-flight timers without losing dirty channels for post-paint or pagehide flush", () => {
+  const clock = manualClock(40_000);
+  const store = fakeDiskStore();
+  store.markReadAllCompleted();
+  const liveHistory = new Map([
+    ["ch-focused", [{ messageId: "m-1", sequence: 1, body: "First" }]],
+    ["ch-bg-1", [{ messageId: "m-2", sequence: 1, body: "Warmup 1" }]],
+    ["ch-bg-2", [{ messageId: "m-3", sequence: 1, body: "Warmup 2" }]],
+  ]);
+  const queue = createMapBackedQueue(store, liveHistory, clock, 1);
+
+  // Leading-edge write + trailing immediate timer on ch-focused, plus background batch timer on ch-bg-1/2.
+  queue.schedule("ch-focused", true);
+  liveHistory.set("ch-focused", [
+    { messageId: "m-1", sequence: 1, body: "First" },
+    { messageId: "m-1b", sequence: 2, body: "Rapid follow-up" },
+  ]);
+  queue.schedule("ch-focused", true);
+  queue.schedule("ch-bg-1", false);
+  queue.schedule("ch-bg-2", false);
+  assert.equal(store.ops.length, 1);
+  assert.ok(clock.pendingCount > 0);
+
+  // Channel switch holds timers so Frame 0 never blocks on IDB structured clone.
+  assert.equal(queue.holdTimersForPostPaintFlush(), true);
+  assert.equal(clock.pendingCount, 0);
+  clock.advance(500);
+  clock.runDue();
+  assert.equal(store.ops.length, 1, "cancelled timers must not fire mid-transition");
+
+  // Post-paint (or pagehide) flushPending writes all held dirty channels in a single putMany transaction.
+  queue.flushPending();
+  assert.equal(store.ops.length, 2);
+  assert.equal(store.ops[1].kind, "putMany");
+  assert.deepEqual(new Set(store.ops[1].puts), new Set(["ch-focused", "ch-bg-1", "ch-bg-2"]));
+  assert.equal(store.disk.get("ch-focused")?.tailSequence, 2);
+  assert.equal(queue.holdTimersForPostPaintFlush(), false);
+});
