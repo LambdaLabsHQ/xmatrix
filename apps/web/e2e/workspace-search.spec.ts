@@ -25,6 +25,7 @@ test("recent searches ignore ownerless device history and keep the current reade
   await open();
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog.getByText(/previous-account-private-search/u)).toHaveCount(0);
+  await expect(dialog.locator("[data-workspace-search-input]")).toBeFocused();
   await page.keyboard.type("Pages");
   await dialog.getByRole("button", { name: "Memory Open", exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -52,7 +53,7 @@ function searchParams(url: string) {
   return new URL(url, "http://localhost").searchParams;
 }
 
-test("⌘F inside a conversation scopes to it via below-input removable/addable filter chips without losing the query", async ({ page }) => {
+test("⌘F inside a conversation puts removable/addable filter chips inside the input row without losing the query", async ({ page }) => {
   const longChannel = {
     ...E2E_CHANNEL,
     name: "SEO 体检后续：robots、/support 跳转、IndexNow 与长标题测试验证",
@@ -69,12 +70,10 @@ test("⌘F inside a conversation scopes to it via below-input removable/addable 
   await expect(dialog).toBeVisible();
   const field = page.locator(".app-search-panel-field");
   const input = dialog.locator("[data-workspace-search-input]");
-  const filterBar = dialog.getByRole("group", { name: "Search filters" });
-  const channelChip = filterBar.locator('[data-search-filter-chip="in"]');
-  const fromButton = filterBar.getByRole("button", { name: "Filter by sender" });
+  const channelChip = field.locator('.app-search-chip[data-search-filter-chip="in"]');
+  const fromButton = field.getByRole("button", { name: "Filter by sender" });
 
-  // No chips embedded inside the input row; removable/addable chips live on the row below it.
-  await expect(field.locator(".app-search-chip")).toHaveCount(0);
+  // Active chip sits inline inside the input row before the caret; add button sits on the right of the input row.
   await expect(channelChip).toBeVisible();
   await expect(channelChip.getByText(longChannel.name)).toBeVisible();
   await expect(fromButton).toBeVisible();
@@ -91,8 +90,10 @@ test("⌘F inside a conversation scopes to it via below-input removable/addable 
     input.boundingBox(),
     channelChip.boundingBox(),
   ]);
-  expect(inputBox!.width).toBeGreaterThanOrEqual(200);
-  expect(chipBox!.y).toBeGreaterThanOrEqual(fieldBox!.y + fieldBox!.height - 1);
+  expect(inputBox!.width).toBeGreaterThanOrEqual(120);
+  expect(chipBox!.y).toBeGreaterThanOrEqual(fieldBox!.y - 1);
+  expect(chipBox!.y + chipBox!.height).toBeLessThanOrEqual(fieldBox!.y + fieldBox!.height + 1);
+  expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(inputBox!.x + 1);
   expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
 
   await expect(input).toBeFocused();
@@ -108,44 +109,42 @@ test("⌘F inside a conversation scopes to it via below-input removable/addable 
   await page.keyboard.press("Backspace");
   await expect(channelChip).toHaveCount(0);
   await expect(input).toHaveValue("deploy");
-  await expect(filterBar.getByRole("button", { name: `Add in #${longChannel.name}` })).toBeVisible();
-  await expect(filterBar.getByRole("button", { name: "Filter by channel" })).toBeVisible();
+  await expect(field.getByRole("button", { name: "Filter by channel" })).toBeVisible();
   await expect.poll(async () => (await fixtureRequests(page, "message-search"))
     .some((url) => searchParams(url).get("query") === "deploy" && !searchParams(url).has("channelId"))).toBe(true);
 
-  // Clicking the visible In chip opens the inline channel picker; Escape closes only the picker.
-  await filterBar.getByRole("button", { name: "Filter by channel" }).click();
+  // Clicking the visible In chip inside the input row opens the inline channel picker; Escape closes only the picker.
+  await field.getByRole("button", { name: "Filter by channel" }).click();
   await expect(dialog.getByRole("button", { name: /#release-train/u })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
   await expect(input).toHaveValue("deploy");
 
   // Re-open the In picker and choose release-train.
-  await filterBar.getByRole("button", { name: "Filter by channel" }).click();
+  await field.getByRole("button", { name: "Filter by channel" }).click();
   await dialog.getByRole("button", { name: /#release-train/u }).click();
-  await expect(field.locator(".app-search-chip")).toHaveCount(0);
   await expect(channelChip.getByText("release-train")).toBeVisible();
   await expect(input).toHaveValue("deploy ");
 
   // ArrowLeft at start highlights the active chip; Delete removes it without losing the query.
   await page.keyboard.press("Home");
   await page.keyboard.press("ArrowLeft");
-  await expect(filterBar.locator('[data-search-filter-chip="in"][data-selected="true"]')).toHaveCount(1);
+  await expect(field.locator('.app-search-chip[data-search-filter-chip="in"][data-selected="true"]')).toHaveCount(1);
   await page.keyboard.press("Delete");
   await expect(channelChip).toHaveCount(0);
   await expect(input).toHaveValue("deploy ");
 
-  // Quick-add chip restores the current channel, and its × button removes it cleanly.
-  await filterBar.getByRole("button", { name: `Add in #${longChannel.name}` }).click();
+  // Add both channel and sender chips via the inline controls and remove them with ×.
+  await field.getByRole("button", { name: "Filter by channel" }).click();
+  await dialog.getByRole("button", { name: new RegExp(`#${longChannel.name}`, "u") }).click();
   await expect(channelChip.getByText(longChannel.name)).toBeVisible();
-  // Clicking the visible From chip adds a sender filter chip that can be removed via ×.
-  await filterBar.getByRole("button", { name: "Filter by sender" }).click();
+  await field.getByRole("button", { name: "Filter by sender" }).click();
   await dialog.getByRole("button", { name: /E2E Tester/u }).click();
-  const fromChip = filterBar.locator('[data-search-filter-chip="from"]');
+  const fromChip = field.locator('.app-search-chip[data-search-filter-chip="from"]');
   await expect(fromChip.getByText("E2E Tester")).toBeVisible();
-  await filterBar.getByRole("button", { name: "Remove from E2E Tester" }).click();
+  await field.getByRole("button", { name: "Remove from E2E Tester" }).click();
   await expect(fromChip).toHaveCount(0);
-  await filterBar.getByRole("button", { name: `Remove in #${longChannel.name}` }).click();
+  await field.getByRole("button", { name: `Remove in #${longChannel.name}` }).click();
   await expect(channelChip).toHaveCount(0);
   await expect(input).toHaveValue("deploy ");
   await expect(input).toBeFocused();
@@ -169,9 +168,9 @@ test("search is the window's, not the rail's: the top bar opens it in every view
   await page.getByRole("button", { name: "Search", exact: true }).filter({ visible: true }).click();
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await expect(dialog).toBeVisible();
-  const filterBar = dialog.getByRole("group", { name: "Search filters" });
-  await expect(filterBar.getByRole("button", { name: "Filter by channel" })).toBeVisible();
-  await expect(filterBar.getByRole("button", { name: "Filter by sender" })).toBeVisible();
+  const field = page.locator(".app-search-panel-field");
+  await expect(field.getByRole("button", { name: "Filter by channel" })).toBeVisible();
+  await expect(field.getByRole("button", { name: "Filter by sender" })).toBeVisible();
 });
 
 test("every result lists in the panel, and Enter opens the one chosen", async ({ page }) => {
@@ -215,6 +214,7 @@ test("a conversation found by name opens and is revealed in the list", async ({ 
   await expect(row).not.toBeInViewport();
 
   await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
+  await expect(page.locator("[data-workspace-search-input]")).toBeFocused();
   await page.keyboard.type(target.name);
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
   await dialog.getByRole("button", { name: new RegExp(`#${target.name}`, "u") }).click();
@@ -551,7 +551,7 @@ test.describe("on a phone", () => {
     expect(rowRestored.y).toBeCloseTo(rowBefore.y, 0);
   });
 
-  test("long conversation scope switches to the below-input filter chips cleanly on a phone", async ({ page }) => {
+  test("long conversation scope truncates cleanly as an inline chip on a phone", async ({ page }) => {
     const longChannel = {
       ...E2E_CHANNEL,
       name: "SEO 体检后续：robots、/support 跳转、IndexNow 与长标题测试验证",
@@ -563,31 +563,32 @@ test.describe("on a phone", () => {
     await page.keyboard.type(" in:SEO");
     await panel.getByRole("button", { name: new RegExp(`#${longChannel.name}`, "u") }).click();
     const field = page.locator(".app-search-panel-field");
-    const filterBar = panel.getByRole("group", { name: "Search filters" });
-    const channelChip = filterBar.locator('[data-search-filter-chip="in"]');
-    await expect(field.locator(".app-search-chip")).toHaveCount(0);
+    const channelChip = field.locator('.app-search-chip[data-search-filter-chip="in"]');
     await expect(channelChip.getByText(longChannel.name)).toBeVisible();
-    const [panelBox, chipBox, inputBox] = await Promise.all([
+    const [panelBox, fieldBox, chipBox, inputBox] = await Promise.all([
       panel.boundingBox(),
+      field.boundingBox(),
       channelChip.boundingBox(),
       panel.locator("[data-workspace-search-input]").boundingBox(),
     ]);
-    expect(inputBox!.width).toBeGreaterThanOrEqual(180);
+    expect(inputBox!.width).toBeGreaterThanOrEqual(70);
+    expect(chipBox!.y).toBeGreaterThanOrEqual(fieldBox!.y - 1);
     expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
-    await filterBar.getByRole("button", { name: `Remove in #${longChannel.name}` }).click();
+    await field.getByRole("button", { name: `Remove in #${longChannel.name}` }).click();
     await expect(channelChip).toHaveCount(0);
-    await expect(filterBar.getByRole("button", { name: "Filter by channel" })).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Filter by channel" })).toBeVisible();
     await expect(panel.locator("[data-workspace-search-input]")).toHaveValue("deploy ");
   });
 
   test("in-channel search on a phone folds the back sign to a square, scopes to the channel, and matches message background", async ({ page }) => {
-    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
+    const longRelease = { ...RELEASE, name: "SEO 体检后续：robots、/support 跳转、IndexNow 与长标题测试验证" };
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, longRelease] });
     await stubMessageSearch(page);
-    await fixtureJson(page, "message-search-release", new RegExp(`/api/xmatrix/messages/search\\?.*channelId=${RELEASE.id}`, "u"), {
+    await fixtureJson(page, "message-search-release", new RegExp(`/api/xmatrix/messages/search\\?.*channelId=${longRelease.id}`, "u"), {
       execution: "proven",
-      results: [hit(2, RELEASE.id)],
+      results: [hit(2, longRelease.id)],
     });
-    await page.goto(`/app/${E2E_SPACE.id}/channels/${RELEASE.name}--${RELEASE.id}`, { waitUntil: "domcontentloaded" });
+    await page.goto(`/app/${E2E_SPACE.id}/channels/${encodeURIComponent(longRelease.name)}--${longRelease.id}`, { waitUntil: "domcontentloaded" });
     const backSign = page.locator(".app-topbar .app-mobile-back-sign");
     const messageSurface = page.locator(".app-message-surface");
     await expect(backSign).toBeVisible();
@@ -603,9 +604,8 @@ test.describe("on a phone", () => {
     // Scoped to release-train: messages from other channels are excluded.
     await expect(panel.getByText("deploy the hub (1)")).toHaveCount(0);
 
-    const filterBar = panel.getByRole("group", { name: "Search filters" });
-    await expect(filterBar.locator('[data-search-filter-chip="in"]').getByText("release-train")).toBeVisible();
-    await expect(page.locator(".app-search-panel-field .app-search-chip")).toHaveCount(0);
+    const field = page.locator(".app-search-panel-field");
+    await expect(field.locator('.app-search-chip[data-search-filter-chip="in"]').getByText(longRelease.name)).toBeVisible();
 
     const [signAfter, fieldBox, inputBox, panelBg, messageBg] = await Promise.all([
       backSign.boundingBox(),
@@ -623,8 +623,8 @@ test.describe("on a phone", () => {
       return Boolean(top && node.contains(top));
     })).toBe(true);
 
-    // Removing the channel chip includes messages from other channels.
-    await filterBar.getByRole("button", { name: "Remove in #release-train" }).click();
+    // Removing the inline channel chip must not be intercepted by hidden mobile topbar buttons.
+    await field.getByRole("button", { name: `Remove in #${longRelease.name}` }).click();
     await expect(panel.getByText("deploy the hub (1)")).toBeVisible();
     await expect(panel.getByText("deploy the hub (2)")).toBeVisible();
   });
