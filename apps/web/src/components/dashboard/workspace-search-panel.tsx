@@ -105,6 +105,8 @@ export function SearchPanel({
   children,
   scopeBar,
   onInputKeyDown,
+  onInputMouseDown,
+  onEscape,
   onQueryChange,
   onActiveIndexChange,
   onCancel,
@@ -120,10 +122,14 @@ export function SearchPanel({
   activeIndex: number;
   resultCount: number;
   children: React.ReactNode;
-  /** Scope tabs shown directly below the input row. */
+  /** Scope/filter chips shown directly below the input row. */
   scopeBar?: React.ReactNode;
   /** Extra keyboard handling (e.g. Backspace clearing active scope); return true when handled. */
   onInputKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => boolean;
+  /** Called when the user clicks the search input (e.g. to clear keyboard chip selection). */
+  onInputMouseDown?: () => void;
+  /** Override Escape dismissal (e.g. close an inline filter picker before closing the drawer). */
+  onEscape?: () => void;
   onQueryChange: (query: string) => void;
   onActiveIndexChange: (index: number) => void;
   onCancel: () => void;
@@ -147,8 +153,8 @@ export function SearchPanel({
       const target = event.target instanceof Element ? event.target : null;
       if (target && (drawerRef.current?.contains(target) || target.closest(`[${SEARCH_ANCHOR_ATTRIBUTE}]`))) return;
       onCancel();
-    }, onCancel);
-  }, [open, onCancel]);
+    }, onEscape ?? onCancel);
+  }, [open, onCancel, onEscape]);
 
   useLayoutEffect(() => {
     if (!present) return undefined;
@@ -247,6 +253,7 @@ export function SearchPanel({
             type="text"
             autoFocus
             value={query}
+            onMouseDown={onInputMouseDown}
             onChange={(event) => onQueryChange(event.target.value)}
             onKeyDown={(event) => {
               // A composing input method owns Enter, the arrows and Escape.
@@ -263,7 +270,8 @@ export function SearchPanel({
                 onSubmit();
               } else if (event.key === "Escape") {
                 event.preventDefault();
-                onCancel();
+                event.nativeEvent.stopImmediatePropagation();
+                (onEscape ?? onCancel)();
               }
             }}
             data-workspace-search-input=""
