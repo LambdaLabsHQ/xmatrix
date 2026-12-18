@@ -1,5 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { ChannelSnapshot } from "@xmatrix/protocol";
+import {
+  MAX_FOLD_EXPANDED_HISTORY_LIMIT, selectFoldAwareHistoryWindow,
+  type ChannelMessage, type ChannelSnapshot,
+} from "@xmatrix/protocol";
 import { warmupDispatchCount } from "@xmatrix/core-mbt";
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 import {
@@ -41,6 +44,17 @@ import { useStableCallback } from "./workspace-shell-helpers";
 
 const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 16;
 const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
+
+// The batch budget can cut a connector stretch after 25 raw messages but
+// before it has 25 visible blocks. Count the entire held slice in one pass.
+// At the single-read scan cap, another /open would return the same window.
+function needsMoreOpeningRows(messages: readonly ChannelMessage[]): boolean {
+  if (messages.length < WARMUP_TAIL_HISTORY_LIMIT) return true;
+  if (messages.length >= MAX_FOLD_EXPANDED_HISTORY_LIMIT) return false;
+  return selectFoldAwareHistoryWindow(messages, {
+    targetVisibleBlocks: WARMUP_TAIL_HISTORY_LIMIT, minRawRows: messages.length,
+  }).visibleBlocks < WARMUP_TAIL_HISTORY_LIMIT;
+}
 
 /** Read recent tails in catalog order. Sidebar and search can supply
  * newly visible older Channels through warmChannels. */
@@ -234,13 +248,12 @@ export function useChannelHistoryWarmup(input: {
           .map((ch) => ch.id)
         : [],
     );
-    const channelNeedsOpenBundle = (channelId: string, targetSpaceId: string): boolean => {
+    const channelNeedsOpenBundle = (channelId: string, targetSpaceId: string, contextSupplied = false): boolean => {
       if (!userId || !targetSpaceId) return false;
       const held = historyBook.get(channelId);
       if (!held?.messages.length) return false;
-      if (held.hasOlderMessages && held.messages.length < WARMUP_TAIL_HISTORY_LIMIT) {
-        return true;
-      }
+      if (held.hasOlderMessages && needsMoreOpeningRows(held.messages)) return true;
+      if (contextSupplied) return false;
       const identity = { userId };
       const hasLinks = queryClient.getQueryData(
         xmatrixQueryKeys.domain(identity, "conversation-page-links", [targetSpaceId, channelId]),
@@ -306,8 +319,9 @@ export function useChannelHistoryWarmup(input: {
     ) => {
       if (!userId || !topPrimaryChannelIds.has(channelId)) return;
       if (selectedChannelIdRef.current === channelId) return;
-      const sparseByteTrimmedTail = page.hasMore && page.messages.length < WARMUP_TAIL_HISTORY_LIMIT;
-      if (page.messages.length === 0 || (!sparseByteTrimmedTail && (page.emptyMemoryContext || page.openBundle))) return;
+      if (page.messages.length === 0) return;
+      const contextSupplied = Boolean(page.emptyMemoryContext || page.openBundle);
+      if (contextSupplied && !page.hasMore) return;
       if (isMobileThermalShell() || isUnderThermalPressure() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
         return;
       }
@@ -322,7 +336,7 @@ export function useChannelHistoryWarmup(input: {
       ) {
         return;
       }
-      if (!channelNeedsOpenBundle(channelId, targetSpaceId)) return;
+      if (!channelNeedsOpenBundle(channelId, targetSpaceId, contextSupplied)) return;
       queue.bundleAttempts.set(channelId, { head, contentRevision: rev, socketConnection: batchSocket });
       queue.bundleQueue.push({ channelId, spaceId: targetSpaceId, head, contentRevision: rev, socketConnection: batchSocket });
       while (queue.bundleLanes < OPEN_BUNDLE_WARMUP_CONCURRENCY && queue.bundleQueue.length > 0 && !signal.aborted) {
