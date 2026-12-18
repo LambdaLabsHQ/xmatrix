@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError, appRequestFields } from "./app-control.js";
+import { AppControlError, appRequestFields } from "./app-control-shared.js";
 import { lockSentryInstallation, sentryInstallationKey } from "./sentry-installation-lifecycle.js";
 import { DatabaseCommitUnknownError } from "./errors.js";
 import { linkDatabaseFailures } from "./database-failure-evidence.js";

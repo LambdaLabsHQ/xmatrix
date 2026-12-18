@@ -3,7 +3,7 @@ import { dingtalkAppIdentity, type DingTalkAppIdentity } from "./dingtalk-suite-
 import { appRequestText as text } from "./app-request-text.js";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { dingtalkPrimary, dingtalkCompanyDigest, dingtalkDenied } from "./dingtalk-company-values.js";
 import { encryptSecretValue, decryptSecretValue } from "./secret-value-control.js";
 

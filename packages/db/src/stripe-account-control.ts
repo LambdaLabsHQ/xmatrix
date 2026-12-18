@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import type { StripeAccountView, StripeAccountPage } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
 import { requireCredentialAdmin } from "./app-credential-admin.js";
 import { encryptSecretValue, decryptSecretValue } from "./secret-value-control.js";

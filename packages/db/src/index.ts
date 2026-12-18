@@ -228,10 +228,13 @@ export {
 } from "./assistant-memory-control.js";
 export {
   AppControlError,
+  appRequestFields,
+  SLACK_WORKSPACE_TAKEN,
+} from "./app-control-shared.js";
+export {
   appendMetadataLists,
   appExecutionView,
   appPrincipal,
-  appRequestFields,
   PostgresAppRepository,
   type AppProviderPolicy,
   type PostgresGitHubSubscriptionRoute,
@@ -245,7 +248,6 @@ export {
   type ResolvedAppCredentials,
   type AppOAuthInstallation,
 } from "./app-credential-control.js";
-export { SLACK_WORKSPACE_TAKEN } from "./app-control.js";
 export {
   HumanProfileControlError,
   PostgresHumanProfileRepository,
@@ -261,9 +263,9 @@ export {
   type RunSecretView,
   type SpaceAdmissionPolicy,
 } from "./space-secret-control.js";
+export { RuntimeControlError } from "./runtime-control-shared.js";
 export {
   PostgresRuntimeRepository,
-  RuntimeControlError,
   type InstanceBirthplace,
 } from "./runtime-control.js";
 export {
@@ -358,8 +360,9 @@ export { MACHINE_OFFLINE_REST_REASON, PostgresRegistrationRebornRepository, WAKE
 export type { SwitchTargetFacts } from "./registration-reborn.js";
 
 export type { RegistrationRepositoryCatalog, RegistrationRepositoryReader } from "./registration-repository-authority.js";
+export { inActiveSpace, readInActiveSpace } from "./active-space.js";
 export {
-  dueBriefingReaders, inActiveSpace, readInActiveSpace, namedPageBody, pageActor, pageBody, PageControlError,
+  dueBriefingReaders, namedPageBody, pageActor, pageBody, PageControlError,
   pagePositionBetween, pageTitle, PostgresPageRepository, renamedPageBody, UNNAMED_PAGE,
 } from "./page-control.js";
 export type {
@@ -474,7 +477,8 @@ export {
 } from "./database-failure-evidence.js";
 
 export { PostgresMessageAskRepository, readMessageAsks } from "./message-asks.js";
-export { enqueueNornEventDeliveries, listRetirableCompletedPageNorns, markNornProgramsRetiredFromPage, PostgresNornProgramRepository, readDeletedConversations, readHoldingNornPrograms, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, readWaitingNornPrograms, NORN_AUTHORITY_LEFT_SPACE, NORN_DELIVERY_PREFIX, NORN_REMOVED_FROM_PAGE, NORN_HANDED_ON_REASON, NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL,
+export { NORN_AUTHORITY_LEFT_SPACE, NORN_REMOVED_FROM_PAGE } from "./norn-program-constants.js";
+export { enqueueNornEventDeliveries, listRetirableCompletedPageNorns, markNornProgramsRetiredFromPage, PostgresNornProgramRepository, readDeletedConversations, readHoldingNornPrograms, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, readWaitingNornPrograms, NORN_DELIVERY_PREFIX, NORN_HANDED_ON_REASON, NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL,
   type NornProgramState, type NornProgramWrite, type NornRequestRow, type NornStep, type RetirableCompletedPageNorn } from "./norn-programs.js";
 export { PostgresQuotaRetryRepository, assertQuotaRetryAdmission, type QuotaRetryWork } from "./agent-quota-retry.js";
 

@@ -10,7 +10,7 @@ import { listStoredBlockRevisions } from "./block-revision-control.js";
 import type { BlockRevisionRecord } from "./block-store.js";
 import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { inActiveSpace, readInActiveSpace } from "./page-control.js";
+import { inActiveSpace, readInActiveSpace } from "./active-space.js";
 import {
   PostgresPublicShareRouteDirectory,
   buildPublicChannelEtag,

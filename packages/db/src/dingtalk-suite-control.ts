@@ -1,5 +1,5 @@
 import type { AuthorityDatabase } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { PostgresAppTicketRepository } from "./app-ticket-control.js";
 
 export interface DingTalkAppIdentity { suiteKey: string; eventKeyDigest: string }

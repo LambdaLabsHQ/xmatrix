@@ -3,7 +3,6 @@ import { SPACE_CONNECTOR } from "@xmatrix/protocol";
 import { STRIPE_NATIVE_GRANT_SQL } from "./stripe-account-routing.js";
 import { RESOURCE_PAGE_SIZE, resourcePages } from "./resource-pages.js";
 import { commandDigest as digest } from "./command-digest.js";
-import { ControlError } from "./control-error.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import {
@@ -11,7 +10,6 @@ import {
   requireChannelCapability,
   type ChannelCapabilityGrant,
 } from "./channel-capability-policy.js";
-import { commandFields } from "./command-fields.js";
 import { spaceMemberRole } from "./space-members.js";
 import { readsOnly } from "./space-roles.js";
 import { readScopedCommandReplay, storeScopedCommandReplay, COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS } from "./command-replay.js";
@@ -19,15 +17,13 @@ import { DatabaseCommitUnknownError } from "./errors.js";
 import { linkDatabaseFailures } from "./database-failure-evidence.js";
 import { singleReadStatements } from "./single-read-statements.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import {
+  AppControlError,
+  appRequestFields,
+  SLACK_WORKSPACE_HELD_SQL,
+  SLACK_WORKSPACE_OWNED_SQL,
+} from "./app-control-shared.js";
 
-
-export class AppControlError extends ControlError {
-  override name = "AppControlError";
-}
-
-/** The App authority's request field readers, shared with the Hub's App policy routes. */
-export const appRequestFields = commandFields((field) =>
-  new AppControlError("invalid_app_request", 400, `${field} is invalid`));
 const { text, object } = appRequestFields;
 
 /** The user or Agent an App request acts for. */
@@ -324,30 +320,6 @@ const LIVE_SOURCE_RELATION_SQL = `c.status='configured'
           AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=r.space_id)
           AND ${channelCapabilityPredicate({ capability: "app_new_work", channelAlias: "channel",
             principalKindSql: "'user'", principalIdSql: "r.created_by" })}`;
-
-/** A Slack workspace connected here is already another Space's. */
-export const SLACK_WORKSPACE_TAKEN = "workspace_connected_elsewhere";
-
-/**
- * Joins `connection` and `credential` to OAuth binding `binding` while the
- * binding still holds its workspace: its credential version is current and
- * its connection is not disconnected (a failed check keeps the hold).
- */
-export const SLACK_WORKSPACE_HELD_SQL = (binding: string, connection: string, credential: string) =>
-  `${connection}.connection_id=${binding}.connection_id AND ${connection}.space_id=${binding}.space_id
-      AND ${connection}.provider_id=${binding}.provider_id AND ${connection}.status<>'disconnected'
-    JOIN data.app_connector_credentials ${credential} ON ${credential}.connection_id=${binding}.connection_id
-      AND ${credential}.space_id=${binding}.space_id AND ${credential}.version=${binding}.credential_version`;
-
-/**
- * Binding `binding` speaks for its Slack workspace: its Space holds the
- * workspace's claim (claimSlackWorkspace) and, when `eventAt` is given, held it
- * by then, so content from before an uninstall never reaches a later claimant.
- */
-export const SLACK_WORKSPACE_OWNED_SQL = (binding: string, eventAt?: string) => `EXISTS (SELECT 1
-    FROM data.app_slack_workspace_claims w WHERE w.app_client_id=${binding}.app_client_id
-      AND w.installation_id=${binding}.installation_id AND w.space_id=${binding}.space_id${eventAt
-        ? ` AND ${eventAt} IS NOT NULL AND w.claimed_at<=${eventAt}` : ""})`;
 
 /** A connection `c` linked to GitHub App installation `$1`, by its one id or its list. */
 const GITHUB_INSTALLATION_LINKED_SQL = `(c.metadata_json->>'installationId'=$1 OR EXISTS (

@@ -1,7 +1,7 @@
 import { sha256Hex } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { dingtalkAppIdentity, type DingTalkAppIdentity } from "./dingtalk-suite-control.js";
 import { encryptSecretValue, decryptSecretValue } from "./secret-value-control.js";
 

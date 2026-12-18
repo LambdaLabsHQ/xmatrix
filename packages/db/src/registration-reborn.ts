@@ -18,7 +18,7 @@ import { requireRegistrationAdmission } from "./agent-registration-access.js";
 import { REGISTRATION_KEY_SQL, registrationKeyValues } from "./agent-registration-rows.js";
 import { PostgresRegistrationExecutionRepository } from "./agent-registration-execution.js";
 import { registrationAllowedModels, registrationLaunchSpawnFields, type RegistrationModelFacts } from "./agent-registration-launch.js";
-import { commitRuntime, expireInstanceTraceAccess, runtimeChannelCapability } from "./runtime-control.js";
+import { commitRuntime, expireInstanceTraceAccess, runtimeChannelCapability } from "./runtime-control-shared.js";
 import { prepareReborn, prepareHandoff, advanceReborn } from "./runtime-reborn.js";
 import { naturalInstanceOrdinal, reserveNaturalKey } from "./natural-keys.js";
 import { readContinuationSource } from "./runtime-continuation-source.js";

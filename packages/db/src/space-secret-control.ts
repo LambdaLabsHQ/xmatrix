@@ -8,7 +8,7 @@ import {
 import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
-import { activeSpaceFence, inActiveSpace, readInActiveSpace } from "./page-control.js";
+import { activeSpaceFence, inActiveSpace, readInActiveSpace } from "./active-space.js";
 import { PostgresChannelSpaceDirectory } from "./placement.js";
 import { PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
 import { decryptSpaceSecretValue, encryptSpaceSecretValue, secretHmac } from "./secret-value-control.js";

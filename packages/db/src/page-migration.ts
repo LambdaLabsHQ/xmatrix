@@ -4,8 +4,9 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import {
-  inActiveSpace, pageActor, pageBody, pagePositionBetween, pageTitle, readInActiveSpace, renamedPageBody, type PageActor, type PagePrincipal,
+  pageActor, pageBody, pagePositionBetween, pageTitle, renamedPageBody, type PageActor, type PagePrincipal,
 } from "./page-control.js";
+import { inActiveSpace, readInActiveSpace } from "./active-space.js";
 import type {
   PageAuthor, PageMigration, PageMigrationApplied, PageMigrationDraft,
   PageMigrationDraftPage, PageMigrationReport, PageMigrationSource,

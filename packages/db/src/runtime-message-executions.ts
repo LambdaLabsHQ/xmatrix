@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import { cleanAgentRuntimeExecution, cleanAgentRuntimeExecutions, sha256Hex, type SerializedAgentMessageExecution , utf8ByteLength } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
-import { RuntimeControlError } from "./runtime-control.js";
+import { RuntimeControlError } from "./runtime-control-shared.js";
 
 const TERMINAL = new Set(["completed", "failed", "interrupted", "unknown"]);
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
