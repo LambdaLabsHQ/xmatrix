@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 

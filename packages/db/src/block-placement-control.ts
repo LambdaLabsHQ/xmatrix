@@ -21,15 +21,14 @@ import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-ch
 import {
   accessibleTree,
   guestEmail,
-  inActiveSpace,
   isPublic,
   openToEveryMember,
   pageActor,
-  readInActiveSpace,
   readerTree,
   sharedThrough,
   type PageActor,
 } from "./page-control.js";
+import { inActiveSpace, readInActiveSpace } from "./active-space.js";
 import { recordBlockRevisionMutation } from "./block-revision-control.js";
 import type { BlockActorRef, ContainerBlockEventRecord, ContainerBlockPlacement } from "./block-store.js";
 

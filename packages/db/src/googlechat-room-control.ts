@@ -2,7 +2,7 @@ import { teamsAppIdentity, teamsReference, teamsRoomId, type TeamsAppIdentity, t
 import { sha256Hex } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
 import { retryBeforeCommit } from "./transaction-recovery.js";
 

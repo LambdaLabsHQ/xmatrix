@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 
 /** Current Space authority, shared by credential stores; never inferred from a grant. */
 export async function requireCredentialAdmin(tx: DatabaseTransaction, spaceId: string, userId: string): Promise<void> {

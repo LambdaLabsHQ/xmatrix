@@ -2,7 +2,7 @@ import { isActiveRunStatus, isTerminalRunStatus, parseNaturalRunId } from "@xmat
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 import { naturalInstanceOrdinal } from "./natural-keys.js";
-import { RuntimeControlError } from "./runtime-control.js";
+import { RuntimeControlError } from "./runtime-control-shared.js";
 import { readContinuationSource } from "./runtime-continuation-source.js";
 
 function object(value: unknown): Record<string, unknown> {

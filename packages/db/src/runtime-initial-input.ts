@@ -2,7 +2,7 @@ import type { QueryResultRow } from "pg";
 import { messagePublicationEvidence, type AgentRuntimeMessageSource } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 import { messageChoiceSourceCurrentSql } from "./message-choice-source.js";
-import { NORN_DELIVERY_SOURCE_SQL } from "./norn-programs.js";
+import { NORN_DELIVERY_SOURCE_SQL } from "./norn-program-constants.js";
 
 export interface InitialMessageSourceInput {
   spaceId: string;

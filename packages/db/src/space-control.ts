@@ -35,7 +35,7 @@ import { writeOutbox } from "./outbox.js";
 import { advanceSpaceControlHead } from "./space-control-head.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import { accountRevokedSql } from "./account-deletion.js";
-import { NORN_AUTHORITY_LEFT_SPACE, NORN_REMOVED_FROM_PAGE } from "./norn-programs.js";
+import { NORN_AUTHORITY_LEFT_SPACE, NORN_REMOVED_FROM_PAGE } from "./norn-program-constants.js";
 import {
   PostgresEntitySpaceDirectory,
   type EntitySpaceRouteKind,

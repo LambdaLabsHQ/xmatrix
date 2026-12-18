@@ -3,7 +3,8 @@ import test from "node:test";
 
 import { watchPostgresLockWait } from "../dist/postgres-lock-wait.js";
 import { createAuthorityDatabaseRouter } from "../dist/router.js";
-import { PostgresRuntimeRepository, RuntimeControlError } from "../dist/runtime-control.js";
+import { PostgresRuntimeRepository } from "../dist/runtime-control.js";
+import { RuntimeControlError } from "../dist/runtime-control-shared.js";
 import { PostgresMachineLifecycleRepository } from "../dist/runtime-lifecycle-control.js";
 import { REGISTRATION_PREPARATION_REJECTION_CODES } from "@xmatrix/protocol";
 import { registeredRunRows } from "./registered-run.fixture.mjs";

@@ -5,7 +5,7 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { channelCapabilityPredicate, lockChannelLifecycle } from "./channel-capability-policy.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
-import { commitRuntime } from "./runtime-control.js";
+import { commitRuntime } from "./runtime-control-shared.js";
 import { ACTIVE_RUN_STATUS_SQL, isTerminalRunStatus, TERMINAL_RUN_STATUS_SQL } from "@xmatrix/protocol";
 
 export interface RegistrationStopIntent {

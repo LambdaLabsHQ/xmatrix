@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createAuthorityDatabase, databaseFailureEvidence } from "../dist/index.js";
-import { commitRuntime } from "../dist/runtime-control.js";
+import { commitRuntime } from "../dist/runtime-control-shared.js";
 import { integration, isolatedPostgres, postgresDiagnosticClients } from "./postgres-database.fixture.mjs";
 
 // HUB-BH failed in commitRuntime, after the Run writes. Channel/execution lock

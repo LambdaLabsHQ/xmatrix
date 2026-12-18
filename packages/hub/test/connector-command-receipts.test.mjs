@@ -9,7 +9,7 @@ import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { withProviderResponses } from "./support/fetch-responses.mjs";
 import { ConnectorRemedy, ProviderRequestError, providerTimeout } from "../src/connectors/http.ts";
 import * as metering from "../src/usage-cost-metering.ts";
-import { AppControlError } from "../../db/src/app-control.ts";
+import { AppControlError } from "../../db/src/app-control-shared.ts";
 import { ControlError } from "../../db/src/control-error.ts";
 import { connectionCredentialsDouble } from "./support/connection-credentials-double.mjs";
 import { commandMailAttachments } from "../src/connectors/gmail-attachments.ts";

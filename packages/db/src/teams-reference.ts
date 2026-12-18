@@ -1,5 +1,5 @@
 import { sha256Hex } from "@xmatrix/protocol";
-import { AppControlError } from "./app-control.js";
+import { AppControlError } from "./app-control-shared.js";
 
 export const MICROSOFT_GUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 export interface TeamsAppIdentity { providerId: "teams"; appId: string; tenantId: string }
