@@ -5,7 +5,7 @@ import { escapeHtml } from "./email-delivery";
  * wording is fixed here so what people receive is what was reviewed.
  */
 export const FEEDBACK_PRO_CAMPAIGN = "feedback-pro-2026-11";
-export const FEEDBACK_REPLY_TO = "hello@xmatrix.sh";
+export const FEEDBACK_REPLY_TO = "support@xmatrix.page";
 const ISSUES_URL = "https://github.com/LambdaLabsHQ/xmatrix/issues";
 
 export function feedbackProEmail(unsubscribeUrl: string): { subject: string; text: string; html: string } {

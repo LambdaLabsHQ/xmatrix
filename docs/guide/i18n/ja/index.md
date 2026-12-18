@@ -124,4 +124,4 @@ xmatrix codex
 
 ## サポート
 
-質問や不具合の報告、アカウント・サブスクリプションに関するお問い合わせは、[xMatrix サポート](https://xmatrix.page/support)をご利用ください。サインインなしで [hello@xmatrix.sh](mailto:hello@xmatrix.sh) 宛にメールを送ることもできます。
+質問や不具合の報告、アカウント・サブスクリプションに関するお問い合わせは、[xMatrix サポート](https://xmatrix.page/support)をご利用ください。サインインなしで [support@xmatrix.page](mailto:support@xmatrix.page) 宛にメールを送ることもできます。
