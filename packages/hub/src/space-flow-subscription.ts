@@ -1,18 +1,32 @@
-import { PostgresSpaceControlRepository, type PostgresAppRepository } from "@xmatrix/db";
+import {
+  PostgresAppRepository,
+  PostgresSpaceControlRepository,
+  type OpenSpacePageSummaryEvent,
+} from "@xmatrix/db";
 import {
   allowsSpaceFlowFanoutEdge,
+  flushSpaceFlowFeedPendingWake,
+  flushSpacePageFeedPendingWake,
   legacySpaceFlowFeedMessageId,
   mergeSpaceFlowFeedFact,
+  mergeSpacePageFeedFact,
+  SPACE_CONNECTOR,
+  SPACE_FEED_WAKE_COOLDOWN_MS,
   SPACE_FLOW_FEED_MAX_ITEMS,
   SPACE_FLOW_MAX_SUBSCRIBERS,
+  SPACE_FLOW_SOURCE,
+  SPACE_PAGE_FEED_MAX_ITEMS,
+  SPACE_PAGE_MAX_SUBSCRIBERS,
+  SPACE_PAGE_SOURCE,
   spaceFlowFeedMessageId,
+  spacePageFeedMessageId,
   type SpaceFlowFeedEventKind,
   type SpaceFlowFeedItem,
-  SPACE_CONNECTOR,
-  SPACE_FLOW_SOURCE,
+  type SpacePageFeedItem,
 } from "@xmatrix/protocol";
 import { channelMessageCommand, upsertChannelAppFact } from "./channel-messages";
-import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { summaryPages } from "./page-summary";
+import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS, postgresAuthorityShardId } from "./postgres-authority-http";
 import type { Env } from "./types";
 import type { ConnectorSubscriptionSync } from "./connectors/provider";
@@ -28,6 +42,7 @@ export interface SpaceFlowCatalogEvent {
 }
 
 const cleanedLegacyFeedChannels = new Set<string>();
+const DUE_SPACE_FEED_ROUTES_PER_PASS = 50;
 
 /**
  * Best-effort removal of pre-unification `app:xmatrix:space-flows:<channelId>`
@@ -58,20 +73,21 @@ export async function deleteLegacySpaceFlowFeedBlock(
 const SPACE_FLOW_EVALUATION_PROMPT_NOTE =
   "（频道内已原地更新折叠数据源块 `Space Flows`：仅当此变动属于实质状态切换、新拍板项、新阻塞或关键指标变化时，用 `patch:` 原地更新对应板块；无实质变化请保持静默。）";
 
+const SPACE_PAGE_EVALUATION_PROMPT_NOTE =
+  "（频道内已原地更新折叠数据源块 `Space Pages`：仅当公开 Memory 的变动属于实质结论、新问题、状态切换或关键指标变化时，用 `patch:` 原地更新对应板块；无实质变化请保持静默。）";
+
+function formatPageWakeLine(event: OpenSpacePageSummaryEvent): string {
+  const heading = event.blockTitle ? `${event.title} › ${event.blockTitle}` : event.title;
+  const tag = event.resultKind ? `[${event.resultKind}] ` : "";
+  const detail = event.resultText ?? event.summary;
+  return detail ? `${heading} — ${tag}${detail}` : heading;
+}
+
 /**
  * Fan out a committed open-Flow catalog change into every subscribed Flow's
  * persisted, single-line folded & human-quiet live source block
  * (`app:xmatrix:source:space-flows:<channelId>`), using the unified
- * block-change evaluation wake path (live WS + resting Agent resume).
- *
- * Cycle-safe and low-noise by construction:
- * - Authored by `xmatrix-system` (read-only to Agents, eliminating edit loops).
- * - Carries `xmatrixQuiet: true` (`messageKind = "xmatrix.quiet"`): never marks
- *   unread, never hijacks sidebar previews, never bumps `activity_at`, never pushes.
- * - Carries `xmatrixFold` (`defaultCollapsed: true, kind: "source"`): renders as
- *   one quiet expandable line; readers can inspect sources or leave inline comments.
- * - Rejects closed source Flows, self-edges, and mutual subscriber edges
- *   (`allowsSpaceFlowFanoutEdge`).
+ * block-change evaluation wake path with persisted cooldown coalescing.
  */
 export async function fanoutSpaceFlowCatalogEvent(
   env: Env,
@@ -83,6 +99,7 @@ export async function fanoutSpaceFlowCatalogEvent(
   dependencies: {
     upsertFact?: typeof upsertChannelAppFact;
     cleanupLegacyBlock?: typeof deleteLegacySpaceFlowFeedBlock;
+    cooldownMs?: number;
   } = {},
 ): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
   const { event } = input;
@@ -149,6 +166,7 @@ export async function fanoutSpaceFlowCatalogEvent(
           spaceId: event.spaceId,
           at: event.at,
           item,
+          ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
         }),
       });
       if (result.mode !== "unchanged") {
@@ -165,6 +183,90 @@ export async function fanoutSpaceFlowCatalogEvent(
       console.warn("Space Flow subscription fanout failed for subscriber", {
         spaceId: event.spaceId,
         sourceChannelId: event.sourceChannelId,
+        error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+      });
+    }
+  }
+  return { notifiedChannelIds, wokenInstanceIds };
+}
+
+/**
+ * Fan out a committed open Memory Page summary/result update into every
+ * subscribed Flow's persisted 1-line folded & quiet `Space Pages` source block
+ * (`app:xmatrix:source:space-pages:<channelId>`). Urgent `problem` results wake
+ * immediately; routine updates coalesce across the cooldown window.
+ */
+export async function fanoutSpacePageSummaryEvent(
+  env: Env,
+  repository: Pick<PostgresAppRepository, "connectorEventRoutes">,
+  input: {
+    requestId: string;
+    event: OpenSpacePageSummaryEvent;
+  },
+  dependencies: {
+    upsertFact?: typeof upsertChannelAppFact;
+    cooldownMs?: number;
+  } = {},
+): Promise<{ notifiedChannelIds: string[]; wokenInstanceIds: string[] }> {
+  const { event } = input;
+  const routes = await repository.connectorEventRoutes({
+    requestId: input.requestId,
+    connectionId: `${event.spaceId}:${SPACE_CONNECTOR.id}`,
+    sourceRef: SPACE_PAGE_SOURCE,
+    limit: SPACE_PAGE_MAX_SUBSCRIBERS,
+  });
+  const subscribers = routes.filter(route => route.spaceId === event.spaceId && route.features.includes("updates"));
+  if (subscribers.length === 0) {
+    return { notifiedChannelIds: [], wokenInstanceIds: [] };
+  }
+  const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
+  const item: SpacePageFeedItem = {
+    pageId: event.pageId,
+    title: event.title,
+    revision: event.revision,
+    ...(event.summary ? { summary: event.summary } : {}),
+    ...(event.resultKind ? { resultKind: event.resultKind } : {}),
+    ...(event.resultText ? { resultText: event.resultText } : {}),
+    ...(event.blockId ? { blockId: event.blockId } : {}),
+    ...(event.blockTitle ? { blockTitle: event.blockTitle } : {}),
+    at: event.at,
+  };
+  const notifiedChannelIds: string[] = [];
+  const wokenInstanceIds: string[] = [];
+  const results = await Promise.allSettled(
+    subscribers.map(async (subscriber) => {
+      const actorUserId = subscriber.authorityRootUserId;
+      if (!actorUserId) return;
+      const result = await upsertFact(env, {
+        commandId: `space-pages:${subscriber.channelId}:${input.requestId}`.slice(0, 200),
+        channelId: subscriber.channelId,
+        messageId: spacePageFeedMessageId(subscriber.channelId),
+        xmatrixAuthor: true,
+        includeActivityProvenance: false,
+        scheduleAbout: false,
+        restingWakePrompt: `${formatPageWakeLine(event)}\n\n${SPACE_PAGE_EVALUATION_PROMPT_NOTE}`,
+        principal: { kind: "user", id: actorUserId },
+        merge: (existing) => mergeSpacePageFeedFact(existing, {
+          spaceId: event.spaceId,
+          at: event.at,
+          item,
+          ...(dependencies.cooldownMs !== undefined ? { cooldownMs: dependencies.cooldownMs } : {}),
+        }),
+      });
+      if (result.mode !== "unchanged") {
+        notifiedChannelIds.push(subscriber.channelId);
+      }
+      const woken = result.wokenInstanceIds ?? result.wokenLiveInstanceIds;
+      if (woken.length > 0) {
+        wokenInstanceIds.push(...woken);
+      }
+    }),
+  );
+  for (const outcome of results) {
+    if (outcome.status === "rejected") {
+      console.warn("Space Page subscription fanout failed for subscriber", {
+        spaceId: event.spaceId,
+        pageId: event.pageId,
         error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
       });
     }
@@ -232,8 +334,143 @@ export async function notifySubscribedSpaceFlowSnapshot(
   return { wokenInstanceIds: result.wokenInstanceIds ?? result.wokenLiveInstanceIds };
 }
 
+/**
+ * Seeds or refreshes the Channel's persisted 1-line folded & quiet `Space Pages`
+ * live source block when a Flow subscribes to `space:pages`.
+ */
+export async function notifySubscribedSpacePageSnapshot(
+  env: Env,
+  input: {
+    commandId: string;
+    spaceId: string;
+    channelId: string;
+    actorUserId: string;
+    at: string;
+  },
+  dependencies: {
+    upsertFact?: typeof upsertChannelAppFact;
+    listRecentPages?: () => Promise<OpenSpacePageSummaryEvent[]>;
+  } = {},
+): Promise<{ wokenInstanceIds: string[] }> {
+  const recent = dependencies.listRecentPages
+    ? await dependencies.listRecentPages()
+    : await summaryPages(env).listRecentOpenSpacePages({
+        requestId: input.commandId,
+        spaceId: input.spaceId,
+        limit: SPACE_PAGE_FEED_MAX_ITEMS,
+      });
+  const initialItems: SpacePageFeedItem[] = recent.map((page) => ({
+    pageId: page.pageId,
+    title: page.title,
+    revision: page.revision,
+    ...(page.summary ? { summary: page.summary } : {}),
+    ...(page.resultKind ? { resultKind: page.resultKind } : {}),
+    ...(page.resultText ? { resultText: page.resultText } : {}),
+    ...(page.blockId ? { blockId: page.blockId } : {}),
+    ...(page.blockTitle ? { blockTitle: page.blockTitle } : {}),
+    at: page.at,
+  }));
+  const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
+  const result = await upsertFact(env, {
+    commandId: `space-pages-seed:${input.channelId}:${input.commandId}`.slice(0, 200),
+    channelId: input.channelId,
+    messageId: spacePageFeedMessageId(input.channelId),
+    xmatrixAuthor: true,
+    includeActivityProvenance: false,
+    scheduleAbout: false,
+    principal: { kind: "user", id: input.actorUserId },
+    merge: (existing) => mergeSpacePageFeedFact(existing, {
+      spaceId: input.spaceId,
+      at: input.at,
+      initialItems,
+    }),
+  });
+  return { wokenInstanceIds: result.wokenInstanceIds ?? result.wokenLiveInstanceIds };
+}
+
+/**
+ * Scheduled minute pass: flushes any coalesced `space:flows` / `space:pages`
+ * updates whose cooldown window has elapsed so burst updates never stay stranded
+ * without waking the resident Agent.
+ */
+export async function flushDueSpaceFeedWakes(
+  env: Env,
+  dependencies: {
+    nowIso?: () => string;
+    cooldownMs?: number;
+    listRoutes?: () => Promise<Array<{ spaceId: string; channelId: string; sourceRef: string; authorityRootUserId: string; features: string[] }>>;
+    upsertFact?: typeof upsertChannelAppFact;
+  } = {},
+): Promise<{ flushedChannelIds: string[]; wokenInstanceIds: string[] }> {
+  const at = dependencies.nowIso ? dependencies.nowIso() : new Date().toISOString();
+  const cooldownMs = dependencies.cooldownMs ?? SPACE_FEED_WAKE_COOLDOWN_MS;
+  const upsertFact = dependencies.upsertFact ?? upsertChannelAppFact;
+  const routes = dependencies.listRoutes
+    ? await dependencies.listRoutes()
+    : await (async () => {
+        const all: Array<{ spaceId: string; channelId: string; sourceRef: string; authorityRootUserId: string; features: string[] }> = [];
+        for (const shard of createPostgresAuthorityFleet(env, {
+          applicationName: "xmatrix-space-feed-flush",
+          statementTimeoutMs: 5_000,
+          transactionTimeoutMs: 10_000,
+          lockTimeoutMs: 2_000,
+        }).physicalShards) {
+          const shardRoutes = await new PostgresAppRepository(shard.database).listSpaceFeedRoutes({
+            requestId: crypto.randomUUID(),
+            sourceRefs: [SPACE_FLOW_SOURCE, SPACE_PAGE_SOURCE],
+            limit: DUE_SPACE_FEED_ROUTES_PER_PASS,
+          });
+          all.push(...shardRoutes);
+        }
+        return all;
+      })();
+
+  const flushedChannelIds: string[] = [];
+  const wokenInstanceIds: string[] = [];
+  for (const route of routes) {
+    if (!route.authorityRootUserId || !route.features.includes("updates")) continue;
+    const isPages = route.sourceRef === SPACE_PAGE_SOURCE;
+    const messageId = isPages ? spacePageFeedMessageId(route.channelId) : spaceFlowFeedMessageId(route.channelId);
+    const note = isPages ? SPACE_PAGE_EVALUATION_PROMPT_NOTE : SPACE_FLOW_EVALUATION_PROMPT_NOTE;
+    try {
+      const result = await upsertFact(env, {
+        commandId: `space-feed-flush:${route.sourceRef}:${route.channelId}:${at.slice(0, 16)}`.slice(0, 200),
+        channelId: route.channelId,
+        messageId,
+        xmatrixAuthor: true,
+        includeActivityProvenance: false,
+        scheduleAbout: false,
+        updateOnly: true,
+        restingWakePrompt: `合并窗口已到，请核对本频道 \`${isPages ? "Space Pages" : "Space Flows"}\` 源块内的最新动态。\n\n${note}`,
+        principal: { kind: "user", id: route.authorityRootUserId },
+        merge: (existing) => isPages
+          ? flushSpacePageFeedPendingWake(existing, { at, cooldownMs })
+          : flushSpaceFlowFeedPendingWake(existing, { at, cooldownMs }),
+      });
+      if (result.mode !== "unchanged") {
+        flushedChannelIds.push(route.channelId);
+      }
+      const woken = result.wokenInstanceIds ?? result.wokenLiveInstanceIds;
+      if (woken.length > 0) {
+        wokenInstanceIds.push(...woken);
+      }
+    } catch (error) {
+      console.warn("Space feed wake flush failed for subscriber", {
+        spaceId: route.spaceId,
+        channelId: route.channelId,
+        sourceRef: route.sourceRef,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { flushedChannelIds, wokenInstanceIds };
+}
+
 export const SPACE_SUBSCRIPTIONS: ConnectorSubscriptionSync = {
   async seed(env, input) {
+    if (input.sourceRef === SPACE_PAGE_SOURCE) {
+      return notifySubscribedSpacePageSnapshot(env, input);
+    }
     await deleteLegacySpaceFlowFeedBlock(env, input);
     return notifySubscribedSpaceFlowSnapshot(env, input);
   },

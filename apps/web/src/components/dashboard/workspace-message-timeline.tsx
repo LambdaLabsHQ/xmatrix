@@ -33,7 +33,7 @@ import {
   isLiveAgentStatus,
   resolveBlockFold,
   resolveVisualInsertAnchorId,
-  spaceFlowFeedFactOf,
+  isSpaceLiveSourceMetadata,
   staticFace,
   WEB_PROXY_ROUTES,
   type AgentInvocationQueryPage,
@@ -2157,7 +2157,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (
         matchedRow.messageId
         && (resolveBlockFold({ body: matchedRow.body, metadata: matchedRow.metadata })
-          || spaceFlowFeedFactOf(matchedRow.metadata))
+          || isSpaceLiveSourceMetadata(matchedRow.metadata))
       ) {
         const foldId = blockFoldGroupId(matchedRow.messageId);
         if (!expandedAutoFoldIds.has(foldId)) {
