@@ -33,6 +33,53 @@ import {
 } from "@/lib/private-connector-result";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 
+export interface OpeningFrameVersionBound {
+  readonly headSequence: number | null;
+  readonly contentRevision: number | null;
+}
+
+export interface PinnedOpeningFrameVisit {
+  readonly channelId: string | null;
+  readonly visitId: number;
+  readonly wasProvisional: boolean;
+  readonly pinned: OpeningFrameVersionBound;
+}
+
+/**
+ * Pins the opening frame's lower-bound watermark when entering a Channel so live
+ * streaming WebSocket updates (`R+1, R+2...`) cannot livelock an active Channel
+ * behind the opening skeleton. Tightens only when a provisional snapshot promotes
+ * to authoritative or when an unresolved catalog row resolves for the first time.
+ */
+export function advanceOpeningFrameVisit(
+  prev: PinnedOpeningFrameVisit,
+  channelId: string | null,
+  isProvisional: boolean,
+  liveRequired: OpeningFrameVersionBound,
+): PinnedOpeningFrameVisit {
+  if (prev.channelId !== channelId) {
+    return {
+      channelId,
+      visitId: prev.visitId + 1,
+      wasProvisional: isProvisional,
+      pinned: liveRequired,
+    };
+  }
+  const provisionalPromoted = prev.wasProvisional && !isProvisional;
+  const initiallyUnresolved =
+    prev.pinned.headSequence === null
+    && prev.pinned.contentRevision === null
+    && (liveRequired.headSequence !== null || liveRequired.contentRevision !== null);
+  if (provisionalPromoted || initiallyUnresolved) {
+    return {
+      ...prev,
+      wasProvisional: isProvisional,
+      pinned: liveRequired,
+    };
+  }
+  return prev;
+}
+
 const BUNDLE_SIDECAR_TTL_MS = 60_000;
 
 /**
@@ -378,37 +425,39 @@ export function applyChannelOpenBundleToCaches(
 
   if (bundle.pageEdits && Array.isArray(bundle.pageEdits.messageIds)) {
     const edits = Array.isArray(bundle.pageEdits.edits) ? (bundle.pageEdits.edits as PageMessageEdit[]) : [];
-    seedBundledPageEdits(queryClient, userId, channelId, {
+    const merged = seedBundledPageEdits(queryClient, userId, channelId, {
       spaceId: bundle.pageEdits.spaceId,
       messageIds: bundle.pageEdits.messageIds,
       edits,
     }, now, normalizedRevision);
-    const covered = new Set(bundle.pageEdits.messageIds);
-    const targetRevTag = normalizedRevision !== undefined ? `rev:${normalizedRevision}` : "rev:unversioned";
-    const prefix = xmatrixQueryKeys.domain(identity, "page-message-edits", [channelId]);
-    for (const query of queryClient.getQueryCache().findAll({ queryKey: prefix })) {
-      const afterChannel = query.queryKey.slice(prefix.length).filter((v): v is string => typeof v === "string");
-      const firstSegment = afterChannel[0];
-      const hasRevTag = typeof firstSegment === "string" && firstSegment.startsWith("rev:");
-      // Strict version isolation: only update queries belonging to the exact same revision
-      // (an unknown-version bundle must NEVER clear or overwrite a confirmed `rev:N` query).
-      const matchesRevision = hasRevTag
-        ? firstSegment === targetRevTag
-        : normalizedRevision === undefined;
-      if (!matchesRevision) continue;
-      const requestedIds = hasRevTag ? afterChannel.slice(1) : afterChannel;
-      if (requestedIds.length > 0 && requestedIds.every((id) => covered.has(id))) {
-        const requested = new Set(requestedIds);
-        queryClient.setQueryData<{ edits: PageMessageEdit[]; contentRevision: number | null }>(
-          query.queryKey,
-          {
-            edits: edits.filter((edit) => requested.has(edit.messageId)),
-            contentRevision: normalizedRevision ?? null,
-          },
-          { updatedAt: now },
-        );
-      } else {
-        queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+    if (merged) {
+      const covered = new Set(merged.messageIds);
+      const targetRevTag = normalizedRevision !== undefined ? `rev:${normalizedRevision}` : "rev:unversioned";
+      const prefix = xmatrixQueryKeys.domain(identity, "page-message-edits", [channelId]);
+      for (const query of queryClient.getQueryCache().findAll({ queryKey: prefix })) {
+        const afterChannel = query.queryKey.slice(prefix.length).filter((v): v is string => typeof v === "string");
+        const firstSegment = afterChannel[0];
+        const hasRevTag = typeof firstSegment === "string" && firstSegment.startsWith("rev:");
+        // Strict version isolation: only update queries belonging to the exact same revision
+        // (an unknown-version bundle must NEVER clear or overwrite a confirmed `rev:N` query).
+        const matchesRevision = hasRevTag
+          ? firstSegment === targetRevTag
+          : normalizedRevision === undefined;
+        if (!matchesRevision) continue;
+        const requestedIds = hasRevTag ? afterChannel.slice(1) : afterChannel;
+        if (requestedIds.length > 0 && requestedIds.every((id) => covered.has(id))) {
+          const requested = new Set(requestedIds);
+          queryClient.setQueryData<{ edits: PageMessageEdit[]; contentRevision: number | null }>(
+            query.queryKey,
+            {
+              edits: merged.edits.filter((edit) => requested.has(edit.messageId)),
+              contentRevision: normalizedRevision ?? null,
+            },
+            { updatedAt: now },
+          );
+        } else {
+          queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+        }
       }
     }
   }
@@ -448,12 +497,12 @@ export function seedBundledPageEdits(
   pageEdits: { readonly spaceId: string; readonly messageIds: readonly string[]; readonly edits: readonly PageMessageEdit[] },
   now = Date.now(),
   contentRevision?: number,
-): void {
+): CachedBundledPageEdits | undefined {
   const existing = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
   const freshExisting = existing && now - existing.receivedAt <= BUNDLE_SIDECAR_TTL_MS ? existing : undefined;
   // An unknown-version bundle must never overwrite a confirmed versioned entry.
   if (contentRevision === undefined && freshExisting?.contentRevision !== undefined) {
-    return;
+    return undefined;
   }
   // Never let an older revision overwrite a newer revision's bundled page edits.
   if (
@@ -461,7 +510,7 @@ export function seedBundledPageEdits(
     && freshExisting?.contentRevision !== undefined
     && contentRevision < freshExisting.contentRevision
   ) {
-    return;
+    return undefined;
   }
   // Only merge with existing when both carry the exact same revision scope.
   const canMergeExisting = Boolean(freshExisting && contentRevision === freshExisting.contentRevision);
@@ -475,17 +524,19 @@ export function seedBundledPageEdits(
     pageEdits.edits,
     (edit) => `${edit.messageId}:${edit.pageId}`,
   ) ?? [];
+  const nextEntry: CachedBundledPageEdits = {
+    receivedAt: now,
+    messageIds: mergedMessageIds,
+    spaceId: pageEdits.spaceId,
+    edits: mergedEdits,
+    ...(contentRevision !== undefined ? { contentRevision } : {}),
+  };
   queryClient.setQueryData<CachedBundledPageEdits>(
     bundledPageEditsKey(userId, channelId),
-    {
-      receivedAt: now,
-      messageIds: mergedMessageIds,
-      spaceId: pageEdits.spaceId,
-      edits: mergedEdits,
-      ...(contentRevision !== undefined ? { contentRevision } : {}),
-    },
+    nextEntry,
     { updatedAt: now },
   );
+  return nextEntry;
 }
 
 /** Returns a fresh bundled `AgentInvocationQueryPage` when 100% of `sourceMessageIds` were already fetched on open/region load. */
