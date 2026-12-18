@@ -42,6 +42,23 @@ test("a retention pass keeps expiring full batches across messages and annotatio
     [["space-1", "gcp", 29, 50], ["space-1", "gcp", 29, 50], ["space-1", "gcp", 29, 50]]);
 });
 
+function clockEnv(armed, extra = {}) {
+  return {
+    RELAY_POSTGRES_SHARD_ID: "shard-0",
+    RELAY_POSTGRES: { connectionString: "postgres://primary" },
+    ...extra,
+    RELAY_SUMMON_DECISION_CLOCK: {
+      idFromName: (name) => name,
+      get: (id) => ({
+        async arm(spaceId) {
+          assert.equal(id, spaceId);
+          armed.push(spaceId);
+        },
+      }),
+    },
+  };
+}
+
 test("hourly retention sweep discovers due Spaces per shard and arms each clock once", async () => {
   const armed = [];
   const databaseFor = (spaces) => ({
@@ -55,21 +72,10 @@ test("hourly retention sweep discovers due Spaces per shard and arms each clock 
       });
     },
   });
-  const env = {
-    RELAY_POSTGRES_SHARD_ID: "shard-0",
-    RELAY_POSTGRES: { connectionString: "postgres://primary" },
+  const env = clockEnv(armed, {
     RELAY_POSTGRES_SHARD_1_ID: "shard-1",
     RELAY_POSTGRES_SHARD_1: { connectionString: "postgres://shard-1" },
-    RELAY_SUMMON_DECISION_CLOCK: {
-      idFromName: (name) => name,
-      get: (id) => ({
-        async arm(spaceId) {
-          assert.equal(id, spaceId);
-          armed.push(spaceId);
-        },
-      }),
-    },
-  };
+  });
   const result = await armDueRetainedAppResultSpaces(env, {
     createDatabase: ({ shardId }) => databaseFor(shardId === "shard-0" ? ["space-a", "space-b"] : ["space-c"]),
   });
@@ -81,19 +87,7 @@ test("writing a retained connectorReceipt system annotation arms the Space reten
   const { COMMAND_RESULT_ANNOTATION_NAMESPACE } = await import("@xmatrix/protocol");
   const { postgresMessagePatchSystemAnnotation } = await import("../src/postgres-message-authority.ts");
   const armed = [];
-  const env = {
-    RELAY_POSTGRES_SHARD_ID: "shard-0",
-    RELAY_POSTGRES: { connectionString: "postgres://primary" },
-    RELAY_SUMMON_DECISION_CLOCK: {
-      idFromName: (name) => name,
-      get: (id) => ({
-        async arm(spaceId) {
-          assert.equal(id, spaceId);
-          armed.push(spaceId);
-        },
-      }),
-    },
-  };
+  const env = clockEnv(armed);
   const makeDb = (storedPayload) => ({
     cacheMode: "disabled",
     openSession() { return { ...this, close: async () => {} }; },

@@ -48,6 +48,7 @@ export async function expireAppConnectorReceiptAnnotations(transaction: Database
             updated_at = $6
         FROM affected_messages am
         WHERE m.space_id = $1
+          AND m.container_kind = 'channel'
           AND m.channel_id = am.channel_id
           AND m.message_id = am.message_id
         RETURNING m.channel_id, m.message_id, m.entity_version, am.annotation_ids

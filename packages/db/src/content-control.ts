@@ -1445,7 +1445,7 @@ export class PostgresContentRepository {
                 WHERE c.space_id = m.space_id AND c.provider_id = m.author_id AND c.status <> 'disconnected'
               ) THEN p.retained_cutoff ELSE $1::timestamptz END AS cutoff
             FROM providers p
-            JOIN data.messages m ON m.author_kind = 'app' AND m.author_id = p.app_id
+            JOIN data.messages m ON m.container_kind = 'channel' AND m.author_kind = 'app' AND m.author_id = p.app_id
               AND m.deleted_at IS NULL AND m.created_at <= p.retained_cutoff
           )
           SELECT DISTINCT cand.space_id
@@ -1454,7 +1454,7 @@ export class PostgresContentRepository {
             AND pl.state = 'active' AND pl.target_shard_id IS NULL AND pl.shard_id = $3
           WHERE EXISTS (
               SELECT 1 FROM data.messages m
-              WHERE m.space_id = cand.space_id AND m.author_kind = 'app' AND m.author_id = cand.app_id
+              WHERE m.space_id = cand.space_id AND m.container_kind = 'channel' AND m.author_kind = 'app' AND m.author_id = cand.app_id
                 AND m.deleted_at IS NULL AND m.created_at <= cand.cutoff
             )
             OR EXISTS (
