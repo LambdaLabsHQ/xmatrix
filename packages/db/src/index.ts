@@ -459,7 +459,7 @@ export {
 
 export { PostgresAccountDeletionRepository, AccountDeletionError, accountIdentityRevoked } from "./account-deletion.js";
 export { CHANNEL_PURGE_STEPS, channelPurgeObjects, purgeChannelRows, recordChannelPurgeObjects } from "./channel-deletion.js";
-export { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
+export { retryBeforeCommit, retryTransactionBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
 export type { AccountMessageProfileRow, PrepareErasedMessageProfile } from "./account-message-profile-erasure.js";
 export type {
   AccountDeletionBlocker,

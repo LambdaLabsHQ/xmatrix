@@ -65,24 +65,27 @@ export function requireAuthD1(env: Env): D1Database {
   return env.AUTH_DB;
 }
 
-export async function authPostgresTransaction<T>(
-  env: Env,
-  operation: string,
-  callback: (transaction: DatabaseTransaction) => Promise<T>,
-  options: { statement?: "single_read" } = {},
-): Promise<T> {
+export function authPostgresDatabase(env: Env) {
   if (authAuthority(env) !== "postgres") {
     throw new Error("PostgreSQL is not the Auth authority");
   }
   const settings = postgresSettings(env);
-  const database = createAuthorityDatabase({ ...postgresDatabaseObservers(env),
+  return createAuthorityDatabase({ ...postgresDatabaseObservers(env),
     ...settings,
     applicationName: "xmatrix-hub-auth",
     statementTimeoutMs: 5_000,
     transactionTimeoutMs: 10_000,
     lockTimeoutMs: 2_000,
   });
-  return database.transaction({
+}
+
+export async function authPostgresTransaction<T>(
+  env: Env,
+  operation: string,
+  callback: (transaction: DatabaseTransaction) => Promise<T>,
+  options: { statement?: "single_read" } = {},
+): Promise<T> {
+  return authPostgresDatabase(env).transaction({
     requestId: `auth:${crypto.randomUUID()}`,
     operation,
     ...options,
