@@ -1,0 +1,6 @@
+- When you start a Flow, the selected agent stays in color and shows **Starting** until it connects. If the computer goes offline or the agent fails to wake, you still see what went wrong.
+- On desktop, use the **+** beside **Flow** in the sidebar to start a draft, or press Ctrl+N on Windows and Linux or ⌘N on Mac. Search stays in the main header.
+- On the welcome screen, **Connect GitHub** is back as a button. The setup buttons line up on desktop and mobile, and each one disappears when you finish that step.
+- Collaborator labels resize in place and move smoothly between the text and the side of the screen on phones.
+- Select **Remember email on this device** to save up to three addresses after successful sign-ins. You can switch or forget addresses in the email field. You still verify your identity each time you sign in. Saved addresses stay visible after sign-out, so leave this option off on shared devices.
+- Voice calls can greet you by name once the connection is ready. If you speak first, the agent skips the greeting.
