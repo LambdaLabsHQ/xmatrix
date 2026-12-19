@@ -115,3 +115,20 @@ test("the first frame previews a settled preload and the entry read claims it ex
   assert.equal(preload.has("ready-key", 102), false);
   assert.equal(preload.peekResolved("ready-key", catalog(12), 103), undefined);
 });
+
+test("a retiring sidebar lane cannot clear or deliver into a replacement session", async () => {
+  const preload = new ChannelHistoryPreload();
+  const oldRead = Promise.withResolvers();
+  const newRead = Promise.withResolvers();
+  const key = "user/token/channel";
+  const oldLane = preload.warm(key, () => oldRead.promise);
+  preload.clear();
+  const newLane = preload.warm(key, () => newRead.promise);
+  oldRead.resolve({ messages: [{ sequence: 1 }] });
+  assert.equal(await oldLane, undefined);
+  assert.equal(preload.isWarming(key), true);
+  const fresh = { messages: [{ sequence: 2 }] };
+  newRead.resolve(fresh);
+  assert.equal(await newLane, fresh);
+  assert.equal(preload.isWarming(key), false);
+});

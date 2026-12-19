@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "./fixtures";
+import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory } from "./memory-switch-fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
-  channelHistoryFixture, fixtureJson, fixtureRequests, fixtureRule, installWorkspaceStubs, releaseFixture, routeHumanSocket,
+  channelHistoryFixture, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs, releaseFixture, routeHumanSocket,
 } from "./workspace-fixtures";
 
 test.use({ ...E2E_DESKTOP_CONTEXT, trace: "off" });
@@ -151,4 +152,19 @@ test("a catalog refresh does not repeat a cached row lookup that returned no mat
   await expect(page.locator('[data-channel-row-id="channel-other"]')).toBeVisible();
   await expect(message).toHaveCount(0);
   expect(await fixtureRequests(page, "check-row")).toHaveLength(1);
+});
+
+test("a click during Memory warmup paints the original bundle without a replacement read", async ({ page }) => {
+  const { id, text } = await openWithPendingMemory(page);
+  // Only the request already in flight at pointer-down may finish. A replacement
+  // open or standalone dependency waterfall cannot make this test pass.
+  await deferAllChannelReads(page, id);
+  const row = page.locator(`[data-channel-row-id="${id}"]`);
+  await row.hover();
+  await row.click();
+  await expect(row).toHaveClass(/app-channel-row-active/);
+  await releaseFixture(page, "open-bundle-b");
+  await assertSwitchVisible(page, id, text);
+  const replacementReads = (await fixtureRequestBodies(page, "held-open")).filter(body => body.channelId === id);
+  expect(replacementReads).toHaveLength(0);
 });
