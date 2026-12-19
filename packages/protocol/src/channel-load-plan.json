@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "envelope": {
     "maxDocuments": 16,
     "maxBlocksPerPage": 2000,
@@ -218,6 +218,18 @@
       },
       "paint": { "op": "stage", "stage": "client_paint_frame" }
     },
+    "switch_join_preload": {
+      "op": "vsync_paint",
+      "prePaint": {
+        "op": "serial",
+        "nodes": [
+          { "op": "stage", "stage": "client_pointer_dispatch" },
+          { "op": "preload_completion" },
+          { "op": "frame0_commit", "stage": "client_shell_isolated_commit" }
+        ]
+      },
+      "paint": { "op": "stage", "stage": "client_paint_frame" }
+    },
     "switch_preload_or_network_race": {
       "op": "vsync_paint",
       "prePaint": {
@@ -226,7 +238,7 @@
           { "op": "stage", "stage": "client_pointer_dispatch" },
           {
             "op": "parallel_race",
-            "left": { "op": "stage", "stage": "client_cache_lookup" },
+            "left": { "op": "preload_completion" },
             "right": {
               "op": "serial",
               "nodes": [
@@ -255,7 +267,7 @@
               { "op": "ref", "plan": "hub_channel_open" }
             ]
           },
-          "preservesCompleteBranch": true
+          "preservesCompleteBranch": false
         },
         { "op": "frame0_commit", "stage": "client_shell_isolated_commit" },
         { "op": "stage", "stage": "client_paint_frame" }
