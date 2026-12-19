@@ -64,6 +64,8 @@ is how to connect one.
     observation cannot establish whether the next model call will succeed.
   - `agents-in`, once the Space has an enabled agent that can answer; the Web
     asks again when it sees one, and the Hub checks the fact before writing.
+    The completed setup row shows the enabled count. The next block lists
+    handles that can take work. Long machine names wrap below the step title.
     An agent of the person's own whose machine reports its program signed out
     (`login: "signed_out"`) answers nothing, so it does not count in either
     the stored fallback body or the live Web card. The stored body is the

@@ -40,13 +40,14 @@ async function welcomeOnFirstOpen(page: import("@playwright/test").Page, machine
    (with the message `sent`, when given, as the Hub stores it), and the
    conversation open. Returns the agents-in step. */
 async function welcomeWithAgentIn(page: import("@playwright/test").Page,
-  { harness = "codex", channel = {}, funnel = false, sent, login, repositories, firstStepOnly = false }:
-  { harness?: string | string[]; channel?: object; funnel?: boolean; sent?: string; login?: string; repositories?: object;
+  { harness = "codex", channel = {}, funnel = false, sent, login, repositories, machineName = "Workstation", firstStepOnly = false }:
+  { harness?: string | string[]; channel?: object; funnel?: boolean; sent?: string; login?: string; repositories?: object; machineName?: string;
     firstStepOnly?: boolean } = {}) {
   const harnesses = Array.isArray(harness) ? harness : [harness];
   // With `login`, the agent is the person's own and its machine reports that sign-in state.
-  const registrations = harnessRegistrations(harnesses).map((registration) => login
-    ? { ...registration, key: { ...registration.key, ownerUserId: "e2e-user" } } : registration);
+  const registrations = harnessRegistrations(harnesses).map(registration => ({
+    ...registration, machineName, key: login ? { ...registration.key, ownerUserId: "e2e-user" } : registration.key,
+  }));
   const machineDaemons = login ? [{ id: "daemon-1", userId: "e2e-user", email: "e2e@xmatrix.test", name: "Workstation",
     machineId: "machine", machineName: "Workstation", hostId: "host-1", hostName: "Workstation", status: "online",
     connectedAt: E2E_NOW, lastSeenAt: new Date().toISOString(), daemonVersion: "1.0.546",
@@ -71,6 +72,23 @@ for (const [name, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E_M
   test.describe(`${name} first welcome`, () => {
     test.use(context);
 
+    test("long machine names and eleven enabled agents do not crowd the step titles", async ({ page }) => {
+      const harness = ["antigravity", "auggie", "claude", "codex", "copilot", "cursor", "deepseek", "gemini", "grok", "kimi", "opencode"];
+      const machineName = name === "phone" ? "workstation".repeat(6) : "Daniels-MacBook-Air.local";
+      const ready = await welcomeWithAgentIn(page, { harness, machineName });
+      await expect(ready).toContainText("@opencode");
+      const setup = page.getByTestId("connect-machine");
+      await expect(setup).toContainText(machineName);
+      await page.screenshot({ path: test.info().outputPath("welcome-many.png") });
+      const row = setup.getByRole("listitem").last();
+      const title = row.getByText("Turn on the agents it finds", { exact: true });
+      await expect(title).toBeVisible();
+      expect(await title.evaluate(el => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThanOrEqual(2);
+      expect(await setup.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await expect(row).toContainText("11 enabled");
+      await expect(row).not.toContainText("antigravity");
+    });
+
     test("a cleared welcome keeps setup outside editable blocks", async ({ page }) => {
       await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], registrations: [], machineDaemons: [],
         channels: [{ ...WELCOME, name: "My setup" }] });
@@ -87,7 +105,7 @@ for (const [name, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E_M
       await welcomeWithAgentIn(page, { harness: "claude", login: "signed_out", firstStepOnly: true });
       const welcome = page.getByTestId("connect-machine");
       await expect(welcome).toContainText("Claude Code on Workstation is not signed in, so it cannot take work yet.");
-      await expect(welcome.getByRole("listitem").last()).toContainText("claude");
+      await expect(welcome.getByRole("listitem").last()).toContainText("1 enabled");
       await expect(welcome.locator("pre")).toHaveCount(0);
       await expect(page.locator('[data-onboarding-stage="agents-in"]')).toHaveCount(0);
       const start = "harness:00000000-0000-4000-8000-0000000000c1";
