@@ -42,11 +42,30 @@ export const isChannelActivity = (metadata: unknown): boolean => provenanceOf(me
 export const isAgentContextMessage = (metadata: unknown): boolean =>
   activityIsAgentContext(provenanceOf(metadata));
 
-/** The timeline kind a message is appended with: activity or quiet source takes precedence over caller input. */
+/**
+ * Metadata `kind` of a person's answer to a questionnaire card. The answer is
+ * settled in place on the card (`questionnaireState` / `nornResolution`); the
+ * record carrying `requestKey` + `answers` is only an Agent-runtime wake for the
+ * parked harness, never a readable Document Block.
+ */
+export const QUESTIONNAIRE_ANSWER_KIND = "xmatrix.questionnaire_answer.v1";
+
+/** `data.agent_inbox.wake_kind` for a questionnaire card answer. */
+export const QUESTIONNAIRE_ANSWER_WAKE_KIND = "questionnaire-answer";
+
+/** Whether metadata belongs to a questionnaire-answer runtime wake record. */
+export function isQuestionnaireAnswerMetadata(metadata: unknown): boolean {
+  return Boolean(
+    metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+    (metadata as Record<string, unknown>).kind === QUESTIONNAIRE_ANSWER_KIND,
+  );
+}
+
+/** The timeline kind a message is appended with: activity or runtime-only envelopes take precedence over caller input. */
 export const activityMessageKind = (requested: string | undefined, metadata: unknown): string | undefined =>
   isChannelActivity(metadata)
     ? CHANNEL_ACTIVITY_MESSAGE_KIND
-    : isQuietMessage(metadata)
+    : isQuestionnaireAnswerMetadata(metadata) || isQuietMessage(metadata)
       ? CHANNEL_QUIET_MESSAGE_KIND
       : requested;
 
@@ -174,7 +193,8 @@ export type ChannelRecordSurface =
 export function classifyChannelRecordSurface(entry: RuntimeRecordClassificationInput): ChannelRecordSurface {
   const metadata = entry.metadata ?? undefined;
   const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
-  if (isAgentInstruction(metadata) || (messageId && isNornAskProgramMessage(messageId))) {
+  if (isAgentInstruction(metadata) || isQuestionnaireAnswerMetadata(metadata) ||
+      (messageId && isNornAskProgramMessage(messageId))) {
     return "agent_inbox_wake";
   }
   if (isSettledSystemTransitionRecord(entry) || isRetiredPlanActivity(metadata)) {
@@ -221,9 +241,16 @@ export function extractAgentInboxWakeSpec(input: {
   readonly replyToMessageId?: string | null;
 }): AgentInboxWakeSpec | undefined {
   const metadata = input.metadata ?? undefined;
-  if (!isAgentInstruction(metadata) || !metadata) return undefined;
   const str = (value: unknown): string | null =>
     typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  if (isQuestionnaireAnswerMetadata(metadata) && metadata) {
+    return {
+      wakeKind: QUESTIONNAIRE_ANSWER_WAKE_KIND,
+      targetInstanceId: str(metadata.xmatrixQuestionnaireInstanceId),
+      sourceBlockId: str(metadata.questionnaireMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  if (!isAgentInstruction(metadata) || !metadata) return undefined;
   const switchCont = metadata.xmatrixSwitchContinuation as { instanceId?: unknown } | undefined;
   if (switchCont !== undefined) {
     return {

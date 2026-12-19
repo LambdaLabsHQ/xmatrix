@@ -1,7 +1,6 @@
-import type { QuestionnaireState } from "@xmatrix/protocol";
+import { QUESTIONNAIRE_ANSWER_KIND, type QuestionnaireState } from "@xmatrix/protocol";
 
-/** The reply a person sends from a questionnaire card (questionnaire-card.tsx). */
-export const QUESTIONNAIRE_ANSWER_KIND = "xmatrix.questionnaire_answer.v1";
+export { QUESTIONNAIRE_ANSWER_KIND };
 
 /** The card an answer names and what it picked, when the message is a card answer. */
 export function questionnaireAnswerTarget(metadata: unknown):
