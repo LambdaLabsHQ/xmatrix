@@ -34,7 +34,7 @@ export interface RuntimeMessages {
     commandId?: string;
     channelId: string;
     messageId: string;
-    principal: { kind: "agent"; id: string };
+    principal: { kind: "agent"; id: string; writeProof: import("@xmatrix/db").AgentChannelRunProof };
     activity: Extract<ChannelActivity, { kind: "work" }>;
   }): Promise<Record<string, unknown> | null>;
   /** Update an existing Hub system notice in place, or return `null` if it does not exist yet. */

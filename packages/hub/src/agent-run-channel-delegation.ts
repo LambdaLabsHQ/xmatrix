@@ -68,7 +68,7 @@ export async function agentRunDelegationDenied(
  */
 export async function messageMutationActor(env: Env, authUser: AuthUser, channelId: string): Promise<{
   run?: AgentRunPrincipal;
-  principal: { kind: "user" | "agent"; id: string };
+  principal: import("@xmatrix/db").MessagePrincipal;
   from: Record<string, unknown>;
 } | Response> {
   const run = authUser.agentRun;
@@ -89,7 +89,8 @@ export async function messageMutationActor(env: Env, authUser: AuthUser, channel
   if (denied) return denied;
   return {
     run,
-    principal: { kind: "agent", id: run.agentId },
+    principal: { kind: "agent", id: run.agentId,
+      writeProof: { runId: run.runId, instanceId: run.instanceId ?? "", executionKey: run.executionKey } },
     from: { identityId: run.agentId, kind: "agent", label: run.agentName, agentName: run.agentName, userId: run.ownerUserId },
   };
 }

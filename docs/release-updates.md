@@ -24,6 +24,17 @@ The Hub reads a Channel’s live recipients in a single placement-checked statem
 
 Ship Hub. Verify with the message recovery and PostgreSQL history tests. No migration. Recover with a CI-validated beta revert.
 
+## Unreleased — Recover document collaboration across brief disconnects
+
+When a computer comes online just after an automatic selection, the Hub
+rechecks the current block for up to 30 seconds. If the computer stays
+offline, the document explains what happened. Agent edits recheck execution
+authority at commit. Duplicate X upload deliveries share one issue decision.
+
+Ship Hub then Web. Apply expand migration 0330 on both shards. Verify with
+offline preview, Agent collaboration, workspace spawn, upload receipt and
+offline card tests. Keep the nullable columns during a verified beta rollback.
+
 ## Unreleased — Bind automatic Agent choices to the document input
 
 The Hub checks the document input that routing evaluated before claiming an

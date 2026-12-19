@@ -780,6 +780,10 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
   let updates = 0;
   let contentRevisionBumps = 0;
   const database = sessionAuthorityDatabase((query) => {
+    const registered = registeredRunRows(query);
+    if (registered) return registered;
+    if (query.name === "agent_channel_registered_run_access_v2") return [{ owner_user_id: "owner-1",
+      channel_id: "channel-1", instance_channel_id: "channel-1", status: "running", metadata_json: { executionKey: "execution-1" } }];
     if (query.name === "channel_space_directory_resolve_v2") {
       return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
     }
@@ -812,7 +816,8 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
   const deps = { database, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } };
   const call = (commandId, activity) => postgresMessageUpdateWorkActivity({ RELAY_POSTGRES_SHARD_ID: "shard-0" }, {
     commandId, channelId: "channel-1", messageId: "work-1",
-    principal: { kind: "agent", id: "agent-1" }, activity,
+    principal: { kind: "agent", id: "agent-1",
+      writeProof: { runId: "run-1", instanceId: "agent-1", executionKey: "execution-1" } }, activity,
   }, deps);
 
   // Absent message returns null so the caller appends it.

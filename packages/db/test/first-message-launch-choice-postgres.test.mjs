@@ -85,9 +85,39 @@ integration("a first message's launch is decided once: the author within the win
     assert.equal(await choices.isChannelEligibleForAutoSummon({
       channelId: autoChannel, requestId: "still-open",
     }), true);
-    const claim = requestId => choices.claimChannelAutoSummon({ ...auto, requestId, body });
-    const results = await Promise.all([claim("latest"), claim("duplicate")]);
+    const declaration = "@claude machine:studio model:work repo:org/test";
+    const wait = () => choices.claimChannelAutoSummon({ channelId: autoChannel, messageId: "auto",
+      actorUserId: "author", requestId: "waiting", body, offline: [{ machineId: "studio" }] });
+    const due = () => database.transaction({ requestId: "recovery", operation: "test.due", placement },
+      tx => readDueFirstMessageSummons(tx, autoChannel));
+    assert.deepEqual(await wait(), { claimed: false, deferred: true });
+    assert.deepEqual(await due(), [], "a disconnected preview cannot immediately launch");
+    const deadline = async () => (await client.query("SELECT preview_until FROM data.first_message_launch_choices WHERE channel_id=$1", [autoChannel])).rows[0].preview_until;
+    const originalLimit = await deadline();
+    assert.deepEqual(await choices.claim({ channelId: autoChannel, messageId: "auto", actorUserId: "author",
+      by: "author", body, requestId: "not-a-window", harness: "claude" }), { claimed: false },
+      "a retry alarm grants no manual selection window");
+    await wait();
+    assert.deepEqual(await deadline(), originalLimit, "duplicate processing does not extend the cutoff");
+    const forceDue = () => client.query("UPDATE data.first_message_launch_choices SET deadline_at=now()-interval '1 minute' WHERE channel_id=$1", [autoChannel]);
+    await forceDue();
+    assert.deepEqual(await due(), [{ messageId: "auto", authorUserId: "author",
+      preview: { inputVersion: 1, sequence: 1, expired: false, offline: [{ machineId: "studio" }] } }]);
+    await client.query("UPDATE data.first_message_launch_choices SET preview_until=now()-interval '1 second' WHERE channel_id=$1", [autoChannel]);
+    const claim = requestId => choices.claimChannelAutoSummon({ ...auto, requestId, body, declaration });
+    assert.deepEqual(await claim("too-late"), { claimed: false });
+    assert.equal((await due())[0].preview.expired, true);
+    await client.query("UPDATE data.first_message_launch_choices SET preview_until=now()+interval '1 minute' WHERE channel_id=$1", [autoChannel]);
+    await client.query("UPDATE data.messages SET invocation_input_version=3,entity_version=3 WHERE channel_id=$1 AND message_id='auto'", [autoChannel]);
+    await forceDue();
+    assert.deepEqual(await due(), [], "undo must not revive the old preview");
+    assert.deepEqual(await claim("stale"), { claimed: false });
+    const current = requestId => choices.claimChannelAutoSummon({ ...auto, requestId, body, declaration, inputVersion: 3 });
+    const results = await Promise.all([current("latest"), current("duplicate")]);
     assert.deepEqual(results.map(result => result.claimed).sort(), [false, true]);
+    await client.query("UPDATE data.first_message_launch_choices SET chosen_at=now()-interval '1 minute' WHERE channel_id=$1", [autoChannel]);
+    assert.deepEqual(await due(), [{ messageId: "auto", authorUserId: "author", harness: "claude", declaration }]);
+    assert.deepEqual(await wait(), { claimed: false }, "a late offline observation cannot undo acceptance");
 
     await client.query("UPDATE data.messages SET recalled_at=now() WHERE space_id=$1 AND message_id='auto'", [space]);
     assert.equal(await choices.isChannelEligibleForAutoSummon({ channelId: autoChannel, requestId: "released" }), true);
