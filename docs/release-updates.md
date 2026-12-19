@@ -9,6 +9,12 @@ choices without their original revision and digest cannot recover. No schema
 or client change. Verify with the launch choice, Ask and first summon PostgreSQL
 tests. Recover with a verified Hub beta reverting the change.
 
+## Unreleased — Pipe Page reads into shorter commands
+
+The CLI now exits cleanly when a reader such as `head` closes its pipe early during `page linked`, `page read`, `page tree` or `page search`. Other output errors still fail the command.
+
+Ship CLI. Verify with `cargo test -p xmatrix-cli-memory` and `xmatrix page linked | head -n 1` in a Run with several linked pages and shell pipefail enabled. No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Recover desktop sign-in with the Windows daemon lock held
 
 When the Windows background service holds its lock during startup or after a computer rejoins, Desktop can wait for the account check and resume setup. An unconfirmed account still leaves the existing sign-in unchanged.
