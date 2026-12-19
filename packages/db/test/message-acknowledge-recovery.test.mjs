@@ -265,3 +265,31 @@ test("message.mutationCandidate retries one lost read on a fresh checkout withou
   );
   assert.ok(twice.pools.flatMap((pool) => pool.queries).every((text) => !/^(BEGIN|COMMIT)/u.test(text)));
 });
+
+test("live recipients recheck placement and permissions once on a lost read, without a COMMIT", async () => {
+  const input = { requestId: "recipients", spaceId: "space-1", channelId: "channel-1" };
+  const recipients = /SELECT recipient\.user_id/u;
+  const read = (failures) => wireRecoveryDatabase("recipients", [undefined, ...failures], {
+    shardId: "shard-0",
+    phaseForQuery: text => recipients.test(text) ? "recipients" : "other",
+    rowsForQuery: text => recipients.test(text) ? [{
+      __xmatrix_fence_shard_id: "shard-0", __xmatrix_fence_placement_epoch: 1,
+      __xmatrix_fence_state: "active", __xmatrix_fence_target_shard_id: null, __xmatrix_read_row: true,
+      user_id: "reader", recipient_count: "1",
+    }] : [activePlacementRow()],
+  });
+  const { database, pools } = read([originLost()]);
+  assert.deepEqual(await new PostgresMessageRepository(database).liveRecipientUserIds(input), ["reader"]);
+  const statements = pools.flatMap(pool => pool.queries);
+  assert.ok(statements.every(text => !/^(BEGIN|COMMIT)/u.test(text)));
+  const attempts = statements.filter(text => recipients.test(text));
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts.every(text => text.includes("__xmatrix_fence_shard_id") && text.includes("data.space_members")));
+  assert.deepEqual(pools.at(-1).releases, [true, false]);
+  assert.ok(pools.every(pool => pool.ended));
+
+  const second = originLost();
+  const twice = read([originLost(), second]);
+  await assert.rejects(new PostgresMessageRepository(twice.database).liveRecipientUserIds(input), error => error === second);
+  assert.equal(twice.pools.flatMap(pool => pool.queries).filter(text => recipients.test(text)).length, 2);
+});
