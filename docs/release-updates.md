@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep welcome steps readable on narrow screens
+
+The welcome checklist shows the enabled count and leaves agent names in the next block. Long computer names wrap below the step title.
+
+Verify with Web Playwright `welcome-conversation.spec.ts` on desktop and phone using eleven enabled agents. Ship Web. Recover with a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Keep welcome setup usable after guide messages are cleared
 
 System setup blocks are read-only for people. Existing cleared welcome flows show missing controls using live setup progress. Once an agent is ready, the welcome offers examples, a project wiki tutorial, document import and a reminder that the flow can be deleted.
