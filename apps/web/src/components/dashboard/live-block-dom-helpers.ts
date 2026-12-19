@@ -254,6 +254,45 @@ export function resolveMarkdownCaretOffsetInSlice(
   return start + Math.round(ratio * slice.length);
 }
 
+export function resolveDomSelectionRangeInMarkdown(
+  root: HTMLElement,
+  markdown: string,
+  range: Range,
+): { readonly start: number; readonly end: number } | null {
+  try {
+    const startBefore = root.ownerDocument.createRange();
+    startBefore.selectNodeContents(root);
+    startBefore.setEnd(range.startContainer, range.startOffset);
+    const startAfter = root.ownerDocument.createRange();
+    startAfter.selectNodeContents(root);
+    startAfter.setStart(range.startContainer, range.startOffset);
+    const start = resolveMarkdownCaretOffsetInSlice(
+      markdown,
+      0,
+      markdown.length,
+      startBefore.toString(),
+      startAfter.toString(),
+    );
+
+    const endBefore = root.ownerDocument.createRange();
+    endBefore.selectNodeContents(root);
+    endBefore.setEnd(range.endContainer, range.endOffset);
+    const endAfter = root.ownerDocument.createRange();
+    endAfter.selectNodeContents(root);
+    endAfter.setStart(range.endContainer, range.endOffset);
+    const end = resolveMarkdownCaretOffsetInSlice(
+      markdown,
+      0,
+      markdown.length,
+      endBefore.toString(),
+      endAfter.toString(),
+    );
+    return { start, end: Math.max(start, end) };
+  } catch {
+    return null;
+  }
+}
+
 function hitTestReadCaret(
   container: HTMLElement,
   clientX: number,

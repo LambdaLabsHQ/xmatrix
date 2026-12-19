@@ -61,15 +61,12 @@ export class ChannelHistoryPreload<T extends {
     );
   }
 
-  takeResolved(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): T | undefined {
-    const entry =
-      (this.opening?.key === key && this.opening.expiresAt > now ? this.opening : undefined)
-      ?? (this.pending?.key === key && this.pending.expiresAt > now ? this.pending : undefined);
-    if (!entry || !entry.settled || entry.controller.signal.aborted) return undefined;
-    if (this.pending === entry) this.pending = undefined;
-    if (this.opening === entry) this.opening = undefined;
-    clearTimeout(entry.timer);
-    const page = entry.settled.value;
+  /** Frame-zero preview. Leave the authoritative claim to the entry read,
+   * which checks freshness again against the catalog at consumption. */
+  peekResolved(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): T | undefined {
+    const entry = this.opening?.key === key ? this.opening : this.pending;
+    if (entry?.key !== key || entry.expiresAt <= now || entry.controller.signal.aborted) return undefined;
+    const page = entry.settled?.value;
     return page && !isCachedHistoryStaleForChannel(page, catalog()) ? page : undefined;
   }
 

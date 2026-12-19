@@ -325,6 +325,9 @@ export class ProductTailCacheStore {
         removeScopedStorage(syncStartupTailKey(userId, channelId));
         return null;
       }
+      // Page bodies and immutable revisions live only in IndexedDB. Admitting
+      // the mirror first would mark the window ready without its edit cards.
+      if (parsed.openBundle?.pageDocIds?.length || parsed.openBundle?.pageRevisionRefs?.length) return null;
       return parsed;
     } catch {
       removeScopedStorage(syncStartupTailKey(userId, channelId));
