@@ -83,6 +83,8 @@ export interface ProductMessagePostCommitInput {
   replyOrigin?: CrossChannelReplyOrigin;
   /** Authoritative single-Agent work target decided at append for unaddressed messages. */
   workTarget?: { mode: "all_live" | "live" | "resting" | "none"; targetInstanceId: string | null };
+  /** Runtime-only spoken request, with no page links, commands, or document side effects. */
+  voiceHandoff?: boolean;
   /** True when this Agent message carries `finalReplyExecutionId` (completes a turn). */
   isFinalReply?: boolean;
 }
@@ -404,7 +406,7 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
       // xMatrix answers their summon with the step that brings one in instead.
       await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
     }
-    if (selectionCount > 0 || directMention) return selectionCount > 0;
+    if (selectionCount > 0 || directMention || input.voiceHandoff) return selectionCount > 0;
     // The welcome conversation opens with xMatrix's own step, so a person's
     // first words there are never its first message. Nobody else reads it:
     // with no agent of theirs, they are answered with how to bring one in.
@@ -479,6 +481,23 @@ export interface ProductMessagePostCommitResult {
   refusals: string[];
 }
 
+function scheduleRestingWake(tasks: Promise<unknown>[], input: ProductMessagePostCommitInput) {
+  if (productMessageWakesRestingInstances(input.body)) {
+    if (!input.workTarget || input.workTarget.mode === "all_live") {
+      tasks.push(dispatchRestingInstanceWake(input).catch((error) => {
+        logPostCommitFailure("post_commit.resting_wake", input, error);
+      }));
+    } else if (input.workTarget.mode === "resting" && input.workTarget.targetInstanceId) {
+      tasks.push(dispatchRestingInstanceWake({
+        ...input,
+        targetInstanceId: input.workTarget.targetInstanceId,
+      }).catch((error) => {
+        logPostCommitFailure("post_commit.resting_wake", input, error);
+      }));
+    }
+  }
+}
+
 export async function dispatchProductMessagePostCommit(
   input: ProductMessagePostCommitInput,
 ): Promise<ProductMessagePostCommitResult> {
@@ -488,8 +507,14 @@ export async function dispatchProductMessagePostCommit(
   // cards, etc.) are facts xMatrix recorded, never someone's speech: nothing
   // in their body is a mention, command, page link, wake or launch
   // (XMATRIX-HUB-F6).
-  if (input.messageKind && input.messageKind !== "xmatrix.message.text") return { refusals };
   const tasks: Promise<unknown>[] = [];
+  if (input.voiceHandoff) {
+    scheduleRestingWake(tasks, input);
+    await dispatchProductMessageLaunches(input);
+    await Promise.all(tasks);
+    return { refusals };
+  }
+  if (input.messageKind && input.messageKind !== "xmatrix.message.text") return { refusals };
   // Interpretation nobody waits on (page links, the About) never
   // holds a launch's HTTP response: given a background scheduler, it runs there.
   const sideTasks: Promise<unknown>[] = [];
@@ -607,20 +632,7 @@ export async function dispatchProductMessagePostCommit(
       }),
     );
   }
-  if (productMessageWakesRestingInstances(input.body)) {
-    if (!input.workTarget || input.workTarget.mode === "all_live") {
-      tasks.push(dispatchRestingInstanceWake(input).catch((error) => {
-        logPostCommitFailure("post_commit.resting_wake", input, error);
-      }));
-    } else if (input.workTarget.mode === "resting" && input.workTarget.targetInstanceId) {
-      tasks.push(dispatchRestingInstanceWake({
-        ...input,
-        targetInstanceId: input.workTarget.targetInstanceId,
-      }).catch((error) => {
-        logPostCommitFailure("post_commit.resting_wake", input, error);
-      }));
-    }
-  }
+  scheduleRestingWake(tasks, input);
   if (input.senderKind === "user" && input.actorUserId && extractCollaboratorDeclarationBlocks(input.body).length > 0) {
     tasks.push(
       reconcileInlineCollaboratorBlockDelta({

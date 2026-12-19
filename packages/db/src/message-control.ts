@@ -196,6 +196,7 @@ export interface AppendPostgresMessage {
   agentSendFingerprint?: string;
   /** Explicit final intent, bound to the authenticated sender's Run below. */
   finalReplyExecutionId?: string;
+  finalReplyVoiceAction?: import("@xmatrix/protocol").VoiceAction;
   senderSnapshot: Record<string, unknown>;
   /** Legacy trusted resolver input. New PostgreSQL writes resolve attention atomically from attentionBody. */
   attentionTargets?: Array<{ subjectId: string; kind: "mention" | "broadcast" }>;
@@ -1980,6 +1981,7 @@ export class PostgresMessageRepository {
     const finalReply = finalId === undefined ? null : {
       executionId: finalId, runId: bounded(input.runProof!.runId, "runProof.runId"),
       instanceId: bounded(input.runProof!.instanceId, "runProof.instanceId"),
+      ...(input.finalReplyVoiceAction ? { voiceAction: input.finalReplyVoiceAction } : {}),
       bodyHash,
     };
     const senderSnapshotDigest = digest(
@@ -2095,7 +2097,9 @@ export class PostgresMessageRepository {
             "idempotency_result_missing", 500, "Stored command result is unavailable",
           );
           if (dingtalkEffect) await finishDingTalkEffect(transaction,dingtalkEffect);
-          return preflight.result_json;
+          // A retried voice dispatch may repair launch scheduling but must never re-steer a live turn.
+          return messageKind === CHANNEL_QUIET_MESSAGE_KIND && senderKind === "user"
+            ? { ...preflight.result_json, reused: true } : preflight.result_json;
         }
         requireAuthorizedChannel(preflight.channel_authorized, messageCapabilityError);
         if (!preflight.channel_id || !preflight.channel_mode) throw new MessageAuthorityError(

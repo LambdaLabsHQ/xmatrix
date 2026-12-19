@@ -6,7 +6,7 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   compareInlineCommentReplyEntries,
-  lowercaseHex,
+  deterministicUuid,
   pageBlocks,
   parseInlineCommentBlock,
   sanitizeInlineCommentQuote,
@@ -489,15 +489,7 @@ export async function deriveInlineCommentMessageId(input: {
 }): Promise<string | null> {
   const key = input.idempotencyKey?.trim();
   if (!key) return null;
-  const seed = new TextEncoder().encode(
-    `xmatrix-inline-comment-msg-v1:${input.channelId}:${input.commandPrefix}:${key}`,
-  );
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", seed));
-  const bytes = hash.slice(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = lowercaseHex(bytes);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  return deterministicUuid(`xmatrix-inline-comment-msg-v1:${input.channelId}:${input.commandPrefix}:${key}`);
 }
 
 /**

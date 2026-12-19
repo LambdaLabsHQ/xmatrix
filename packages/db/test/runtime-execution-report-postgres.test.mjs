@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 
 import { createAuthorityDatabase } from "../dist/index.js";
-import { acknowledgeMachineExecution } from "../dist/runtime-message-executions.js";
+import { acknowledgeMachineExecution, messageExecutionsSelectSql, serializeMessageExecutionRows } from "../dist/runtime-message-executions.js";
 import { integration, isolatedPostgres, seedTestSpacePlacement } from "./postgres-database.fixture.mjs";
 
 async function seedExecutionRun(client, { harness = "codex", launchPadding = 0 } = {}) {
@@ -153,4 +153,46 @@ integration("mid-turn steered sources append to an active execution and terminal
   } finally {
     await fixture.close();
   }
+});
+
+integration("a steered execution shares its final reply but only the named voice handoff can end a call", async () => {
+  const fixture = await isolatedPostgres("voice_final");
+  try {
+    const sql = await seedExecutionRun(fixture.client);
+    const database = createAuthorityDatabase({ connectionString: fixture.url.toString(), shardId: "shard-0" });
+    const placement = { spaceId: "space", shardId: "shard-0", placementEpoch: 1 };
+    const ids = [randomUUID(), randomUUID()];
+    const now = Date.now(), executionId = randomUUID(), bodyHash = "1".repeat(64);
+    const sources = ids.map((messageId, i) => ({ channelId: "channel", messageId, sequence: i + 1, entityVersion: 1, bodyHash }));
+    const voiceAction = { kind: "end_call", handoffId: ids[1], callId: randomUUID() };
+    const final = { executionId, runId: "channel:1#1", instanceId: "channel:1", bodyHash, voiceAction };
+    await sql(`INSERT INTO data.messages(
+      space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+      message_kind,content_hash,body_hash,payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,agent_final_reply_json
+    ) VALUES
+      ('space','channel',$1,1,1,'user','owner','xmatrix.quiet',$3,$3,'inline','fixture',now(),now(),now(),$1,NULL),
+      ('space','channel',$2,2,1,'user','owner','xmatrix.quiet',$3,$3,'inline','fixture',now(),now(),now(),$2,NULL),
+      ('space','channel','final',3,1,'agent','channel:1','xmatrix.message.text',$3,$3,'inline','fixture',now(),now(),now(),'final',$4)`,
+    [...ids, bodyHash, JSON.stringify(final)]);
+    const payload = { schemaVersion: 1, requestId: randomUUID(), scope: {
+      channelId: "channel", runId: final.runId, instanceId: final.instanceId, agentId: final.instanceId,
+      executionFingerprint: createHash("sha256").update("execution-key").digest("hex") },
+      report: { executionId, revision: 1, sourceCount: sources.length, sources,
+        state: "completed", startedAtMillis: now, updatedAtMillis: now, finishedAtMillis: now } };
+    const result = await database.transaction({ requestId: randomUUID(), operation: "runtime.execution-report", placement },
+      tx => acknowledgeMachineExecution(tx, { spaceId: "space", channelId: "channel", ownerUserId: "owner",
+        machineId: "machine", hostId: "host", payload, at: new Date(now).toISOString() }));
+    assert.equal(result.status, "recorded");
+    const query = messageExecutionsSelectSql({ spaceId: "'space'", channelId: "'channel'", messageIds: "$1",
+      cursorAt: "NULL", cursorId: "NULL", limit: "10", runId: "NULL" });
+    const read = async () => serializeMessageExecutionRows((await sql(query, [ids])).rows, 10).records;
+    const records = await read();
+    assert.equal(records.length, 2);
+    for (const row of records) {
+      assert.equal(row.finalReply.messageId, "final");
+      assert.deepEqual(row.finalReply.voiceAction, row.sourceMessageId === ids[1] ? voiceAction : undefined);
+    }
+    await sql("UPDATE data.messages SET body_hash=repeat('2',64) WHERE message_id='final'");
+    assert.ok((await read()).every(row => !row.finalReply));
+  } finally { await fixture.close(); }
 });

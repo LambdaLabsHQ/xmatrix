@@ -8,6 +8,8 @@ import {
   WEB_PROXY_ROUTES,
   type BlockFold,
   type ChannelMessage,
+  type VoiceHandoff,
+  type VoiceAction,
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
   type CodexVoiceDynamicTool,
@@ -261,19 +263,28 @@ export async function fetchVoiceChannelHistory(
   return normalizeChannelMessagesForVoice(data.messages ?? []);
 }
 
+export type VoiceHandoffSurfaceRef = NonNullable<VoiceHandoff["surface"]>;
+export type VoiceHandoffPayload = VoiceHandoff;
+export type VoiceFinalReplyAction = VoiceAction;
+
 export async function sendVoiceMessageToChannel(input: {
   channelId: string;
   body: string;
   token: string;
+  clientMessageId?: string;
   underMessageId?: string;
   launch?: boolean;
   metadata?: Record<string, unknown>;
   fold?: BlockFold;
-}): Promise<{ messageId?: string; entityVersion?: number }> {
+  voiceHandoff?: VoiceHandoffPayload;
+}): Promise<{ messageId?: string; entityVersion?: number; sequence?: number }> {
   const payload: Record<string, unknown> = {
     body: input.body,
     launch: input.launch ?? true,
   };
+  if (input.clientMessageId?.trim()) {
+    payload.clientMessageId = input.clientMessageId.trim();
+  }
   if (input.underMessageId && !input.underMessageId.startsWith("block-")) {
     payload.underMessageId = input.underMessageId;
   }
@@ -283,8 +294,11 @@ export async function sendVoiceMessageToChannel(input: {
   if (input.fold) {
     payload.fold = input.fold;
   }
+  if (input.voiceHandoff) {
+    payload.voiceHandoff = input.voiceHandoff;
+  }
   const response = await xmatrixApiRequest<{
-    message?: { messageId?: string; entityVersion?: number };
+    message?: { messageId?: string; entityVersion?: number; sequence?: number };
     messageId?: string;
     entityVersion?: number;
   }>({
@@ -294,12 +308,14 @@ export async function sendVoiceMessageToChannel(input: {
     body: payload,
   });
   const messageId = response?.message?.messageId ?? response?.messageId;
+  const sequence = response?.message?.sequence;
   const rawVersion = response?.message?.entityVersion ?? response?.entityVersion;
   const entityVersion = typeof rawVersion === "number" && Number.isInteger(rawVersion) && rawVersion >= 1
     ? rawVersion
     : undefined;
   return {
     ...(messageId ? { messageId } : {}),
+    ...(typeof sequence === "number" && Number.isSafeInteger(sequence) ? { sequence } : {}),
     ...(entityVersion !== undefined ? { entityVersion } : {}),
   };
 }

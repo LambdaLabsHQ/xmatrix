@@ -1,3 +1,4 @@
+import { voiceTurnInstructions } from "./voice-handoff";
 import { isVisibleDocumentChunk } from "./channel-document-adapter";
 import { resolveInlineCommentThread } from "./channel-inline-comments";
 import {
@@ -230,6 +231,8 @@ function formatInlineCommentPlacement(
 
 function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): string {
   if (message.recalledAt || message.deletedAt || message.from.kind === "system") return "";
+  const voice = voiceTurnInstructions(message);
+  if (voice) return "\n\n" + voice;
   const edited = isDocumentEdit(message);
   const allBlocks = (reader.document ?? []).filter(block =>
     block.channelId === message.channelId && isVisibleDocumentChunk(block));
