@@ -146,6 +146,76 @@ export function InlineAccessSummary({
   );
 }
 
+export function CandidateSignedOutBadge({ copy }: { copy: OnboardingCopy }) {
+  return (
+    <span className={statusChipClass("attention", "px-1.5 py-0 text-[11px] leading-4")}>
+      {copy.notSignedInBadge}
+    </span>
+  );
+}
+
+export function CandidateInlineFooter({
+  fleet,
+  candidate,
+  access,
+  mode,
+  showAccessSummary,
+  signedOut,
+  copy,
+  className,
+  onSignedIn,
+}: {
+  fleet: ReturnType<typeof useInstalledHarnesses>;
+  candidate: ReturnType<typeof useInstalledHarnesses>["candidates"][number];
+  access: InlineCandidateAccess | undefined;
+  mode: AgentAccessMode;
+  showAccessSummary: boolean;
+  signedOut: boolean;
+  copy: OnboardingCopy;
+  className?: string;
+  onSignedIn?: () => void;
+}) {
+  return (
+    <>
+      {showAccessSummary && access && (
+        <InlineAccessSummary
+          name={candidate.preset.displayName}
+          access={access}
+          mode={mode}
+          copy={copy}
+          className={cn("mt-1", className)}
+        />
+      )}
+
+      {signedOut && fleet.token && (
+        <div className={cn("mt-2", className)} data-testid="found-agent-sign-in">
+          <HarnessSignedOutBody
+            registration={{ key: candidate.key, machineName: candidate.machineName }}
+            token={fleet.token}
+            userId={candidate.key.ownerUserId}
+            copy={copy}
+            program={candidate.preset.displayName}
+            machine={candidate.machineName}
+            compact
+            onSignedIn={onSignedIn}
+          />
+        </div>
+      )}
+
+      {candidate.tooOld && (
+        <div className={cn("mt-1.5 text-[12px] leading-5 text-muted-foreground", className)}>
+          <p>{copy.tooOld(candidate.tooOld)}{copy.gap}{copy.nothingUntilUpdated}</p>
+          {candidate.daemon.status === "online" && (
+            <div className="mt-1">
+              <CandidateUpdateButton fleet={fleet} candidate={candidate} tooOld={candidate.tooOld} />
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Inline configurable list shown right after xMatrix finds installed agents.
  * Owners choose which agents to bring in and each agent's access mode directly
  * in the list so clicking Bring them in adds them immediately without a modal. */
@@ -354,11 +424,7 @@ export function FoundAgentsList({
                       <span className="text-[14px] font-semibold leading-5 text-foreground">
                         {candidate.preset.displayName}
                       </span>
-                      {signedOut && (
-                        <span className={statusChipClass("attention", "px-1.5 py-0 text-[11px] leading-4")}>
-                          {copy.notSignedInBadge}
-                        </span>
-                      )}
+                      {signedOut && <CandidateSignedOutBadge copy={copy} />}
                     </span>
                     {showMachine && (
                       <span className="block truncate text-[12px] leading-4 text-muted-foreground">
@@ -382,41 +448,17 @@ export function FoundAgentsList({
                 )}
               </div>
 
-              {checked && (
-                <InlineAccessSummary
-                  name={candidate.preset.displayName}
-                  access={access}
-                  mode={mode}
-                  copy={copy}
-                  className="mt-1 pl-6"
-                />
-              )}
-
-              {signedOut && fleet.token && (
-                <div className="mt-2 pl-6" data-testid="found-agent-sign-in">
-                  <HarnessSignedOutBody
-                    registration={{ key: candidate.key, machineName: candidate.machineName }}
-                    token={fleet.token}
-                    userId={candidate.key.ownerUserId}
-                    copy={copy}
-                    program={candidate.preset.displayName}
-                    machine={candidate.machineName}
-                    compact
-                    onSignedIn={() => handleSignedIn(candidate.id)}
-                  />
-                </div>
-              )}
-
-              {candidate.tooOld && (
-                <div className="mt-1.5 pl-6 text-[12px] leading-5 text-muted-foreground">
-                  <p>{copy.tooOld(candidate.tooOld)}{copy.gap}{copy.nothingUntilUpdated}</p>
-                  {candidate.daemon.status === "online" && (
-                    <div className="mt-1">
-                      <CandidateUpdateButton fleet={fleet} candidate={candidate} tooOld={candidate.tooOld} />
-                    </div>
-                  )}
-                </div>
-              )}
+              <CandidateInlineFooter
+                fleet={fleet}
+                candidate={candidate}
+                access={access}
+                mode={mode}
+                showAccessSummary={checked}
+                signedOut={signedOut}
+                copy={copy}
+                className="pl-6"
+                onSignedIn={() => handleSignedIn(candidate.id)}
+              />
             </li>
           );
         })}

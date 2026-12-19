@@ -172,22 +172,32 @@ test.describe("an agent too old for xMatrix", () => {
 test.describe("found agents inline configuration", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
+  const laptopDaemonWith = (items: Array<Record<string, unknown>>, withLogin = false) => ({
+    ...laptop(),
+    ...(withLogin ? { daemonVersion: "1.0.546" } : {}),
+    metadata: {
+      platform: "macos",
+      ...(withLogin ? { capabilities: ["machine_harness_action_v1", "machine_harness_login_v1"] } : {}),
+      harnesses: { schemaVersion: 1, capturedAt: E2E_NOW, items },
+    },
+  });
+
+  const ownedRegistrations = (harnesses: string[], machineId = "machine:laptop", machineName = "Laptop") =>
+    harnessRegistrations(harnesses).map((registration) => ({
+      ...registration,
+      key: { ...registration.key, ownerUserId: "e2e-user", machineId },
+      machineName,
+      canManageOwnerGrant: true,
+      canConfigureSpace: true,
+      canRemoveFromSpace: true,
+    }));
+
   test("lists found agents right after Found and applies inline selection and access without a modal", async ({ page }) => {
-    const daemon = {
-      ...laptop(),
-      metadata: {
-        platform: "macos",
-        harnesses: {
-          schemaVersion: 1,
-          capturedAt: E2E_NOW,
-          items: [
-            { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302" },
-            { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0" },
-            { id: "deepseek", installed: true, probeStatus: "ok", version: "1.0.0" },
-          ],
-        },
-      },
-    };
+    const daemon = laptopDaemonWith([
+      { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302" },
+      { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0" },
+      { id: "deepseek", installed: true, probeStatus: "ok", version: "1.0.0" },
+    ]);
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [daemon] });
     await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
     await fixtureUnconfirmedAccessEach(page, ["claude", "codex", "deepseek"]);
@@ -210,22 +220,14 @@ test.describe("found agents inline configuration", () => {
     await page.screenshot({ path: test.info().outputPath("found-agents-inline-mobile.png") });
 
     await fixtureJson(page, "enable-command", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
-    const owned = (harnesses: string[]) => harnessRegistrations(harnesses).map((r) => ({
-      ...r,
-      key: { ...r.key, ownerUserId: "e2e-user", machineId: "machine:laptop" },
-      machineName: "Laptop",
-      canManageOwnerGrant: true,
-      canConfigureSpace: true,
-      canRemoveFromSpace: true,
-    }));
     await fixtureRule(page, {
       id: "enabled-catalog",
       pattern: /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?[^#]*)?$/u,
       responder: {
         kind: "sequence",
         responses: [
-          { json: { registrations: owned(["claude"]), capabilities: [] } },
-          { json: { registrations: owned(["claude", "codex"]), capabilities: [] } },
+          { json: { registrations: ownedRegistrations(["claude"]), capabilities: [] } },
+          { json: { registrations: ownedRegistrations(["claude", "codex"]), capabilities: [] } },
         ],
       },
     });
@@ -247,23 +249,11 @@ test.describe("found agents inline configuration", () => {
   });
 
   test("marks signed-out found agents unchecked by default with inline sign-in, and deduplicates compact post-add notices", async ({ page }) => {
-    const daemon = {
-      ...laptop(),
-      daemonVersion: "1.0.546",
-      metadata: {
-        platform: "macos",
-        capabilities: ["machine_harness_action_v1", "machine_harness_login_v1"],
-        harnesses: {
-          schemaVersion: 1,
-          capturedAt: E2E_NOW,
-          items: [
-            { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
-            { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
-            { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
-          ],
-        },
-      },
-    };
+    const daemon = laptopDaemonWith([
+      { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
+      { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
+      { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
+    ], true);
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [daemon] });
     await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
     await fixtureUnconfirmedAccessEach(page, ["codex"]);
@@ -288,14 +278,7 @@ test.describe("found agents inline configuration", () => {
     await expect(submit).toBeVisible();
     await fixtureJson(page, "enable-command", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
     await fixtureJson(page, "enabled-catalog", /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?[^#]*)?$/u, {
-      registrations: harnessRegistrations(["codex"]).map((r) => ({
-        ...r,
-        key: { ...r.key, ownerUserId: "e2e-user", machineId: "machine:laptop" },
-        machineName: "Laptop",
-        canManageOwnerGrant: true,
-        canConfigureSpace: true,
-        canRemoveFromSpace: true,
-      })),
+      registrations: ownedRegistrations(["codex"]),
       capabilities: [],
     });
     await submit.click();
@@ -308,43 +291,22 @@ test.describe("found agents inline configuration", () => {
   });
 
   test("when ready and signed-out agents coexist in welcome, signed-out items appear once below ready agents in compact rows", async ({ page }) => {
-    const registrations = harnessRegistrations(["codex", "claude", "cursor"]).map((registration) => ({
-      ...registration,
-      key: { ...registration.key, ownerUserId: "e2e-user" },
-      canManageOwnerGrant: true,
-      canConfigureSpace: true,
-      canRemoveFromSpace: true,
-    }));
     const machineDaemons = [{
+      ...laptopDaemonWith([
+        { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
+        { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
+        { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
+      ], true),
       id: "daemon-1",
-      userId: "e2e-user",
-      email: "e2e@xmatrix.test",
       name: "Workstation",
       machineId: "machine",
       machineName: "Workstation",
       hostId: "host-1",
       hostName: "Workstation",
-      status: "online",
-      connectedAt: E2E_NOW,
-      lastSeenAt: new Date().toISOString(),
-      daemonVersion: "1.0.546",
-      metadata: {
-        platform: "macos",
-        capabilities: ["machine_harness_action_v1", "machine_harness_login_v1"],
-        harnesses: {
-          schemaVersion: 1,
-          capturedAt: E2E_NOW,
-          items: [
-            { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
-            { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
-            { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
-          ],
-        },
-      },
     }];
     await openWorkspaceWithStubs(page, {
       spaces: [E2E_SPACE],
-      registrations,
+      registrations: ownedRegistrations(["codex", "claude", "cursor"], "machine", "Workstation"),
       machineDaemons,
       channels: [{ ...WELCOME, messageCount: 2, lastMessageSequence: 2 }],
     });

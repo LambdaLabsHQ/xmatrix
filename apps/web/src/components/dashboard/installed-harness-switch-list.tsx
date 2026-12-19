@@ -3,8 +3,6 @@
 import type { AgentAccessMode } from "@xmatrix/protocol";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
-import { statusChipClass } from "@/components/ui/status-tone";
-import { harnessTooOldSentence } from "@xmatrix/protocol";
 import { ONBOARDING_COPY, type OnboardingCopy } from "@/lib/onboarding-copy";
 import { resolveInlineAccessMap } from "./agent-access";
 import { Face } from "./face";
@@ -14,10 +12,12 @@ import {
   orderFoundCandidates,
   type InlineCandidateAccess,
 } from "./found-agents-access";
-import { InlineAccessModeControl, InlineAccessSummary } from "./found-agents-list";
-import { HarnessSignedOutBody } from "./harness-sign-in";
+import {
+  CandidateInlineFooter,
+  CandidateSignedOutBadge,
+  InlineAccessModeControl,
+} from "./found-agents-list";
 import { harnessSpaceSwitch } from "./harness-space-switch";
-import { CandidateUpdateButton } from "./harness-update-button";
 import type { useInstalledHarnesses } from "./use-installed-harnesses";
 
 /** Installed candidates which have no active registration yet. Existing
@@ -79,11 +79,7 @@ export function InstalledHarnessSwitchList({
               <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <p className="font-semibold">{candidate.preset.displayName}</p>
-                  {signedOut && (
-                    <span className={statusChipClass("attention", "px-1.5 py-0 text-[11px] leading-4")}>
-                      {copy.notSignedInBadge}
-                    </span>
-                  )}
+                  {signedOut && <CandidateSignedOutBadge copy={copy} />}
                 </div>
                 {showInlineAccess && access && onChooseMode && !signedOut && (
                   <InlineAccessModeControl
@@ -96,33 +92,20 @@ export function InstalledHarnessSwitchList({
                   />
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">{candidate.tooOld ? harnessTooOldSentence(candidate.tooOld)
-                : `${candidate.machineName} · ${candidate.daemon.status === "online" ? copy.installedStatus : copy.offlineInstalled}`}</p>
-              {showInlineAccess && access && !signedOut && (
-                <InlineAccessSummary
-                  name={candidate.preset.displayName}
-                  access={access}
-                  mode={mode}
-                  copy={copy}
-                  className="mt-1"
-                />
+              {!candidate.tooOld && (
+                <p className="text-xs text-muted-foreground">
+                  {`${candidate.machineName} · ${candidate.daemon.status === "online" ? copy.installedStatus : copy.offlineInstalled}`}
+                </p>
               )}
-              {signedOut && fleet.token && (
-                <div className="mt-2">
-                  <HarnessSignedOutBody
-                    registration={{ key: candidate.key, machineName: candidate.machineName }}
-                    token={fleet.token}
-                    userId={candidate.key.ownerUserId}
-                    copy={copy}
-                    program={candidate.preset.displayName}
-                    machine={candidate.machineName}
-                    compact
-                  />
-                </div>
-              )}
-              {candidate.tooOld && candidate.daemon.status === "online" && (
-                <div className="mt-1.5"><CandidateUpdateButton fleet={fleet} candidate={candidate} tooOld={candidate.tooOld} /></div>
-              )}
+              <CandidateInlineFooter
+                fleet={fleet}
+                candidate={candidate}
+                access={access}
+                mode={mode}
+                showAccessSummary={showInlineAccess && !signedOut}
+                signedOut={signedOut}
+                copy={copy}
+              />
             </div>
           </div>
           {toggle ? <Switch checked={pending ? pending.on : toggle.on} disabled={rowDisabled}
