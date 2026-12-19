@@ -1,3 +1,5 @@
+import { getDesktopBridge } from "@/lib/desktop/bridge";
+
 /**
  * Synthesized phone-call ringback and pickup audio cues for Codex Live Voice.
  *
@@ -224,6 +226,19 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
   let ringing = false;
   let disposed = false;
 
+  // An older shell or ordinary browser still uses the inline WAVs. Only
+  // one player owns a cue, including during immediate redial.
+  const setNativeCue = getDesktopBridge()?.setVoiceCallCue;
+  const sendNativeCue = (cue: VoiceCallAudioCue | "stop"): boolean => {
+    if (!setNativeCue) return false;
+    try {
+      setNativeCue(cue);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const canCreateMedia = (): boolean =>
     typeof document !== "undefined" &&
     typeof Blob !== "undefined" &&
@@ -255,6 +270,7 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
 
   const stop = (): void => {
     ringing = false;
+    sendNativeCue("stop");
     stopAudioElement(ringbackEl);
     stopAudioElement(connectedEl);
     stopAudioElement(endedEl);
@@ -265,6 +281,10 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       if (disposed || ringing) return;
       stopAudioElement(connectedEl);
       stopAudioElement(endedEl);
+      if (sendNativeCue("ringback")) {
+        ringing = true;
+        return;
+      }
       const audio = ensureCueElement("ringback");
       if (!audio) return;
       ringing = true;
@@ -276,6 +296,7 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       ringing = false;
       stopAudioElement(ringbackEl);
       stopAudioElement(endedEl);
+      if (sendNativeCue("connected")) return;
       const audio = ensureCueElement("connected");
       // Preload the hangup cue once connected so both manual and assistant-initiated
       // hangups play immediately with zero decode lag.
@@ -289,6 +310,7 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       ringing = false;
       stopAudioElement(ringbackEl);
       stopAudioElement(connectedEl);
+      if (sendNativeCue("ended")) return;
       const audio = ensureCueElement("ended");
       if (!audio) return;
       playAudioFromStart(audio);

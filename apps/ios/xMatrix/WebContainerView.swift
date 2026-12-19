@@ -7,6 +7,16 @@ import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
 
+extension VoiceCallCue {
+    @MainActor
+    func makePlayer() -> AVAudioPlayer? {
+        guard self != .stop, let data = NSDataAsset(name: "voice-\(rawValue)")?.data,
+              let player = try? AVAudioPlayer(data: data) else { return nil }
+        player.numberOfLoops = self == .ringback ? -1 : 0
+        return player
+    }
+}
+
 struct WebContainerView: UIViewRepresentable {
     // The Wood theme's light paper, including while a page is loading.
     static let shellBackground = UIColor(red: 249 / 255, green: 247 / 255, blue: 243 / 255, alpha: 1)
@@ -61,6 +71,8 @@ struct WebContainerView: UIViewRepresentable {
         private(set) var activeTab: MobileTabView = .messages
         private var lastTabState = MobileTabState()
         private(set) var voiceSessionState = VoiceSessionState()
+        private var voicePlayer: AVAudioPlayer?
+        private var endingPlayback: Task<Void, Never>?
         var lastHandledDeepLink: URL?
         private weak var containerView: UIView?
         private let webViewFactory: (WKWebViewConfiguration) -> WKWebView
@@ -209,9 +221,47 @@ struct WebContainerView: UIViewRepresentable {
             guard normalized != voiceSessionState else { return }
             let wasActive = voiceSessionState.active
             voiceSessionState = normalized
-            if normalized.active != wasActive {
-                configureVoiceAudioSession(normalized.active)
+            guard normalized.active != wasActive else { return }
+            // The WebRTC call and microphone are already closed. Only the
+            // local ending cadence may hold the output route briefly.
+            if !normalized.active && endingPlayback != nil { return }
+            stopVoicePlayer()
+            configureVoiceAudioSession(normalized.active)
+        }
+
+        private func stopVoicePlayer() {
+            endingPlayback?.cancel()
+            endingPlayback = nil
+            voicePlayer?.stop()
+            voicePlayer = nil
+        }
+
+        func updateVoiceCallCue(_ cue: VoiceCallCue) {
+            guard voiceSessionState.active else {
+                if cue == .stop, endingPlayback != nil {
+                    stopVoicePlayer()
+                    configureVoiceAudioSession(false)
+                }
+                return
             }
+            stopVoicePlayer()
+            guard let player = cue.makePlayer(), player.play() else { return }
+            voicePlayer = player
+            guard cue == .ended else { return }
+            // Bound the tail even when an interruption suppresses completion.
+            // A redial cancels this task before installing the new player.
+            let tail = Duration.seconds(player.duration + 0.12)
+            endingPlayback = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: tail) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.stopVoicePlayer()
+                if !self.voiceSessionState.active { self.configureVoiceAudioSession(false) }
+            }
+        }
+
+        fileprivate func resetVoiceSession() {
+            updateVoiceCallCue(.stop)
+            updateVoiceSessionState(VoiceSessionState())
         }
 
         private func handleAudioSessionInterruption(typeRaw: UInt, optionsRaw: UInt) {
@@ -283,7 +333,7 @@ struct WebContainerView: UIViewRepresentable {
         /// Handles iOS reclaiming WKWebView's WebContent process without wasting
         /// battery reloading in the background or looping on persistent crashes.
         fileprivate func handleWebContentProcessTerminated(_ webView: WKWebView) {
-            updateVoiceSessionState(VoiceSessionState())
+            resetVoiceSession()
             webView.isOpaque = false
             if isBackgrounded() {
                 pendingReloadOnForeground = true
@@ -411,6 +461,9 @@ struct WebContainerView: UIViewRepresentable {
             bridge.webView = webView
             bridge.onMobileTabStateChanged = { [weak self] state in
                 self?.update(state)
+            }
+            bridge.onVoiceCallCue = { [weak self] cue in
+                self?.updateVoiceCallCue(cue)
             }
             bridge.onVoiceSessionStateChanged = { [weak self] state in
                 self?.updateVoiceSessionState(state)
@@ -824,7 +877,7 @@ struct WebContainerView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-            owner?.updateVoiceSessionState(VoiceSessionState())
+            owner?.resetVoiceSession()
             owner?.syncDockVisibility(for: webView.url)
         }
 

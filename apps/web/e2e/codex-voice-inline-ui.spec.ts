@@ -351,7 +351,7 @@ test.describe("In-place Codex Voice UI — desktop", () => {
           (entry) =>
             entry.action === "append_speech" &&
             typeof entry.text === "string" &&
-            entry.text.includes("[Voice Call Connected]"),
+            entry.text.includes("[Voice Call Connected]") && entry.text.includes("E2E Tester"),
         );
       })
       .toBe(true);
@@ -735,6 +735,23 @@ test.describe("In-place Codex Voice UI — mobile", () => {
     await installFakeVoiceWebRtc(page);
     await installVoiceApiFixtures(page);
 
+    await page.addInitScript(() => {
+      const calls: string[] = [];
+      const shell = { client: "ios", platform: "ios", version: "5.0.4" };
+      const noop = async () => undefined;
+      Object.assign(window, {
+        __voiceCalls: calls,
+        xmatrixDesktop: {
+          ...shell, getContext: async () => shell,
+          setBadge: noop, setTitle: noop, setMobileTabState: noop, openExternal: noop,
+          notify: async () => true, checkCliInstalled: async () => ({ installed: false }),
+          getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
+          setVoiceSessionState: async ({ active }: { active: boolean }) => { calls.push(active ? "active" : "inactive"); },
+          setVoiceCallCue: async (cue: string) => { calls.push(cue); },
+        },
+      });
+    });
+
     await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
     const voiceBtn = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
     await expect(voiceBtn).toBeVisible();
@@ -756,5 +773,10 @@ test.describe("In-place Codex Voice UI — mobile", () => {
     await popover.getByRole("button", { name: "End call" }).tap();
     await expect(popover).toHaveCount(0);
     await expect(voiceBtn).toHaveAttribute("data-voice-state", "idle");
+    // The native player must have the session before ringing and receive
+    // the ending cue before deactivation. WebKit must not play a second copy.
+    expect(await page.evaluate(() => (window as unknown as { __voiceCalls: string[] }).__voiceCalls))
+      .toEqual(["active", "ringback", "connected", "ended", "inactive"]);
+    await expect(page.locator("audio[data-codex-voice-cue]")).toHaveCount(0);
   });
 });
