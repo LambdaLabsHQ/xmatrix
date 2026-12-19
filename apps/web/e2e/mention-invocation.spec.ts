@@ -737,6 +737,7 @@ test("wrapped summon highlights keep line separation and never orphan the leadin
   const chip = page.locator(".rich-message .app-mention-invocation").first();
   await expect(chip).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
+  await expect(chip.locator(".app-summon-condition")).toHaveCount(4);
   const geometry = await chip.evaluate((el) => {
     const rects = Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition"),
       (node) => node.getBoundingClientRect());

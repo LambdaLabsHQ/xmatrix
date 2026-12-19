@@ -32,7 +32,11 @@ export async function installRenderCounter(page: Page) {
             if ((node.tag === 0 || node.tag === 15) && props && (node.flags & PERFORMED_WORK)) {
               if ("model" in props) counts.workspaceViews += 1;
               if ("isPinnedRoot" in props && "onSelect" in props) counts.navRows += 1;
-              if ("message" in props && "onRetryAgentLaunch" in props) counts.messageRows += 1;
+              // FullMessageRow receives the same props plus initialContextMenu.
+              // Count the memoized MessageRow once, including fast prose rows.
+              if ("message" in props && "onRetryAgentLaunch" in props && !("initialContextMenu" in props)) {
+                counts.messageRows += 1;
+              }
               if ("stoppingAgentInstanceIds" in props && "onStopAgentInstance" in props) counts.workDocks += 1;
               if ("intentSince" in props && "controlLabel" in props) counts.workAvatars += 1;
             }

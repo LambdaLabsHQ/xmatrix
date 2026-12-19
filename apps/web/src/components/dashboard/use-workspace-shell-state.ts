@@ -1432,7 +1432,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     );
     let adoptedSettledPreload = false;
     if (hasPriorPreload && !historyBook.hasLocalChanges(channelId)) {
-      const settledPreload = historyPreloadRef.current.takeResolved(preloadKey, () => catalogVersion);
+      const settledPreload = historyPreloadRef.current.peekResolved(preloadKey, () => catalogVersion);
       if (settledPreload) {
         const floor = historyRevisionFloor(historyBook.get(channelId));
         if (floor === undefined || (settledPreload.contentRevision !== undefined && settledPreload.contentRevision >= floor)) {
