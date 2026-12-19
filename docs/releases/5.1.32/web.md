@@ -1,0 +1,3 @@
+- If you receive a Pro code, sign in with the account it was sent to and choose a Free Space you own. Open **Settings → Billing → Redeem a Pro code** and check the Space name before confirming. Your 30 days of Pro start when you redeem the code, cover up to 10 seats, and end without a charge or renewal.
+- Platform administrators can issue a code from **Users → Complimentary Pro** and choose to email it to the registered address or display it once for private delivery. Existing grants keep their original end dates.
+- When you mention a machine, the @ stays next to its name, as in `@machine:Laptop`. Other launch options remain separate, and copying the mention keeps your original text.
