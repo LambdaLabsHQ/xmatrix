@@ -37,8 +37,7 @@ export interface WarmStartupSnapshot {
 }
 
 function parseRouteChannelSegment(pathname: string): string | null {
-  const clean = pathname.replace(/\/+$/u, "");
-  const parts = clean.split("/").filter(Boolean);
+  const parts = pathname.split("/").filter(Boolean);
   // /app/<spaceKey>/channels/<channelKey> or /workspace/channels/<channelKey>
   const chIdx = parts.indexOf("channels");
   if (chIdx >= 0 && parts[chIdx + 1]) {
