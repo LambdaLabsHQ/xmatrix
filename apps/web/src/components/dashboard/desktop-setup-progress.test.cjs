@@ -279,3 +279,38 @@ test("desktopSetupPollIntervalMs backs off smoothly over time", () => {
   assert.equal(desktopSetupPollIntervalMs(60_000), 5_000);
   assert.equal(desktopSetupPollIntervalMs(5 * 60_000), 15_000);
 });
+
+test("setup matrix requires a current online Machine for progress and offers recovery after a stalled switch", () => {
+  let cases = 0;
+  for (const match of ["local", "otherOwner", "otherComputer", "missing"]) {
+    for (const status of ["online", "offline"]) {
+      for (const inventory of ["absent", "empty", "installed"]) {
+        for (const daemon of [undefined, "owner-busy", "restarting", "already-current"]) {
+          for (const delayed of [false, true]) {
+            const label = [match, status, inventory, daemon, delayed].join("/");
+            const input = baseInput({ daemonStatus: { state: "running", updatedAt: NOW }, connectDelayed: delayed });
+            if (daemon) input.desktopContext.sessionHandoff = { userId: input.userId, daemon, activeRuns: 2, updatedAt: NOW };
+            if (match !== "missing") input.daemons = [onlineDaemon({
+              userId: match === "otherOwner" ? "someone" : input.userId,
+              machineId: match === "otherComputer" ? "server" : input.desktopContext.machineId,
+              status,
+              metadata: inventory === "absent" ? {} : { harnesses: { schemaVersion: 1, capturedAt: NOW,
+                items: [{ id: "codex", installed: inventory === "installed", version: inventory === "installed" ? "1.0" : undefined, probeStatus: inventory === "installed" ? "ok" : "missing" }] } },
+            })];
+            const progress = deriveDesktopSetupProgress(input);
+            const online = match === "local" && status === "online";
+            assert.equal(progress.steps.find(s => s.id === "connect").state === "done", online, label);
+            assert.equal(progress.inventoryReady, online && inventory !== "absent", label);
+            assert.equal(Boolean(progress.noAgentsMachineName), online && inventory === "empty", label);
+            const actions = progress.steps.flatMap(s => s.actions ?? []);
+            assert.equal(actions.includes("switch_and_restart"), !online && daemon === "owner-busy", label);
+            if (!online && delayed) assert.ok(actions.includes("check_again"), label);
+            if (!online && daemon === "restarting") assert.equal(progress.waitingForHubConnection, true, label);
+            cases++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(cases, 192);
+});

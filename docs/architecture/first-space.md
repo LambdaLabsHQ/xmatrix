@@ -58,6 +58,48 @@ Full deletion has a separate entry to `/account/delete`. Its identity,
 Space closure, membership and active work requirements still apply.
 Other people's Spaces keep shared work. Billing must be cancelled separately.
 
+### Verifying recovery after reset
+
+A reset can finish its writes while the computer is still offline. The
+observable success condition for an eligible desktop is that the owner can
+select a previously installed agent in Welcome. Reset must never silently
+enable one. An unconfirmed rejoin or failed restart leaves an explicit
+partial result with no second destructive submit. If the Hub has supplied
+a directory but the local computer is still missing ten seconds into a
+switch, Welcome offers a new check without forcing an account change.
+
+The fast Web unit suite exhausts two small products of inputs. Each case
+calls production code. The expected result depends on independent effects
+and on the externally visible steps.
+
+| Test | Dimensions | Required observations |
+| --- | --- | --- |
+| `rejoin-machine.test.cjs` | 6 local observations before the request × 5 Hub replies × 6 local observations after the reply | Only a current eligible local identity can send the request. Only a matching positive reply and a second identity check allow one restart. |
+| `desktop-setup-progress.test.cjs` | 4 identity matches × 2 online states × 3 inventories × 4 handoffs × 2 delay states | Wrong-account, remote or offline inventory never completes setup. A busy owner requires confirmation. A stalled switch exposes recovery. |
+
+For changes to reset, login, machine retirement or desktop setup, run the
+following paths before release. The normal fast PR tier omits the browser
+run and only compiles the Rust tests with Clippy.
+
+- Playwright `account-reset.spec.ts` holds the rejoin reply until both
+  removals are observed. Only the local restart callback can publish a new
+  inventory. Check the other computer stays removed, the user can select
+  Codex, and a negative reply, failed restart or account change cannot
+  continue as a successful reset.
+- `welcome-conversation.spec.ts` and `desktop-setup-problem.spec.ts` cover
+  relaunch, busy-owner cancellation, a delayed connection, missing welcome
+  text, stale local scans and lists of many agents. Advance the clock while
+  the directory is still empty before simulating recovery.
+- `cargo test -p xmatrix --test rejoin_after_reset` runs the CLI with a
+  temporary home. The loopback fixture exposes no session broker until
+  it receives a restart after rejoin. The command must successfully reload
+  the session without a second launch.
+- The browser simulates Electron. The CLI test simulates the Hub and service
+  supervisor. For an installed-client check use an isolated test account on
+  the target OS with two computers. Confirm the local picker is usable after
+  relaunch, the other computer stays removed and idle, and an unrelated
+  account keeps its session. Never reset a real workspace as a smoke test.
+
 ## The welcome conversation
 
 The personal Space opens with a conversation in which xMatrix, not the owner,
