@@ -128,7 +128,10 @@ test("an ordinary socket message keeps caller metadata but never Hub-only keys",
   });
   const [{ input }] = commands;
   assert.equal(input.messageKind, undefined);
-  assert.deepEqual(input.residual.appMetadata, { kind: "xmatrix.questionnaire.v1" });
+  assert.deepEqual(input.residual.appMetadata, {
+    kind: "xmatrix.questionnaire.v1",
+    xmatrixQuestionnaireInstanceId: session.run.instanceId,
+  });
 });
 
 test("a work activity report keeps its pre-allocated workMessageId and refuses reserved ids", async () => {

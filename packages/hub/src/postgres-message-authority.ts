@@ -3219,21 +3219,38 @@ export async function postgresMessagePatchSystemAnnotation(
 }
 
 /**
- * The card's settled state as its reader may see it, or undefined while it is
- * open or when there is no such card to read.
+ * The card facts needed to settle an answer and route its runtime wake: the
+ * card's current state, its harness request key, and the Agent Instance that
+ * posted it (from the card's stamped metadata or sender snapshot).
  */
-export async function postgresQuestionnaireState(
+export async function postgresQuestionnaireCardInfo(
   env: Env,
   input: { channelId: string; messageId: string; principal: AuthorityPrincipal },
   dependencies: PostgresMessageDependencies = {},
-): Promise<QuestionnaireState | undefined> {
+): Promise<{ state?: QuestionnaireState; requestKey?: string; targetInstanceId?: string } | undefined> {
   const { actor, requestId, channelId, spaceId, messages } =
-    await postgresMessageQueryContextFromDependencies(env, input, "message-questionnaire-state", dependencies);
+    await postgresMessageQueryContextFromDependencies(env, input, "message-questionnaire-card-info", dependencies);
   try {
     const card = await messages.mutationCandidate({
       requestId, spaceId, channelId, messageId: input.messageId, principal: actor, access: "participant",
     });
-    return questionnaireStateOf(card.annotations);
+    const state = questionnaireStateOf(card.annotations);
+    const payload = typeof card.payloadBundleBase64 === "string"
+      ? decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(card.payloadBundleBase64))
+      : null;
+    const rich = relayV2MessageRichFieldsFromBundle(payload ?? null);
+    const metadata = plainRecord(rich.appMetadata);
+    const snapshot = plainRecord(payload?.senderSnapshot);
+    const trimmed = (value: unknown): string | undefined =>
+      typeof value === "string" && value.trim() ? value.trim() : undefined;
+    const requestKey = trimmed(metadata?.requestKey) ?? trimmed(metadata?.toolUseId);
+    const targetInstanceId = trimmed(metadata?.xmatrixQuestionnaireInstanceId) ?? trimmed(snapshot?.instanceId);
+    if (!state && !requestKey && !targetInstanceId) return undefined;
+    return {
+      ...(state ? { state } : {}),
+      ...(requestKey ? { requestKey } : {}),
+      ...(targetInstanceId ? { targetInstanceId } : {}),
+    };
   } catch (error) {
     if (error instanceof MessageAuthorityError && error.code === "message_not_found") return undefined;
     throw error;
