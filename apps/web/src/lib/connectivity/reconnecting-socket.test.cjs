@@ -279,6 +279,20 @@ test("heartbeat pings pause while document.hidden is true so backgrounded mobile
   assert.deepEqual(sockets[0].sent, ["ping"], "heartbeat resumes once visible");
 });
 
+test("a suspended native app keeps no heartbeat clock until the page is shown again", async (t) => {
+  const { sockets } = await opened(t);
+  win.dispatchEvent(new Event("xmatrix:native-suspend"));
+  t.mock.timers.tick(75_000);
+  await flush();
+  assert.deepEqual(sockets[0].sent, [], "no heartbeat wakes a suspended app, even while document.hidden lags");
+  doc.dispatchEvent(new Event("visibilitychange"));
+  sockets[0].sent.length = 0;
+  sockets[0].receive("pong");
+  t.mock.timers.tick(25_000);
+  t.mock.timers.tick(25_000);
+  assert.deepEqual(sockets[0].sent, ["ping"], "the heartbeat clock restarts once the page is visible");
+});
+
 test("inbound traffic skips redundant radio heartbeat pings until the socket is actually idle", async (t) => {
   const { sockets } = await opened(t);
   sockets[0].receive("data");

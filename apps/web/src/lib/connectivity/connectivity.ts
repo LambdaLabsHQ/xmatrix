@@ -12,6 +12,12 @@ export const SUSPENSION_GAP_MS = 20_000;
 /** The iOS app dispatches this on every page when it returns to the foreground. */
 export const NATIVE_RESUME_EVENT = "xmatrix:native-resume";
 
+/**
+ * The iOS and Android apps dispatch this when they go to the background (unless a
+ * voice call keeps the page running). Timers and heartbeats stop until resume.
+ */
+export const NATIVE_SUSPEND_EVENT = "xmatrix:native-suspend";
+
 export interface ResumeSignal {
   /** The page may have been frozen: its sockets can be OPEN and dead. */
   suspended: boolean;
