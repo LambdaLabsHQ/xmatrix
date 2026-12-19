@@ -121,7 +121,7 @@ export class PostgresBillingGrantRepository {
         text: `SELECT *,period_end > clock_timestamp() + make_interval(days => $3) - interval '30 seconds' AS busy
           FROM control.billing_grants WHERE user_id=$1 AND code_digest=$2 FOR UPDATE`,
         values: [userId, digest, BILLING_GRANT_DAYS], maxRows: 1 });
-      if (!row) throw new BillingControlError("billing_code_invalid", 400, "Check the code and sign in with the account that received it.");
+      if (!row) throw new BillingControlError("billing_code_invalid", 400, "Check the code and sign in with the account it was issued to.");
       if (row.space_id && row.space_id !== spaceId) throw new BillingControlError(
         "billing_code_claimed", 409, "This code has already been claimed for another Space.");
       if (row.seat_quantity !== null) return null;
