@@ -2618,13 +2618,30 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }),
     [isMainDraftChannel, composerSelectedChannel, currentSpace, token, projects, localMentionContext, canUseSelectedChannel, openComposerApps, openHarnessProfile],
   );
+  // A missing guide follows setup, wherever setup renders. Only a missing
+  // setup needs the document header. Never infer either step from its title.
+  const welcomeSpace = selectedChannel?.metadata?.welcome === true && canUseSelectedChannel
+    && historyRenderAuthorized && !historyError && !isMainDraftChannel && !companion
+    ? selectedChannel.spaceId : null;
+  const welcomeStages = useMemo(() => welcomeSpace ? new Set(timeline.map(item =>
+    !item.recalledAt && item.provenance === "system_fact" ? onboardingStageOf(item.metadata) : null,
+  )) : null, [welcomeSpace, timeline]);
+  const missingWelcomeSetup = welcomeStages?.has("bring-agents") === false;
+  const missingWelcomeGuide = welcomeStages?.has("agents-in") === false;
+  // Both the stored welcome step and its recovery UI need the same answer.
+  // A partial catalog cannot establish that the viewer has no Flow yet.
+  const startFirstFlow = canCreateChannel && welcomeSpace && welcomeSpace === currentSpaceId && channelsLoaded && startupRootPage.complete
+    && !spaceChannels.some(channel => channel.createdBy === user?.id && channel.metadata?.welcome !== true
+      && channel.metadata?.createdBy !== "agent" && !isSpaceDreamChannel(channel))
+    ? startNewConversation : undefined;
   const documentComposeActionsContext = useMemo<DocumentComposeActionsContextValue>(
     () => ({
       commitInlineBlock: commitInlineDocumentBlock,
       uploadInlineImage: uploadInlineDocumentImage,
-      onStartFlow: canCreateChannel ? startNewConversation : undefined,
+      onStartFlow: startFirstFlow,
+      recoverWelcomeGuide: missingWelcomeGuide,
     }),
-    [commitInlineDocumentBlock, uploadInlineDocumentImage, canCreateChannel, startNewConversation],
+    [commitInlineDocumentBlock, uploadInlineDocumentImage, startFirstFlow, missingWelcomeGuide],
   );
   const documentComposeContext = useMemo<DocumentComposeContextValue>(
     () => ({
@@ -3163,25 +3180,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ) : undefined),
     [canUseSelectedChannel, companion, isMainDraftChannel, openPlacedMemoryPage, selectedChannelIdForHeader, placementSpaceId, token],
   );
-  // The catalog keeps the welcome marker even if its original steps were
-  // recalled. Do not infer it from a localized title or an empty timeline.
-  const welcomeSpace = selectedChannel?.metadata?.welcome === true && canUseSelectedChannel
-    && historyRenderAuthorized && !historyError && !isMainDraftChannel && !companion
-    ? selectedChannel.spaceId : null;
   const userIdForWelcome = user?.id;
   const memoizedDocumentHeaderSlot = useMemo(() => {
-    if (!welcomeSpace || !token || !userIdForWelcome) return placedMemorySlot;
-    const stages = new Set(timeline.map(item => !item.recalledAt && item.provenance === "system_fact"
-      ? onboardingStageOf(item.metadata) : null));
-    const setup = !stages.has("bring-agents");
-    const guide = !stages.has("agents-in");
-    if (!setup && !guide) return placedMemorySlot;
+    if (!welcomeSpace || !token || !userIdForWelcome || !missingWelcomeSetup) return placedMemorySlot;
     return <>
-      <WelcomeRecovery key={welcomeSpace} setup={setup} guide={guide} spaceId={welcomeSpace}
-        token={token} userId={userIdForWelcome} onStartFlow={canCreateChannel ? startNewConversation : undefined} />
+      <WelcomeRecovery key={welcomeSpace} guide={missingWelcomeGuide} spaceId={welcomeSpace}
+        token={token} userId={userIdForWelcome} onStartFlow={startFirstFlow} />
       {placedMemorySlot}
     </>;
-  }, [welcomeSpace, token, userIdForWelcome, placedMemorySlot, timeline, canCreateChannel, startNewConversation]);
+  }, [welcomeSpace, token, userIdForWelcome, placedMemorySlot, missingWelcomeSetup, missingWelcomeGuide, startFirstFlow]);
   const memoizedMobileHeaderSlot = useMemo(
     () => (!companion && hasSelectedChannel ? (
       <MobileChannelSummaryPlaque
