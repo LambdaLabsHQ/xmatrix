@@ -458,8 +458,8 @@ mod tests {
         assert!(taught.contains("stop back-patching"));
         assert!(taught.contains("still typing"));
         assert!(taught.contains("Always reply inside inline comments"));
-        assert!(taught.contains("Resolve only after crystallizing into the body"));
-        assert!(taught.contains("Q&A stays open (resolved comments vanish)"));
+        assert!(taught.contains("Judge `comment resolve:` yourself"));
+        assert!(taught.contains("resolved comments vanish"));
         assert!(taught.contains("advance a complete thought on turn 1") || taught.contains("Advance a complete thought on turn 1"));
         assert!(taught.contains("do not ask clarifying questions"));
         let turn_taught = channel_turn(&prompts, "channel-1", true);
