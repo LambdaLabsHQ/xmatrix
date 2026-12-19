@@ -103,12 +103,26 @@ function describeXError(status: number): string {
   return "X rejected the request; check your X Developer App keys, API balance, and endpoint access";
 }
 
-function describeXAdsError(status: number): string {
+function describeXAdsError(status: number, code: unknown): string {
   if (status === 401) {
     return "X Ads API rejected the OAuth 1.0a keys (401); after X Ads API approval, regenerate your Access Token & Secret in X Developer Console and update Apps → X";
   }
   if (status === 403) {
-    return "X Ads API refused this request (403); verify Standard Ads API access is approved for this App and Ad Account, and regenerate your OAuth 1.0a Access Token after approval";
+    // Only return fixed guidance. X error messages and unrecognized codes can contain private data.
+    switch (code) {
+      case "ACCOUNT_NOT_FOUND":
+        return "X Ads ACCOUNT_NOT_FOUND. Check the Ads account ID and the selected user's account access.";
+      case "FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED":
+        return "X Ads FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED. Check the selected user's billing permissions.";
+      case "ACCOUNT_LOCKED_OUT":
+        return "X Ads ACCOUNT_LOCKED_OUT. Check the advertising account status with X.";
+      case "CURRENT_USER_SUSPENDED":
+        return "X Ads CURRENT_USER_SUSPENDED. Check the selected user's status with X.";
+      case "UNAUTHORIZED_CLIENT_APPLICATION":
+        return "X Ads UNAUTHORIZED_CLIENT_APPLICATION. Verify Standard Ads API approval for this App. For a pre-approval token, regenerate the user token pair and use Apps → X → Update keys.";
+      default:
+        return "X Ads API refused this request. Check Standard Ads API approval, ad account access and whether the user token was generated after approval.";
+    }
   }
   if (status === 429) return "X Ads API rate-limited this request; try again shortly";
   return "X Ads API rejected the request; check your Ad Account ID, date window (max 7 days for sync stats), and Ads API access";
@@ -120,23 +134,27 @@ async function signedXJson(
   credentials: XOAuth1Credentials,
   init: Parameters<typeof providerJson>[1] = {},
   operation: string,
-  errorText: (status: number) => string,
+  errorText: (status: number, code: unknown) => string,
   meter?: UpstreamMeter,
 ) {
   const method = (init.method ?? "GET").toUpperCase();
   const fullUrl = `${origin}${path}`;
   const authorization = await xOAuth1Header(credentials, method, fullUrl);
   return metered(meter, "x", operation, async () => {
+    let code: unknown;
     try {
       return await providerJson(fullUrl, {
         ...init,
         method,
         headers: { ...init.headers, authorization },
-        describeError: () => "X rejected the request",
+        describeError: payload => {
+          if (Array.isArray(payload.errors)) code = record(payload.errors[0]).code;
+          return "X rejected the request";
+        },
       });
     } catch (error) {
       if (error instanceof ProviderRequestError && error.failureKind === "http_status") {
-        throw new ProviderRequestError(error.status, `X returned ${error.status}: ${errorText(error.status)}`, error.failureKind);
+        throw new ProviderRequestError(error.status, `X returned ${error.status}: ${errorText(error.status, code)}`, error.failureKind, error.retryAfterMs);
       }
       throw error;
     }
