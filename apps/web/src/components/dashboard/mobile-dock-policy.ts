@@ -1,3 +1,5 @@
+import { pageActive } from "@/lib/connectivity/connectivity";
+import { mobilePlatform } from "@/lib/mobile-power";
 import {
   iosThermalRuntimePolicy,
   mobileDockResolve,
@@ -51,33 +53,12 @@ export function resolveMobileDockVisibility(input: {
   });
 }
 
-/** True when running inside the iOS native WKWebView shell. */
-export function isIosThermalShell(): boolean {
-  if (isIosPrePaintDockSuppressionActive()) return true;
+/** Android and iOS browsers share the native energy budget, including iPad desktop mode. */
+export function isMobilePowerClient(): boolean {
+  if (mobilePlatform()) return true;
   const bridge = getDesktopBridge();
-  return bridge?.client === "ios" || bridge?.platform === "ios";
-}
-
-/** True when running inside an iOS or Android native mobile shell. */
-export function isMobileThermalShell(): boolean {
-  if (isIosThermalShell()) return true;
-  if (typeof document !== "undefined" && document.documentElement.getAttribute("data-desktop-platform") === "android") return true;
-  const bridge = getDesktopBridge();
-  return bridge?.client === "android" || bridge?.platform === "android";
-}
-
-/**
- * True when Hub classifies this socket as mobile (`isMobileHumanSession`:
- * platform `ios` or `android`). That covers the native shells and phone
- * browsers whose reported platform is iOS or Android, which Hub sends no
- * unfocused presence while they show a Channel.
- */
-export function isHubMobileSession(): boolean {
-  if (isMobileThermalShell()) return true;
-  if (typeof navigator === "undefined") return false;
-  const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
-    || navigator.platform || "";
-  return /^(android|ios|iphone|ipad|ipod)/iu.test(platform.trim());
+  return bridge?.client === "android" || bridge?.platform === "android"
+    || bridge?.client === "ios" || bridge?.platform === "ios";
 }
 
 export interface NativeThermalState {
@@ -90,7 +71,7 @@ const NOMINAL_THERMAL_STATE: NativeThermalState = Object.freeze({
   lowPowerMode: false,
 });
 
-/** Reads the thermal & Low Power Mode state published by the native iOS shell (#3030). */
+/** Reads the thermal & Low Power Mode state published by the native shells. */
 export function readNativeThermalState(): NativeThermalState {
   if (typeof window === "undefined") return NOMINAL_THERMAL_STATE;
   const raw = (window as unknown as { __xmatrixThermalState?: Partial<NativeThermalState> }).__xmatrixThermalState;
@@ -104,7 +85,7 @@ export function readNativeThermalState(): NativeThermalState {
   };
 }
 
-/** True when iOS reports Low Power Mode or elevated thermal pressure (`fair`/`serious`/`critical`). */
+/** True when the shell reports Low Power Mode or elevated thermal pressure (`fair`/`serious`/`critical`). */
 export function isUnderThermalPressure(): boolean {
   const state = readNativeThermalState();
   return state.lowPowerMode || state.thermalState !== "nominal";
@@ -119,15 +100,15 @@ export interface ChannelWarmupBudget {
 /**
  * Thermal-aware tiered channel-history warmup budget:
  * - Thermal pressure / Low Power Mode: 0 speculative background requests.
- * - iOS / Android native nominal: one batch of up to 16 Channels × 20 rows.
+ * - iOS / Android nominal: one batch of up to 16 Channels × 20 rows.
  * - Elsewhere: return the first eight histories without waiting for 32
  *   Channels to share one response and compete for the same byte budget.
  */
 export function resolveChannelWarmupBudget(limits: ChannelWarmupBudget): ChannelWarmupBudget {
-  if (isUnderThermalPressure()) {
+  if (!pageActive() || isUnderThermalPressure()) {
     return { maxChannels: 0, batchSize: 0, limit: 0 };
   }
-  if (isMobileThermalShell()) {
+  if (isMobilePowerClient()) {
     return {
       maxChannels: Math.min(16, limits.maxChannels),
       batchSize: Math.min(16, limits.batchSize),
@@ -140,7 +121,7 @@ export function resolveChannelWarmupBudget(limits: ChannelWarmupBudget): Channel
 /**
  * Resolves the Z3-proved mobile thermal & runtime energy budget (`ios_thermal_policy.mbt`)
  * for passive clocks, HTTP fallback polling, composer hint rotation, and streaming coalescing.
- * The iOS and Android native shells share one budget.
+ * The iOS and Android shells and browsers share one budget.
  */
 export function resolveIosThermalPolicy(input: {
   readonly wsPushLive: boolean;
@@ -148,7 +129,7 @@ export function resolveIosThermalPolicy(input: {
   readonly requestedClockMs: number;
 }): IosThermalRuntimePlan {
   return iosThermalRuntimePolicy({
-    isIos: isMobileThermalShell(),
+    isIos: isMobilePowerClient(),
     wsPushLive: input.wsPushLive,
     paneActive: input.paneActive,
     requestedClockMs: input.requestedClockMs,
@@ -163,4 +144,11 @@ export function resolveIosThermalPolicy(input: {
 export function resolveStreamRevealIntervalMs(): number {
   const { streamCoalesceMs } = resolveIosThermalPolicy({ wsPushLive: true, paneActive: true, requestedClockMs: 5_000 });
   return streamCoalesceMs > 16 ? streamCoalesceMs : 0;
+}
+
+/** Additional speculative reads beyond the bounded first batch of Channel tails. */
+export function canPrefetchInBackground(): boolean {
+  return pageActive() && !isUnderThermalPressure() && resolveIosThermalPolicy({
+    wsPushLive: false, paneActive: true, requestedClockMs: 5_000,
+  }).allowBackgroundPrefetch;
 }

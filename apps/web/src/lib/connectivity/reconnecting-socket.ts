@@ -1,4 +1,4 @@
-import { NATIVE_SUSPEND_EVENT, subscribeResume, type ResumeSignal } from "./connectivity";
+import { whilePageActive, subscribeResume, type ResumeSignal } from "./connectivity";
 
 /**
  * The one way the web client keeps a WebSocket up (docs/architecture/client-resilience.md).
@@ -228,41 +228,9 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
   private live(socket: S): Promise<{ next: Ending | Promise<Ending> }> {
     return new Promise((settle) => {
       const heartbeat = this.options.heartbeat;
-      let pingTimer: ReturnType<typeof setInterval> | undefined;
+      let stopHeartbeat: (() => void) | undefined;
       let unsubscribePackets: (() => void) | undefined;
       let receivedSinceHeartbeat = false;
-      let heartbeatArmed = false;
-      const pageHidden = () => typeof document !== "undefined" && document.hidden;
-      const stopHeartbeat = () => {
-        clearInterval(pingTimer);
-        pingTimer = undefined;
-      };
-      const startHeartbeat = () => {
-        if (!heartbeat || !heartbeatArmed || pingTimer !== undefined || pageHidden()) return;
-        pingTimer = setInterval(() => {
-          if (pageHidden()) return;
-          // Any inbound traffic within the last heartbeat window already proves
-          // the connection is live; skip redundant radio ping/pong round-trips.
-          if (receivedSinceHeartbeat) {
-            receivedSinceHeartbeat = false;
-            return;
-          }
-          this.probe();
-        }, heartbeat.intervalMs);
-      };
-      // A hidden page or a suspended app keeps no heartbeat clock: the timer
-      // would wake the CPU every interval only to find the page hidden. The
-      // resume path probes or replaces the socket when the page comes back.
-      const onLifecycle = (event: Event) => {
-        if (event.type === NATIVE_SUSPEND_EVENT || pageHidden()) stopHeartbeat();
-        else startHeartbeat();
-      };
-      const watchLifecycle = (watch: boolean) => {
-        if (typeof window === "undefined" || typeof document === "undefined") return;
-        const method = watch ? "addEventListener" : "removeEventListener";
-        document[method]("visibilitychange", onLifecycle);
-        window[method](NATIVE_SUSPEND_EVENT, onLifecycle);
-      };
       const connectTimer = setTimeout(() => {
         if (socket.readyState === WebSocket.CONNECTING) this.backOff();
       }, this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
@@ -272,9 +240,7 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
         this.end = null;
         this.socket = null;
         clearTimeout(connectTimer);
-        stopHeartbeat();
-        if (heartbeatArmed) watchLifecycle(false);
-        heartbeatArmed = false;
+        stopHeartbeat?.();
         this.clearPong();
         unsubscribePackets?.();
         this.options.onDown?.();
@@ -292,9 +258,18 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
         if (!live()) return;
         clearTimeout(connectTimer);
         if (heartbeat) {
-          heartbeatArmed = true;
-          watchLifecycle(true);
-          startHeartbeat();
+          stopHeartbeat = whilePageActive(() => {
+            const timer = setInterval(() => {
+              if (typeof document !== "undefined" && document.hidden) return;
+              // Recent inbound traffic already proves the connection is live.
+              if (receivedSinceHeartbeat) receivedSinceHeartbeat = false;
+              else this.probe();
+            }, heartbeat.intervalMs);
+            return () => {
+              clearInterval(timer);
+              this.clearPong();
+            };
+          });
         }
         this.options.onOpen?.(socket);
       });

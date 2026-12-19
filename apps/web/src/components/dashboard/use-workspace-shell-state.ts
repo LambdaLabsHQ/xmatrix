@@ -70,7 +70,7 @@ import {
 import { reportChannelSwitchTiming } from "@/lib/startup-timing";
 import { channelSwitchScaleOf, type ChannelSwitchCache } from "@xmatrix/protocol";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
-import { isHubMobileSession } from "./mobile-dock-policy";
+import { canPrefetchInBackground, isMobilePowerClient } from "./mobile-dock-policy";
 import { createChannelLive } from "./channel-live";
 import { useChannelLiveWatch } from "./use-channel-live";
 import { useChannelHistoryWarmup } from "./use-channel-history-warmup";
@@ -1998,7 +1998,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       // Mobile Hub sockets drop unfocused presence while inside a channel so the
       // radio stays silent; reconcile once (throttled) on mobile when returning to Flow list.
       // Desktop receives live unfocused digests over WS and needs zero HTTP reconcile here.
-      if (leavingFocusedChannel && relayPushConnectedRef.current && isHubMobileSession()) {
+      if (leavingFocusedChannel && relayPushConnectedRef.current && isMobilePowerClient()) {
         const now = Date.now();
         if (now - lastMobileLeaveReconcileAtRef.current >= 15_000) {
           lastMobileLeaveReconcileAtRef.current = now;
@@ -2474,6 +2474,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       loadingHistory ||
       !hasOlderMessages ||
       !prewarmBeforePosition ||
+      !canPrefetchInBackground() ||
       historyChannelIdRef.current !== selectedChannelId
     ) return;
     const controller = new AbortController();

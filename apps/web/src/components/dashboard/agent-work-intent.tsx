@@ -5,7 +5,7 @@ import { Layers, SquareTerminal, type LucideIcon } from "lucide-react";
 import type { AgentRuntimeWaiting } from "@xmatrix/protocol";
 
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
-import { NATIVE_RESUME_EVENT, NATIVE_SUSPEND_EVENT } from "@/lib/connectivity/connectivity";
+import { whilePageActive } from "@/lib/connectivity/connectivity";
 import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import type { AgentWorkItem } from "./workspace-shell-message-model";
 
@@ -41,10 +41,8 @@ export function useIntentSince(items: readonly Pick<AgentWorkItem, "key" | "inte
 
 interface SharedClockBucket {
   now: number;
-  timer: number | null;
   listeners: Set<() => void>;
-  /** Stops the interval while the page is hidden or the native shell suspended it; restarts it on return. */
-  onLifecycle: (event: Event) => void;
+  unsubscribe: () => void;
 }
 
 const sharedClocksByWindow = new WeakMap<Window, Map<number, SharedClockBucket>>();
@@ -73,33 +71,15 @@ function subscribeSharedClock(intervalMs: number, listener: () => void): () => v
       current.now = Date.now();
       for (const notify of current.listeners) notify();
     };
-    const stop = () => {
-      if (nextBucket.timer === null) return;
-      win.clearInterval(nextBucket.timer);
-      nextBucket.timer = null;
-    };
-    const start = () => {
-      if (nextBucket.timer === null && !document.hidden) nextBucket.timer = win.setInterval(tick, period);
-    };
-    // A hidden page or suspended app needs no clock: a timer left running still
-    // wakes the CPU every period just to find the page hidden.
     const nextBucket: SharedClockBucket = {
       now: Date.now(),
-      timer: null,
       listeners: new Set(),
-      onLifecycle: (event) => {
-        if (event.type === NATIVE_SUSPEND_EVENT || document.hidden) {
-          stop();
-          return;
-        }
+      unsubscribe: whilePageActive(() => {
         tick();
-        start();
-      },
+        const timer = win.setInterval(tick, period);
+        return () => win.clearInterval(timer);
+      }),
     };
-    start();
-    document.addEventListener("visibilitychange", nextBucket.onLifecycle);
-    win.addEventListener(NATIVE_SUSPEND_EVENT, nextBucket.onLifecycle);
-    win.addEventListener(NATIVE_RESUME_EVENT, nextBucket.onLifecycle);
     buckets.set(period, nextBucket);
     bucket = nextBucket;
   }
@@ -109,10 +89,7 @@ function subscribeSharedClock(intervalMs: number, listener: () => void): () => v
     if (!current) return;
     current.listeners.delete(listener);
     if (current.listeners.size === 0) {
-      if (current.timer !== null) win.clearInterval(current.timer);
-      document.removeEventListener("visibilitychange", current.onLifecycle);
-      win.removeEventListener(NATIVE_SUSPEND_EVENT, current.onLifecycle);
-      win.removeEventListener(NATIVE_RESUME_EVENT, current.onLifecycle);
+      current.unsubscribe();
       buckets.delete(period);
     }
   };

@@ -49,7 +49,7 @@ import { usePageRowDrag } from "./page-tree-drag";
 import { useMovePage } from "./use-move-page";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
-import { isUnderThermalPressure } from "@/components/dashboard/mobile-dock-policy";
+import { canPrefetchInBackground, isUnderThermalPressure } from "@/components/dashboard/mobile-dock-policy";
 import {
   readCachedPageDocument,
   readCachedPageTree,
@@ -796,6 +796,7 @@ export function PageTreePanel({
 
   const prefetch = useCallback((pageId: string) => {
     clearHoverPrefetchTimer();
+    if (isUnderThermalPressure()) return;
     hoverPrefetchTimerRef.current = {
       pageId,
       timer: setTimeout(() => {
@@ -825,16 +826,16 @@ export function PageTreePanel({
   const prefetchBatch = layout === "phone" ? PHONE_PAGE_PREFETCH_BATCH : PAGE_PREFETCH_BATCH;
   const prefetchDelayMs = layout === "phone" ? PHONE_PAGE_PREFETCH_DELAY_MS : PAGE_PREFETCH_DELAY_MS;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {
-    if (!paneActive || !canPrefetchPageTree(spaceId, token) || !spaceId || !tree.data?.length || isUnderThermalPressure()) return;
+    if (!paneActive || !canPrefetchPageTree(spaceId, token) || !spaceId || !tree.data?.length || !canPrefetchInBackground()) return;
     const pages = (viewMode === "recent" ? recentPages : tree.data).slice(0, prefetchLimit);
     // Defer speculative document prefetches so the primary view (overview, briefing,
     // catalog) settles without competing for bandwidth. Passing `p.headRevision` lets
     // `pageDocumentQuery` short-circuit unchanged IDB-cached pages with 0 HTTP requests.
     scope.timeout(() => {
-      if (isUnderThermalPressure()) return;
+      if (!canPrefetchInBackground()) return;
       void scope.run(async (signal) => {
         for (let i = 0; i < pages.length && !signal.aborted; i += prefetchBatch) {
-          if (isUnderThermalPressure()) break;
+          if (!canPrefetchInBackground()) break;
           await Promise.all(pages.slice(i, i + prefetchBatch).map(async (p, batchOffset) => {
             const index = i + batchOffset;
             const headQuery = pageDocumentQuery(userId, spaceId, p.pageId, token, p.headRevision);
@@ -853,7 +854,7 @@ export function PageTreePanel({
               );
             }
             await Promise.all(tasks);
-            if (!signal.aborted && viewMode === "recent" && index < preparseLimit && !isUnderThermalPressure()) {
+            if (!signal.aborted && viewMode === "recent" && index < preparseLimit && canPrefetchInBackground()) {
               const headDoc = queryClient.getQueryData<{ body?: string }>(headQuery.queryKey);
               documentSessionPool?.pool.warmParsedDoc(headDoc?.body);
               if (baselineRevision !== null) {

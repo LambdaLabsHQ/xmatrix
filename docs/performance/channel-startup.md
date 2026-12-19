@@ -124,9 +124,12 @@ Channels can paint before the rest of the list arrives. A partial batch
 can mean the Hub reached its byte limit. Omitted rows get one more chance
 through the same selection checks, skipping open and cached Channels. A
 second omission or an empty batch gets the ordinary 60-second cooldown.
-A new head, revision or socket can make a Channel eligible again. Native iOS
-retains its single batch of up to 16 Channels with 20 rows apiece and no
-immediate retry. Low power or thermal pressure suppresses speculation.
+A new head, revision or socket can make a Channel eligible again. iOS and
+Android shells and mobile browsers use up to 16 Channels with 20 rows apiece
+and no immediate omission retry. Hidden pages, native suspension, low power
+and thermal pressure suppress speculative requests. On mobile, older pages
+and Memory documents load on demand. A short opening still loads the pages
+needed to fill its viewport. Explicit scrolls can always request more history.
 Older Hubs without the batch route use two individual read lanes.
 
 On desktop, up to two background reads complete missing opening bundles for

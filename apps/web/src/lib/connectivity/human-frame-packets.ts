@@ -1,3 +1,4 @@
+import { mobilePlatform } from "../mobile-power";
 import type { ParsedSocketFrame } from "./reconnecting-socket";
 
 function blockStateHasVisibleText(record: { body?: unknown; append?: unknown }): boolean {
@@ -48,11 +49,7 @@ const MAX_PACKET_CHARACTERS = 1_048_576;
  */
 export function resolveHumanPacketMs(explicitMs?: number): number {
   if (typeof explicitMs === "number" && explicitMs > 0) return explicitMs;
-  const shell = typeof document !== "undefined" ? document.documentElement?.getAttribute("data-desktop-platform") : null;
-  if (shell === "ios" || shell === "android") return IOS_HUMAN_PACKET_MS;
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (/\b(iPhone|iPad|iPod|Android)\b/u.test(ua)) return IOS_HUMAN_PACKET_MS;
-  return HUMAN_PACKET_MS;
+  return mobilePlatform() ? IOS_HUMAN_PACKET_MS : HUMAN_PACKET_MS;
 }
 
 /** Lossless FIFO packets. A control frame flushes earlier state and itself at once. */

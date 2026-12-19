@@ -646,13 +646,13 @@ html[data-app-theme] .xmatrix-app .app-space-setup-card .app-runtime-choice.app-
 }
 
 /* ============================================================
-   iOS WKWebView thermal & ProMotion guardrails
+   Mobile shell and browser thermal guardrails
    The iOS native shell already renders real hardware Liquid Glass via UIKit's
    UITabBar. Inside WKWebView, CSS backdrop-filter over 120Hz scrolling/streaming
    content allocates full-Retina offscreen IOSurface blur passes every frame, and
    infinite decorative CSS animations pin ProMotion at 120Hz instead of LTPO idle.
    ============================================================ */
-html:is([data-desktop-platform="ios"], [data-desktop-platform="android"]) {
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) {
   --app-liquid-material: none;
   --app-liquid-vibrancy: ;
   --app-glass-filter: none;
@@ -666,7 +666,7 @@ html:is([data-desktop-platform="ios"], [data-desktop-platform="android"]) {
   --m-trough-bg: oklch(0.972 0.008 88 / 0.94);
 }
 
-html:is([data-desktop-platform="ios"], [data-desktop-platform="android"]) .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell :is(
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell :is(
   .app-liquid-glass-surface,
   .app-composer-box,
   .app-dialog-panel,
@@ -693,7 +693,7 @@ html:is([data-desktop-platform="ios"], [data-desktop-platform="android"]) .xmatr
   backdrop-filter: none !important;
 }
 
-html:is([data-desktop-platform="ios"], [data-desktop-platform="android"]) .xmatrix-app :is(
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) .xmatrix-app :is(
   .app-live-doing,
   .app-content-skeleton-line,
   .app-skeleton-bar,
@@ -707,7 +707,7 @@ html:is([data-desktop-platform="ios"], [data-desktop-platform="android"]) .xmatr
   .page-writer-dots i,
   .page-pen-doing.is-thinking
 ),
-html:is([data-desktop-platform="ios"], [data-desktop-platform="android"]) .xmatrix-app :is(
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) .xmatrix-app :is(
   .ProseMirror-yjs-cursor[data-working-cursor-caret],
   .program-flow-note
 )::before {

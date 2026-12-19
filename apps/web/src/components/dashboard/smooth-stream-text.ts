@@ -1,3 +1,4 @@
+import { whilePageActive } from "@/lib/connectivity/connectivity";
 import { useEffect, useRef, useState } from "react";
 import { resolveStreamRevealIntervalMs } from "./mobile-dock-policy";
 import {
@@ -297,29 +298,33 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
     const intervalMs = resolveStreamRevealIntervalMs();
     // A 100 ms mobile step must count as 100 ms, or the reveal would lag the stream.
     const longestFrameMs = Math.max(STREAM_LONGEST_FRAME_MS, intervalMs * 2);
-    let last = performance.now();
-    let cancel = scheduleRevealStep(intervalMs, function step(now) {
-      const current = revealRef.current;
-      if (!current) return;
-      const { reveal: advanced, carry } = advanceStreamRevealWithVelocity(
-        current,
-        now - last,
-        velocityRef.current?.velocity,
-        carryRef.current,
-        longestFrameMs,
-      );
-      last = now;
-      carryRef.current = carry;
-      revealRef.current = advanced;
-      if (advanced.shown !== current.shown) {
-        setFrame((count) => count + 1);
-      }
-      if (advanced.shown < advanced.target.length) {
+    // New packets replace the target in the ref. Restarting the timer on
+    // each packet starves the reveal when packets arrive faster than 100 ms.
+    return whilePageActive(() => {
+      let last = performance.now();
+      let cancel = scheduleRevealStep(intervalMs, function step(now) {
+        const current = revealRef.current;
+        if (!current || current.shown >= current.target.length) return;
+        const { reveal: advanced, carry } = advanceStreamRevealWithVelocity(
+          current,
+          now - last,
+          velocityRef.current?.velocity,
+          carryRef.current,
+          longestFrameMs,
+        );
+        last = now;
+        carryRef.current = carry;
+        revealRef.current = advanced;
+        if (advanced.shown !== current.shown) {
+          setFrame((count) => count + 1);
+        }
+        // Cleanup cancels the next tick after a drained render. If a new
+        // packet joins that same render the clock must remain scheduled.
         cancel = scheduleRevealStep(intervalMs, step);
-      }
+      });
+      return () => cancel();
     });
-    return () => cancel();
-  }, [reduced, behind > 0, reveal?.target]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reduced, behind > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Release solid-caret typing grace shortly after the buffer drains so a real
   // pause lets the caret breathe calmly again.

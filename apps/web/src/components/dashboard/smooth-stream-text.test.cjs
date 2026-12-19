@@ -166,3 +166,23 @@ test("a 100ms mobile step counts as 100ms, so the reveal keeps pace with the str
   assert.ok(counted.reveal.shown > capped.reveal.shown, `${counted.reveal.shown} > ${capped.reveal.shown}`);
   assert.ok(counted.reveal.shown >= 50, "a 100ms step at 0.5 chars/ms reveals at least 50 chars");
 });
+
+test("mobile browsers use the native streaming and warmup budgets without claiming a native dock", (t) => {
+  const { resolveStreamRevealIntervalMs, resolveChannelWarmupBudget, resolveMobileDockShellKind } = require("./mobile-dock-policy.ts");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else delete globalThis.navigator;
+  });
+  const limits = { maxChannels: 64, batchSize: 32, limit: 40 };
+  for (const device of [{ userAgent: "iPhone" }, { userAgent: "Linux; Android 15" },
+    { userAgent: "Macintosh", platform: "MacIntel", maxTouchPoints: 5 }]) {
+    Object.defineProperty(globalThis, "navigator", { value: device, configurable: true });
+    assert.equal(resolveStreamRevealIntervalMs(), 100);
+    assert.deepEqual(resolveChannelWarmupBudget(limits), { maxChannels: 16, batchSize: 16, limit: 20 });
+    assert.equal(resolveMobileDockShellKind(null), "browser");
+  }
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Macintosh", platform: "MacIntel" }, configurable: true });
+  assert.equal(resolveStreamRevealIntervalMs(), 0);
+  assert.deepEqual(resolveChannelWarmupBudget(limits), { ...limits, batchSize: 8 });
+});

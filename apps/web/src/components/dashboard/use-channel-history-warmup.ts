@@ -1,3 +1,4 @@
+import { whilePageActive } from "@/lib/connectivity/connectivity";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { warmupDispatchCount } from "@xmatrix/core-mbt";
@@ -23,8 +24,8 @@ import {
   seedBundledPageSummaries,
 } from "./channel-open-bundle-cache";
 import {
-  isMobileThermalShell,
-  isUnderThermalPressure,
+  isMobilePowerClient,
+  canPrefetchInBackground,
   resolveChannelWarmupBudget,
 } from "./mobile-dock-policy";
 import { expandPageEditsScope } from "./timeline-view-model";
@@ -117,9 +118,16 @@ export function useChannelHistoryWarmup(input: {
       trigger: () => {}, lanes: 0,
     };
     queueRef.current = queue;
+    const stop = whilePageActive(() => {
+      queue.trigger();
+      return () => {
+        clearTimeout(queue.timer);
+        queue.timer = undefined;
+      };
+    });
     return () => {
+      stop();
       queue.controller.abort();
-      clearTimeout(queue.timer);
       if (queueRef.current === queue) queueRef.current = null;
     };
   }, [token]);
@@ -259,7 +267,7 @@ export function useChannelHistoryWarmup(input: {
       queue.bundleLanes += 1;
       try {
         while (!signal.aborted) {
-          if (isMobileThermalShell() || isUnderThermalPressure() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+          if (!canPrefetchInBackground() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
             queue.bundleQueue.length = 0;
             break;
           }
@@ -308,7 +316,7 @@ export function useChannelHistoryWarmup(input: {
       if (page.messages.length === 0) return;
       const contextSupplied = Boolean(page.emptyMemoryContext || page.openBundle);
       if (contextSupplied && !page.hasMore) return;
-      if (isMobileThermalShell() || isUnderThermalPressure() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      if (!canPrefetchInBackground() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
         return;
       }
       const head = Math.max(page.historyHeadSequence ?? 0, newestSequence(page.messages));
@@ -383,7 +391,7 @@ export function useChannelHistoryWarmup(input: {
                   // A partial response may have exhausted its byte budget.
                   // Reconsider omitted rows once through the normal eligibility
                   // checks. An absent or revoked Channel cannot spin the lane.
-                  if (attempt && batchResult.pages.size > 0 && !retries.has(id) && !isMobileThermalShell()) {
+                  if (attempt && batchResult.pages.size > 0 && !retries.has(id) && !isMobilePowerClient()) {
                     attempt.retryOmission = true;
                   }
                 }
