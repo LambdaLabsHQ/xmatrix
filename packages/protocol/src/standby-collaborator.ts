@@ -1,11 +1,9 @@
 /**
  * Standby-pool collaborator contracts shared across CLI daemon, Hub, and Web.
  *
- * When a person opens a new Flow, the Hub pre-selects a concrete online Agent
- * using the same fast-reply ranking as first-message dispatch, proactively
- * warms a matching standby wrapper slot on that Machine Daemon when needed
- * (zero model tokens), and reports the slot's real readiness to the
- * Collaborators rail.
+ * Space entry can prepare the first-ranked online Agent's process without
+ * inference. A new Flow rechecks the ranked candidates and live readiness,
+ * and may warm its selected Agent on demand.
  */
 
 /** Daemon capability: accepts `machine_warm_standby` and reports `machine_standby_status`. */

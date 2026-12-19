@@ -210,7 +210,7 @@ import { OpeningStandbyBar } from "./opening-standby";
 import { useRealtimeChannelValue } from "./realtime-channels";
 import { DraftStandbyCollaboratorBar } from "./draft-standby-collaborator";
 import { summarizeSpaceAgentRegistrations } from "./draft-standby-state";
-import { useSpaceStandbyCollaborator } from "./use-standby-collaborator";
+import { usePrepareSpaceStandby, useSpaceStandbyCollaborator } from "./use-standby-collaborator";
 import type { CreateAction } from "./list-create";
 import {
   DESKTOP_DETAILS_DRAWER_CLASS_NAME,
@@ -2155,6 +2155,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const standbyCatalogRefreshKey = standbyCatalog.kind === "loaded"
     ? `${standbyCatalog.registeredCount}:${standbyCatalog.enabledCount}:${standbyCatalog.onlineEnabledCount}:${standbyCatalog.manualOnlyOnlineCount}`
     : standbyCatalog.kind;
+  usePrepareSpaceStandby({
+    spaceId: currentSpaceId,
+    userId: user?.id,
+    token,
+    enabled: startupBackgroundReady && canCreateChannel && !companion && !isMainDraftChannel
+      && standbyCatalog.kind === "loaded" && standbyCatalog.enabledCount > 0,
+  });
   const standby = useSpaceStandbyCollaborator({
     spaceId: currentSpaceId,
     token,
