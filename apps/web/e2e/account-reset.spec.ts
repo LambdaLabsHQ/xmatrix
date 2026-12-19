@@ -56,11 +56,29 @@ test.describe("selective reset", () => {
     for (const id of ["page-delete", "flow-delete", "machine-delete", "reg-command"]) expect(await fixtureRequests(page, id)).toEqual([]);
   });
 
+  test("repeat setup keeps work and app connections", async ({ page }) => {
+    const dialog = await open(page);
+    await expect(dialog).toContainText("To start at computer setup, also select My computers");
+    for (const name of [/My Agents/, /My computers/]) await dialog.getByRole("checkbox", { name }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+    await dialog.getByRole("textbox").fill("RESET");
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByText("Completed 2 / 2")).toBeVisible();
+    for (const id of ["reg-command", "machine-delete"]) expect(await fixtureRequests(page, id)).toHaveLength(1);
+    for (const id of ["page-delete", "flow-delete", "app-delete"]) expect(await fixtureRequests(page, id)).toEqual([]);
+  });
+
   test("memory deletes children first, flows preserve Welcome and agents use the owner's Space switch", async ({ page }) => {
     const dialog = await open(page);
-    for (const name of [/Memory/, /^Flows/, /My Agents/]) await dialog.getByRole("checkbox", { name }).check();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(4);
+    for (const name of [/Flows and Memory/, /My Agents/]) await dialog.getByRole("checkbox", { name }).check();
     await dialog.getByText("Review").click();
     await expect(dialog.getByRole("textbox")).toBeVisible();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(1);
+    await expect(dialog.getByText("Flows (1)")).toBeVisible();
+    await expect(dialog.getByText("Memory (2)")).toBeVisible();
+    await expect(dialog).not.toContainText("policy");
     await expect(dialog).not.toContainText("Keep welcome");
     await expect(dialog).not.toContainText("claude");
     await dialog.getByRole("textbox").fill("RESET");
@@ -81,11 +99,27 @@ test.describe("selective reset", () => {
     await dialog.getByRole("textbox").fill("RESET");
     await dialog.getByText("Confirm reset").click();
     await expect(dialog.getByRole("alert")).toContainText("Stopped");
-    await expect(dialog).toContainText("Completed 1 / 4");
+    await expect(dialog).toContainText("Completed 2 / 5");
+    await expect(dialog).toContainText("Flows · general");
     await expect(dialog).toContainText("Memory · leaf");
     await expect(dialog).toContainText("Unconfirmed · root");
     expect(await fixtureRequests(page, "refused")).toHaveLength(1);
     expect(await fixtureRequests(page, "app-delete")).toHaveLength(0);
+  });
+
+  test("new Memory after a Flow-only preview blocks the combined reset before the first write", async ({ page }) => {
+    const dialog = await open(page);
+    await fixtureJson(page, "no-memory", /\/spaces\/space-personal\/pages$/u, { pages: [] });
+    await dialog.getByRole("checkbox", { name: /Flows and Memory/ }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByText("Memory (0)")).toBeVisible();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+    await dialog.getByRole("textbox").fill("RESET");
+    await fixtureJson(page, "added-memory", /\/spaces\/space-personal\/pages$/u,
+      { pages: [{ pageId: "new", title: "Draft", parentPageId: null, canEdit: true, headRevision: 1 }] });
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByRole("alert")).toContainText("The list changed");
+    for (const id of ["flow-delete", "page-delete"]) expect(await fixtureRequests(page, id)).toEqual([]);
   });
 
   test("a changed preview stops before any write", async ({ page }) => {
