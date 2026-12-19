@@ -1,4 +1,7 @@
-// A device-local suggestion list. Never read it to decide who is signed in.
+import { readScopedStorage, removeScopedStorage, tryWriteScopedStorage } from "./user-space-local-state";
+
+// Explicitly shared by the signed-out forms in this browser profile. This
+// opt-in list is for prefilling only and has no account or Space authority.
 export const SAVED_LOGIN_EMAILS_KEY = "xmatrix.savedLoginEmails.v1";
 const LIMIT = 3;
 
@@ -8,7 +11,7 @@ function validAddress(value: unknown): value is string {
 
 export function readLoginEmails(): string[] {
   try {
-    const raw = window.localStorage.getItem(SAVED_LOGIN_EMAILS_KEY);
+    const raw = readScopedStorage(SAVED_LOGIN_EMAILS_KEY);
     if (!raw || raw.length > 4096) return [];
     const values: unknown = JSON.parse(raw);
     if (!Array.isArray(values)) return [];
@@ -19,14 +22,9 @@ export function readLoginEmails(): string[] {
 }
 
 function writeLoginEmails(emails: string[]) {
-  try {
-    if (emails.length) window.localStorage.setItem(SAVED_LOGIN_EMAILS_KEY, JSON.stringify(emails));
-    else window.localStorage.removeItem(SAVED_LOGIN_EMAILS_KEY);
-    return true;
-  } catch {
-    // A storage restriction must never interrupt sign-in.
-    return false;
-  }
+  return emails.length
+    ? tryWriteScopedStorage(SAVED_LOGIN_EMAILS_KEY, JSON.stringify(emails))
+    : removeScopedStorage(SAVED_LOGIN_EMAILS_KEY);
 }
 
 export function forgetLoginEmail(email: string) {
