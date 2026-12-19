@@ -708,6 +708,7 @@ test.describe("a Linux browser in Chinese", () => {
 
   test("is told in Chinese that its agent is in", async ({ page }) => {
     const agentsIn = await welcomeWithAgentIn(page);
+    await expect(page.getByTestId("connect-machine").getByText("电脑", { exact: true })).toBeVisible();
     await agentsIn.getByText("试试这些用法").click();
     await expect(agentsIn.getByRole("link", { name: "项目 Wiki 教程" })).toHaveAttribute("href", /\/zh\/docs\/project-wiki$/u);
     await expect(agentsIn).toHaveText(/^@codex 已接入。在这里 @ 它就能派活。/u, { timeout: 20_000 });
