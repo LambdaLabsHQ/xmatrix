@@ -212,26 +212,6 @@ timing reports.
 
 ### Production switch target and evidence
 
-The Hub observes authenticated, schema-checked timings before writing
-Analytics Engine. A completed switch taking at least 1,000 ms emits a
-`ChannelSwitchStall` warning directly to Sentry, even with zero message
-wait and no thrown exception. The threshold flags an individual stall.
-The distribution targets below still apply. All stalls share one issue.
-The latest event exposes only the device class, cache path, coarse size,
-client version and two durations. Absent message timing stays unknown.
-A client report is an observation, never authority for a deployment.
-
-An incident Flow can use Sentry issue creation, regression and alert
-events as wakeups. Compare issue ID, count and last occurrence on a
-bounded project read so repeated deliveries and new occurrences of one
-open issue are distinguishable. Reconcile periodically in case no
-webhook fires. Compare the affected cohort with matched production
-traffic before and after a rollout. Check the number of completions and
-missing stages. Silence alone cannot establish recovery. Capture the
-smallest failing ordering as a test against the previous version, then
-check the corresponding load-plan assumptions and release coverage.
-
-
 The daily `scripts/channel-loading-budget-report.mjs` check evaluates completed
 `channel_switch_timing` reports separately for hits, preloads and misses. The
 target for each is a median of at most 30 ms and P95 of at most 50 ms including

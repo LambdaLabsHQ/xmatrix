@@ -1,7 +1,6 @@
 import {
   addConsoleInstrumentationHandler,
   captureConsoleIntegration,
-  captureEvent,
   captureException,
   createStackParser,
   createTransport,
@@ -18,7 +17,6 @@ import {
   type StackFrame,
 } from "@sentry/core";
 import { nodeStackLineParser, ServerRuntimeClient } from "@sentry/core/server";
-import type { ChannelSwitchTimingReport } from "./startup-timing.js";
 import { isDiagnosticId } from "./diagnostic-events.js";
 import { isCodeIdentifierList, serverErrorReport } from "./error-report-contract.js";
 
@@ -124,7 +122,6 @@ function prepareErrorReport(event: ErrorEvent, hint: EventHint): ErrorEvent {
  */
 export function startErrorReporting({ dsn, release, component, ignore }: ErrorReportingTarget): void {
   if (!dsn || reporting) return;
-  const dedupe = dedupeIntegration();
   const client = new ServerRuntimeClient({
     dsn,
     release,
@@ -138,14 +135,7 @@ export function startErrorReporting({ dsn, release, component, ignore }: ErrorRe
       ? null
       : serverErrorReport(prepareErrorReport(event, hint)),
     integrations: [
-      {
-        ...dedupe,
-        // Adjacent equal measurements are separate occurrences. Keep normal
-        // SDK deduplication for exceptions and duplicate console captures.
-        processEvent(event, hint, client) {
-          return event.logger === "channel-switch" ? event : dedupe.processEvent!(event, hint, client);
-        },
-      },
+      dedupeIntegration(),
       linkedErrorsIntegration(),
       rewriteFramesIntegration({ iteratee: bundleFrame }),
       {
@@ -202,27 +192,6 @@ export function reportError(error: unknown, context?: ErrorReportContext): strin
     ? { tags: { operation: context.operation }, extra: context.ids ?? {},
       ...(context.fingerprint ? { fingerprint: [...context.fingerprint] } : {}) }
     : undefined);
-}
-
-/** A completed switch can stall without throwing. Only parsed timing fields
- * leave this boundary, and every cohort shares one low-cardinality issue. */
-export function reportChannelSwitchStall(report: ChannelSwitchTimingReport): void {
-  if (!reporting || report.visibleMs < 1_000) return;
-  captureEvent({
-    level: "warning",
-    logger: "channel-switch",
-    message: "ChannelSwitchStall",
-    fingerprint: ["channel-switch-stall"],
-    tags: { operation: "channel_switch_timing" },
-    extra: {
-      device: report.device,
-      cache: report.cache,
-      visibleMs: report.visibleMs,
-      messagesMs: report.messagesMs,
-      scale: report.scale,
-      appVersion: report.appVersion,
-    },
-  });
 }
 
 /** Updates the active error-reporting client's release tag at runtime (for content-addressed prebuilt Workers). */

@@ -1,5 +1,5 @@
 import { parseDatabaseFailureExtras } from "@xmatrix/db";
-import { clientDefectAction, isDiagnosticId, parseChannelSwitchTimingReport, redactAppShellLocation } from "@xmatrix/protocol";
+import { clientDefectAction, isDiagnosticId, redactAppShellLocation } from "@xmatrix/protocol";
 import { machineDaemonCredentialFailureMetadata } from "../../connections/machine-daemon/credential-failure";
 import { parseHarnessReleaseWatchEvidence } from "../../harness-release-watch-failure";
 import { parseScheduledMinuteEvidence } from "../../scheduled-minute-failure";
@@ -111,11 +111,9 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
   const release = token(releaseValue && typeof releaseValue === "object"
     ? (releaseValue as { version?: unknown }).version : releaseValue);
   if (release) lines.push(`Release: ${release}`);
-  let channelSwitch = false;
   if (Array.isArray(event.tags)) {
     for (const tag of event.tags.slice(0, 100)) {
       if (!tag || typeof tag !== "object") continue;
-      if (tag.key === "operation" && tag.value === "channel_switch_timing") channelSwitch = true;
       if (tag.key === "component" && ["hub", "web"].includes(tag.value)) lines.push(`Component: ${tag.value}`);
       if (tag.key === "environment" && token(tag.value)) lines.push(`Environment: ${tag.value}`);
       if (tag.key === "operation" && (["launch.dispatch.registration", "postgres.transaction-conflict", "postgres.unavailable", "runtime.database", "runtime.machine-credential", "runtime.machine-registry", "runtime.agent-binding", "runtime.ordered_socket_budget",
@@ -137,12 +135,6 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
   // Sentry serializes SDK `extra` as `context` in its issue-event API.
   const extra = event.context;
   if (extra && typeof extra === "object") {
-    if (channelSwitch) {
-      const { device, cache, visibleMs, messagesMs, scale, appVersion } = extra as Record<string, unknown>;
-      const timing = parseChannelSwitchTimingReport({ device, cache, visibleMs, messagesMs, scale, appVersion });
-      if (timing) lines.push(`Channel switch: visibleMs=${timing.visibleMs} messagesMs=${timing.messagesMs ?? "unknown"}`
-        + ` cache=${timing.cache} device=${timing.device} scale=${timing.scale ?? "unknown"} appVersion=${timing.appVersion ?? "unknown"}`);
-    }
     lines.push(...oauthStateMetadata(extra as Record<string, unknown>));
     lines.push(...agentBindingFailureMetadata(extra as Record<string, unknown>));
     lines.push(...gmailReadFailureMetadata(extra as Record<string, unknown>));

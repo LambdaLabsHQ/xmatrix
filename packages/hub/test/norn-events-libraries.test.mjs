@@ -648,22 +648,3 @@ test("compactNornSeenEvents evicts expired keys and caps retained entries determ
     "github:workflow_run.completed:LambdaLabsHQ/xmatrix:fresh-1",
   ]);
 });
-
-test("Sentry issue regressions and alerts wake typed project streams once per delivery", () => {
-  for (const kind of ["issue.regressed", "alert"]) {
-    const prog = makeProgram(`
-      type notice = {summary: string, url: option<string>}
-      let topic: Events.kind<notice> = Events.kind("sentry", "${kind}")
-      Events.events(topic, ~source="xmatrix-hub")->forEach(~each=Queue, _ => run(@auto, "Review")->wait)
-    `);
-    const init = prog.step();
-    const streams = init.write.waits.filter(eventsStream("sentry", kind, "xmatrix-hub"));
-    assert.equal(streams.length, 1);
-    const event = { id: "delivery-1", streams, what: "test", cloudEvent: {
-      app: "sentry", kind, source: "xmatrix-hub", id: "delivery-1",
-      data: { type: "record", fields: { summary: text("Review") } },
-    } };
-    assert.equal(prog.step(undefined, event).write.requests.length, 1);
-    assert.equal(prog.step(undefined, event).write, null);
-  }
-});
