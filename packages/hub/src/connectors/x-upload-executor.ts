@@ -70,16 +70,22 @@ export class XUploadExecutor {
     });
   }
 
-  private async persist(job: Job, alarmAt: number | null): Promise<void> {
-    await this.storage.transaction(async tx => {
-      await tx.put(JOB_KEY, job);
+  // Provider and outcome reads yield to other deliveries. A stale alarm may
+  // neither reissue a write nor rewind a committed marker in its catch path.
+  private async persist(expected: Job, next: Job, alarmAt: number | null): Promise<boolean> {
+    return this.storage.transaction(async tx => {
+      const current = await tx.get<Job>(JOB_KEY);
+      if (!current || !sameReference(expected, current) || current.phase !== expected.phase ||
+          current.attempts !== expected.attempts) return false;
+      await tx.put(JOB_KEY, next);
       if (alarmAt === null) await tx.deleteAlarm();
       else await tx.setAlarm(alarmAt);
+      return true;
     });
   }
 
   private async finish(job: Job): Promise<void> {
-    await this.persist({ ...job, phase: "done" }, null);
+    await this.persist(job, { ...job, phase: "done" }, null);
   }
 
   async alarm(): Promise<void> {
@@ -97,8 +103,9 @@ export class XUploadExecutor {
         if (!executing) { await this.finish(job); return; }
         let result: XUploadResult;
         if (job.phase === "queued") {
-          job = { ...job, phase: "started" };
-          await this.persist(job, this.now() + RECOVERY_MS);
+          const started: Job = { ...job, phase: "started" };
+          if (!await this.persist(job, started, this.now() + RECOVERY_MS)) return;
+          job = started;
           try { result = await this.operations.execute(executing); }
           catch { result = { status: "failed", receipt: UNCERTAIN_RECEIPT }; }
         } else {
@@ -117,10 +124,11 @@ export class XUploadExecutor {
       }
       await this.finish(job);
     } catch {
+      const previous = job;
       job = { ...job, attempts: job.attempts + 1 };
       const exhausted = job.attempts >= MAX_ATTEMPTS;
       const delay = Math.min(60_000, 2_000 * 2 ** (job.attempts - 1));
-      await this.persist(job, exhausted ? null : this.now() + delay);
+      if (!await this.persist(previous, job, exhausted ? null : this.now() + delay)) return;
       if (exhausted) console.warn("X upload delivery retry budget exhausted", {
         requestId: job.requestId, spaceId: job.spaceId, channelId: job.channelId,
       });

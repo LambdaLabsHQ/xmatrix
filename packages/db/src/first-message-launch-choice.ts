@@ -1,5 +1,5 @@
 import { storedIso as iso } from "./stored-values.js";
-import { asOpaqueErrorCode, FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, FIRST_MESSAGE_LAUNCH_SEEN_MS, FIRST_MESSAGE_LAUNCH_WINDOW_MS, digestCanonicalCloneCborV1, type SerializedFirstMessageLaunchChoice } from "@xmatrix/protocol";
+import { asOpaqueErrorCode, FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, FIRST_MESSAGE_LAUNCH_SEEN_MS, FIRST_MESSAGE_LAUNCH_WINDOW_MS, digestCanonicalCloneCborV1, type OfflineMachine, type SerializedFirstMessageLaunchChoice } from "@xmatrix/protocol";
 import type { FirstMessageLaunchChoiceRow } from "./first-message-launch-choice-row.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
@@ -66,7 +66,7 @@ export class PostgresFirstMessageLaunchChoiceRepository {
           deadline_at=CASE WHEN choice IS NULL
             THEN LEAST(deadline_at,clock_timestamp()+make_interval(secs => $5::double precision/1000)) ELSE deadline_at END,
           updated_at=GREATEST(clock_timestamp(),created_at)
-        WHERE channel_id=$1 AND message_id=$2 AND recommendation IS NULL RETURNING deadline_at`,
+        WHERE channel_id=$1 AND message_id=$2 AND recommendation IS NULL AND preview_until IS NULL RETURNING deadline_at`,
       values: [input.channelId, input.messageId, input.harness ? "start" : "none", input.harness ? harness(input.harness) : null,
         FIRST_MESSAGE_LAUNCH_WINDOW_MS + FIRST_MESSAGE_LAUNCH_SEEN_MS], maxRows: 1 }))[0]
         ?? (await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_recommend_read_v1", text: `SELECT deadline_at
@@ -90,7 +90,7 @@ export class PostgresFirstMessageLaunchChoiceRepository {
         SET deadline_at=GREATEST(deadline_at,LEAST(clock_timestamp()+make_interval(secs => $3::double precision/1000),
             $4::timestamptz+make_interval(secs => $5::double precision/1000))),
           updated_at=GREATEST(clock_timestamp(),created_at)
-        WHERE channel_id=$1 AND message_id=$2 AND choice IS NULL RETURNING deadline_at`,
+        WHERE channel_id=$1 AND message_id=$2 AND choice IS NULL AND preview_until IS NULL RETURNING deadline_at`,
       values: [input.channelId, input.messageId, FIRST_MESSAGE_LAUNCH_WINDOW_MS, source.sent_at, FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS],
       maxRows: 1 }))[0] ?? (await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_show_read_v1", text: `SELECT deadline_at
         FROM data.first_message_launch_choices WHERE channel_id=$1 AND message_id=$2`,
@@ -121,14 +121,14 @@ export class PostgresFirstMessageLaunchChoiceRepository {
       const rows = await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_claim_v2", text: `UPDATE data.first_message_launch_choices
         SET choice=$3,chosen_harness=$4,chosen_by=$5,chosen_at=GREATEST(clock_timestamp(),created_at),
           updated_at=GREATEST(clock_timestamp(),created_at)
-        WHERE channel_id=$1 AND message_id=$2 AND choice IS NULL AND author_user_id=$6
+        WHERE channel_id=$1 AND message_id=$2 AND choice IS NULL AND author_user_id=$6 AND preview_until IS NULL AND failure_code IS NULL
           AND (($5='author' AND clock_timestamp()<deadline_at)
             OR ($5='jev' AND deadline_at<=clock_timestamp()))
         RETURNING message_id`,
       values: [input.channelId, input.messageId, chosen ? "start" : "none", chosen, input.by, input.actorUserId], maxRows: 1 });
       if (rows[0]) return { claimed: true };
       const current = (await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_claim_read_v2", text: `SELECT
-        author_user_id,choice,chosen_harness,chosen_by,deadline_at<=clock_timestamp() AS closed FROM data.first_message_launch_choices
+        author_user_id,choice,chosen_harness,chosen_by,(preview_until IS NOT NULL OR failure_code IS NOT NULL OR deadline_at<=clock_timestamp()) AS closed FROM data.first_message_launch_choices
         WHERE channel_id=$1 AND message_id=$2`, values: [input.channelId, input.messageId], maxRows: 1 }))[0];
       if (!current) throw new RegistrationAccessError("launch_choice_unavailable", 409);
       if (current.choice === null && !current.closed) throw new RegistrationAccessError("launch_choice_window_open", 409);
@@ -185,10 +185,11 @@ export class PostgresFirstMessageLaunchChoiceRepository {
     messageId: string;
     actorUserId: string;
     body: string;
-    harness: string;
     inputVersion?: number;
-  }): Promise<{ claimed: boolean }> {
-    const chosen = harness(input.harness);
+  } & ({ harness: string; declaration?: string } | { offline: readonly OfflineMachine[] })): Promise<{
+    claimed: boolean; deferred?: boolean;
+  }> {
+    const chosen = "harness" in input ? harness(input.harness) : undefined;
     const evaluatedHash = await digestCanonicalCloneCborV1(input.body);
     return this.transaction(input.requestId, "first-message-launch.auto-claim", async tx => {
       await requireChannelCapability(tx, { spaceId: this.placement.spaceId, channelId: input.channelId,
@@ -236,25 +237,55 @@ export class PostgresFirstMessageLaunchChoiceRepository {
         maxRows: 1,
       });
       if (priorStart[0]) return { claimed: false };
+      // The source is locked. Supersede only an older unaccepted preview.
+      if (expected > 1) await tx.query({ name: "channel_auto_summon_supersede_preview_v1",
+        text: `DELETE FROM data.first_message_launch_choices
+          WHERE channel_id=$1 AND message_id=$2 AND space_id=$3 AND author_user_id=$4
+            AND choice IS NULL AND preview_until IS NOT NULL AND failure_code IS NULL
+            AND source_input_version < $5`,
+        values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, expected], maxRows: 0 });
+      if (!chosen) {
+        if (source.author_kind !== "user" || !("offline" in input)) return { claimed: false };
+        // Keep a preview, never a grant. Duplicate notifications do not move
+        // the original cutoff. A later choice, decline or stop wins.
+        const [pending] = await tx.query<{ expired: boolean }>({ name: "channel_auto_summon_defer_v1",
+          text: `INSERT INTO data.first_message_launch_choices AS pending
+            (channel_id,message_id,space_id,author_user_id,source_input_version,source_body_hash,
+             deadline_at,preview_until,created_at,updated_at,preview_machines)
+            VALUES ($1,$2,$3,$4,$5,$6,now()+interval '3 seconds',now()+interval '30 seconds',now(),now(),$7::jsonb)
+            ON CONFLICT (channel_id,message_id) DO UPDATE SET preview_machines=EXCLUDED.preview_machines,
+              updated_at=GREATEST(clock_timestamp(),pending.created_at)
+            WHERE pending.preview_until IS NOT NULL AND pending.choice IS NULL AND pending.failure_code IS NULL
+              AND pending.author_user_id=EXCLUDED.author_user_id AND pending.space_id=EXCLUDED.space_id
+              AND pending.source_input_version=EXCLUDED.source_input_version
+              AND pending.source_body_hash=EXCLUDED.source_body_hash
+            RETURNING preview_until<=clock_timestamp() AS expired`,
+          values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, source.input_version, evaluatedHash, JSON.stringify(input.offline)],
+          maxRows: 1 });
+        return pending && !pending.expired ? { claimed: false, deferred: true } : { claimed: false };
+      }
       await requireRoutableHarness(tx, this.placement.spaceId, chosen);
       const inserted = await tx.query<FirstMessageLaunchChoiceRow>({
         name: "channel_auto_summon_claim_v2",
         text: `WITH ts AS (SELECT clock_timestamp() AS now_ts)
           INSERT INTO data.first_message_launch_choices
           (channel_id,message_id,space_id,author_user_id,deadline_at,recommendation,recommended_harness,
-            choice,chosen_harness,chosen_by,chosen_at,created_at,updated_at,source_input_version,source_body_hash)
-          SELECT $1,$2,$3,$4,ts.now_ts,'start',$5,'start',$5,'jev',ts.now_ts,ts.now_ts,ts.now_ts,$6,$7 FROM ts
+            choice,chosen_harness,chosen_by,chosen_at,created_at,updated_at,source_input_version,source_body_hash,routed_declaration)
+          SELECT $1,$2,$3,$4,ts.now_ts,'start',$5,'start',$5,'jev',ts.now_ts,ts.now_ts,ts.now_ts,$6,$7,$8 FROM ts
           ON CONFLICT (channel_id,message_id) DO UPDATE
             SET recommendation='start',recommended_harness=$5,choice='start',chosen_harness=$5,
                 chosen_by='jev',chosen_at=GREATEST(clock_timestamp(),data.first_message_launch_choices.created_at),
-                deadline_at=clock_timestamp(),source_input_version=EXCLUDED.source_input_version,source_body_hash=EXCLUDED.source_body_hash,
+                deadline_at=clock_timestamp(),routed_declaration=EXCLUDED.routed_declaration,preview_until=NULL,preview_machines=NULL,
+                source_input_version=EXCLUDED.source_input_version,source_body_hash=EXCLUDED.source_body_hash,
                 updated_at=GREATEST(clock_timestamp(),data.first_message_launch_choices.created_at)
             WHERE data.first_message_launch_choices.choice IS NULL AND data.first_message_launch_choices.failure_code IS NULL
+              AND (data.first_message_launch_choices.preview_until IS NULL OR data.first_message_launch_choices.preview_until>clock_timestamp())
               AND data.first_message_launch_choices.author_user_id=EXCLUDED.author_user_id
               AND data.first_message_launch_choices.source_input_version=EXCLUDED.source_input_version
               AND data.first_message_launch_choices.source_body_hash=EXCLUDED.source_body_hash
           RETURNING message_id`,
-        values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, chosen, source.input_version, evaluatedHash],
+        values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, chosen, source.input_version, evaluatedHash,
+          "declaration" in input ? input.declaration ?? null : null],
         maxRows: 1,
       });
       return { claimed: Boolean(inserted[0]) };
@@ -276,21 +307,58 @@ const FIRST_MESSAGE_SUMMON_GIVE_UP_SECONDS = 15 * 60;
  */
 export const FIRST_MESSAGE_SUMMON_PENDING_SQL = `choice.summoned_at IS NULL AND ${messageChoiceSourceCurrentSql("choice")}
   AND choice.choice IS DISTINCT FROM 'none'
-  AND COALESCE(choice.chosen_at,choice.created_at)>clock_timestamp()-make_interval(secs => ${FIRST_MESSAGE_SUMMON_GIVE_UP_SECONDS})`;
-export const FIRST_MESSAGE_SUMMON_DUE_AT_SQL = `COALESCE(choice.chosen_at,choice.deadline_at)
-  +make_interval(secs => ${FIRST_MESSAGE_SUMMON_GRACE_SECONDS})`;
+  AND (choice.preview_until IS NULL OR choice.choice IS NOT NULL OR (
+    NOT EXISTS (SELECT 1 FROM data.instances live WHERE live.channel_id=choice.channel_id)
+    AND NOT EXISTS (SELECT 1 FROM data.first_message_launch_choices active
+      WHERE active.channel_id=choice.channel_id AND active.choice='start' AND ${messageChoiceSourceCurrentSql("active")})))
+  AND (choice.preview_until IS NOT NULL OR
+    COALESCE(choice.chosen_at,choice.created_at)>clock_timestamp()-make_interval(secs => ${FIRST_MESSAGE_SUMMON_GIVE_UP_SECONDS}))`;
+export const FIRST_MESSAGE_SUMMON_DUE_AT_SQL = `CASE WHEN choice.choice IS NULL AND choice.preview_until IS NOT NULL
+  THEN choice.deadline_at ELSE COALESCE(choice.chosen_at,choice.deadline_at)
+  +make_interval(secs => ${FIRST_MESSAGE_SUMMON_GRACE_SECONDS}) END`;
 
 /** A first message the coordinator finishes; `harness` absent is still undecided. */
-export interface PendingFirstMessageSummon { messageId: string; authorUserId: string; harness?: string }
+export interface PendingFirstMessageSummon { messageId: string; authorUserId: string; harness?: string;
+  declaration?: string; preview?: { inputVersion: number; sequence: number; expired: boolean; offline: OfflineMachine[] } }
 
 /** The Channel's first messages whose summon is due now. */
 export async function readDueFirstMessageSummons(tx: DatabaseTransaction, channelId: string): Promise<PendingFirstMessageSummon[]> {
   const rows = await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_summon_due_v1", text: `SELECT
-    choice.message_id,choice.author_user_id,choice.chosen_harness FROM data.first_message_launch_choices choice
+    choice.message_id,choice.author_user_id,choice.chosen_harness,choice.routed_declaration,
+    choice.source_input_version,choice.preview_machines,choice.preview_until<=clock_timestamp() AS expired,
+    CASE WHEN choice.preview_until IS NOT NULL AND choice.choice IS NULL THEN
+      (SELECT timeline_sequence FROM data.messages src WHERE src.space_id=choice.space_id
+        AND src.channel_id=choice.channel_id AND src.message_id=choice.message_id) END AS preview_sequence
+    FROM data.first_message_launch_choices choice
     WHERE choice.channel_id=$1 AND ${FIRST_MESSAGE_SUMMON_PENDING_SQL} AND ${FIRST_MESSAGE_SUMMON_DUE_AT_SQL}<=clock_timestamp()
     ORDER BY choice.created_at LIMIT 10`, values: [channelId], maxRows: 10 });
   return rows.map(row => ({ messageId: String(row.message_id), authorUserId: String(row.author_user_id),
-    ...(row.chosen_harness ? { harness: String(row.chosen_harness) } : {}) }));
+    ...(row.chosen_harness ? { harness: String(row.chosen_harness) } : {}),
+    ...(row.routed_declaration ? { declaration: String(row.routed_declaration) } : {}),
+    ...(row.preview_sequence ? { preview: { sequence: Number(row.preview_sequence),
+      inputVersion: Number(row.source_input_version), expired: row.expired === true, offline: row.preview_machines as OfflineMachine[] } } : {}) }));
+}
+
+/** Reserve before I/O. A failed lookup or lost acknowledgement leaves
+ * a future wake-up, never a busy alarm loop. */
+export async function reserveOfflinePreview(tx: DatabaseTransaction, channelId: string,
+  messageId: string, inputVersion: number, expired: boolean): Promise<boolean> {
+  const rows = await tx.query({ name: "first_message_preview_reserve_v1", text: `UPDATE data.first_message_launch_choices choice
+    SET deadline_at=CASE WHEN $4 THEN clock_timestamp()+interval '30 seconds'
+      ELSE LEAST(preview_until,clock_timestamp()+interval '6 seconds') END
+    WHERE choice.channel_id=$1 AND choice.message_id=$2 AND choice.source_input_version=$3
+      AND (choice.preview_until<=clock_timestamp())=$4 AND choice.deadline_at<=clock_timestamp()
+      AND choice.choice IS NULL AND ${FIRST_MESSAGE_SUMMON_PENDING_SQL} RETURNING choice.message_id`,
+    values: [channelId, messageId, inputVersion, expired], maxRows: 1 });
+  return rows.length === 1;
+}
+
+export async function expireOfflinePreview(tx: DatabaseTransaction, channelId: string, messageId: string, inputVersion: number) {
+  await tx.query({ name: "first_message_preview_expire_v1", text: `UPDATE data.first_message_launch_choices
+    SET failure_code='registration_daemon_offline',updated_at=GREATEST(clock_timestamp(),created_at),preview_machines=NULL
+    WHERE channel_id=$1 AND message_id=$2 AND source_input_version=$3 AND preview_until<=clock_timestamp()
+      AND choice IS NULL AND failure_code IS NULL`,
+    values: [channelId, messageId, inputVersion], maxRows: 0 });
 }
 
 /** xMatrix's summon of a decided first message finished dispatching. */
@@ -329,7 +397,7 @@ async function insertChoice(tx: DatabaseTransaction, spaceId: string, channelId:
     FROM data.messages m WHERE m.space_id=$3 AND m.channel_id=$1 AND m.message_id=$2
     ON CONFLICT (channel_id,message_id) DO NOTHING`,
   values: [channelId, messageId, spaceId, authorUserId, sentAt, holdLimitMs], maxRows: 0 });
-  const row = (await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_open_read_v2", text: `SELECT deadline_at,choice,chosen_by,author_user_id,clock_timestamp()<deadline_at AS open
+  const row = (await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_open_read_v2", text: `SELECT deadline_at,choice,chosen_by,author_user_id,preview_until IS NULL AND failure_code IS NULL AND clock_timestamp()<deadline_at AS open
     FROM data.first_message_launch_choices WHERE channel_id=$1 AND message_id=$2 FOR UPDATE`,
   values: [channelId, messageId], maxRows: 1 }))[0]!;
   if (row.author_user_id !== authorUserId) throw new RegistrationAccessError("launch_choice_forbidden", 403);
@@ -364,7 +432,7 @@ export function serializeFirstMessageLaunchChoice(row: Record<string, unknown>):
 
 export function firstMessageLaunchChoicesSelectSql(channelParam: string, messageIdsParam: string): string {
   return `SELECT choice.*,
-    choice.choice IS NULL AND clock_timestamp()<choice.deadline_at AS open
+    choice.choice IS NULL AND choice.failure_code IS NULL AND choice.preview_until IS NULL AND clock_timestamp()<choice.deadline_at AS open
     FROM data.first_message_launch_choices choice
     WHERE choice.channel_id=${channelParam} AND choice.message_id=ANY(${messageIdsParam}::text[])
     ORDER BY choice.message_id LIMIT 100`;

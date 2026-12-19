@@ -263,7 +263,7 @@ export async function summonFirstMessageHarness(input: { env: ProductMessagePost
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
 }
 
-async function publishLaunchRejectionNotices(
+export async function publishLaunchRejectionNotices(
   input: Pick<ProductMessagePostCommitInput, "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
   rejected: readonly MessageLaunchRejection[] | undefined,
   agentlessGuide: typeof guideAgentlessMessage = guideAgentlessMessage,

@@ -13,6 +13,7 @@ import {
 import { base64UrlDecodeBytes, base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
 import { agentInstanceAttachment, AttachedSocket } from "./support/runtime-transport.mjs";
 import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
+import { registeredRunRows } from "../../db/test/registered-run.fixture.mjs";
 import { activePlacementRow, sessionAuthorityDatabase } from "./support/postgres-database.mjs";
 
 const SENT_AT = "2026-12-02T17:00:00.000Z";
@@ -79,6 +80,10 @@ async function makeStoredBlock({
   };
 }
 
+function liveAgent(id) {
+  return { kind: "agent", id, writeProof: { instanceId: id, runId: "run-1", executionKey: "current" } };
+}
+
 function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } = {}) {
   let currentRow = { ...row };
   const blockRevisionQueries = [];
@@ -98,6 +103,12 @@ function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } =
     placement_plan_class: placement.plan_class,
   };
   const db = sessionAuthorityDatabase((spec) => {
+    const registered = registeredRunRows(spec, { spaceId: "sp-1", channelId: "ch-1" });
+    if (registered) return registered;
+    if (spec.name === "agent_channel_registered_run_access_v2") return [{
+      owner_user_id: "owner-1", channel_id: "ch-1", instance_channel_id: "ch-1", status: "running",
+      metadata_json: { executionKey: "current" },
+    }];
     if (spec.name === "space_placement_resolve_v1") return [placement];
     if (spec.name?.startsWith("channel_space_directory_resolve_")) return [directoryRow];
     if (spec.name === "channel_capability_read_v1" || spec.name === "channel_capability_check_v1" ||
@@ -247,7 +258,7 @@ test("Human member collaboratively edits an Agent prose block, preserves origina
       messageId: row.message_id,
       expectedEntityVersion: 2,
       body: "Agent refined it again",
-      principal: { kind: "agent", id: "agent:owner-1:claude" },
+      principal: liveAgent("agent:owner-1:claude"),
     },
     { database: db, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
   );
@@ -307,7 +318,7 @@ test("Collaborative edit and removal fail closed on system, app, activity, card,
           channelId: "ch-1",
           messageId: removeRow.message_id,
           expectedEntityVersion: 1,
-          principal: { kind: "agent", id: "agent:owner-1:antigravity" },
+          principal: liveAgent("agent:owner-1:antigravity"),
         },
         { database: removeDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
       ),
@@ -382,7 +393,7 @@ test("Channel-authorized Agent collaboratively edits and removes Human and peer-
       expectedEntityVersion: 1,
       body: "Crystallized design summary",
       actorSnapshot: agentSnapshot,
-      principal: { kind: "agent", id: "agent:owner-1:antigravity" },
+      principal: liveAgent("agent:owner-1:antigravity"),
     },
     { ...scope, database: humanDb },
   );
@@ -411,7 +422,7 @@ test("Channel-authorized Agent collaboratively edits and removes Human and peer-
       channelId: "ch-1",
       messageId: peerAgentRow.message_id,
       expectedEntityVersion: 1,
-      principal: { kind: "agent", id: "agent:owner-1:antigravity" },
+      principal: liveAgent("agent:owner-1:antigravity"),
     },
     { ...scope, database: peerDb },
   );
@@ -436,7 +447,7 @@ test("Channel-authorized Agent collaboratively edits and removes Human and peer-
       channelId: "ch-1",
       messageId: recallRow.message_id,
       expectedEntityVersion: 1,
-      principal: { kind: "agent", id: "agent:owner-1:antigravity" },
+      principal: liveAgent("agent:owner-1:antigravity"),
     },
     { ...scope, database: recallDb },
   );

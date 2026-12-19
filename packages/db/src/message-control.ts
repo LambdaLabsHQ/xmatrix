@@ -116,7 +116,10 @@ const MAX_SEARCH_CANDIDATE_PAGE = 1_000;
 const MAX_OUTLINE_CANDIDATE_SCAN = 2_000;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 
-export type MessagePrincipal = { kind: "user" | "agent"; id: string };
+export type MessagePrincipal = { kind: "user" | "agent"; id: string;
+  /** Server-internal proof for a collaborative write. Never part of a sender snapshot. */
+  writeProof?: import("./agent-channel-access.js").AgentChannelRunProof;
+};
 
 export type PostgresMessageSenderIdentity =
   | { kind: "user"; id: string; email: string | null; displayName: string | null;
@@ -470,7 +473,8 @@ function messageScope(input: {
   }
   return {
     ...channelRequest(input),
-    principal: { kind: input.principal.kind, id: bounded(input.principal.id, "principal.id") },
+    principal: { kind: input.principal.kind, id: bounded(input.principal.id, "principal.id"),
+      ...(input.principal.kind === "agent" && input.principal.writeProof ? { writeProof: input.principal.writeProof } : {}) },
   };
 }
 
@@ -808,6 +812,14 @@ async function mutableMessage(
   access: MessageMutationAccess,
   includeDeleted = false,
 ): Promise<MutableMessageRow> {
+  // Admission at the HTTP boundary precedes content preparation and may be
+  // stale by the time a writer acquires its locks. Fence the exact execution
+  // before locking any target block, including every multi-block write.
+  if (lock && input.principal.kind === "agent") {
+    if (!input.principal.writeProof) throw new MessageAuthorityError("agent_run_proof_required", 403, "Agent write needs a current Run");
+    await requireAgentChannelAccess(transaction, { spaceId: input.spaceId, channelId: input.channelId,
+      agentId: input.principal.id, runProof: input.principal.writeProof, capability: "message_active_command" });
+  }
   const channel = await messageChannelCapability(transaction, input,
     lock ? "message_active_command" : "message_active_command_preflight");
   const rows = await transaction.query<MutableMessageRow>({

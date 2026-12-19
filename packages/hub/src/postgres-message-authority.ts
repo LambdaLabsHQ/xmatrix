@@ -195,7 +195,11 @@ export const XMATRIX_MESSAGE_SENDER_SNAPSHOT = {
 function principal(value: unknown): MessagePrincipal {
   const input = record(value, "principal");
   const kind = postgresPrincipalKind(input.kind, () => new MessageAuthorityError("invalid_principal", 400, "principal is invalid"));
-  return { kind, id: bounded(input.id, "principal.id") };
+  const proof = kind === "agent" && input.writeProof ? record(input.writeProof, "writeProof") : undefined;
+  return { kind, id: bounded(input.id, "principal.id"), ...(proof ? { writeProof: {
+    runId: bounded(proof.runId, "runId"), instanceId: bounded(proof.instanceId, "instanceId"),
+    executionKey: bounded(proof.executionKey, "executionKey"),
+  } } : {}) };
 }
 
 /** An imported author as they appeared where they wrote it; no xMatrix account stands behind them. */

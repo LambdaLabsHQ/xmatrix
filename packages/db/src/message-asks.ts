@@ -118,7 +118,7 @@ export class PostgresMessageAskRepository {
         ON CONFLICT (channel_id,message_id) DO NOTHING`,
       values: [this.placement.spaceId, input.channelId, input.messageId, input.actorUserId], maxRows: 0 });
       await tx.query({ name: "message_ask_choice_claim_v1", text: `UPDATE data.first_message_launch_choices
-        SET choice='start',chosen_harness=$5,chosen_by='author',chosen_at=clock_timestamp(),failure_code=NULL,
+        SET choice='start',chosen_harness=$5,chosen_by='author',chosen_at=clock_timestamp(),failure_code=NULL,preview_until=NULL,preview_machines=NULL,
           updated_at=clock_timestamp(),source_input_version=$6,source_body_hash=$7
         WHERE space_id=$1 AND channel_id=$2 AND message_id=$3 AND author_user_id=$4 AND choice IS NULL
           AND (failure_code IS NOT NULL OR recommendation IS NULL)`,

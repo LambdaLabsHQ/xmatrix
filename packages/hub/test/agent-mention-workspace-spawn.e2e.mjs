@@ -237,6 +237,20 @@ test("tagged Auto workspace launch completes daemon spawn, mock Agent registrati
       agent = await connectSpawnedMockAgent(worker, daemon, command, channelId);
       const delivered = await agent.reply("The agent is running on the requested machine.");
       assert.equal(delivered.from.identityId, `agent:${command.identityId}`, "an Instance speaks under its agent: identity");
+      const edit = (headers, body, expectedEntityVersion) => worker.fetch(
+        `/api/channels/${channelId}/messages/${encodeURIComponent(delivered.messageId)}`, {
+          method: "PATCH", headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ body, expectedEntityVersion }),
+        });
+      const revised = "The requested machine is ready.";
+      await json(await edit(agentAuth, revised, 1));
+      await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channelId,
+        m => m.messageId === delivered.messageId && m.body === revised, "Agent's committed revision");
+      const collaborative = "Daniel is reviewing this workspace.";
+      await json(await edit(auth, collaborative, 2));
+      assert.equal((await edit(agentAuth, "Stale overwrite", 2)).status, 409);
+      await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channelId,
+        m => m.messageId === delivered.messageId && m.body === collaborative, "the concurrent edit survived");
       const revoked = await evidenceDatabase.query(`DELETE FROM data.space_members
         WHERE user_id=$1 AND space_id=(SELECT space_id FROM data.channels WHERE channel_id=$2) RETURNING *`, [userId, channelId]);
       assert.equal(revoked.rows.length, 1);
@@ -251,6 +265,7 @@ test("tagged Auto workspace launch completes daemon spawn, mock Agent registrati
           assert.ok(response.status === 404 || (response.status === 403 && payload.code === "agent_run_forbidden"),
             `${label}: ${response.status} ${JSON.stringify(payload)}`);
         };
+        assert.ok([403, 404].includes((await edit(agentAuth, "After revocation", 3)).status));
         await assertAgentRefused(await worker.fetch(evidenceUrl, { headers: agentAuth }), "Agent evidence read");
         await assertAgentRefused(await worker.fetch(`/api/channels/${target.id}/join`, {
           method: "POST", headers: { ...agentAuth, "content-type": "application/json" }, body: "{}",
