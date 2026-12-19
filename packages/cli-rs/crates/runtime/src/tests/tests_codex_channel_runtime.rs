@@ -162,6 +162,14 @@ fn inline_comment_turns_keep_default_reply_anchor_inside_comment_thread() {
         "{fallback_prompt}"
     );
     assert!(
+        fallback_prompt.contains("ONLY after writing the outcome into the main body"),
+        "{fallback_prompt}"
+    );
+    assert!(
+        fallback_prompt.contains("never resolve just for replying"),
+        "{fallback_prompt}"
+    );
+    assert!(
         !fallback_prompt.contains("Do NOT blindly reply"),
         "{fallback_prompt}"
     );
