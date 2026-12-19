@@ -93,6 +93,71 @@ function snapshotChannelForBroadcast(channel: ChannelSnapshot): ChannelSnapshot 
   return copy;
 }
 
+export function hydrateSyncStartupTailIfAdmitted(input: {
+  readonly mobileListFixture: unknown;
+  readonly userId: string | null | undefined;
+  readonly queryClient: QueryClient;
+  readonly historyBook: HistoryBook;
+  readonly view: string;
+  readonly openingChannelId: string | null | undefined;
+  readonly resolveOpeningChannelId: (catalog: ChannelSnapshot[]) => string | null;
+}): { readonly selectedChannelId: string | null; readonly hydratedEntry: ProductTailCacheEntry | null } {
+  if (Boolean(input.mobileListFixture) || typeof window === "undefined" || input.view !== "messages") {
+    return { selectedChannelId: null, hydratedEntry: null };
+  }
+  const syncUserId = input.userId ?? ProductTailCacheStore.lastCatalogUserId();
+  if (!syncUserId) return { selectedChannelId: null, hydratedEntry: null };
+  const targetSpaceId = readWorkingSpaceCache(syncUserId);
+  const rawCatalog = ProductTailCacheStore.readSyncStartupCatalog(syncUserId, targetSpaceId);
+  if (rawCatalog.length === 0) return { selectedChannelId: null, hydratedEntry: null };
+  const sortedCatalog = sortChannels(rawCatalog);
+  const bootTargetId =
+    (input.openingChannelId && sortedCatalog.some((row) => row.id === input.openingChannelId)
+      ? input.openingChannelId
+      : null)
+    ?? input.resolveOpeningChannelId(sortedCatalog)
+    ?? null;
+  if (!bootTargetId) return { selectedChannelId: null, hydratedEntry: null };
+  const cachedRow = sortedCatalog.find((row) => row.id === bootTargetId);
+  if (!cachedRow) return { selectedChannelId: null, hydratedEntry: null };
+  if (input.historyBook.has(bootTargetId)) {
+    return { selectedChannelId: bootTargetId, hydratedEntry: null };
+  }
+  const syncEntry = ProductTailCacheStore.readSyncStartupTail(syncUserId, bootTargetId);
+  if (!syncEntry) return { selectedChannelId: bootTargetId, hydratedEntry: null };
+  const provisional = decideProvisionalTailCacheAdmission(syncEntry, bootTargetId, syncUserId);
+  if (provisional.decision === "purge") {
+    ProductTailCacheStore.deleteSyncStartupTail(syncUserId, bootTargetId);
+    return { selectedChannelId: bootTargetId, hydratedEntry: null };
+  }
+  if (provisional.entry.openBundle) {
+    const admittedBundle = buildAdmittedOpenBundleFromDisk({
+      userId: syncUserId,
+      entryUserId: provisional.entry.userId,
+      channelId: provisional.entry.channelId,
+      entryChannelId: provisional.entry.channelId,
+      spaceId: cachedRow.spaceId,
+      entryRevision: provisional.entry.appliedContentRevision,
+      catalogRevision: provisional.entry.appliedContentRevision,
+      entryTailSeq: provisional.entry.tailSequence,
+      catalogHeadSeq: provisional.entry.tailSequence,
+      persisted: provisional.entry.openBundle,
+    });
+    if (admittedBundle) {
+      applyChannelOpenBundleToCaches(
+        input.queryClient,
+        syncUserId,
+        admittedBundle,
+        provisional.entry.appliedContentRevision,
+      );
+    }
+  }
+  if (input.historyBook.hydrateProvisional(provisional)) {
+    return { selectedChannelId: bootTargetId, hydratedEntry: syncEntry };
+  }
+  return { selectedChannelId: bootTargetId, hydratedEntry: null };
+}
+
 export function useWorkspaceShellTailCache(deps: {
   user: { id: string } | null;
   token: string | undefined;
@@ -104,6 +169,7 @@ export function useWorkspaceShellTailCache(deps: {
   selectedChannelId?: string | null;
   openingChannelId?: string | null;
   resolveOpeningChannelId?: (catalog: ChannelSnapshot[]) => string | null;
+  initialHydratedEntry?: ProductTailCacheEntry | null;
   hasAuthoritativeCatalog: boolean;
   setChannels: (updater: ChannelSnapshot[] | ((current: ChannelSnapshot[]) => ChannelSnapshot[])) => void;
   outgoingMessagesRef: React.MutableRefObject<OutgoingMessage[]>;
@@ -202,6 +268,62 @@ export function useWorkspaceShellTailCache(deps: {
   });
   const cachedCatalogChannelsRef = useRef(cachedCatalogChannels);
   cachedCatalogChannelsRef.current = cachedCatalogChannels;
+
+  // Synchronous Render-1 provisional hydration from the bounded warm-startup tail
+  // mirror so warm reloads mount `<MessageTimeline>` with verified messages on the
+  // very first pass instead of waiting 150-300 ms for IndexedDB `open()`.
+  const seededInitialRef = useRef(false);
+  if (!seededInitialRef.current && deps.initialHydratedEntry) {
+    seededInitialRef.current = true;
+    productTailCacheCandidatesRef.current.set(deps.initialHydratedEntry.channelId, deps.initialHydratedEntry);
+  }
+  const syncBootTailRef = useRef<string | null>(null);
+  if (!mobileListFixture && typeof window !== "undefined") {
+    const syncUserId = user?.id ?? ProductTailCacheStore.lastCatalogUserId();
+    const bootTargetId =
+      selectedChannelId
+      ?? openingChannelId
+      ?? deps.resolveOpeningChannelId?.(cachedCatalogChannels)
+      ?? null;
+    const bootKey = syncUserId && bootTargetId ? `${syncUserId}:${bootTargetId}` : null;
+    if (bootKey && syncBootTailRef.current !== bootKey && !historyBook.has(bootTargetId!)) {
+      syncBootTailRef.current = bootKey;
+      const cachedRow = cachedCatalogChannels.find((row) => row.id === bootTargetId);
+      const syncEntry = cachedRow ? ProductTailCacheStore.readSyncStartupTail(syncUserId!, bootTargetId!) : null;
+      if (cachedRow && syncEntry) {
+        const provisional = decideProvisionalTailCacheAdmission(syncEntry, bootTargetId!, syncUserId!);
+        if (provisional.decision === "purge") {
+          ProductTailCacheStore.deleteSyncStartupTail(syncUserId!, bootTargetId!);
+        } else {
+          if (provisional.entry.openBundle) {
+            const admittedBundle = buildAdmittedOpenBundleFromDisk({
+              userId: syncUserId!,
+              entryUserId: provisional.entry.userId,
+              channelId: provisional.entry.channelId,
+              entryChannelId: provisional.entry.channelId,
+              spaceId: cachedRow.spaceId,
+              entryRevision: provisional.entry.appliedContentRevision,
+              catalogRevision: provisional.entry.appliedContentRevision,
+              entryTailSeq: provisional.entry.tailSequence,
+              catalogHeadSeq: provisional.entry.tailSequence,
+              persisted: provisional.entry.openBundle,
+            });
+            if (admittedBundle) {
+              applyChannelOpenBundleToCaches(
+                queryClient,
+                syncUserId!,
+                admittedBundle,
+                provisional.entry.appliedContentRevision,
+              );
+            }
+          }
+          if (historyBook.hydrateProvisional(provisional)) {
+            productTailCacheCandidatesRef.current.set(bootTargetId!, syncEntry);
+          }
+        }
+      }
+    }
+  }
 
   const mergeCachedSpaceCatalog = useCallback((spaceId: string, rows: ChannelSnapshot[]) => {
     if (rows.length === 0) return;
@@ -708,8 +830,8 @@ export function useWorkspaceShellTailCache(deps: {
   // or Frame-0 skeleton flash on cold-start reloads.
   useLayoutEffect(() => {
     const store = productTailCacheStoreRef.current;
-    const userId = productTailCacheUserIdRef.current;
-    if (!store || !userId) return;
+    const userId = productTailCacheUserIdRef.current ?? user?.id ?? null;
+    if (!userId) return;
     const hydratedStamps = productTailCacheHydratedStampsRef.current;
     const candidates = productTailCacheCandidatesRef.current;
     let fallbackById: Map<string, ChannelSnapshot> | null = null;
@@ -745,7 +867,8 @@ export function useWorkspaceShellTailCache(deps: {
       if (!admittedBundle) return;
       applyChannelOpenBundleToCaches(queryClient, userId, admittedBundle, entry.appliedContentRevision);
       if (
-        !preloadedPageSnapshots
+        store
+        && !preloadedPageSnapshots
         && ((persistedBundle.pageDocIds?.length ?? 0) > 0 || (persistedBundle.pageRevisionRefs?.length ?? 0) > 0)
       ) {
         void store.readPageBundleSnapshots(
@@ -788,13 +911,21 @@ export function useWorkspaceShellTailCache(deps: {
       ?? null;
     if (provisionalTargetId && !resolveChannel(provisionalTargetId) && !historyBook.has(provisionalTargetId)) {
       const cachedRow = cachedCatalogChannels.find((row) => row.id === provisionalTargetId);
-      const candidate = candidates.get(provisionalTargetId);
+      let candidate = candidates.get(provisionalTargetId);
+      if (!candidate && cachedRow) {
+        const syncEntry = ProductTailCacheStore.readSyncStartupTail(userId, provisionalTargetId);
+        if (syncEntry) {
+          candidates.set(provisionalTargetId, syncEntry);
+          candidate = syncEntry;
+        }
+      }
       if (cachedRow && candidate) {
         const provisional = decideProvisionalTailCacheAdmission(candidate, provisionalTargetId, userId);
         if (provisional.decision === "purge") {
           productTailCacheCandidatesRef.current.delete(provisionalTargetId);
           productTailCachePageBundleCandidatesRef.current.delete(provisionalTargetId);
-          void store.delete(provisionalTargetId);
+          ProductTailCacheStore.deleteSyncStartupTail(userId, provisionalTargetId);
+          void store?.delete(provisionalTargetId);
         } else {
           const preloaded = productTailCachePageBundleCandidatesRef.current.get(provisionalTargetId);
           hydratePersistedOpenBundle(
@@ -839,7 +970,8 @@ export function useWorkspaceShellTailCache(deps: {
         productTailCacheCandidatesRef.current.delete(channelId);
         if (admission.decision === "purge") {
           productTailCachePageBundleCandidatesRef.current.delete(channelId);
-          void store.delete(channelId);
+          ProductTailCacheStore.deleteSyncStartupTail(userId, channelId);
+          void store?.delete(channelId);
           if (historyBook.deleteProvisional(channelId)) {
             purgeProvisionalChannelSidecars(queryClient, userId, channelId, channel.spaceId);
             hydrated = true;
@@ -855,7 +987,8 @@ export function useWorkspaceShellTailCache(deps: {
         productTailCachePageBundleCandidatesRef.current.delete(channelId);
         const commitHydrated = () => {
           const currentHeld = historyBook.get(channelId);
-          if ((currentHeld && !currentHeld.provisional) || productTailCacheUserIdRef.current !== userId) return false;
+          const activeUserId = productTailCacheUserIdRef.current ?? user?.id ?? null;
+          if ((currentHeld && !currentHeld.provisional) || activeUserId !== userId) return false;
           const currentChannel = lookupChannelRef.current(channelId);
           const currentRevision = currentChannel ? channelCatalogContentRevision(currentChannel) : undefined;
           if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
@@ -918,6 +1051,7 @@ export function useWorkspaceShellTailCache(deps: {
     setLoadingHistory,
     syncChannelSummaryFromHistory,
     token,
+    user?.id,
   ]);
 
   return {

@@ -172,6 +172,7 @@ export interface OpeningRowHeightHint {
   readonly body: string;
   readonly isCompactRow: boolean;
   readonly isZeroHeightRow?: boolean;
+  readonly minAttachmentPx?: number;
 }
 
 /**
@@ -209,10 +210,12 @@ export function estimateOpeningTailRowCount(
     } else {
       const body = row.body;
       let visualLines = 0;
+      let lineCount = 0;
       let start = 0;
       while (start <= body.length) {
         const nl = body.indexOf("\n", start);
         const end = nl < 0 ? body.length : nl;
+        lineCount += 1;
         if (end === start) {
           visualLines += 0.35;
         } else {
@@ -220,13 +223,14 @@ export function estimateOpeningTailRowCount(
           for (let k = start; k < end; k += 1) {
             cols += body.charCodeAt(k) > 0x2e7f ? 1.8 : 1;
           }
-          visualLines += Math.max(1, Math.floor(cols / charsPerLine));
+          visualLines += 1 + Math.floor(Math.max(0, cols - 1) / charsPerLine);
         }
         if (nl < 0) break;
         start = nl + 1;
       }
-      const conservativePx = Math.min(320, Math.max(minRowPx, Math.floor(visualLines * 15) + 14));
-      accumulatedPx += conservativePx;
+      const linePx = lineCount > 1 || visualLines > 1 ? 22 : 15;
+      const conservativePx = Math.min(320, Math.max(minRowPx, Math.floor(visualLines * linePx) + 14));
+      accumulatedPx += conservativePx + (row.minAttachmentPx ?? 0);
     }
     if (accumulatedPx >= targetPx && visibleCount >= 6) break;
   }

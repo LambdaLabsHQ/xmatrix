@@ -1915,6 +1915,33 @@ export function loadStageFrame0CommitBound(input: {
   );
 }
 
+export function loadStageFrame0RowMountBound(input: {
+  readonly base: LoadStageBound;
+  readonly openingRows: number;
+  readonly passiveLiveEditorRowUs: number;
+  readonly coldMarkdownRowUs: number;
+  readonly defersPassiveLiveEditor: boolean;
+  readonly prewarmedRestingAst: boolean;
+}): LoadStageBound {
+  const low = Math.min(30_000_000, clampStageNum(input.base.lowerUs));
+  const up = Math.max(low, Math.min(30_000_000, clampStageNum(input.base.upperUs)));
+  const rows = Math.max(0, Math.min(1_000, Math.round(Number.isFinite(input.openingRows) ? input.openingRows : 0)));
+  const editorRowUs = Math.max(0, Math.min(100_000, Math.round(Number.isFinite(input.passiveLiveEditorRowUs) ? input.passiveLiveEditorRowUs : 0)));
+  const astRowUs = Math.max(0, Math.min(100_000, Math.round(Number.isFinite(input.coldMarkdownRowUs) ? input.coldMarkdownRowUs : 0)));
+  return mapLoadStageBound(
+    mbt.load_stage_frame0_row_mount_bound(
+      i64(low),
+      i64(up),
+      i64(rows),
+      i64(editorRowUs),
+      i64(astRowUs),
+      Boolean(input.defersPassiveLiveEditor),
+      Boolean(input.prewarmedRestingAst),
+      clampBps(input.base.tailViolBps),
+    ),
+  );
+}
+
 export function loadStageVsyncPaintBound(input: {
   readonly prePaint: LoadStageBound;
   readonly vsyncPeriodUs: number;

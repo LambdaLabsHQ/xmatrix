@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   markdownToPageJson,
   type ChannelSnapshot,
@@ -29,25 +29,14 @@ import { RICH_MESSAGE_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { PaperPopover } from "@/components/ui/material-surfaces";
-import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
-import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { formatBriefingAsOf, OVERVIEW_CARD_CLASS, OverviewBriefings, type OverviewBriefingsProps } from "./page-overview-briefing";
+import { useSpaceLiveOverview } from "./page-overview-entry";
 import { rankLiveOverviewFlowCandidates } from "./page-overview-model";
 
-/** Reads the Space's opt-in Live Overview state, real-time digest, document blocks, and personal restricted overlay. */
-export function useSpaceLiveOverview(spaceId: string | null, token: string, enabled = true) {
-  const { user } = useAuth();
-  return useQuery<SpaceLiveOverviewRead>({
-    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-overview-live", [spaceId]),
-    enabled: enabled && Boolean(spaceId && token && user?.id),
-    staleTime: 15_000,
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => pageApi.liveOverview(spaceId!, token, signal),
-  });
-}
+export { useSpaceLiveOverview };
 
 const PAPER_TOOL_BUTTON =
   "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2 text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-50";

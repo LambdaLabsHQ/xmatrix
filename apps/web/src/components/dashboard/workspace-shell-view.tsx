@@ -241,13 +241,30 @@ import type { TimelineEditBridge } from "@/components/document/document-flow-con
 import { LazyPagesSurface } from "@/components/document/lazy-pages-surface";
 import type { QueuedPageSectionTarget } from "@/components/pages/pages-view";
 
+import {
+  getPreloadedMessageTimeline,
+  preloadMessageTimeline,
+} from "./preloaded-message-timeline";
+
 // Views the first screen does not draw load when first shown, so their code is
 // not downloaded and parsed before the app opens. A view panel shows its own
 // layout skeleton while it loads; the trace window opens over the app once loaded.
-const loadTimeline = () => import("./workspace-message-timeline").then(m => m.MessageTimeline);
+const loadTimeline = () => preloadMessageTimeline();
 const MessageTimeline = dynamic(loadTimeline, {
   loading: () => <MessageTimelineSkeleton messageCount={3} />,
+  initialResolved: getPreloadedMessageTimeline,
 });
+if (
+  typeof window !== "undefined"
+  && (
+    window.location.pathname === "/app"
+    || window.location.pathname.startsWith("/app/")
+    || window.location.pathname === "/workspace"
+    || window.location.pathname.startsWith("/workspace/")
+  )
+) {
+  void MessageTimeline.preload().catch(() => undefined);
+}
 const FlowPlacedMemoryWindows = dynamic(() => import("./memory-live-block-window").then(m => m.FlowPlacedMemoryWindows));
 
 // Optional destinations must not load the history renderer or the setup
@@ -2736,20 +2753,21 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (timeline.length > 0) markStartup("messages");
   }, [timeline.length]);
-  // Overlap returning native shells and deep-linked browser routes with sign-in.
-  // Keep the editor below the initial read unless a draft already needs it.
+  // Overlap returning native shells and deep-linked browser routes with sign-in
+  // and warm pre-started sessions so the lazy timeline chunk never serializes
+  // behind IDB / session admission.
   useEffect(() => {
-    if (loading && routeInfo.view === "messages" && (desktopBridge || routeInfo.channelKey || routeInfo.legacyChannelId)) {
+    if (routeInfo.view === "messages" && (desktopBridge || routeInfo.channelKey || routeInfo.legacyChannelId || selectedChannelId)) {
       void loadTimeline().catch(() => undefined);
     }
-  }, [loading, desktopBridge, routeInfo.channelKey, routeInfo.legacyChannelId, routeInfo.view]);
-  // Warm the lazy ProseMirror/Yjs editor chunks once an interactive conversation
-  // is open, or during desktop idle after startup settles so clicking `+` /
-  // opening a brand-new or empty channel mounts the editor in 0ms.
+  }, [desktopBridge, routeInfo.channelKey, routeInfo.legacyChannelId, routeInfo.view, selectedChannelId]);
+  // Warm the lazy ProseMirror/Yjs editor chunks immediately when actively
+  // composing a new flow, or 120 ms after post-startup frame settlement once an
+  // interactive conversation is open so editor compilation finishes well after
+  // `entry -> visible` (~45 ms) and well before the user's first channel switch.
   const hasSelectedChannelId = Boolean(selectedChannelId);
   useEffect(() => {
-    if (hasSelectedChannelId && !composingConversation && timelineLoading) return;
-    if (hasSelectedChannelId || composingConversation) {
+    if (composingConversation) {
       let timer: number | null = null;
       const raf = window.requestAnimationFrame(() => {
         timer = window.setTimeout(() => {
@@ -2763,7 +2781,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         if (timer !== null) window.clearTimeout(timer);
       };
     }
-    if (isMobileViewport || !startupBackgroundReady) return;
+    if (!startupBackgroundReady) return;
+    if (hasSelectedChannelId && timelineLoading) return;
+    if (hasSelectedChannelId) {
+      let timer: number | null = null;
+      const raf = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => {
+          timer = null;
+          void preloadLiveBlockEditor();
+          void preloadComposerEditor();
+        }, 120);
+      });
+      return () => {
+        window.cancelAnimationFrame(raf);
+        if (timer !== null) window.clearTimeout(timer);
+      };
+    }
+    if (isMobileViewport) return;
     const warm = () => {
       void preloadLiveBlockEditor();
       void preloadComposerEditor();

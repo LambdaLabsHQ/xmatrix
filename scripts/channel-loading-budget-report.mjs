@@ -60,11 +60,13 @@ function initialOpenQuery(since) {
   const later = (a, b) => `if(${a} >= ${b}, ${a}, ${b})`;
   const firstWave = later("double2", "double7");
   const afterHistory = `(double2 + ${later("double4", "double6")})`;
-  const path = later(`(${firstWave} + double5)`, afterHistory);
+  const coreWaves = later(later(`(${firstWave} + double5)`, afterHistory), "double15");
+  const coreNoEdits = later(later(firstWave, afterHistory), "double15");
+  const path = `(double13 + ${coreWaves} + double14)`;
   const metrics = {
     total: "double1",
     path,
-    no_edits: later(firstWave, afterHistory),
+    no_edits: `(double13 + ${coreNoEdits} + double14)`,
     first_wave: firstWave,
     residual: `(double1 - ${path})`,
   };
@@ -72,15 +74,16 @@ function initialOpenQuery(since) {
     [50, 95].map(p => `quantileExactWeighted(${p / 100})(${expression}, _sample_interval) AS ${name}_p${p}`));
   // Test individual observations, even for a branch that did not win the max.
   // Allow 1 us for floating-point subtraction of wall-clock timestamps.
+  const enclosedBody = later("(double2 + double3)", "double15");
   const contradictions = [
     `${path} > double1 + 0.001`,
-    "double2 + double3 > double1 + 0.001",
+    `double13 + ${enclosedBody} + double14 > double1 + 0.001`,
     ...["double4", "double5", "double6"].map(phase => `${phase} > double3 + 0.001`),
     "double10 + double11 + double12 > double4 + 0.001",
   ];
   return `SELECT count() AS samples, sum(_sample_interval) AS requests,
       ${percentiles.join(",\n      ")},
-      max(double1 - double2 - double3) AS outside_max,
+      max(double1 - double13 - ${enclosedBody} - double14) AS outside_max,
       max(${metrics.residual}) AS residual_max,
       sum(if(${contradictions.join(" OR ")}, 1, 0)) AS inconsistent
     FROM ${AUTHORITY_DATASET}
