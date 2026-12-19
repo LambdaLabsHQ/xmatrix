@@ -533,6 +533,7 @@ test.describe("desktop app", () => {
   });
 
   test("relaunch checks the other account once and Check again retries without forcing a switch", async ({ page }) => {
+    await page.clock.install();
     await installDesktopBridgeStub(page, { presets: [], machineId: "machine:laptop", switching: true });
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [] });
     await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
@@ -549,6 +550,9 @@ test.describe("desktop app", () => {
     expect(await calls()).toEqual(["probe"]);
     await steps.getByRole("button", { name: "Check again" }).click();
     await expect(steps).toContainText("Switching this computer to your account");
+    await expect(steps.getByRole("button", { name: "Check again" })).toHaveCount(0);
+    await page.clock.fastForward(11_000);
+    await expect(steps.getByRole("button", { name: "Check again" })).toBeEnabled();
     expect(await calls()).toEqual(["probe", "probe"]);
     await fixtureJson(page, "daemons-online", "**/api/xmatrix/machine-daemons", { daemons: [laptop()] });
     await expect(steps.locator('[data-step="connect"]')).toHaveAttribute("data-state", "done");

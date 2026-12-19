@@ -178,6 +178,7 @@ const en = {
   reconnectMachine: "Reconnect this computer",
   connectionNeeded: "This computer isn’t connected to your account. Choose Reconnect this computer before enabling an agent.",
   checkingConnection: "Sign-in saved. Checking that this computer has connected…",
+  switchDelayed: "Still waiting for this computer to connect to your account.",
   switchingAccount: "Switching this computer to your account…",
   ownerBusy: (count: number) => count > 0
     ? `Another account is running ${count} active ${count === 1 ? "task" : "tasks"} on this computer. Your local sign-in and background service were left untouched. You can keep browsing here, or switch once ${count === 1 ? "it finishes" : "they finish"}.`
@@ -436,6 +437,7 @@ const zh: OnboardingCopy = {
   reconnectMachine: "重新连接这台电脑",
   connectionNeeded: "这台电脑还没连到你的账号。请先点「重新连接这台电脑」，连上后再开启 Agent。",
   checkingConnection: "已保存登录信息，正在确认这台电脑是否连上…",
+  switchDelayed: "正在等待这台电脑连接到你的账号，可以重新检查连接。",
   switchingAccount: "正在将这台电脑切换到你的账号…",
   ownerBusy: (count) => count > 0
     ? `这台电脑正在运行另一个账号的 ${count} 个任务。为避免中断，你的本地会话和后台服务未被改动。你可以先继续在这里浏览，或等任务结束后再切换。`

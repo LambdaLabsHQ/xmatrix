@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover when desktop setup stalls
+
+Welcome offers a connection check when a computer is still offline ten seconds into an account switch. A completed reset reports an unconfirmed rejoin separately and prevents a second destructive submit.
+
+Verify with the recovery matrix in [First Space](architecture/first-space.md#verifying-recovery-after-reset). Ship Web. CLI changes are tests only. No migration. Recover the UI with a CI-validated beta revert.
+
 ## Unreleased — Resume a removed computer on login
 
 When login adds a computer back, the CLI can now wake the disabled background service before it waits for confirmation. This avoids a second start while the original process still holds the lock.
