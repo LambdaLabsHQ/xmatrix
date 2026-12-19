@@ -34,6 +34,7 @@ export async function buildWarmStandbyCommand(input: {
   preferredModel?: string;
   effort?: string;
   useRuntimeDefaultModel?: boolean;
+  prewarmInference: boolean;
 }): Promise<PreparedWarmStandbyCommand | null> {
   const key = parseSpaceAgentRegistrationKey(input.key);
   if (key.spaceId !== input.placement.spaceId || refusedAgentHarness(key.harness)) return null;
@@ -136,7 +137,7 @@ export async function buildWarmStandbyCommand(input: {
     ...spaceData.connectedApps,
     ...(runtimeModel ? { requestedModel: runtimeModel } : {}),
     ...(input.effort ? { requestedEffort: input.effort } : {}),
-    prewarmInference: true,
+    prewarmInference: input.prewarmInference,
   };
 
   return { hostId: dirData.hostId, command };

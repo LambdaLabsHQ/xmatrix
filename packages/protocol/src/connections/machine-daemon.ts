@@ -786,7 +786,8 @@ export interface MachineDaemonQuotaProbeResultReport {
 
 /**
  * Transient hint asking an online daemon to proactively warm one standby slot
- * matching the Space registration's managed launch shape (zero model tokens).
+ * matching the Space registration's managed launch shape. Only an explicit
+ * prewarmInference request permits a static model turn.
  * Not a durable command: nothing is claimed or persisted; the daemon reports
  * live slot readiness via `machine_standby_status`.
  */

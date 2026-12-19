@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import {
   buildWarmStandbyCommand,
   PostgresRegistrationLaunchRepository,
@@ -85,17 +85,16 @@ async function pushWarmStandby(
   }
 }
 
-/**
- * `POST /api/spaces/:spaceId/standby-collaborator`
- *
- * Pre-selects the concrete online AI collaborator that will answer a new Flow,
- * reads real live standby-pool readiness from the relevant Machine Daemons,
- * and proactively warms a matching standby wrapper slot when needed (zero
- * model tokens). Accepts an optional `preferred` key when the user switches
- * collaborator in the Collaborators panel.
- */
+/** A separate endpoint keeps Space entry process-only even against an older
+ * Hub, where a draft request defaults to authorizing a static model turn. */
 export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.post("/api/spaces/:spaceId/standby-collaborator", (c) => jsonErrors(c, async () => {
+  const path = "/api/spaces/:spaceId/standby-collaborator";
+  app.post(`${path}/prepare`, (c) => standby(c, "prepare"));
+  app.post(path, (c) => standby(c, "draft"));
+}
+
+function standby(c: Context<{ Bindings: Env }>, mode: "prepare" | "draft") {
+  return jsonErrors(c, async () => {
     const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
     const spaceId = c.req.param("spaceId") ?? "";
     if (!spaceId) {
@@ -104,7 +103,11 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
     const principal = { kind: "user" as const, id: owner.id };
     await getSpace(c.env, { spaceId, principal });
 
-    const rawBody = await c.req.json().catch(() => null) as { preferred?: unknown; warm?: unknown } | null;
+    const respond = (result: SpaceStandbyCollaboratorResponse = { collaborator: null, candidates: [] }) =>
+      mode === "prepare" ? c.body(null, 204, NO_STORE) : c.json(result, 200, NO_STORE);
+    const rawBody = mode === "draft"
+      ? await c.req.json<{ preferred?: unknown; warm?: unknown }>().catch(() => null)
+      : null;
     const preferred = parseStandbyCollaboratorKey(rawBody?.preferred);
     const shouldWarm = rawBody?.warm !== false;
 
@@ -114,7 +117,7 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
       spaceId,
     );
     if (!placement || placement.state !== "active" || placement.targetShardId !== null || placement.spaceId !== spaceId) {
-      return c.json({ collaborator: null, candidates: [] } satisfies SpaceStandbyCollaboratorResponse, 200, NO_STORE);
+      return respond();
     }
 
     const repository = new PostgresRegistrationLaunchRepository(database, directory, {
@@ -123,9 +126,10 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
       placementEpoch: placement.placementEpoch,
     });
     const offered = await repository.standbyCandidates();
-    const ranked = rankStandbyCollaborators(offered);
+    // A background hint needs only the default's daemon, never the entire fleet.
+    const ranked = rankStandbyCollaborators(offered, Date.now(), mode === "prepare" ? "first" : "all");
     if (ranked.length === 0) {
-      return c.json({ collaborator: null, candidates: [] } satisfies SpaceStandbyCollaboratorResponse, 200, NO_STORE);
+      return respond();
     }
 
     const machinesByOwner = new Map<string, Set<string>>();
@@ -180,6 +184,7 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
         },
         requestId: `warm-standby:${crypto.randomUUID()}`,
         key: selectedChoice.candidate.key,
+        prewarmInference: mode === "draft",
         ...(selectedChoice.model ? { model: selectedChoice.model } : {}),
         ...(selectedChoice.preferredModel ? { preferredModel: selectedChoice.preferredModel } : {}),
         ...(selectedChoice.effort ? { effort: selectedChoice.effort } : {}),
@@ -199,14 +204,6 @@ export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>):
       }
     }
 
-    return c.json(
-      {
-        collaborator,
-        candidates,
-        ...(warmRequested ? { warmRequested: true } : {}),
-      } satisfies SpaceStandbyCollaboratorResponse,
-      200,
-      NO_STORE,
-    );
-  }));
+    return respond({ collaborator, candidates, ...(warmRequested ? { warmRequested: true } : {}) });
+  });
 }

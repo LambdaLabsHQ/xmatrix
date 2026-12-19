@@ -1,7 +1,7 @@
 import { expectDraft } from "./composer-draft";
 import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, routeHumanSocket, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelIds, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
+import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureCreatedChannelIds, fixtureJson, fixtureRequestBodies, fixtureRequests, releaseFixture } from "./in-page-api-fixtures";
 
 async function setupSeamlessNewConversation(
   page: import("@playwright/test").Page,
@@ -139,6 +139,30 @@ test("a new flow allows an optional custom title, desktop media attach, and rend
   await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-create")).length).toBe(1);
   const [createdPayload] = await fixtureRequestBodies(page, "conversation-create");
   expect(createdPayload).toMatchObject({ name: "Launch checklist" });
+});
+
+test("a visible Space prepares a slot before Ctrl+N and a slow hint never blocks the draft", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL],
+    registrations: [{ key: { spaceId: E2E_SPACE.id, ownerUserId: "owner", machineId: "mac", harness: "claude" },
+      live: { machine: { online: true }, running: [] } }] });
+  await fixtureConversationCreate(page, E2E_CHANNEL);
+  await fixtureStandby(page, "ready");
+  await fixtureJson(page, "prepare-slot", "**/api/xmatrix/spaces/space-personal/standby-collaborator/prepare",
+    {}, { method: "POST", delayMs: 12_000 });
+  await page.goto("/app", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => fixtureRequests(page, "prepare-slot")).toHaveLength(1);
+  await expect(page.getByTestId("new-conversation")).toBeHidden();
+  expect(await fixtureRequests(page, "standby")).toEqual([]);
+  expect(await fixtureRequests(page, "conversation-create")).toEqual([]);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.keyboard.press("Control+n");
+  await expect(page.getByTestId("new-conversation").getByLabel("What should happen")).toBeFocused();
+  await expect(page.getByTestId("draft-standby-collaborator").locator('[data-standby-state="ready"]')).toBeVisible();
+  expect(await fixtureRequests(page, "prepare-slot")).toHaveLength(1);
+  expect(await fixtureRequests(page, "conversation-create")).toEqual([]);
 });
 
 test("the standby collaborator stays visible from the first character through launch and presence", async ({ page }) => {
