@@ -296,7 +296,7 @@ presentationAttachmentKind,
 productMessageAttachmentMediaClient,
 relayV2AttachmentMediaIdentity,useStableCallback,type MessageRowProps
 } from "./workspace-shell-helpers";
-import type { TimelineItem } from "./workspace-shell-message-model";
+import { isHumanReadOnlyBlock, type TimelineItem } from "./workspace-shell-message-model";
 import {
 formatFileSize,
 GoalStatusBadge,
@@ -2333,6 +2333,7 @@ function FullMessageRow({
     && !isOutboundPending
     && !isActivelyStreaming
     && !hasCardBody
+    && !isHumanReadOnlyBlock(message)
     && !workActivity
     && !message.isEvent
     && !message.githubSlip
@@ -2427,7 +2428,8 @@ function FullMessageRow({
   }, [editing, isActivelyStreaming, liveEditActive, message.messageId, onCancelLiveEdit]);
   const canEditMessage = canCoEditBlock;
   const canRecallMessage = Boolean(
-    !recalled
+    !isHumanReadOnlyBlock(message)
+    && !recalled
     && !isOutboundPending
     && !isActivelyStreaming
     && message.messageId

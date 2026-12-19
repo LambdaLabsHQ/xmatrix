@@ -102,6 +102,7 @@ parseGoalCommandStatement,
 import { CursorInstancePopover,type CursorInstanceDetails } from "./cursor-instance-popover";
 import type { HandoffActionResult } from "./handoff-candidates";
 import {
+canOpenFlowBlockEditor,
 computeMergedBlockBody,
 findAdjacentCoEditableRow,
 findLastCoEditableRow,
@@ -277,7 +278,7 @@ type MessageRowChannel,
 type MessageRowProps
 } from "./workspace-shell-helpers";
 import { isThreadChannel } from "./workspace-shell-helpers-extra";
-import type { AgentTraceTarget,TimelineItem } from "./workspace-shell-message-model";
+import { isHumanReadOnlyBlock, type AgentTraceTarget, type TimelineItem } from "./workspace-shell-message-model";
 const MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX = { top: 320, bottom: 240 };
 const EMPTY_INVOCATION_SCOPE_IDS: readonly string[] = [];
 
@@ -778,14 +779,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialFiles?: readonly File[],
   ): boolean => {
     const targetRow = timelineById.get(blockId);
-    if (
-      !targetRow
-      || targetRow.writing
-      || blockStreamStore?.isStreaming(blockId, targetRow.entityVersion)
-      || (initialFiles?.length && !targetRow.own && !isCoEditableFlowRow(targetRow, isRowStreaming))
-    ) {
-      return false;
-    }
+    if (!canOpenFlowBlockEditor(targetRow, Boolean(initialFiles?.length), isRowStreaming)) return false;
     setActiveLiveInsert(null);
     setActiveLiveEdit({
       blockId,
@@ -3432,6 +3426,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const rowTrackingProps = buildRowTrackingProps(message, arrivedFresh);
     const isCoEditableRow = Boolean(
       isJoined
+      && !isHumanReadOnlyBlock(message)
       && !inPageMargin
       && !insideFold
       && !message.autoFold

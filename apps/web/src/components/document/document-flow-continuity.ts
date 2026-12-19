@@ -2,7 +2,7 @@ import { Selection, type EditorState } from "prosemirror-state";
 import { timelineItemActivity } from "@/components/dashboard/conversation-activity-rows";
 import type { LiveBlockCaretTarget } from "@/components/dashboard/live-block-editor";
 import { parseGoalCommandStatement } from "@/components/dashboard/repl-command-blocks";
-import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
+import { isHumanReadOnlyBlock, type TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
 
 export interface TimelineEditBridge {
   focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
@@ -52,7 +52,8 @@ export function isCoEditableFlowRow(
   isStreaming?: (item: TimelineItem) => boolean,
 ): boolean {
   return Boolean(
-    !candidate.autoFold
+    !isHumanReadOnlyBlock(candidate)
+    && !candidate.autoFold
     && !candidate.connectorCalls?.length
     && !candidate.recalledAt
     && !candidate.isEvent
@@ -65,6 +66,17 @@ export function isCoEditableFlowRow(
     && candidate.messageId
     && !parseGoalCommandStatement(candidate.body),
   );
+}
+
+/** Direct editor requests (including dropped files) may target an owned
+ * row outside prose navigation, but cannot override a protected block. */
+export function canOpenFlowBlockEditor(
+  row: TimelineItem | undefined,
+  hasFiles: boolean,
+  isStreaming: (item: TimelineItem) => boolean,
+): boolean {
+  return Boolean(row && !isHumanReadOnlyBlock(row) && !isStreaming(row)
+    && (!hasFiles || row.own || isCoEditableFlowRow(row)));
 }
 
 /** Finds the nearest adjacent co-editable Flow row above or below `fromId`. */
