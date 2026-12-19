@@ -6,6 +6,7 @@ import {
   MessageAuthorityError,
   PostgresMessageRepository,
 } from "../dist/message-control.js";
+import { registeredRunRows } from "./registered-run.fixture.mjs";
 import { openMessageChannel, recordingDatabase, storedMessageRow } from "./recording-database.fixture.mjs";
 
 const at = "2026-09-25T00:00:00.000Z";
@@ -29,7 +30,9 @@ function reaction(principal) {
 }
 
 async function reactionWrite(principal) {
-  const db = database();
+  const db = database(query => registeredRunRows(query) ?? (query.name === "agent_channel_registered_run_access_v2"
+    ? [{ owner_user_id: "owner-1", channel_id: "channel-1", instance_channel_id: "channel-1",
+      status: "running", metadata_json: { executionKey: "execution-1" } }] : []));
   // Past the reaction row the finalizer may still refuse a fake row; only the
   // authorization and the relation row matter here.
   await new PostgresMessageRepository(db).mutateCollection(reaction(principal)).catch((error) => {
@@ -46,7 +49,8 @@ test("a member who did not write the message may react to it", async () => {
 });
 
 test("an Agent reacts under the identity its messages carry", async () => {
-  const upsert = await reactionWrite({ kind: "agent", id: "channel-1:3" });
+  const upsert = await reactionWrite({ kind: "agent", id: "channel-1:3",
+    writeProof: { instanceId: "channel-1:3", runId: "run-1", executionKey: "execution-1" } });
   assert.ok(upsert, "the Agent reaction row is written");
   assert.equal(upsert.values[4], "channel-1:3");
   assert.equal(upsert.values[7], "agent");
