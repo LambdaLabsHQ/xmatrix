@@ -44,7 +44,9 @@ test("signed Sentry issue ACK follows durable acceptance; unsigned headers canno
   const run = receiver();
   assert.equal((await run.deliver(base, { signature: false })).status, 401);
   assert.equal(run.accepted.length, 0);
+  const started = Date.now();
   assert.equal((await run.deliver()).status, 204);
+  assert.ok(run.accepted[0].replayBeforeMs >= started + 200 && run.accepted[0].replayBeforeMs <= Date.now() + 200);
   assert.equal((await run.deliver(base, { headers: { "request-id": "evil-replay", "sentry-hook-resource": "installation", "sentry-hook-timestamp": "0" } })).status, 204);
   assert.equal(run.accepted[0].deliveryDigest, run.accepted[1].deliveryDigest);
   assert.doesNotMatch(JSON.stringify(run.accepted), /PRIVATE_|"request":|"exception":|"title":|"actor":/u);
