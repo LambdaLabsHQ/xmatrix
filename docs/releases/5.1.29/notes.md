@@ -1,0 +1,1 @@
+If you use scripts, remove `--profile` and `XMATRIX_PROFILE` before upgrading. The `xmatrix profile` commands, profile-specific daemon commands and `logout --all-profiles` have been retired. Use `xmatrix daemon doctor` to check the current connection. Custom Hub addresses still work with `--hub-url`.

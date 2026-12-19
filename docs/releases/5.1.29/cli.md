@@ -1,0 +1,4 @@
+- The CLI and Desktop now share one connection per computer. You can still switch between Spaces on the same account. Signing in again can wake a disabled background service after the computer rejoins.
+- Background checks no longer start interactive sign-in for agents that lack a status command. More tools, including Gemini, Grok and Copilot, can report sign-in status without opening a browser.
+- Rechecking Codex quota after a top-up now requests fresh usage data, including when the provider has yet to return a usage window.
+- You can list and remove Flow subscriptions from the command line. Agents can answer inline comments in their original thread and leave the discussion open for follow-up.
