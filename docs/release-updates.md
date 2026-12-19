@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Surface signed-out state inline in Found lists and deduplicate/compact post-onboarding sign-in notices
+
+`installedHarnessCandidates` now forwards each daemon inventory item's existing `login` state (zero extra probes or tokens). `FoundAgentsList` and `InstalledHarnessSwitchList` order ready agents ahead of explicitly `signed_out` harnesses, leave signed-out harnesses unchecked by default in `FoundAgentsList`, label them `Not signed in`, and offer inline `Sign in` directly in the row (auto-selecting the row once sign-in finishes). In `Welcome to xMatrix`, `BringAgentsIn` no longer duplicates `<SignedOutAgents>` once ready agents are present in `AgentsInMessage`, and `AgentsInMessage` leads with ready agents + `Start your first flow` while grouping remaining signed-out agents into a compact secondary list below.
+
+Verify with `pnpm --filter @xmatrix/web typecheck`, `pnpm --filter @xmatrix/web test`, and `pnpm --filter @xmatrix/web exec playwright test e2e/welcome-conversation.spec.ts e2e/installed-harness-switches.spec.ts --project=web`.
+Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Show an inline configurable agent list after Found instead of a post-click access modal
 
 `BringAgentsIn` now renders an inline configurable list (`found-agents-list.tsx`) directly after detecting installed agents so owners can select which agents to bring in, choose `Full access` or `Ask first` per agent (or in bulk), and inspect exact launch parameters inline before clicking `Bring them in`, eliminating the long post-click multi-harness modal. `SpaceAgentSetupCard`'s `InstalledHarnessSwitchList` shares the same inline access selector and expandable details, and `apps/web/src/web/dynamic.tsx` now preserves each mounted dynamic component's initial sync/lazy render mode so lazy-loaded views do not remount and lose input state or focus on their first parent re-render.

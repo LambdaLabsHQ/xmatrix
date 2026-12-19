@@ -40,12 +40,22 @@ export function useAgentTurnOff(agent: AgentRegistrationSummary | undefined, tok
 }
 
 /** The quiet choice beside the sign-in, where it is offered. */
-export function AgentTurnOffButton({ turn, copy, program, machine }: {
-  turn: ReturnType<typeof useAgentTurnOff>; copy: OnboardingCopy; program: string; machine: string;
+export function AgentTurnOffButton({ turn, copy, program, machine, compact = false }: {
+  turn: ReturnType<typeof useAgentTurnOff>; copy: OnboardingCopy; program: string; machine: string; compact?: boolean;
 }) {
+  const fullLabel = copy.turnOff(program, machine);
   return (
-    <Button size="sm" variant="ghost" disabled={turn.pending} data-testid="turn-agent-off" onClick={() => void turn.turnOff()}>
-      {turn.pending ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : null}{copy.turnOff(program, machine)}
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={turn.pending}
+      data-testid="turn-agent-off"
+      aria-label={compact ? fullLabel : undefined}
+      title={compact ? fullLabel : undefined}
+      onClick={() => void turn.turnOff()}
+    >
+      {turn.pending ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : null}
+      {compact ? copy.turnOffShort : fullLabel}
     </Button>
   );
 }

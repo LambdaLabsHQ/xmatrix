@@ -245,6 +245,126 @@ test.describe("found agents inline configuration", () => {
       }),
     ]);
   });
+
+  test("marks signed-out found agents unchecked by default with inline sign-in, and deduplicates compact post-add notices", async ({ page }) => {
+    const daemon = {
+      ...laptop(),
+      daemonVersion: "1.0.546",
+      metadata: {
+        platform: "macos",
+        capabilities: ["machine_harness_action_v1", "machine_harness_login_v1"],
+        harnesses: {
+          schemaVersion: 1,
+          capturedAt: E2E_NOW,
+          items: [
+            { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
+            { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
+            { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
+          ],
+        },
+      },
+    };
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [daemon] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
+    await fixtureUnconfirmedAccessEach(page, ["codex"]);
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+
+    const list = page.getByTestId("found-agents-list");
+    await expect(list).toBeVisible({ timeout: 20_000 });
+    const rows = list.getByTestId("found-agent-row");
+    await expect(rows).toHaveCount(3);
+    // Ready agent (Codex) is ordered first and checked; signed-out agents follow unchecked with inline Sign in.
+    await expect(rows.nth(0)).toHaveAttribute("data-harness", "codex");
+    await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
+    await expect(rows.nth(1)).toHaveAttribute("data-harness", "claude");
+    await expect(rows.nth(1).getByRole("checkbox")).not.toBeChecked();
+    await expect(rows.nth(1)).toContainText("Not signed in");
+    await expect(rows.nth(1).getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    await expect(rows.nth(2)).toHaveAttribute("data-harness", "cursor");
+    await expect(rows.nth(2).getByRole("checkbox")).not.toBeChecked();
+    await page.screenshot({ path: test.info().outputPath("found-agents-signed-out-mobile.png") });
+
+    const submit = page.getByRole("button", { name: "Bring 1 in", exact: true });
+    await expect(submit).toBeVisible();
+    await fixtureJson(page, "enable-command", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
+    await fixtureJson(page, "enabled-catalog", /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?[^#]*)?$/u, {
+      registrations: harnessRegistrations(["codex"]).map((r) => ({
+        ...r,
+        key: { ...r.key, ownerUserId: "e2e-user", machineId: "machine:laptop" },
+        machineName: "Laptop",
+        canManageOwnerGrant: true,
+        canConfigureSpace: true,
+        canRemoveFromSpace: true,
+      })),
+      capabilities: [],
+    });
+    await submit.click();
+    await expect.poll(() => fixtureRequestBodies(page, "enable-command")).toEqual([
+      expect.objectContaining({
+        action: "create",
+        key: expect.objectContaining({ machineId: "machine:laptop", harness: "codex" }),
+      }),
+    ]);
+  });
+
+  test("when ready and signed-out agents coexist in welcome, signed-out items appear once below ready agents in compact rows", async ({ page }) => {
+    const registrations = harnessRegistrations(["codex", "claude", "cursor"]).map((registration) => ({
+      ...registration,
+      key: { ...registration.key, ownerUserId: "e2e-user" },
+      canManageOwnerGrant: true,
+      canConfigureSpace: true,
+      canRemoveFromSpace: true,
+    }));
+    const machineDaemons = [{
+      id: "daemon-1",
+      userId: "e2e-user",
+      email: "e2e@xmatrix.test",
+      name: "Workstation",
+      machineId: "machine",
+      machineName: "Workstation",
+      hostId: "host-1",
+      hostName: "Workstation",
+      status: "online",
+      connectedAt: E2E_NOW,
+      lastSeenAt: new Date().toISOString(),
+      daemonVersion: "1.0.546",
+      metadata: {
+        platform: "macos",
+        capabilities: ["machine_harness_action_v1", "machine_harness_login_v1"],
+        harnesses: {
+          schemaVersion: 1,
+          capturedAt: E2E_NOW,
+          items: [
+            { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
+            { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
+            { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
+          ],
+        },
+      },
+    }];
+    await openWorkspaceWithStubs(page, {
+      spaces: [E2E_SPACE],
+      registrations,
+      machineDaemons,
+      channels: [{ ...WELCOME, messageCount: 2, lastMessageSequence: 2 }],
+    });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, {
+      messages: [BRING, IN],
+      hasMore: false,
+    });
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+
+    // BringAgentsIn does not duplicate signed-out items once AgentsInMessage has ready agents.
+    await expect(page.getByTestId("connect-machine").getByTestId("signed-out-agent")).toHaveCount(0, { timeout: 20_000 });
+    const agentsIn = page.locator('[data-onboarding-stage="agents-in"]');
+    await expect(agentsIn).toContainText("@codex is in. Mention it here to give it work.");
+    const compact = agentsIn.getByTestId("signed-out-agents-compact");
+    await expect(compact).toBeVisible();
+    await expect(compact).toContainText("2 agents on Workstation aren't signed in yet");
+    await expect(compact.getByTestId("signed-out-agent")).toHaveCount(2);
+    await expect(compact.getByRole("button", { name: "Disable Claude Code on Workstation", exact: true })).toHaveText("Disable");
+    await page.screenshot({ path: test.info().outputPath("welcome-signed-out-compact-mobile.png") });
+  });
 });
 
 test.describe("a Mac browser", () => {

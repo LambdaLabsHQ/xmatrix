@@ -101,6 +101,10 @@ const en = {
   accessAskEffect: "xMatrix adds none of that. It runs on its own defaults, and each time it wants permission for a file or a command it asks in the Channel it is working in and waits. Plain xmatrix commands are not asked about.",
   installedStatus: "Installed",
   offlineInstalled: "Offline · last reported installed",
+  notSignedInBadge: "Not signed in",
+  notSignedInGroupTitle: (machine: string, count: number) =>
+    count === 1 ? `Not signed in on ${machine}` : `${count} agents on ${machine} aren't signed in yet`,
+  turnOffShort: "Disable",
   tooOld: (tooOld: HarnessTooOld) => harnessTooOldSentence(tooOld),
   nothingUntilUpdated: "Nothing is sent to it until it is updated.",
   signedOut: (program: string, machine: string) =>
@@ -346,6 +350,9 @@ const zh: OnboardingCopy = {
   accessAskEffect: "xMatrix 不额外添加上述参数，按它自己的默认模式运行；每次需要文件或命令权限时，会在所在频道里发卡片等待批准。普通 xmatrix 命令无需确认。",
   installedStatus: "已安装",
   offlineInstalled: "离线 · 上次上报已安装",
+  notSignedInBadge: "未登录",
+  notSignedInGroupTitle: (machine, count) => `${machine} 上有 ${count} 个 Agent 尚未登录`,
+  turnOffShort: "禁用",
   tooOld: (tooOld) => `${tooOld.machineName ? `${tooOld.machineName} 上的 ` : ""}${tooOld.program} 是 ` +
     `${harnessDisplayVersion(tooOld.version)}，版本太旧，xMatrix 需要 ${tooOld.minimumVersion} 或更新。`,
   nothingUntilUpdated: "更新之前不会给它派活。",
