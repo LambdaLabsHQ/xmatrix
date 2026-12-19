@@ -10,10 +10,11 @@ async function setupSeamlessNewConversation(
     readonly firstBody: string;
     readonly editedBody: string;
     readonly delayMs: number;
+    readonly channelName?: string;
   },
 ) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: opts.firstBody });
+  await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: opts.channelName ?? opts.firstBody });
   const firstMessage = {
     messageId: opts.messageId,
     channelId: "echoed",
@@ -51,6 +52,13 @@ async function setupSeamlessNewConversation(
     },
     { method: "PATCH", echoChannelId: true },
   );
+}
+
+async function fixtureStandby(page: import("@playwright/test").Page, standbyState: "warming" | "ready") {
+  const collaborator = { ownerUserId: "owner", machineId: "mac", machineName: "Laptop", harness: "claude",
+    agentName: "claude", standbyState, warmCapable: true };
+  await fixtureJson(page, "standby", "**/api/xmatrix/spaces/space-personal/standby-collaborator",
+    { collaborator, candidates: [collaborator, { ...collaborator, machineId: "other" }] });
 }
 
 // A new conversation is an empty conversation with the usual composer: + or Ctrl+N, type, send.
@@ -131,6 +139,57 @@ test("a new flow allows an optional custom title, desktop media attach, and rend
   await expect.poll(async () => (await fixtureRequestBodies(page, "conversation-create")).length).toBe(1);
   const [createdPayload] = await fixtureRequestBodies(page, "conversation-create");
   expect(createdPayload).toMatchObject({ name: "Launch checklist" });
+});
+
+test("the standby collaborator stays visible from the first character through launch and presence", async ({ page }) => {
+  const socket = await routeHumanSocket(page);
+  await setupSeamlessNewConversation(page, {
+    messageId: "opening", firstBody: "帮", editedBody: "帮我检查", delayMs: 120,
+  });
+  await fixtureStandby(page, "warming");
+  const composer = await startNewConversation(page);
+  const rail = page.locator('[data-details-drawer="docked"]');
+  await expect(rail.getByText("@claude", { exact: true })).toBeVisible();
+  const editor = await composer.getByLabel("What should happen").elementHandle();
+  const frames = await page.evaluateHandle(() => {
+    const gaps: string[] = [];
+    const record = () => {
+      const rail = document.querySelector<HTMLElement>('[data-details-drawer="docked"]');
+      const text = rail?.innerText ?? "";
+      if (text.match(/@claude/g)?.length !== 1 && gaps.length < 3) gaps.push(text);
+      raf = requestAnimationFrame(record);
+    };
+    let raf = requestAnimationFrame(record);
+    return () => { cancelAnimationFrame(raf); return gaps; };
+  });
+  await page.keyboard.type("帮");
+  const liveEdit = page.locator('[data-live-block-editor="edit"][data-live-block-id="opening"]');
+  await expect(liveEdit).toBeFocused();
+  await expect(rail).toContainText("@claude", { timeout: 1500 });
+  await expect(rail.getByText("Switch")).toHaveCount(0);
+  await page.keyboard.type("我检查");
+  await expect(liveEdit).toContainText("帮我检查");
+  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit")).not.toEqual([]);
+
+  const [channelId] = await fixtureCreatedChannelIds(page, "conversation-create");
+  const now = new Date().toISOString();
+  const instance = { id: `${channelId}:1`, channelId, channelInstanceId: "1", label: "claude:1",
+    agentName: "claude", registration: { ownerUserId: "owner", machineId: "mac", harness: "claude" },
+    revision: { version: 2, sequence: 1 },
+    connectedAt: now, lastSeenAt: now, status: "busy" };
+  await fixtureJson(page, "opening-launch", `**/api/xmatrix/channels/${channelId}/agent-launches/query`, {
+    launches: [{ launchId: "launch", sourceMessageId: "opening", channelId, instanceId: instance.id, runId: "run",
+      state: "spawned", targetName: "claude", createdAt: now, updatedAt: now, attempt: 0, retryable: false }],
+  });
+  socket.send({ type: "observable_event", event: { id: "launch", type: "channel_invocations_changed",
+    channelId, workspaceUserId: "system:xmatrix", timestamp: now, metadata: {} } });
+  await expect(rail.getByRole("button", { name: "Open @claude summon details" })).toBeVisible();
+  socket.send({ type: "instance_records", records: [instance] });
+  await expect(rail.locator(`[data-rail-agent="${instance.id}"]`)).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Open @claude summon details" })).toHaveCount(0);
+  expect(await frames.evaluate((finish) => finish())).toEqual([]);
+  expect(await liveEdit.evaluate((node, original) => node === original, editor)).toBe(true);
+  await expect(liveEdit).toBeFocused();
 });
 
 test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
@@ -355,9 +414,12 @@ for (const { label, context, disableMoveBefore } of [
 test.describe("desktop flow actions", () => {
 test.use(E2E_DESKTOP_CONTEXT);
 test("+ and Ctrl+N open an empty conversation, and its first message creates it, named from what it asks", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const created = { ...E2E_CHANNEL, name: "fix the flaky login test" };
-  await fixtureConversationCreate(page, created);
+  // A pause between keystrokes can save before Ctrl+Enter. Return a full
+  // receipt so the editor can adopt it, just as it does on mobile.
+  const body = "@auto fix the flaky login test\\\nand open a PR";
+  await setupSeamlessNewConversation(page, {
+    messageId: "m-closed", firstBody: body, editedBody: body, delayMs: 0, channelName: "fix the flaky login test",
+  });
   await fixtureJson(page, "channel-general-history", "**/api/xmatrix/channels/channel-general/history**",
     { messages: channelHistoryFixture(1, "general"), hasMore: false });
 
@@ -396,7 +458,7 @@ test("+ and Ctrl+N open an empty conversation, and its first message creates it,
     metadata: { createdBy: "web", autoName: true },
   })]);
   await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
-    .toEqual([expect.objectContaining({ body: "@auto fix the flaky login test\\\nand open a PR" })]);
+    .toEqual([expect.objectContaining({ body })]);
   await expect(page).toHaveURL(new RegExp(`fix-the-flaky-login-test--${CREATED_CHANNEL_ID}`, "u"));
 });
 
@@ -551,6 +613,32 @@ test("clicking blank paper or header chrome on an empty new flow never drops bac
 
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
+  test("a ready collaborator survives explicit send and leaves when the launch is cancelled", async ({ page }) => {
+    const socket = await routeHumanSocket(page);
+    await setupSeamlessNewConversation(page, {
+      messageId: "m-cancel", firstBody: "check this", editedBody: "check this", delayMs: 0,
+    });
+    await fixtureStandby(page, "ready");
+    const composer = await startMobileNewConversation(page);
+    await expect(composer.getByText("Ready", { exact: true })).toBeVisible();
+    await composer.getByLabel("What should happen").tap();
+    await page.keyboard.type("check this");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(composer).toBeHidden();
+    const name = page.locator(".app-message-surface").getByText("@claude", { exact: true });
+    await expect(name).toBeVisible();
+    await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message")).not.toEqual([]);
+    const [channelId] = await fixtureCreatedChannelIds(page, "conversation-create");
+    const now = new Date().toISOString();
+    await fixtureJson(page, "cancelled-launch", `**/api/xmatrix/channels/${channelId}/agent-launches/query`, {
+      launches: [{ launchId: "cancelled", sourceMessageId: "m-cancel", channelId, instanceId: `${channelId}:1`,
+        runId: "run", state: "cancelled", targetName: "claude", createdAt: now, updatedAt: now, attempt: 0, retryable: false }],
+    });
+    socket.send({ type: "observable_event", event: { id: "cancelled", type: "channel_invocations_changed",
+      channelId, workspaceUserId: "system:xmatrix", timestamp: now, metadata: {} } });
+    await expect(name).toHaveCount(0);
+  });
+
   test("the + on the Channels list pushes an empty conversation, and sending opens it", async ({ page }) => {
     // The screenshot can outlast the pause-to-save interval. A real receipt
     // must support both a pause and the explicit send that follows it.

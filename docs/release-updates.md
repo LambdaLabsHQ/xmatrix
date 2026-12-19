@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep a new Flow’s collaborator visible through the first save
+
+The Web keeps the selected Agent visible until a launch or live Instance takes over. The CLI only binds ready slots. Compatible fresh ACP Runs use the empty session that was opened during warm-up, skipping an extra session open and keeping the first prompt for the person.
+
+Ship Web and CLI. Verify with the new conversation and presence browser tests, ACP fixture turns and standby pool tests. No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Recover Norn work after brief database disconnects
 
 The Hub retries a lost Norn work-list read once. A ledger transaction interrupted before commit takes a fresh program lock and reads the current ledger again. An uncertain commit never triggers an automatic replay. Database metrics now identify Norn operations.
