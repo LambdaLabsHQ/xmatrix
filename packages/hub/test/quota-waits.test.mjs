@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { RegistrationAccessError } from "@xmatrix/db";
 import { issueRegistrationQuotaProbes } from "../src/agent-routing-quota-refresh.ts";
-import { deliverQuotaWakes, redeliverOwedQuotaWakes } from "../src/quota-waits.ts";
+import { deliverQuotaWakes, recheckQuotaAfterRefusal, redeliverOwedQuotaWakes } from "../src/quota-waits.ts";
 
 const target = (harness, extra = {}) => ({ ownerUserId: "owner", machineId: "machine", hostId: "host", harness,
   connectionEpoch: 4, quotaPoolId: `pool-${harness}`, configurationDigest: "c".repeat(64),
@@ -28,6 +28,40 @@ test("a refusal's check is one fresh probe per target, fenced by the reading tha
   assert.equal(plain.length, 1, "an ordinary refresh shares one probe per daemon");
   assert.equal(plain[0].payload.probe.fresh, undefined);
   assert.equal(plain[0].payload.readAfter, undefined);
+});
+
+test("an unavailable provider gets three bounded fresh retries and no repeat after a confirmed zero", async t => {
+  const now = Date.parse("2026-12-19T11:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let attempts = 0, status = "completed", reason = "provider_unavailable", issuedAt = now;
+  const directory = { transaction: async (context, read) => read({ query: async ({ name }) => {
+    if (name === "registration_quota_retry_probes_v1") return [{ idx: 0, attempts, status, reason, created_at: new Date(issuedAt) }];
+    return [{ owner: "owner", machine: "machine", hostname: "host", harness: "codex", environment_version: 1,
+      connection_epoch: 3, quota_pool_id: "pool" }];
+  } }) };
+  const sent = [];
+  const check = (waiting = false) => recheckQuotaAfterRefusal({}, directory, { registrations: [target("codex")],
+    readAfter: new Date(now).toISOString(), started: now, waiting }, { machines, issue: async command => {
+    sent.push(command.payload.probe.fresh);
+    attempts++;
+    issuedAt = Date.now();
+  } });
+  assert.equal(await check(true), now + 30_000, "the manual choice starts with a fresh read");
+  for (const [delay, next] of [[30_000, 60_000], [60_000, 120_000], [120_000, null]]) {
+    t.mock.timers.tick(delay - 1);
+    assert.equal(await check(), Date.now() + 1, "an early wake preserves the timer");
+    t.mock.timers.tick(1);
+    assert.equal(await check(), next ? Date.now() + next : null);
+  }
+  assert.equal(await check(), null);
+  attempts = 1;
+  reason = undefined;
+  issuedAt = now;
+  assert.equal(await check(), null, "an observed exhaustion stops verification");
+  status = "leased";
+  issuedAt = Date.now();
+  assert.equal(await check(), Date.now() + 5_000, "no second command while the last read is in flight");
+  assert.deepEqual(sent, [true, true, true, true]);
 });
 
 function waitStore(waits, owed = []) {

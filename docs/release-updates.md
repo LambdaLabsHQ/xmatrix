@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover provider quota after a top-up
+
+Exhausted registration refreshes now bypass the Daemon cache. Codex can report positive account availability while its plan windows are absent. A refused summon rechecks temporary provider failures after 30, 60 and 120 seconds. Task authors can check immediately on the failure card and wait for confirmed recovery.
+
+Verify the Codex harness and Daemon quota suites, registration quota and retry PostgreSQL tests, Hub quota waits and choice contracts, and the Web quota retry browser spec. Ship Hub before beta Web and CLI. The new probe field is negotiated. No migration is required. Recover through a CI-validated revert, rolling back the Web choice first.
+
 ## Unreleased — Preserve sign-in when the local daemon cannot confirm its owner
 
 Desktop session import now keeps the saved account when a running service does not answer the owner check. A first sign-in or offline change can still proceed while holding the daemon lock. Only a confirmed foreground switch can override a busy owner.

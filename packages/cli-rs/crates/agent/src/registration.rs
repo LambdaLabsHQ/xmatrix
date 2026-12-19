@@ -1211,6 +1211,9 @@ mod tests {
         let credits = serde_json::json!({"live":{"quota":{"remainingPercent":1,
             "windows":[{"usedPercent":100}],"account":{"credits":{"balance":40}}}}});
         assert_eq!(quota_label(&credits), "1%");
+        let available = serde_json::json!({"live":{"quota":{"remainingPercent":1,
+            "account":{"allowed":true,"windowless":true}}}});
+        assert_eq!(quota_label(&available), "Ready");
         let unreported = serde_json::json!({"state":"enabled"});
         assert_eq!(
             (online_label(&unreported), quota_label(&unreported).as_str()),

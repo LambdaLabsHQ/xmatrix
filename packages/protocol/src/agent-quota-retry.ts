@@ -1,5 +1,11 @@
 import type { SpaceAgentRegistrationKey } from "./agent-registration.js";
 
+/** Checking now also opts into waiting if the provider is still unavailable. */
+export type AgentQuotaRetryChoice = "wait" | "check" | "cancel";
+
+/** Delays after the first read and each subsequent transient failure. */
+export const QUOTA_RECHECK_DELAYS_MS = [30_000, 60_000, 120_000] as const;
+
 /** A server-owned offer. Reading it never selects automatic recovery. */
 export interface AgentQuotaRetry {
   id: string;

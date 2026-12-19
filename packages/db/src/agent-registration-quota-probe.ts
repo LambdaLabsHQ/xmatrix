@@ -325,6 +325,44 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
   return targets;
 }
 
+/** Recent single-target reads for the retry coordinator. The directory's
+ * command ledger determines backoff only. Quota still comes exclusively
+ * from registration_quota_observations. Ignore superseded connections,
+ * changed configurations, and reads predating this verification. */
+export async function registrationQuotaRetryProbes(directory: AuthorityDatabase, input: {
+  requestId: string; targets: readonly RegistrationQuotaProbeTarget[]; since: string;
+}) {
+  if (!input.targets.length) return [];
+  const rows = await directory.transaction({ requestId: input.requestId,
+    operation: "registration.quota-probe.retries", statement: "single_read" }, tx => tx.query<QueryResultRow>({
+    name: "registration_quota_retry_probes_v1",
+    text: `SELECT t.idx,p.created_at,p.status,p.reason,p.attempts
+      FROM jsonb_to_recordset($1::jsonb) AS t(idx integer,owner text,machine text,host text,epoch text,
+        target text,digest text,pool text)
+      LEFT JOIN LATERAL (
+        SELECT recent.*,count(*) OVER () AS attempts FROM (
+          SELECT c.created_at,c.status,c.result_json#>>'{probe,results,0,reason}' AS reason
+          FROM data.machine_daemon_commands c
+          WHERE c.owner_user_id=t.owner AND c.machine_id=t.machine AND c.hostname=t.host
+            AND c.command_type='quota_probe' AND c.created_at>=$2::timestamptz
+            AND c.payload_json#>>'{probe,fresh}'='true'
+            AND c.payload_json#>>'{probe,connectionEpoch}'=t.epoch
+            AND c.payload_json#>>'{probe,targets,0,targetId}'=t.target
+            AND c.payload_json#>>'{probe,targets,0,configurationDigest}'=t.digest
+          ORDER BY c.created_at DESC LIMIT 4
+        ) recent ORDER BY recent.created_at DESC LIMIT 1
+      ) p ON TRUE
+      LEFT JOIN control.registration_quota_observations q ON q.owner_user_id=t.owner AND q.quota_pool_id=t.pool
+      WHERE p.created_at IS NULL OR q.source IS DISTINCT FROM 'provider' OR q.observed_at<p.created_at`,
+    values: [JSON.stringify(input.targets.map((entry, idx) => ({ idx, owner: entry.ownerUserId, machine: entry.machineId,
+      host: entry.hostId, epoch: entry.connectionEpoch, target: entry.targetId, digest: entry.configurationDigest,
+      pool: entry.quotaPoolId }))), input.since], maxRows: 100,
+  }));
+  return rows.map(row => ({ entry: input.targets[Number(row.idx)]!, attempts: Number(row.attempts ?? 0),
+    issuedAt: time(row.created_at), transient: row.status === "completed" && row.reason === "provider_unavailable",
+    pending: row.status === "pending" || row.status === "leased" }));
+}
+
 function registrationQuotaProbeDigest(input: { ownerUserId: string; machineId: string;
   harness: string; environmentVersion: number }): Promise<string> {
   return digestCanonicalCloneCborV1({ kind: "registration-quota-probe", ...input });

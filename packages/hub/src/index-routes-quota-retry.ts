@@ -33,7 +33,7 @@ export function registerQuotaRetryRoutes(
       if (
         !body ||
         Object.keys(body).some((k) => k !== "action") ||
-        (body.action !== "wait" && body.action !== "cancel")
+        (body.action !== "wait" && body.action !== "check" && body.action !== "cancel")
       )
         return c.json({ error: "Invalid quota retry choice" }, 400);
       const channelId = c.req.param("channelId"),
