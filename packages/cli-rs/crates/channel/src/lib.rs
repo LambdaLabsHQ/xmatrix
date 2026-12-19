@@ -25,7 +25,7 @@ pub use message_receipt::cmd_message_receipt;
 use xmatrix_test_support::http as http_fixture;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -2684,9 +2684,12 @@ async fn cmd_channel_history(
     )
     .await;
     let messages = messages_result?;
+    let mut out = io::stdout();
     let threads = match context_result {
         Ok(context) => {
-            println!("{}", context.text);
+            if !write_history_chunk(&mut out, format_args!("{}\n", context.text))? {
+                return Ok(());
+            }
             context.threads
         }
         Err(error) => {
@@ -2696,13 +2699,27 @@ async fn cmd_channel_history(
     };
 
     if messages.is_empty() {
-        println!("No messages found for channel {channel_id}.");
+        write_history_chunk(
+            &mut out,
+            format_args!("No messages found for channel {channel_id}.\n"),
+        )?;
         return Ok(());
     }
 
     let local_images = materialize_history_image_attachments(hub_url, token, &messages).await;
     for message in &messages {
-        print_history_message_with_local_images(message, &local_images, &threads);
+        if protocol::is_work_activity(message.metadata.as_ref()) {
+            continue;
+        }
+        let text = format_history_message_with_local_images(
+            message,
+            &local_images,
+            xmatrix_cli_core::instant::now_utc_rfc3339().as_deref(),
+            &threads,
+        );
+        if !write_history_chunk(&mut out, format_args!("{text}"))? {
+            break;
+        }
     }
 
     Ok(())
@@ -2750,7 +2767,9 @@ fn print_channel_chat_messages(
         if let Some(sequence) = message.sequence {
             *last_sequence = (*last_sequence).max(sequence);
         }
-        print_history_message_with_local_images(&message, &HashMap::new(), &[]);
+        if !protocol::is_work_activity(message.metadata.as_ref()) {
+            print!("{}", format_history_message(&message));
+        }
         printed += 1;
     }
     printed
@@ -2963,23 +2982,14 @@ async fn cmd_channel_chat(
     Ok(())
 }
 
-fn print_history_message_with_local_images(
-    message: &protocol::ChannelMessage,
-    local_images: &HashMap<(String, String), PathBuf>,
-    threads: &[OpenedChannelThread],
-) {
-    if protocol::is_work_activity(message.metadata.as_ref()) {
-        return;
+/// A short reader such as head can finish after the context or any message.
+/// Stop rendering further rows in that case, but surface other output errors.
+fn write_history_chunk(out: &mut impl Write, text: std::fmt::Arguments<'_>) -> io::Result<bool> {
+    match out.write_fmt(text).and_then(|()| out.flush()) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(err) => Err(err),
     }
-    print!(
-        "{}",
-        format_history_message_with_local_images(
-            message,
-            local_images,
-            xmatrix_cli_core::instant::now_utc_rfc3339().as_deref(),
-            threads,
-        )
-    );
 }
 
 pub fn format_history_message(message: &protocol::ChannelMessage) -> String {
@@ -4015,6 +4025,24 @@ mod tests {
             super::next_history_before_sequence(&page, false).expect("final Authority page"),
             None
         );
+    }
+
+    #[test]
+    fn history_stops_on_a_closed_reader_and_reports_other_write_failures() {
+        use std::io;
+
+        let mut output = Vec::new();
+        assert!(super::write_history_chunk(&mut output, format_args!("summary\n")).unwrap());
+        assert_eq!(output, b"summary\n");
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        drop(reader);
+        assert!(!super::write_history_chunk(&mut writer, format_args!("row\n")).unwrap());
+
+        let mut short = [0; 1];
+        let err =
+            super::write_history_chunk(&mut &mut short[..], format_args!("row\n")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
     }
 
     #[test]
