@@ -198,20 +198,18 @@ function FlowInlineEmbedPortalAnchor({
 
 /**
  * Renders Memory, GitHub PR/Run, and Connector cards declared inside a prose
- * paragraph right beneath that exact `<p>` (including bullet `<li><p>`), keeping
+ * paragraph after its final line and comments (including bullet `<li><p>`), keeping
  * static Markdown caching intact via Context lookup and reusing the exact same
  * mounted portal host as Edit mode.
  */
 export const FlowParagraphInlineEmbeds = memo(function FlowParagraphInlineEmbeds({
   node,
-  splitPart,
 }: {
   readonly node: SelectionHastNode;
-  readonly splitPart?: string;
 }) {
   const ctx = useContext(FlowInlineEmbedsContext);
   const baseOffset = useMarkdownSourceBaseOffset();
-  if (!ctx || splitPart === "cont") return null;
+  if (!ctx) return null;
   const rawOffset = node.position?.start?.offset;
   if (typeof rawOffset !== "number") return null;
   const slot = ctx.layout.byParagraphOffset.get(baseOffset + rawOffset);
