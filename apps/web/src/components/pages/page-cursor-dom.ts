@@ -5,7 +5,7 @@ import { collaborativeSelectionBackground } from "../dashboard/collaborative-sel
 // details. Tailwind scopes hover to pointing devices with hover support.
 // Local flags pass pointer events through and supply their own transform glide.
 export const CURSOR_FLAG_FADE = "hover:not-focus-visible:opacity-50 active:opacity-50 data-pointer-over:opacity-50 motion-safe:[transition:opacity_200ms_ease-in-out,var(--cursor-glide,transform_0s)]";
-export const CURSOR_FLAG_CLASS = `ProseMirror-yjs-cursor-label data-mobile-rail-fallback:hidden! data-margin-avatar:w-[24px]! data-margin-avatar:px-[2px]! data-margin-avatar:not-focus-visible:shadow-none! ${CURSOR_FLAG_FADE}`;
+export const CURSOR_FLAG_CLASS = `ProseMirror-yjs-cursor-label data-mobile-rail-fallback:invisible data-mobile-rail-fallback:w-0! data-margin-avatar:w-[24px]! data-margin-avatar:px-[2px]! data-margin-avatar:not-focus-visible:shadow-none! ${CURSOR_FLAG_FADE}`;
 
 export interface PageCursorAwarenessUser {
   readonly id?: string;

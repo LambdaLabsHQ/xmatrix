@@ -422,3 +422,76 @@ async function measureWrappedFlagsClearance(flags: import("@playwright/test").Lo
     };
   });
 }
+
+test("a collaborator resizes in place and folds into the phone rail without a gap", async ({ page }) => {
+  const space = workingAgentsSpace(1, "motion");
+  const actor = space.agents[0]!.instances[0]!;
+  const history = channelHistory(2, "motion", row => row === 1
+    ? "Ready." : "Section 23: Warm-paper document block verifying generous mobile margins, working cursors, and block placement.");
+  const send = await openWorkingAgentsSpace(page, space, history, "Ready.");
+  await conversationOpened(page);
+  await page.evaluate(() => document.fonts.ready);
+  const move = (row: number, object: string) => send({
+    type: "working_presence", channelId: E2E_CHANNEL.id, record: {
+      actor: { kind: "agent", id: actor.id, name: actor.label },
+      blockId: `motion-${row}`, verb: "tool", object, since: Date.now(),
+    },
+  });
+  const key = `agent:${actor.id}`;
+  const flag = page.locator(`[data-cursor-actor-key="${key}"] [data-working-cursor-flag]`);
+  const avatar = page.locator(`[data-mobile-cursor-rail-actor="${key}"]`);
+  const restingWidth = () => flag.evaluate(async el => {
+    await Promise.allSettled(el.getAnimations().map(a => a.finished));
+    return el.getBoundingClientRect().width;
+  });
+  move(1, "ls");
+  await expect(flag).toContainText("ls");
+  await expect(avatar).toHaveCount(0);
+  const short = await restingWidth();
+  // Endpoint assertions alone miss a disappearing or duplicated face at handoff.
+  const trace = await page.evaluateHandle(actorKey => {
+    const frames: { x: number; width: number; count: number }[] = [];
+    let frame = 0;
+    const sample = () => {
+      const visible = Array.from(document.querySelectorAll<HTMLElement>(
+        `[data-cursor-actor-key="${actorKey}"] [data-working-cursor-flag], [data-mobile-cursor-rail-actor="${actorKey}"]`,
+      )).filter(el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+      const box = visible[0]?.getBoundingClientRect();
+      frames.push({ x: box?.left ?? 0, width: box?.width ?? 0, count: visible.length });
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return { read: () => frames.splice(0), stop: () => cancelAnimationFrame(frame) };
+  }, key);
+  move(1, "Inspecting the latest release and checking the build results");
+  await expect(flag).toContainText("Inspecting");
+  const long = await restingWidth();
+  const growth = await trace.evaluate(t => t.read());
+  expect(growth.some(f => f.width > short + 2 && f.width < long - 2)).toBe(true);
+
+  move(2, "ls");
+  await expect(avatar).toBeVisible();
+  await expect(flag).toBeHidden();
+  const railX = (await avatar.boundingBox())!.x;
+  const fold = await trace.evaluate(t => t.read());
+  expect(fold.some(f => f.width < long - 4 && f.x < railX - 4)).toBe(true);
+
+  move(1, "ls");
+  await expect(avatar).toHaveCount(0);
+  await expect(flag).toBeVisible();
+  await restingWidth();
+  const unfold = await trace.evaluate(t => { t.stop(); return t.read(); });
+  await trace.dispose();
+  expect(unfold.some(f => f.width > 32 && f.width < short - 2)).toBe(true);
+  const windowWidth = page.viewportSize()!.width;
+  const frames = [...fold, ...unfold];
+  expect(frames.filter(f => f.count !== 1 || f.x + f.width > windowWidth)).toEqual([]);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  move(2, "ls");
+  await expect(avatar).toBeVisible();
+  await expect(flag).toBeHidden();
+  move(1, "ls");
+  await expect(flag).toBeVisible();
+  expect(await flag.evaluate(el => el.getAnimations().length)).toBe(0);
+});
