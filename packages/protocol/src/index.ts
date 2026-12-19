@@ -47,6 +47,21 @@ export * from "./block-fold.js";
 export * from "./voice-block.js";
 export * from "./fresh-ink-read-state.js";
 export * from "./collaborator-declaration.js";
+export {
+  AGENT_INSTRUCTION_MESSAGE_KINDS,
+  CHANNEL_ACTIVITY_MESSAGE_KIND,
+  COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
+  COMMAND_RESULT_ANNOTATION_NAMESPACE,
+  CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
+  NORN_ASK_MESSAGE_PREFIX,
+  NORN_END_WAKE_MESSAGE_KIND,
+  QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
+  SYSTEM_ANNOTATION_AUTHOR,
+  isNornAskProgramMessage,
+  isReservedAnnotationNamespace,
+  questionnaireStateOf,
+} from "./channel-activity-constants.js";
+export type { QuestionnaireState } from "./channel-activity-constants.js";
 export * from "./channel-activity.js";
 export * from "./block-stream.js";
 export * from "./block-evaluation-trace.js";
