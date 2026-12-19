@@ -67,6 +67,13 @@ jobs each finish in about two minutes including setup:
   fixture build and TypeScript/ESLint checks in parallel. The full tier runs
   all three tasks in one Turbo graph. A production build may reuse a
   successful `web-check` or `web` ledger entry for the exact content tree.
+  When a warm check is slow, compare the file and ABI counts in
+  `[web-check:tsc]` with the changes in the restored revision. The checker
+  follows declaration references even if a consumer's emitted text stays
+  identical. Keep shared identity, command result and Norn resolution types
+  independent of route builders, activity classification and card parsers.
+  Import those types directly inside the protocol and re-export them at
+  the package boundary so unrelated edits avoid the message dependency graph.
   Browser shards and the performance budget still gate stable releases.
 - `hub (static)` and `hub (1/8)`…`hub (8/8)`, only when the diff reaches the
   Hub (`packages/hub`, `packages/db`, `packages/protocol`, the Agent prompts

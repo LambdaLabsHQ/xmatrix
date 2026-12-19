@@ -103,5 +103,5 @@ export interface ChannelMessage {
    * reborn or handoff). Derived from the Hub's own annotations; absent until
    * the Hub answers.
    */
-  commandResult?: import("./channel-activity.js").CommandResult;
+  commandResult?: import("./command-result.js").CommandResult;
 }

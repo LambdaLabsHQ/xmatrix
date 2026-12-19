@@ -9,9 +9,17 @@ import {
 import {
   CONNECTOR_RECEIPT_FIXES_KEY,
   connectorReceiptFixesOf,
-  type ConnectorReceiptFix,
 } from "./connector-receipt.js";
-import { parseNornRequestResolution, type NornRequestResolution } from "./norn-request-card.js";
+import type {
+  CommandResult,
+  CommandResultConnectorReceipt,
+  CommandResultInterrupt,
+  CommandResultNote,
+  CommandResultReusedInstance,
+  CommandResultTurnInterruptOutcome,
+  TurnInterruptReceiptStatus,
+} from "./command-result.js";
+import { parseNornRequestResolution } from "./norn-request-card.js";
 import { rfc3339TimestampEpochNanoseconds } from "./timestamp.js";
 
 /**
@@ -528,14 +536,6 @@ export function channelActivityOf(metadata: unknown): ChannelActivity | undefine
   }
 }
 
-export type TurnInterruptReceiptStatus = "interrupted" | "idle" | "unsupported" | "error" | "no_instance";
-
-export interface CommandResultTurnInterruptOutcome {
-  status: TurnInterruptReceiptStatus;
-  instanceId?: string;
-  mentionTarget?: string;
-}
-
 const VALID_TURN_INTERRUPT_STATUSES = new Set<TurnInterruptReceiptStatus>([
   "interrupted", "idle", "unsupported", "error", "no_instance",
 ]);
@@ -558,83 +558,6 @@ function parseCommandResultTurnInterruptOutcomes(raw: unknown): CommandResultTur
     });
   }
   return parsed.length > 0 ? parsed : undefined;
-}
-
-/** One thing the Hub said about a command, in its own words. */
-export interface CommandResultNote {
-  /** The annotation that holds it: one note per fact, written once. */
-  id: string;
-  text: string;
-  at: string;
-  /** A stop that fenced no Run: this note is its whole answer. */
-  stopOutcome?: "stopped" | "not_stopped";
-  /** Structured per-instance outcomes for a `:interrupt` / `/interrupt` command receipt. */
-  outcomes?: CommandResultTurnInterruptOutcome[];
-  /** The Run the note is about, so the chip of the summon that started it shows it. */
-  runId?: string;
-  /** The stable reason code of a refusal, so a client words it in the reader's language
-   * and keeps the code in Details instead of reading it out of `text`. */
-  code?: string;
-  /** Structured Norn request resolution (selected options + Human/AI attribution). */
-  nornResolution?: NornRequestResolution;
-  /** True when a newer update cleared a previously recorded diagnostic note (e.g. fixed `norn-start` refusal). */
-  cleared?: boolean;
-}
-
-/** One connector execution receipt owned directly by its source invocation message. */
-export interface CommandResultConnectorReceipt {
-  /** Stable receipt id (`connectorReceiptMessageId(executionMessageId, appId)`), also the private-result lookup key. */
-  id: string;
-  /** App connector provider id (`sentry`, `googlesearchconsole`, `stripe`, ...). */
-  appId: string;
-  /** Human-readable provider display name (`Sentry`, `Google Search Console`, ...). */
-  appName: string;
-  /** Structured receipt body (`App connector command status:\n- ...`) parsed by `parseConnectorReceipt`. */
-  body: string;
-  /** ISO timestamp when recorded. */
-  at: string;
-  /** Present when private visibility masked `body`; authorizes the Human owner to reveal via `/connector-results/query`. */
-  privateOwnerUserId?: string;
-  /** Structured remedy fixes when a human can reconnect or supply credentials directly from the invocation cell. */
-  fixes?: ConnectorReceiptFix[];
-}
-
-/** One live Instance whose running turn this message's `@` interrupted. */
-export interface CommandResultInterrupt {
-  instanceId: string;
-  agentName: string;
-  channelInstanceId?: string;
-  at: string;
-}
-
-/** One existing Agent Instance reused by a `reuse:` / `@target?` summon instead of launching a new one. */
-export interface CommandResultReusedInstance {
-  sourceMention: string;
-  instanceId: string;
-  agentName: string;
-  harness?: string;
-  channelInstanceId?: string;
-  mode: "live" | "resting";
-  at: string;
-}
-
-/**
- * What a command came to, recorded on the message that wrote it rather than
- * posted as another message: the answer belongs to the command, and a reader
- * finds it there (docs/design/message-interaction-protocol.md).
- */
-export interface CommandResult {
-  /** Live updates to a runtime failure. Preserve its immutable action source. */
-  problem?: { count: number; references?: string[]; retryId?: string };
-  /** `/model` and `/effort`: one outcome per statement, in statement order. */
-  controls?: import("./agent-control-command.js").AgentControlOutcomeRecord[];
-  notes?: CommandResultNote[];
-  /** Live Instances whose running turn this message's `@` interrupted. */
-  interrupts?: CommandResultInterrupt[];
-  /** App connector command receipts owned by this invocation message. */
-  connectorReceipts?: CommandResultConnectorReceipt[];
-  /** Existing Instances reused by a `reuse:idle` / `reuse:any` / `@target?` summon. */
-  reusedInstances?: CommandResultReusedInstance[];
 }
 
 /** The merged result the Hub recorded for this message's command, if any. */
