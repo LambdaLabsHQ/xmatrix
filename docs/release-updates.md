@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover desktop sign-in with the Windows daemon lock held
+
+When the Windows background service holds its lock during startup or after a computer rejoins, Desktop can wait for the account check and resume setup. An unconfirmed account still leaves the existing sign-in unchanged.
+
+Ship CLI and Desktop together. Verify the session import and rejoin-after-reset tests on Windows and Linux. No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Resume setup with an older CLI still installed
 
 A computer removed during reset can stop receiving CLI update notices. During setup, the packaged desktop app uses its signed CLI for session import when the installed CLI is a single-store beta missing recovery support (5.1.29-beta.58 through .109). It leaves explicit CLI overrides, periodic refresh and the installed files alone.
