@@ -4,6 +4,7 @@ import {
   parseStartupTimingReport, STARTUP_TIMING_STAGES, type ChannelSwitchTimingReport, type DesktopDaemonFailureReport,
   type OnboardingFunnelEvent, type StartupTimingReport,
 } from "@xmatrix/protocol";
+import { reportChannelSwitchStall } from "@xmatrix/protocol/error-reporting";
 import type { Env } from "./types";
 import { diagnosticsDataPoint } from "./diagnostics";
 import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
@@ -27,7 +28,7 @@ export function registerOnboardingFunnelRoutes(app: Hono<{ Bindings: Env }>): vo
     { error: "Not a startup timing", code: "invalid_startup_timing" }, startupTimingDataPoint);
   // How long switching between Channels took to paint a visible frame.
   diagnosticsReportRoute(app, HUB_ROUTES.observable_channel_switch_timing, parseChannelSwitchTimingReport,
-    { error: "Not a channel switch timing", code: "invalid_channel_switch_timing" }, channelSwitchTimingDataPoint);
+    { error: "Not a channel switch timing", code: "invalid_channel_switch_timing" }, channelSwitchTimingDataPoint, reportChannelSwitchStall);
 }
 
 function diagnosticsReportRoute<T>(
@@ -36,11 +37,13 @@ function diagnosticsReportRoute<T>(
   parse: (value: unknown) => T | undefined,
   refusal: { error: string; code: string },
   dataPoint: (report: T, userId: string, hashKey: string | undefined) => Promise<AnalyticsEngineDataPoint>,
+  observe?: (report: T) => void,
 ): void {
   app.post(route, (c) => jsonErrors(c, async () => {
     const person = requireHumanAuth(await requireAuth(c.req.raw, c.env));
     const report = parse(await c.req.json().catch(() => undefined));
     if (!report) return c.json(refusal, 400);
+    observe?.(report);
     if (!c.env.DIAGNOSTICS_AE) return c.json({ error: "telemetry sink unavailable", code: "telemetry_unavailable" }, 503);
     c.env.DIAGNOSTICS_AE.writeDataPoint(await dataPoint(report, person.id,
       c.env.DIAGNOSTICS_HASH_SECRET || c.env.BETTER_AUTH_SECRET));
@@ -80,7 +83,7 @@ export async function startupTimingDataPoint(report: StartupTimingReport, userId
 /** index1 the person's keyed hash; blob1 `channel`, blob2 the device, blob3
  * `channel_switch_timing`, blob4 `hit` / `preload` / `miss`, blob5 appVersion,
  * blob11 non-identifying channel scale bucket; double2 and double3 the
- * visible-frame latency in ms, double4 messages-landed ms (-1 when immediate). */
+ * visible-frame latency in ms, double4 messages-landed ms (-1 when missing, zero when immediate). */
 export async function channelSwitchTimingDataPoint(report: ChannelSwitchTimingReport, userId: string, hashKey: string | undefined) {
   const point = await diagnosticsDataPoint({
     userId, hashKey, routeGroup: "channel", eventType: "channel_switch_timing",

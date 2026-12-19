@@ -11,13 +11,13 @@ import {
 test("declarative channel-load-plan DSL proves warm hit and ready preload meet P50 <= 30 ms and P95 <= 50 ms", () => {
   for (const plan of ["switch_hit", "switch_preload_or_network_race"]) {
     const p50 = verifyChannelLoadPlanBudget(plan, "switchP50", {
-      workload: { openingRows: 18 },
+      workload: { openingRows: 18, preload: { state: "ready" } },
     });
     assert.equal(p50.verdict, "verified", `${plan} P50 must verify: ${JSON.stringify(p50)}`);
     assert.ok(p50.upperUs <= 30_000);
 
     const p95 = verifyChannelLoadPlanBudget(plan, "switchP95", {
-      workload: { openingRows: 44 },
+      workload: { openingRows: 44, preload: { state: "ready" } },
     });
     assert.equal(p95.verdict, "verified", `${plan} P95 must verify: ${JSON.stringify(p95)}`);
     assert.ok(p95.upperUs <= 50_000);
@@ -130,6 +130,9 @@ test("CEGAR #188: asymmetric WS focus vs preload openBundle race eliminates 3s+ 
     stageOverrides: proxyOverrides,
     preservesCompleteBranchOverride: true,
   });
+  assert.deepEqual(evaluateChannelLoadPlanDag("switch_ws_vs_preload_bundle_race", {
+    stageOverrides: proxyOverrides,
+  }), droppedPreload, "a surviving complete read needs evidence");
   assert.ok(
     droppedPreload.upperUs >= 3_500_000,
     `orphaned preload must expose >= 3.5 s sidecar waterfall: ${droppedPreload.upperUs} us`,
@@ -233,4 +236,33 @@ test("CEGAR v3.3 (#188-rich): passive ProseMirror LiveBlockEditor instantiation 
   });
   assert.equal(deferredPrewarmedP95.verdict, "verified");
   assert.ok(deferredPrewarmedP95.upperUs <= 50_000);
+});
+
+test("a cached 18-row tail cannot certify a frame with outstanding Memory", () => {
+  const budget = preload => verifyChannelLoadPlanBudget("switch_preload_or_network_race", "switchP95", {
+    workload: { openingRows: 18, preload },
+  });
+  for (const partial of [undefined, { state: "invalid" }, { state: "pending" },
+    { state: "pending", remaining: { lowerUs: 2_000_000, upperUs: 2_552_000, tailViolBps: 0 } }]) {
+    assert.notEqual(budget(partial).verdict, "verified", JSON.stringify(partial));
+  }
+  const ready = budget({ state: "ready" });
+  const bounded = budget({ state: "pending", remaining: { lowerUs: 900, upperUs: 1_000, tailViolBps: 0 } });
+  assert.equal(ready.verdict, "verified");
+  assert.equal(bounded.verdict, "verified");
+  assert.ok(bounded.lowerUs > ready.lowerUs);
+  assert.equal(budget({ state: "invalid" }).verdict, "infeasible");
+});
+
+test("joining the sole outstanding bundle cannot borrow an imaginary second network request", () => {
+  const join = preload => verifyChannelLoadPlanBudget("switch_join_preload", "switchP95", {
+    workload: { openingRows: 18, preload },
+  });
+  const delayed = join({ state: "pending", remaining: { lowerUs: 2_000_000, upperUs: 2_552_000, tailViolBps: 0 } });
+  assert.equal(delayed.verdict, "infeasible");
+  assert.ok(delayed.lowerUs >= 2_000_000);
+  assert.equal(join({ state: "ready" }).verdict, "verified");
+  for (const preload of [undefined, { state: "pending" }, { state: "invalid" }]) {
+    assert.equal(join(preload).verdict, "unverified_gap");
+  }
 });

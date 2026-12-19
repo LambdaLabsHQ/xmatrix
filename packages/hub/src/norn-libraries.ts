@@ -118,7 +118,7 @@ const EVENT_MANIFESTS: readonly ConnectorManifest[] = [
       { kind: "message.received", fields: [field("messageId", "string"), field("to", "list<string>"), field("subject", "string"), field("from", "string", false)] },
     ],
   },
-  summaryManifest("sentry", ["issue.created", "issue.resolved"]),
+  summaryManifest("sentry", ["issue.created", "issue.resolved", "issue.regressed", "alert"]),
   summaryManifest("gcp", ["fired", "resolved"]),
   summaryManifest("stripe", ["invoice.payment_failed", "charge.succeeded"]),
   summaryManifest("vercel", ["deployment.error", "deployment.succeeded"]),

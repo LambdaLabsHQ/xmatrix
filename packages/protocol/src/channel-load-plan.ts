@@ -18,6 +18,7 @@ export type { LoadBudgetDecision, LoadStageBound };
 
 export type ChannelLoadPlanName =
   | "switch_hit"
+  | "switch_join_preload"
   | "switch_preload_or_network_race"
   | "switch_ws_vs_preload_bundle_race"
   | "switch_miss_network"
@@ -32,6 +33,11 @@ export type ChannelLoadTargetName =
   | "startupVisibleP95";
 
 export interface ChannelLoadWorkload {
+  /** Evidence at press time, independent of how many messages are cached. */
+  readonly preload?:
+    | { readonly state: "ready" }
+    | { readonly state: "pending"; readonly remaining?: LoadStageBound }
+    | { readonly state: "invalid" };
   readonly openingRows?: number;
   readonly catalogRows?: number;
   readonly historyRows?: number;
@@ -53,6 +59,7 @@ export interface ChannelLoadStageOverride {
 }
 
 export type ChannelLoadDagNode =
+  | { readonly op: "preload_completion" }
   | { readonly op: "stage"; readonly stage: string }
   | { readonly op: "frame0_commit"; readonly stage: string }
   | { readonly op: "ref"; readonly plan: ChannelLoadPlanName }
@@ -222,11 +229,16 @@ export function evaluateChannelLoadPlanDag(
         maxViolBps,
       });
     }
-    return loadComposeParallelRace(
-      evalNode(node.left, seenRefs),
-      evalNode(node.right, seenRefs),
-      maxViolBps,
-    );
+    if (node.op === "preload_completion") {
+      const lookup = evalNode({ op: "stage", stage: "client_cache_lookup" }, seenRefs);
+      if (workload.preload?.state === "ready") return lookup;
+      // Unknown work has no certified tail. It may still finish immediately.
+      const remaining = workload.preload?.state === "pending" ? workload.preload.remaining : undefined;
+      return loadComposeSerial(lookup, remaining ?? { lowerUs: 0, upperUs: 0, tailViolBps: 10_000 });
+    }
+    const right = evalNode(node.right, seenRefs);
+    if (node.left.op === "preload_completion" && workload.preload?.state === "invalid") return right;
+    return loadComposeParallelRace(evalNode(node.left, seenRefs), right, maxViolBps);
   };
 
   const root = plans[planName];
