@@ -192,3 +192,65 @@ test("ads_stats auto-discovers campaigns, aggregates nested & video metrics, and
   await assert.rejects(X_ACTIONS.ads_stats.execute(f.context, prepared), /changed or was reconnected/u);
   assert.equal(f.calls.length, 2);
 });
+
+test("ads_stats separates X clicks from missing URL clicks and retains ad group budgets", async () => {
+  const f = adsFixture(path => {
+    if (path.includes("/line_items?")) {
+      return { data: [
+        {
+          id: "ag1", campaign_id: "campaign1", objective: "WEBSITE_CLICKS", currency: "USD",
+          daily_budget_amount_local_micro: 5_000_000, total_budget_amount_local_micro: 30_000_000,
+          start_time: "2026-12-16T12:00:00Z", end_time: "2026-12-20T12:00:00Z",
+        },
+        { id: "ag2", campaign_id: "campaign2" },
+      ] };
+    }
+    assert.match(path, /entity=LINE_ITEM&entity_ids=ag1,ag2/u);
+    return { data: [
+      { id: "ag1", id_data: [{ metrics: {
+        clicks: [1, 3], impressions: [100, 300], billed_charge_local_micro: [1_000_000, 5_000_000],
+        url_clicks: null,
+      } }] },
+      { id: "ag2", id_data: [{ metrics: {
+        clicks: [1], impressions: [100], billed_charge_local_micro: [4_000_000], url_clicks: [0],
+      } }] },
+    ] };
+  });
+  const result = await X_ACTIONS.ads_stats.execute(f.context, parse("ads_stats", "@xMatrix_hq/18ce55xxmpl", "entity=LINE_ITEM"));
+  const [first, second] = result.data.entities;
+  assert.equal(first.urlClicks, null);
+  assert.equal(first.linkCpc, null);
+  assert.equal(first.linkCtr, null);
+  assert.equal(first.clicks, 4);
+  assert.equal(first.clickRate, 1);
+  assert.equal(first.costPerClick, 1.5);
+  assert.equal(first.dailyBudgetMicro, 5_000_000);
+  assert.equal(first.totalBudgetMicro, 30_000_000);
+  assert.equal(first.campaignId, "campaign1");
+  assert.equal(first.endTime, "2026-12-20T12:00:00Z");
+  assert.equal(second.urlClicks, 0);
+  assert.equal(second.linkCtr, 0);
+  assert.equal(second.linkCpc, null);
+  assert.equal(result.data.totals.urlClicks, null);
+  assert.equal(result.data.totals.clicks, 5);
+  assert.equal(result.data.totals.clickRate, 1);
+  assert.equal(result.data.totals.costPerClick, 2);
+  assert.match(result.summary, /Clicks: 4 \(CTR 1\.00%, CPC \$1\.50\) \| Link clicks: —/u);
+  assert.match(result.summary, /campaign=campaign1.*daily=\$5\.00.*2026-12-20T12:00:00Z/u);
+});
+
+test("ads_stats never derives a zero cost or rate from omitted metric groups", async () => {
+  const f = adsFixture(() => ({ data: [{ id: "c1", id_data: [{ metrics: {
+    clicks: [2], impressions: [null], url_clicks: [1],
+  } }] }] }));
+  const result = await X_ACTIONS.ads_stats.execute(f.context, parse("ads_stats", "@xMatrix_hq/18ce55xxmpl", "ids=c1 metrics=ENGAGEMENT"));
+  for (const row of [...result.data.entities, result.data.totals]) {
+    assert.equal(row.costPerClick, null);
+    assert.equal(row.linkCpc, null);
+    assert.equal(row.clickRate, null);
+    assert.equal(row.linkCtr, null);
+    assert.equal(row.spendMicro, null);
+    assert.equal(row.impressions, null);
+  }
+  assert.doesNotMatch(result.summary, /\$0\.00/u);
+});

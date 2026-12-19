@@ -192,15 +192,15 @@ function num(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function formatMoney(micro: number | undefined, currency?: string): string {
-  if (micro === undefined) return "—";
+function formatMoney(micro: number | null | undefined, currency?: string): string {
+  if (micro == null) return "—";
   const amount = (micro / 1_000_000).toFixed(2);
   if (!currency || currency === "USD") return `$${amount}`;
   return `${currency} ${amount}`;
 }
 
-function formatPct(numerator: number, denominator: number): string {
-  if (denominator <= 0) return "—";
+function formatPct(numerator: number, denominator: number | null): string {
+  if (denominator === null || denominator <= 0) return "—";
   return `${((numerator / denominator) * 100).toFixed(2)}%`;
 }
 
@@ -228,27 +228,15 @@ function resolveWindow(input: Record<string, string>, nowMs: number): { startTim
   };
 }
 
-function sumSeries(value: unknown): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (!Array.isArray(value)) return 0;
-  let total = 0;
-  for (const item of value) {
-    if (typeof item === "number" && Number.isFinite(item)) total += item;
-  }
-  return total;
-}
-
-/**
- * X Ads API v12 nests metric arrays under lowercase metric group keys
- * (e.g. `metrics.billing.billed_charge_local_micro`), while some simplified
- * fixtures or responses place metric keys directly under `metrics`.
- */
+// v12 may omit a metric entirely or return null. Only numeric observations
+// (including an explicit zero) contribute, whether flat or grouped by metric type.
 function flattenMetrics(metricsNode: Record<string, unknown>): Record<string, number> {
   const flat: Record<string, number> = {};
   const add = (key: string, value: unknown) => {
-    const summed = sumSeries(value);
-    if (summed !== 0 || Array.isArray(value) || typeof value === "number") {
-      flat[key] = (flat[key] ?? 0) + summed;
+    for (const point of Array.isArray(value) ? value : [value]) {
+      if (typeof point === "number" && Number.isFinite(point)) {
+        flat[key] = (flat[key] ?? 0) + point;
+      }
     }
   };
   for (const [key, value] of Object.entries(metricsNode)) {
@@ -265,6 +253,8 @@ function flattenMetrics(metricsNode: Record<string, unknown>): Record<string, nu
 
 interface EntityMeta {
   id: string;
+  campaignId?: string;
+  objective?: string;
   name?: string;
   status?: string;
   currency?: string;
@@ -274,12 +264,59 @@ interface EntityMeta {
   endTime?: string;
 }
 
+interface Performance {
+  spendMicro: number | null;
+  impressions: number | null;
+  clicks: number | null;
+  urlClicks: number | null;
+  engagements: number | null;
+}
+
+function reportPerformance(fields: Performance, currency: string) {
+  const { spendMicro, impressions, clicks, urlClicks } = fields;
+  const spend = spendMicro === null ? null : spendMicro / 1_000_000;
+  const rate = (count: number | null) => count !== null && impressions
+    ? Number((count / impressions * 100).toFixed(4)) : null;
+  const cost = (count: number | null) => count && spend !== null ? spend / count : null;
+  const rounded = (value: number | null) => value === null ? null : Number(value.toFixed(4));
+  const cpm = spend !== null && impressions ? spend / impressions * 1000 : null;
+  const money = (value: number | null) => formatMoney(value === null ? null : value * 1_000_000, currency);
+  const describe = (count: number | null) => count === null
+    ? "—" : `${count} (CTR ${formatPct(count, impressions)}, CPC ${money(cost(count))})`;
+  return {
+    data: {
+      ...fields, currency, spend, cpm: rounded(cpm),
+      clickRate: rate(clicks), costPerClick: rounded(cost(clicks)),
+      linkCtr: rate(urlClicks), linkCpc: rounded(cost(urlClicks)),
+    },
+    impressions: impressions?.toLocaleString("en-US") ?? "—",
+    cpm: money(cpm),
+    traffic: `Clicks: ${describe(clicks)} | Link clicks: ${describe(urlClicks)}`,
+  };
+}
+
+// Avoid showing a partial sum (or an apparent zero) for an unavailable metric.
+function combinedPerformance(rows: Performance[], currency: string) {
+  const sum = (key: keyof Performance) => rows.reduce<number | null>((total, row) => {
+    const value = row[key];
+    return total === null || value === null ? null : total + value;
+  }, 0);
+  return reportPerformance({
+    spendMicro: sum("spendMicro"), impressions: sum("impressions"),
+    clicks: sum("clicks"), urlClicks: sum("urlClicks"), engagements: sum("engagements"),
+  }, currency);
+}
+
 function summarizeMetricsRow(id: string, meta: EntityMeta | undefined, metrics: Record<string, number>) {
-  const spendMicro = metrics.billed_charge_local_micro ?? 0;
-  const impressions = metrics.impressions ?? 0;
-  const clicks = metrics.clicks ?? 0;
-  const urlClicks = metrics.url_clicks ?? 0;
-  const engagements = metrics.engagements ?? 0;
+  const currency = meta?.currency ?? "USD";
+  const report = reportPerformance({
+    spendMicro: metrics.billed_charge_local_micro ?? null,
+    impressions: metrics.impressions ?? null,
+    clicks: metrics.clicks ?? null,
+    urlClicks: metrics.url_clicks ?? null,
+    engagements: metrics.engagements ?? null,
+  }, currency);
+  const { spendMicro, impressions, engagements } = report.data;
   const likes = metrics.likes ?? 0;
   const retweets = metrics.retweets ?? 0;
   const replies = metrics.replies ?? 0;
@@ -291,23 +328,21 @@ function summarizeMetricsRow(id: string, meta: EntityMeta | undefined, metrics: 
   const video50 = metrics.video_views_50 ?? 0;
   const video75 = metrics.video_views_75 ?? 0;
   const video100 = metrics.video_views_100 ?? 0;
-  const currency = meta?.currency ?? "USD";
-  const spend = spendMicro / 1_000_000;
-  const cpm = impressions > 0 ? (spend / impressions) * 1000 : undefined;
-  const cpc = urlClicks > 0 ? spend / urlClicks : undefined;
-
   const header = meta?.name
     ? `${id} (${meta.name})${meta.status ? ` [${meta.status}]` : ""}`
     : id;
   const lines = [
     header,
-    `  Spend: ${formatMoney(spendMicro, currency)}${meta?.totalBudgetMicro ? ` / ${formatMoney(meta.totalBudgetMicro, currency)} cap` : ""}` +
-      ` | Impressions: ${impressions.toLocaleString("en-US")}` +
-      ` | CPM: ${cpm !== undefined ? formatMoney(cpm * 1_000_000, currency) : "—"}`,
-    `  Link clicks: ${urlClicks} (CTR ${formatPct(urlClicks, impressions)}, CPC ${cpc !== undefined ? formatMoney(cpc * 1_000_000, currency) : "—"})` +
-      ` | All clicks: ${clicks} | Engagements: ${engagements} (${formatPct(engagements, impressions)})`,
+    `  Spend: ${formatMoney(spendMicro, currency)}${meta?.totalBudgetMicro !== undefined ? ` / ${formatMoney(meta.totalBudgetMicro, currency)} cap` : ""} | Impressions: ${report.impressions} | CPM: ${report.cpm}`,
+    `  ${report.traffic} | Engagements: ${engagements === null ? "—" : `${engagements} (${formatPct(engagements, impressions)})`}`,
     `  Social: likes=${likes}, reposts=${retweets}, replies=${replies}, follows=${follows}`,
   ];
+  if (meta?.campaignId) {
+    lines.push(
+      `  Ad group: campaign=${meta.campaignId} | objective=${meta.objective ?? "—"} | daily=${formatMoney(meta.dailyBudgetMicro, currency)}` +
+      ` | start=${meta.startTime ?? "—"} | end=${meta.endTime ?? "—"}`,
+    );
+  }
   if (videoStarts > 0 || videoTotalViews > 0 || video100 > 0) {
     lines.push(
       `  Video: starts=${videoStarts}, 2s(MRC)=${videoMrcViews}, views=${videoTotalViews}, ` +
@@ -319,18 +354,8 @@ function summarizeMetricsRow(id: string, meta: EntityMeta | undefined, metrics: 
     text: lines.join("\n"),
     parsed: {
       id,
-      ...(meta?.name ? { name: meta.name } : {}),
-      ...(meta?.status ? { status: meta.status } : {}),
-      currency,
-      spendMicro,
-      spend: Number(spend.toFixed(6)),
-      impressions,
-      cpm: cpm !== undefined ? Number(cpm.toFixed(4)) : null,
-      clicks,
-      urlClicks,
-      linkCtr: impressions > 0 ? Number(((urlClicks / impressions) * 100).toFixed(4)) : null,
-      linkCpc: cpc !== undefined ? Number(cpc.toFixed(4)) : null,
-      engagements,
+      ...meta,
+      ...report.data,
       likes,
       retweets,
       replies,
@@ -501,6 +526,8 @@ export function createXAdsActions(helpers: AdsHelpers): Record<string, Connector
               entityIds.push(id);
               metaById.set(id, {
                 id,
+                campaignId: str(row.campaign_id),
+                objective: str(row.objective),
                 name: str(row.name),
                 status: str(row.entity_status),
                 currency: str(row.currency),
@@ -540,36 +567,17 @@ export function createXAdsActions(helpers: AdsHelpers): Record<string, Connector
           statsById.set(id, combined);
         }
 
-        const summaries: string[] = [];
-        const parsedEntities: Record<string, unknown>[] = [];
-        let totalSpendMicro = 0;
-        let totalImpressions = 0;
-        let totalUrlClicks = 0;
-        let totalEngagements = 0;
-
-        for (const id of entityIds) {
-          const rowMetrics = statsById.get(id) ?? {};
-          const row = summarizeMetricsRow(id, metaById.get(id), rowMetrics);
-          summaries.push(row.text);
-          parsedEntities.push(row.parsed);
-          totalSpendMicro += row.parsed.spendMicro;
-          totalImpressions += row.parsed.impressions;
-          totalUrlClicks += row.parsed.urlClicks;
-          totalEngagements += row.parsed.engagements;
-        }
-
-        const firstCurrency = metaById.get(entityIds[0]!)?.currency ?? "USD";
-        const totalSpend = totalSpendMicro / 1_000_000;
-        const totalCpm = totalImpressions > 0 ? (totalSpend / totalImpressions) * 1000 : undefined;
-        const totalCpc = totalUrlClicks > 0 ? totalSpend / totalUrlClicks : undefined;
+        const rows = entityIds.map(id => summarizeMetricsRow(id, metaById.get(id), statsById.get(id) ?? {}));
+        const parsedEntities = rows.map(row => row.parsed);
+        const totals = combinedPerformance(parsedEntities, parsedEntities[0]!.currency);
         const totalsLine =
-          `Total (${entityIds.length} ${entity.toLowerCase()}): ` +
-          `Spend ${formatMoney(totalSpendMicro, firstCurrency)} | Impressions ${totalImpressions.toLocaleString("en-US")}` +
-          ` | CPM ${totalCpm !== undefined ? formatMoney(totalCpm * 1_000_000, firstCurrency) : "—"}` +
-          ` | Link clicks ${totalUrlClicks} (CTR ${formatPct(totalUrlClicks, totalImpressions)}, CPC ${totalCpc !== undefined ? formatMoney(totalCpc * 1_000_000, firstCurrency) : "—"})` +
-          ` | Engagements ${totalEngagements}`;
-
-        const reportBody = `${totalsLine}\n\n${summaries.join("\n\n")}`;
+          `Total (${rows.length} ${entity.toLowerCase()}): Spend ${formatMoney(totals.data.spendMicro, totals.data.currency)}` +
+          ` | Impressions ${totals.impressions} | CPM ${totals.cpm} | ${totals.traffic} | Engagements ${totals.data.engagements ?? "—"}`;
+        const reportBody = [
+          totalsLine,
+          "X reports clicks and url_clicks separately. A dash indicates an unavailable value.",
+          ...rows.map(row => row.text),
+        ].join("\n\n");
         return {
           summary:
             `X Ads stats for ${adsAccountId} via @${account.username} (${startTime} → ${endTime}, ${granularity}, ${placement}):\n` +
@@ -583,17 +591,7 @@ export function createXAdsActions(helpers: AdsHelpers): Record<string, Connector
             granularity,
             placement,
             metricGroups: metrics.split(","),
-            totals: {
-              currency: firstCurrency,
-              spendMicro: totalSpendMicro,
-              spend: Number(totalSpend.toFixed(6)),
-              impressions: totalImpressions,
-              cpm: totalCpm !== undefined ? Number(totalCpm.toFixed(4)) : null,
-              urlClicks: totalUrlClicks,
-              linkCtr: totalImpressions > 0 ? Number(((totalUrlClicks / totalImpressions) * 100).toFixed(4)) : null,
-              linkCpc: totalCpc !== undefined ? Number(totalCpc.toFixed(4)) : null,
-              engagements: totalEngagements,
-            },
+            totals: totals.data,
             entities: parsedEntities,
           },
         };
