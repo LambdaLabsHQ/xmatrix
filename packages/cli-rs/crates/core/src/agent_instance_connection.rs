@@ -1802,6 +1802,18 @@ impl AgentInstanceConnectionClient {
         Ok(())
     }
 
+    pub fn ack_agent_inbox(&self, inbox_id: String, channel_id: String) -> Result<()> {
+        let ack = AgentInstanceClientMessage::AgentInboxAck {
+            request_id: None,
+            channel_id,
+            inbox_id,
+        };
+        if self.send(ack.clone()).is_err() {
+            queue_pending_ack(&self.pending_acks, ack);
+        }
+        Ok(())
+    }
+
     pub fn send_message(&self, message: AgentInstanceClientMessage) -> Result<()> {
         self.send(message)
     }

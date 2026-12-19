@@ -419,6 +419,13 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
                     .await?
             }
             RunLoopInput::Event(event) => {
+                if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&event) {
+                    let answered = run.app.interrupter().answer_question(&reply).await;
+                    if answered || reply.inbox_id.is_some() {
+                        crate::runtime_harness_questions::ack_questionnaire_reply(&relay, &reply);
+                        continue;
+                    }
+                }
                 let reconnected = matches!(
                     &*event,
                     agent_instance_connection::AgentInstanceConnectionEvent::Reconnected { .. }

@@ -170,13 +170,14 @@ async fn submit_codex_turn_interruptible(
                         }
                         // A card answer goes to the question Codex waits on,
                         // and the turn carries on.
-                        if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&other)
-                            && interrupter.answer_question(&reply).await
-                        {
-                            if let Some(relay) = trace_relay {
-                                crate::runtime_harness_questions::ack_questionnaire_reply(relay, &reply);
+                        if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&other) {
+                            let answered = interrupter.answer_question(&reply).await;
+                            if answered || reply.inbox_id.is_some() {
+                                if let Some(relay) = trace_relay {
+                                    crate::runtime_harness_questions::ack_questionnaire_reply(relay, &reply);
+                                }
+                                continue;
                             }
-                            continue;
                         }
                         // A Human message that does not @-address this Instance
                         // joins the turn. Only Codex accepting the steer means it

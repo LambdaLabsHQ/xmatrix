@@ -638,83 +638,93 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                 .await;
                 events.turn_ended(&channel_id, session.last_turn_interrupted);
             }
-            RunLoopInput::Event(event) => match *event {
-                agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand { body } => {
-                    let (Some(command), Some(channel_id)) =
-                        (parse_goal_command(&body), auto_join_channel_id.clone())
-                    else {
-                        // A run with no bound channel has nowhere to report the
-                        // goal turn, so say why instead of dropping it in silence.
-                        eprintln!(
-                            "{} Ignoring queued self-command `{body}`; this run has no bound channel",
-                            "⚠".yellow().bold()
-                        );
+            RunLoopInput::Event(event) => {
+                let event = *event;
+                if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&event) {
+                    let answered = session.interrupter().answer_question(&reply).await;
+                    if answered || reply.inbox_id.is_some() {
+                        crate::runtime_harness_questions::ack_questionnaire_reply(&relay, &reply);
                         continue;
-                    };
-                    match crate::runtime_goal_inbox::decide_local_goal_command(
-                        &command,
-                        session.goals().current(),
-                        last_turn_goal_command.as_ref(),
-                    ) {
-                        crate::runtime_goal_inbox::LocalGoalDispatchDecision::Dispatch => {}
-                        decision => {
+                    }
+                }
+                match event {
+                    agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand { body } => {
+                        let (Some(command), Some(channel_id)) =
+                            (parse_goal_command(&body), auto_join_channel_id.clone())
+                        else {
+                            // A run with no bound channel has nowhere to report the
+                            // goal turn, so say why instead of dropping it in silence.
                             eprintln!(
-                                "{} Ignoring redundant queued self-command `{body}` ({})",
-                                "○".cyan().bold(),
-                                decision.label()
+                                "{} Ignoring queued self-command `{body}`; this run has no bound channel",
+                                "⚠".yellow().bold()
                             );
                             continue;
+                        };
+                        match crate::runtime_goal_inbox::decide_local_goal_command(
+                            &command,
+                            session.goals().current(),
+                            last_turn_goal_command.as_ref(),
+                        ) {
+                            crate::runtime_goal_inbox::LocalGoalDispatchDecision::Dispatch => {}
+                            decision => {
+                                eprintln!(
+                                    "{} Ignoring redundant queued self-command `{body}` ({})",
+                                    "○".cyan().bold(),
+                                    decision.label()
+                                );
+                                continue;
+                            }
                         }
-                    }
-                    let prompt = claude_goal_turn_input(&command, session.goals().current());
-                    last_turn_goal_command = Some(command.clone());
-                    run_claude_stream_turn(
-                        &mut session,
-                        prompt,
-                        None,
-                        None,
-                        channel_id.clone(),
-                        None,
-                        None,
-                        &relay,
-                        &agent,
-                        false,
-                        false,
-                        Some(command),
-                        &mut events.rx,
-                        &mut events.pending,
-                    )
-                    .await;
-                    events.turn_ended(&channel_id, session.last_turn_interrupted);
-                }
-                agent_instance_connection::AgentInstanceConnectionEvent::Reconnected {
-                    agent: reconnected_agent,
-                    ..
-                } => {
-                    emit_agent_connection_reconnected_lifecycle(
-                        &relay,
-                        auto_join_channel_id.as_deref(),
-                        &reconnected_agent,
-                    );
-                    let usage = session
-                        .interrupter()
-                        .account_usage(false, true, false)
+                        let prompt = claude_goal_turn_input(&command, session.goals().current());
+                        last_turn_goal_command = Some(command.clone());
+                        run_claude_stream_turn(
+                            &mut session,
+                            prompt,
+                            None,
+                            None,
+                            channel_id.clone(),
+                            None,
+                            None,
+                            &relay,
+                            &agent,
+                            false,
+                            false,
+                            Some(command),
+                            &mut events.rx,
+                            &mut events.pending,
+                        )
                         .await;
-                    send_presence(
-                        &relay,
-                        Some("idle"),
-                        PresencePatch::presentation(session.presentation().snapshot(usage))
-                            .goal(session.goals().current().cloned())
-                            .runtime_state(Some(session.runtime_state.snapshot())),
-                    );
+                        events.turn_ended(&channel_id, session.last_turn_interrupted);
+                    }
+                    agent_instance_connection::AgentInstanceConnectionEvent::Reconnected {
+                        agent: reconnected_agent,
+                        ..
+                    } => {
+                        emit_agent_connection_reconnected_lifecycle(
+                            &relay,
+                            auto_join_channel_id.as_deref(),
+                            &reconnected_agent,
+                        );
+                        let usage = session
+                            .interrupter()
+                            .account_usage(false, true, false)
+                            .await;
+                        send_presence(
+                            &relay,
+                            Some("idle"),
+                            PresencePatch::presentation(session.presentation().snapshot(usage))
+                                .goal(session.goals().current().cloned())
+                                .runtime_state(Some(session.runtime_state.snapshot())),
+                        );
+                    }
+                    agent_instance_connection::AgentInstanceConnectionEvent::Server(
+                        protocol::AgentInstanceServerMessage::ShutdownRequested { .. },
+                    ) => {
+                        break;
+                    }
+                    _ => {}
                 }
-                agent_instance_connection::AgentInstanceConnectionEvent::Server(
-                    protocol::AgentInstanceServerMessage::ShutdownRequested { .. },
-                ) => {
-                    break;
-                }
-                _ => {}
-            },
+            }
         }
     }
 

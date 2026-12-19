@@ -16,6 +16,8 @@ use crate::{agent_instance_connection, protocol};
 pub(crate) const QUESTIONNAIRE_KIND: &str = "xmatrix.questionnaire.v1";
 /// The reply a person sends from that card.
 pub(crate) const QUESTIONNAIRE_ANSWER_KIND: &str = "xmatrix.questionnaire_answer.v1";
+/// `data.agent_inbox.wake_kind` carrying a questionnaire card answer.
+pub(crate) const QUESTIONNAIRE_ANSWER_WAKE_KIND: &str = "questionnaire-answer";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HarnessQuestion {
@@ -141,24 +143,47 @@ pub(crate) struct QuestionnaireReply {
     pub(crate) message_id: String,
     pub(crate) channel_id: String,
     pub(crate) sequence: Option<u64>,
+    /// Set when delivered as an Agent Inbox wake frame (`agent_inbox_ack`).
+    pub(crate) inbox_id: Option<String>,
 }
 
-/// The questionnaire answer `event` delivers, if it is one.
+/// The questionnaire answer `event` delivers, if it is one: a legacy Channel
+/// answer envelope or a durable `agent_inbox_wake` runtime frame.
 pub(crate) fn questionnaire_reply(
     event: &agent_instance_connection::AgentInstanceConnectionEvent,
 ) -> Option<QuestionnaireReply> {
-    let agent_instance_connection::AgentInstanceConnectionEvent::Server(
-        protocol::AgentInstanceServerMessage::ChannelMessageReceived { message, .. },
-    ) = event
-    else {
+    let agent_instance_connection::AgentInstanceConnectionEvent::Server(server) = event else {
         return None;
     };
-    questionnaire_reply_in(
-        &message.message_id,
-        &message.channel_id,
-        message.sequence,
-        message.metadata.as_ref(),
-    )
+    match server {
+        protocol::AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => {
+            questionnaire_reply_in(
+                &message.message_id,
+                &message.channel_id,
+                message.sequence,
+                message.metadata.as_ref(),
+            )
+        }
+        protocol::AgentInstanceServerMessage::AgentInboxWake {
+            channel_id,
+            inbox_id,
+            wake_kind,
+            source_block_id,
+            payload,
+        } if wake_kind == QUESTIONNAIRE_ANSWER_WAKE_KIND => {
+            let metadata = payload;
+            let message_id = source_block_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .or_else(|| metadata.get("questionnaireMessageId").and_then(Value::as_str))
+                .unwrap_or(inbox_id);
+            questionnaire_reply_in(message_id, channel_id, None, Some(metadata)).map(|mut reply| {
+                reply.inbox_id = Some(inbox_id.clone());
+                reply
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The questionnaire answer a delivered message carries, if it is one.
@@ -213,6 +238,7 @@ fn questionnaire_reply_in(
         message_id: message_id.to_string(),
         channel_id: channel_id.to_string(),
         sequence,
+        inbox_id: None,
     })
 }
 
@@ -430,11 +456,16 @@ pub(crate) fn acp_permission_command(params: &Value) -> Option<String> {
     non_empty(params.pointer("/toolCall/rawInput/command"))
 }
 
-/// Acknowledge the answer message: the harness consumed it, so it is no turn.
+/// Acknowledge the answer: the harness consumed it, so it is no turn. A wake
+/// frame acks its Agent Inbox row; a legacy Channel envelope acks the message.
 pub(crate) fn ack_questionnaire_reply(
     relay: &agent_instance_connection::AgentInstanceConnectionClient,
     reply: &QuestionnaireReply,
 ) {
+    if let Some(inbox_id) = &reply.inbox_id {
+        let _ = relay.ack_agent_inbox(inbox_id.clone(), reply.channel_id.clone());
+        return;
+    }
     let _ = relay.ack_channel_message(
         reply.message_id.clone(),
         reply.channel_id.clone(),
@@ -1073,6 +1104,35 @@ mod tests {
             questionnaire_reply(&event(json!({ "kind": QUESTIONNAIRE_ANSWER_KIND }))).is_none()
         );
         assert!(questionnaire_reply(&event(json!({ "kind": "other" }))).is_none());
+
+        let wake = agent_instance_connection::AgentInstanceConnectionEvent::Server(
+            protocol::AgentInstanceServerMessage::AgentInboxWake {
+                channel_id: "c1".into(),
+                inbox_id: "questionnaire-answer:m1".into(),
+                wake_kind: QUESTIONNAIRE_ANSWER_WAKE_KIND.into(),
+                source_block_id: Some("card-1".into()),
+                payload: json!({
+                    "kind": QUESTIONNAIRE_ANSWER_KIND,
+                    "questionnaireMessageId": "card-1",
+                    "requestKey": "toolu_2",
+                    "answers": { "A or B?": ["A"] }
+                }),
+            },
+        );
+        let reply = questionnaire_reply(&wake).expect("an inbox wake answer");
+        assert_eq!(reply.request_key, "toolu_2");
+        assert_eq!(reply.answers, answers(&[("A or B?", &["A"])]));
+        assert_eq!(reply.inbox_id.as_deref(), Some("questionnaire-answer:m1"));
+        let other_wake = agent_instance_connection::AgentInstanceConnectionEvent::Server(
+            protocol::AgentInstanceServerMessage::AgentInboxWake {
+                channel_id: "c1".into(),
+                inbox_id: "wake-2".into(),
+                wake_kind: "other-wake".into(),
+                source_block_id: None,
+                payload: json!({ "kind": QUESTIONNAIRE_ANSWER_KIND, "requestKey": "toolu_3" }),
+            },
+        );
+        assert!(questionnaire_reply(&other_wake).is_none());
     }
 
     #[test]

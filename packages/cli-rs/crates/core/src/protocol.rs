@@ -1442,6 +1442,9 @@ pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
 pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
 /// Unified single-writer DO block streaming capability (`BLOCK_STREAM_V1_CAPABILITY` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
+/// Runtime capability: consumes durable Agent Inbox wakes as typed frames
+/// (`AGENT_INBOX_FRAME_CAPABILITY` in protocol/connections/agent-instance.ts).
+pub const AGENT_INBOX_FRAME_CAPABILITY: &str = "agent_inbox_frame";
 /// Maximum characters per `block_stream_delta` chunk (`BLOCK_STREAM_DELTA_MAX_CHARS` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_DELTA_MAX_CHARS: usize = 8_000;
 /// Maximum UTF-8 bytes per `block_stream_open` / `block_stream_close` body (`BLOCK_STREAM_BODY_MAX_BYTES` in protocol/block-stream.ts).
@@ -1657,6 +1660,13 @@ pub enum AgentInstanceClientMessage {
         channel_id: String,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         sequence: Option<u64>,
+    },
+    /// Acknowledges one durable Agent Inbox runtime wake consumed by this Instance.
+    AgentInboxAck {
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        request_id: Option<String>,
+        channel_id: String,
+        inbox_id: String,
     },
     PresenceUpdate {
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -2098,6 +2108,17 @@ pub enum AgentInstanceServerMessage {
         instance_id: String,
         request_ids: Vec<String>,
         prompt: String,
+    },
+    /// A durable Agent Inbox wake (for example a questionnaire card answer),
+    /// delivered to the targeted Instance instead of a Channel message. Sent
+    /// only to a runtime advertising `agent_inbox_frame`.
+    AgentInboxWake {
+        channel_id: String,
+        inbox_id: String,
+        wake_kind: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        source_block_id: Option<String>,
+        payload: serde_json::Value,
     },
     AgentModelSwitchRequested {
         request_id: String,
@@ -2916,6 +2937,43 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.channels[0].id, "ch-legacy");
         assert_eq!(legacy.channels[0].updated_at, "");
+    }
+
+    #[test]
+    fn agent_inbox_wake_and_ack_wire_format() {
+        let wake: AgentInstanceServerMessage = serde_json::from_str(
+            r#"{"type":"agent_inbox_wake","channelId":"ch-1","inboxId":"questionnaire-answer:card-1","wakeKind":"questionnaire-answer","sourceBlockId":"card-1","payload":{"kind":"xmatrix.questionnaire_answer.v1","requestKey":"rq-1","answers":{"q1":["allow"]}}}"#,
+        )
+        .unwrap();
+        let AgentInstanceServerMessage::AgentInboxWake {
+            channel_id,
+            inbox_id,
+            wake_kind,
+            source_block_id,
+            payload,
+        } = wake
+        else {
+            panic!("expected agent_inbox_wake");
+        };
+        assert_eq!(channel_id, "ch-1");
+        assert_eq!(inbox_id, "questionnaire-answer:card-1");
+        assert_eq!(wake_kind, "questionnaire-answer");
+        assert_eq!(source_block_id.as_deref(), Some("card-1"));
+        assert_eq!(payload["requestKey"], "rq-1");
+        let ack = serde_json::to_value(AgentInstanceClientMessage::AgentInboxAck {
+            request_id: None,
+            channel_id: "ch-1".into(),
+            inbox_id: "questionnaire-answer:card-1".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            ack,
+            serde_json::json!({
+                "type": "agent_inbox_ack",
+                "channelId": "ch-1",
+                "inboxId": "questionnaire-answer:card-1"
+            })
+        );
     }
 
     #[test]
