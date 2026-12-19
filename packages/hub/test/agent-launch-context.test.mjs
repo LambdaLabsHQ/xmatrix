@@ -339,6 +339,6 @@ test("launching on a new inline comment reply loads its document window and guid
   assert.match(context.startedForPrompt, /a reply in inline comment #11 \(c11\) on block #10 \(b10\)/u);
   assert.match(context.startedForPrompt, /⟦doc patch:b10⟧/u);
   assert.match(context.startedForPrompt, /⟦doc comment resolve:c11⟧/u);
-  assert.match(context.startedForPrompt, /ONLY after writing the outcome into the main body/u);
+  assert.match(context.startedForPrompt, /use your own judgment on whether to resolve this comment/u);
   assert.doesNotMatch(context.startedForPrompt, /For new material here use `⟦doc after:r12⟧`/u);
 });
