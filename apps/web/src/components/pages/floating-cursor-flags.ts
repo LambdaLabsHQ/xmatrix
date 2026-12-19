@@ -2,6 +2,7 @@ import { cursorIntersectSpan, cursorRowFlagLimit } from "@xmatrix/core-mbt";
 import { layoutMobileCursorRail } from "../dashboard/mobile-cursor-rail-layout";
 import { readActiveGlideOffset } from "../dashboard/use-working-cursor";
 import { layoutOffscreenCursorOffsets } from "../dashboard/working-cursor-state";
+import { createCursorFlagMotion } from "./cursor-flag-motion";
 
 export type CaretLinePlacement = "single-line-end" | "wrapped-line-end" | "mid-line";
 
@@ -440,6 +441,7 @@ function placeRow(
  * Don't observe style writes or schedule work on ordinary vertical scroll.
  */
 export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
+  const motion = createCursorFlagMotion(scope);
   const flags = scope.getElementsByClassName("ProseMirror-yjs-cursor-label");
   let frame = 0;
   const observed = new Set<HTMLElement>();
@@ -453,6 +455,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       observed.delete(flag);
     }
     if (!flags.length) {
+      motion.clear();
       for (const container of observedContainers) {
         resize.unobserve(container);
         observedContainers.delete(container);
@@ -465,7 +468,8 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
     const scopeInset = scope.matches(PROSE_CLIP_SELECTOR) ? 0 : GAP;
     const left = Math.ceil(bounds.left / scaleX + scope.clientLeft + scopeInset);
     const right = Math.floor(bounds.left / scaleX + scope.clientLeft + scope.clientWidth - scopeInset);
-    if (right <= left) return;
+    if (right <= left) return motion.clear();
+    motion.beforeLayout();
 
     const outerScope = findOuterClipElement(scope);
     const outerRect = outerScope === scope ? bounds : outerScope.getBoundingClientRect();
@@ -528,6 +532,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       resize.observe(container);
     }
 
+    const animate = () => motion.update(rows.flatMap(row => row.flags), mobileRailHost, scaleX, scaleY);
     if (isMobileRail) {
       const suggestionEl = outerScope.querySelector<HTMLElement>('[data-testid="page-suggestions"]');
       const suggestionBox = suggestionEl ? suggestionEl.getBoundingClientRect() : null;
@@ -616,6 +621,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       }
 
       for (const flag of fallbackFlags) markMobileRailFallback(flag);
+      animate();
       return;
     }
 
@@ -660,18 +666,24 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
     if (margin.length) {
       placeMarginFlags(margin, bounds.top / scaleY - scope.scrollTop, scope.scrollHeight, outerRight);
     }
+    animate();
   };
   const schedule = () => {
     if (!frame && (observed.size || flags.length)) frame = requestAnimationFrame(layout);
   };
-  const resize = new ResizeObserver(schedule);
+  const resize = new ResizeObserver(entries => {
+    if (entries.some(({ target }) => !motion.moving(target))) schedule();
+  });
   resize.observe(scope);
+  let observing = true;
   const mutations = new MutationObserver(records => {
-    // A label can grow in the same frame as another collaborator appears.
-    // Pack them before the next paint, even when a frame is already queued.
-    if (flags.length !== observed.size || (flags.length && records.some(({ target }) =>
+    // A cross-block move can replace a widget without changing the count.
+    const replaced = flags.length !== observed.size || Array.from(observed).some(flag => !scope.contains(flag));
+    const changedLabel = flags.length && records.some(({ target }) =>
       (target instanceof Element ? target : target.parentElement)?.closest("[data-working-cursor-flag]"),
-    ))) layout();
+    );
+    // Let the caret's layout effect start its glide, then pack before paint.
+    if (replaced || changedLabel) queueMicrotask(() => { if (observing) layout(); });
     else schedule();
   });
   mutations.observe(scope, { childList: true, characterData: true, subtree: true });
@@ -683,6 +695,8 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
   return () => {
     if (frame) cancelAnimationFrame(frame);
     scope.removeEventListener("scroll", onScroll, true);
+    observing = false;
+    motion.destroy();
     mutations.disconnect();
     resize.disconnect();
   };
