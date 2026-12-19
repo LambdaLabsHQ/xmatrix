@@ -151,6 +151,20 @@ export interface AgentInstanceChannelMessageAck {
   sequence?: number;
 }
 
+/** Runtime capability: consumes durable Agent Inbox wakes delivered as frames. */
+export const AGENT_INBOX_FRAME_CAPABILITY = "agent_inbox_frame";
+
+/** Hub capability / client message type acknowledging a delivered Agent Inbox wake. */
+export const AGENT_INBOX_ACK_CAPABILITY = "agent_inbox_ack";
+
+/** Acknowledges one durable Agent Inbox wake this Instance consumed; not a Channel message ack. */
+export interface AgentInstanceInboxAckMessage {
+  type: "agent_inbox_ack";
+  requestId?: string;
+  channelId: string;
+  inboxId: string;
+}
+
 export interface AgentInstanceGetChannelHistoryMessage {
   type: "get_channel_history";
   requestId?: string;
@@ -467,6 +481,7 @@ export type AgentInstanceClientMessage =
   | AgentInstanceChannelMessage
   | AgentInstanceChannelActivityMessage
   | AgentInstanceChannelMessageAck
+  | AgentInstanceInboxAckMessage
   | AgentInstanceGetChannelHistoryMessage
   | AgentInstancePresenceUpdateMessage
   | AgentInstanceModelSwitchResultMessage
@@ -611,6 +626,18 @@ export type AgentInstanceServerMessage =
    * cancelled, sent to the Instance alone: it is not a Channel message. Sent
    * only to a runtime that lists `switch_continuation_frame`. */
   | { type: "agent_switch_continuation"; channelId: string; instanceId: string; requestIds: string[]; prompt: string }
+  /** A durable Agent Inbox wake (for example a questionnaire card answer) sent
+   * to the targeted Instance instead of becoming a Channel message. Sent only
+   * to a runtime that lists `agent_inbox_frame`; acknowledged with
+   * `agent_inbox_ack`. */
+  | {
+      type: "agent_inbox_wake";
+      channelId: string;
+      inboxId: string;
+      wakeKind: string;
+      sourceBlockId?: string;
+      payload: Record<string, unknown>;
+    }
   | {
       type: "channel_joined";
       requestId?: string;

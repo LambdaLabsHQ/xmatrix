@@ -22,6 +22,7 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
       fs.writeFileSync(full, content);
     };
     write("packages/protocol/src/channel-activity.ts", "isQuestionnaireAnswerMetadata(metadata);");
+    write("packages/hub/src/questionnaire-answer-inbox.ts", "enqueueAgentInboxWake(x); deliverAgentInboxWake(x);");
     write("packages/hub/src/agent-inbox.ts", "export const ok = new PostgresAgentInboxRepository(db);");
     write("packages/hub/src/channel-messages.ts", "mirrorAgentInboxWake(); isNonDocumentRuntimeRecord(x);");
     write("packages/hub/src/runtime-transport/human-port.ts", "isNonDocumentRuntimeRecord(x);");
