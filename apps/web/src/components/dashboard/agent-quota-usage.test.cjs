@@ -11,6 +11,12 @@ test("no reading shows no usage", () => {
   assert.deepEqual(agentUsageReadings(undefined, now), []);
 });
 
+test("a positive verdict without windows does not turn the routing floor into a usage percentage", () => {
+  const reading = { ...quota([]), remainingPercent: 1, account: { allowed: true, windowless: true } };
+  assert.deepEqual(agentUsageReadings(reading, now).map(item => item.value), ["Available"]);
+  assert.deepEqual(agentUsageGlance(reading, now), []);
+});
+
 test("each provider window is a reading, soonest reset first", () => {
   const readings = agentUsageReadings(quota([
     { label: "1w", usedPercent: 86, resetAt: at(3 * 24 * 60 + 90) },

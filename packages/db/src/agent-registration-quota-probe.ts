@@ -219,8 +219,7 @@ export interface RegistrationQuotaProbeTarget {
   configurationDigest: string;
   /** `registration:<harness>` as the daemon resolves it. */
   targetId: string;
-  /** Its pool is under a usage-limit hold no window explains, recorded at
-   * this time: only a fresh complete reading newer than it can narrow it. */
+  /** An unresolved hold or exhausted account needs a newer uncached reading. */
   heldSince?: string;
 }
 
@@ -280,9 +279,11 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
   if (!registrations.length) return [];
   const rows = await directory.transaction({ requestId: input.requestId,
     operation: "registration.quota-probe.daemons", statement: "single_read" }, tx => tx.query<QueryResultRow>({
-    name: "registration_quota_probe_daemons_v9", text: `SELECT requested.owner,requested.machine,requested.harness,
+    name: "registration_quota_probe_daemons_v10", text: `SELECT requested.owner,requested.machine,requested.harness,
         e.version AS environment_version,${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id,
-        d.hostname,d.connection_epoch,CASE WHEN ${UNREAD_HOLD_SQL} THEN to_json(q.observed_at)#>>'{}' END AS held_since,
+        d.hostname,d.connection_epoch,CASE WHEN ${UNREAD_HOLD_SQL}
+          OR (q.remaining=0 AND q.expires_at>statement_timestamp())
+          THEN to_json(q.observed_at)#>>'{}' END AS held_since,
         $2::integer IS NOT NULL AND EXISTS (SELECT 1 FROM data.machine_daemon_commands probe
           WHERE probe.owner_user_id=requested.owner AND probe.machine_id=requested.machine
             AND probe.command_type='quota_probe'
@@ -322,6 +323,44 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
       ...(typeof row.held_since === "string" ? { heldSince: row.held_since } : {}) });
   }
   return targets;
+}
+
+/** Recent single-target reads for the retry coordinator. The directory's
+ * command ledger determines backoff only. Quota still comes exclusively
+ * from registration_quota_observations. Ignore superseded connections,
+ * changed configurations, and reads predating this verification. */
+export async function registrationQuotaRetryProbes(directory: AuthorityDatabase, input: {
+  requestId: string; targets: readonly RegistrationQuotaProbeTarget[]; since: string;
+}) {
+  if (!input.targets.length) return [];
+  const rows = await directory.transaction({ requestId: input.requestId,
+    operation: "registration.quota-probe.retries", statement: "single_read" }, tx => tx.query<QueryResultRow>({
+    name: "registration_quota_retry_probes_v1",
+    text: `SELECT t.idx,p.created_at,p.status,p.reason,p.attempts
+      FROM jsonb_to_recordset($1::jsonb) AS t(idx integer,owner text,machine text,host text,epoch text,
+        target text,digest text,pool text)
+      LEFT JOIN LATERAL (
+        SELECT recent.*,count(*) OVER () AS attempts FROM (
+          SELECT c.created_at,c.status,c.result_json#>>'{probe,results,0,reason}' AS reason
+          FROM data.machine_daemon_commands c
+          WHERE c.owner_user_id=t.owner AND c.machine_id=t.machine AND c.hostname=t.host
+            AND c.command_type='quota_probe' AND c.created_at>=$2::timestamptz
+            AND c.payload_json#>>'{probe,fresh}'='true'
+            AND c.payload_json#>>'{probe,connectionEpoch}'=t.epoch
+            AND c.payload_json#>>'{probe,targets,0,targetId}'=t.target
+            AND c.payload_json#>>'{probe,targets,0,configurationDigest}'=t.digest
+          ORDER BY c.created_at DESC LIMIT 4
+        ) recent ORDER BY recent.created_at DESC LIMIT 1
+      ) p ON TRUE
+      LEFT JOIN control.registration_quota_observations q ON q.owner_user_id=t.owner AND q.quota_pool_id=t.pool
+      WHERE p.created_at IS NULL OR q.source IS DISTINCT FROM 'provider' OR q.observed_at<p.created_at`,
+    values: [JSON.stringify(input.targets.map((entry, idx) => ({ idx, owner: entry.ownerUserId, machine: entry.machineId,
+      host: entry.hostId, epoch: entry.connectionEpoch, target: entry.targetId, digest: entry.configurationDigest,
+      pool: entry.quotaPoolId }))), input.since], maxRows: 100,
+  }));
+  return rows.map(row => ({ entry: input.targets[Number(row.idx)]!, attempts: Number(row.attempts ?? 0),
+    issuedAt: time(row.created_at), transient: row.status === "completed" && row.reason === "provider_unavailable",
+    pending: row.status === "pending" || row.status === "leased" }));
 }
 
 function registrationQuotaProbeDigest(input: { ownerUserId: string; machineId: string;

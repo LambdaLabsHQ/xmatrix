@@ -1,8 +1,8 @@
-import type { SpaceAgentRegistrationKey } from "@xmatrix/protocol";
+import { QUOTA_RECHECK_DELAYS_MS, type SpaceAgentRegistrationKey } from "@xmatrix/protocol";
 import {
   owedRegistrationQuotaWaitOwners, PostgresChannelSpaceDirectory, PostgresQuotaRetryRepository,
   PostgresSpacePlacementDirectory, readyRegistrationQuotaWaits, reconcileOwedRegistrationQuotaPools,
-  RegistrationAccessError, registrationQuotaProbeTargets, settleRegistrationQuotaWaits,
+  RegistrationAccessError, registrationQuotaProbeTargets, registrationQuotaRetryProbes, settleRegistrationQuotaWaits,
   waitedRegistrationsOnMachine, waitForRegistrationQuota, type AuthorityDatabase, type ReadyRegistrationQuotaWait,
 } from "@xmatrix/db";
 import { runtimePlacement } from "./runtime";
@@ -12,7 +12,7 @@ import type { Env } from "./types";
 
 /**
  * Quota waits: how a summon refused because its provider quota read as used
- * up starts on its own once quota is back, with no timer and no repeated
+ * up starts on its own once quota is back without a repeated
  * summon.
  *
  * A refusal records a wait on the pools it rested on, fenced by the reading
@@ -28,7 +28,7 @@ import type { Env } from "./types";
 
 /** How long an original summon counts as still being checked: a reading
  * that clears it within this window starts it without a choice. */
-export const QUOTA_VERIFY_WINDOW_MS = 60_000;
+export const QUOTA_VERIFY_WINDOW_MS = 5 * 60_000;
 /** A wait lasts as long as the quota retry it serves. */
 const QUOTA_WAIT_LIFETIME_MS = 35 * 24 * 60 * 60_000;
 /** A ready wait not delivered after this long was missed by its reading's
@@ -78,8 +78,13 @@ export async function waitAfterQuotaRefusal(env: Env, input: {
     }
     return;
   }
-  if (input.verify) await verifyRegistrationQuota(env, { registrations: input.registrations,
-    readAfter: input.refusedThrough }, dependencies);
+  if (input.verify) {
+    await verifyRegistrationQuota(env, { registrations: input.registrations,
+      readAfter: input.refusedThrough }, dependencies);
+    // The first check is already durable. Arm the Channel alarm even when
+    // the provider never produces an observation that would wake it.
+    await (dependencies.wakeCoordinator ?? (id => wakeAgentLaunchCoordinator(env, id, ["quotaRetry"])))(input.channelId);
+  }
 }
 
 export type QuotaWaitDependencies = QuotaProbeIssueDependencies & {
@@ -123,6 +128,51 @@ export async function verifyRegistrationQuota(env: Env, input: {
   const entries = await registrationQuotaProbeTargets(directory, { requestId: crypto.randomUUID(),
     registrations: input.registrations.map(({ ownerUserId, machineId, harness }) => ({ ownerUserId, machineId, harness })) });
   return issueRegistrationQuotaProbes({ env, directory, entries, fresh: { readAfter: input.readAfter } }, dependencies);
+}
+
+/** Recheck only targets that failed transiently. A successful reading,
+ * even a confirmed zero, ends the short retries for that registration. */
+export async function recheckQuotaAfterRefusal(env: Env, directory: AuthorityDatabase, input: {
+  registrations: readonly SpaceAgentRegistrationKey[]; readAfter: string; started: number; waiting: boolean;
+}, dependencies: QuotaProbeIssueDependencies = {}): Promise<number | null> {
+  const now = Date.now();
+  const deadline = input.started + QUOTA_VERIFY_WINDOW_MS;
+  const targets = await registrationQuotaProbeTargets(directory, {
+    requestId: crypto.randomUUID(), registrations: input.registrations,
+  });
+  if (now >= deadline) {
+    // The ordinary reset-time check of a long wait has no short timer.
+    if (input.waiting) await issueRegistrationQuotaProbes({ env, directory, entries: targets,
+      fresh: { readAfter: input.readAfter } }, dependencies);
+    return null;
+  }
+  const probes = await registrationQuotaRetryProbes(directory, { requestId: crypto.randomUUID(),
+    targets, since: new Date(input.started).toISOString() });
+  const due = [];
+  const times: number[] = [];
+  for (const probe of probes) {
+    const { entry, attempts, issuedAt, transient, pending } = probe;
+    if (pending) {
+      if (now < issuedAt + 50_000) times.push(now + 5_000);
+      continue;
+    }
+    if (attempts === 0 && !input.waiting) continue;
+    if (attempts > 0) {
+      const delay = QUOTA_RECHECK_DELAYS_MS[attempts - 1];
+      if (!transient || delay === undefined) continue;
+      if (issuedAt + delay > now) {
+        times.push(issuedAt + delay);
+        continue;
+      }
+    }
+    due.push(entry);
+    const nextDelay = QUOTA_RECHECK_DELAYS_MS[attempts];
+    if (nextDelay !== undefined) times.push(now + nextDelay);
+  }
+  if (due.length) await issueRegistrationQuotaProbes({ env, directory, entries: due,
+    fresh: { readAfter: input.readAfter } }, dependencies);
+  const next = Math.min(...times);
+  return next < deadline ? next : null;
 }
 
 /**

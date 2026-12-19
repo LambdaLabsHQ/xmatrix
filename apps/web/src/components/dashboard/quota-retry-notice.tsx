@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
-import { WEB_PROXY_ROUTES, type AgentQuotaRetry } from "@xmatrix/protocol";
+import { WEB_PROXY_ROUTES, type AgentQuotaRetry, type AgentQuotaRetryChoice } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
 import { xmatrixRawResponse } from "@/lib/query/api-client";
@@ -62,7 +62,7 @@ export function QuotaRetryNotice({
   // A choice is one request: whether it is on its way and whether it failed are read from it. A failed read of
   // the offer is a note of its own.
   const choice = useMutation({
-    mutationFn: async (action: "wait" | "cancel") => {
+    mutationFn: async (action: AgentQuotaRetryChoice) => {
       const response = await xmatrixRawResponse(url, {
         method: "POST",
         cache: "no-store",
@@ -85,7 +85,7 @@ export function QuotaRetryNotice({
   });
   const pending = choice.isPending;
   const failed = choice.isError || readFailed;
-  const choose = (action: "wait" | "cancel") => {
+  const choose = (action: AgentQuotaRetryChoice) => {
     if (pending) return;
     version.current++;
     setFailed(false);
@@ -109,8 +109,8 @@ export function QuotaRetryNotice({
       title={turnFailureSummary(body) || (zh ? "供应商账号已达到用量上限" : "Provider account usage limit reached")}
       explanation={
         zh
-          ? "你可以选择自动重试，xMatrix 会在确认有可用额度后继续任务。关闭网页也会保留，等待最多 35 天。"
-          : "Choose automatic retry and xMatrix will continue the task once it confirms quota is available. You can close this page. Waiting lasts up to 35 days."
+          ? "立即重查会向供应商获取最新额度。有可用额度时继续任务，否则自动等待，最长 35 天。关掉网页后仍然有效，可随时取消等待。"
+          : "Check now to get fresh quota from the provider. If quota is available, the task resumes. Otherwise it waits for up to 35 days, even with this page closed. You can cancel waiting."
       }
       status={
         state
@@ -123,11 +123,23 @@ export function QuotaRetryNotice({
       actions={
         (retry?.canChoose && (state === "offered" || waiting)) || failed ? (
           <>
+            {retry?.canChoose && (state === "offered" || state === "waiting") && (
+              <button
+                type="button"
+                className={actionClass({ variant: "primary", size: "sm" })}
+                disabled={pending}
+                onClick={() => choose("check")}
+              >
+                {pending && choice.variables === "check"
+                  ? (zh ? "正在重查额度…" : "Checking quota…")
+                  : (zh ? "立即重查并重试" : "Check quota & retry now")}
+              </button>
+            )}
             {retry?.canChoose && state === "offered" && (
               <>
                 <button
                   type="button"
-                  className={actionClass({ variant: "primary", size: "sm" })}
+                  className={actionClass({ variant: "secondary", size: "sm" })}
                   disabled={pending}
                   onClick={() => choose("wait")}
                 >

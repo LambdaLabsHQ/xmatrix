@@ -15,9 +15,10 @@ Agents run on the subscriptions and credentials their users supply; Space
 billing is independent of compute.
 
 Provider quota failures keep automatic handoff. When nobody eligible can take
-over, the task's owner can explicitly choose to wait for a fresh provider quota
-reading. The Channel coordinator retains that choice, source and cancellation
-fences; browser closure does not discard it. See
+over, the task's owner can request an immediate fresh quota check or choose
+to wait. The Channel coordinator retries transient verification failures for
+up to five minutes and retains the task's source and cancellation checks
+across browser closure. See
 [quota recovery](../operations/agent-quota-recovery.md).
 
 ## Default Documentation Language

@@ -777,9 +777,15 @@ export function routingQuotaObservation(usage: unknown, now: number,
   if (!readings.length) {
     // A prepaid account has no window: the provider's verdict on it, else
     // whether any money is left, is all the headroom there is to read.
-    const balance = quotaAccountBalance(parseLlmQuotaAccount(row.quotaAccount));
+    const accountState = parseLlmQuotaAccount(row.quotaAccount);
+    const balance = quotaAccountBalance(accountState);
     const expires = observed + ROUTING_QUOTA_MAX_AGE_MS;
-    if ((Array.isArray(row.quotaUsages) && row.quotaUsages.length) || !balance || expires <= now) return undefined;
+    if ((Array.isArray(row.quotaUsages) && row.quotaUsages.length) || expires <= now) return undefined;
+    if (!balance) {
+      if (!accountState?.windowless || allowed !== true) return undefined;
+      return { value: ROUTING_SERVED_PAST_LIMIT_REMAINING, observedAt: new Date(observed).toISOString(),
+        expiresAt: new Date(expires).toISOString(), source: "provider" };
+    }
     return { value: (allowed ?? balance.amount > 0) ? 100 : 0, observedAt: new Date(observed).toISOString(),
       expiresAt: new Date(expires).toISOString(), source: "provider" };
   }

@@ -240,6 +240,22 @@ test('quota pace is the remaining share over the share of the window still to ru
   assert.equal(pace(60, [{ label: '5h', usedPercent: 100, resetAt: at(-1) }, { label: '1w', usedPercent: 40, resetAt: at(84) }]), 1.2);
 });
 
+test('only a negotiated positive Codex verdict can stand without windows or a monetary balance', () => {
+  const codex = { ...target, targetId: 'registration:codex' };
+  const asked = { ...request, targets: [codex], quotaAccount: true, accountVerdictOnly: true };
+  const result = { ...codex, status: 'observed', quotaSource: 'provider_api',
+    quotaObservedAt: new Date(now - 1_000).toISOString(), quotaAccount: { allowed: true } };
+  const read = (patch, req = asked) => routingQuotaProbeObservations(response({ ...result, ...patch }), req, now);
+  const [fact] = read({});
+  assert.equal(fact.record.account.value, 1, 'same conservative routing floor as serving past a limit');
+  assert.deepEqual(fact.record.windows, [], 'no invented usage window');
+  assert.throws(() => read({}, { ...request, targets: [codex], quotaAccount: true }));
+  assert.throws(() => read(target, { ...asked, targets: [target] }));
+  assert.throws(() => read({ quotaAccount: { allowed: false, credits: { balance: 50 } } }));
+  assert.throws(() => read({ quotaAccount: { resetCredits: { availableCount: 1 } } }, { ...asked, resetCredits: true }));
+  assert.deepEqual(read({ quotaObservedAt: new Date(now - 3_600_000).toISOString() }), []);
+});
+
 test('a prepaid balance is a reading without a window, only on a probe that asked for it', () => {
   const account = { allowed: true, credits: { balance: 12.34, currency: 'CNY' } };
   const { quotaUsages: _windows, ...windowless } = observed;

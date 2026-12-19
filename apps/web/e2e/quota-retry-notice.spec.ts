@@ -54,6 +54,22 @@ test("waiting requires an explicit choice, survives reload and can be cancelled 
   await expect(card.getByRole("button", { name: "Retry when quota recovers" })).toHaveCount(0);
 });
 
+test("check now requests a fresh retry from an offer or an existing wait", async ({ page }) => {
+  const { card, actions, pattern, value } = await openOffer(page);
+  const check = card.getByRole("button", { name: "Check quota & retry now" });
+  await expect(check).toBeVisible();
+  await fixtureJson(page, "quota-read", pattern, value("waiting"), { method: "GET" });
+  await check.click();
+  await expect(card.getByRole("button", { name: "Cancel waiting" })).toBeVisible();
+  expect(await actions()).toEqual([{ action: "check" }]);
+  await fixtureJson(page, "quota-read", pattern, value("dispatched"), { method: "GET" });
+  await fixtureJson(page, "quota-resume", pattern, value("dispatched"), { method: "POST", status: 202 });
+  await check.click();
+  await expect(card.getByRole("status")).toHaveText("Retry submitted");
+  await expect(check).toHaveCount(0);
+  expect(await fixtureRequestBodies(page, "quota-resume")).toEqual([{ action: "check" }]);
+});
+
 test("other readers see the offer but cannot enroll its author's work", async ({ page }) => {
   const { card, actions } = await openOffer(page, false, false);
   await expect(card.getByRole("status")).toHaveText("Retry automatically when quota recovers?");

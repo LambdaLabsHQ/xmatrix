@@ -151,13 +151,25 @@ pub fn codex_account_usage_from_response(response: &Value) -> Option<LlmUsage> {
         .filter_map(|key| snapshot.get(key).and_then(Value::as_object))
         .filter_map(codex_window_quota)
         .collect();
+    let quota_account = codex_account(root, snapshot);
     if quota_usages.is_empty() {
-        return None;
+        // A plan change can leave both windows null. Malformed windows, a
+        // reset credit or an unusable credit balance never lift a refusal.
+        if ["primary", "secondary"]
+            .iter()
+            .any(|key| snapshot.get(*key).is_some_and(|v| !v.is_null()))
+        {
+            return None;
+        }
+        let account = quota_account.as_ref()?;
+        if account.allowed != Some(true) {
+            return None;
+        }
     }
     let mut usage = LlmUsage {
         quota_source: Some("provider_api".to_string()),
-        quota_usages: Some(quota_usages),
-        quota_account: codex_account(root, snapshot),
+        quota_usages: (!quota_usages.is_empty()).then_some(quota_usages),
+        quota_account,
         quota_observed_at: super::observed_now(),
         ..LlmUsage::default()
     };
@@ -202,7 +214,9 @@ fn codex_account(
     let credits_serve = (has_credits || unlimited)
         && flag(snapshot, "spendControlReached") != Some(true)
         && !workspace_blocked;
-    let allowed = flag(root, "ordinaryUsageAllowed").map(|allowed| allowed || credits_serve);
+    let allowed = flag(root, "ordinaryUsageAllowed")
+        .map(|allowed| allowed || credits_serve)
+        .or_else(|| credits_serve.then_some(true));
     let credits = (has_credits || unlimited).then(|| LlmQuotaCredits {
         balance: credit_balance(credits_map.and_then(|map| map.get("balance"))),
         currency: None,
@@ -344,10 +358,15 @@ async fn read_codex_account_usage_with_program(
         let result = CODEX_ACCOUNT_USAGE
             .single_flight(&key, || async {
                 let gen_before = CODEX_GENERATION.load(Ordering::Acquire);
-                let usage = probe_account_rate_limits(program, home, timeout)
-                    .await
+                let response = probe_account_rate_limits(program, home, timeout).await;
+                let usage = response
                     .as_ref()
                     .and_then(codex_account_usage_from_response);
+                if response.is_some() && usage.is_none() {
+                    eprintln!(
+                        "Codex {ACCOUNT_RATE_LIMITS_METHOD}: no usable windows or account verdict"
+                    );
+                }
                 let gen_same = CODEX_GENERATION.load(Ordering::Acquire) == gen_before;
                 let key_same = codex_quota_cache_key(home) == key;
                 if !gen_same || !key_same {
@@ -401,14 +420,20 @@ pub fn codex_account_email_from_response(response: &Value) -> Option<String> {
 /// Ask `codex app-server` for the signed-in account's email without refreshing
 /// tokens or opening any credential file.
 pub async fn read_codex_account_email(program: &Path, home: Option<&Path>) -> Option<String> {
-    let response = probe_app_server_request(program, home, ACCOUNT_READ_TIMEOUT, |_| {
-        Some(serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": RATE_LIMITS_ID,
-            "method": ACCOUNT_READ_METHOD,
-            "params": { "refreshToken": false },
-        }))
-    })
+    let response = probe_app_server_request(
+        program,
+        home,
+        ACCOUNT_READ_TIMEOUT,
+        ACCOUNT_READ_METHOD,
+        |_| {
+            Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": RATE_LIMITS_ID,
+                "method": ACCOUNT_READ_METHOD,
+                "params": { "refreshToken": false },
+            }))
+        },
+    )
     .await?;
     codex_account_email_from_response(&response)
 }
@@ -421,21 +446,27 @@ async fn probe_account_rate_limits(
     home: Option<&Path>,
     timeout: Duration,
 ) -> Option<Value> {
-    probe_app_server_request(program, home, timeout, |version| {
-        if !account_rate_limits_supported(version) {
-            return None;
-        }
-        let mut request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": RATE_LIMITS_ID,
-            "method": ACCOUNT_RATE_LIMITS_METHOD,
-        });
-        let params = account_rate_limits_params(version);
-        if !params.is_null() {
-            request["params"] = params;
-        }
-        Some(request)
-    })
+    probe_app_server_request(
+        program,
+        home,
+        timeout,
+        ACCOUNT_RATE_LIMITS_METHOD,
+        |version| {
+            if !account_rate_limits_supported(version) {
+                return None;
+            }
+            let mut request = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": RATE_LIMITS_ID,
+                "method": ACCOUNT_RATE_LIMITS_METHOD,
+            });
+            let params = account_rate_limits_params(version);
+            if !params.is_null() {
+                request["params"] = params;
+            }
+            Some(request)
+        },
+    )
     .await
 }
 
@@ -525,14 +556,30 @@ async fn probe_app_server_request(
     program: &Path,
     home: Option<&Path>,
     timeout: Duration,
+    method: &str,
     build_request: impl FnOnce(Option<CodexVersion>) -> Option<Value>,
 ) -> Option<Value> {
     app_server_rpc_request(program, home, timeout, |version| {
         build_request(version).ok_or_else(|| CodexResetCreditError::Failed(String::new()))
     })
     .await
+    .inspect_err(|error| {
+        // RPC errors can include account details. Only log a fixed category.
+        if method == ACCOUNT_RATE_LIMITS_METHOD {
+            let category = match error {
+                CodexResetCreditError::Unsupported(_) => "unsupported method",
+                CodexResetCreditError::Failed(reason) if reason == PROBE_TIMEOUT_MESSAGE => {
+                    "timeout"
+                }
+                CodexResetCreditError::Failed(_) => "RPC failed",
+            };
+            eprintln!("Codex {method}: {category}");
+        }
+    })
     .ok()
 }
+
+const PROBE_TIMEOUT_MESSAGE: &str = "Codex app-server timed out.";
 
 async fn app_server_rpc_request(
     program: &Path,
@@ -586,7 +633,7 @@ async fn app_server_rpc_request(
     let result = match tokio::time::timeout(timeout, exchange).await {
         Ok(outcome) => outcome,
         Err(_) => Err(CodexResetCreditError::Failed(
-            "Codex app-server timed out.".to_string(),
+            PROBE_TIMEOUT_MESSAGE.to_string(),
         )),
     };
     // Close stdin so the app-server exits on its own, then make sure it is gone.
@@ -847,6 +894,38 @@ mod tests {
         }));
         assert_eq!(no_credits.allowed, Some(false));
         assert_eq!(no_credits.credits, None);
+    }
+
+    #[test]
+    fn windowless_codex_account_requires_permission_to_serve() {
+        let read = |response: Value| codex_account_usage_from_response(&response);
+        let usage = read(serde_json::json!({
+            "ordinaryUsageAllowed": true, "rateLimits": { "primary": null, "secondary": null }
+        }))
+        .unwrap();
+        assert!(usage.quota_usages.is_none());
+        assert!(usage.has_account_quota());
+        let mut credit = serde_json::json!({
+            "rateLimits": { "credits": { "hasCredits": true, "balance": "24" } }
+        });
+        assert_eq!(
+            read(credit.clone()).unwrap().quota_account.unwrap().allowed,
+            Some(true)
+        );
+        credit["rateLimits"]["spendControlReached"] = true.into();
+        assert!(read(credit).is_none());
+        assert!(
+            read(serde_json::json!({
+                "ordinaryUsageAllowed": true, "rateLimits": { "primary": { "usedPercent": 12 } }
+            }))
+            .is_none()
+        );
+        assert!(
+            read(serde_json::json!({
+                "rateLimits": {}, "rateLimitResetCredits": { "availableCount": 2 }
+            }))
+            .is_none()
+        );
     }
 
     #[test]

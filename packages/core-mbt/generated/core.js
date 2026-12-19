@@ -482,73 +482,72 @@ var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS530 =
 var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS531 = new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(3, 0);
 var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS532 = new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(1, 0);
 var _M0FP27xmatrix4core28routing__clamp__observed__msN6recordS539 = new _M0TP27xmatrix4core19ClampedObservedTime(false, 0n);
-var _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS629 = new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(3, 409, false, false);
-var _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS630 = new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(4, 202, false, false);
-var _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS631 = new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(2, 202, false, true);
-var _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS632 = new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(1, 202, true, false);
-var _M0FP27xmatrix4core22quota__recovery__routeN6recordS640 = new _M0TP27xmatrix4core18QuotaRecoveryRoute(0, false, true, false, false);
-var _M0FP27xmatrix4core22quota__recovery__routeN6recordS641 = new _M0TP27xmatrix4core18QuotaRecoveryRoute(2, false, false, false, false);
-var _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS661 = new _M0TP27xmatrix4core23HandoffPrecheckDecision(false, 0, false);
-var _M0FP27xmatrix4core24problem__surface__decideN6recordS701 = new _M0TP27xmatrix4core14ProblemSurface(0, true);
-var _M0FP27xmatrix4core24problem__surface__decideN6recordS702 = new _M0TP27xmatrix4core14ProblemSurface(1, true);
-var _M0FP27xmatrix4core24problem__surface__decideN6recordS703 = new _M0TP27xmatrix4core14ProblemSurface(2, true);
-var _M0FP27xmatrix4core24problem__surface__decideN6recordS704 = new _M0TP27xmatrix4core14ProblemSurface(3, true);
-var _M0FP27xmatrix4core24problem__surface__decideN6recordS705 = new _M0TP27xmatrix4core14ProblemSurface(5, false);
-var _M0FP27xmatrix4core18norn__answer__gateN6recordS765 = new _M0TP27xmatrix4core22NornAnswerGateDecision(false, 403);
-var _M0FP27xmatrix4core18norn__answer__gateN6recordS766 = new _M0TP27xmatrix4core22NornAnswerGateDecision(true, 200);
-var _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS813 = new _M0TP27xmatrix4core23MobileDockTabSwitchPlan(false, false, false);
-var _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS814 = new _M0TP27xmatrix4core23MobileDockTabSwitchPlan(false, false, true);
-var _M0FP27xmatrix4core27live__insert__commit__startN6recordS964 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(1, false, true, true);
-var _M0FP27xmatrix4core27live__insert__commit__startN6recordS965 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(3, true, false, false);
-var _M0FP27xmatrix4core28desktop__updater__init__stepN6recordS1231 = new _M0TP27xmatrix4core22DesktopUpdaterInitStep(3, false, false, 8, true);
-var _M0FP27xmatrix4core29comment__ast__run__map__rangeN6recordS1310 = new _M0TP27xmatrix4core17CommentMappedSpan(false, 0n, 0n);
-var _M0FP27xmatrix4core25page__comment__transitionN6recordS1340 = new _M0TP27xmatrix4core21PageCommentTransition(false, 1, false, false, false);
-var _M0FP27xmatrix4core25page__comment__transitionN6recordS1341 = new _M0TP27xmatrix4core21PageCommentTransition(true, 2, false, false, true);
-var _M0FP27xmatrix4core25page__comment__transitionN6recordS1342 = new _M0TP27xmatrix4core21PageCommentTransition(true, 1, false, true, false);
+var _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS629 = new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(4, 202, false, false);
+var _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS630 = new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(2, 202, false, true);
+var _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS631 = new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(1, 202, true, false);
+var _M0FP27xmatrix4core22quota__recovery__routeN6recordS639 = new _M0TP27xmatrix4core18QuotaRecoveryRoute(0, false, true, false, false);
+var _M0FP27xmatrix4core22quota__recovery__routeN6recordS640 = new _M0TP27xmatrix4core18QuotaRecoveryRoute(2, false, false, false, false);
+var _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS660 = new _M0TP27xmatrix4core23HandoffPrecheckDecision(false, 0, false);
+var _M0FP27xmatrix4core24problem__surface__decideN6recordS700 = new _M0TP27xmatrix4core14ProblemSurface(0, true);
+var _M0FP27xmatrix4core24problem__surface__decideN6recordS701 = new _M0TP27xmatrix4core14ProblemSurface(1, true);
+var _M0FP27xmatrix4core24problem__surface__decideN6recordS702 = new _M0TP27xmatrix4core14ProblemSurface(2, true);
+var _M0FP27xmatrix4core24problem__surface__decideN6recordS703 = new _M0TP27xmatrix4core14ProblemSurface(3, true);
+var _M0FP27xmatrix4core24problem__surface__decideN6recordS704 = new _M0TP27xmatrix4core14ProblemSurface(5, false);
+var _M0FP27xmatrix4core18norn__answer__gateN6recordS764 = new _M0TP27xmatrix4core22NornAnswerGateDecision(false, 403);
+var _M0FP27xmatrix4core18norn__answer__gateN6recordS765 = new _M0TP27xmatrix4core22NornAnswerGateDecision(true, 200);
+var _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS812 = new _M0TP27xmatrix4core23MobileDockTabSwitchPlan(false, false, false);
+var _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS813 = new _M0TP27xmatrix4core23MobileDockTabSwitchPlan(false, false, true);
+var _M0FP27xmatrix4core27live__insert__commit__startN6recordS963 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(1, false, true, true);
+var _M0FP27xmatrix4core27live__insert__commit__startN6recordS964 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(3, true, false, false);
+var _M0FP27xmatrix4core28desktop__updater__init__stepN6recordS1230 = new _M0TP27xmatrix4core22DesktopUpdaterInitStep(3, false, false, 8, true);
+var _M0FP27xmatrix4core29comment__ast__run__map__rangeN6recordS1309 = new _M0TP27xmatrix4core17CommentMappedSpan(false, 0n, 0n);
+var _M0FP27xmatrix4core25page__comment__transitionN6recordS1339 = new _M0TP27xmatrix4core21PageCommentTransition(false, 1, false, false, false);
+var _M0FP27xmatrix4core25page__comment__transitionN6recordS1340 = new _M0TP27xmatrix4core21PageCommentTransition(true, 2, false, false, true);
+var _M0FP27xmatrix4core25page__comment__transitionN6recordS1341 = new _M0TP27xmatrix4core21PageCommentTransition(true, 1, false, true, false);
+var _M0FP27xmatrix4core25page__comment__transitionN6recordS1342 = new _M0TP27xmatrix4core21PageCommentTransition(true, 2, false, false, true);
 var _M0FP27xmatrix4core25page__comment__transitionN6recordS1343 = new _M0TP27xmatrix4core21PageCommentTransition(true, 2, false, false, true);
-var _M0FP27xmatrix4core25page__comment__transitionN6recordS1344 = new _M0TP27xmatrix4core21PageCommentTransition(true, 2, false, false, true);
-var _M0FP27xmatrix4core25page__comment__transitionN6recordS1345 = new _M0TP27xmatrix4core21PageCommentTransition(true, 0, false, false, false);
-var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1351 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(false, false, false, false);
-var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1352 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, false, true, true);
-var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1353 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(false, false, false, false);
-var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1354 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, true, true, true);
-var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1355 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, true, false, true);
-var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1356 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, false, true, true);
-var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1357 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(false, false, false, false);
-var _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1367 = new _M0TP27xmatrix4core28ReadSelectionTriggerDecision(false, false, 0, -1);
-var _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1368 = new _M0TP27xmatrix4core28ReadSelectionTriggerDecision(true, false, 0, -1);
-var _M0FP27xmatrix4core30resolve__comment__anchor__spanN6recordS1382 = new _M0TP27xmatrix4core23CommentAnchorSpanChoice(0, 0);
-var _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1391 = new _M0TP27xmatrix4core24CommentBlockSlotDecision(true, 1);
-var _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1392 = new _M0TP27xmatrix4core24CommentBlockSlotDecision(true, 2);
-var _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1393 = new _M0TP27xmatrix4core24CommentBlockSlotDecision(false, 0);
-var _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1428 = new _M0TP27xmatrix4core21CommentReplyPlacement(2, 1);
-var _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1429 = new _M0TP27xmatrix4core21CommentReplyPlacement(1, 0);
-var _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1430 = new _M0TP27xmatrix4core21CommentReplyPlacement(2, 0);
-var _M0FP27xmatrix4core34comment__inline__anchor__alignmentN6recordS1433 = new _M0TP27xmatrix4core28CommentInlineAnchorAlignment(0, 0, false);
-var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1476 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 1, 1, false, false, false);
-var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1477 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 2, 2, false, false, false);
-var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1478 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(true, 0, 1, false, false, false);
-var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1479 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 3, 0, false, false, false);
-var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1480 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 4, 0, false, false, false);
-var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1512 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, false);
-var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1513 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, true);
-var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1514 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, false);
-var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1515 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(4, false);
-var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1516 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(3, false);
-var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1517 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(2, false);
-var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1518 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, false);
+var _M0FP27xmatrix4core25page__comment__transitionN6recordS1344 = new _M0TP27xmatrix4core21PageCommentTransition(true, 0, false, false, false);
+var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1350 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(false, false, false, false);
+var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1351 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, false, true, true);
+var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1352 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(false, false, false, false);
+var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1353 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, true, true, true);
+var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1354 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, true, false, true);
+var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1355 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(true, false, true, true);
+var _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1356 = new _M0TP27xmatrix4core28SelectionToolbarCapabilities(false, false, false, false);
+var _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1366 = new _M0TP27xmatrix4core28ReadSelectionTriggerDecision(false, false, 0, -1);
+var _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1367 = new _M0TP27xmatrix4core28ReadSelectionTriggerDecision(true, false, 0, -1);
+var _M0FP27xmatrix4core30resolve__comment__anchor__spanN6recordS1381 = new _M0TP27xmatrix4core23CommentAnchorSpanChoice(0, 0);
+var _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1390 = new _M0TP27xmatrix4core24CommentBlockSlotDecision(true, 1);
+var _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1391 = new _M0TP27xmatrix4core24CommentBlockSlotDecision(true, 2);
+var _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1392 = new _M0TP27xmatrix4core24CommentBlockSlotDecision(false, 0);
+var _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1427 = new _M0TP27xmatrix4core21CommentReplyPlacement(2, 1);
+var _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1428 = new _M0TP27xmatrix4core21CommentReplyPlacement(1, 0);
+var _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1429 = new _M0TP27xmatrix4core21CommentReplyPlacement(2, 0);
+var _M0FP27xmatrix4core34comment__inline__anchor__alignmentN6recordS1432 = new _M0TP27xmatrix4core28CommentInlineAnchorAlignment(0, 0, false);
+var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1475 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 1, 1, false, false, false);
+var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1476 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 2, 2, false, false, false);
+var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1477 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(true, 0, 1, false, false, false);
+var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1478 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 3, 0, false, false, false);
+var _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1479 = new _M0TP27xmatrix4core26CommentCrystallizeDecision(false, 4, 0, false, false, false);
+var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1511 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, false);
+var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1512 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, true);
+var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1513 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, false);
+var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1514 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(4, false);
+var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1515 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(3, false);
+var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1516 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(2, false);
+var _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1517 = new _M0TP27xmatrix4core22BirthplaceEditDispatch(0, false);
+var _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1759 = new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(0, 0, 0);
 var _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1760 = new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(0, 0, 0);
-var _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1761 = new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(0, 0, 0);
-var _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1778 = new _M0TP27xmatrix4core24ChannelAboutNameDecision(false, false, false);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1911 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1912 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1930 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 3);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1931 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 3);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1932 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 2);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1933 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 2);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1934 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 1);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1935 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(4, 0);
-var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1936 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 1);
+var _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1777 = new _M0TP27xmatrix4core24ChannelAboutNameDecision(false, false, false);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1910 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1911 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1929 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 3);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1930 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 3);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1931 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 2);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1932 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 2);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1933 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(0, 1);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1934 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(4, 0);
+var _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1935 = new _M0TP27xmatrix4core23CrossSpaceGrantDecision(1, 1);
 var _M0FP27xmatrix4core24parse__fence__info__tailN6recordS128 = new _M0TP27xmatrix4core14FenceLineParse(0, 0, 0, 0, false);
 var _M0FP27xmatrix4core28markdown__parse__fence__lineN6recordS143 = new _M0TP27xmatrix4core14FenceLineParse(0, 0, 0, 0, false);
 var _M0FP27xmatrix4core28markdown__parse__fence__lineN6recordS144 = new _M0TP27xmatrix4core14FenceLineParse(0, 0, 0, 0, false);
@@ -570,7 +569,7 @@ var _M0FP27xmatrix4core31markdown__next__bracket__targetN6recordS294 = new _M0TP
 var _M0FP27xmatrix4core31markdown__next__bracket__targetN6recordS295 = new _M0TP27xmatrix4core19MarkdownBracketSpan(false, 0, 0, 0, 0);
 var _M0FP27xmatrix4core31markdown__next__bracket__targetN6recordS296 = new _M0TP27xmatrix4core19MarkdownBracketSpan(false, 0, 0, 0, 0);
 var _M0FP27xmatrix4core27table__cell__classify__unitN6recordS399 = new _M0TP27xmatrix4core17TableCellUnitStep(2, 1);
-var _M0FP27xmatrix4core24draft__plan__send__splitN6recordS1191 = new _M0TP27xmatrix4core18DraftSendSplitPlan(0, 0, 0);
+var _M0FP27xmatrix4core24draft__plan__send__splitN6recordS1190 = new _M0TP27xmatrix4core18DraftSendSplitPlan(0, 0, 0);
 function _M0FP27xmatrix4core29ifc__dsl__apply__authored__op(s, op_body_hash, op_commit_now) {
   const next_pending = op_commit_now ? s.pending_op_count : s.pending_op_count + 1 | 0;
   const next_version = op_commit_now ? BigInt.asUintN(64, s.committed_version + 1n) : s.committed_version;
@@ -2320,13 +2319,13 @@ function _M0FP27xmatrix4core36cold__start__open__bundle__admission(owner_match, 
   return new _M0TP27xmatrix4core28ColdStartOpenBundleAdmission(base_ok, exact_tail, base_ok, base_ok);
 }
 function _M0FP27xmatrix4core28quota__retry__decide__choice(state, action) {
-  return state === 3 ? _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS629 : state === 4 ? new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(4, action === 1 ? 202 : 409, false, false) : action === 1 ? _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS630 : state === 2 ? _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS631 : _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS632;
+  return state === 3 || state === 2 && action === 2 ? new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(state, 409, false, false) : state === 4 ? new _M0TP27xmatrix4core24QuotaRetryChoiceDecision(4, action === 1 ? 202 : 409, false, false) : action === 1 ? _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS629 : state === 2 ? _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS630 : _M0FP27xmatrix4core28quota__retry__decide__choiceN6recordS631;
 }
 function _M0FP27xmatrix4core33quota__retry__evaluate__readiness(quota_open, newer_than_fence, model_used_up, account_open, hold_expired) {
   return new _M0TP27xmatrix4core26QuotaRetryReadinessVerdict(quota_open && newer_than_fence, !(model_used_up && account_open));
 }
 function _M0FP27xmatrix4core22quota__recovery__route(is_model_scoped, has_alt_model, has_successor, source_sleeping) {
-  return is_model_scoped && has_alt_model ? _M0FP27xmatrix4core22quota__recovery__routeN6recordS640 : has_successor ? new _M0TP27xmatrix4core18QuotaRecoveryRoute(1, !source_sleeping, true, false, false) : _M0FP27xmatrix4core22quota__recovery__routeN6recordS641;
+  return is_model_scoped && has_alt_model ? _M0FP27xmatrix4core22quota__recovery__routeN6recordS639 : has_successor ? new _M0TP27xmatrix4core18QuotaRecoveryRoute(1, !source_sleeping, true, false, false) : _M0FP27xmatrix4core22quota__recovery__routeN6recordS640;
 }
 function _M0FP27xmatrix4core21quota__reset__matches(window_reset_ms, refusal_reset_ms) {
   const diff = BigInt.asIntN(64, window_reset_ms) >= BigInt.asIntN(64, refusal_reset_ms) ? BigInt.asUintN(64, window_reset_ms - refusal_reset_ms) : BigInt.asUintN(64, refusal_reset_ms - window_reset_ms);
@@ -2352,7 +2351,7 @@ function _M0FP27xmatrix4core24quota__future__skew__sec(observed_ms, now_ms) {
 }
 function _M0FP27xmatrix4core34quota__classify__handoff__precheck(is_usage_limit, is_quota_exhausted, has_explicit_placement) {
   if (is_usage_limit) {
-    return _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS661;
+    return _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS660;
   } else {
     if (is_quota_exhausted) {
       const code = has_explicit_placement ? 2 : 1;
@@ -2384,7 +2383,7 @@ function _M0FP27xmatrix4core33problem__reason__is__code__shaped(len, all_token_c
   return is_known_code ? true : len < 2 || (len > 80 || !all_token_chars) ? false : has_separator || is_upper_code ? true : !has_colon_detail && is_lower_word;
 }
 function _M0FP27xmatrix4core24problem__surface__decide(has_launch_words, has_startup_words, has_reborn_words, has_routing_words, reason_is_code_shaped, has_prose) {
-  return has_launch_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS701 : has_startup_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS702 : has_reborn_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS703 : has_routing_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS704 : reason_is_code_shaped || !has_prose ? new _M0TP27xmatrix4core14ProblemSurface(4, reason_is_code_shaped) : _M0FP27xmatrix4core24problem__surface__decideN6recordS705;
+  return has_launch_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS700 : has_startup_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS701 : has_reborn_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS702 : has_routing_words ? _M0FP27xmatrix4core24problem__surface__decideN6recordS703 : reason_is_code_shaped || !has_prose ? new _M0TP27xmatrix4core14ProblemSurface(4, reason_is_code_shaped) : _M0FP27xmatrix4core24problem__surface__decideN6recordS704;
 }
 function _M0FP27xmatrix4core25presence__report__applies(update_offline_no_rest, current_last_seen_valid, current_last_seen_ms, update_last_seen_valid, update_last_seen_ms) {
   if (update_offline_no_rest) {
@@ -2448,7 +2447,7 @@ function _M0FP27xmatrix4core30page__github__file__read__gate(has_valid_ref, is_r
 }
 function _M0FP27xmatrix4core18norn__answer__gate(holder_is_run, caller_is_run, caller_matches_holder, state) {
   const kind_mismatch = holder_is_run && !caller_is_run || !holder_is_run && caller_is_run;
-  return kind_mismatch || !caller_matches_holder ? _M0FP27xmatrix4core18norn__answer__gateN6recordS765 : state !== 0 ? new _M0TP27xmatrix4core22NornAnswerGateDecision(false, caller_is_run ? 409 : 404) : _M0FP27xmatrix4core18norn__answer__gateN6recordS766;
+  return kind_mismatch || !caller_matches_holder ? _M0FP27xmatrix4core18norn__answer__gateN6recordS764 : state !== 0 ? new _M0TP27xmatrix4core22NornAnswerGateDecision(false, caller_is_run ? 409 : 404) : _M0FP27xmatrix4core18norn__answer__gateN6recordS765;
 }
 function _M0FP27xmatrix4core25norn__question__ask__gate(verb, distinct_options) {
   return verb !== 2 || distinct_options >= 2;
@@ -2484,7 +2483,7 @@ function _M0FP27xmatrix4core39mobile__dock__transition__is__exclusive(shell_kind
   return !before.dual_dock_conflict && !after.dual_dock_conflict;
 }
 function _M0FP27xmatrix4core33mobile__dock__tab__switch__policy(tab_root_showing, same_slot, reduced_motion, target_mounted) {
-  return same_slot || reduced_motion ? _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS813 : tab_root_showing ? new _M0TP27xmatrix4core23MobileDockTabSwitchPlan(true, !target_mounted, false) : _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS814;
+  return same_slot || reduced_motion ? _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS812 : tab_root_showing ? new _M0TP27xmatrix4core23MobileDockTabSwitchPlan(true, !target_mounted, false) : _M0FP27xmatrix4core33mobile__dock__tab__switch__policyN6recordS813;
 }
 function _M0FP27xmatrix4core25position__clamp__max__len(requested, hard_max) {
   return requested < 1 ? 1 : requested > hard_max ? hard_max : requested;
@@ -2613,7 +2612,7 @@ function _M0FP27xmatrix4core30live__insert__rendered__copies(phase, timeline_has
   return editor_copies + timeline_copies | 0;
 }
 function _M0FP27xmatrix4core27live__insert__commit__start(seamless_bind) {
-  return seamless_bind ? _M0FP27xmatrix4core27live__insert__commit__startN6recordS964 : _M0FP27xmatrix4core27live__insert__commit__startN6recordS965;
+  return seamless_bind ? _M0FP27xmatrix4core27live__insert__commit__startN6recordS963 : _M0FP27xmatrix4core27live__insert__commit__startN6recordS964;
 }
 function _M0FP27xmatrix4core38live__insert__commit__resolved__action(is_insert, close_after, dismissed, queued_close_after, has_block_id, has_bind_handler) {
   return !is_insert || (close_after || dismissed) ? 0 : queued_close_after || (!has_block_id || !has_bind_handler) ? 2 : 1;
@@ -2821,7 +2820,7 @@ function _M0FP27xmatrix4core20draft__clamp__cursor(cursor, text_len) {
 function _M0FP27xmatrix4core24draft__plan__send__split(draft_len, cursor, has_snapshot, snapshot_len, is_prefix) {
   const clamped = cursor < 0 ? 0 : cursor > draft_len ? draft_len : cursor;
   if (!has_snapshot) {
-    return _M0FP27xmatrix4core24draft__plan__send__splitN6recordS1191;
+    return _M0FP27xmatrix4core24draft__plan__send__splitN6recordS1190;
   } else {
     if (is_prefix) {
       const rem_len = draft_len - snapshot_len | 0;
@@ -2863,7 +2862,7 @@ function _M0FP27xmatrix4core34workspace__launch__target__allowed(is_xmatrix_owne
   return !is_xmatrix_owned_dir;
 }
 function _M0FP27xmatrix4core28desktop__updater__init__step(init_phase, event, checks_enabled, is_quitting, current_status) {
-  return event === 0 ? (init_phase === 0 ? (!checks_enabled ? _M0FP27xmatrix4core28desktop__updater__init__stepN6recordS1231 : is_quitting ? new _M0TP27xmatrix4core22DesktopUpdaterInitStep(0, false, false, current_status, false) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(1, true, false, current_status, false)) : init_phase === 1 ? new _M0TP27xmatrix4core22DesktopUpdaterInitStep(1, false, true, current_status, false) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(init_phase, false, false, current_status, false)) : event === 1 ? (is_quitting ? new _M0TP27xmatrix4core22DesktopUpdaterInitStep(0, false, false, current_status, false) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(2, false, false, current_status, current_status === 0)) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(0, false, false, current_status, false);
+  return event === 0 ? (init_phase === 0 ? (!checks_enabled ? _M0FP27xmatrix4core28desktop__updater__init__stepN6recordS1230 : is_quitting ? new _M0TP27xmatrix4core22DesktopUpdaterInitStep(0, false, false, current_status, false) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(1, true, false, current_status, false)) : init_phase === 1 ? new _M0TP27xmatrix4core22DesktopUpdaterInitStep(1, false, true, current_status, false) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(init_phase, false, false, current_status, false)) : event === 1 ? (is_quitting ? new _M0TP27xmatrix4core22DesktopUpdaterInitStep(0, false, false, current_status, false) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(2, false, false, current_status, current_status === 0)) : new _M0TP27xmatrix4core22DesktopUpdaterInitStep(0, false, false, current_status, false);
 }
 function _M0FP27xmatrix4core34desktop__updater__check__admission(checks_enabled, current_status, checking_in_flight, manual_check) {
   const decision = !checks_enabled ? 1 : current_status === 4 ? 2 : current_status === 3 ? 3 : current_status === 2 ? 4 : checking_in_flight ? 5 : 0;
@@ -2928,7 +2927,7 @@ function _M0FP27xmatrix4core29comment__ast__run__map__range(raw_start, raw_end, 
   const text_len = BigInt.asUintN(64, run_rendered_end - run_rendered_start);
   const raw_len = BigInt.asUintN(64, run_raw_end - run_raw_start);
   if (BigInt.asIntN(64, raw_end) <= BigInt.asIntN(64, raw_start) || (BigInt.asIntN(64, text_len) <= BigInt.asIntN(64, 0n) || (BigInt.asIntN(64, raw_len) <= BigInt.asIntN(64, 0n) || (BigInt.asIntN(64, run_raw_end) <= BigInt.asIntN(64, raw_start) || BigInt.asIntN(64, run_raw_start) >= BigInt.asIntN(64, raw_end))))) {
-    return _M0FP27xmatrix4core29comment__ast__run__map__rangeN6recordS1310;
+    return _M0FP27xmatrix4core29comment__ast__run__map__rangeN6recordS1309;
   } else {
     const overlap_start = BigInt.asIntN(64, raw_start) > BigInt.asIntN(64, run_raw_start) ? raw_start : run_raw_start;
     const overlap_end = BigInt.asIntN(64, raw_end) < BigInt.asIntN(64, run_raw_end) ? raw_end : run_raw_end;
@@ -2974,13 +2973,13 @@ function _M0FP27xmatrix4core34comment__slot__placement__decision(has_inline_rang
   return has_inline_range && (in_textblock && (from_pos < to_pos && to_pos <= doc_end)) ? new _M0TP27xmatrix4core20CommentSlotPlacement(1, textblock_after, from_pos, to_pos) : new _M0TP27xmatrix4core20CommentSlotPlacement(2, doc_end, 0, 0);
 }
 function _M0FP27xmatrix4core25page__comment__transition(current_status, action, can_edit, has_ai_target, already_promoted) {
-  return action === 0 ? new _M0TP27xmatrix4core21PageCommentTransition(true, current_status, false, false, current_status === 2) : action === 1 ? new _M0TP27xmatrix4core21PageCommentTransition(true, current_status, !already_promoted, false, current_status === 2) : !can_edit ? new _M0TP27xmatrix4core21PageCommentTransition(false, current_status, false, false, current_status === 2) : action === 2 ? (current_status === 1 ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1340 : current_status === 2 ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1341 : has_ai_target ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1342 : _M0FP27xmatrix4core25page__comment__transitionN6recordS1343) : action === 3 ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1344 : _M0FP27xmatrix4core25page__comment__transitionN6recordS1345;
+  return action === 0 ? new _M0TP27xmatrix4core21PageCommentTransition(true, current_status, false, false, current_status === 2) : action === 1 ? new _M0TP27xmatrix4core21PageCommentTransition(true, current_status, !already_promoted, false, current_status === 2) : !can_edit ? new _M0TP27xmatrix4core21PageCommentTransition(false, current_status, false, false, current_status === 2) : action === 2 ? (current_status === 1 ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1339 : current_status === 2 ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1340 : has_ai_target ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1341 : _M0FP27xmatrix4core25page__comment__transitionN6recordS1342) : action === 3 ? _M0FP27xmatrix4core25page__comment__transitionN6recordS1343 : _M0FP27xmatrix4core25page__comment__transitionN6recordS1344;
 }
 function _M0FP27xmatrix4core32selection__toolbar__capabilities(has_non_empty_selection, has_focus, is_composing, has_active_draft, code_context, can_edit, can_comment, quote_len, min_comment_quote_len) {
-  return !has_non_empty_selection || (!has_focus || (is_composing || has_active_draft)) ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1351 : code_context === 2 ? (can_comment && quote_len >= min_comment_quote_len ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1352 : _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1353) : can_edit ? (can_comment && quote_len >= min_comment_quote_len ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1354 : _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1355) : can_comment && quote_len >= min_comment_quote_len ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1356 : _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1357;
+  return !has_non_empty_selection || (!has_focus || (is_composing || has_active_draft)) ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1350 : code_context === 2 ? (can_comment && quote_len >= min_comment_quote_len ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1351 : _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1352) : can_edit ? (can_comment && quote_len >= min_comment_quote_len ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1353 : _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1354) : can_comment && quote_len >= min_comment_quote_len ? _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1355 : _M0FP27xmatrix4core32selection__toolbar__capabilitiesN6recordS1356;
 }
 function _M0FP27xmatrix4core34read__selection__trigger__decision(enabled, in_excluded_node, same_host, quote_len, has_rect, has_passage_attrs, raw_passage_start, raw_passage_end) {
-  return !enabled || (in_excluded_node || (!same_host || (!has_rect || (quote_len < 2 || quote_len > 400)))) ? _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1367 : has_passage_attrs && (raw_passage_start >= 0 && raw_passage_end > raw_passage_start) ? new _M0TP27xmatrix4core28ReadSelectionTriggerDecision(true, true, raw_passage_start, raw_passage_end) : _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1368;
+  return !enabled || (in_excluded_node || (!same_host || (!has_rect || (quote_len < 2 || quote_len > 400)))) ? _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1366 : has_passage_attrs && (raw_passage_start >= 0 && raw_passage_end > raw_passage_start) ? new _M0TP27xmatrix4core28ReadSelectionTriggerDecision(true, true, raw_passage_start, raw_passage_end) : _M0FP27xmatrix4core34read__selection__trigger__decisionN6recordS1367;
 }
 function _M0FP27xmatrix4core35selection__bar__vertical__placement(selection_top_viewport, selection_top_local, selection_bottom_local, clearance_px, gap_px) {
   return selection_top_viewport < clearance_px ? new _M0TP27xmatrix4core29SelectionBarVerticalPlacement(true, selection_bottom_local + gap_px | 0) : new _M0TP27xmatrix4core29SelectionBarVerticalPlacement(false, selection_top_local - gap_px | 0);
@@ -2994,7 +2993,7 @@ function _M0FP27xmatrix4core30resolve__comment__anchor__span(passage_match_count
       const idx = raw_occurrence < fallback_match_count ? raw_occurrence : fallback_match_count - 1 | 0;
       return new _M0TP27xmatrix4core23CommentAnchorSpanChoice(2, idx);
     } else {
-      return _M0FP27xmatrix4core30resolve__comment__anchor__spanN6recordS1382;
+      return _M0FP27xmatrix4core30resolve__comment__anchor__spanN6recordS1381;
     }
   }
 }
@@ -3002,7 +3001,7 @@ function _M0FP27xmatrix4core32comment__inline__code__raw__span(elem_raw_start, e
   return elem_raw_end <= elem_raw_start ? new _M0TP27xmatrix4core17InlineCodeRawSpan(false, elem_raw_start, elem_raw_start) : ((elem_raw_start + delimiter_len | 0) + delimiter_len | 0) < elem_raw_end ? new _M0TP27xmatrix4core17InlineCodeRawSpan(true, elem_raw_start + delimiter_len | 0, elem_raw_end - delimiter_len | 0) : new _M0TP27xmatrix4core17InlineCodeRawSpan(true, elem_raw_start, elem_raw_end);
 }
 function _M0FP27xmatrix4core30comment__block__slot__decision(anchor_raw_start, anchor_raw_end, block_has_highlighted_span, block_has_pos, block_raw_start, block_raw_end) {
-  return block_has_highlighted_span ? _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1391 : block_has_pos && (anchor_raw_start < anchor_raw_end && (block_raw_start < block_raw_end && (anchor_raw_start < block_raw_end && anchor_raw_end > block_raw_start))) ? _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1392 : _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1393;
+  return block_has_highlighted_span ? _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1390 : block_has_pos && (anchor_raw_start < anchor_raw_end && (block_raw_start < block_raw_end && (anchor_raw_start < block_raw_end && anchor_raw_end > block_raw_start))) ? _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1391 : _M0FP27xmatrix4core30comment__block__slot__decisionN6recordS1392;
 }
 function _M0FP27xmatrix4core36comment__timeline__hosting__decision(is_recalled, has_stable_id, has_server_message_id, is_comment_root, is_resolved, has_target_anchor, is_hosted_reply) {
   return is_recalled || !has_stable_id ? new _M0TP27xmatrix4core30CommentTimelineHostingDecision(false, false, false, has_server_message_id) : is_comment_root ? (is_resolved ? new _M0TP27xmatrix4core30CommentTimelineHostingDecision(false, true, false, has_server_message_id) : has_target_anchor ? new _M0TP27xmatrix4core30CommentTimelineHostingDecision(true, true, false, has_server_message_id) : new _M0TP27xmatrix4core30CommentTimelineHostingDecision(false, false, true, has_server_message_id)) : is_hosted_reply ? new _M0TP27xmatrix4core30CommentTimelineHostingDecision(false, true, false, has_server_message_id) : new _M0TP27xmatrix4core30CommentTimelineHostingDecision(false, false, false, has_server_message_id);
@@ -3019,11 +3018,11 @@ function _M0FP27xmatrix4core26comment__reply__order__cmp(a_has_seq, a_seq, a_has
   return a_has_seq && !b_has_seq ? -1 : !a_has_seq && b_has_seq ? 1 : a_has_seq && BigInt.asIntN(64, a_seq) < BigInt.asIntN(64, b_seq) ? -1 : a_has_seq && BigInt.asIntN(64, a_seq) > BigInt.asIntN(64, b_seq) ? 1 : a_has_time && !b_has_time ? -1 : !a_has_time && b_has_time ? 1 : a_has_time && BigInt.asIntN(64, a_time_ms) < BigInt.asIntN(64, b_time_ms) ? -1 : a_has_time && BigInt.asIntN(64, a_time_ms) > BigInt.asIntN(64, b_time_ms) ? 1 : id_cmp;
 }
 function _M0FP27xmatrix4core35comment__reply__placement__decision(root_has_parent, confirmed_reply_count) {
-  return confirmed_reply_count > 0 ? _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1428 : !root_has_parent ? _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1429 : _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1430;
+  return confirmed_reply_count > 0 ? _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1427 : !root_has_parent ? _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1428 : _M0FP27xmatrix4core35comment__reply__placement__decisionN6recordS1429;
 }
 function _M0FP27xmatrix4core34comment__inline__anchor__alignment(has_anchor, anchor_left, anchor_right, container_width, card_width, pointer_inset) {
   if (!has_anchor || (anchor_right <= anchor_left || (container_width <= 0 || card_width <= 0))) {
-    return _M0FP27xmatrix4core34comment__inline__anchor__alignmentN6recordS1433;
+    return _M0FP27xmatrix4core34comment__inline__anchor__alignmentN6recordS1432;
   } else {
     const eff_card = card_width > container_width ? container_width : card_width;
     const max_left = container_width - eff_card | 0;
@@ -3067,7 +3066,7 @@ function _M0FP27xmatrix4core32comment__thread__visible__window(total_entries, ma
   }
 }
 function _M0FP27xmatrix4core32comment__crystallize__transition(current_status, caller_is_agent, mode, has_peer_resolver, target_is_auto_or_unaddressed, has_target_channel) {
-  return current_status === 1 ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1476 : current_status === 2 ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1477 : mode === 2 ? (caller_is_agent ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1478 : _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1479) : !has_target_channel ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1480 : mode === 0 ? new _M0TP27xmatrix4core26CommentCrystallizeDecision(true, 0, 1, true, !has_peer_resolver, has_peer_resolver) : new _M0TP27xmatrix4core26CommentCrystallizeDecision(true, 0, 1, true, target_is_auto_or_unaddressed, false);
+  return current_status === 1 ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1475 : current_status === 2 ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1476 : mode === 2 ? (caller_is_agent ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1477 : _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1478) : !has_target_channel ? _M0FP27xmatrix4core32comment__crystallize__transitionN6recordS1479 : mode === 0 ? new _M0TP27xmatrix4core26CommentCrystallizeDecision(true, 0, 1, true, !has_peer_resolver, has_peer_resolver) : new _M0TP27xmatrix4core26CommentCrystallizeDecision(true, 0, 1, true, target_is_auto_or_unaddressed, false);
 }
 function _M0FP27xmatrix4core32comment__anchor__transform__edit(anchor_start, anchor_end, edit_start, del_len, ins_len, old_len) {
   const edit_end = edit_start + del_len | 0;
@@ -3101,7 +3100,7 @@ function _M0FP27xmatrix4core36collaborator__birthplace__sync__plan(origin, actio
   return new _M0TP27xmatrix4core18BirthplaceSyncPlan(rewrite_mode, false);
 }
 function _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatch(is_human_author, is_live_born_instance, summon_removed, identity_changed, config_changed, is_newly_added_summon) {
-  return !is_human_author ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1512 : is_newly_added_summon ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1513 : !is_live_born_instance ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1514 : summon_removed ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1515 : identity_changed ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1516 : config_changed ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1517 : _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1518;
+  return !is_human_author ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1511 : is_newly_added_summon ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1512 : !is_live_born_instance ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1513 : summon_removed ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1514 : identity_changed ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1515 : config_changed ? _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1516 : _M0FP27xmatrix4core40collaborator__birthplace__edit__dispatchN6recordS1517;
 }
 function _M0FP27xmatrix4core39collaborator__birthplace__stop__outcome(target_found, is_collaborator_fence, has_remaining_declarations) {
   return !target_found ? 0 : is_collaborator_fence && !has_remaining_declarations ? 2 : 1;
@@ -3295,10 +3294,10 @@ function _M0FP27xmatrix4core33channel__doc__patch__chunk__slice(chunk_start, chu
       const local_pos = patch_start - chunk_start | 0;
       return new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(1, local_pos, local_pos);
     } else {
-      return _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1760;
+      return _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1759;
     }
   } else {
-    return patch_end < chunk_start || patch_start > chunk_end ? _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1761 : patch_start >= chunk_start && patch_end <= chunk_end ? new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(1, patch_start - chunk_start | 0, patch_end - chunk_start | 0) : patch_start >= chunk_start && patch_end > chunk_end ? new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(2, patch_start - chunk_start | 0, chunk_len) : patch_start < chunk_start && patch_end > chunk_end ? new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(3, 0, chunk_len) : new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(4, 0, patch_end - chunk_start | 0);
+    return patch_end < chunk_start || patch_start > chunk_end ? _M0FP27xmatrix4core33channel__doc__patch__chunk__sliceN6recordS1760 : patch_start >= chunk_start && patch_end <= chunk_end ? new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(1, patch_start - chunk_start | 0, patch_end - chunk_start | 0) : patch_start >= chunk_start && patch_end > chunk_end ? new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(2, patch_start - chunk_start | 0, chunk_len) : patch_start < chunk_start && patch_end > chunk_end ? new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(3, 0, chunk_len) : new _M0TP27xmatrix4core25ChannelDocChunkPatchSlice(4, 0, patch_end - chunk_start | 0);
   }
 }
 function _M0FP27xmatrix4core34channel__about__trigger__delay__ms(event_kind) {
@@ -3313,7 +3312,7 @@ function _M0FP27xmatrix4core34channel__about__coalesce__schedule(now_ms, delay_m
 }
 function _M0FP27xmatrix4core30channel__about__name__decision(auto_name, auto_name_settled, force_name, through_sequence) {
   if (!auto_name) {
-    return _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1778;
+    return _M0FP27xmatrix4core30channel__about__name__decisionN6recordS1777;
   } else {
     const settle_after_write = through_sequence >= 2;
     const preserve_existing_name = auto_name_settled && !force_name;
@@ -3422,7 +3421,7 @@ function _M0FP27xmatrix4core34block__resolve__one__level__parent(is_under, targe
     const kind = target_has_parent ? 1 : 2;
     return new _M0TP27xmatrix4core21OneLevelPlacementPlan(kind, kind);
   } else {
-    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1911 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1912;
+    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1910 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS1911;
   }
 }
 function _M0FP27xmatrix4core29block__resolve__reply__intent(has_edit, has_coalesced, has_under, has_after, has_default_under) {
@@ -3437,7 +3436,7 @@ function _M0FP27xmatrix4core38cross__space__grant__effective__status(stored_stat
   return (stored_status === 0 || stored_status === 1) && is_expired ? 4 : stored_status;
 }
 function _M0FP27xmatrix4core27cross__space__grant__decide(current_status, action, scope_matches, widens_channel_to_space) {
-  return action === 2 ? (current_status === 3 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1930 : current_status === 1 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1931 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(2, current_status)) : action === 1 ? (current_status === 2 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1932 : current_status === 0 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1933 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status)) : current_status === 1 && scope_matches ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1934 : current_status !== 0 ? new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status) : widens_channel_to_space ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1935 : _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1936;
+  return action === 2 ? (current_status === 3 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1929 : current_status === 1 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1930 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(2, current_status)) : action === 1 ? (current_status === 2 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1931 : current_status === 0 ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1932 : new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status)) : current_status === 1 && scope_matches ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1933 : current_status !== 0 ? new _M0TP27xmatrix4core23CrossSpaceGrantDecision(3, current_status) : widens_channel_to_space ? _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1934 : _M0FP27xmatrix4core27cross__space__grant__decideN6recordS1935;
 }
 function _M0FP27xmatrix4core27attention__is__active__verb(verb) {
   return verb !== 0;
