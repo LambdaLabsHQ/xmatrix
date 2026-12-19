@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover live recipient reads after a database disconnect
+
+The Hub reads a Channel’s live recipients in a single placement-checked statement. A lost response retries once with current access checks, without a separate commit.
+
+Ship Hub. Verify with the message recovery and PostgreSQL history tests. No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Pipe Page reads into shorter commands
 
 The CLI now exits cleanly when a reader such as `head` closes its pipe early during `page linked`, `page read`, `page tree` or `page search`. Other output errors still fail the command.
