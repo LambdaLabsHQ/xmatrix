@@ -696,6 +696,19 @@ function InlineCollapsibleQuote({
   );
 }
 
+function renderParagraphEmbeds(node: SelectionHastNode, options: PageHastRenderOptions): ReactNode {
+  if (options.diffMode) return null;
+  const paragraph = node.paragraphEnd === undefined ? node : node.paragraphEnd;
+  if (!paragraph) return null;
+  const files = extractParagraphGitHubFiles(paragraph);
+  return (
+    <>
+      {files.length > 0 && <FlowGitHubFileEmbedList entries={files} />}
+      <FlowParagraphInlineEmbeds node={paragraph} />
+    </>
+  );
+}
+
 function renderHastChildren(
   children: readonly SelectionHastNode[] | undefined,
   options: PageHastRenderOptions,
@@ -819,7 +832,7 @@ function renderHastChildren(
                 )
               : null}
           </CommentPassage>
-          <FlowParagraphInlineEmbeds node={pNode} />
+          {renderParagraphEmbeds(pNode, options)}
         </Fragment>
       );
       if (inlinePopover) {
@@ -878,7 +891,12 @@ function renderHastNode(
         : typeof props.dataCommentIds === "string"
           ? props.dataCommentIds
           : undefined;
-      return <Fragment key={key}>{options.renderInlineCommentSlot?.(rawIds) ?? null}</Fragment>;
+      return (
+        <Fragment key={key}>
+          {options.renderInlineCommentSlot?.(rawIds)}
+          {node.paragraphEnd && renderParagraphEmbeds(node, options)}
+        </Fragment>
+      );
     }
     case PAGE_DOC_DIFF_ELIDED_TAG: {
       const chars = Number(props.dataElidedChars ?? props["data-elided-chars"] ?? 0);
@@ -914,7 +932,6 @@ function renderHastNode(
       }
       const splitGroup = typeof props.dataCommentSplitGroup === "string" ? props.dataCommentSplitGroup : undefined;
       const splitPart = typeof props.dataCommentSplitPart === "string" ? props.dataCommentSplitPart : undefined;
-      const embeddedGitHubFiles = options.diffMode ? [] : extractParagraphGitHubFiles(node);
       const paragraph = (
         <CommentPassage
           key={key}
@@ -932,8 +949,7 @@ function renderHastNode(
       return (
         <Fragment key={key}>
           {paragraph}
-          {embeddedGitHubFiles.length > 0 && <FlowGitHubFileEmbedList entries={embeddedGitHubFiles} />}
-          <FlowParagraphInlineEmbeds node={node} splitPart={splitPart} />
+          {renderParagraphEmbeds(node, options)}
         </Fragment>
       );
     }
