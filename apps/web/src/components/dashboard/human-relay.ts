@@ -1,3 +1,4 @@
+import { parseNornRequestCardMetadata } from "@xmatrix/protocol";
 import type { TailContiguity } from "./tail-contiguity";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import type { QueryClient } from "@tanstack/react-query";
@@ -664,6 +665,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             const answered = commandResultHistoryMessage(
               historyBook.messages(channelId), message.event.metadata);
             if (answered) mergeAndRememberChannelHistory(channelId, [answered], undefined, false);
+            // References can be visible even when the request block itself
+            // is outside the loaded history window.
+            const { messageId, annotationId } = message.event.metadata ?? {};
+            if (typeof messageId === "string" && typeof annotationId === "string" && annotationId.endsWith(":norn-request")) {
+              const ref = parseNornRequestCardMetadata(answered?.metadata)?.ref ?? /^norn:(r[a-z0-9]+):\d+$/u.exec(messageId)?.[1];
+              if (ref) void queryClient.invalidateQueries({ predicate: (query) =>
+                query.queryKey.includes("norn-request") && query.queryKey.at(-1) === ref });
+            }
           }
           if (message.event.type === "agent_disconnected") {
             const instanceId = typeof message.event.metadata?.instanceId === "string"
@@ -1017,13 +1026,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           invalidateChannelOpenBundleSidecars(queryClient, userId, entry.channelId);
           if (entry.from.kind === "agent") {
             sidecarRefresh.request("conversation-memory-cursor-trail", entry.channelId);
-          }
-          // An Agent's answer to a program's request is posted as `norn-answer:<ref>:…` once the request has ended,
-          // so the request it answers is read again now instead of on its next poll.
-          const answeredRequest = /^norn-answer:([^:]+):/u.exec(entry.messageId)?.[1];
-          if (answeredRequest) {
-            void queryClient.invalidateQueries({ predicate: (query) =>
-              query.queryKey.includes("norn-request") && query.queryKey.at(-1) === answeredRequest });
           }
           if (message.clientMessageId && isOwnChannelMessage(entry, userId)) {
             // The realtime event normally arrives before the POST response.

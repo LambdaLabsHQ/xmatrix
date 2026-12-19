@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { channelInstanceSession, recordingAgentInstancePort } from "./support/agent-instance-port.mjs";
 import { settleQuestionnaireInPlace } from "../src/command-result.ts";
 import { questionnaireAnswerTarget, settledQuestionnaireRefusal } from "../src/questionnaire-answer.ts";
-import { answerQuestionnaireCard } from "../src/questionnaire-answer-inbox.ts";
+import { postgresMessageAppend } from "../src/postgres-message-authority.ts";
 import { QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf } from "@xmatrix/protocol";
 
 /**
@@ -75,84 +75,12 @@ test("an answer names its card, and a settled card refuses it with the reason", 
   assert.equal(settledQuestionnaireRefusal({ state: "answered" }).code, "questionnaire_answered");
 });
 
-const answerInput = (targetInstanceId) => ({
-  channelId: "channel",
-  messageId: "card-1",
-  answers: { q1: ["allow"] },
-  answerText: "allow",
-  requestKey: "rq-1",
-  targetInstanceId,
-  principal: { kind: "user", id: "u1" },
-});
-
-test("answerQuestionnaireCard edits the card in place and wakes the runtime from Agent Inbox without a message row", async () => {
-  const calls = [];
-  const deps = {
-    settle: async (_env, input) => {
-      calls.push(["settle", input]);
-      return { state: input.settlement, changed: true };
-    },
-    route: async () => ({ spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 }),
-    enqueue: async (_env, input) => {
-      calls.push(["enqueue", input]);
-      return { inserted: true };
-    },
-    deliver: async (_env, input) => {
-      calls.push(["deliver", input]);
-      return { delivered: true, unsupported: false };
-    },
-    appendMessage: async () => {
-      calls.push(["append"]);
-      return Response.json({});
-    },
-  };
-  const result = await answerQuestionnaireCard({}, answerInput("ins-1"), deps);
-  assert.deepEqual(result, {
-    state: { state: "answered", answers: { q1: ["allow"] } },
-    changed: true,
-    wokeRuntime: true,
-  });
-  assert.deepEqual(calls.map(([kind]) => kind), ["settle", "enqueue", "deliver"]);
-  const [, enqueued] = calls.find(([kind]) => kind === "enqueue");
-  assert.equal(enqueued.inboxId, "questionnaire-answer:card-1");
-  assert.equal(enqueued.wakeKind, "questionnaire-answer");
-  assert.equal(enqueued.targetInstanceId, "ins-1");
-  assert.equal(enqueued.sourceBlockId, "card-1");
-  assert.deepEqual(enqueued.payload, {
-    kind: "xmatrix.questionnaire_answer.v1",
-    questionnaireMessageId: "card-1",
-    xmatrixQuestionnaireInstanceId: "ins-1",
-    requestKey: "rq-1",
-    answers: { q1: ["allow"] },
-  });
-  const [, delivered] = calls.find(([kind]) => kind === "deliver");
-  assert.deepEqual(delivered.wake, {
-    type: "agent_inbox_wake",
-    channelId: "channel",
-    inboxId: "questionnaire-answer:card-1",
-    wakeKind: "questionnaire-answer",
-    sourceBlockId: "card-1",
-    payload: enqueued.payload,
-  });
-});
-
-test("answerQuestionnaireCard keeps the legacy quiet envelope only for an unsupported runtime", async () => {
-  const appended = [];
-  const result = await answerQuestionnaireCard({}, answerInput("ins-old"), {
-    settle: async (_env, input) => ({ state: input.settlement, changed: true }),
-    route: async () => ({ spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 }),
-    enqueue: async () => ({ inserted: true }),
-    deliver: async () => ({ delivered: false, unsupported: true }),
-    appendMessage: async (_env, channelId, command) => {
-      appended.push({ channelId, command });
-      return Response.json({});
-    },
-  });
-  assert.equal(result?.wokeRuntime, false);
-  assert.equal(appended.length, 1);
-  assert.equal(appended[0].channelId, "channel");
-  assert.equal(appended[0].command.messageId, "questionnaire-answer:card-1");
-  assert.equal(appended[0].command.residual.appMetadata.kind, "xmatrix.questionnaire_answer.v1");
+test("the shared append boundary rejects answer envelopes even from internal callers", async () => {
+  await assert.rejects(postgresMessageAppend({}, "channel", {
+    commandId: "internal-append", messageId: "answer", channelId: "channel", body: "allow",
+    principal: { kind: "user", id: "owner" },
+    residual: { appMetadata: { kind: "xmatrix.questionnaire_answer.v1", questionnaireMessageId: "card-1" } },
+  }), { code: "invalid_command", message: "Answer the questionnaire on its card" });
 });
 
 test("only the Hub's own annotation settles a card", () => {

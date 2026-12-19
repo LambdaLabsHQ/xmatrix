@@ -6,6 +6,8 @@ import {
   SPACE_CONNECTOR,
   agentSendSubmissionCanonical,
   BLOCK_FOLD_METADATA_KEY,
+  isQuestionnaireAnswerMetadata,
+  plainRecord,
   callerMessageMetadata,
   CHANNEL_BLOCK_YJS_FRAGMENT,
   CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
@@ -39,14 +41,15 @@ import { productMessageSenderPresentation } from "./message-sender-presentation"
 import { readStoredProfile } from "./human-profile-store";
 import { crossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { messageMutationActor } from "./agent-run-channel-delegation";
-import { questionnaireAnswerTarget, settledQuestionnaireRefusal } from "./questionnaire-answer";
+import { cardAnswer, questionnaireAnswerTarget, settledQuestionnaireRefusal } from "./questionnaire-answer";
 import { answerQuestionnaireCard } from "./questionnaire-answer-inbox";
 import { containsRawSayMarker } from "./raw-say-marker";
 import { channelBlockSessionStub } from "./channel-block-session-sync";
 import { normalizeDocumentRecoveryOpIds } from "@xmatrix/db";
-import { postgresListSettledDocumentOpIds, postgresQuestionnaireCardInfo, postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
+import { postgresListSettledDocumentOpIds, postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import {
   requireAuth,
+  readBoundedRequestBody,
   requireAgentRunPermission,
   actorUserId,
   productCommandId,
@@ -125,8 +128,28 @@ function moveActorSnapshot(
   };
 }
 
+async function answerCard(c: Context<{ Bindings: Env }>, auth: AuthUser, channelId: string,
+  target: ReturnType<typeof cardAnswer>): Promise<Response> {
+  if (!target) return c.json({ error: "Invalid questionnaire answer" }, 400);
+  if (auth.agentRun) return c.json({ error: "A person answers their own questionnaire" }, 403);
+  const answered = await answerQuestionnaireCard(c.env, {
+    channelId, messageId: target.cardMessageId, answers: target.answers, participant: { kind: "user", id: auth.id },
+  });
+  if (!answered) return c.json({ error: "No such questionnaire card" }, 404);
+  if (!answered.changed) return c.json(settledQuestionnaireRefusal(answered.state), 409);
+  return c.json({ ok: true, cardMessageId: target.cardMessageId, questionnaireState: answered.state });
+}
+
 /** Channel message append, attachment, reaction, edit and delete routes. */
 export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void {
+  app.post("/api/channels/:channelId/blocks/:blockId/answer", c => jsonErrors(c, async () => {
+    const auth = await requireAuth(c.req.raw, c.env);
+    const bytes = await readBoundedRequestBody(c.req.raw, 64 * 1024);
+    const body = bytes && plainRecord(await new Response(bytes).json().catch(() => null));
+    if (!body || Object.keys(body).some(key => key !== "answers")) return c.json({ error: "Expected only answers" }, 400);
+    return answerCard(c, auth, c.req.param("channelId"), cardAnswer(c.req.param("blockId"), body.answers));
+  }));
+
   app.post("/api/channels/:channelId/messages", async (c) => {
     let authUser: AuthUser;
     try {
@@ -193,6 +216,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         launch?: unknown;
         summonIntents?: unknown;
       };
+      // Older Web clients use the send endpoint. Decode before any prose,
+      // mentions, placement or launch handling, including malformed answers.
+      if (isQuestionnaireAnswerMetadata(body.metadata)) {
+        return await answerCard(c, authUser, channelId, questionnaireAnswerTarget(body.metadata));
+      }
       const message = channelAppMentionsForPublicMessage(body.body, body.appMentions);
       const principal = authUser.agentRun;
       if (body.invocationSelections !== undefined) {
@@ -471,32 +499,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         const agentSendEvidence = rawAgentSubmission === null ? undefined : {
           agentSendFingerprint: await sha256Hex(rawAgentSubmission),
         };
-        // A card's answer is an in-place edit of the card block plus a runtime
-        // Agent Inbox wake for the parked harness — never a Channel message row.
-        // An answer to a card already answered or withdrawn is refused with the
-        // reason rather than arriving at the Instance as a new task.
-        const answerTarget = questionnaireAnswerTarget(body.metadata);
-        if (answerTarget) {
-          const card = await postgresQuestionnaireCardInfo(c.env, {
-            channelId, messageId: answerTarget.cardMessageId, principal: appendPrincipal });
-          if (!card) return c.json({ error: "No such questionnaire card" }, 404);
-          if (card.state) return c.json(settledQuestionnaireRefusal(card.state), 409);
-          const answered = await answerQuestionnaireCard(c.env, {
-            channelId,
-            messageId: answerTarget.cardMessageId,
-            answers: answerTarget.answers,
-            answerText: message.body,
-            ...(card.requestKey ? { requestKey: card.requestKey } : {}),
-            ...(card.targetInstanceId ? { targetInstanceId: card.targetInstanceId } : {}),
-            principal: appendPrincipal,
-          });
-          if (!answered) return c.json({ error: "No such questionnaire card" }, 404);
-          return c.json({
-            ok: true,
-            cardMessageId: answerTarget.cardMessageId,
-            questionnaireState: answered.state,
-          });
-        }
         const result = await channelMessageResult(() =>
           appendChannelMessage(c.env, channelId, appendCommand, agentSendEvidence));
         if (!result.ok) return result.response;

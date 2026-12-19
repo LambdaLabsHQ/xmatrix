@@ -53,7 +53,7 @@ async function openChannel(page: import("@playwright/test").Page, messages: unkn
     channels: [{ ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: E2E_NOW }],
   });
   await fixtureJson(page, "history", "**/api/xmatrix/channels/channel-general/history**", { messages, hasMore: false });
-  await fixtureJson(page, "answer", "**/api/xmatrix/channels/channel-general/messages",
+  await fixtureJson(page, "answer", "**/api/xmatrix/channels/channel-general/blocks/message-question/answer",
     {
       ok: true,
       cardMessageId: "message-question",
@@ -75,14 +75,7 @@ test("a harness question card answers its request with the picked option", async
 
   await expect.poll(async () => (await fixtureRequestBodies(page, "answer")).length).toBe(1);
   expect((await fixtureRequestBodies(page, "answer"))[0]).toEqual({
-    body: "release",
-    replyToMessageId: "message-question",
-    metadata: {
-      kind: "xmatrix.questionnaire_answer.v1",
-      questionnaireMessageId: "message-question",
-      requestKey: "call_merge",
-      answers: { branch: ["release"] },
-    },
+    answers: { branch: ["release"] },
   });
   await expect(page.locator('[data-questionnaire-card="answered"]')).toBeVisible();
 });
@@ -115,7 +108,7 @@ test("an answered card stays closed, shows its answer in place, and its runtime 
   await expect(card.getByRole("textbox")).toHaveCount(0);
 });
 
-test("a card the Hub settled shows its answer though the answer message is not loaded", async ({ page }) => {
+test("a settled card carries its own answer", async ({ page }) => {
   await openChannel(page, [{ ...questionCard, questionnaireState: { state: "answered", answers: { branch: ["main"] } } }]);
   const card = page.locator('[data-questionnaire-card="answered"]');
   await expect(card.getByRole("radio", { name: /main/ })).toBeChecked();

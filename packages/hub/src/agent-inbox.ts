@@ -5,7 +5,7 @@ import {
   type DatabasePlacementContext,
   type EnqueueAgentInboxInput,
 } from "@xmatrix/db";
-import { extractAgentInboxWakeSpec, plainRecord } from "@xmatrix/protocol";
+import { extractAgentInboxWakeSpec, plainRecord, QUESTIONNAIRE_ANSWER_WAKE_KIND } from "@xmatrix/protocol";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import {
@@ -109,7 +109,7 @@ export async function enqueueAgentInboxWake(
   return agentInboxRepository(env, dependencies).enqueue({ ...input, placement });
 }
 
-/** Unacknowledged wakes for one Instance (or channel-wide) in a Channel. */
+/** Replay only wakes consumed by the runtime. Mirrors must not fill the pending window. */
 export async function listPendingAgentInboxWakes(
   env: Env,
   input: {
@@ -122,9 +122,10 @@ export async function listPendingAgentInboxWakes(
   },
   dependencies: { database?: AuthorityDatabase; listPending?: (entry: Parameters<PostgresAgentInboxRepository["listPendingForInstance"]>[0]) => Promise<AgentInboxEntry[]> } = {},
 ): Promise<AgentInboxEntry[]> {
-  if (dependencies.listPending) return dependencies.listPending(input);
+  const wakeKind = QUESTIONNAIRE_ANSWER_WAKE_KIND;
+  if (dependencies.listPending) return dependencies.listPending({ ...input, wakeKind });
   const placement = await resolveAgentInboxPlacement(env, input.channelId, input.requestId, input.placement);
-  return agentInboxRepository(env, dependencies).listPendingForInstance({ ...input, placement });
+  return agentInboxRepository(env, dependencies).listPendingForInstance({ ...input, placement, wakeKind });
 }
 
 /** Mark one runtime inbox wake consumed so reconnect never replays it. */
@@ -135,13 +136,15 @@ export async function acknowledgeAgentInboxWake(
     readonly spaceId: string;
     readonly channelId: string;
     readonly inboxId: string;
+    readonly instanceId: string;
     readonly placement?: DatabasePlacementContext;
   },
   dependencies: { database?: AuthorityDatabase; acknowledge?: (entry: Parameters<PostgresAgentInboxRepository["acknowledge"]>[0]) => Promise<boolean> } = {},
 ): Promise<boolean> {
-  if (dependencies.acknowledge) return dependencies.acknowledge(input);
+  const wakeKind = QUESTIONNAIRE_ANSWER_WAKE_KIND;
+  if (dependencies.acknowledge) return dependencies.acknowledge({ ...input, wakeKind });
   const placement = await resolveAgentInboxPlacement(env, input.channelId, input.requestId, input.placement);
-  return agentInboxRepository(env, dependencies).acknowledge({ ...input, placement });
+  return agentInboxRepository(env, dependencies).acknowledge({ ...input, placement, wakeKind });
 }
 
 /**
@@ -153,7 +156,7 @@ export async function deliverAgentInboxWake(
   env: Env,
   input: {
     readonly channelId: string;
-    readonly instanceId?: string | null;
+    readonly instanceId: string;
     readonly wake: AgentInboxWakeFrame;
   },
   dependencies: { cells?: readonly { fetch(request: Request): Promise<Response> }[] } = {},
@@ -173,7 +176,7 @@ export async function deliverAgentInboxWake(
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             channelId: input.channelId,
-            ...(input.instanceId ? { instanceId: input.instanceId } : {}),
+            instanceId: input.instanceId,
             wake: input.wake,
           }),
         },

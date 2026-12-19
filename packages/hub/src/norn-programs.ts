@@ -1,7 +1,7 @@
 import { nornMultiBlockPartition } from "@xmatrix/core-mbt";
 import { ControlError, PostgresNornProgramRepository, retryBeforeCommit, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NORN_END_WAKE_MESSAGE_KIND, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
+import { canonicalMentionToken, harnessProgramId, NORN_HARNESS_PREFIX, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NORN_END_WAKE_MESSAGE_KIND, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { markCardAnswered } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
@@ -10,7 +10,7 @@ import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
 import { ensureAndWakeNornBranches } from "./norn-branches";
-import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAnswerBody, nornAsking, nornDelivery, nornEndBody, nornEndDelivery, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
+import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAsking, nornDelivery, nornEndBody, nornEndDelivery, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
   nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornRequestResolution, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
   type NornRequestCard } from "./norn-host";
 import { parseNornCardPresentation, parseNornFormAnswers, type NornRequestFormQuestion, type NornRequestResolution } from "@xmatrix/protocol";
@@ -29,8 +29,6 @@ import type { Delegation, Ledger, LedgerRequest, Reply } from "./vendor/norn/run
 
 /** A program xMatrix wrote for an Agent Run's question: its message is xMatrix's own, which takes no reply. */
 const NORN_ASK_PREFIX = NORN_ASK_MESSAGE_PREFIX;
-/** A Norn program backing a harness questionnaire (`AskUserQuestion`, `request_user_input`, ACP `elicitation`). */
-const NORN_HARNESS_PREFIX = "norn-harness:";
 /** What xMatrix says for a program is a reply to the program's message, where a person or an Agent wrote that message. */
 const replyTo = (program: { programId: string; onPage: boolean }): { replyTo?: string } =>
   program.onPage || program.programId.startsWith(NORN_ASK_PREFIX) || program.programId.startsWith(NORN_HARNESS_PREFIX)
@@ -483,8 +481,17 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
     await programs.noticed({ requestId, channelId, programId: notice.programId, noticeId: notice.noticeId });
   }
   for (const report of work.reports) {
-    // Harness-bridged questions resume their parked harness via `xmatrix.questionnaire_answer.v1`, not a `norn-end:` message.
+    // A crash after the ledger advanced can precede the card edit. Replay
+    // the durable result before marking it reported. The card lock admits one wake.
     if (report.programId.startsWith(NORN_HARNESS_PREFIX)) {
+      const ended = report.ended as Ledger["ended"];
+      const value = ended?.status === "completed" ? ended.result : null;
+      if (report.harnessSource && value?.type === "variant" && value.name === "Answered" && value.args[0]?.type === "string") {
+        await bridgeHarnessAnswerIfNeeded(env, {
+          channelId, programId: report.programId, source: report.harnessSource, answerText: value.args[0].value,
+          explicitAnswers: report.harnessAnswers,
+        });
+      }
       await programs.reported({ requestId, channelId, programId: report.programId });
       continue;
     }
@@ -590,8 +597,7 @@ async function letGo(env: Env, channelId: string, release: { programId: string; 
 
 /** The Run that holds a request answers it; the program reads the answer in the same step. */
 export async function answerNornRequest(env: Env, input: { channelId: string; runId: string; instanceId: string; ownerUserId: string; requestRef: string;
-  /** The Run as it authors a message: xMatrix posts its answer in the conversation under its name. */
-  agent: { agentId: string; agentName: string; executionKey: string };
+  agentName: string;
   outcome: "answered" | "refused" | "broke"; text: string }): Promise<NornPassResult> {
   const requestId = `norn-answer:${input.requestRef}:${crypto.randomUUID()}`;
   const programs = await repository(env, input.channelId, requestId);
@@ -607,37 +613,24 @@ export async function answerNornRequest(env: Env, input: { channelId: string; ru
     nornStep({ requestId: held.requestId, epoch: held.epoch, reply }));
   if (!result) return { status: "failed", refusal: "The request has already ended" };
   if (!result.refusal) {
-    // An answer to the request that started the Run is the Run's reply, as a message in the conversation is:
-    // its launch is measured and judged by it. Best effort; the answer is already in the ledger.
+    // The accepted answer counts as the Run's first reply for launch metrics.
     await runtimeRepository(env).recordAgentLaunchFirstReply({ requestId: crypto.randomUUID(), channelId: input.channelId,
       runId: input.runId, actorUserId: input.ownerUserId, at: new Date().toISOString() }).catch((error: unknown) => {
       console.warn("Norn answer could not be recorded as the Run's first reply", { channelId: input.channelId, runId: input.runId,
         error: error instanceof Error ? error.message : String(error) });
     });
-    // The answer stands in the conversation as the holder's own message, where whoever follows the work reads it.
-    // It is appended and not interpreted: nothing in it summons, commands or wakes. Best effort, as above.
-    const messageId = `norn-answer:${input.requestRef}:${held.epoch}`;
-    await dispatchProductMessageAppend(env, input.channelId, { commandId: `norn-message:${messageId}`.slice(0, 200), messageId,
-      channelId: input.channelId, body: nornAnswerBody(input.outcome, input.text, result.returnedTo), principal: { kind: "agent", id: input.agent.agentId },
-      senderSnapshot: { identityId: input.agent.agentId, kind: "agent", agentId: input.agent.agentId, label: input.agent.agentName,
-        name: input.agent.agentName, agentName: input.agent.agentName, email: "", userId: input.ownerUserId, instanceId: input.instanceId },
-      agentRunProof: { runId: input.runId, executionKey: input.agent.executionKey, instanceId: input.instanceId },
-    }).then(response => { if (!response.ok) throw new Error(`append failed (${response.status})`); }).catch((error: unknown) => {
-      console.warn("Norn answer could not be posted to its conversation", { channelId: input.channelId, requestRef: input.requestRef,
-        error: error instanceof Error ? error.message : String(error) });
-    });
     // Settle the Agent's live-document request card in place with structured AI attribution.
     if (held.deliveryMessageId) {
-      const actorLabel = held.holder.startsWith("@") ? held.holder : `@${input.agent.agentName}`;
+      const actorLabel = held.holder.startsWith("@") ? held.holder : `@${input.agentName}`;
       const replyForCard: Reply = input.outcome === "answered"
         ? { tag: "Answered", value: { type: "string", value: input.text } }
         : { tag: input.outcome === "refused" ? "Refused" : "Broke", reason: input.text };
       const resolution: NornRequestResolution = result.returnedTo
         ? { status: "given_back", actorKind: "agent", actorLabel, actorId: input.instanceId, text: input.text,
-            delegatedBy: result.returnedTo, answerMessageId: messageId }
+            delegatedBy: result.returnedTo }
         : nornRequestResolution({
             holder: actorLabel, actorKind: "agent", actorId: input.instanceId,
-            reply: replyForCard, answerMessageId: messageId, source: held.source,
+            reply: replyForCard, source: held.source,
           });
       await recordCommandResult(env, {
         channelId: input.channelId,
@@ -660,11 +653,10 @@ export async function answerNornRequest(env: Env, input: { channelId: string; ru
     if (input.outcome === "answered" && !result.returnedTo) {
       await bridgeHarnessAnswerIfNeeded(env, {
         channelId: input.channelId,
-        requestRef: input.requestRef,
+        programId: held.programId,
         source: held.source,
         answerText: input.text,
-        principal: { kind: "user", id: input.ownerUserId },
-      });
+      }).catch(() => console.warn("Harness card edit deferred to program report", { programId: held.programId }));
     }
     // What the answer opened, or the program's end, is the coordinator's to deliver.
     await syncStepBranches(env, programs.spaceId, held, result, [input.channelId]);
@@ -686,7 +678,7 @@ export async function answerNornRequestAsPerson(env: Env, input: { channelId: st
   const runAdvance = (programs: PostgresNornProgramRepository) =>
     retryBeforeCommit(() => programs.advancePersonRequest(
       { requestId, channelId: input.channelId, requestRef: input.requestRef, userId: input.userId },
-      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: replyInput }),
+      (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: replyInput, formAnswers: input.answers }),
     ), { lockTimeout: true });
   let { programs, fromCache } = await cachedRepository(env, input.channelId, requestId);
   let advanced: Awaited<ReturnType<typeof runAdvance>>;
@@ -759,16 +751,14 @@ export async function answerNornRequestAsPerson(env: Env, input: { channelId: st
   const bridgeTask = input.outcome === "answered"
     ? bridgeHarnessAnswerIfNeeded(env, {
         channelId: input.channelId,
-        requestRef: input.requestRef,
+        programId: held.programId,
         source: held.source,
         answerText: input.text,
         explicitAnswers: input.answers,
-        principal: { kind: "user", id: input.userId },
-      })
+      }).catch(() => console.warn("Harness card edit deferred to program report", { programId: held.programId }))
     : Promise.resolve();
   const [closed] = await Promise.all([
-    closeTask,
-    bridgeTask,
+    closeTask, bridgeTask,
     syncStepBranches(env, programs.spaceId, held, result, [input.channelId]),
   ]);
   if (closed) {
@@ -789,29 +779,18 @@ export async function answerNornRequestAsPerson(env: Env, input: { channelId: st
  */
 async function bridgeHarnessAnswerIfNeeded(env: Env, input: {
   channelId: string;
-  requestRef: string;
+  programId: string;
   source: string;
   answerText: string;
   explicitAnswers?: Record<string, string[]>;
-  principal: { kind: "user"; id: string };
 }): Promise<void> {
+  if (!input.programId.startsWith(NORN_HARNESS_PREFIX)) return;
   const presentation = parseNornCardPresentation(input.source);
-  const bridge = presentation?.harnessBridge;
-  if (!bridge?.requestKey || !bridge.cardMessageId) return;
+  const cardId = presentation?.harnessBridge?.cardMessageId;
+  if (!cardId || input.programId !== harnessProgramId(cardId)) return;
   const answers = parseNornFormAnswers(input.answerText, presentation?.questions ?? [], input.explicitAnswers);
   await answerQuestionnaireCard(env, {
-    channelId: input.channelId,
-    messageId: bridge.cardMessageId,
-    answers,
-    answerText: input.answerText,
-    requestKey: bridge.requestKey,
-    ...(bridge.instanceId ? { targetInstanceId: bridge.instanceId } : {}),
-    principal: input.principal,
-  }).catch((error: unknown) => {
-    console.warn("Failed to bridge Norn answer back to harness questionnaire", {
-      channelId: input.channelId, requestRef: input.requestRef,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    channelId: input.channelId, messageId: cardId, answers, harnessProgramId: input.programId,
   });
 }
 
@@ -845,7 +824,7 @@ export async function registerHarnessQuestionInNorn(env: Env, input: {
   };
   const built = nornHarnessQuestionSource({ who, questions: input.questions, harnessBridge });
   if ("refusal" in built) return undefined;
-  const programId = `${NORN_HARNESS_PREFIX}${input.cardMessageId}`.slice(0, 240);
+  const programId = harnessProgramId(input.cardMessageId);
   const started = await programs.startHarnessQuestion({
     requestId,
     channelId: input.channelId,
@@ -878,7 +857,7 @@ export async function withdrawHarnessQuestionInNorn(env: Env, input: {
   cardMessageId: string;
   instanceId: string;
 }): Promise<void> {
-  const programId = `${NORN_HARNESS_PREFIX}${input.cardMessageId}`.slice(0, 240);
+  const programId = harnessProgramId(input.cardMessageId);
   const requestId = `norn-harness-stop:${input.cardMessageId}`.slice(0, 200);
   const programs = await repository(env, input.channelId, requestId);
   const calledOff = await programs.callOffHarnessQuestion({

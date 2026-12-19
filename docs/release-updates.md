@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Save questionnaire answers on the card and resume the waiting Run reliably
+
+An answer edits the card and writes one targeted inbox wake in the same transaction. Reconnecting Runs recover pending answers. Older clients can still answer without adding a hidden document row. Delegated Norn answers update the original request block and its live references.
+
+Verify with the PostgreSQL questionnaire settlement test, the Hub questionnaire and Norn end-to-end tests, the Web harness and request card browser tests, and `pnpm check:live-doc`.
+Ship Hub before Web. No migration or client upgrade is required. Recover with a CI-validated beta revert, reverting Web first.
+
 ## Unreleased — Add direct, non-interactive login-state detection for Grok, Devin, Gemini, DeepSeek, Copilot, Kimi, and Auggie
 
 Added official non-interactive `login.status` recipes in `agent-presets.json` for Grok (`grok models`) and Devin (`devin auth status --process-model in-process`), and pure read-only local state/environment observers in `runtime_daemon_harness_login.rs` for Gemini (`~/.gemini/google_accounts.json`, `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`/Vertex env), DeepSeek (`$DSH_HOME/.credentials.yaml`, `$DSH_HOME/.env`, `DEEPSEEK_API_KEY`), Copilot (`~/.copilot/config.json`, `gh` `hosts.yml`, `COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`), Kimi (`~/.kimi-code`/`~/.kimi` credentials and `config.toml`, `KIMI_API_KEY`/`MOONSHOT_API_KEY`), and Auggie (`~/.augment/session.json`, `AUGMENT_SESSION_AUTH`/`AUGMENT_API_TOKEN`). All seven report deterministic `signed_in` / `signed_out` inventory status directly during daemon probing with zero ACP process spawns, zero browser popups, and zero model token usage.

@@ -3,7 +3,7 @@ import { connectionString, integration, seedMessageSpace, integrationAuthority }
 
 import { Client } from "pg";
 
-import { PostgresMessageRepository } from "../dist/index.js";
+import { PostgresMessageRepository, PostgresAgentInboxRepository } from "../dist/index.js";
 
 /**
  * A questionnaire card settles once, as answered or withdrawn: the Hub's own
@@ -20,8 +20,9 @@ integration("a card settles once, only its asker withdraws it, and its wait ends
   await client.connect();
   try {
     await seedMessageSpace(client, { space: SPACE, channel: "questionnaire-conversation", at: now,
-      tables: ["data.outbox", "data.message_mutations", "data.idempotency_keys", "data.message_attention",
-      "data.message_attention_revisions", "data.message_annotations", "data.messages", "data.channels", "data.spaces"] });
+      members: [{ id: "owner", role: "owner" }],
+      tables: ["data.agent_inbox", "data.outbox", "data.message_mutations", "data.idempotency_keys", "data.message_attention",
+      "data.message_attention_revisions", "data.message_annotations", "data.messages", "data.channels", "data.space_members", "data.spaces"] });
     for (const [messageId, sequence] of [["card", 1], ["other-card", 2]]) {
       await client.query(`INSERT INTO data.messages
         (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
@@ -45,8 +46,44 @@ integration("a card settles once, only its asker withdraws it, and its wait ends
       { state: { state: "cancelled" }, changed: true });
     assert.deepEqual(await settle({ messageId: "card", settlement: { state: "answered", answers: { q: ["main"] } } }),
       { state: { state: "cancelled" }, changed: false }, "the first settlement stands");
-    assert.deepEqual(await settle({ messageId: "other-card", settlement: { state: "answered", answers: { q: ["main"] } } }),
-      { state: { state: "answered", answers: { q: ["main"] } }, changed: true });
+    const inbox = new PostgresAgentInboxRepository(integrationAuthority());
+    const scope = { requestId: "check", spaceId: SPACE, channelId: "questionnaire-conversation" };
+    const answer = {
+      messageId: "other-card",
+      settlement: { state: "answered", answers: { q: ["main"] } },
+      participant: { kind: "user", id: "owner" },
+      answerRoute: () => ({ targetInstanceId: "instance-1", requestKey: "rq-1" }),
+    };
+    const inboxId = "questionnaire-answer:other-card";
+    // A conflicting inbox id must roll back the entire edit, including the annotation.
+    await inbox.enqueue({ ...scope, inboxId, wakeKind: "switch-continuation", body: "" });
+    await assert.rejects(settle(answer), { code: "questionnaire_wake_conflict" });
+    assert.deepEqual((await client.query(`SELECT annotations_json FROM data.messages
+      WHERE space_id=$1 AND message_id='other-card'`, [SPACE])).rows, [{ annotations_json: [] }]);
+    await client.query("DELETE FROM data.agent_inbox WHERE space_id=$1 AND inbox_id=$2", [SPACE, inboxId]);
+    assert.equal(await settle({ ...answer, answerRoute: () => undefined }), null, "no broadcast without a route");
+    await assert.rejects(settle({ ...answer, participant: { kind: "user", id: "other" } }));
+    // More unrelated pending mirrors than the replay window cannot crowd out the answer.
+    await inbox.enqueue({ ...scope, inboxId: "mirror", wakeKind: "switch-continuation", body: "", targetInstanceId: "instance-1" });
+    const results = await Promise.all([settle(answer), settle({ ...answer,
+      settlement: { state: "answered", answers: { q: ["beta"] } } })]);
+    const winners = results.filter(r => r.changed);
+    assert.equal(winners.length, 1);
+    assert.deepEqual(results[0].state, results[1].state);
+    const { wake } = winners[0];
+    assert.equal(wake.inboxId, inboxId);
+    assert.equal(wake.targetInstanceId, "instance-1");
+    assert.deepEqual(wake.payload, { kind: "xmatrix.questionnaire_answer.v1", requestKey: "rq-1",
+      questionnaireMessageId: "other-card", xmatrixQuestionnaireInstanceId: "instance-1", answers: winners[0].state.answers });
+    const pending = instanceId => inbox.listPendingForInstance({ ...scope, instanceId, limit: 1, wakeKind: "questionnaire-answer" });
+    assert.deepEqual(await pending("instance-2"), []);
+    const ack = instanceId => inbox.acknowledge({ ...scope, instanceId, inboxId, wakeKind: "questionnaire-answer" });
+    assert.equal(await ack("instance-2"), false);
+    assert.deepEqual((await pending("instance-1")).map(entry => entry.payload), [wake.payload]);
+    assert.equal(await ack("instance-1"), true);
+    assert.equal(await ack("instance-1"), false);
+    assert.deepEqual(await pending("instance-1"), []);
+    assert.equal((await client.query("SELECT * FROM data.messages WHERE space_id=$1", [SPACE])).rowCount, 2);
     assert.equal(await settle({ messageId: "missing", settlement: { state: "cancelled" } }), null);
 
     const [card] = (await client.query(`SELECT entity_version,invocation_input_version,annotations_json

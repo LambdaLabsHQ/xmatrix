@@ -388,13 +388,13 @@ export class RelayRuntimeLive extends DurableObject<Env> {
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_AGENT_INBOX_WAKE_PATH) {
       const payload = plainObject(await request.json().catch(() => undefined));
       const channelId = boundedId(payload?.channelId, 180);
-      const instanceId = payload?.instanceId === undefined ? undefined : boundedId(payload.instanceId, 200);
+      const instanceId = boundedId(payload?.instanceId, 300);
       const wake = plainObject(payload?.wake);
       const inboxId = wake?.type === "agent_inbox_wake" ? boundedId(wake.inboxId, 300) : undefined;
       const wakeKind = wake ? boundedId(wake.wakeKind, 160) : undefined;
       const sourceBlockId = wake?.sourceBlockId === undefined ? undefined : boundedId(wake.sourceBlockId, 300);
       const wakePayload = plainObject(wake?.payload);
-      if (!channelId || (payload?.instanceId !== undefined && !instanceId) || !inboxId || !wakeKind ||
+      if (!channelId || !instanceId || wake?.channelId !== channelId || !inboxId || !wakeKind ||
           (wake?.sourceBlockId !== undefined && !sourceBlockId) || !wakePayload ||
           JSON.stringify(wakePayload).length > 64 * 1024) {
         return Response.json({ error: "Invalid Agent Inbox wake delivery" }, {
@@ -403,7 +403,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       }
       const delivered = this.productAdapter?.deliverAgentInboxWake({
         channelId,
-        ...(instanceId ? { instanceId } : {}),
+        instanceId,
         wake: {
           type: "agent_inbox_wake",
           channelId,

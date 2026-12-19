@@ -203,14 +203,10 @@ test("channel-about policy decouples title settling, filters trivial edits, and 
   );
 });
 
-test("productMessageAppendAboutEvent schedules About for Norn answers, connector calls, and inbound app posts while skipping notices and replays", () => {
+test("productMessageAppendAboutEvent schedules About for Norn prompts, connector calls, and inbound app posts while skipping notices and replays", () => {
   assert.deepEqual(
     productMessageAppendAboutEvent({ messageId: "norn:r1:0", body: "Run daily check" }, { sequence: 1 }),
     { kind: "first_message" },
-  );
-  assert.deepEqual(
-    productMessageAppendAboutEvent({ messageId: "norn-answer:r1:0", body: "Daily check passed" }, { sequence: 998 }),
-    { kind: "final_turn" },
   );
   assert.deepEqual(
     productMessageAppendAboutEvent({ messageId: "438a0e42-4af8-46fa-8eac-4c66b5eb1030", body: "@gmail:read:1a26c999" }, { sequence: 14252 }),
@@ -221,7 +217,7 @@ test("productMessageAppendAboutEvent schedules About for Norn answers, connector
     { kind: "new_message" },
   );
   assert.equal(
-    productMessageAppendAboutEvent({ messageId: "norn-answer:r1:0", body: "Replay" }, { sequence: 998, reused: true }),
+    productMessageAppendAboutEvent({ messageId: "norn:r1:0", body: "Replay" }, { sequence: 998, reused: true }),
     undefined,
     "idempotent replay does not reschedule About",
   );
