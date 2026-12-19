@@ -161,7 +161,7 @@ test('executeChannelAutoSummon skips half-finished drafts, stays silent on conve
   const claims = [];
   t.mock.method(PostgresFirstMessageLaunchChoiceRepository.prototype, 'isChannelEligibleForAutoSummon', async () => eligible);
   t.mock.method(PostgresFirstMessageLaunchChoiceRepository.prototype, 'claimChannelAutoSummon', async (input) => {
-    claims.push(input.harness);
+    claims.push([input.harness, input.inputVersion]);
     return { claimed: true };
   });
   t.mock.method(PostgresRegistrationLaunchRepository.prototype, 'previewLaunch', async () => {
@@ -228,7 +228,18 @@ test('executeChannelAutoSummon skips half-finished drafts, stays silent on conve
     harness: 'claude',
     declaration: '@claude repo:LambdaLabsHQ/xmatrix machine:Workstation model:claude-opus-4-6 effort:high',
   });
-  assert.deepEqual(claims, ['claude']);
+  assert.deepEqual(claims, [['claude', 1]]);
+  const edited = await orchestrateProductNewConversationStart({
+    ...firstMessageInput, body: 'Fix the build', inputVersion: 3, authorKind: 'user',
+    port: {
+      getChannel: async id => ({ id, metadata: { autoName: true } }),
+      decideFirstMessageLaunch: decision => decideNewConversationLaunch({}, {
+        ...firstMessageInput, ...decision,
+      }, { evaluator: () => () => async () => ({}), placement: () => ({ database, directory: database }) }),
+    },
+  });
+  assert.equal(edited.harness, 'claude');
+  assert.deepEqual(claims.at(-1), ['claude', 3], 'the routing preview must retain the edit it actually evaluated');
 
   // Once an Agent is already present in the Channel, auto-summon skips Jev entirely.
   eligible = false;

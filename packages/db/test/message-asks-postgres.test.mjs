@@ -4,6 +4,7 @@ import { createAuthorityDatabase, PostgresMessageAskRepository, PostgresFirstMes
   readMessageAsks, readDueFirstMessageSummons } from "../dist/index.js";
 import { recordMessageAskAtAppend } from "../dist/message-asks.js";
 import { messageAuthoredForActor } from "../dist/message-invocation-selections.js";
+import { initialMessageSource } from "../dist/runtime-initial-input.js";
 import { fenceChannelRunsForStop } from "../dist/channel-stop-fence.js";
 import { integration, isolatedPostgres, seedMessageSpace } from "./postgres-database.fixture.mjs";
 
@@ -182,8 +183,54 @@ integration("unaddressed publications require one current author choice and neve
       await channel("revoked"); await observe("revoked");
       await f.run("UPDATE data.space_members SET role='viewer' WHERE user_id='owner'");
       assert.equal((await read("revoked"))[0].canAsk, false);
+      await assert.rejects(choices.claimChannelAutoSummon(request("revoked", { harness: "codex" })),
+        error => error.code === "channel_not_found");
       await assert.rejects(pick("revoked"), error => error.code === "channel_not_found");
       await f.run("UPDATE data.space_members SET role='owner' WHERE user_id='owner'");
+    });
+    await t.test("auto-summon and explicit Ask enforce the same origin until admission", async () => {
+      for (const mode of ["manual", "automatic"]) for (const event of ["unchanged", "edit", "undo", "recall", "delete", "stop"]) {
+        const id = `${mode}-${event}`, messageId = `xmatrix-summon:${id}`;
+        await channel(id, { sequence: 1 }); await observe(id);
+        if (mode === "manual") await pick(id);
+        else assert.equal((await choices.claimChannelAutoSummon(request(id, { harness: "codex" }))).claimed, true);
+        const source = { spaceId: "space", channelId: id, messageId, actorUserId: "owner" };
+        await f.run(`INSERT INTO data.messages SELECT
+          (jsonb_populate_record(NULL::data.messages, to_jsonb(m) || $2::jsonb)).*
+          FROM data.messages m WHERE m.message_id=$1`,
+        [id, JSON.stringify({ message_id: messageId, timeline_sequence: 2, search_rank_sequence: messageId })]);
+        const initial = () => tx(t => initialMessageSource(t, source));
+        assert.ok(await initial(), id);
+        if (event === "stop") await tx(t => fenceChannelRunsForStop(t, { ...source, sourceMessageId: "stop",
+          at: new Date().toISOString(), scope: { kind: "channel" } }));
+        if (event === "edit" || event === "undo") {
+          for (const text of event === "undo" ? ["changed", body] : ["changed"]) {
+            await f.run(`UPDATE data.messages SET entity_version=entity_version+1,invocation_input_version=entity_version+1,
+              body_hash=$2,edited_at=now() WHERE message_id=$1`, [id, await digestCanonicalCloneCborV1(text)]);
+          }
+        }
+        if (event === "recall") await f.run("UPDATE data.messages SET recalled_at=now() WHERE message_id=$1", [id]);
+        if (event === "delete") await f.run("UPDATE data.messages SET deleted_at=now() WHERE message_id=$1", [id]);
+        const allowed = event === "unchanged";
+        assert.equal(await authored(id), allowed, id);
+        assert.equal(await tx(t => messageAuthoredForActor(t, { ...source, authorKind: "user", authorId: "owner" })), allowed, id);
+        assert.equal(Boolean(await initial()), allowed, id);
+        await f.run(`UPDATE data.first_message_launch_choices SET chosen_at=now()-interval '30 seconds',
+          created_at=now()-interval '30 seconds' WHERE channel_id=$1`, [id]);
+        assert.equal((await tx(t => readDueFirstMessageSummons(t, id))).length, allowed ? 1 : 0, id);
+      }
+    });
+    await t.test("only the committed edit may win after undo, and an explicit decline stays closed", async () => {
+      await channel("undo-before", { sequence: 1 });
+      const auto = (id, inputVersion) => choices.claimChannelAutoSummon(request(id, { harness: "codex", inputVersion }));
+      await f.run("UPDATE data.messages SET invocation_input_version=3,entity_version=3,edited_at=now() WHERE message_id='undo-before'");
+      assert.equal((await auto("undo-before", 1)).claimed, false);
+      assert.equal((await auto("undo-before", 3)).claimed, true);
+      await f.run("UPDATE data.messages SET entity_version=4 WHERE message_id='undo-before'");
+      assert.equal(await authored("undo-before"), true, "a presentation revision keeps the selected input valid");
+      await channel("decline", { sequence: 1 });
+      assert.equal((await choices.claim({ ...request("decline"), by: "author" })).claimed, true);
+      assert.equal((await auto("decline", 1)).claimed, false);
     });
     await t.test("existing recipients keep their own delivery owner", async () => {
       await channel("sleeping");

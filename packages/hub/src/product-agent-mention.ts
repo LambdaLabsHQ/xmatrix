@@ -91,7 +91,7 @@ export interface ProductAgentMentionPort {
   }): Promise<ProductRebornTarget | null>;
   /** The decision on a zero-Agent live document block that summons nobody:
    * the harness and optional canonical declarative summon text, or none. */
-  decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true;
+  decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean; inputVersion?: number; preferFastReply?: true;
     preferredCollaborator?: ChannelStandbyCollaboratorHint }):
     Promise<FirstMessageDecision>;
   /** Why a reborn or handoff was refused, recorded on the address that asked
@@ -155,6 +155,7 @@ export async function orchestrateProductNewConversationStart(input: {
   port: ProductAgentMentionPort; channelId: string; messageId: string; body: string;
   /** A Human's message offers its author a short window to choose first. */
   authorKind?: "user" | "agent";
+  inputVersion?: number;
 }): Promise<{ harness?: string; declaration?: string; refused?: string }> {
   const channel = await input.port.getChannel(input.channelId);
   if (!channel || channel.archivedAt || !isAutoSummonCandidateBody(input.body)) return {};
@@ -167,7 +168,8 @@ export async function orchestrateProductNewConversationStart(input: {
   const preferFastReply = input.authorKind === "user";
   try {
     const decision = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
-      body: input.body, window: input.authorKind === "user", ...(preferFastReply ? { preferFastReply: true } : {}),
+      body: input.body, ...(input.inputVersion !== undefined ? { inputVersion: input.inputVersion } : {}),
+      window: input.authorKind === "user", ...(preferFastReply ? { preferFastReply: true } : {}),
       ...(preferredCollaborator ? { preferredCollaborator } : {}) });
     if (!decision.claimed) return decision.refused ? { refused: decision.refused } : {};
     const { harness, declaration } = decision;

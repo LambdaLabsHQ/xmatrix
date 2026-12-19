@@ -675,11 +675,20 @@ test("a message the Hub writes itself is delivered live after it commits", async
 });
 
 test("xMatrix's own message is committed as system:xmatrix, authorized by the Human principal", async () => {
-  const database = agentAppendDatabase({ sequenceChannelId: "channel-1", rows: openAppendRows("channel-1") });
+  let sourceCurrent = false;
+  const open = openAppendRows("channel-1");
+  const database = agentAppendDatabase({ sequenceChannelId: "channel-1", rows(query) {
+    if (query.name === "message_invocation_norn_delivery_v1") return [];
+    if (query.name !== "message_invocation_first_message_summon_v2") return open(query);
+    assert.deepEqual(query.values, ["space-1", "channel-1", "xmatrix-summon:first", "author"]);
+    return sourceCurrent ? [{ present: 1 }] : [];
+  } });
   const append = (extra = {}) => postgresMessageAppend({}, "channel-1", {
     commandId: "command-xmatrix-1", messageId: "xmatrix-summon:first", channelId: "channel-1",
     body: "@codex", principal: { kind: "user", id: "author" }, xmatrixAuthor: true, ...extra,
   }, { database, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } });
+  await assert.rejects(append(), error => error.code === "invocation_source_unavailable");
+  sourceCurrent = true;
   const result = await append();
   assert.partialDeepStrictEqual(result.senderSnapshot, { identityId: "system:xmatrix", kind: "system", label: "xMatrix" });
   assert.partialDeepStrictEqual(postgresProductMessage({ messageId: "m", channelId: "channel-1", sequence: 2,

@@ -40,9 +40,9 @@ export async function fenceChannelRunsForStop(tx: DatabaseTransaction, input: {
       AND ${channelCapabilityPredicate({ capability: "runtime_terminalize", channelAlias: "c",
         principalKindSql: "'user'", principalIdSql: "$3::text" })}`,
     values: [input.spaceId,input.channelId,input.actorUserId,input.scope.kind==="run"?input.scope.runId:null],maxRows:0 });
-  // Explicit Ask choices may be committed before their summon reaches
+  // Automatic and explicit choices may commit before their declaration reaches
   // admission. A stop of the Channel cancels those intents even with no Run.
-  // The append and Ask claim hold the Channel lock, so a later deliberate pick
+  // The append and choice hold the Channel lock, so a later deliberate pick
   // is new intent, while a delayed dispatch cannot pass this source recheck.
   if (input.scope.kind === "channel") await tx.query({ name: "channel_stop_pending_asks_v1", text: `UPDATE data.first_message_launch_choices choice
     SET failure_code='message_ask_stopped',updated_at=clock_timestamp()
