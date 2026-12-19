@@ -460,7 +460,7 @@ export function workflowRunBlockMessageId(input: {
   commitSha?: string;
   overrideBlockMessageId?: string;
 }): string {
-  if (input.overrideBlockMessageId) return input.overrideBlockMessageId;
+  if (!input.commitSha && input.overrideBlockMessageId) return input.overrideBlockMessageId;
   return input.commitSha
     ? githubCommitRunBlockMessageId(input.repository, input.commitSha, input.channelId)
     : githubStandaloneRunBlockMessageId(input.runId, input.channelId);
@@ -478,21 +478,33 @@ function existingWorkflowRunGroup(metadata: Record<string, unknown> | undefined)
   return fact?.kind === "group" ? fact : undefined;
 }
 
+/** A delayed listing or in-progress delivery must not undo a newer attempt or its verdict. */
 function upsertRunEntry(
   runs: readonly GitHubWorkflowRunGroupEntry[],
   entry: GitHubWorkflowRunGroupEntry,
-): GitHubWorkflowRunGroupEntry[] {
+): GitHubWorkflowRunGroupEntry[] | undefined {
   const index = runs.findIndex((candidate) => candidate.runId === entry.runId);
-  if (index < 0) return [...runs, entry];
-  return runs.map((candidate, idx) => {
-    if (idx !== index) return candidate;
-    const sameAttempt = (candidate.attempt ?? 1) === (entry.attempt ?? 1);
-    const merged: GitHubWorkflowRunGroupEntry = { ...candidate, ...entry };
-    if (!sameAttempt && entry.startedAt === undefined) {
-      delete merged.startedAt;
-    }
-    return merged;
-  });
+  const prior = runs[index];
+  const attempt = entry.attempt ?? 1;
+  const priorAttempt = prior?.attempt ?? 1;
+  const sameAttempt = prior && priorAttempt === attempt;
+  if (priorAttempt > attempt || (sameAttempt && prior.status !== "running" && entry.status === "running")) {
+    return undefined;
+  }
+  const startedAt = entry.startedAt && Number.isFinite(Date.parse(entry.startedAt))
+    ? entry.startedAt : sameAttempt ? prior.startedAt : undefined;
+  const normalized: GitHubWorkflowRunGroupEntry = {
+    runId: entry.runId,
+    ...(attempt > 1 ? { attempt } : {}),
+    name: normalizeGitHubWorkflowRunName(entry.name),
+    ...(entry.number && entry.number > 0 ? { number: entry.number } : {}),
+    url: entry.url,
+    status: entry.status,
+    ...(entry.verdict ? { verdict: entry.verdict } : {}),
+    ...(entry.replacedByRunId ? { replacedByRunId: entry.replacedByRunId } : {}),
+    ...(startedAt ? { startedAt } : {}),
+  };
+  return prior ? runs.map((run, i) => i === index ? normalized : run) : [...runs, normalized];
 }
 
 function computeGroupState(runs: readonly GitHubWorkflowRunGroupEntry[]): GitHubWorkflowRunGroupState {
@@ -504,78 +516,32 @@ function computeGroupState(runs: readonly GitHubWorkflowRunGroupEntry[]): GitHub
 export interface WorkflowRunGroupUpdate {
   repository: string;
   commitSha?: string;
-  run: {
-    runId: number;
-    attempt?: number;
-    name: string;
-    number?: number;
-    url: string;
-    status: GitHubWorkflowRunEntryStatus;
-    verdict?: string;
-    startedAt?: string;
-  };
-  successor?: {
-    runId: number;
-    name: string;
-    number?: number;
-    url: string;
-    status: GitHubWorkflowRunEntryStatus;
-    verdict?: string;
-    startedAt?: string;
-  };
+  run: GitHubWorkflowRunGroupEntry;
+  /** Only a replacement owned by this same block is included inline. */
+  successor?: GitHubWorkflowRunGroupEntry;
 }
 
-/**
- * Pure state-machine transition for a Channel's single in-place commit/workflow
- * run block. Cancelled runs and their replacements fold into the same block;
- * failed runs wake subscribers once per `(runId, attempt)` via the same block.
- */
+/** A handoff link alone is nonterminal. Only the successor's owner reports its verdict. */
 export function mergeGitHubWorkflowRunGroupFact(
   existingMetadata: Record<string, unknown> | undefined,
   update: WorkflowRunGroupUpdate,
 ): GitHubFactBlockMergeOutcome<GitHubWorkflowRunGroupFact> {
   const prior = existingWorkflowRunGroup(existingMetadata);
   const commitSha = update.commitSha ?? prior?.commitSha;
-  let runs = prior?.runs ? [...prior.runs] : [];
-  const mainStartedAt = update.run.startedAt && Number.isFinite(Date.parse(update.run.startedAt))
-    ? update.run.startedAt
-    : undefined;
-  const mainEntry: GitHubWorkflowRunGroupEntry = {
-    runId: update.run.runId,
-    ...(update.run.attempt && update.run.attempt > 1 ? { attempt: update.run.attempt } : {}),
-    name: normalizeGitHubWorkflowRunName(update.run.name),
-    ...(update.run.number && update.run.number > 0 ? { number: update.run.number } : {}),
-    url: update.run.url,
-    status: update.successor ? "handed_off" : update.run.status,
-    ...(update.run.verdict && !update.successor ? { verdict: update.run.verdict } : {}),
-    ...(update.successor ? { replacedByRunId: update.successor.runId } : {}),
-    ...(mainStartedAt ? { startedAt: mainStartedAt } : {}),
-  };
-  runs = upsertRunEntry(runs, mainEntry);
-
-  let effectiveEntry = mainEntry;
-  if (update.successor) {
-    const successorStartedAt = update.successor.startedAt && Number.isFinite(Date.parse(update.successor.startedAt))
-      ? update.successor.startedAt
-      : undefined;
-    const successorEntry: GitHubWorkflowRunGroupEntry = {
-      runId: update.successor.runId,
-      name: normalizeGitHubWorkflowRunName(update.successor.name),
-      ...(update.successor.number && update.successor.number > 0 ? { number: update.successor.number } : {}),
-      url: update.successor.url,
-      status: update.successor.status,
-      ...(update.successor.verdict ? { verdict: update.successor.verdict } : {}),
-      ...(successorStartedAt ? { startedAt: successorStartedAt } : {}),
-    };
-    runs = upsertRunEntry(runs, successorEntry);
-    effectiveEntry = successorEntry;
-  }
-
+  const previousRuns = prior?.runs ?? [];
+  const main = upsertRunEntry(previousRuns, update.run);
+  const accepted = update.successor ? upsertRunEntry(main ?? previousRuns, update.successor) : main;
+  // A replay can encounter a copy written here before cross-commit handoffs
+  // were split. Remove only the specific run now owned by the other block.
+  const externalId = main && !update.successor ? update.run.replacedByRunId : undefined;
+  const updated = accepted ?? main ?? previousRuns;
+  const runs = externalId ? updated.filter(entry => entry.runId !== externalId) : updated;
+  const effectiveEntry = update.successor ?? update.run;
   const state = computeGroupState(runs);
   const failureKey = `${effectiveEntry.runId}:${effectiveEntry.attempt ?? 1}`;
   const sameKey = prior?.lastAlertedFailureKey === failureKey;
-  const shouldAlertFailure = ghWorkflowShouldAlert(effectiveEntry.status === "failed", sameKey);
-  const terminal = ghWorkflowIsTerminal(effectiveEntry.status, sameKey);
+  const shouldAlertFailure = accepted && ghWorkflowShouldAlert(effectiveEntry.status === "failed", sameKey);
+  const terminal = accepted !== undefined && ghWorkflowIsTerminal(effectiveEntry.status, sameKey);
 
   const next: GitHubWorkflowRunGroupFact = {
     kind: "group",

@@ -13,8 +13,8 @@ import { dispatchProductGitHubWebhook } from "../src/product-github-webhook-auth
 
 /**
  * A conversation follows workflow runs in place: commit-bound runs share one
- * block by commit SHA, standalone runs keep their own block, cancelled runs
- * hand off inside the same block, and failures wake subscribers in place without appending alert rows.
+ * block by commit SHA, standalone runs keep their own block, replacements
+ * follow their own commit, and failures wake subscribers in place without appending alert rows.
  */
 
 const base = { installation: { id: 42 }, repository: { name: "app", owner: { login: "acme" }, private: true, default_branch: "main" } };
@@ -133,6 +133,101 @@ test("a cancelled run hands off to its replacement inside the same block and car
   alone.dependencies.successor = async () => { throw new Error("github_api_403"); };
   await dispatchProductGitHubWebhook(runEvent("completed", { conclusion: "cancelled" }), alone.dependencies);
   assert.equal(alone.upserted[0].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "cancelled");
+});
+
+function releaseHandoff(nextSha = "18ef9bf", conclusion = "") {
+  const features = ["status", "subscriber:inst-release", "anchor:under:work"];
+  const routes = [{ ...runRoute, features }];
+  const h = harness(routes);
+  const dispatch = { event: "workflow_dispatch", head_branch: "main", head_sha: "351b538" };
+  const cancel = runEvent("completed", { ...dispatch, conclusion: "cancelled", display_title: "Train from 351b538" });
+  // The release target in the title can differ from the ref used to dispatch it.
+  const name = `Train from ${nextSha}`;
+  const url = "https://github.com/acme/app/actions/runs/905";
+  h.dependencies.successor = async () => ({
+    id: 905, status: conclusion ? "completed" : "queued", conclusion, runNumber: 90, name, url,
+    event: dispatch.event, headBranch: dispatch.head_branch, headSha: dispatch.head_sha,
+  });
+  const successorEvent = (action) => runEvent(action, {
+    ...dispatch, id: 905, run_number: 90, html_url: url, display_title: name, conclusion: action === "completed" ? "success" : null,
+  });
+  return { ...h, routes, cancel, successorEvent };
+}
+
+test("a cross-commit handoff creates one successor row and updates only its own commit through completion", async () => {
+  const h = releaseHandoff();
+  await dispatchProductGitHubWebhook(h.cancel, h.dependencies);
+  const block = sha => h.blocks.get(`channel-1:app:github:commit:acme/app@${sha}:channel-1`);
+  const old = block("351b538");
+  const prior = old.appMetadata.xmatrixGitHubWorkflowRun;
+  assert.deepEqual(prior.runs.map(r => [r.runId, r.status, r.replacedByRunId]), [[901, "handed_off", 905]]);
+  assert.equal(prior.state, "cancelled");
+  assert.doesNotMatch(old.body, /Train from 18ef9bf/u);
+  assert.equal(block("18ef9bf").appMetadata.xmatrixGitHubWorkflowRun.state, "running");
+  assert.equal(h.woken.length, 0);
+  const carried = h.commands.find(c => c.kind === "put-relation").input;
+  assert.ok(carried.features.includes("anchor:under:work"));
+  h.routes.push({ ...runRoute, ...carried, relationId: "next" });
+  for (const action of ["in_progress", "completed"]) {
+    await dispatchProductGitHubWebhook(h.successorEvent(action), h.dependencies);
+  }
+  assert.equal(h.blocks.size, 2);
+  assert.equal(block("351b538"), old);
+  assert.deepEqual(block("18ef9bf").appMetadata.xmatrixGitHubWorkflowRun.runs.map(r => [r.runId, r.status]), [[905, "passed"]]);
+  assert.deepEqual(h.woken.map(w => [w.sourceMessageId, w.targetInstanceId]), [[block("18ef9bf").messageId, "inst-release"]]);
+});
+
+test("an already-finished replacement settles on its own commit and same-commit replacements stay together", async () => {
+  for (const sha of ["18ef9bf", "351b538"]) {
+    const h = releaseHandoff(sha, "failure");
+    await dispatchProductGitHubWebhook(h.cancel, h.dependencies);
+    assert.equal(h.blocks.size, sha === "351b538" ? 1 : 2);
+    assert.deepEqual(h.commands.map(c => c.kind), ["remove-relation"]);
+    assert.deepEqual(h.woken.map(w => w.sourceMessageId), [`app:github:commit:acme/app@${sha}:channel-1`]);
+    const facts = [...h.blocks.values()].map(b => b.appMetadata.xmatrixGitHubWorkflowRun);
+    assert.deepEqual(facts.flatMap(f => f.runs.map(r => [r.runId, r.status])).sort(), [[901, "handed_off"], [905, "failed"]]);
+  }
+});
+
+test("a late handoff snapshot cannot reopen a successor already settled by its webhook", async () => {
+  const h = releaseHandoff();
+  h.routes.push({ ...runRoute, sourceRef: "github:run:acme/app#905", relationId: "direct" });
+  await dispatchProductGitHubWebhook(h.successorEvent("completed"), h.dependencies);
+  await dispatchProductGitHubWebhook(h.cancel, h.dependencies);
+  const rows = [...h.blocks.values()].flatMap(b => b.appMetadata.xmatrixGitHubWorkflowRun.runs);
+  assert.deepEqual(rows.filter(r => r.runId === 905).map(r => r.status), ["passed"]);
+  assert.equal(h.woken.length, 1);
+});
+
+test("a retried handoff repairs an old inline copy and keeps its route until both commits are saved", async () => {
+  const h = releaseHandoff("18ef9bf", "success");
+  const id = "app:github:commit:acme/app@351b538:channel-1";
+  const url = "https://github.com/acme/app/actions/runs/";
+  h.blocks.set(`channel-1:${id}`, {
+    messageId: id, channelId: "channel-1", entityVersion: 1,
+    appMetadata: { xmatrixGitHubWorkflowRun: {
+      kind: "group", repository: "acme/app", commitSha: "351b538", state: "running",
+      runs: [
+        { runId: 900, name: "Intent", url: url + 900, status: "passed" },
+        { runId: 901, name: "Train", url: url + 901, status: "handed_off", replacedByRunId: 905 },
+        { runId: 905, name: "Train", url: url + 905, status: "running" },
+      ],
+    } },
+  });
+  await assert.rejects(dispatchProductGitHubWebhook(h.cancel, {
+    ...h.dependencies,
+    upsertFact: async (env, input) => {
+      if (input.messageId !== id) throw new Error("second write failed");
+      return h.dependencies.upsertFact(env, input);
+    },
+  }), /second write failed/u);
+  assert.equal(h.commands.length, 0);
+  await dispatchProductGitHubWebhook(h.cancel, h.dependencies);
+  const old = h.blocks.get(`channel-1:${id}`).appMetadata.xmatrixGitHubWorkflowRun;
+  assert.deepEqual(old.runs.map(r => r.runId), [900, 901]);
+  assert.equal(old.state, "passed");
+  assert.equal(h.woken.length, 1);
+  assert.deepEqual(h.commands.map(c => c.kind), ["remove-relation"]);
 });
 
 test("the run that replaced a cancelled one is the first later run of its workflow that went on", () => {
