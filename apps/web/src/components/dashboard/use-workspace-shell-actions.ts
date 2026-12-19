@@ -230,7 +230,7 @@ import {
   olderPageAdvancedCursor,
 } from "./older-history-prefetch";
 import { SentUploadFailed, settleSentUploads } from "./sent-upload";
-import { getPrecomputedTimelineBase } from "./timeline-precompute-cache";
+import { getPrecomputedTimelineBase, hasRichMessageRowsToPrewarm } from "./timeline-precompute-cache";
 import {
   promoteLocationHashJump,
   promoteLocationHashSectionJump,
@@ -663,7 +663,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           undefined,
           prewarmStateRef.current.spaceMembers,
         );
-        getPrecomputedTimelineBase(built);
+        const base = getPrecomputedTimelineBase(built);
+        if (hasRichMessageRowsToPrewarm(base.restingRows)) {
+          void import("./workspace-shell-rich-message")
+            .then((m) => m.prewarmRichMessageBodies(base.restingRows, handleTimelineOpenInternalAppLink))
+            .catch(() => undefined);
+        }
       }
       if (prewarmQueueRef.current.size > 0 && typeof window !== "undefined") {
         prewarmTimerRef.current = window.setTimeout(drainOne, 0);
@@ -684,7 +689,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         prewarmTimerRef.current = 0;
       }
     };
-  }, [s.channelsRef, s.prewarmTimelineHandlerRef, s.realtimeChannels, s.selectedChannelIdRef, senderDirectory]);
+  }, [handleTimelineOpenInternalAppLink, s.channelsRef, s.prewarmTimelineHandlerRef, s.realtimeChannels, s.selectedChannelIdRef, senderDirectory]);
   // Unpersisted `block_stream_v1` rows change only when a block opens, commits, or aborts,
   // never on body deltas, so each streaming frame redraws only its own row.
   const blockStreamNew = useBlockStreamNewBlocks(s.channelLive.blockStream);
@@ -2133,7 +2138,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           : null;
         const prepared = s.prepareFastChannelSwitch(channelId, channelInState!, pendingPreviewTarget);
         const tailMsgId = prepared?.heldWindow.messages[prepared.heldWindow.messages.length - 1]?.messageId;
-        const targetMatchesTail = !hasDocumentTarget || (resolvedAddress?.kind === "block" && resolvedAddress.blockId === tailMsgId);
+        const effectiveTargetId = prepared?.openingJumpTarget?.messageId;
+        const targetMatchesTail =
+          (!hasDocumentTarget || (resolvedAddress?.kind === "block" && resolvedAddress.blockId === tailMsgId))
+          && (!effectiveTargetId || effectiveTargetId === tailMsgId);
         if (prepared && targetMatchesTail) {
           if (prewarmTimerRef.current && typeof window !== "undefined") {
             window.clearTimeout(prewarmTimerRef.current);

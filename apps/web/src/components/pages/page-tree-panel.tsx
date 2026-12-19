@@ -40,7 +40,7 @@ import {
 import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
 import { isVirtualPageId, OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { MemoryDreamHeaderButton } from "./page-overview-dream";
-import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview";
+import { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests } from "./page-overview-entry";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { preloadDocumentEditor } from "@/components/document/lazy-document-editor";
 import { preloadPagesSurface } from "@/components/document/lazy-pages-surface";

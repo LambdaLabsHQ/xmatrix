@@ -41,7 +41,7 @@ function initialReplay(inserts) {
     CREATE TABLE xmatrix_relay_authority_observability (
       timestamp INTEGER DEFAULT 1, index1 TEXT DEFAULT 'channel_open_observability_v1',
       blob1 TEXT DEFAULT 'ok', blob3 TEXT DEFAULT 'initial', _sample_interval INTEGER DEFAULT 1,
-      ${Array.from({ length: 12 }, (_, i) => `double${i + 1} REAL DEFAULT 0`).join(", ")}
+      ${Array.from({ length: 16 }, (_, i) => `double${i + 1} REAL DEFAULT 0`).join(", ")}
     );
     INSERT INTO xmatrix_relay_authority_observability (blob1, blob3, double1) VALUES
       ('ok', 'older_region', 5000), ('server_error', 'initial', 6000);
@@ -79,6 +79,14 @@ test("Memory overlaps history, only edits wait for both and the parent bundle is
   const report = assessLoadingReport({ startup: [], operations: [], initialOpen: tail });
   assert.deepEqual(report.failures, []);
   assert.match(report.modelGaps.join(" "), /3010/u);
+
+  const fullDag = initialReplay(`
+    INSERT INTO xmatrix_relay_authority_observability (double1,double2,double3,double4,double5,double6,double7,double13,double14,double15)
+      VALUES (137,21,98,0,46,61,73,18,0,101);`);
+  assert.equal(fullDag.path_p50, 137);
+  assert.equal(fullDag.residual_max, 0);
+  assert.equal(fullDag.outside_max, 0);
+  assert.equal(fullDag.inconsistent, 0);
 });
 
 test("impossible nested observations fail individually even in a quiet window", () => {

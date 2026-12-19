@@ -468,6 +468,14 @@ export function resolveNextFirstItemIndex(
     return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
   }
 
+  // `firstItemIndex` is Virtuoso's virtual index for `rows[0]`. Whenever `rows[0]`
+  // is still `previous[0]` (e.g. mid-document gap fill after a distant edit seek
+  // `[1..5, 37..61] -> [1..61]` or inline mid-list insertion), zero rows were
+  // prepended above `rows[0]` and `firstItemIndex` must remain invariant.
+  if (matched[0]?.prevIndex === 0 && matched[0]?.nextIndex === 0) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
+
   // Pick the dominant positive index shift (breaking ties by earliest surviving row
   // so the reader's top-of-window anchor drives Virtuoso's prepend offset).
   const shiftStats = new Map<number, { count: number; earliestPrevIndex: number }>();

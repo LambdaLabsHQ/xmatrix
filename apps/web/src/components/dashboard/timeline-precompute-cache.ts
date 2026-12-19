@@ -26,6 +26,8 @@ import {
 } from "./channel-attention-projection";
 import { buildConversationRows, isFoldOnlyTimelineRow } from "./conversation-activity-rows";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
+import { isFastPlainSingleLineRowBody } from "./fast-resting-prose-row-eligibility";
+import { normalizeMessageBodyForDisplay } from "./message-text";
 import { isTimelineItemSuppressedByLiveInsert, splitLiveTailRows } from "./document-block-controls";
 import { collectInlineCommentThreads, isHostedCommentItem } from "./reduction-request";
 import { applyAutoFoldToTimelineRows, collectPrReviewStates } from "./timeline-auto-fold";
@@ -70,6 +72,7 @@ export interface PrecomputedOpeningRowHint {
   readonly body: string;
   readonly isCompactRow: boolean;
   readonly isZeroHeightRow?: boolean;
+  readonly minAttachmentPx?: number;
 }
 
 export interface PrecomputedTimelineBase {
@@ -111,7 +114,20 @@ export function buildOpeningRowHints(rows: readonly TimelineItem[]): Precomputed
   return rows.map((row) => ({
     body: row.body,
     isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row)),
+    ...(row.attachments?.length ? { minAttachmentPx: 180 } : {}),
   }));
+}
+
+export function hasRichMessageRowsToPrewarm(rows: readonly TimelineItem[]): boolean {
+  const start = Math.max(0, rows.length - 28);
+  for (let i = start; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (!row.body || row.autoFold || row.githubSlip || row.isEvent || row.connectorCalls?.length) continue;
+    const displayBody = normalizeMessageBodyForDisplay(row.body, row.senderKind);
+    if (!displayBody || isFastPlainSingleLineRowBody(displayBody)) continue;
+    return true;
+  }
+  return false;
 }
 
 /**

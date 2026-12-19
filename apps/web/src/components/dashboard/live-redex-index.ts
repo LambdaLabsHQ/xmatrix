@@ -1,5 +1,5 @@
 import { crossSpaceReadMetadata } from "./cross-space-read-card";
-import { nornRequestMetadata } from "./norn-request-card";
+import { nornRequestMetadata } from "./norn-request-metadata";
 import { questionnaireMetadata } from "./questionnaire-card";
 import { parseReductionRequestBlock } from "./reduction-request";
 import type { TimelineItem } from "./workspace-shell-message-model";

@@ -249,13 +249,16 @@ function seedConversationMemory(
   const identity = { userId };
   if (Array.isArray(bundle.memoryCursorTrail)) {
     const key = xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]);
-    if (!seedOnly || client.getQueryData(key) === undefined) {
+    const held = client.getQueryData<{ spaceId?: unknown; entries?: unknown }>(key);
+    const hasValidHeld = Boolean(held && held.spaceId === spaceId && Array.isArray(held.entries));
+    if (!seedOnly || !hasValidHeld) {
       client.setQueryData(key, { spaceId, entries: bundle.memoryCursorTrail as PageCursorTrailEntry[] }, { updatedAt });
     }
   }
   if (Array.isArray(bundle.linkedPages)) {
     const key = xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]);
-    if (!seedOnly || client.getQueryData(key) === undefined) {
+    const held = client.getQueryData<unknown>(key);
+    if (!seedOnly || !Array.isArray(held)) {
       client.setQueryData(key, bundle.linkedPages as PageLink[], { updatedAt });
     }
   }
@@ -921,10 +924,13 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
   const linkedPages = queryClient.getQueryData<PageLink[]>(
     xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]),
   );
-  const trailData = queryClient.getQueryData<{ spaceId: string; entries: PageCursorTrailEntry[] }>(
+  const trailData = queryClient.getQueryData<{ spaceId?: string; entries?: PageCursorTrailEntry[] }>(
     xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]),
   );
-  const memoryCursorTrail = trailData?.spaceId === spaceId ? trailData.entries : undefined;
+  const memoryCursorTrail =
+    Array.isArray(trailData?.entries) && (!trailData.spaceId || trailData.spaceId === spaceId)
+      ? trailData.entries
+      : (linkedPages?.length === 0 && trailData !== undefined ? [] : undefined);
   const evaluationTraces = queryClient.getQueryData<BlockEvaluationTraceRecord[]>(
     ["channel-evaluation-traces", channelId],
   );

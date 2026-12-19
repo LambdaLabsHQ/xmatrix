@@ -720,12 +720,19 @@ export function scrollElementIntoContainerTop(
   scrollContainerToDesiredElementTop(scrollContainer, elementBox.top, containerBox.top + topOffsetPx, options?.behavior);
 }
 
+const STABLE_CALLBACK_WRAPPERS = new WeakSet<(...args: never[]) => unknown>();
+
 export function useStableCallback<T extends (...args: never[]) => unknown>(callback: T): T {
   const callbackRef = useRef(callback);
   useLayoutEffect(() => {
     callbackRef.current = callback;
   }, [callback]);
-  return useCallback(((...args: Parameters<T>) => callbackRef.current(...args)) as T, []);
+  const wrapped = useCallback(((...args: Parameters<T>) => callbackRef.current(...args)) as T, []);
+  if (typeof callback === "function" && STABLE_CALLBACK_WRAPPERS.has(callback)) {
+    return callback;
+  }
+  STABLE_CALLBACK_WRAPPERS.add(wrapped);
+  return wrapped;
 }
 
 const PHONE_MEDIA_QUERY = "(max-width: 767px)";

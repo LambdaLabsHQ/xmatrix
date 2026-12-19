@@ -145,7 +145,10 @@ import {
 } from "@/components/dashboard/channel-links";
 import { rerankWorkspaceSearch, searchWorkspaceMessages } from "./workspace-message-search";
 import type { WorkspaceSearchRerank } from "./use-search-rerank";
-import { useWorkspaceShellTailCache } from "./use-workspace-shell-tail-cache";
+import {
+  hydrateSyncStartupTailIfAdmitted,
+  useWorkspaceShellTailCache,
+} from "./use-workspace-shell-tail-cache";
 import { removeRetiredBrowserReplica } from "@/lib/retired-browser-replica";
 import { useHumanFocusHistoryHttpFallback, type ApplyFocusHistory } from "./use-human-focus-history-http-fallback";
 import { humanPushConnected, invalidateWorkspaceResources, type WorkspaceResourceChange } from "./workspace-resource-push";
@@ -381,6 +384,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const historyPreloadKey = useCallback((accessToken: string, channelId: string) =>
     JSON.stringify([authenticatedUserId, accessToken, channelId]), [authenticatedUserId]);
 
+  const schedulePersistOnSidecarsRef = useRef<((channelId: string) => void) | null>(null);
+
   const applyFetchedChannelSidecars = useCallback((
     channelId: string,
     page: Awaited<ReturnType<typeof fetchChannelHistory>>,
@@ -388,17 +393,24 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   ): string | null | undefined => {
     const spaceId = page.openBundle?.spaceId ?? fallbackSpaceId;
     if (!authenticatedUserId) return spaceId;
+    let touched = false;
     if (page.openBundle) {
       applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
+      touched = true;
     }
     if (page.emptyMemoryContext && spaceId) {
       seedEmptyConversationMemory(queryClient, authenticatedUserId, spaceId, channelId);
+      touched = true;
     }
     if (page.pageEdits && typeof page.contentRevision === "number") {
       seedBundledPageEdits(queryClient, authenticatedUserId, channelId, page.pageEdits, undefined, page.contentRevision);
+      touched = true;
+    }
+    if (touched && historyBook.has(channelId)) {
+      schedulePersistOnSidecarsRef.current?.(channelId);
     }
     return spaceId;
-  }, [authenticatedUserId, queryClient]);
+  }, [authenticatedUserId, historyBook, queryClient]);
 
   /**
    * Starts reading a Channel's latest page before its timeline asks for it.
@@ -724,7 +736,23 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [channelReadCountsBaselineReady, setChannelReadCountsBaselineReady] = useState(Boolean(mobileListFixture));
 
-  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [syncStartupSeed] = useState(() =>
+    hydrateSyncStartupTailIfAdmitted({
+      mobileListFixture,
+      userId: user?.id,
+      queryClient,
+      historyBook,
+      view: routeInfo.view,
+      openingChannelId: exactRouteHistoryId,
+      resolveOpeningChannelId: (catalog) => {
+        const channelKey = routeInfo.channelKey || routeInfo.legacyChannelId || routeInfo.conversationKey;
+        if (!channelKey) return null;
+        const spaceId = resolveCachedSpaceIdForRouteKey(catalog, routeInfo.spaceKey);
+        return resolveChannelRouteKey(catalog, channelKey, spaceId)?.id ?? null;
+      },
+    }),
+  );
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(syncStartupSeed.selectedChannelId);
 
   const {
     pendingMessageJumpRef,
@@ -1136,6 +1164,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     getChannel: realtimeChannels.get,
     selectedChannelId,
     openingChannelId: exactRouteHistoryId,
+    initialHydratedEntry: syncStartupSeed.hydratedEntry,
     resolveOpeningChannelId: (catalog) => {
       const channelKey = routeInfo.channelKey || routeInfo.legacyChannelId || routeInfo.conversationKey;
       if (!channelKey) return null;
@@ -1154,6 +1183,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       applyRemoteHistoryRef.current?.(channelId, messages, hasOlderMessages, clientMessageId),
     onRemoteChannelDeleted: (channelId) => applyRemoteDeleteRef.current?.(channelId),
   });
+
+  schedulePersistOnSidecarsRef.current = scheduleProductTailCachePersist;
 
   /* What is on screen reads the cache for the open conversation, its threads
      (their counts under the root rows) and, in a thread, its parent. A cached
@@ -2095,7 +2126,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     token,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousRouteSelection = previousRouteSelectionRef.current;
     const routeSelectionChanged =
       previousRouteSelection.routeChannelId !== routeChannelId ||
