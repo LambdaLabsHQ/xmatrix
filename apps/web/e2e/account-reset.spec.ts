@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, fixtureJson, fixtureRequests,
-  fixtureRequestBodies, installWorkspaceStubs } from "./workspace-fixtures";
+  fixtureRequestBodies, fixtureRule, releaseFixture, installWorkspaceStubs } from "./workspace-fixtures";
 
 const owner = E2E_SPACE.ownerId;
 const spaceId = E2E_SPACE.id;
@@ -72,6 +72,50 @@ test.describe("selective reset", () => {
       action: "space-state", key, state: "disabled", expectedRevision: 12 })]);
     expect(await fixtureRequests(page, "machine-delete")).toHaveLength(1);
     for (const id of ["page-delete", "flow-delete", "app-delete"]) expect(await fixtureRequests(page, id)).toEqual([]);
+  });
+
+  test("desktop setup reset reconnects only this Mac and opens Welcome to select agents", async ({ page }) => {
+    await page.addInitScript(() => {
+      const status = { state: "running", updatedAt: new Date().toISOString() };
+      Object.assign(window, { xmatrixDesktop: {
+        client: "desktop", platform: "darwin", getContext: async () => ({
+          client: "desktop", platform: "darwin", machineId: "laptop", version: "5.1.29-beta.60", hostname: "Laptop",
+        }),
+        getDaemonStatus: async () => status, getUpdateStatus: async () => ({ state: "disabled" }),
+        getSetupStatus: async () => ({ setupVersion: 1, completedAt: status.updatedAt }),
+        setTitle: async () => {}, setBadge: async () => {}, discoverAgentPresets: async () => [],
+        restartDaemon: async () => {
+          sessionStorage.setItem("restarts", String(Number(sessionStorage.getItem("restarts")) + 1));
+          return status;
+        },
+      } });
+    });
+    const dialog = await open(page);
+    const laptop = { id: "daemon", userId: owner, name: "Laptop", machineId: "laptop", status: "online", metadata: {} };
+    await fixtureJson(page, "devices", "**/api/xmatrix/machine-daemons", { daemons: [laptop, { ...laptop, machineId: "server", name: "Server" }] });
+    await fixtureRule(page, { id: "local-rejoin", pattern: "**/api/xmatrix/machines/laptop/rejoin", method: "POST",
+      responder: { kind: "deferred", json: { machineId: "laptop", rejoined: true } } });
+    await fixtureJson(page, "remote-rejoin", "**/api/xmatrix/machines/server/rejoin", {}, { method: "POST" });
+    await dialog.getByRole("checkbox", { name: /Agents and computers/ }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByText("Laptop (this computer, reconnect automatically)")).toBeVisible();
+    expect(await fixtureRequests(page, "local-rejoin")).toEqual([]);
+    await fixtureJson(page, "welcome-history", "**/api/xmatrix/channels/guide/history**", { messages: [], hasMore: false });
+    await dialog.getByRole("textbox").fill("RESET");
+    await dialog.getByText("Confirm reset").click();
+    await expect.poll(() => fixtureRequests(page, "local-rejoin")).toHaveLength(1);
+    await fixtureJson(page, "disabled", "**/api/xmatrix/spaces/*/agent-registrations", { registrations: [], capabilities: [] });
+    await fixtureJson(page, "online", "**/api/xmatrix/machine-daemons", { daemons: [{ ...laptop,
+      metadata: { harnesses: { schemaVersion: 1, capturedAt: new Date().toISOString(),
+        items: [{ id: "codex", installed: true, probeStatus: "ok", version: "0.177.3" }] } } }] });
+    await releaseFixture(page, "local-rejoin");
+    await expect(page).toHaveURL(/\/channels\/keep-welcome--guide/);
+    expect(await fixtureRequests(page, "machine-delete")).toHaveLength(2);
+    expect(await fixtureRequests(page, "local-rejoin")).toHaveLength(1);
+    expect(await fixtureRequests(page, "remote-rejoin")).toHaveLength(0);
+    expect(await page.evaluate(() => sessionStorage.getItem("restarts"))).toBe("1");
+    await expect(page.getByTestId("connect-machine").getByRole("checkbox", { name: "Codex" })).toBeVisible();
+    await expect(page.getByTestId("connect-machine").getByRole("checkbox", { name: "Codex" })).not.toBeChecked();
   });
 
   test("a new computer requires a fresh review before disabling any agent", async ({ page }) => {

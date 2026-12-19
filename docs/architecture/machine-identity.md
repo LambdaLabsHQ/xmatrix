@@ -182,10 +182,12 @@ command is `retire-machine` on the owner's user authority.
   `machine_retired` (410). A daemon stays connected until its next credential
   refresh, which is refused; the CLI then stops that profile instead of
   retrying. A Machine removed while offline stays removed when it wakes up.
-- Only an explicit `xmatrix login` on the Machine brings it back: the CLI calls
-  `POST /api/machines/:machineId/rejoin` (`rejoin-machine`), which clears
-  `retired_at`, and starts the profile again. A daemon refreshing its
-  credential never rejoins.
+- The signed-in owner can bring the Machine back with `xmatrix login`,
+  desktop reconnect or a confirmed desktop setup reset listing this computer.
+  `POST /api/machines/:machineId/rejoin` clears `retired_at` for that owner
+  and Machine only. Desktop verifies the local identity again before
+  restarting the service with its existing sign-in. Automatic session
+  checks and credential refreshes never rejoin a removed computer.
 
 ## Delivery order
 

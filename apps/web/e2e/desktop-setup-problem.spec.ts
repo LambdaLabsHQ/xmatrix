@@ -1,6 +1,6 @@
 import type { AgentPreset, DesktopLauncherProbeAttempt } from "@xmatrix/protocol";
 import { expect, test } from "./fixtures";
-import { E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, fixtureRequestBodies, fixtureRule, fixtureUnconfirmedAccess, openWorkspaceWithStubs } from "./workspace-fixtures";
+import { E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, fixtureUnconfirmedAccess, openWorkspaceWithStubs } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
 
@@ -61,6 +61,8 @@ async function openDesktopSetup(page: Parameters<typeof openWorkspaceWithStubs>[
   if (!failure) {
     await fixtureJson(page, "exchange", "**/api/xmatrix/**/exchange-session", { token: "fixture", refreshToken: "refresh",
       user: { id: "e2e-user", email: "e2e@xmatrix.test" }, hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test" });
+    await fixtureJson(page, "rejoin", "**/api/xmatrix/machines/machine%3Apc/rejoin",
+      { machineId: "machine:pc", rejoined: false }, { method: "POST" });
     // The local process outlives a sign-in. Neither a previous owner nor another computer counts.
     await fixtureJson(page, "old-machines", "**/api/xmatrix/machine-daemons", {
       daemons: [{ ...pc, userId: "old-user" }, { ...pc, machineId: "machine:other" }],
@@ -79,7 +81,7 @@ test("first desktop add waits for this account's Machine before offering Codex, 
   await expect(page.getByText("Codex", { exact: true }).first()).toBeVisible();
   await expect(enable).toHaveCount(0);
   await expect(bring).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Reconnect this computer" })).toBeEnabled();
   await expect(page.getByText(/waiting for this computer to connect/i)).toBeVisible();
   await fixtureUnconfirmedAccess(page, "codex");
   await fixtureRule(page, { id: "registration", pattern: "**/api/xmatrix/spaces/*/agent-registrations/commands",
@@ -124,6 +126,26 @@ test("reconnecting an already signed-in desktop picks up the new account's Machi
   expect(await fixtureRequestBodies(page, "add")).toEqual([expect.objectContaining({ action: "create", key })]);
 });
 
+test("a removed Mac can rejoin once without replacing an unconfirmed session", async ({ page }) => {
+  await openDesktopSetup(page, undefined, true);
+  const reconnect = page.getByRole("button", { name: "Reconnect this computer" });
+  await expect(reconnect).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toHaveCount(0);
+  await expect(page.getByText(/earlier sign-in/)).toHaveCount(0);
+  expect(await fixtureRequests(page, "rejoin")).toEqual([]);
+  await fixtureJson(page, "removed", "**/api/xmatrix/machines/machine%3Apc/rejoin",
+    { machineId: "machine:pc", rejoined: true }, { method: "POST" });
+  await page.evaluate(() => {
+    window.xmatrixDesktop!.saveCliSession = async () => { throw new Error("Could not confirm which account is running the background service."); };
+  });
+  await reconnect.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions)).toEqual(["restart"]);
+  expect(await fixtureRequests(page, "removed")).toHaveLength(1);
+  await fixtureJson(page, "ours", "**/api/xmatrix/machine-daemons", { daemons: [pc] });
+  await expect(page.getByRole("button", { name: "Enable", exact: true })).toHaveCount(9);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("losing the Machine after a successful reconnect starts a fresh wait without offering a stale restart", async ({ page }) => {
   await page.clock.install();
   const { reconnect, machineId } = await openDesktopWithNewLogin(page);
@@ -156,8 +178,9 @@ test("an older app names the signed-in Machine and only restarts after explicit 
   await openDesktopSetup(page, undefined, true);
   const actions = () => page.evaluate(() => (window as unknown as { desktopActions: string[] }).desktopActions);
   const search = page.getByRole("searchbox", { name: "Find an agent" });
-  const connect = page.getByRole("button", { name: "Connect computer", exact: true });
-  await expect(connect).toHaveCount(9);
+  const connect = page.getByRole("button", { name: "Reconnect this computer" });
+  await expect(connect).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toHaveCount(0);
   await search.fill("coDeX");
   await expect(page.getByText("Codex", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Bring them in" })).toHaveCount(0);
@@ -171,8 +194,7 @@ test("an older app names the signed-in Machine and only restarts after explicit 
   await page.evaluate(() => document.body.setAttribute("data-pause-desktop-start", ""));
   await connect.click();
   await expect.poll(actions).toEqual(["save", "save", "start"]);
-  // During startup both the header and row should still refer to the connection.
-  await expect(connect).toBeDisabled();
+  // Connection belongs to the computer, never to each candidate.
   await expect(page.getByText("Trying again…", { exact: true })).toHaveCount(2);
   await expect(page.getByRole("button", { name: "Trying again…" })).toBeDisabled();
   await expect(enable).toHaveCount(0);
@@ -247,7 +269,7 @@ test("failed checks give the registered command, including subcommands, adapters
     await expect(page.getByText(/No matching agent detected/)).toHaveCount(0);
   }
   await search.fill("claude_code");
-  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Reconnect this computer" })).toBeEnabled();
 });
 
 async function reportCodexScan(page: Parameters<typeof openDesktopSetup>[0],
@@ -281,7 +303,7 @@ test("a timed-out command stays visible and a successful fallback explains what 
   await reportCodexScan(page, [timeout, { path: "~/.local/bin/codex", status: "ok", durationMs: 9 }]);
   await expect(page.getByText(/more than one copy of Codex/i)).toBeVisible();
   await expect(page.getByText(/another copy/i)).toBeHidden();
-  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Reconnect this computer" })).toBeEnabled();
   await page.getByText("Codex scan details", { exact: true }).click();
   await expect(page.getByText(/another copy/i)).toBeVisible();
   await expect(page.getByText(timeout.path, { exact: true })).toBeVisible();
@@ -327,7 +349,7 @@ test("an automatic retry of the same file leaves the agent usable without a dupl
   await expect(details).toBeVisible();
   await expect(page.getByText(/version check timed out/i)).toBeHidden();
   await expect(page.getByText(/more than one copy/i)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Connect computer", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Reconnect this computer" })).toBeEnabled();
   await details.click();
   await expect(page.getByText(/automatic retry succeeded/i)).toBeVisible();
   await expect(page.getByText(timeout.path, { exact: true })).toHaveCount(2);

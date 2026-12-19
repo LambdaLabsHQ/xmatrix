@@ -33,9 +33,12 @@ Reset reads only selected groups and lists targets before any change.
 Agents and computers share one restart option. Review both lists together.
 The reset disables the person's agents in the current Space, then removes
 their computers account-wide, stopping tasks on those computers in every
-Space. Use the individual management panels for narrower changes. Return to
-Welcome and reconnect with `xmatrix login`. Other installed candidates or enabled
-agents can advance Welcome past that step. Work and app connections can stay.
+Space. The desktop review identifies this computer when it is in the list.
+After a successful reset the desktop app requests rejoin for that computer
+alone, restarts its background service with the existing sign-in and opens
+Welcome when available. A previously removed computer can rejoin through
+the desktop reconnect action. Browser resets leave all computers removed.
+Use the individual management panels for narrower changes.
 
 A Space owner can remove app connections individually. Flows and Memory
 share one selection and confirmation. The two read-only preview lists cover

@@ -94,7 +94,7 @@ export function SpaceAgentSetupCard({
   // can stand in for a missing inventory only after this owner and Machine
   // appear together in the Hub's directory.
   const connected = Boolean(fleet?.ready && localMachineId && fleet.daemons.data?.some(
-    daemon => daemon.userId === userId && daemon.machineId === localMachineId));
+    daemon => daemon.userId === userId && daemon.machineId === localMachineId && daemon.status === "online"));
   // The bridge's intermediate "starting" notification also maps to daemon-stopped.
   const waiting = !connected && (state.kind === "ready-to-bind" || (state.kind === "daemon-stopped" && Boolean(busy)));
   const connection = useMachineConnection(connected, waiting, Boolean(busy), copy, fleet?.daemons.refetch, onReconnect, sessionHandoff);
@@ -204,7 +204,7 @@ export function SpaceAgentSetupCard({
   const scanResults = !scanning && "notices" in state && (
     <ScanResults notices={state.kind === "checks-failed" ? state.notices : notices} copy={copy} mac={platform === "darwin"} />
   );
-  const connectFirst = waiting && Boolean(onReconnect);
+  const connectFirst = waiting;
   const canEnable = state.kind === "ready-to-bind" && connected && !busy;
   const daemonFailure = state.kind === "unreachable" || state.kind === "no-local-machine"
     ? null : shownDaemonFailure(daemonStatus);
@@ -255,7 +255,7 @@ export function SpaceAgentSetupCard({
                 ) : connection.switching ? null : (
                 <div className="mt-4 flex flex-wrap gap-2">
                   <button type="button" disabled={Boolean(busy)} onClick={() => void connection.connect("connect")}
-                    className={actionClass({ variant: "secondary", size: "md" })}>
+                    className={actionClass({ variant: "primary", size: "md" })}>
                     <RefreshCw className="size-4" />
                     {busy ? copy.tryingAgain : onReconnect ? copy.reconnectMachine : copy.checkAgain}
                   </button>
@@ -302,8 +302,8 @@ export function SpaceAgentSetupCard({
                   candidate={candidate}
                   copy={copy}
                   connectFirst={connectFirst}
-                  disabled={connectFirst ? Boolean(busy) : !canEnable}
-                  onBind={() => connectFirst ? void connection.connect("connect") : onBindAgent(candidate)}
+                  disabled={!canEnable}
+                  onBind={() => onBindAgent(candidate)}
                 />
               ))}
             </div>
@@ -462,20 +462,19 @@ function CandidateRow({
                 runtime history, which spans every organisation this person works
                 for, and this card is rendered inside one Space. The working
                 folder is chosen explicitly in the next step. */}
-            <p className="mt-2 text-sm text-foreground">
+            {!connectFirst && <p className="mt-2 text-sm text-foreground">
               {copy.chooseFolderLater}
-            </p>
+            </p>}
           </div>
         </div>
-        <button
+        {!connectFirst && <button
           type="button"
           disabled={disabled}
           onClick={onBind}
           className={actionClass({ variant: "primary", size: "md" })}
         >
-          {connectFirst ? <RefreshCw className="size-4" /> : <Check className="size-4" />}
-          {connectFirst ? copy.connectComputer : copy.enable}
-        </button>
+          <Check className="size-4" /> {copy.enable}
+        </button>}
       </div>
     </div>
   );

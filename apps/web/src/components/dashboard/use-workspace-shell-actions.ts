@@ -21,6 +21,7 @@ import {
   safeCheckDesktopUpdates,
 } from "@/lib/desktop/updater-recovery";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
+import { localSetupMachine, rejoinDesktopMachine } from "@/lib/desktop/rejoin-machine";
 import { trackDesktopSessionSync } from "@/lib/desktop/session-exchange";
 import { type DiscussionQuote } from "./selection-discussion";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
@@ -1635,7 +1636,18 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         }
       };
       checkAccount();
-      const payload = action === "restart" ? { ...session, forceReplaceOwner: true } : session;
+      const contextBefore = await bridge.getContext();
+      const localId = localSetupMachine(contextBefore, session.user.id);
+      checkAccount();
+      if (action === "connect" && localId && bridge.restartDaemon &&
+          await rejoinDesktopMachine(bridge, s.token, session.user.id, localId, () => {
+            checkAccount();
+            return true;
+          })) return true;
+      // Only the explicit busy-owner switch may replace another account.
+      const switching = action === "restart" && contextBefore.sessionHandoff?.userId === session.user.id &&
+        contextBefore.sessionHandoff.daemon === "owner-busy";
+      const payload = switching ? { ...session, forceReplaceOwner: true } : session;
       const saved = await bridge.saveCliSession(payload);
       const context = await bridge.getContext();
       checkAccount();
