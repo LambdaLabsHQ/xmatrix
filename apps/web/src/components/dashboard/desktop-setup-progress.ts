@@ -179,6 +179,7 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
     : undefined;
   const ownerBusy = !onlineDaemon && handoff?.daemon === "owner-busy";
   const ownerBusyActiveRuns = ownerBusy ? (handoff?.activeRuns ?? 0) : 0;
+  const ownerUnconfirmed = !onlineDaemon && !ownerBusy && input.sessionSync.ownerUnconfirmed;
   const switchingAccount = !onlineDaemon && handoff?.daemon === "restarting";
   const machineNameRequired = !onlineDaemon && (
     handoff?.daemon === "machine-name-required" ||
@@ -200,7 +201,7 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
 
   // Step 1: Sign in on this computer (shown whenever the bridge reports local state or session handoff).
   let signInDone = true;
-  if (input.bridgeSupportsDaemonStatus || input.sessionSync.active || Boolean(input.sessionSync.error) || Boolean(handoff)) {
+  if (ownerUnconfirmed || input.bridgeSupportsDaemonStatus || input.sessionSync.active || Boolean(input.sessionSync.error) || Boolean(handoff)) {
     let signInStep: DesktopSetupStep;
     if (onlineDaemon) {
       signInStep = { id: "sign_in", state: "done", title: words.signInTitle };
@@ -214,6 +215,14 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
           ...(input.canRestart && input.canReconnect ? (["switch_and_restart"] as const) : []),
           "check_again",
         ],
+      };
+    } else if (ownerUnconfirmed) {
+      signInStep = {
+        id: "sign_in",
+        state: "blocked",
+        title: words.signInTitle,
+        detail: words.ownerUnconfirmed,
+        actions: input.canReconnect ? ["reconnect", "check_again"] : ["check_again"],
       };
     } else if (machineNameRequired) {
       signInStep = {
@@ -346,7 +355,8 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
   steps.push(scanStep);
 
   const hasTerminalProblem = steps.some((step) => step.state === "error" || step.state === "blocked");
-  const shouldPollDaemons = !inventoryReady && !hasTerminalProblem;
+  // A service can finish startup after the local handoff timed out.
+  const shouldPollDaemons = !inventoryReady && (!hasTerminalProblem || Boolean(ownerUnconfirmed));
   // A restarting handoff keeps the connect step pending until the Hub
   // confirms this machine. It needs the same bounded wait as a normal start.
   const waitingForHubConnection = (switchingAccount || connectStep.state === "active") && input.daemonsLoaded;

@@ -532,7 +532,7 @@ test.describe("desktop app", () => {
     await expect(enable).toBeFocused();
   });
 
-  test("relaunch checks the other account once and Check again retries without forcing a switch", async ({ page }) => {
+  async function openDesktopHandoff(page: import("@playwright/test").Page) {
     await page.clock.install();
     await installDesktopBridgeStub(page, { presets: [], machineId: "machine:laptop", switching: true });
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [] });
@@ -542,6 +542,36 @@ test.describe("desktop app", () => {
       hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test",
     });
     await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+  }
+
+  test("a locked service retries the owner check once without rejoining or forcing a switch", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.addEventListener("DOMContentLoaded", () => {
+        const bridge = window.xmatrixDesktop!;
+        bridge.saveCliSession = async payload => {
+          (window as unknown as { desktopCalls: string[] }).desktopCalls.push(payload.forceReplaceOwner ? "force" : "check");
+          throw new Error("Error invoking remote method 'desktop:save-cli-session': Error: Could not confirm which account is running the background service. Your sign-in was left unchanged. Try again when the service is ready.");
+        };
+      });
+    });
+    await openDesktopHandoff(page);
+    const steps = page.getByTestId("desktop-setup-steps");
+    const calls = () => page.evaluate(() => (window as unknown as { desktopCalls: string[] }).desktopCalls);
+    await expect.poll(calls).toEqual(["check"]);
+    await page.clock.fastForward(4000);
+    await expect(steps.locator('[data-step="sign_in"]')).toHaveAttribute("data-state", "blocked");
+    await expect(steps.getByRole("alert")).toHaveCount(1);
+    await expect(steps).not.toContainText("Check your network");
+    await page.clock.fastForward(15_000);
+    expect(await calls()).toEqual(["check", "check"]);
+    await fixtureJson(page, "daemons-online", "**/api/xmatrix/machine-daemons", { daemons: [laptop()] });
+    await page.clock.fastForward(5000);
+    await expect(steps.locator('[data-step="connect"]')).toHaveAttribute("data-state", "done");
+    await expect(steps.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("relaunch checks the other account once and Check again retries without forcing a switch", async ({ page }) => {
+    await openDesktopHandoff(page);
     const steps = page.getByTestId("desktop-setup-steps");
     const calls = () => page.evaluate(() => (window as unknown as { desktopCalls: string[] }).desktopCalls);
     await expect(steps).toContainText("Another account is running 2 active tasks");

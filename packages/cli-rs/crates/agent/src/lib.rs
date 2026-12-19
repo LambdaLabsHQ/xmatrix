@@ -18,7 +18,7 @@ use xmatrix_cli_core::machine_daemon_connection::SerializedMachineDaemon;
 use xmatrix_cli_core::protocol::{HubRoutes, with_route};
 use xmatrix_cli_core::{access, config, http};
 
-async fn list_machine_daemons_api(
+pub async fn list_machine_daemons_api(
     hub_url: &str,
     token: &str,
 ) -> error::Result<Vec<SerializedMachineDaemon>> {

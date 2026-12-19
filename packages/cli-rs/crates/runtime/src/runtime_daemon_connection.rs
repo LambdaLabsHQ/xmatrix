@@ -691,10 +691,15 @@ async fn cmd_daemon(hub_url: &str, token_override: Option<&str>) -> error::Resul
     loop {
         tokio::select! {
             command = control_rx.recv() => {
-                let Some(DaemonRestartCommand { response }) = command else {
+                let Some(DaemonRestartCommand { only_if_disabled, response }) = command else {
                     return Err(CliError::Launch("Daemon control command channel closed".into()));
                 };
                 let result = (|| -> error::Result<()> {
+                    // Another window may already have woken the actor since
+                    // the status check. Never drain it for a conditional wake.
+                    if only_if_disabled && (actor.is_some() || tracker.snapshot()?.lifecycle != DaemonLifecycleState::Disabled) {
+                        return Ok(());
+                    }
                     restart_after = None;
                     restart_attempts = 0;
                     if let Some(current) = actor.as_ref() {

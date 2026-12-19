@@ -5,7 +5,16 @@ import { errorFromResponse, xmatrixRawResponse, unexpectedResponse } from "../qu
 export type DesktopSessionSyncSnapshot = {
   active: boolean;
   error: string | null;
+  ownerUnconfirmed?: boolean;
 };
+
+// Existing Electron releases wrap the CLI refusal in an IPC error. Only this
+// pre-write refusal is safe to retry, never an ambiguous import failure.
+export function desktopOwnerUnconfirmed(error: unknown): boolean {
+  return error instanceof Error && error.message.includes(
+    "Could not confirm which account is running the background service. Your sign-in was left unchanged.",
+  );
+}
 
 const DESKTOP_SESSION_SYNC_EVENT = "xmatrix:desktop-session-sync";
 
@@ -37,7 +46,7 @@ export async function trackDesktopSessionSync<T>(run: () => Promise<T>, formatEr
       : error instanceof Error && error.message
         ? error.message
         : "Couldn't save your sign-in on this computer.";
-    emitDesktopSessionSync({ active: false, error: message });
+    emitDesktopSessionSync({ active: false, error: message, ownerUnconfirmed: desktopOwnerUnconfirmed(error) });
     throw error;
   }
 }
