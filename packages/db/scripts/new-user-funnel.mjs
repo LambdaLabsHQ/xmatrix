@@ -100,6 +100,8 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
   return withReadOnlyShards(shardUrlEnvs, env, "20s", async (clients) => {
     const control = clients[0];
     const users = (await control.query(`SELECT u.id, u.created_at, u.signup_source_host, u.signup_source_ref,
+        u.signup_source_utm_source, u.signup_source_utm_medium, u.signup_source_utm_campaign,
+        u.signup_source_utm_content, u.signup_source_paid_click,
         (SELECT coalesce(json_agg(json_build_object('userAgent', s.user_agent, 'createdAt', s.created_at)
           ORDER BY s.created_at), '[]')
          FROM (SELECT s.user_agent, s.created_at FROM control.auth_sessions s
@@ -162,9 +164,18 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
         registeredAt: new Date(user.created_at).toISOString(),
         device,
         platform,
-        // Where the account came from: the referring domain (or "direct") and the
-        // link's ref tag; null for an account that carried none (migration 0277).
-        source: user.signup_source_host ? { host: user.signup_source_host, ref: user.signup_source_ref } : null,
+        // Where the account came from: referring domain (or "direct"), link ref,
+        // campaign tags and paid-click network; null for an account that carried
+        // none (migrations 0277, 0332).
+        source: user.signup_source_host ? {
+          host: user.signup_source_host,
+          ref: user.signup_source_ref,
+          ...(user.signup_source_utm_source ? { utmSource: user.signup_source_utm_source } : {}),
+          ...(user.signup_source_utm_medium ? { utmMedium: user.signup_source_utm_medium } : {}),
+          ...(user.signup_source_utm_campaign ? { utmCampaign: user.signup_source_utm_campaign } : {}),
+          ...(user.signup_source_utm_content ? { utmContent: user.signup_source_utm_content } : {}),
+          ...(user.signup_source_paid_click ? { paidClick: user.signup_source_paid_click } : {}),
+        } : null,
         stage: stageOf(fact),
         machines: fact.machines,
         daemonOnline: fact.daemonOnline,
