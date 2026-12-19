@@ -56,20 +56,56 @@ test.describe("selective reset", () => {
     for (const id of ["page-delete", "flow-delete", "machine-delete", "reg-command"]) expect(await fixtureRequests(page, id)).toEqual([]);
   });
 
-  test("memory deletes children first, flows preserve Welcome and agents use the owner's Space switch", async ({ page }) => {
+  test("repeat setup keeps work and app connections", async ({ page }) => {
     const dialog = await open(page);
-    for (const name of [/Memory/, /^Flows/, /My Agents/]) await dialog.getByRole("checkbox", { name }).check();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(3);
+    await dialog.getByRole("checkbox", { name: /Agents and computers/ }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByText("Agents (1)")).toBeVisible();
+    await expect(dialog.getByText("Computers (1)")).toBeVisible();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+    await expect(dialog).not.toContainText("claude");
+    await dialog.getByRole("textbox").fill("RESET");
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByText("Completed 2 / 2")).toBeVisible();
+    expect(await fixtureRequestBodies(page, "reg-command")).toEqual([expect.objectContaining({
+      action: "space-state", key, state: "disabled", expectedRevision: 12 })]);
+    expect(await fixtureRequests(page, "machine-delete")).toHaveLength(1);
+    for (const id of ["page-delete", "flow-delete", "app-delete"]) expect(await fixtureRequests(page, id)).toEqual([]);
+  });
+
+  test("a new computer requires a fresh review before disabling any agent", async ({ page }) => {
+    const dialog = await open(page);
+    await fixtureJson(page, "empty-machines", /\/machine-daemons$/u, { daemons: [] });
+    await dialog.getByRole("checkbox", { name: /Agents and computers/ }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByText("Computers (0)")).toBeVisible();
+    await dialog.getByRole("textbox").fill("RESET");
+    await fixtureJson(page, "new-machine", /\/machine-daemons$/u, {
+      daemons: [{ userId: owner, machineId: "new", name: "New computer" }],
+    });
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByRole("alert")).toContainText("The list changed");
+    for (const id of ["reg-command", "machine-delete"]) expect(await fixtureRequests(page, id)).toEqual([]);
+  });
+
+  test("Flows and Memory preserve Welcome and governance and delete children first", async ({ page }) => {
+    const dialog = await open(page);
+    await dialog.getByRole("checkbox", { name: /Flows and Memory/ }).check();
     await dialog.getByText("Review").click();
     await expect(dialog.getByRole("textbox")).toBeVisible();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+    await expect(dialog.getByText("Flows (1)")).toBeVisible();
+    await expect(dialog.getByText("Memory (2)")).toBeVisible();
+    await expect(dialog).not.toContainText("policy");
     await expect(dialog).not.toContainText("Keep welcome");
     await expect(dialog).not.toContainText("claude");
     await dialog.getByRole("textbox").fill("RESET");
     await dialog.getByText("Confirm reset").click();
-    await expect(dialog.getByText("Completed 4 / 4")).toBeVisible();
+    await expect(dialog.getByText("Completed 3 / 3")).toBeVisible();
     expect(await fixtureRequests(page, "page-delete")).toEqual([expect.stringMatching(/\/leaf$/u), expect.stringMatching(/\/root$/u)]);
     expect(await fixtureRequestBodies(page, "flow-delete")).toEqual([{ name: "general", confirmation: "DELETE", acknowledge: true }]);
-    expect(await fixtureRequestBodies(page, "reg-command")).toEqual([expect.objectContaining({
-      action: "space-state", key, state: "disabled", expectedRevision: 12 })]);
+    expect(await fixtureRequests(page, "reg-command")).toEqual([]);
     expect(await fixtureRequests(page, "machine-delete")).toEqual([]);
   });
 
@@ -81,11 +117,27 @@ test.describe("selective reset", () => {
     await dialog.getByRole("textbox").fill("RESET");
     await dialog.getByText("Confirm reset").click();
     await expect(dialog.getByRole("alert")).toContainText("Stopped");
-    await expect(dialog).toContainText("Completed 1 / 4");
+    await expect(dialog).toContainText("Completed 2 / 5");
+    await expect(dialog).toContainText("Flows · general");
     await expect(dialog).toContainText("Memory · leaf");
     await expect(dialog).toContainText("Unconfirmed · root");
     expect(await fixtureRequests(page, "refused")).toHaveLength(1);
     expect(await fixtureRequests(page, "app-delete")).toHaveLength(0);
+  });
+
+  test("new Memory after a Flow-only preview blocks the combined reset before the first write", async ({ page }) => {
+    const dialog = await open(page);
+    await fixtureJson(page, "no-memory", /\/spaces\/space-personal\/pages$/u, { pages: [] });
+    await dialog.getByRole("checkbox", { name: /Flows and Memory/ }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByText("Memory (0)")).toBeVisible();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+    await dialog.getByRole("textbox").fill("RESET");
+    await fixtureJson(page, "added-memory", /\/spaces\/space-personal\/pages$/u,
+      { pages: [{ pageId: "new", title: "Draft", parentPageId: null, canEdit: true, headRevision: 1 }] });
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByRole("alert")).toContainText("The list changed");
+    for (const id of ["flow-delete", "page-delete"]) expect(await fixtureRequests(page, id)).toEqual([]);
   });
 
   test("a changed preview stops before any write", async ({ page }) => {
@@ -102,16 +154,16 @@ test.describe("selective reset", () => {
 
 test.describe("mobile account", () => {
   test.use(E2E_MOBILE_CONTEXT);
-  test("a member can reset their own machine but cannot bulk delete Space content", async ({ page }) => {
+  test("a member can reset their own setup but cannot bulk delete Space content", async ({ page }) => {
     const dialog = await open(page, true);
-    await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+    await expect(dialog.getByRole("checkbox")).toHaveCount(1);
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await dialog.getByRole("checkbox", { name: /My computers/ }).check();
+    await dialog.getByRole("checkbox", { name: /Agents and computers/ }).check();
     await dialog.getByText("Review").click();
-    await expect(dialog).toContainText("Every agent running on them stops across all Spaces");
+    await expect(dialog).toContainText("Tasks on these computers stop across all Spaces");
     await dialog.getByRole("textbox").fill("RESET");
     await dialog.getByText("Confirm reset").click();
-    await expect(dialog.getByText("Completed 1 / 1")).toBeVisible();
+    await expect(dialog.getByText("Completed 2 / 2")).toBeVisible();
     expect(await fixtureRequests(page, "machine-delete")).toEqual([expect.stringMatching(/\/laptop$/u)]);
   });
 });
