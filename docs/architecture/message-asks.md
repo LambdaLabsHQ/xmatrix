@@ -146,6 +146,25 @@ cancelled, stale, declined and expired decisions release that suppression; a
 finished dispatch is then covered by ordinary Run/Instance ownership. An exact
 retry of the winning choice still reconciles its existing decision.
 
+If automatic selection of a Human block encounters a known offline machine
+before a decision exists, the Hub stores a revision-bound preview on that same
+choice row. It has no execution rights. The Channel coordinator rechecks it
+after three seconds, reserving subsequent attempts six seconds apart within
+the original thirty seconds. Duplicates cannot move the cutoff. A current
+edit can replace a stale preview. Reconnecting cannot revive an obsolete input.
+After expiry the coordinator publishes an idempotent offline notice under the
+source and closes the preview. A selected declaration preserves its machine,
+model and workspace across a worker exit before append. After append, the
+committed revision controls recovery.
+
+Agent edits and document patches recheck the authenticated Run, execution key,
+registration and Channel access in the writing transaction before locking the
+target block. A stale expected revision aborts the batch. Replaying a committed
+command returns its receipt. External effects need their own issuer and outcome
+records. For X uploads the service atomically claims the queued job before I/O
+and recovers publication from the stored outcome. An unknown provider outcome
+requires verification and cannot authorize a second upload.
+
 The Web draws **No Agent was asked** under the original publication. Available
 harnesses are explicit choices. If there are no registrations, this same place
 contains the established connection steps; an existing but unusable registration

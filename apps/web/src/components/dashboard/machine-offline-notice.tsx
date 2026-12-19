@@ -68,19 +68,21 @@ export function MachineOfflineNotice({ offline, sourceMention, spaceId, token, u
   const openMachine = useOpenMachine(primary ? { machineId: offline[0].machineId, ...(primary.ownerUserId ? { ownerUserId: primary.ownerUserId } : {}) } : undefined);
   const names = machines.map((machine) => machine.name).filter((name): name is string => Boolean(name));
   const title = names.length > 1 ? names.join(locale === "zh" ? "、" : ", ") : names[0];
-  const mention = sourceMention?.split(/\s/u)[0] || "@agent";
+  const mention = sourceMention?.split(/\s/u)[0];
   const terminal = primary?.platform === "macos" || primary?.platform === "linux";
-  const steps = mine ? [
+  const steps = back && !mention ? [] : mine ? [
     copy.machineOffline.powerOn(title),
     terminal ? <>{copy.machineOffline.openAppOrRun}{" "}
       <ProblemCommand command={BRING_BACK_COMMAND} copyLabel={copy.copy} copiedLabel={copy.copied} /></> : copy.machineOffline.openApp,
-    copy.machineOffline.sendAgain,
+    ...(mention ? [copy.machineOffline.sendAgain] : []),
   ] : [];
   const anyKnown = machines.some((machine) => machine.known);
   return (
     <ProblemCard icon={<WifiOff className="size-[18px]" />}
-      title={copy.machineOffline.title(title)}
-      explanation={<>{copy.machineOffline.explanation(mention)}{mine ? null : <> {copy.machineOffline.someoneElses}</>}</>}
+      title={mention ? copy.machineOffline.title(title) : copy.machineOffline.automaticTitle}
+      explanation={<>{mention ? copy.machineOffline.explanation(mention) : copy.machineOffline.automaticReason}
+        {!mine && (mention || !back) && <> {copy.machineOffline.someoneElses}</>}
+        {!mention && <> {copy.machineOffline.automaticRetry}</>}</>}
       stepsLabel={copy.machineOffline.stepsLabel} steps={steps}
       {...(anyKnown ? { status: back ? { resolved: true, label: copy.machineOffline.online(title) }
         : { resolved: false, label: copy.machineOffline.offline(copy.relativeTime(primary?.lastSeenAt, now)) } } : {})}

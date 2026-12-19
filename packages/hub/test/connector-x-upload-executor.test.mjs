@@ -198,3 +198,28 @@ test("X upload delivery retries are bounded with capped backoff and explicit wak
   assert.equal(f.calls.clear.length, 1);
   assert.equal(f.job().phase, "done");
 });
+
+test("two alarm deliveries which both observed queued can issue only once", async () => {
+  const f = fixture();
+  const executor = f.create();
+  await executor.enqueue(ref);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let entered;
+  const first = new Promise(resolve => { entered = resolve; });
+  const lookup = f.operations.executingUpload;
+  let reads = 0;
+  f.operations.executingUpload = async () => {
+    const value = await lookup();
+    if (++reads === 1) { entered(); await gate; }
+    return value;
+  };
+  const stale = executor.alarm();
+  await first;
+  await f.create().alarm();
+  release();
+  await stale;
+  assert.equal(f.calls.execution.length, 1);
+  assert.equal(f.calls.publication.length, 1);
+  assert.equal(f.job().phase, "done");
+});

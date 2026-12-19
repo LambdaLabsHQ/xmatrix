@@ -93,3 +93,23 @@ test.describe("in Chinese", () => {
     await page.screenshot({ path: test.info().outputPath("machine-offline-after-zh.png") });
   });
 });
+
+test("offline automatic start explains an unanswered greeting without inventing a mention", async ({ page }) => {
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], registrations: registrations(false), channels: [CHANNEL] });
+  const { sourceMention, ...metadata } = NOTICE.metadata;
+  await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`,
+    { messages: [{ ...SUMMON, body: "hi" }, { ...NOTICE, metadata }], hasMore: false });
+  await fixtureJson(page, "invocations", `**/api/xmatrix/channels/${CHANNEL.id}/agent-launches/query`,
+    { launches: [], rejections: [], continuations: [] });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  const card = page.getByRole("group", { name: "No agent started" });
+  await expect(card).toContainText("The computer was offline", { timeout: 20_000 });
+  await expect(card).toContainText("mention an agent with @ in the original block");
+  await expect(card).not.toContainText(sourceMention);
+  await expect(card).not.toContainText("@agent");
+  await expect(card.getByRole("button", { name: "Send again" })).toHaveCount(0);
+  await fixtureJson(page, "registration-catalog", "**/api/xmatrix/spaces/*/agent-registrations",
+    { capabilities: [], registrations: registrations(true) });
+  await expect(card).toContainText("studio is back online", { timeout: 20_000 });
+  await expect(card).not.toContainText("xmatrix setup daemon");
+});
