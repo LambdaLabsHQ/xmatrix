@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import type { AgentAccessMode } from "@xmatrix/protocol";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { fetchMachineDaemons } from "./workspace-admin-views";
 import { installedHarnessCandidates } from "./installed-harness-candidates";
@@ -19,15 +20,19 @@ export function useInstalledHarnesses(spaceId?: string | null, token?: string | 
     ? installedHarnessCandidates(spaceId, userId, daemons.data ?? [], control.catalog.data?.registrations ?? []) : [];
   const [enablingAll, setEnablingAll] = useState(false);
   const bulkLock = useRef(false);
-  async function enableAll() {
-    if (bulkLock.current || !control.ready || !daemons.isSuccess || control.pending) return;
+  async function enableCandidates(
+    selected: typeof candidates,
+    preconfirmed?: ReadonlyMap<string, AgentAccessMode>,
+  ) {
+    if (bulkLock.current || !control.ready || !daemons.isSuccess || control.pending || selected.length === 0) return;
     bulkLock.current = true;
     setEnablingAll(true);
     try {
-      // One question for everything about to be added, not one per harness.
-      const confirmed = await control.confirmAdds(candidates);
+      // When the owner already configured access inline in the Found list, use
+      // those choices directly without opening the modal. Otherwise ask once.
+      const confirmed = preconfirmed ?? await control.confirmAdds(selected);
       if (!confirmed) return;
-      for (const candidate of candidates) {
+      for (const candidate of selected) {
         const toggle = harnessSpaceSwitch(candidate.registration);
         if (toggle && !toggle.on && !(await control.set(candidate.key, candidate.preset, true, confirmed))) break;
       }
@@ -36,7 +41,10 @@ export function useInstalledHarnesses(spaceId?: string | null, token?: string | 
       setEnablingAll(false);
     }
   }
-  return { ...control, token, candidates, enablingAll, enableAll, daemons,
+  async function enableAll(preconfirmed?: ReadonlyMap<string, AgentAccessMode>) {
+    return enableCandidates(candidates, preconfirmed);
+  }
+  return { ...control, token, candidates, enablingAll, enableAll, enableCandidates, daemons,
     ready: control.ready && daemons.isSuccess,
     error: control.error ?? (daemons.isError ? "Your machines could not be read. Try refreshing." : null) };
 }

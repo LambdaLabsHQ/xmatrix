@@ -1,6 +1,6 @@
 /** Split a view at its first render and preserve its pending placeholder,
  *  rendering synchronously with zero Suspense pass once preloaded. */
-import { Suspense, lazy, useSyncExternalStore, type ComponentType } from "react";
+import { Suspense, lazy, useRef, useSyncExternalStore, type ComponentType } from "react";
 
 type Loaded<Props> = ComponentType<Props> | { default: ComponentType<Props> };
 
@@ -73,9 +73,13 @@ export default function dynamic<Props extends object>(
   const Loading = options.loading;
   const Dynamic = function Dynamic(props: Props) {
     const ready = useSyncExternalStore(subscribe, loaded, server);
+    const modeRef = useRef<"sync" | "lazy" | null>(null);
     if (options.ssr === false && !ready) return Loading ? <Loading /> : null;
     const Component = Resolved ?? options.initialResolved?.() ?? null;
-    if (Component !== null) {
+    if (modeRef.current === null) {
+      modeRef.current = Component !== null ? "sync" : "lazy";
+    }
+    if (modeRef.current === "sync" && Component !== null) {
       Resolved = Component;
       return <Component {...(props as Props & React.JSX.IntrinsicAttributes)} />;
     }
