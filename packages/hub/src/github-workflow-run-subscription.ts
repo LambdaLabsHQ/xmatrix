@@ -21,10 +21,8 @@ import type { Env } from "./types";
 
 /*
  * A conversation follows GitHub Actions workflow runs in place: commit-bound
- * runs on the same `head_sha` (release intents, trains, version releases,
- * cancelled & replaced runs) share one commit block, while commit-independent
- * runs each update their own single block. Terminal completion wakes only the
- * explicit subscribing Agent Instance(s); failure also posts a short alert reply.
+ * runs share one block per target commit, including after a handoff. Standalone
+ * chains keep their original block. Terminal completion wakes subscribers in place.
  */
 
 /** `workflow_run` deliveries are the `status` feature (github-subscription-domain). */
@@ -211,13 +209,7 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
     features,
     principal: { kind: "user", id: input.ownerUserId },
   });
-  const commitSha = commitGroupShaForWorkflowRun({
-    headSha: run.headSha,
-    headBranch: run.headBranch,
-    displayTitle: run.name,
-    event: run.event,
-    pullRequestNumbers: run.pullRequestNumbers,
-  });
+  const commitSha = commitGroupShaForWorkflowRun({ ...run, displayTitle: run.name });
   const blockMessageId = workflowRunBlockMessageId({ repository, runId, channelId: input.channelId, commitSha });
   if (dependencies.upsertFact || (env as { RELAY_POSTGRES?: unknown }).RELAY_POSTGRES) {
     await (dependencies.upsertFact ?? upsertChannelGitHubFact)(env, {
@@ -232,6 +224,7 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
           ...(commitSha ? { commitSha } : {}),
           run: {
             runId,
+            attempt: run.attempt,
             name: run.name || `Workflow run #${runId}`,
             ...(run.runNumber > 0 ? { number: run.runNumber } : {}),
             url: run.url || `https://github.com/${repository}/actions/runs/${runId}`,
