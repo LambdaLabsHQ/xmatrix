@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Probe desktop session handoff on relaunch and re-check owner-busy in `DesktopSetupSteps`
+
+On relaunch, Electron has no cached session handoff. Automatic reconnect requires both Desktop and CLI to report a version with the owner check (5.1.29-beta.53 or later). `useDesktopSetupProgress` now runs one safe non-forced `saveCliSession` probe when the local daemon is running with no matching Hub machine or handoff yet so `owner-busy` (with exact active task count and `Switch and restart`) surfaces immediately or an idle daemon switches automatically. Clicking `Check again` while blocked on `owner-busy` also re-probes `saveCliSession` instead of reading a stale cached handoff, and `use-workspace-shell-actions.ts` skips `startDaemon()` on `owner-busy`/`restarting` outcomes.
+
+Verify with `pnpm --filter @xmatrix/web test -- src/components/dashboard/desktop-setup-progress.test.cjs`, `pnpm --filter @xmatrix/web exec tsc --noEmit`, and `pnpm --filter @xmatrix/web lint`.
+Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Add direct, non-interactive login-state detection for Grok, Devin, Gemini, DeepSeek, Copilot, Kimi, and Auggie
 
 Added official non-interactive `login.status` recipes in `agent-presets.json` for Grok (`grok models`) and Devin (`devin auth status --process-model in-process`), and pure read-only local state/environment observers in `runtime_daemon_harness_login.rs` for Gemini (`~/.gemini/google_accounts.json`, `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`/Vertex env), DeepSeek (`$DSH_HOME/.credentials.yaml`, `$DSH_HOME/.env`, `DEEPSEEK_API_KEY`), Copilot (`~/.copilot/config.json`, `gh` `hosts.yml`, `COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`), Kimi (`~/.kimi-code`/`~/.kimi` credentials and `config.toml`, `KIMI_API_KEY`/`MOONSHOT_API_KEY`), and Auggie (`~/.augment/session.json`, `AUGMENT_SESSION_AUTH`/`AUGMENT_API_TOKEN`). All seven report deterministic `signed_in` / `signed_out` inventory status directly during daemon probing with zero ACP process spawns, zero browser popups, and zero model token usage.
