@@ -20,6 +20,7 @@ export function installedHarnessCandidates(spaceId: string, userId: string,
       // xMatrix routes nothing to it until it is updated (agent-registration-launch.ts).
       const tooOld = harnessTooOld(preset.management, item.version);
       return [{ id, key, preset, daemon, machineName, registration: harnessSpaceRegistration(registrations, key),
+        loginState: item.login, loginDetail: item.loginDetail,
         ...(tooOld ? { tooOld: { ...tooOld, machineName } } : {}) }];
     });
   }).sort((left, right) => left.preset.displayName.localeCompare(right.preset.displayName) ||

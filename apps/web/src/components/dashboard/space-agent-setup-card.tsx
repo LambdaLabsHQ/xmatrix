@@ -18,6 +18,7 @@ import { Face } from "./face";
 import { defaultInstallPlatform, type InstallPlatform } from "./connect-machine";
 import { InstalledHarnessSwitchList } from "./installed-harness-switch-list";
 import { resolveInlineAccessMap, useCandidateAccessStates } from "./agent-access";
+import { isCandidateSignedOut } from "./found-agents-access";
 import { AgentInstallPicker } from "./supported-agents";
 import { BringAgentsIn, RemoteMachineHint } from "./bring-agents-in";
 import type { useInstalledHarnesses } from "./use-installed-harnesses";
@@ -145,6 +146,8 @@ export function SpaceAgentSetupCard({
         return next;
       });
     };
+    const readyCandidates = fleet.candidates.filter((candidate) => !isCandidateSignedOut(candidate));
+    const bulkTargets = readyCandidates.length > 0 ? readyCandidates : fleet.candidates;
     const bringAllInline = async () => {
       if (resolvingAll || !fleet.ready || Boolean(fleet.pending) || fleet.enablingAll) return;
       if (!fleet.token) {
@@ -153,8 +156,8 @@ export function SpaceAgentSetupCard({
       }
       setResolvingAll(true);
       try {
-        const confirmed = await resolveInlineAccessMap(fleet.token, fleet.candidates, accessById, chosenModes);
-        await fleet.enableAll(confirmed);
+        const confirmed = await resolveInlineAccessMap(fleet.token, bulkTargets, accessById, chosenModes);
+        await fleet.enableCandidates(bulkTargets, confirmed);
       } finally {
         setResolvingAll(false);
       }
