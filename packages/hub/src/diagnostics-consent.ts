@@ -5,7 +5,8 @@ import {
   type DiagnosticsConsentState,
   type DiagnosticsRegime,
 } from "@xmatrix/protocol";
-import { authAuthority, authPostgresTransaction } from "./auth-authority";
+import { writeWithCommitCheck, type DatabaseQuery } from "@xmatrix/db";
+import { authPostgresDatabase, authPostgresTransaction } from "./auth-authority";
 import type { Env } from "./types";
 
 /**
@@ -44,8 +45,29 @@ export function diagnosticsAccountId(user: { id: string; agentRun?: { ownerUserI
   return user.agentRun?.ownerUserId || user.id;
 }
 
-function requirePostgres(env: Env): void {
-  if (authAuthority(env) !== "postgres") throw new Error("Diagnostics consent needs the PostgreSQL authority");
+// Both consent writes touch one account. A later edit (even to the same
+// choice) cannot prove our COMMIT, so check the exact returned row version.
+function writeConsent(env: Env, userId: string, operation: string, query: DatabaseQuery) {
+  return writeWithCommitCheck(authPostgresDatabase(env), { requestId: `auth:${crypto.randomUUID()}`, operation },
+    async (tx, confirmWith) => {
+      const [row] = await tx.query<{ version: string }>(query);
+      if (!row) return false;
+      confirmWith({
+        name: "auth_diagnostics_confirm_v1",
+        text: "SELECT TRUE AS confirmed FROM control.auth_users WHERE id = $1 AND xmin::text = $2",
+        values: [userId, row.version], maxRows: 1,
+      });
+      return true;
+    });
+}
+
+function recordMissingRegime(env: Env, userId: string, regime: DiagnosticsRegime) {
+  return writeConsent(env, userId, "auth.diagnostics.record_signup_regime", {
+    name: "auth_diagnostics_record_regime_v2",
+    text: `UPDATE control.auth_users SET diagnostics_regime = $2
+      WHERE id = $1 AND diagnostics_regime IS NULL RETURNING xmin::text AS version`,
+    values: [userId, regime], maxRows: 1,
+  });
 }
 
 /**
@@ -56,15 +78,7 @@ function requirePostgres(env: Env): void {
  */
 export async function recordSignupDiagnosticsRegime(env: Env, userId: string, regime: DiagnosticsRegime) {
   try {
-    requirePostgres(env);
-    await authPostgresTransaction(env, "auth.diagnostics.record_signup_regime", async (transaction) => {
-      await transaction.query({
-        name: "auth_diagnostics_record_regime_v1",
-        text: `UPDATE control.auth_users SET diagnostics_regime = $2
-          WHERE id = $1 AND diagnostics_regime IS NULL`,
-        values: [userId, regime], maxRows: 0,
-      });
-    });
+    await recordMissingRegime(env, userId, regime);
   } catch {
     // Intentionally silent; see above.
   }
@@ -78,42 +92,37 @@ export async function recordSignupDiagnosticsRegime(env: Env, userId: string, re
  */
 export async function readDiagnosticsConsent(env: Env, userId: string, requestRegime: DiagnosticsRegime,
   options: { recordMissingRegime: boolean }): Promise<DiagnosticsConsentState | null> {
-  requirePostgres(env);
-  return authPostgresTransaction(env, "auth.diagnostics.read", async (transaction) => {
-    if (options.recordMissingRegime) {
-      await transaction.query({
-        name: "auth_diagnostics_record_regime_v1",
-        text: `UPDATE control.auth_users SET diagnostics_regime = $2
-          WHERE id = $1 AND diagnostics_regime IS NULL`,
-        values: [userId, requestRegime], maxRows: 0,
-      });
-    }
-    const rows = await transaction.query<{ regime: string | null; choice: string | null }>({
+  const read = () => authPostgresTransaction(env, "auth.diagnostics.read", async transaction => {
+    const [row] = await transaction.query<{ regime: string | null; choice: string | null }>({
       name: "auth_diagnostics_read_v1",
       text: `SELECT diagnostics_regime AS regime, diagnostics_choice AS choice
         FROM control.auth_users WHERE id = $1 LIMIT 1`,
       values: [userId], maxRows: 1,
     });
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      accountRegime: row.regime === "default-ok" ? "default-ok" : "consent-required",
-      requestRegime,
-      choice: parseDiagnosticsChoice(row.choice),
-    };
-  });
+    return row;
+  }, { statement: "single_read" });
+
+  let row = await read();
+  if (options.recordMissingRegime && row?.regime === null) {
+    await recordMissingRegime(env, userId, requestRegime);
+    // A concurrent request can win the conditional UPDATE or change the
+    // choice. Return both facts from one authoritative snapshot (HUB-HY).
+    row = await read();
+  }
+  if (!row) return null;
+  return {
+    accountRegime: row.regime === "default-ok" ? "default-ok" : "consent-required",
+    requestRegime,
+    choice: parseDiagnosticsChoice(row.choice),
+  };
 }
 
 /** Records an explicit choice and when it was made. False when the account is gone. */
 export async function recordDiagnosticsChoice(env: Env, userId: string, choice: DiagnosticsChoice): Promise<boolean> {
-  requirePostgres(env);
-  return authPostgresTransaction(env, "auth.diagnostics.choose", async (transaction) => {
-    const rows = await transaction.query<{ id: string }>({
-      name: "auth_diagnostics_choose_v1",
-      text: `UPDATE control.auth_users SET diagnostics_choice = $2, diagnostics_choice_at = now()
-        WHERE id = $1 RETURNING id`,
-      values: [userId, choice], maxRows: 1,
-    });
-    return rows.length > 0;
+  return writeConsent(env, userId, "auth.diagnostics.choose", {
+    name: "auth_diagnostics_choose_v2",
+    text: `UPDATE control.auth_users SET diagnostics_choice = $2, diagnostics_choice_at = now()
+      WHERE id = $1 RETURNING xmin::text AS version`,
+    values: [userId, choice], maxRows: 1,
   });
 }

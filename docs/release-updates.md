@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover diagnostics consent reads after a lost database response
+
+The Hub retries a lost consent read once. Only eligible beta reads with a missing signup regime attempt a conditional backfill. Consent writes retry before commit and verify the exact account row version if the commit reply is lost. The consent rules and API are unchanged.
+
+Verify with the Hub PostgreSQL auth read recovery and diagnostics consent suites. Ship Hub. No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Review and reset selected data in Account settings
 
 Select Agents and computers once to repeat setup while keeping work. This disables your agents in the current Space and removes your computers, stopping tasks on them across all Spaces. Owners can reset Flows and Memory together in one choice, with separate lists to review. App connections remain independently selectable. The review lists targets and requires typing RESET. Full account deletion keeps its own identity and Space closure checks. Changes apply individually and may stop partway.
