@@ -10,6 +10,9 @@ import { parseJsonObject } from "./event-format";
 
 /** Lifecycle identity comes entirely from the signed body; resource/timestamp headers are unsigned. */
 export async function handleSentryInstallationDelivery(env: Env, request: Request, wake?: (work: Promise<void>) => void): Promise<Response> {
+  // Leave 200 ms for connection and 600 ms for the transaction within
+  // Sentry's one-second response target, including body and signature work.
+  const replayBeforeMs = Date.now() + 200;
   const client = sentryInstallationClient(env);
   if (!client) return Response.json({ error: "Sentry Public Integration is unavailable" }, { status: 503 });
   const bytes = await readBoundedRequestBody(request, 256 * 1024);
@@ -29,7 +32,7 @@ export async function handleSentryInstallationDelivery(env: Env, request: Reques
       return Response.json({ error: "Unsupported Sentry app event identity" }, { status: 503 });
     }
     await connectorSentryEventRepository(env, true).accept({ requestId: crypto.randomUUID(), appClientId: client.clientId,
-      appUuid: client.appUuid, installationId: installation, deliveryDigest: await sha256Hex(raw), identity });
+      appUuid: client.appUuid, installationId: installation, deliveryDigest: await sha256Hex(raw), identity, replayBeforeMs });
     // ACK only after commit. Cron recovery, not this opportunistic wake, guarantees resumption.
     if (wake) wake(drainSentryEvents(env).catch(() => console.error("Sentry event wake failed")));
     return new Response(null, { status: 204 });

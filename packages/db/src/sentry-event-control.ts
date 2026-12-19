@@ -4,7 +4,7 @@ import { AppControlError, appRequestFields } from "./app-control-shared.js";
 import { lockSentryInstallation, sentryInstallationKey } from "./sentry-installation-lifecycle.js";
 import { DatabaseCommitUnknownError } from "./errors.js";
 import { linkDatabaseFailures } from "./database-failure-evidence.js";
-import { retryBeforeCommit } from "./transaction-recovery.js";
+import { retryBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
 import { resourcePages, RESOURCE_PAGE_SIZE } from "./resource-pages.js";
 
 /** Narrow provider references only; no title, URL, actor, exception, request or token. */
@@ -67,10 +67,10 @@ export class PostgresSentryEventRepository {
       "Sentry event authority requires uncached PostgreSQL");
   }
 
-  async accept(input: SentryEventKey & { requestId: string; identity: SentryEventIdentity }) {
+  async accept(input: SentryEventKey & { requestId: string; identity: SentryEventIdentity; replayBeforeMs?: number }) {
     const values = key(input);
     const identity = validateSentryEventIdentity(input.identity);
-    return this.database.transaction({ requestId: request(input), operation: "app.sentry-event.accept" }, async tx => {
+    return writeWithCommitCheck(this.database, { requestId: request(input), operation: "app.sentry-event.accept" }, async (tx, confirmWith) => {
       // App-scoped serialization makes the 1,000 outstanding job bound safe under parallel receipts.
       await this.lockApp(tx, values);
       const { retired } = await lockSentryInstallation(tx, { appClientId: input.appClientId,
@@ -96,9 +96,17 @@ export class PostgresSentryEventRepository {
       const backlog = await tx.query({ name: "sentry_event_backlog_v1", text: `SELECT count(*) AS count FROM (SELECT 1
         FROM data.app_sentry_event_jobs WHERE app_client_id=$1 AND app_uuid=$2::uuid AND state IN ('pending','leased')
         LIMIT 1001) bounded`, values: values.slice(0, 2), maxRows: 1 });
-      await tx.query({ name: "sentry_event_receipt_write_v1", text: `INSERT INTO data.app_sentry_event_receipts
-        (app_client_id,app_uuid,installation_uuid,delivery_digest,identity_json) VALUES ($1,$2::uuid,$3::uuid,$4,$5::jsonb)`,
-      values: [...values, JSON.stringify(identity)], maxRows: 0 });
+      const [receipt] = await tx.query<{ written_version: string }>({ name: "sentry_event_receipt_write_v2", text: `INSERT INTO data.app_sentry_event_receipts
+        (app_client_id,app_uuid,installation_uuid,delivery_digest,identity_json) VALUES ($1,$2::uuid,$3::uuid,$4,$5::jsonb)
+        RETURNING xmin::text AS written_version`,
+      values: [...values, JSON.stringify(identity)], maxRows: 1 });
+      // The receipt and every target job commit together. An earlier delivery
+      // or a replacement at the same key cannot confirm this transaction.
+      confirmWith({ name: "sentry_event_receipt_confirm_v1", text: `SELECT TRUE AS confirmed
+        FROM data.app_sentry_event_receipts WHERE app_client_id=$1 AND app_uuid=$2::uuid
+          AND installation_uuid=$3::uuid AND delivery_digest=$4 AND xmin::text=$5
+          AND expires_at>statement_timestamp() LIMIT 1`,
+      values: [...values, receipt!.written_version], maxRows: 1 });
       let jobs = 0;
       // Binding cardinality is not a quota. Batch the complete authorized set;
       // the existing pending-work budget admits the whole receipt or rolls it back.
@@ -115,7 +123,7 @@ export class PostgresSentryEventRepository {
       }
       if (!jobs) throw new AppControlError("sentry_event_unavailable", 503, "Sentry event bindings are unavailable", true);
       return { accepted: true, retired: false, reused: false, jobs };
-    });
+    }, input.replayBeforeMs);
   }
 
   private async lockApp(tx: DatabaseTransaction, values: readonly string[]) {

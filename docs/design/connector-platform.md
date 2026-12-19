@@ -1412,7 +1412,11 @@ The global Public Integration ingress discriminates the signed `data.issue`,
 headers do not authenticate identity. Unsupported or ambiguous shapes fail
 closed. The provider's one-second response target keeps the ingress
 free of provider calls and Channel fanout. Admission has 200ms connection and
-statement bounds, a 600ms transaction bound, and a 50ms lock bound. A 204 follows the primary App
+statement bounds, a 600ms transaction bound, and a 50ms lock bound. A pre-commit disconnect
+or lock timeout can restart admission once on a fresh session within the first
+200 ms of the request. After a lost commit reply the Hub checks the receipt key,
+expiry and inserted row version in a single read. It never repeats that write.
+A 204 follows the primary App
 PostgreSQL receipt commit, never an uncommitted background task. Database
 unavailability, unbound installations, or exhausted capacity return 503 for
 provider retry. Signed retired installations are an explicit terminal no-op.

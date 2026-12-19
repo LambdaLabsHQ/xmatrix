@@ -241,28 +241,28 @@ integration("Sentry overlapping recovery wakes never exceed eight active leases 
 
 // Real committed/rolled-back rows prove the reconciliation result independently
 // of the transport fault. Existing wire tests own checkout and pre-COMMIT replay.
-function uncertainClaim(database, afterClaim, { rollback = false, readFailure } = {}) {
+function uncertainCommit(database, method, afterCommit, { rollback = false, readFailure } = {}) {
   const unknown = new DatabaseCommitUnknownError("CONNECTION_TERMINATED");
   const contexts = [];
   const repo = new PostgresSentryEventRepository({ cacheMode: "disabled", async transaction(context, callback) {
     contexts.push(context);
-    if (context.operation === "app.sentry-event.claim") {
+    if (context.operation === `app.sentry-event.${method}`) {
       if (rollback) {
         await assert.rejects(database.transaction(context, async tx => { await callback(tx); throw unknown; }), error => error === unknown);
       } else await database.transaction(context, callback);
-      await afterClaim?.();
+      await afterCommit?.();
       throw unknown;
     }
     if (readFailure) throw readFailure;
     return database.transaction(context, callback);
   } });
-  return { contexts, run: key => repo.claim({ ...key, requestId: crypto.randomUUID() }) };
+  return { contexts, run: key => repo[method]({ ...key, requestId: crypto.randomUUID() }) };
 }
 integration("Sentry unknown claim COMMIT recovers only its committed leases without claiming another batch (HUB-BY)", async () => {
   await fixture(async ({ sql, database, key, accept, claim, current }) => {
     for (let n = 1; n <= 9; n++) await accept(n.toString(16).padStart(64, "0"));
     const other = await claim();
-    const recovery = uncertainClaim(database);
+    const recovery = uncertainCommit(database, "claim");
     const jobs = await recovery.run(key);
     assert.equal(jobs.length, 4);
     assert.equal(new Set([...other, ...jobs].map(job => job.leaseId)).size, 8);
@@ -279,7 +279,7 @@ integration("Sentry uncertain rollback or expired/replaced lease returns no jobs
     await fixture(async ({ sql, database, key, accept, claim, current }) => {
       await accept();
       let successor;
-      const recovery = uncertainClaim(database, async () => {
+      const recovery = uncertainCommit(database, "claim", async () => {
         if (outcome === "expired" || outcome === "replaced") {
           await sql("UPDATE data.app_sentry_event_jobs SET lease_until=now()-interval '1 second' WHERE app_client_id=$1", [key.appClientId]);
           if (outcome === "replaced") [successor] = await claim();
@@ -302,10 +302,31 @@ integration("Sentry failed reconciliation surfaces its error and does not mutate
   await fixture(async ({ sql, database, key, accept }) => {
     await accept();
     const readFailure = new Error("reconciliation unavailable");
-    const recovery = uncertainClaim(database, undefined, { readFailure });
+    const recovery = uncertainCommit(database, "claim", undefined, { readFailure });
     await assert.rejects(recovery.run(key), error => error === readFailure);
     assert.equal(recovery.contexts.length, 2);
     const rows = (await sql("SELECT state,attempts FROM data.app_sentry_event_jobs WHERE app_client_id=$1", [key.appClientId])).rows;
     assert.deepEqual(rows, [{ state: "leased", attempts: 1 }]);
   });
+});
+
+integration("Sentry acceptance confirms only the exact committed receipt and never replays an uncertain write", async () => {
+  for (const outcome of ["committed", "rollback", "replaced"]) {
+    await fixture(async ({ sql, database, key, claim }) => {
+      const recovery = uncertainCommit(database, "accept", async () => {
+        if (outcome === "replaced") await sql(
+          "UPDATE data.app_sentry_event_receipts SET expires_at=expires_at+interval '1 minute' WHERE app_client_id=$1",
+          [key.appClientId]);
+      }, { rollback: outcome === "rollback" });
+      const result = recovery.run({ ...key, deliveryDigest: "a".repeat(64), identity: issue });
+      if (outcome === "committed") {
+        assert.deepEqual(await result, { accepted: true, retired: false, reused: false, jobs: 1 });
+      } else {
+        await assert.rejects(result, DatabaseCommitUnknownError);
+      }
+      assert.equal(recovery.contexts.length, 2);
+      assert.equal(recovery.contexts[1].statement, "single_read");
+      assert.equal((await claim()).length, outcome === "rollback" ? 0 : 1);
+    });
+  }
 });
