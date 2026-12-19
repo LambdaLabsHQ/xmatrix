@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased — Bind automatic Agent choices to the document input
+
+The Hub checks the document input that routing evaluated before claiming an
+automatic choice, inserting its declaration, recovering it or using it to
+start work. An edit followed by undo cannot restore stale authority. Pending
+choices without their original revision and digest cannot recover. No schema
+or client change. Verify with the launch choice, Ask and first summon PostgreSQL
+tests. Recover with a verified Hub beta reverting the change.
+
 ## Unreleased — Recover desktop sign-in with the Windows daemon lock held
 
 When the Windows background service holds its lock during startup or after a computer rejoins, Desktop can wait for the account check and resume setup. An unconfirmed account still leaves the existing sign-in unchanged.

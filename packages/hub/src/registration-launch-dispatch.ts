@@ -344,6 +344,7 @@ export async function executeChannelAutoSummon(input: {
   channelId: string;
   messageId: string;
   body: string;
+  inputVersion?: number;
   preferFastReply?: true;
   preferredCollaborator?: ChannelStandbyCollaboratorHint;
   claimed?: () => Promise<void>;
@@ -407,6 +408,7 @@ export async function executeChannelAutoSummon(input: {
     throw error;
   }
   const { claimed } = await choices.claimChannelAutoSummon({
+    inputVersion: input.inputVersion ?? 1,
     body: input.body,
     requestId: `${input.commandId}:claim`.slice(0, 200),
     channelId: input.channelId,
@@ -705,7 +707,7 @@ export async function clearActiveInstancePendingSwitch(env: Env, input: {
 /** Jev decides whether a zero-Agent live document asks for an Agent and claims
  * the Channel's single declarative auto-summon with zero countdown delay. */
 export function decideNewConversationLaunch(env: Env, input: {
-  commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true;
+  commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean; inputVersion?: number; preferFastReply?: true;
   preferredCollaborator?: ChannelStandbyCollaboratorHint;
 }, dependencies?: { evaluator?: typeof jevEvaluator; execute?: typeof executeChannelAutoSummon; placement?: typeof runtimePlacement }) {
   const evaluatorFor = (dependencies?.evaluator ?? jevEvaluator)(env, { feature: "start_intent", actorUserId: input.actorUserId,
@@ -716,6 +718,7 @@ export function decideNewConversationLaunch(env: Env, input: {
   return (dependencies?.execute ?? executeChannelAutoSummon)({ ...(dependencies?.placement ?? runtimePlacement)(env), env, evaluatorFor,
     commandId: input.commandId, actorUserId: input.actorUserId, channelId: input.channelId,
     messageId: input.messageId, body: input.body,
+    inputVersion: input.inputVersion,
     ...(input.preferFastReply ? { preferFastReply: true } : {}),
     ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}),
     claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch(error =>

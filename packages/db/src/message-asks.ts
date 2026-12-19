@@ -41,12 +41,8 @@ const DECISION_OWNS_SQL = `EXISTS (SELECT 1 FROM data.first_message_launch_choic
 // Keep the append witness: if that startup fails, a later explicit Ask is
 // still possible. Only current choices and their admission are suppressed.
 const OTHER_STARTUP_SQL = `EXISTS (SELECT 1 FROM data.first_message_launch_choices choice
-    JOIN data.messages source USING (space_id,channel_id,message_id)
     WHERE choice.space_id=m.space_id AND choice.channel_id=m.channel_id AND choice.message_id<>m.message_id
-      AND ${FIRST_MESSAGE_SUMMON_PENDING_SQL}
-      AND source.edited_at IS NULL AND source.recalled_at IS NULL AND source.deleted_at IS NULL
-      AND (choice.source_input_version IS NULL OR (choice.source_input_version=COALESCE(source.invocation_input_version,source.entity_version)
-        AND choice.source_body_hash=source.body_hash)))
+      AND ${FIRST_MESSAGE_SUMMON_PENDING_SQL})
   OR (${FIRST_MESSAGE_CHANNEL_SQL} AND EXISTS (SELECT 1 FROM data.messages first
     WHERE first.space_id=m.space_id AND first.channel_id=m.channel_id AND first.timeline_sequence=1 AND first.message_id<>m.message_id
       AND first.author_kind IN ('user','agent') AND first.message_kind='xmatrix.message.text'

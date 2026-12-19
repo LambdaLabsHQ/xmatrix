@@ -36,6 +36,14 @@ integration("a refused first-message summon posts one receipt and finishes acros
     await f.run(`UPDATE data.first_message_launch_choices SET deadline_at=clock_timestamp()-interval '1 second'
       WHERE channel_id=$1`, [channelId]);
     await choices.claim({ requestId: "choose", channelId, messageId: first, by: "jev", actorUserId, harness: "codex" });
+    // The collaborative declaration is Human-authored. A stale decision must
+    // not be allowed to append it even when the caller can edit the Channel.
+    await f.run("UPDATE data.messages SET invocation_input_version=2,entity_version=2 WHERE message_id=$1", [first]);
+    await assert.rejects(append(env, channelId, { commandId: "stale-append", messageId: "xmatrix-summon:first",
+      channelId, principal, body: "@codex", afterMessageId: first, launch: true }),
+    error => error.code === "invocation_source_unavailable");
+    assert.equal((await f.run("SELECT count(*)::int AS n FROM data.messages"))[0].n, 1);
+    await f.run("UPDATE data.messages SET invocation_input_version=1,entity_version=1 WHERE message_id=$1", [first]);
     let loseAcknowledgement = true;
     const ports = {
       append: async (...args) => Response.json(await append(...args)),
