@@ -131,7 +131,8 @@ export function useBlockStreamEntryIds(timeline: readonly { readonly messageId?:
 /** Monotonic `(entityVersion, liveRev)` block stream state for one row (`block_stream_v1`). */
 export function useBlockStreamEntry(blockId: string | undefined): BlockStreamEntry | undefined {
   const store = useContext(ChannelBlockStreamContext);
-  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
+  const subscribe = useCallback((notify: () => void) =>
+    blockId && store ? store.subscribe(notify) : noSubscription(), [blockId, store]);
   const snapshot = useCallback(() => (store && blockId ? store.entry(blockId) : undefined), [store, blockId]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

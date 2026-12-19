@@ -65,7 +65,8 @@ export const TIMELINE_TOP_SLOT_FLOW_CLASS_NAME = cn(
 export function mayStartCommand(body: string): boolean {
   if (!body) return false;
   const c = body.charCodeAt(0);
-  return c === 0x2f || c === 0x60 || c <= 0x20;
+  // Named commands start with an Agent mention or the xmatrix CLI prefix.
+  return c === 0x2f || c === 0x60 || c <= 0x20 || c === 0x40 || c === 0xff20 || /^xmatrix\s/iu.test(body);
 }
 
 export interface PrecomputedOpeningRowHint {
