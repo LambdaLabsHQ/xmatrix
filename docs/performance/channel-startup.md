@@ -124,6 +124,16 @@ still apply. This is the browser-side obligation behind the cost model's
 `preservesCompleteBranch` assumption. The local cache race only applies when
 the cache can supply the whole frame, including its Memory dependencies.
 
+Use `switch_join_preload` when selection adopts a single background read.
+Use `switch_preload_or_network_race` only if a second, independent network
+request can actually complete the frame. Set `workload.preload` from the
+state at press time. A ready bundle pays lookup cost. A pending bundle
+also pays its remaining work, with the same units and tail evidence as
+other stages. Missing bounds cannot certify the local path. An invalid
+bundle cannot win a race. For the separate bare-message socket race,
+claim preservation only with evidence that the original bundle can
+finish after selection. The release test below checks that ordering.
+
 After startup settles, read-ahead starts after 80 ms. It considers the first
 64 Channels in the Space and can also warm older rows exposed by scrolling
 or search. One batch of up to eight histories runs at a time, so recent
