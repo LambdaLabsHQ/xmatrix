@@ -1934,8 +1934,10 @@ async function importCliSessionPayload(
       message: "Saving your sign-in on this computer...",
     });
   }
+  const seed = desktopCliSeedPath({ resourcesPath: process.resourcesPath, platform: process.platform });
   const outcome = await importCliSession({
     executable,
+    recoverySeed: app.isPackaged && fs.existsSync(seed) ? seed : undefined,
     // Only the App's sign-in sets up a new owner's Machine. A periodic
     // refresh must never interrupt a profile or choose a Machine name.
     payload: {

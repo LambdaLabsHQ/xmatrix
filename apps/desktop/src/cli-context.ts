@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { DesktopCliSessionDaemonOutcome } from "@xmatrix/protocol";
+import type { DesktopCliSessionDaemonOutcome, DesktopCliSessionPayload } from "@xmatrix/protocol";
 
 /**
  * The App's view of the CLI's credential store, read from `xmatrix session
@@ -171,15 +171,34 @@ export async function readCliContext(options: {
   };
 }
 
+// A disabled service no longer receives CLI update notices. Use the App's
+// signed seed for setup on the single-store betas (#3698) predating desktop
+// recovery (#3750). Never replay an import or replace the installed binary.
+async function setupExecutable(installed: string, seed: string, run: CliRunner, env: NodeJS.ProcessEnv) {
+  if (installed === seed || env.XMATRIX_CLI_PATH?.trim()) return installed;
+  try {
+    const { stdout } = await run(installed, ["--version"], { env, timeout: 3000 });
+    const beta = /^xmatrix 5\.1\.29-beta\.(\d+)$/.exec(stdout.trim());
+    if (beta && Number(beta[1]) >= 58 && Number(beta[1]) < 110) return seed;
+  } catch {
+    // Keep unknown installations on their own CLI.
+  }
+  return installed;
+}
+
 /** Hands a Hub session to the CLI over stdin; the CLI saves it and rings the daemon. */
 export async function importCliSession(options: {
   executable: string;
-  payload: unknown;
+  recoverySeed?: string;
+  payload: DesktopCliSessionPayload & { setupMachine: boolean };
   env: NodeJS.ProcessEnv;
   run: CliRunner;
 }): Promise<DesktopCliSessionImportOutcome> {
+  const executable = options.payload.setupMachine && options.recoverySeed
+    ? await setupExecutable(options.executable, options.recoverySeed, options.run, options.env)
+    : options.executable;
   const { stdout } = await options.run(
-    options.executable,
+    executable,
     sessionCliArgs("import"),
     { env: options.env, timeout: 30_000, input: `${JSON.stringify(options.payload)}\n` },
   );
