@@ -4,6 +4,7 @@
 //! linked to the Run's conversation so a page shows who is working on it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use colored::Colorize;
@@ -990,7 +991,16 @@ async fn resolve_page_target(
     Ok((resolved_space, raw_page))
 }
 
+fn write_page_output(mut out: impl Write, text: &str) -> io::Result<()> {
+    // A reader such as head can finish before a large Page has drained.
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
 pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error::Result<()> {
+    let output = |text: &str| write_page_output(io::stdout().lock(), text);
     match command {
         PageCommand::Upload { page, file, space } => {
             let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
@@ -1005,7 +1015,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 CliError::Launch("page linked needs --conversation outside a Run".into())
             })?;
             let pages = linked_pages(hub_url, token, &channel_pages_route(&conversation)).await?;
-            print!("{}", render_linked_pages(&pages));
+            output(&render_linked_pages(&pages))?;
             Ok(())
         }
         PageCommand::Tree { space, summaries } => {
@@ -1013,9 +1023,9 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             let url = with_route(hub_url, &format!("/api/spaces/{}/pages", enc(&space)));
             let response: TreeResponse = http::request_json(&url, "GET", Some(token), None).await?;
             if response.pages.is_empty() {
-                println!("(no pages yet)");
+                output("(no pages yet)\n")?;
             } else {
-                print!("{}", render_page_tree(&response.pages, summaries));
+                output(&render_page_tree(&response.pages, summaries))?;
             }
             Ok(())
         }
@@ -1033,9 +1043,9 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             let response: SearchResponse =
                 http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
             if response.results.is_empty() {
-                println!("(no page holds every word of that; try fewer words)");
+                output("(no page holds every word of that; try fewer words)\n")?;
             } else {
-                print!("{}", render_page_search(&response.results));
+                output(&render_page_search(&response.results))?;
             }
             Ok(())
         }
@@ -1068,7 +1078,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 let route = format!("{}?{}", page_route(&space, &page), query.join("&"));
                 let mut part = read_page_part(hub_url, token, &route).await?;
                 match (&part.outline, &part.section) {
-                    (Some(outline), _) => print!("{}", render_page_outline(&part.page, outline)),
+                    (Some(outline), _) => output(&render_page_outline(&part.page, outline))?,
                     (None, Some(mark)) => {
                         part.page.body = page_text_for_agent(
                             hub_url,
@@ -1078,7 +1088,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                             &part.page.body,
                         )
                         .await;
-                        print!("{}", render_page_section(&part.page, &mark.id));
+                        output(&render_page_section(&part.page, &mark.id))?;
                     }
                     (None, None) => {}
                 }
@@ -1089,7 +1099,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 let changes: PageChanges =
                     http::request_json(&with_route(hub_url, &route), "GET", Some(token), None)
                         .await?;
-                print!("{}", render_page_changes(&changes));
+                output(&render_page_changes(&changes))?;
                 return Ok(());
             }
             let mut query = Vec::new();
@@ -1152,10 +1162,11 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             {
                 header.push_str(&live_write_hint(&response.page.summary.page_id));
             }
-            print!(
-                "{}",
-                render_page_read(&response.page, awareness.as_ref(), &header)
-            );
+            output(&render_page_read(
+                &response.page,
+                awareness.as_ref(),
+                &header,
+            ))?;
             Ok(())
         }
         PageCommand::Edit {
@@ -2119,6 +2130,18 @@ mod page_tests {
         // The same lines quoted as code are the page's text.
         let quoted = "# CLI\n\n```\npageId: p\nheadRevision: 3\n```\n";
         assert_eq!(page_text(quoted).unwrap(), quoted);
+    }
+
+    #[test]
+    fn page_output_accepts_an_early_reader_exit_but_reports_other_write_failures() {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let text = render_linked_pages(&[]);
+        write_page_output(writer, &text).unwrap();
+
+        let mut short = [0; 1];
+        let err = write_page_output(&mut short[..], &text).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
     }
 
     #[test]
