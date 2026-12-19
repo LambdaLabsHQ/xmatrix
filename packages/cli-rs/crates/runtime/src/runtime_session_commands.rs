@@ -541,7 +541,10 @@ mod tests {
             let mut background = next();
             background.setup_machine = false;
             background.force_replace_owner = true;
-            assert!(save_desktop_import(background).await.is_err());
+            assert!(matches!(
+                save_desktop_import(background).await,
+                Err(CliError::Auth(_))
+            ));
             let retained = load_session_for_hub(&saved.hub_url).await.unwrap();
             assert_eq!(retained.user.id, saved.user.id);
             drop(daemon);

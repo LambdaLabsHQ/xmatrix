@@ -2573,10 +2573,14 @@ fn lock_daemon_file(wait: bool) -> error::Result<std::fs::File> {
 
     match lock_result {
         Ok(()) => Ok(file),
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Err(CliError::Launch(format!(
-            "xMatrix daemon is already running for {}; stop it before starting another daemon",
-            dir.display()
-        ))),
+        // Windows reports ERROR_LOCK_VIOLATION here. Match fs2's platform
+        // contention code so desktop imports can check the live owner.
+        Err(err) if err.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+            Err(CliError::Launch(format!(
+                "xMatrix daemon is already running for {}; stop it before starting another daemon",
+                dir.display()
+            )))
+        }
         Err(err) => Err(CliError::Io(err)),
     }
 }
