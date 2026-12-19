@@ -192,7 +192,7 @@ import { spaceAgentSetupState } from "./space-agent-setup";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { registrationListed } from "./my-agents-registrations";
 import { registrationTupleId } from "./use-registration-command";
-import { AGENT_PRESETS, browserPageOf, WEB_PROXY_ROUTES, type ChannelSnapshot } from "@xmatrix/protocol";
+import { AGENT_PRESETS, browserPageOf, onboardingStageOf, WEB_PROXY_ROUTES, type ChannelSnapshot } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { ReaderLocaleContext, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { harnessSpaceKey } from "./harness-space-switch";
@@ -265,6 +265,7 @@ if (
 ) {
   void MessageTimeline.preload().catch(() => undefined);
 }
+const WelcomeRecovery = dynamic(() => import("./onboarding-message").then(m => m.WelcomeRecovery));
 const FlowPlacedMemoryWindows = dynamic(() => import("./memory-live-block-window").then(m => m.FlowPlacedMemoryWindows));
 
 // Optional destinations must not load the history renderer or the setup
@@ -3123,7 +3124,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     () => spaces.find((space) => space.id === selectedChannel?.spaceId && space.blockPlacementsEnabled === true)?.id,
     [selectedChannel?.spaceId, spaces],
   );
-  const memoizedDocumentHeaderSlot = useMemo(
+  const placedMemorySlot = useMemo(
     () => (!companion && !isMainDraftChannel && selectedChannelIdForHeader && placementSpaceId && token ? (
       <FlowPlacedMemoryWindows
         spaceId={placementSpaceId}
@@ -3135,6 +3136,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ) : undefined),
     [canUseSelectedChannel, companion, isMainDraftChannel, openPlacedMemoryPage, selectedChannelIdForHeader, placementSpaceId, token],
   );
+  // The catalog keeps the welcome marker even if its original steps were
+  // recalled. Do not infer it from a localized title or an empty timeline.
+  const welcomeSpace = selectedChannel?.metadata?.welcome === true && canUseSelectedChannel
+    && historyRenderAuthorized && !historyError && !isMainDraftChannel && !companion
+    ? selectedChannel.spaceId : null;
+  const userIdForWelcome = user?.id;
+  const memoizedDocumentHeaderSlot = useMemo(() => {
+    if (!welcomeSpace || !token || !userIdForWelcome) return placedMemorySlot;
+    const stages = new Set(timeline.map(item => !item.recalledAt && item.provenance === "system_fact"
+      ? onboardingStageOf(item.metadata) : null));
+    const setup = !stages.has("bring-agents");
+    const guide = !stages.has("agents-in");
+    if (!setup && !guide) return placedMemorySlot;
+    return <>
+      <WelcomeRecovery key={welcomeSpace} setup={setup} guide={guide} spaceId={welcomeSpace}
+        token={token} userId={userIdForWelcome} onStartFlow={canCreateChannel ? startNewConversation : undefined} />
+      {placedMemorySlot}
+    </>;
+  }, [welcomeSpace, token, userIdForWelcome, placedMemorySlot, timeline, canCreateChannel, startNewConversation]);
   const memoizedMobileHeaderSlot = useMemo(
     () => (!companion && hasSelectedChannel ? (
       <MobileChannelSummaryPlaque

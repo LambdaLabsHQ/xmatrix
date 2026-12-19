@@ -1,3 +1,4 @@
+import { isHumanReadOnlyBlockKind } from "@xmatrix/protocol";
 import type { AgentTraceTargetLike } from "./agent-trace-target";
 import type { ThreadReplyPreview } from "./thread-reply-preview";
 import type { MessageLinkOrigin } from "./message-link-origin";
@@ -161,6 +162,10 @@ export function isXMatrixSystemNoticeMessage(message: ChannelMessage): boolean {
   if (messageRichMetadata(message)?.xmatrixSystemNotice !== true) return false;
   const label = message.from.label.trim().toLowerCase();
   return label === "xmatrix" || label.startsWith("xmatrix ");
+}
+
+export function isHumanReadOnlyBlock(item: TimelineItem): boolean {
+  return item.provenance === "system_fact" && isHumanReadOnlyBlockKind(item.metadata?.kind);
 }
 
 export function timelineItemId(

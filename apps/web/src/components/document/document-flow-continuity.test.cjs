@@ -6,6 +6,7 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const { EditorState, TextSelection } = require("prosemirror-state");
 const {
+  canOpenFlowBlockEditor,
   computeMergedBlockBody,
   findAdjacentCoEditableRow,
   findLastCoEditableRow,
@@ -76,4 +77,15 @@ test("co-editable navigation and tail focus skip blocks that are actively stream
   // When the tail block itself is actively streaming in place, ArrowUp/Backspace from tail skips it.
   streamingIds.add("m-3");
   assert.equal(findLastCoEditableRow(rows, isStreaming)?.messageId, "m-1");
+});
+
+test("human selection and Backspace skip guide blocks even when attributed to the owner", () => {
+  const row = { messageId: "guide", body: "Setup", senderKind: "user", own: true,
+    provenance: "system_fact", metadata: { kind: "xmatrix.onboarding.v1", stage: "bring-agents" } };
+  assert.equal(isCoEditableFlowRow(row), false);
+  assert.equal(canOpenFlowBlockEditor(row, false, () => false), false);
+  assert.equal(canOpenFlowBlockEditor(row, true, () => false), false);
+  assert.equal(canOpenFlowBlockEditor({ ...row, metadata: {} }, true, () => false), true);
+  assert.equal(findLastCoEditableRow([row]), undefined);
+  assert.equal(isCoEditableFlowRow({ ...row, provenance: undefined }), true);
 });

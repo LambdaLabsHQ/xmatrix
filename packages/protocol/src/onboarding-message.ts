@@ -7,6 +7,12 @@
  */
 export const ONBOARDING_MESSAGE_KIND = "xmatrix.onboarding.v1";
 
+/** Product-authored blocks can carry a human owner's identity for delivery.
+ * Use the stored kind, never a client-provided read-only flag, for authority. */
+export function isHumanReadOnlyBlockKind(kind: unknown): boolean {
+  return kind === ONBOARDING_MESSAGE_KIND;
+}
+
 export const ONBOARDING_STAGES = ["bring-agents", "agents-in", "connect-agents"] as const;
 export type OnboardingStage = typeof ONBOARDING_STAGES[number];
 

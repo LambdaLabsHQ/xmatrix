@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Keep welcome setup usable after guide messages are cleared
+
+System setup blocks are read-only for people. Existing cleared welcome flows show missing controls using live setup progress. Once an agent is ready, the welcome offers examples, a project wiki tutorial, document import and a reminder that the flow can be deleted.
+
+Verify with the message reaction participants database tests, document flow continuity tests and Web Playwright `welcome-conversation.spec.ts` on desktop and phone.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Preserve sign-in when the local daemon cannot confirm its owner
 
 Desktop session import now keeps the saved account when a running service does not answer the owner check. A first sign-in or offline change can still proceed while holding the daemon lock. Only a confirmed foreground switch can override a busy owner.
