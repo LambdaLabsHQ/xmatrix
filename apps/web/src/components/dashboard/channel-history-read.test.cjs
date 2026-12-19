@@ -49,7 +49,7 @@ function installWindowStubs() {
   };
 }
 
-function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialRevision, initialMessages = [row("ch-1", 1, "v1")], queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }) }) {
+function makeReadHarness({ fetchChannelHistoryQuery, relaySocketLive = () => false, catalogHead, disk, initialRevision, initialMessages = [row("ch-1", 1, "v1")], queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }) }) {
   const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
   if (initialMessages.length > 0) {
     rebuild(historyBook, "ch-1", initialMessages, false, { contentRevision: initialRevision });
@@ -92,7 +92,7 @@ function makeReadHarness({ fetchChannelHistoryQuery, catalogHead, disk, initialR
     productTailCacheHydratedStampsRef: { current: new Map(disk ? [["ch-1", { appliedContentRevision: 1 }]] : []) },
     queryClient,
     queueChannelTimelineScroll: () => {},
-    relaySocketLive: () => false,
+    relaySocketLive,
     selectedChannelCreating: false,
     selectedChannelId: "ch-1",
     selectedChannelIdRef: { current: "ch-1" },
@@ -467,6 +467,56 @@ test("WS focusAnswered promotes an in-flight preload out of pending so hover can
     queryClient.clear();
     if (prevWebSocket === undefined) delete global.WebSocket;
     else global.WebSocket = prevWebSocket;
+    restore();
+  }
+});
+
+test("history schedules one fallback only while foregrounded without push", async () => {
+  const restore = installWindowStubs();
+  let live = true;
+  const pending = new Set();
+  try {
+    for (const host of [window, document]) {
+      const events = new EventTarget();
+      for (const method of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+        host[method] = events[method].bind(events);
+      }
+    }
+    window.setInterval = (callback, ms) => {
+      assert.equal(ms, 30_000);
+      pending.add(callback);
+      return callback;
+    };
+    window.clearInterval = (id) => pending.delete(id);
+    const harness = makeReadHarness({
+      relaySocketLive: () => live,
+      fetchChannelHistoryQuery: async () => ({ messages: [], hasMore: false, contentRevision: 1 }),
+    });
+    const push = (connected) => {
+      live = connected;
+      window.dispatchEvent(new Event("xmatrix:human-push"));
+    };
+    assert.equal(pending.size, 0);
+    push(false);
+    push(false);
+    assert.equal(pending.size, 1);
+    window.dispatchEvent(new Event("xmatrix:native-suspend"));
+    assert.equal(pending.size, 0);
+    document.hidden = true;
+    window.dispatchEvent(new Event("xmatrix:native-resume"));
+    push(false);
+    assert.equal(pending.size, 0);
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(pending.size, 1);
+    push(true);
+    assert.equal(pending.size, 0);
+    push(false);
+    assert.equal(pending.size, 1);
+    harness.cleanup();
+    push(false);
+    assert.equal(pending.size, 0);
+  } finally {
     restore();
   }
 });
