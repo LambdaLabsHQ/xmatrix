@@ -775,7 +775,6 @@ type FullMessageRowProps = {
   onSelectAllFlowDocument?: () => boolean;
   onNavigateAdjacentBlock?: (message: TimelineItem, direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
-  hasBlockStream?: boolean;
 } & MessageRowProps;
 
 function canRenderFastRestingProseRow(
@@ -1346,7 +1345,7 @@ function MessageRowContent({
   readonly promotedState: RowPromotedState | null;
   readonly setPromotedState: (next: RowPromotedState | null) => void;
 }) {
-  const blockStreamEntry = useBlockStreamEntry(props.hasBlockStream === false ? undefined : props.message.messageId);
+  const blockStreamEntry = useBlockStreamEntry(props.message.messageId);
   const cursorAssignment = use(RowCursorContext);
   return renderResolvedMessageRow(props, blockStreamEntry, cursorAssignment, promotedState, setPromotedState);
 }

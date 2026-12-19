@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import { isLiveAgentStatus, type ChannelSnapshot, type LiveChannel } from "@xmatrix/protocol";
 import type {
   BlockStreamEntry,
@@ -88,44 +88,6 @@ export function useInstanceLiveProgress(instanceId: string | undefined): Instanc
 /** Unpersisted new blocks (`block_stream_v1`) in the open Channel. Reference-stable across body deltas. */
 export function useBlockStreamNewBlocks(store: ChannelBlockStreamStore): readonly BlockStreamNewRowRef[] {
   return useSyncExternalStore(store.subscribe, store.newBlocks, store.newBlocks);
-}
-
-/** Reference-stable set of block IDs in `timeline` currently holding a `block_stream_v1` entry. */
-export function useBlockStreamEntryIds(timeline: readonly { readonly messageId?: string }[]): ReadonlySet<string> {
-  const store = useContext(ChannelBlockStreamContext);
-  const heldRef = useRef<ReadonlySet<string> | null>(null);
-  if (!heldRef.current) heldRef.current = new Set();
-  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
-  const snapshot = useCallback(() => {
-    const prev = heldRef.current!;
-    if (!store || timeline.length === 0) {
-      return prev.size === 0 ? prev : (heldRef.current = new Set());
-    }
-    let count = 0;
-    for (const item of timeline) {
-      if (item.messageId && store.entry(item.messageId) !== undefined) count += 1;
-    }
-    if (count === 0) {
-      return prev.size === 0 ? prev : (heldRef.current = new Set());
-    }
-    if (prev.size === count) {
-      let same = true;
-      for (const item of timeline) {
-        if (item.messageId && store.entry(item.messageId) !== undefined && !prev.has(item.messageId)) {
-          same = false;
-          break;
-        }
-      }
-      if (same) return prev;
-    }
-    const next = new Set<string>();
-    for (const item of timeline) {
-      if (item.messageId && store.entry(item.messageId) !== undefined) next.add(item.messageId);
-    }
-    heldRef.current = next;
-    return next;
-  }, [store, timeline]);
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /** Monotonic `(entityVersion, liveRev)` block stream state for one row (`block_stream_v1`). */

@@ -146,7 +146,7 @@ import type { ConversationPage } from "@/components/pages/conversation-page-card
 import { PageReferenceScopeProvider,type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider } from "./questionnaire-card";
 import { useChannelForComposer,useRealtimeChannelValue } from "./realtime-channels";
-import { ChannelBlockStreamContext, useBlockStreamEntryIds } from "./use-channel-live";
+import { ChannelBlockStreamContext } from "./use-channel-live";
 import {
 resolveBlockCursorAssignment,
 selectProjectedRowCursors,
@@ -365,7 +365,6 @@ interface TimelineVirtualRowProps {
   readonly stalledAddress: string | undefined;
   readonly insideFold?: boolean;
   readonly blockFoldExpanded?: boolean;
-  readonly hasBlockStream: boolean;
   readonly renderConnectorGroup?: MountedMessageRowProps["renderConnectorGroup"];
   readonly renderRow: (props: TimelineVirtualRowProps) => ReactNode;
 }
@@ -729,7 +728,6 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const composeContext = useContext(DocumentComposeActionsContext);
   const blockStreamStore = useContext(ChannelBlockStreamContext);
-  const activeBlockStreamIds = useBlockStreamEntryIds(timeline);
   const liveBlockDrafts = useLiveBlockDrafts();
   const [activeReductionComposer, setActiveReductionComposer] = useState<CommentDraftAnchor | null>(null);
   const inlineComments = precomputedBase.inlineComments;
@@ -3388,7 +3386,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       stalledAddress,
       insideFold = false,
       blockFoldExpanded = false,
-      hasBlockStream,
       renderConnectorGroup,
     } = rowProps;
     const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
@@ -3462,7 +3459,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     const messageRowElement = (
         <MessageRow
           {...sharedRowProps}
-          hasBlockStream={hasBlockStream}
           message={message}
           channel={rowChannel}
           agentLaunches={agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES}
@@ -3815,12 +3811,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       stalledAddress,
       insideFold,
       blockFoldExpanded: Boolean(message.messageId && expandedAutoFoldIds.has(blockFoldGroupId(message.messageId))),
-      hasBlockStream: Boolean(message.messageId && activeBlockStreamIds.has(message.messageId)),
       renderConnectorGroup,
       renderRow: renderMemoizedLeafRow,
     };
   }, [
-    activeBlockStreamIds,
     activeLiveEdit?.blockId,
     activeLiveInsert,
     arrivedAt,
