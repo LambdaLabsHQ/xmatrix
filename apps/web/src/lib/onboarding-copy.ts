@@ -79,7 +79,7 @@ const en = {
   approve: "Approve",
   notMine: "Not mine",
   turnOnFound: "Turn on the agents it finds",
-  setupComputers: (count: number) => count === 1 ? "Computer" : "Computers",
+  setupComputers: (count: number): string => count === 1 ? "Computer" : "Computers",
   setupAgents: "Agents",
   enabledCount: (count: number) => `${count} enabled`,
   looking: "Looking…",
