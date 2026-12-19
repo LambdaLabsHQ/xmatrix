@@ -58,6 +58,8 @@ export type SlashCommandTarget = {
   mention: string;
   label: string;
   status: SerializedAgent["status"];
+  rest?: MentionCandidate["rest"];
+  offlineReason?: MentionCandidate["offlineReason"];
   local: boolean;
   /** The Instance's face (protocol faces.ts). */
   face: FaceOf;
@@ -197,6 +199,8 @@ export function channelSlashCommands(
         mention: agentInstanceMentionLabel(agent.name, instance),
         label,
         status: instance.status,
+        rest: instance.rest,
+        offlineReason: instance.offlineReason,
         local: isLocalAgentCandidate(localMachineKeys, agent, instance),
         face: { kind: "agent", name: label, harness: agent.type || null, id: instance.id },
         email: agent.email,

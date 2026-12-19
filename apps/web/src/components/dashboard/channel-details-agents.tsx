@@ -1,5 +1,6 @@
 "use client";
 
+import { presenceDisplayStatus } from "./workspace-shell-presence";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import dynamic from "@/web/dynamic";
 import { Activity, ArrowRightLeft, ArrowUpRight, Compass, Cpu, FolderOpen, Loader2, Monitor, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
@@ -265,7 +266,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     const mention = instance.channelInstanceId ? `@${label}:${instance.channelInstanceId}` : undefined;
     const workspaceTag = channelAgentInstanceWorkspaceTag(instance, workspaces);
     const usageLimit = agentInstanceUsageLimit(presence, instance);
-    const displayStatus = workItem ? agentWorkDisplayStatus(workItem) : instance.status;
+    const displayStatus = workItem ? agentWorkDisplayStatus(workItem) : presenceDisplayStatus(instance);
     const waiting = displayStatus === "waiting" ? instance.runtimeState?.waiting : undefined;
     const issue = instance.runtimeState?.issue;
     const notice = instance.runtimeState?.notice;
@@ -284,7 +285,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
       channelId: channel.id,
       connectedAt: instance.connectedAt,
       name: label,
-      status: instance.status,
+      status: displayStatus,
+      activity: presenceStatusLabel(instance),
       gitBranch: instance.gitBranch,
       runtimeState: instance.runtimeState,
       usage: instance.usage,

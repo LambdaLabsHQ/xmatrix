@@ -156,7 +156,7 @@ test("the standby collaborator stays visible from the first character through la
     const record = () => {
       const rail = document.querySelector<HTMLElement>('[data-details-drawer="docked"]');
       const text = rail?.innerText ?? "";
-      if (text.match(/@claude/g)?.length !== 1 && gaps.length < 3) gaps.push(text);
+      if ((text.match(/@claude/g)?.length !== 1 || /\boffline\b/i.test(text)) && gaps.length < 3) gaps.push(text);
       raf = requestAnimationFrame(record);
     };
     let raf = requestAnimationFrame(record);
@@ -184,10 +184,24 @@ test("the standby collaborator stays visible from the first character through la
   socket.send({ type: "observable_event", event: { id: "launch", type: "channel_invocations_changed",
     channelId, workspaceUserId: "system:xmatrix", timestamp: now, metadata: {} } });
   await expect(rail.getByRole("button", { name: "Open @claude summon details" })).toBeVisible();
-  socket.send({ type: "instance_records", records: [instance] });
-  await expect(rail.locator(`[data-rail-agent="${instance.id}"]`)).toBeVisible();
+  // The Hub allocates an Instance before its first socket connects.
+  const starting = { ...instance, revision: { version: 1, sequence: 0 }, status: "offline", rest: "waking" };
+  socket.send({ type: "instance_records", records: [starting] });
+  const row = rail.locator(`[data-rail-agent="${instance.id}"]`);
+  const avatar = row.locator(".identity-avatar");
+  await expect(avatar).toHaveAttribute("data-rest", "waking");
+  await expect(row.getByText("Starting", { exact: true })).toBeVisible({ timeout: 2000 });
+  await expect(row.locator('[title*="offline" i], [aria-label*="offline" i]')).toHaveCount(0);
+  await expect(avatar.locator(".identity-avatar-face")).toHaveCSS("opacity", "1");
   await expect(rail.getByRole("button", { name: "Open @claude summon details" })).toHaveCount(0);
+  socket.send({ type: "instance_records", records: [{ ...instance, status: "online" }] });
+  await expect(avatar).toHaveAttribute("aria-label", /online/);
+  await expect(row.getByText("online", { exact: true })).toBeVisible();
   expect(await frames.evaluate((finish) => finish())).toEqual([]);
+  // An actual loss of the machine must still be visible.
+  socket.send({ type: "instance_records", records: [{ ...instance, revision: { version: 2, sequence: 2 },
+    status: "offline", offlineReason: "machine_offline" }] });
+  await expect(row.getByText("Machine offline", { exact: true })).toBeVisible();
   expect(await liveEdit.evaluate((node, original) => node === original, editor)).toBe(true);
   await expect(liveEdit).toBeFocused();
 });

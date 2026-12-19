@@ -288,11 +288,17 @@ test("avatar status stays still while live work and rest states change", async (
   expect(await dot.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe("none");
   await still();
 
+  report("offline", { rest: "sleeping" });
+  await expect(avatar).toHaveAttribute("data-rest", "sleeping");
+  await expect(face).toHaveCSS("opacity", "0.55");
+  await expect(face).toHaveClass(/\bgrayscale\b/);
+
   report("offline", { rest: "waking" });
   await expect(avatar).toHaveAttribute("data-rest", "waking");
-  await expect(face).toHaveCSS("opacity", "0.55");
+  await expect(avatar).toHaveAttribute("aria-label", /starting/);
+  await expect(face).toHaveCSS("opacity", "1");
+  await expect(face).toHaveCSS("filter", "none");
   expect(await dot.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe("none");
-  await expect(face).toHaveClass(/\bgrayscale\b/);
   await still();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await still();
