@@ -3,6 +3,7 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import Link from "@/web/link";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { RedeemProCode } from "./pro-codes";
 import { AppleSpaceBillingSection } from "./settings-apple-billing";
 import { GooglePlaySpaceBillingSection } from "./settings-google-play-billing";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -161,7 +162,7 @@ function StripeSpaceBillingSection({ userId, space }: {
             <PlanFeatures features={PRO_PLAN_FEATURES} />
           </PlanCard>
           <BillingWarnings billing={billing} spaceName={space.name} />
-          {complimentary && <p className="text-sm text-muted-foreground">Thanks for helping improve xMatrix. Nothing is charged: this Space returns to Free when the month ends, and its owner can buy Pro here then.</p>}
+          {complimentary && <p className="text-sm text-muted-foreground">Complimentary Pro is active. This Space returns to Free at the end of the period with no charge.</p>}
           {!billing.canManage ? (
             <p className="text-sm text-muted-foreground">Only the Space owner can change its plan.</p>
           ) : complimentary ? (
@@ -199,6 +200,8 @@ function StripeSpaceBillingSection({ userId, space }: {
             <SeatPips used={billing.seats.used} limit={billing.seats.limit} />
           </PlanCard>
           <BillingWarnings billing={billing} spaceName={space.name} />
+          {billing.canManage && <RedeemProCode key={JSON.stringify([userId, space.id])}
+            userId={userId} space={space} disabled={busy !== null} />}
           <PlanCard
             plan="pro"
             name="Pro"
