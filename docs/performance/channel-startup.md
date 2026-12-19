@@ -117,6 +117,13 @@ expire after 15 seconds and are cancelled on teardown. Browser priority hints
 favor the first catalog page, route resolution and foreground history over
 counts and background reads.
 
+The two sidebar workers expose their in-flight initial bundle reads to the
+same user, session and Channel. A hover or selection joins the matching read.
+Leaving a hover cancels only its wait. The normal catalog and revision checks
+still apply. This is the browser-side obligation behind the cost model's
+`preservesCompleteBranch` assumption. The local cache race only applies when
+the cache can supply the whole frame, including its Memory dependencies.
+
 After startup settles, read-ahead starts after 80 ms. It considers the first
 64 Channels in the Space and can also warm older rows exposed by scrolling
 or search. One batch of up to eight histories runs at a time, so recent
@@ -173,7 +180,7 @@ fixed 500 ms delay so a cache miss is observable.
 | Case | Samples | Median below | P95 below |
 | --- | ---: | ---: | ---: |
 | Preloaded | 30 | 120 ms | 250 ms |
-| Recovered from a partial batch | 30 | 120 ms | 250 ms |
+| Recovered from a partial batch before the press | 30 | 120 ms | 250 ms |
 | Uncached including one delayed open | 30 | 620 ms | 750 ms |
 
 The cold median must include the delay. The test prints each distribution
@@ -181,7 +188,14 @@ summary as `[channel-visible-ms]`. The separate socket test counts actual
 open and legacy history requests while only socket focus supplies the text.
 These measurements cover switching within an authenticated workspace.
 The same spec holds the foreground read while releasing a current batch
-after selection. It also holds the entire first catalog page across a reload
+after selection. A separate race in the same release gate selects a Channel
+with 18 messages and an Agent edit after the batch delivered the prose,
+while its background Memory bundle is still pending. Only the original
+bundle may finish. The message, linked section and edit card must appear
+without a replacement open. This tests the ordering of the reads. It does
+not establish a 50 ms bound on the remaining network wait.
+
+The spec also holds the entire first catalog page across a reload
 and checks that a cached row opens only once the Hub resolves the Channel.
 Track process launch and real network conditions separately with startup
 timing reports.

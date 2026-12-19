@@ -439,7 +439,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       && queryClient.getQueryData(xmatrixQueryKeys.domain(identity, "conversation-page-links", [channelSpaceId, channelId])) !== undefined
       && queryClient.getQueryData(xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId])) !== undefined,
     );
-    if (windowUpToDate && hasMemoryContextCached) {
+    const key = historyPreloadKey(token, channelId);
+    if (windowUpToDate && hasMemoryContextCached && !historyPreloadRef.current.isWarming(key)) {
       const heldMessages = heldWindow!.messages;
       const agentIds = expandPageEditsScope(
         heldMessages.map(({ messageId, from }) => ({ messageId, senderKind: from.kind })),
@@ -465,15 +466,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       });
       return;
     }
-    historyPreloadRef.current.start(historyPreloadKey(token, channelId), async (signal) => {
-      const page = await fetchChannelHistory(token, channelId, {
-        limit: INITIAL_HISTORY_LIMIT,
-        priority,
-        // Always include the window's final-state bundle so preloaded opens paint
-        // prose, Memory slices, PageEditCards, and private connector results in one pass.
-        includeOpenBundle: true,
-        signal,
-      });
+    historyPreloadRef.current.start(key, async (signal, warmup) => {
+      // Both paths request the same initial position window with its full bundle.
+      // Leaving a hover stops only this waiter, never the sidebar's read.
+      const page = warmup
+        ? await untilCallerAborts(warmup, signal)
+        : await fetchChannelHistory(token, channelId, {
+            limit: INITIAL_HISTORY_LIMIT, priority, includeOpenBundle: true, signal,
+          });
+      signal.throwIfAborted();
       // The catalog may have advanced since hover. Do not install an older
       // speculative bundle while the selected window is being rebuilt.
       if (isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined))) return page;
@@ -1427,6 +1428,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       !cachedStale && cachedHistory?.messages.length && !underfilled && hasMemoryContext && hasEditsReady,
     );
     const preloadKey = token ? historyPreloadKey(token, channelId) : "";
+    // Keyboard and search selection may arrive without a preceding hover.
+    if (!cachedWindowReady && token && historyPreloadRef.current.isWarming(preloadKey)) {
+      preloadChannelHistory(channelId);
+    }
     const hasPriorPreload = Boolean(
       !cachedWindowReady && token && historyPreloadRef.current.has(preloadKey),
     );
@@ -1454,7 +1459,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       startedAt: now,
       ...(cache === "hit" || adoptedSettledPreload || messagesAlreadyPresent ? { messagesMs: 0 } : {}),
     };
-  }, [applyChannelHistory, authenticatedUserId, channelsRef, historyBook, historyPreloadKey, holdProductTailCachePersistForSwitch, mergeChannelHighWater, queryClient, realtimeChannels, token]);
+  }, [applyChannelHistory, authenticatedUserId, channelsRef, historyBook, historyPreloadKey, holdProductTailCachePersistForSwitch, mergeChannelHighWater, preloadChannelHistory, queryClient, realtimeChannels, token]);
 
   const onChannelSwitchMessages = useCallback((channelId: string) => {
     const active = channelSwitchTimingRef.current;
@@ -1773,6 +1778,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [historyBook, scheduleProductTailCachePersist]);
 
   const { warmChannels } = useChannelHistoryWarmup({
+    historyPreloadRef,
+    historyPreloadKey,
     token,
     userId: authenticatedUserId,
     queryClient,

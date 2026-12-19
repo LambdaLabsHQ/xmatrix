@@ -37,6 +37,7 @@ import {
 } from "./workspace-admin-views";
 import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { requireSnapshot } from "./channel-history-input";
+import type { ChannelHistoryReadContext } from "./channel-history-read";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
 
@@ -45,7 +46,7 @@ const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
 
 /** Read recent tails in catalog order. Sidebar and search can supply
  * newly visible older Channels through warmChannels. */
-export function useChannelHistoryWarmup(input: {
+export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "historyPreloadRef" | "historyPreloadKey"> & {
   token: string | undefined;
   userId: string | null | undefined;
   queryClient: QueryClient;
@@ -73,7 +74,7 @@ export function useChannelHistoryWarmup(input: {
 }): { warmChannels: (extra: readonly ChannelSnapshot[]) => void } {
   const {
     token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
-    socketConnection,
+    socketConnection, historyPreloadRef, historyPreloadKey,
   } = input;
   const socketLive = useStableCallback(input.socketLive);
   const historyTailContiguous = useStableCallback(input.historyTailContiguous);
@@ -277,13 +278,12 @@ export function useChannelHistoryWarmup(input: {
           if (!channelNeedsOpenBundle(task.channelId, task.spaceId)) continue;
           const markRead = beginHistoryTailRead();
           try {
-            const bundlePage = await fetchChannelHistory(queue.token, task.channelId, {
-              priority: "low",
-              limit: INITIAL_HISTORY_LIMIT,
-              includeOpenBundle: true,
-              signal,
-            });
-            if (signal.aborted || selectedChannelIdRef.current === task.channelId) continue;
+            const key = historyPreloadKey(queue.token, task.channelId);
+            const bundlePage = await historyPreloadRef.current.warm(key, () =>
+              fetchChannelHistory(queue.token, task.channelId, {
+                priority: "low", limit: INITIAL_HISTORY_LIMIT, includeOpenBundle: true, signal,
+              }));
+            if (!bundlePage || signal.aborted || selectedChannelIdRef.current === task.channelId) continue;
             if (!commitWarmedPage(task.spaceId, task.channelId, bundlePage, markRead)) continue;
             if (userId && bundlePage.messages.length > 0) {
               await hydrateMissingWindowLayoutDeps({
@@ -439,7 +439,7 @@ export function useChannelHistoryWarmup(input: {
     };
     queue.trigger = schedule;
     schedule();
-  }, [beginHistoryTailRead, channels, getCatalogChannel, historyBook, historyTailContiguous, isListed, noteAuthoritativeHistoryHead, onWarmed, queryClient,
+  }, [beginHistoryTailRead, channels, getCatalogChannel, historyBook, historyPreloadKey, historyPreloadRef, historyTailContiguous, isListed, noteAuthoritativeHistoryHead, onWarmed, queryClient,
     ready, selectedChannelId, selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
 
   const warmChannels = useCallback((extra: readonly ChannelSnapshot[]) => {

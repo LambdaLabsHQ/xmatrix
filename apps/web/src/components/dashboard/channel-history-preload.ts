@@ -25,7 +25,27 @@ export class ChannelHistoryPreload<T extends {
   private pending?: Preload<T>;
   private opening?: Preload<T>;
 
-  start(key: string, read: (signal: AbortSignal) => Promise<T>, now = Date.now()): void {
+  // The bounded sidebar lanes own these reads and their abort signals. Expose
+  // only in-flight work, never a second cache of resolved history.
+  private readonly warming = new Map<string, Promise<T>>();
+
+  async warm(key: string, read: () => Promise<T>): Promise<T | undefined> {
+    if (this.has(key) || this.warming.has(key)) return undefined;
+    const request = read();
+    this.warming.set(key, request);
+    try {
+      const page = await request;
+      return this.warming.get(key) === request ? page : undefined;
+    } finally {
+      if (this.warming.get(key) === request) this.warming.delete(key);
+    }
+  }
+
+  isWarming(key: string): boolean {
+    return this.warming.has(key);
+  }
+
+  start(key: string, read: (signal: AbortSignal, warmup?: Promise<T>) => Promise<T>, now = Date.now()): void {
     if (this.pending?.key === key && this.pending.expiresAt > now) return;
     if (this.opening?.key === key && this.opening.expiresAt > now) return;
     cancel(this.pending);
@@ -41,7 +61,7 @@ export class ChannelHistoryPreload<T extends {
       // the normal authorized read's retry path.
       promise: Promise.resolve(undefined),
     };
-    entry.promise = read(controller.signal).then(
+    entry.promise = read(controller.signal, this.warming.get(key)).then(
       (value) => {
         if (!controller.signal.aborted) entry.settled = { value };
         return value;
@@ -100,6 +120,7 @@ export class ChannelHistoryPreload<T extends {
   }
 
   clear(): void {
+    this.warming.clear();
     cancel(this.pending);
     cancel(this.opening);
     this.opening = undefined;
