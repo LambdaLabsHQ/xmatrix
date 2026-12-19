@@ -3,7 +3,7 @@ import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, installPageTreeStubs, open
   from "./workspace-fixtures";
 
 /* In the unified desktop sidebar, New flow is the single creation entry in the
-   Space header. Memory grows automatically from Flows, with no manual New memory
+   Flow header. Memory grows automatically from Flows, with no manual New memory
    or New sub-page buttons. Nothing floats over what is open. */
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -31,19 +31,21 @@ for (const platform of ["win32", "darwin"]) {
   });
 }
 
-test("the unified Flow + Memory sidebar exposes compact New flow in the Space header, lit while the draft is open", async ({ page }) => {
+test("the Space header only switches workspaces and New flow stays in the Flow header", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
-  const create = page.locator(".app-sidebar .app-list-create");
+  const space = page.locator(".app-sidebar-space-header");
+  await expect(space.getByRole("button")).toHaveCount(1);
+  await expect(space.getByRole("button")).toHaveAccessibleName(E2E_SPACE.name);
+  const flowHeader = page.getByTestId("flow-section-header");
+  const create = flowHeader.getByRole("button", { name: "New flow" });
   await expect(create).toBeVisible();
-  await expect(create).toHaveAccessibleName("New flow");
   await expect(create).toHaveAttribute("title", /^New flow \((⌘N|Ctrl\+N)\)$/u);
   // The phone's + stays a phone control, and nothing floats over the conversation.
   await expect(page.locator(".app-mobile-create-fab")).toBeHidden();
   await expect(page.locator(".app-main .app-list-create")).toHaveCount(0);
 
   // Unified sidebar shows full-bleed Flow band above flat Flow rows and Memory band below.
-  const flowHeader = page.getByTestId("flow-section-header");
   const memoryHeader = page.getByTestId("memory-section-header");
   await expect(flowHeader).toContainText("Flow");
   await expect(memoryHeader).toContainText("Memory");
@@ -54,7 +56,12 @@ test("the unified Flow + Memory sidebar exposes compact New flow in the Space he
     row.boundingBox(),
   ]);
   expect(createBox && flowHeaderBox && rowBox).toBeTruthy();
-  expect(flowHeaderBox!.y).toBeGreaterThanOrEqual(createBox!.y + createBox!.height);
+  expect(createBox!.y).toBeGreaterThanOrEqual(flowHeaderBox!.y);
+  expect(createBox!.y + createBox!.height).toBeLessThanOrEqual(flowHeaderBox!.y + flowHeaderBox!.height);
+  expect(createBox!.width).toBeLessThanOrEqual(flowHeaderBox!.height);
+  const rightInset = flowHeaderBox!.x + flowHeaderBox!.width - createBox!.x - createBox!.width;
+  expect(rightInset).toBeGreaterThanOrEqual(0);
+  expect(rightInset).toBeLessThanOrEqual(18);
   expect(rowBox!.y).toBeGreaterThanOrEqual(flowHeaderBox!.y + flowHeaderBox!.height);
   const paint = await create.evaluate((button) => {
     const style = getComputedStyle(button);

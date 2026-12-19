@@ -4570,7 +4570,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 onSelect={selectSidebarChannel}
                 onDisplayedChannelsChange={warmChannels}
                 create={flowSidebarCreate}
-                onOpenSearch={openWorkspaceSearch}
                 linkedChannelIds={linkedFlowChannelIds}
                 overviewSection={desktopOverviewSection}
                 memorySection={desktopMemorySection}
