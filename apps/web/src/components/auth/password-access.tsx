@@ -21,6 +21,7 @@ import {
   AuthRequest,
   AuthShell,
 } from "@/components/auth/auth-shell";
+import { LoginEmailField, useLoginEmail } from "./login-email";
 import { Input } from "@/components/ui/input";
 
 function PasswordForm({ reset }: { reset: boolean }) {
@@ -31,7 +32,8 @@ function PasswordForm({ reset }: { reset: boolean }) {
   const loginHref = !reset && params.toString() ? `/login?${params}` : "/login";
   const handoff = !reset && Boolean(params.get("device_code") || params.get("cli_callback"));
   const [handoffConfirmed, setHandoffConfirmed] = useState(false);
-  const [email, setEmail] = useState("");
+  const loginEmail = useLoginEmail(!reset);
+  const { email, setEmail, remember } = loginEmail;
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [mismatch, setMismatch] = useState(false);
@@ -48,7 +50,7 @@ function PasswordForm({ reset }: { reset: boolean }) {
         await requestAccountPassword(email.trim());
         return "If this account exists, check its email for a password link.";
       }
-      const step = await signInWithPassword(email.trim(), password);
+      const step = await signInWithPassword(email.trim(), password, remember);
       setPassword("");
       // The existing login screen owns native/device handoff, the authenticator
       // code step, and validates its return path.
@@ -84,7 +86,9 @@ function PasswordForm({ reset }: { reset: boolean }) {
         <label className={AUTH_CHECK_CLASS}><input type="checkbox" checked={handoffConfirmed}
           onChange={event => setHandoffConfirmed(event.target.checked)} />I checked the request and code on my device.</label>
       </AuthRequest>}
-      {!token && <label className={AUTH_FIELD_CLASS}><span className={AUTH_LABEL_CLASS}>Email address</span>
+      {!reset && <LoginEmailField field={loginEmail} password disabled={busy}
+        onChange={() => { setPassword(""); submission.reset(); }} />}
+      {reset && !token && <label className={AUTH_FIELD_CLASS}><span className={AUTH_LABEL_CLASS}>Email address</span>
         <Input className={AUTH_INPUT_CLASS} type="email" autoComplete="username" required autoFocus value={email}
           onChange={e => setEmail(e.target.value)} /></label>}
       {(!reset || token) && <label className={AUTH_FIELD_CLASS}><span className={AUTH_LABEL_CLASS}>{reset ? "New password" : "Password"}</span>

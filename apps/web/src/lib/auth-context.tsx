@@ -30,6 +30,7 @@ import {
   type WebAuthSession,
 } from "./auth-client";
 import { nativeSessionRead } from "./desktop/session-read";
+import { recordLoginEmail } from "./saved-login-emails";
 import { rememberAppSignOut } from "./app-sign-in";
 import { sessionNotReadyMessage, type SessionNotReadyGap } from "./session-not-ready";
 import { sameValue } from "./same-value";
@@ -71,8 +72,8 @@ interface AuthState {
 
 interface AuthContextValue extends AuthState {
   signInWithOtp: (email: string) => Promise<void>;
-  verifyOtp: (email: string, token: string) => Promise<SignInStep>;
-  signInWithPassword: (email: string, password: string) => Promise<SignInStep>;
+  verifyOtp: (email: string, token: string, remember: boolean) => Promise<SignInStep>;
+  signInWithPassword: (email: string, password: string, remember: boolean) => Promise<SignInStep>;
   /** Finishes a sign-in that waits on the authenticator app's code. */
   verifySecondFactor: (code: string, options: { backup: boolean; trustDevice: boolean }) => Promise<void>;
   /** `returnTo` is where a completed sign-in goes; a failed one comes back to the page it started on. */
@@ -160,6 +161,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   });
   const router = useRouter();
   const stateRef = useRef(state);
+  // The password form changes routes before two-factor verification. Keep its
+  // choice in this provider only, never in the URL or storage while pending.
+  type EmailChoice = { email: string; remember: boolean };
+  const pendingEmail = useRef<EmailChoice | null>(null);
+
   const sessionLoadInFlightRef = useRef<Promise<Omit<AuthState, "loading">> | null>(null);
 
   const loadSessionStateOnce = useCallback(async (options?: { forceRefresh?: boolean }): Promise<Omit<AuthState, "loading">> => {
@@ -411,6 +417,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const setSessionFromAuthResponse = async (payload: AuthResponse) => {
+    pendingEmail.current = null;
     if (!payload.refreshToken) {
       throw new Error("Login response did not include a refresh token");
     }
@@ -424,23 +431,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const verifyOtp = async (email: string, token: string) => {
-    if (await verifyBetterAuthOtpWithRetry(email, token) === "two_factor") return "two_factor";
-    await adoptSignedInSession();
-    return "signed_in";
-  };
-
   /** The session a first or second factor just made, taken up here; a desktop app hands it to its CLI too. */
-  const adoptSignedInSession = async () => {
+  const adoptSignedInSession = async (choice?: EmailChoice | null) => {
     const next = await loadBetterAuthSessionAfterSignIn();
     if (!next.session || !next.user) throw new Error("Couldn't confirm sign-in. Try again.");
     await handDesktopSessionToCli(getDesktopBridge(), next.session.access_token);
+    pendingEmail.current = null;
+    if (choice) recordLoginEmail(next.user.email, choice.email, choice.remember);
     setState({ ...next, loading: false });
   };
 
+  const finishEmailSignIn = async (verification: Promise<SignInStep>, choice: EmailChoice) => {
+    pendingEmail.current = null;
+    const step = await verification;
+    if (step === "two_factor") pendingEmail.current = choice;
+    else await adoptSignedInSession(choice);
+    return step;
+  };
+
+  const verifyOtp = (email: string, token: string, remember: boolean) =>
+    finishEmailSignIn(verifyBetterAuthOtpWithRetry(email, token), { email, remember });
+
+  const signInWithPassword = (email: string, password: string, remember: boolean) =>
+    finishEmailSignIn(verifyBetterAuthPassword(email, password), { email, remember });
+
   const verifySecondFactor = async (code: string, options: { backup: boolean; trustDevice: boolean }) => {
     await verifyBetterAuthSecondFactor(code, options);
-    await adoptSignedInSession();
+    await adoptSignedInSession(pendingEmail.current);
   };
 
   const signInWithPasskey = async (autoFill = false) => {
@@ -449,12 +466,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signInWithApple = async (input: Parameters<typeof signInWithAppleIdToken>[0]) => {
+    pendingEmail.current = null;
     if (await signInWithAppleIdToken(input) === "two_factor") return "two_factor";
     await adoptSignedInSession();
     return "signed_in";
   };
 
   const signInWithSocial = async (provider: SocialSignInProvider, returnTo?: string) => {
+    pendingEmail.current = null;
     if (provider === "google" && !isBetterAuthGoogleEnabled()) {
       throw new Error("Google sign-in is not configured for this account. Use a login code while setup is completed.");
     }
@@ -463,13 +482,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       newAccountCallbackUrl(callbackURL));
   };
 
-  const signInWithPassword = async (email: string, password: string) => {
-    if (await verifyBetterAuthPassword(email, password) === "two_factor") return "two_factor";
-    await adoptSignedInSession();
-    return "signed_in";
-  };
-
   const logout = async (options?: { redirectTo?: LogoutDestination }) => {
+    pendingEmail.current = null;
     const destination = logoutDestination(options?.redirectTo);
     // Recorded first: the person is leaving this account, whatever the sign-out below answers.
     rememberAppSignOut();
