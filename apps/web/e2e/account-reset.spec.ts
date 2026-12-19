@@ -1,0 +1,117 @@
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, fixtureJson, fixtureRequests,
+  fixtureRequestBodies, installWorkspaceStubs } from "./workspace-fixtures";
+
+const owner = E2E_SPACE.ownerId;
+const spaceId = E2E_SPACE.id;
+const key = { spaceId, ownerUserId: owner, machineId: "laptop", harness: "codex" };
+const connections = ["sentry", "linear", "space"].map(providerId => ({ id: providerId, spaceId, providerId, providerName: providerId }));
+const reviewUrl = "/app/personal-sspaceperso/settings?section=account";
+async function open(page: Page, member = false) {
+  const space = member ? { ...E2E_SPACE, ownerId: "other", members: [{ ...E2E_SPACE.members[0], role: "member" }] } : E2E_SPACE;
+  await installWorkspaceStubs(page, { spaces: [space], channels: [E2E_CHANNEL,
+    { ...E2E_CHANNEL, id: "guide", name: "Keep welcome", metadata: { welcome: true } }],
+    registrations: [{ key, canManageOwnerGrant: true }, { key: { ...key, ownerUserId: "other", harness: "claude" } }],
+    machineDaemons: [{ id: "daemon", userId: owner, name: "Laptop", machineId: "laptop", status: "online", metadata: {} }] });
+  await fixtureJson(page, "reset-pages", /\/spaces\/space-personal\/pages$/u, { pages:
+    ["root", "leaf", "policy"].map(pageId => ({ pageId, title: pageId, headRevision: 1, position: pageId,
+      canEdit: true, governance: pageId === "policy", parentPageId: pageId === "leaf" ? "root" : null })) });
+  await fixtureJson(page, "reset-apps", /\/app-connections$/u, { connections });
+  await fixtureJson(page, "app-delete", /\/app-connections\/[^/]+$/u, { ok: true }, { method: "DELETE" });
+  await fixtureJson(page, "page-delete", /\/pages\/[^/]+$/u, { removed: true }, { method: "DELETE" });
+  await fixtureJson(page, "flow-delete", /\/channels\/[^/]+\/deletion$/u, {}, { method: "POST" });
+  await fixtureJson(page, "machine-delete", /\/machines\/[^/]+$/u, {}, { method: "DELETE" });
+  await fixtureJson(page, "reg-query", /\/agent-registrations\/query$/u,
+    { key, canManageOwnerGrant: true, access: { policy: { revision: 12 } } }, { method: "POST" });
+  await fixtureJson(page, "reg-command", /\/agent-registrations\/commands$/u, {}, { method: "POST" });
+  await page.goto(reviewUrl);
+  await expect(page.getByRole("link", { name: "Delete account…" })).toHaveAttribute("href", "/account/delete");
+  await page.getByRole("button", { name: "Reset…" }).click();
+  return page.getByRole("dialog", { name: "Reset selected data" });
+}
+
+test.describe("selective reset", () => {
+  test.use(E2E_DESKTOP_CONTEXT);
+  test("cancel, preview and confirm affect only selected connections", async ({ page }) => {
+    const dialog = await open(page);
+    await expect(dialog.getByText("Review")).toBeDisabled();
+    await dialog.getByRole("checkbox", { name: /App connections/ }).check();
+    await dialog.getByText("Review").click();
+    const confirm = dialog.getByText("Confirm reset");
+    await expect(confirm).toBeDisabled();
+    await dialog.getByText("Cancel").click();
+    expect(await fixtureRequests(page, "app-delete")).toEqual([]);
+    await page.getByRole("button", { name: "Reset…" }).click();
+    await dialog.getByRole("checkbox", { name: /App connections/ }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByRole("checkbox", { name: "space" })).toHaveCount(0);
+    await dialog.getByRole("textbox").fill("RESET");
+    await dialog.getByRole("checkbox", { name: "linear" }).uncheck();
+    await expect(confirm).toBeDisabled();
+    await dialog.getByRole("textbox").fill("RESET");
+    await confirm.click();
+    await expect(dialog.getByText("Completed 1 / 1")).toBeVisible();
+    expect(await fixtureRequests(page, "app-delete")).toEqual([expect.stringMatching(/\/sentry$/u)]);
+    for (const id of ["page-delete", "flow-delete", "machine-delete", "reg-command"]) expect(await fixtureRequests(page, id)).toEqual([]);
+  });
+
+  test("memory deletes children first, flows preserve Welcome and agents use the owner's Space switch", async ({ page }) => {
+    const dialog = await open(page);
+    for (const name of [/Memory/, /^Flows/, /My Agents/]) await dialog.getByRole("checkbox", { name }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog.getByRole("textbox")).toBeVisible();
+    await expect(dialog).not.toContainText("Keep welcome");
+    await expect(dialog).not.toContainText("claude");
+    await dialog.getByRole("textbox").fill("RESET");
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByText("Completed 4 / 4")).toBeVisible();
+    expect(await fixtureRequests(page, "page-delete")).toEqual([expect.stringMatching(/\/leaf$/u), expect.stringMatching(/\/root$/u)]);
+    expect(await fixtureRequestBodies(page, "flow-delete")).toEqual([{ name: "general", confirmation: "DELETE", acknowledge: true }]);
+    expect(await fixtureRequestBodies(page, "reg-command")).toEqual([expect.objectContaining({
+      action: "space-state", key, state: "disabled", expectedRevision: 12 })]);
+    expect(await fixtureRequests(page, "machine-delete")).toEqual([]);
+  });
+
+  test("partial failure shows confirmed removals and stops before the next item", async ({ page }) => {
+    const dialog = await open(page);
+    await fixtureJson(page, "refused", /\/pages\/root$/u, { error: "A new child exists" }, { method: "DELETE", status: 409 });
+    for (const name of [/Memory/, /App connections/]) await dialog.getByRole("checkbox", { name }).check();
+    await dialog.getByText("Review").click();
+    await dialog.getByRole("textbox").fill("RESET");
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByRole("alert")).toContainText("Stopped");
+    await expect(dialog).toContainText("Completed 1 / 4");
+    await expect(dialog).toContainText("Memory · leaf");
+    await expect(dialog).toContainText("Unconfirmed · root");
+    expect(await fixtureRequests(page, "refused")).toHaveLength(1);
+    expect(await fixtureRequests(page, "app-delete")).toHaveLength(0);
+  });
+
+  test("a changed preview stops before any write", async ({ page }) => {
+    const dialog = await open(page);
+    await dialog.getByRole("checkbox", { name: /App connections/ }).check();
+    await dialog.getByText("Review").click();
+    await dialog.getByRole("textbox").fill("RESET");
+    await fixtureJson(page, "changed", /\/app-connections$/u, { connections: [] });
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByRole("alert")).toContainText("The list changed");
+    expect(await fixtureRequests(page, "app-delete")).toEqual([]);
+  });
+});
+
+test.describe("mobile account", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+  test("a member can reset their own machine but cannot bulk delete Space content", async ({ page }) => {
+    const dialog = await open(page, true);
+    await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await dialog.getByRole("checkbox", { name: /My computers/ }).check();
+    await dialog.getByText("Review").click();
+    await expect(dialog).toContainText("Every agent running on them stops across all Spaces");
+    await dialog.getByRole("textbox").fill("RESET");
+    await dialog.getByText("Confirm reset").click();
+    await expect(dialog.getByText("Completed 1 / 1")).toBeVisible();
+    expect(await fixtureRequests(page, "machine-delete")).toEqual([expect.stringMatching(/\/laptop$/u)]);
+  });
+});
