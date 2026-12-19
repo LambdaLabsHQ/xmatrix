@@ -791,6 +791,11 @@ export class RelayRuntimeProductCallbackAdapter {
     return this.agentInstance.deliverSwitchContinuation(input);
   }
 
+  deliverAgentInboxWake(input: Parameters<AgentInstanceRuntimeTransport["deliverAgentInboxWake"]>[0]):
+    ReturnType<AgentInstanceRuntimeTransport["deliverAgentInboxWake"]> {
+    return this.agentInstance.deliverAgentInboxWake(input);
+  }
+
   switchAgentInstanceControl(
     input: Parameters<AgentInstanceRuntimeTransport["switchInstanceControl"]>[0],
   ): ReturnType<AgentInstanceRuntimeTransport["switchInstanceControl"]> {
