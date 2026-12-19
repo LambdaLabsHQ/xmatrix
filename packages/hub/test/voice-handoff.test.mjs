@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { callerMessageMetadata, isDocumentBlockRecord, voiceHandoffOf, activityMessageKind } from "@xmatrix/protocol";
+import { voiceFinal, voiceRequest, voiceHandoffMetadata } from "../src/voice-handoff.ts";
+import { renderAgentTurnMessage } from "../src/agent-turn-message.ts";
+import { renderLaunchContext } from "../src/agent-launch-context.ts";
+import { agentChannelMessageDeliveryIntent, agentChannelMessageMaySteer, shouldResolveDefaultWorkTarget }
+  from "../src/runtime-transport/channel-message-frame.ts";
+import { isVisibleDocumentChunk } from "../src/channel-document-adapter.ts";
+
+const handoffId = "12345678-0000-4000-8000-000000000001";
+const previous = "12345678-0000-4000-8000-000000000002";
+const sentAt = "2026-01-01T12:00:00Z";
+const callId = "call-1";
+const input = { callId, voiceBlockId: "transcript" };
+const post = { body: "@codex\nCheck launch", launch: true, clientMessageId: handoffId, voiceHandoff: input };
+const transcript = {
+  spaceId: "space", mode: "open", authorId: "u", body: "**Voice transcript**\n\n- **You**: Check launch",
+  metadata: { xmatrixProvenance: "system_fact", voiceBlock: { callId, segmentIndex: 1, startedAt: sentAt, mode: "global" } },
+};
+const message = { from: { kind: "user", label: "Ann", userId: "u" }, channelId: "c", sentAt, sequence: 1,
+  messageId: "transcript", body: transcript.body, metadata: transcript.metadata };
+const read = async () => transcript;
+const open = async () => true;
+const recipient = { agentName: "codex", instanceId: "c:1" };
+
+test("handoff is a runtime task at cold start and steer, never a second document block or a prompt in history", async () => {
+  const metadata = await voiceHandoffMetadata(voiceRequest(post), "u", read, open);
+  const task = { ...message, messageId: handoffId, sequence: 2, entityVersion: 1, body: post.body, metadata };
+  assert.equal(isDocumentBlockRecord(message), true);
+  assert.equal(isVisibleDocumentChunk(task), false);
+  assert.equal(isDocumentBlockRecord(task), false);
+  assert.equal(voiceHandoffOf(callerMessageMetadata(metadata)), undefined);
+  assert.equal(agentChannelMessageDeliveryIntent(message, recipient), "context");
+  const cold = renderLaunchContext({ channelId: "c", complete: true, messages: [message, task],
+    startedForId: handoffId, readAt: sentAt });
+  assert.equal(cold.text, undefined);
+  assert.equal(cold.throughSequence, 2);
+  assert.equal(cold.startedFor.body, post.body);
+  assert.equal(cold.startedForPrompt, renderAgentTurnMessage(task, recipient, sentAt));
+  assert.match(cold.startedForPrompt, /under:transcript final/);
+  assert.ok(!cold.startedForPrompt.includes("under:" + handoffId));
+  assert.match(cold.startedForPrompt, /"kind":"end_call"/);
+  const steer = { ...task, body: "only today" };
+  assert.equal(agentChannelMessageMaySteer(steer, recipient), true);
+  assert.equal(shouldResolveDefaultWorkTarget({ ...steer, senderKind: "user", messageKind: activityMessageKind(undefined, metadata) }), true);
+  const ordinary = { ...task, metadata: {}, messageId: "later", sequence: 3, body: "continue by text" };
+  const later = renderLaunchContext({ channelId: "c", complete: true, messages: [message, task, ordinary],
+    startedForId: "later", readAt: sentAt });
+  assert.match(later.text, /Voice transcript/);
+  assert.doesNotMatch(later.text + later.startedForPrompt, /@codex|end_call|voice handoff/);
+});
+
+test("handoff input cannot confer authority, hide an edit, or include arbitrary view data", async () => {
+  for (const changes of [{ clientMessageId: "unknown" }, { launch: false }, { metadata: {} }, { attachments: [] },
+    { senderAgentId: "agent" }, { body: "/stop @codex:1" }, { voiceHandoff: { ...input, previousHandoffId: handoffId } },
+    { voiceHandoff: { ...input, surface: { kind: "page", id: "p", title: "private" } } }]) {
+    assert.equal(voiceRequest({ ...post, ...changes }), undefined, JSON.stringify(changes));
+  }
+  for (const changes of [{ mode: "closed" }, { authorId: "someone" }, { body: "unrelated" }, { metadata: {} }]) {
+    assert.equal(await voiceHandoffMetadata(input, "u", async () => ({ ...transcript, ...changes }), open), undefined);
+  }
+  assert.equal(await voiceHandoffMetadata({ ...input, callId: "other" }, "u", read, open), undefined);
+  const task = { ...input, previousHandoffId: previous, surface: { kind: "page", id: "p" } };
+  const lookup = async id => id === previous ? { ...transcript, metadata: { xmatrixVoiceHandoff: input } } : transcript;
+  assert.equal(await voiceHandoffMetadata(task, "u", read, open), undefined);
+  assert.equal(await voiceHandoffMetadata(task, "u", lookup, async () => false), undefined);
+  assert.deepEqual(voiceHandoffOf(await voiceHandoffMetadata(task, "u", lookup,
+    async (space, s) => space === "space" && s.id === "p")), task);
+  const anchored = async () => ({ ...transcript, mode: "closed", metadata: {
+    voiceBlock: { ...transcript.metadata.voiceBlock, mode: "channel" } } });
+  assert.deepEqual(voiceHandoffOf(await voiceHandoffMetadata(input, "u", anchored, open)), input);
+  const crossView = { ...input, surface: task.surface };
+  assert.deepEqual(voiceHandoffOf(await voiceHandoffMetadata(crossView, "u", anchored, open)), crossView);
+  assert.equal(await voiceHandoffMetadata(crossView, "u", anchored, async () => false), undefined);
+});
+
+test("only an exact structured goodbye can carry a call action", () => {
+  const voiceAction = { kind: "end_call", callId, handoffId };
+  const farewell = { goodbye: "拜拜！", voiceAction };
+  const raw = JSON.stringify(farewell);
+  assert.deepEqual(voiceFinal(raw, "execution"), farewell);
+  assert.equal(voiceFinal(raw, undefined), undefined);
+  for (const value of ["拜拜！[[end_call]]", "Example: " + raw, "```json\n" + raw + "\n```",
+    JSON.stringify({ ...farewell, goodbye: "" }), JSON.stringify({ ...farewell, extra: "x" })]) {
+    assert.equal(voiceFinal(value, "execution"), undefined);
+  }
+});

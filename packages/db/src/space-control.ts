@@ -280,6 +280,7 @@ interface ChannelRow extends ChannelPresentationRow {
   visible_human_ids?: string[];
   /** Whether the reading principal holds Channel write capability (`message_active_command_preflight`). */
   can_write?: boolean;
+  can_read?: boolean;
 }
 
 /**
@@ -1948,6 +1949,7 @@ export class PostgresSpaceControlRepository {
     let result: {
       channel: Record<string, unknown>;
       canWrite: boolean;
+      canRead: boolean;
       openChannelHumanMemberIdsBySpace: Record<string, string[]>;
     };
     const session = this.database.openSession();
@@ -1958,12 +1960,14 @@ export class PostgresSpaceControlRepository {
       // The shared predicate checks current Space membership and Channel grants
       // in the same statement as the row, without a list cursor or catalog head.
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_get_v7",
+        name: "channel_get_v8",
         text: `SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,c.published_at,
             c.metadata_json,c.version,c.created_at,c.updated_at,
             s.owner_user_id AS created_by_fallback,
             COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
               WHERE counter.space_id=c.space_id AND counter.channel_id=c.channel_id),0) AS content_revision,
+            (${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
+              principalKindSql: "$3", principalIdSql: "$4" })}) AS can_read,
             (${channelCapabilityPredicate({ capability: "message_active_command_preflight", channelAlias: "c",
               principalKindSql: "$3", principalIdSql: "$4" })}) AS can_write
           FROM data.channels c JOIN data.spaces s ON s.space_id=c.space_id
@@ -1984,6 +1988,7 @@ export class PostgresSpaceControlRepository {
       );
       result = {
         channel,
+        canRead: row.can_read === true,
         canWrite: row.can_write === true,
         openChannelHumanMemberIdsBySpace: openChannelHumanMemberIdsBySpaceResult,
       };

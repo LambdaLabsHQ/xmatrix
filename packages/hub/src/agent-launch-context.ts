@@ -1,4 +1,4 @@
-import { channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
+import { voiceHandoffOf, channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
   type ChannelSummarySource, type InstanceRecord, type PageDocument } from "@xmatrix/protocol";
 import { browserPageLine, needsDocumentWindow, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
 
@@ -248,8 +248,12 @@ export function renderLaunchContext(input: {
   }
   // Work activity entries record a Run's own tool steps for humans; Agents skip
   // them in launch history so peers do not narrate or react to each other's steps.
+  // Voice routing records have no human-facing prose. The current request already
+  // carries its intent. The full transcript remains available by its visible id.
+  const voice = voiceHandoffOf(startedFor?.metadata);
   const shown = all.filter((message) =>
-    message.messageId !== input.startedForId && !isWorkActivity(message.metadata));
+    message.messageId !== input.startedForId && !isWorkActivity(message.metadata) &&
+    !voiceHandoffOf(message.metadata) && message.messageId !== voice?.voiceBlockId);
   // A new conversation's only message is the one the Run was started for: nothing goes in front of it.
   if (!shown.length) return result;
   const kept: string[] = [];

@@ -1,3 +1,4 @@
+import { voiceHandoffOf } from "./voice-handoff.js";
 import { activityIsAgentContext, activityWorkDiffAdmits } from "@xmatrix/core-mbt";
 import { CHANNEL_QUIET_MESSAGE_KIND, isQuietMessage } from "./block-fold.js";
 import {
@@ -87,6 +88,7 @@ export const activityMessageKind = (requested: string | undefined, metadata: unk
 /** Whether a message's metadata is an Agent instruction (AGENT_INSTRUCTION_MESSAGE_KINDS). */
 export function isAgentInstruction(metadata: Record<string, unknown> | undefined): boolean {
   if (!metadata) return false;
+  if (voiceHandoffOf(metadata)) return true;
   if (metadata.xmatrixCollaboratorGoalSync === true) {
     return true;
   }
