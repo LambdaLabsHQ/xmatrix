@@ -4,6 +4,7 @@ import type { ClientDefectAction } from "@xmatrix/protocol";
 import { reportClientDefect } from "./client-defect-report";
 import { getDesktopBridge } from "./desktop/bridge";
 import { XMatrixApiError, isTransientFailure } from "./query/api-client";
+import { isMessageSendDeadlineError } from "./relay-v2/message-send-deadline";
 
 /**
  * The one translation from a failure to what a person reads
@@ -156,6 +157,16 @@ export function describeError(error: unknown, action: ClientDefectAction,
   // The desktop app's main process words its refusals for people; Electron wraps them.
   const desktop = error instanceof Error ? DESKTOP_IPC_ERROR.exec(error.message) : null;
   if (desktop?.[1]) return { message: `${headline} ${sentence(desktop[1])}`, retryable: true };
+  // A message send that passed its deadline is an outcome, not a defect: the
+  // append may well have committed, and retrying reuses one clientMessageId so
+  // it cannot post twice. Reporting it as a browser defect (XMATRIX-WEB-1S)
+  // asserts more than the client knows.
+  if (isMessageSendDeadlineError(error)) {
+    return {
+      message: "Couldn't confirm the message was sent. It may or may not have been written; sending it again is safe.",
+      retryable: true,
+    };
+  }
   console.error(`[xmatrix] ${action}`, error);
   reportClientDefect(action, error);
   return { message: `${headline} ${CLIENT_DEFECT}`, retryable: true };
