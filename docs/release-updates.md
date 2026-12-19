@@ -6,6 +6,15 @@ The Hub reads a Channel’s live recipients in a single placement-checked statem
 
 Ship Hub. Verify with the message recovery and PostgreSQL history tests. No migration. Recover with a CI-validated beta revert.
 
+## Unreleased — Bind automatic Agent choices to the document input
+
+The Hub checks the document input that routing evaluated before claiming an
+automatic choice, inserting its declaration, recovering it or using it to
+start work. An edit followed by undo cannot restore stale authority. Pending
+choices without their original revision and digest cannot recover. No schema
+or client change. Verify with the launch choice, Ask and first summon PostgreSQL
+tests. Recover with a verified Hub beta reverting the change.
+
 ## Unreleased — Pipe Page reads into shorter commands
 
 The CLI now exits cleanly when a reader such as `head` closes its pipe early during `page linked`, `page read`, `page tree` or `page search`. Other output errors still fail the command.

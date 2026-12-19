@@ -31,7 +31,7 @@ async function routableHarness(client, space, harness, { grant = "active", routi
 
 async function removeSpace(client, space) {
   for (const table of ["first_message_launch_choices", "messages", "space_agent_registration_access",
-    "space_agent_registrations", "space_members"]) await client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [space]);
+    "space_agent_registrations", "channels", "space_members"]) await client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [space]);
   await client.query("DELETE FROM data.agent_registrations WHERE owner_user_id=$1", [`${space}:owner`]);
   await client.query("DELETE FROM data.spaces WHERE space_id=$1", [space]);
   await client.query("DELETE FROM control.space_placement WHERE space_id=$1", [space]);
@@ -73,6 +73,10 @@ integration("a first message's launch is decided once: the author within the win
     await message("later", 2, new Date(now).toISOString());
 
     const autoChannel = channel + ":auto";
+    await client.query(`INSERT INTO data.channels(channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      VALUES($1,$2,'Auto',$1,'open',$1,1,'{}',now(),now())`, [autoChannel, space]);
+    await client.query(`INSERT INTO data.space_members(space_id,user_id,role,version,email,display_name,created_at,updated_at)
+      VALUES ($1,'author','member',1,'author@example.test','Author',now(),now())`, [space]);
     await message("auto", 1, new Date(now).toISOString(), autoChannel);
     const auto = { channelId: autoChannel, messageId: "auto", actorUserId: "author", harness: "claude" };
     assert.deepEqual(await choices.claimChannelAutoSummon({
@@ -84,6 +88,11 @@ integration("a first message's launch is decided once: the author within the win
     const claim = requestId => choices.claimChannelAutoSummon({ ...auto, requestId, body });
     const results = await Promise.all([claim("latest"), claim("duplicate")]);
     assert.deepEqual(results.map(result => result.claimed).sort(), [false, true]);
+
+    await client.query("UPDATE data.messages SET recalled_at=now() WHERE space_id=$1 AND message_id='auto'", [space]);
+    assert.equal(await choices.isChannelEligibleForAutoSummon({ channelId: autoChannel, requestId: "released" }), true);
+    await message("fresh", 2, new Date().toISOString(), autoChannel);
+    assert.equal((await choices.claimChannelAutoSummon({ ...auto, messageId: "fresh", requestId: "other", body })).claimed, true);
 
     // The author picks while Jev is still reading; Jev's later claim loses.
     // Until Jev has read it, only the hold limit bounds the window.
@@ -363,6 +372,15 @@ integration("a first message no request finished summoning stays due for its coo
     await row("declined", { choice: "none" });
     await row("unreadable", { failure: "registration_not_found" });
     await row("abandoned", { choice: "start", harness: "claude", since: 20 * 60, age: 20 * 60 });
+    await row("missing-snapshot", { choice: "start", harness: "codex" });
+    await client.query(`INSERT INTO data.messages
+      (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,
+       payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,body_hash)
+      SELECT space_id,channel_id,message_id,row_number() OVER (ORDER BY message_id),1,'user',author_user_id,
+        'message','hash','inline','ref',now(),now(),now(),message_id,'original'
+      FROM data.first_message_launch_choices WHERE channel_id=$1`, [channel]);
+    await client.query(`UPDATE data.first_message_launch_choices SET source_input_version=1,source_body_hash='original'
+      WHERE channel_id=$1 AND message_id<>'missing-snapshot'`, [channel]);
     assert.deepEqual(await due(), [
       { messageId: "decided", authorUserId: "author", harness: "claude" },
       { messageId: "undecided", authorUserId: "author" },

@@ -68,6 +68,7 @@ export interface ProductMessagePostCommitInput {
   /** Exact authenticated Instance; senderId is the stable Agent identity. */
   senderInstanceId?: string;
   committedAt?: string;
+  inputVersion?: number;
   attachments?: ChannelAttachment[];
   sequence?: number;
   /** Explicit `launch: false` from the author: skip first-message auto-start
@@ -215,11 +216,11 @@ async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refu
 }
 
 export async function startNewConversation(input: Pick<ProductMessagePostCommitInput,
-  "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind" | "scheduleBackground">,
+  "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind" | "scheduleBackground" | "inputVersion">,
   guide: typeof guideAgentlessMessage = guideAgentlessMessage): Promise<void> {
   const { harness, declaration, refused } = await dispatchProductNewConversationStart({ env: input.env, channelId: input.channelId,
     messageId: input.messageId, body: input.body, actorUserId: input.actorUserId,
-    authorKind: input.senderKind === "agent" ? "agent" : "user" });
+    authorKind: input.senderKind === "agent" ? "agent" : "user", inputVersion: input.inputVersion ?? 1 });
   if (harness) await summonFirstMessageHarness({ env: input.env, channelId: input.channelId,
     messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}),
     ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
@@ -651,6 +652,7 @@ export interface ProductMessageEditPostCommitInput {
   messageId: string;
   previousBody: string;
   body: string;
+  entityVersion?: number;
   actorUserId: string;
   editedAt?: string;
   launchRejections?: readonly MessageLaunchRejection[];
@@ -798,6 +800,7 @@ export async function dispatchProductMessageEditPostCommit(
   ) {
     tasks.push(
       startNewConversation({
+        inputVersion: input.entityVersion,
         env: input.env,
         channelId: input.channelId,
         messageId: input.messageId,
