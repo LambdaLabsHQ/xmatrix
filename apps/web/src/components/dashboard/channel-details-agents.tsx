@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import dynamic from "@/web/dynamic";
 import { Activity, ArrowRightLeft, ArrowUpRight, Compass, Cpu, FolderOpen, Loader2, Monitor, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
@@ -51,8 +52,9 @@ import {
 } from "./agent-work-intent";
 import { agentWorkCanReborn, agentWorkDisplayStatus, NO_BUSY_INSTANCES } from "./agent-work-view";
 import { Face } from "./face";
-import { HarnessQuotaReset } from "./harness-quota-reset";
 import { LIVE_DOING, workElapsed } from "./live-work-mark";
+
+const HarnessQuotaReset = dynamic(() => import("./harness-quota-reset").then((m) => m.HarnessQuotaReset));
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { buildRailAgentQuietMeta, type QuietMetaKind } from "./rail-agent-quiet-meta";
 import { useChannelAgentLaunches } from "./timeline-view-model";

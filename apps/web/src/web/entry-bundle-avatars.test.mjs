@@ -74,4 +74,22 @@ test("built src/web/main.tsx static import closure excludes heavy agent-presets 
     assert.equal(file.includes("agent-presets"), false, `main.tsx static closure must not import ${file}`);
     assert.equal(file.includes("page-markdown"), false, `main.tsx static closure must not import ${file}`);
   }
+
+  const layoutVisited = new Set();
+  const layoutFiles = [];
+  function walkLayout(key) {
+    if (!key || layoutVisited.has(key)) return;
+    layoutVisited.add(key);
+    const entry = manifest[key];
+    if (!entry) return;
+    if (entry.file) layoutFiles.push(entry.file);
+    for (const dep of entry.imports || []) walkLayout(dep);
+  }
+  walkLayout("src/app/(en)/workspace/layout.tsx");
+  assert.ok(layoutFiles.length > 0, "expected workspace/layout.tsx manifest entry");
+  for (const file of layoutFiles) {
+    assert.equal(file.includes("page-reference-chip"), false, `workspace/layout.tsx static closure must not import ${file}`);
+    assert.equal(file.includes("workspace-shell-rich-message"), false, `workspace/layout.tsx static closure must not import ${file}`);
+    assert.equal(file.includes("harness-sign-in"), false, `workspace/layout.tsx static closure must not import ${file}`);
+  }
 });

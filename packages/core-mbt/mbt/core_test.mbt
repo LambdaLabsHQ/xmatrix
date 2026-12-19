@@ -3005,4 +3005,16 @@ test "channel_load_cost algebra enforces union-bound P95, correlation-free races
   let vsync_off = @core.load_stage_vsync_paint_bound(1900L, 8220L, 9950, 0L, 2000L, 8580L, 100, 500)
   assert_eq(vsync_off.upper_us, 16800L)
   assert_eq(vsync_off.tail_viol_bps, 10000)
+
+  // Counterexample #188-rich (CEGAR v3.3): passive ProseMirror LiveBlockEditor mount on Frame 0 (23 rows * 3200 us = 73.6 ms)
+  let deferred_rich = @core.load_stage_frame0_row_mount_bound(1500L, 6680L, 23L, 3200L, 700L, true, true, 150)
+  assert_eq(deferred_rich.lower_us, 1500L)
+  assert_eq(deferred_rich.upper_us, 6680L)
+  assert_eq(deferred_rich.tail_viol_bps, 150)
+  let cold_ast_rich = @core.load_stage_frame0_row_mount_bound(1500L, 6680L, 23L, 3200L, 700L, true, false, 150)
+  assert_eq(cold_ast_rich.lower_us, 1500L)
+  assert_eq(cold_ast_rich.upper_us, 22780L)
+  let eager_editor_rich = @core.load_stage_frame0_row_mount_bound(1500L, 6680L, 23L, 3200L, 700L, false, false, 150)
+  assert_eq(eager_editor_rich.lower_us, 75100L)
+  assert_eq(eager_editor_rich.upper_us, 96380L)
 }

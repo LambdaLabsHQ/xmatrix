@@ -197,3 +197,40 @@ test("CEGAR #204: 3x pre-paint React commit amplification + unpooled portal list
   assert.equal(singleCommitPooled.verdict, "verified");
   assert.ok(singleCommitPooled.upperUs <= 30_000);
 });
+
+test("CEGAR v3.3 (#188-rich): passive ProseMirror LiveBlockEditor instantiation on Frame 0 makes rich switch infeasible (>60 ms), while post-paint deferral + prewarmed rich AST verifies", () => {
+  const eagerLiveEditor = verifyChannelLoadPlanBudget("switch_hit", "switchP95", {
+    workload: { openingRows: 18 },
+    frame0CommitOverride: {
+      defersPassiveLiveEditor: false,
+      prewarmedRestingAst: false,
+    },
+  });
+  assert.equal(eagerLiveEditor.verdict, "infeasible");
+  assert.ok(
+    eagerLiveEditor.lowerUs > 55_000 && eagerLiveEditor.upperUs > 80_000,
+    `expected eager passive ProseMirror mount to blow 50 ms P95 budget, got ${JSON.stringify(eagerLiveEditor)}`,
+  );
+
+  const coldAstOnly = verifyChannelLoadPlanBudget("switch_hit", "switchP50", {
+    workload: { openingRows: 18 },
+    frame0CommitOverride: {
+      defersPassiveLiveEditor: true,
+      prewarmedRestingAst: false,
+    },
+  });
+  assert.equal(coldAstOnly.verdict, "unverified_gap");
+  assert.ok(coldAstOnly.upperUs > 30_000);
+
+  const deferredPrewarmedP50 = verifyChannelLoadPlanBudget("switch_hit", "switchP50", {
+    workload: { openingRows: 18 },
+  });
+  assert.equal(deferredPrewarmedP50.verdict, "verified");
+  assert.ok(deferredPrewarmedP50.upperUs <= 30_000);
+
+  const deferredPrewarmedP95 = verifyChannelLoadPlanBudget("switch_hit", "switchP95", {
+    workload: { openingRows: 23 },
+  });
+  assert.equal(deferredPrewarmedP95.verdict, "verified");
+  assert.ok(deferredPrewarmedP95.upperUs <= 50_000);
+});

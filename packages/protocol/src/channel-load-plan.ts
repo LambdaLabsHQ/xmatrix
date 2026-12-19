@@ -5,6 +5,7 @@ import {
   loadComposeSerial,
   loadDecideQuantileBudget,
   loadStageFrame0CommitBound,
+  loadStageFrame0RowMountBound,
   loadStageLinearBound,
   loadStageVsyncPaintBound,
   loadVerifyBatchRowCap,
@@ -108,6 +109,10 @@ export interface ChannelFrame0CommitOverride {
   readonly syncEditorTeardownUs?: number;
   readonly deferredPreemptUs?: number;
   readonly vsyncPeriodUs?: number;
+  readonly defersPassiveLiveEditor?: boolean;
+  readonly prewarmedRestingAst?: boolean;
+  readonly passiveLiveEditorRowUs?: number;
+  readonly coldMarkdownRowUs?: number;
 }
 
 /**
@@ -158,11 +163,22 @@ export function evaluateChannelLoadPlanDag(
       });
       if (node.op === "frame0_commit") {
         const f0 = options?.frame0CommitOverride;
+        const openingRows = resolveDimCount(workload, "openingRows");
+        const rowMounted = loadStageFrame0RowMountBound({
+          base: singlePass,
+          openingRows,
+          passiveLiveEditorRowUs: f0?.passiveLiveEditorRowUs ?? rawPlanSpec.envelope.passiveLiveEditorRowUs,
+          coldMarkdownRowUs: f0?.coldMarkdownRowUs ?? rawPlanSpec.envelope.coldMarkdownRowUs,
+          defersPassiveLiveEditor:
+            f0?.defersPassiveLiveEditor ?? rawPlanSpec.envelope.defersPassiveLiveEditorOnFrame0,
+          prewarmedRestingAst:
+            f0?.prewarmedRestingAst ?? rawPlanSpec.envelope.prewarmsRestingRichAst,
+        });
         return loadStageFrame0CommitBound({
-          singlePass,
+          singlePass: rowMounted,
           commitPasses: f0?.commitPasses ?? rawPlanSpec.envelope.maxPrePaintCommitPasses,
           unpooledPortalRowUs: f0?.unpooledPortalRowUs ?? rawPlanSpec.envelope.unpooledPortalRowUs,
-          openingRows: resolveDimCount(workload, "openingRows"),
+          openingRows,
           syncTeardownUs: f0?.syncEditorTeardownUs ?? rawPlanSpec.envelope.syncEditorTeardownUs,
           deferredPreemptUs: f0?.deferredPreemptUs ?? rawPlanSpec.envelope.deferredPreemptUs,
         });
