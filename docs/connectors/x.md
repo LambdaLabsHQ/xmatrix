@@ -84,8 +84,17 @@ authorizing account can access; choose visibility and Space accordingly.
 All endpoints above (`/2/users/me`, `/2/tweets`, `/2/media/upload`,
 `/2/articles`, and read-only `ads-api.x.com/12/*` endpoints) support OAuth 1.0a
 User Context. After X approves Standard Ads API access for your Developer App,
-regenerate the account's Access Token and Access Token Secret in the X Developer
-Console and re-save them in **Apps → X** so the token carries Ads API access.
+[regenerate the account's Access Token and Access Token Secret](https://docs.x.com/x-ads-api/getting-started/step-by-step-guide)
+in the X Developer Console. This invalidates the old token immediately. In
+**Apps → X → Update keys** for the same account, leave both API Key fields
+blank to keep the app keys and enter the new token pair. If changing the app
+too, supply both app keys. New connections still need all four values.
+
+The Hub checks ownership and the selected account generation before signing
+with stored keys and again when saving. The normal connection check verifies
+X identity. To check Ads access separately, run `@x:ads_accounts:<account>`
+and confirm the expected Ads account appears before reading campaigns,
+stats and funding. A denied Ads read leaves ordinary X posting enabled.
 
 ### X Articles Markdown and media
 

@@ -8,7 +8,7 @@ import { connectorStripeAccountRepository } from "./connectors/credentials";
 import { listMailboxes, updateMailbox } from "./connectors/gmail-mailboxes";
 import { ProviderRequestError } from "./connectors/http";
 import { STRIPE_ACCOUNT_ID } from "./connectors/stripe-oauth";
-import { connectXAccount, listXAccounts, removeXAccount, validateXOAuth1Credentials } from "./connectors/x-accounts";
+import { connectXAccount, listXAccounts, removeXAccount } from "./connectors/x-accounts";
 import { jsonErrors, readBoundedRequestBody, requestErrorStatus, requireAuth, requireHumanAuth } from "./index-shared";
 import type { Env } from "./types";
 
@@ -86,8 +86,8 @@ export function registerConnectorAccountRoutes(app: Hono<{ Bindings: Env }>): vo
         if (expectedAccountId !== undefined && !/^[1-9][0-9]{0,19}$/u.test(expectedAccountId)) {
           return c.json({ error: "Invalid X account ID" }, 400);
         }
-        const credentials = validateXOAuth1Credentials(body);
-        const accounts = await connectXAccount(c.env, { spaceId, actorUserId: user.id, credentials, expectedAccountId });
+        const accounts = await connectXAccount(c.env, { spaceId, actorUserId: user.id, credentials: body,
+          expectedAccountId, expectedGeneration: body.expectedGeneration });
         await reconcileCollection(c.env, spaceId, user.id, "x", "x-account", accounts.length);
         return c.json({ accounts }, 200, NO_STORE);
       }

@@ -36,6 +36,9 @@ interface XOAuth1FormValues {
   accessTokenSecret: string;
 }
 
+type XAccountSubmission = Pick<XOAuth1FormValues, "accessToken" | "accessTokenSecret"> &
+  (Pick<XOAuth1FormValues, "apiKey" | "apiSecret"> | { expectedAccountId: string; expectedGeneration: string });
+
 const EMPTY_FORM: XOAuth1FormValues = {
   apiKey: "",
   apiSecret: "",
@@ -122,7 +125,7 @@ export function XAccounts({
 
   const connect = useMutation({
     mutationKey: [...key, "connect"],
-    mutationFn: (payload: XOAuth1FormValues & { expectedAccountId?: string }) =>
+    mutationFn: (payload: XAccountSubmission) =>
       xmatrixApiRequest<{ accounts: XAccount[] }>({
         url: WEB_PROXY_ROUTES.space_app_connection_x_accounts(spaceId),
         method: "POST",
@@ -162,8 +165,11 @@ export function XAccounts({
   const list = accounts.data ?? [];
   const showForm = formOpen || updatingAccount !== null || (lead && !accounts.isPending && list.length === 0);
   const busy = connect.isPending || remove.isPending;
+  const apiKey = form.apiKey.trim();
+  const apiSecret = form.apiSecret.trim();
+  const keepAppKeys = updatingAccount !== null && !apiKey && !apiSecret;
   const canSubmit = Boolean(
-    form.apiKey.trim() && form.apiSecret.trim() && form.accessToken.trim() && form.accessTokenSecret.trim(),
+    (keepAppKeys || (apiKey && apiSecret)) && form.accessToken.trim() && form.accessTokenSecret.trim(),
   );
 
   function openAdd() {
@@ -190,13 +196,17 @@ export function XAccounts({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSubmit || busy) return;
-    connect.mutate({
-      apiKey: form.apiKey.trim(),
-      apiSecret: form.apiSecret.trim(),
-      accessToken: form.accessToken.trim(),
-      accessTokenSecret: form.accessTokenSecret.trim(),
-      ...(updatingAccount ? { expectedAccountId: updatingAccount.id } : {}),
-    });
+    const tokens = { accessToken: form.accessToken.trim(), accessTokenSecret: form.accessTokenSecret.trim() };
+    if (updatingAccount) {
+      connect.mutate({
+        ...tokens,
+        expectedAccountId: updatingAccount.id,
+        expectedGeneration: updatingAccount.generation,
+        ...(keepAppKeys ? {} : { apiKey, apiSecret }),
+      });
+    } else {
+      connect.mutate({ ...tokens, apiKey, apiSecret });
+    }
   }
 
   const title = lead
@@ -274,7 +284,8 @@ export function XAccounts({
         <form onSubmit={handleSubmit} className="mt-3 space-y-4" data-testid="x-account-form">
           {updatingAccount ? (
             <p className="text-[13px] font-medium text-foreground">
-              Replacing OAuth 1.0a keys for @{updatingAccount.username}. Saved values are never shown again.
+              Update @{updatingAccount.username}. Leave both API Key fields blank to keep the saved app keys.
+              For X Ads, use an Access Token and Access Token Secret generated after Ads API approval.
             </p>
           ) : null}
           <div className="grid max-w-xl gap-3 sm:grid-cols-2">
@@ -283,7 +294,7 @@ export function XAccounts({
                 id="x-api-key"
                 type="password"
                 autoComplete="off"
-                placeholder="Paste API Key"
+                placeholder={updatingAccount ? "Keep saved API Key" : "Paste API Key"}
                 value={form.apiKey}
                 onChange={(event) => setForm((prev) => ({ ...prev, apiKey: event.target.value }))}
                 disabled={busy}
@@ -294,7 +305,7 @@ export function XAccounts({
                 id="x-api-secret"
                 type="password"
                 autoComplete="off"
-                placeholder="Paste API Key Secret"
+                placeholder={updatingAccount ? "Keep saved API Key Secret" : "Paste API Key Secret"}
                 value={form.apiSecret}
                 onChange={(event) => setForm((prev) => ({ ...prev, apiSecret: event.target.value }))}
                 disabled={busy}
@@ -334,7 +345,7 @@ export function XAccounts({
               ) : (
                 <PlugZap className="size-4" />
               )}
-              {updatingAccount ? "Verify & update keys" : "Verify & connect"}
+              {keepAppKeys ? "Verify & update token" : updatingAccount ? "Verify & update keys" : "Verify & connect"}
             </button>
             {list.length > 0 || !lead ? (
               <ConnectorAction disabled={busy} onClick={closeForm}>
