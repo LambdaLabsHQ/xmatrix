@@ -74,6 +74,12 @@ choices without their original revision and digest cannot recover. No schema
 or client change. Verify with the launch choice, Ask and first summon PostgreSQL
 tests. Recover with a verified Hub beta reverting the change.
 
+## Unreleased — Pipe Channel history into shorter commands
+
+Reading just the first few lines of `xmatrix channel history` with `head` now exits cleanly when the reader closes the pipe. Other write errors still fail the command.
+
+Ship CLI. Verify with a long history and a short reader under `pipefail`. No migration. Recover with a CI-validated CLI beta revert.
+
 ## Unreleased — Pipe Page reads into shorter commands
 
 The CLI now exits cleanly when a reader such as `head` closes its pipe early during `page linked`, `page read`, `page tree` or `page search`. Other output errors still fail the command.
