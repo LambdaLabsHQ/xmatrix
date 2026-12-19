@@ -41,7 +41,7 @@ import {
 export { addedSummonTexts } from "./runtime-transport/channel-message-frame";
 import { armAppResultRetention } from "./connectors/result-retention";
 import { mirrorAgentInboxWake } from "./agent-inbox";
-import { recordCommandResult, settleQuestionnaireInPlace } from "./command-result";
+import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
@@ -102,7 +102,6 @@ import {
   postgresMessageUpdateAppFact,
   postgresMessageUpdateSystemNotice,
   postgresMessageUpdateWorkActivity,
-  postgresQuestionnaireState,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
 
@@ -1382,22 +1381,6 @@ export async function channelMessageAnnotations(
   },
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageAnnotations(env, input, scope));
-}
-
-/** A questionnaire card's settled state as `principal` may read it; undefined while open. */
-export async function questionnaireCardState(
-  env: Env,
-  input: { channelId: string; messageId: string; principal: AuthorityPrincipal },
-) {
-  return withPostgresMessageRequestScope(env, (scope) => postgresQuestionnaireState(env, input, scope));
-}
-
-/** Settle a questionnaire card once, in place, as answered or withdrawn. */
-export async function settleQuestionnaireCard(
-  env: Env,
-  input: Parameters<typeof settleQuestionnaireInPlace>[1],
-) {
-  return settleQuestionnaireInPlace(env, input);
 }
 
 export async function appendChannelMessage(

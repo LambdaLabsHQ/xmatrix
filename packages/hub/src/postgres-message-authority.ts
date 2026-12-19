@@ -3219,28 +3219,6 @@ export async function postgresMessagePatchSystemAnnotation(
 }
 
 /**
- * The card's settled state as its reader may see it, or undefined while it is
- * open or when there is no such card to read.
- */
-export async function postgresQuestionnaireState(
-  env: Env,
-  input: { channelId: string; messageId: string; principal: AuthorityPrincipal },
-  dependencies: PostgresMessageDependencies = {},
-): Promise<QuestionnaireState | undefined> {
-  const { actor, requestId, channelId, spaceId, messages } =
-    await postgresMessageQueryContextFromDependencies(env, input, "message-questionnaire-state", dependencies);
-  try {
-    const card = await messages.mutationCandidate({
-      requestId, spaceId, channelId, messageId: input.messageId, principal: actor, access: "participant",
-    });
-    return questionnaireStateOf(card.annotations);
-  } catch (error) {
-    if (error instanceof MessageAuthorityError && error.code === "message_not_found") return undefined;
-    throw error;
-  }
-}
-
-/**
  * The card facts needed to settle an answer and route its runtime wake: the
  * card's current state, its harness request key, and the Agent Instance that
  * posted it (from the card's stamped metadata or sender snapshot).
