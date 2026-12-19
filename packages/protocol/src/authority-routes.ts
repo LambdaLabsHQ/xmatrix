@@ -302,6 +302,8 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/settled-ops`,
     channel_message_undo: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/undo`,
+    channel_block_answer: (channelId: string, blockId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/blocks/${encodeURIComponent(blockId)}/answer`,
     channel_block_yjs: (channelId: string, blockId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/blocks/${encodeURIComponent(blockId)}/yjs`,
     channel_collaborators_reconcile: (channelId: string) =>

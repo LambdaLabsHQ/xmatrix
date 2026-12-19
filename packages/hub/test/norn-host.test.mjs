@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nornFlow } from "../src/norn-plan.ts";
-import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornEndDelivery, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, nornRequestResolution, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
+import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAsking, nornBlocks, nornEndDelivery, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, nornRequestResolution, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
 
 const review = `type verdict = Sound | Flawed(string)
 let rec settle = draft =>
@@ -134,10 +134,8 @@ run(@claude, "Do what Daniel answered: " ++ answer)->wait`);
   const page = () => nornPageEnd({ ended: state.ledger.ended, requests: state.ledger.requests, people: [daniel], authority });
   const failed = structuredClone(state);
   step({ requestId: work.requestId, epoch: work.epoch, reply: { typed: "Deleted 40 builds" } });
-  // The Agent's answer stands in the conversation under its name: the end does not say it again.
+  // The Agent's card already shows the answer.
   assert.deepEqual(page(), { body: "Finished.", waitsOn: [] });
-  assert.equal(nornAnswerBody("answered", "Deleted 40 builds"), "Deleted 40 builds");
-  assert.equal(nornAnswerBody("broke", "no access"), "I could not do this: no access");
   // The work failed: the person who answered is named and waited on, and reads where it stopped.
   Object.assign(state, failed);
   step({ requestId: work.requestId, epoch: work.epoch, reply: { tag: "Broke", reason: "its sign-in expired" } });
@@ -439,7 +437,6 @@ test("a delegate who will not answer gives the request back to whoever delegated
   // Not a refusal of the request: the program is still waiting, and the request is the delegator's again.
   assert.deepEqual([back.result.status, back.result.refusal, back.result.returnedTo], ["running", undefined, "@Daniel"]);
   assert.deepEqual(back.open.map(row => [row.holder, row.epoch, row.delegated]), [["@Daniel", asked.epoch + 2, false]]);
-  assert.equal(nornAnswerBody("refused", why, back.result.returnedTo), `I gave this back to Daniel: ${why}`);
   // Their new card says who gave it back and why.
   assert.match(nornPersonBody(state.ledger.requests[asked.requestId], undefined, state.ledger.delegations.at(-1)),
     /Bob, to whom you delegated this request, gave it back: it is yours to answer again\.\nTheir words:/u);
@@ -1370,6 +1367,13 @@ test("nornHarnessQuestionSource and nornRequestCard bridge harness questionnaire
   assert.equal(card.questions?.length, 2);
   assert.deepEqual(card.harnessBridge, { requestKey: "hq-9", harness: "claude", source: "ask_user_question" });
   assert.equal(card.asker, "claude:2");
+
+  const { step } = program(built.source);
+  const [request] = step(undefined, { programId: "norn-harness:card" }).open;
+  const formAnswers = { rollout: ["canary"], checks: ["端到端, 冒烟", "性能\n基线"] };
+  const { write } = step({ requestId: request.requestId, epoch: request.epoch,
+    reply: { typed: "发布策略: canary\n校验项: 端到端, 冒烟, 性能\n基线" }, formAnswers });
+  assert.deepEqual(write.ledger.harnessAnswers, formAnswers);
 
   const resolved = nornRequestResolution({
     holder: "@claude:3",

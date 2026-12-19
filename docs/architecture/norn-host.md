@@ -287,10 +287,11 @@ the request wants text, what was typed is the answer. An answer that does not
 have the form the program reads is refused and kept as evidence in the
 ledger; the request stays open.
 
-An answer that is taken is also a message: xMatrix posts it in the
-conversation under the holder's own name (`norn-answer:<reference>:<epoch>`),
-so whoever follows the work reads who did it and what came of it. The message
-is appended and not interpreted: nothing in it summons, commands or wakes.
+The Hub records an accepted answer and its author on the request block
+as a structured `nornResolution`. Live references refresh on that block's
+interaction update. A delegated answer to a harness question also settles
+the originating card and wakes its Instance through the Agent Inbox.
+Older `norn-answer:` links remain readable.
 
 ## Asking a person
 

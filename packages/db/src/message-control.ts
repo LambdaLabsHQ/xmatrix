@@ -1,4 +1,5 @@
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import { enqueueQuestionnaireAnswer, type QuestionnaireAnswerRoute, type QuestionnaireWake } from "./questionnaire-wake.js";
 import { singleReadStatements } from "./single-read-statements.js";
 import { recordMessageAskAtAppend } from "./message-asks.js";
 import { authorizeDingTalkEffect, finishDingTalkEffect, type DingTalkEffectAuthority } from "./dingtalk-effect-authority.js";
@@ -3943,15 +3944,21 @@ export class PostgresMessageRepository {
     channelId: string;
     messageId: string;
     settlement: QuestionnaireState;
+    participant?: MessagePrincipal;
+    /** Decode the locked block using the Hub's payload codec. */
+    answerRoute?: (payload: string | null) => QuestionnaireAnswerRoute | undefined;
     /** A withdrawal names the Instance that asked; only its own card settles. */
     askedByInstanceId?: string;
     requestDigest: string;
-  }): Promise<{ state: QuestionnaireState; changed: boolean } | null> {
+  }): Promise<{ state: QuestionnaireState; changed: boolean; wake?: QuestionnaireWake } | null> {
     const { requestId, spaceId, channelId } = channelRequest(input);
     const messageId = bounded(input.messageId, "messageId");
     const commandKind = "message-questionnaire-settle";
     const principal = { kind: "system" as const, id: "xmatrix" };
     return this.retryInSpace(requestId, commandKind, spaceId, async (transaction) => {
+      if (input.participant) {
+        await messageChannelCapability(transaction, { spaceId, channelId, principal: input.participant }, "message_active_command");
+      }
       const candidate = (await transaction.query<MutableMessageRow>({
         name: "message_questionnaire_candidate_v1",
         text: `SELECT m.* FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
@@ -3965,6 +3972,9 @@ export class PostgresMessageRepository {
       const collection = structuredClone(candidate.annotations_json) as Record<string, unknown>[];
       const settled = questionnaireStateOf(collection);
       if (settled) return { state: settled, changed: false };
+      const route = input.settlement.state === "answered" && candidate.author_kind === "agent"
+        ? input.answerRoute?.(candidate.payload_bundle_base64) : undefined;
+      if (input.settlement.state === "answered" && !route) return null;
       const now = new Date().toISOString();
       const expectedVersion = Number(candidate.entity_version);
       const entityVersion = expectedVersion + 1;
@@ -4000,7 +4010,10 @@ export class PostgresMessageRepository {
             updated_at=EXCLUDED.updated_at`,
         values: [spaceId, channelId, messageId, now], maxRows: 0,
       });
-      return { state: input.settlement, changed: true };
+      const wake = route && await enqueueQuestionnaireAnswer(transaction, {
+        requestId, spaceId, channelId, messageId, route, answers: input.settlement.answers ?? {}, now,
+      });
+      return { state: input.settlement, changed: true, ...(wake ? { wake } : {}) };
     });
   }
 

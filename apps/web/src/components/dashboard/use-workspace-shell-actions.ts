@@ -5,7 +5,7 @@ import { useChannelReadCounts } from "./channel-read-counts";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, crossChannelReplyRelay, decodeChannelSnapshot, isAppSelectionView, parseNaturalInstanceId, presenceInstanceId, type ChannelAttachment, type ProblemLocale, type SerializedChannel } from "@xmatrix/protocol";
+import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, crossChannelReplyRelay, decodeChannelSnapshot, isAppSelectionView, parseNaturalInstanceId, presenceInstanceId, type ChannelAttachment, type QuestionnaireState, type ProblemLocale, type SerializedChannel } from "@xmatrix/protocol";
 import { formatHandoffError, stripInstanceOrdinalSuffix, type HandoffActionResult } from "./handoff-candidates";
 import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-upload-client";
 import { messageAttachmentBindings } from "./workspace-shell-message-model";
@@ -222,7 +222,7 @@ import { describeError, UserFacingProblem, userErrorMessage } from "../../lib/us
 import { confirmAccessForAdd } from "./agent-access";
 import type { WorkspaceShellState } from "./use-workspace-shell-state";
 import { spaceMemberCanCreate } from "./space-member-permissions";
-import { questionnaireAnswerPayload, type QuestionnaireAnswer } from "./questionnaire-card";
+import type { QuestionnaireAnswer } from "./questionnaire-card";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import {
   OLDER_HISTORY_FETCH_TIMEOUT_MS,
@@ -4163,41 +4163,26 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     void attemptOutgoingSend(s.token, channel, retried);
   }
 
-  /** Whether the answer was posted; a card stays open when it was not. */
   async function sendQuestionnaireAnswer(message: TimelineItem, answer: QuestionnaireAnswer): Promise<boolean> {
-    if (!s.token || !message.channelId || !message.messageId || !answer.body.trim()) return false;
-
-    queueChannelTimelineScroll(message.channelId);
+    const { channelId, messageId } = message;
+    if (!s.token || !channelId || !messageId) return false;
     setHistoryError(null);
     try {
-      const res = await fetch(WEB_PROXY_ROUTES.channel_messages(message.channelId), {
+      const res = await fetch(WEB_PROXY_ROUTES.channel_block_answer(channelId, messageId), {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${s.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(questionnaireAnswerPayload(message, answer)),
+        headers: { Authorization: `Bearer ${s.token}`, "content-type": "application/json" },
+        body: JSON.stringify(answer),
         cache: "no-store",
       });
       await requireResponseOk(res);
-      const payload = (await res.json()) as { message?: unknown; channel?: ChannelSnapshot };
-      if (isValidChannelMessage(payload.message)) {
-        mergeAndRememberChannelHistory(message.channelId, [payload.message]);
-        if (s.selectedChannelIdRef.current === message.channelId) {
-          queueChannelTimelineScroll(message.channelId);
-        }
-        markChannelReadToSequence(message.channelId, payload.message.sequence);
-      } else if (payload.message) {
-        void refreshSelectedHistory();
-      }
-      if (payload.channel) {
-        setChannels((current) => replaceChannel(current, payload.channel!));
+      const { questionnaireState } = await res.json() as { questionnaireState: QuestionnaireState };
+      const held = s.historyBook.get(channelId)?.messages.find(entry => entry.messageId === messageId);
+      if (held && !held.recalledAt && !held.questionnaireState) {
+        mergeAndRememberChannelHistory(channelId, [{ ...held, questionnaireState }], undefined, false);
       }
       return true;
     } catch (err) {
       setHistoryError(userErrorMessage(err, "Couldn't send your answer"));
-      // A card the Hub already settled refuses the answer; reading it again
-      // shows the card as answered or withdrawn.
       void refreshSelectedHistory();
       return false;
     }
