@@ -404,7 +404,10 @@ pub(crate) async fn refresh_readiness_of(preset: &AgentPreset) -> bool {
         .as_ref()
         .and_then(|management| management.login.as_ref())
         .is_some_and(|login| login.status.is_some());
-    if has_status || !matches!(preset.backend.as_str(), "acp" | "grok-acp") {
+    if has_status
+        || crate::runtime_daemon_harness_login::has_local_login_observer(&preset.id)
+        || !matches!(preset.backend.as_str(), "acp" | "grok-acp")
+    {
         return false;
     }
     let state = match resolve_launcher(preset) {

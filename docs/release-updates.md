@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Add direct, non-interactive login-state detection for Grok, Devin, Gemini, DeepSeek, Copilot, Kimi, and Auggie
+
+Added official non-interactive `login.status` recipes in `agent-presets.json` for Grok (`grok models`) and Devin (`devin auth status --process-model in-process`), and pure read-only local state/environment observers in `runtime_daemon_harness_login.rs` for Gemini (`~/.gemini/google_accounts.json`, `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`/Vertex env), DeepSeek (`$DSH_HOME/.credentials.yaml`, `$DSH_HOME/.env`, `DEEPSEEK_API_KEY`), Copilot (`~/.copilot/config.json`, `gh` `hosts.yml`, `COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`), Kimi (`~/.kimi-code`/`~/.kimi` credentials and `config.toml`, `KIMI_API_KEY`/`MOONSHOT_API_KEY`), and Auggie (`~/.augment/session.json`, `AUGMENT_SESSION_AUTH`/`AUGMENT_API_TOKEN`). All seven report deterministic `signed_in` / `signed_out` inventory status directly during daemon probing with zero ACP process spawns, zero browser popups, and zero model token usage.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime runtime_daemon_harness_login`, and `cargo clippy --manifest-path packages/cli-rs/Cargo.toml --all-targets -- -D warnings`.
+Ship CLI and Protocol/Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Surface signed-out state inline in Found lists and deduplicate/compact post-onboarding sign-in notices
 
 `installedHarnessCandidates` now forwards each daemon inventory item's existing `login` state (zero extra probes or tokens). `FoundAgentsList` and `InstalledHarnessSwitchList` order ready agents ahead of explicitly `signed_out` harnesses, leave signed-out harnesses unchecked by default in `FoundAgentsList`, label them `Not signed in`, and offer inline `Sign in` directly in the row (auto-selecting the row once sign-in finishes). In `Welcome to xMatrix`, `BringAgentsIn` no longer duplicates `<SignedOutAgents>` once ready agents are present in `AgentsInMessage`, and `AgentsInMessage` leads with ready agents + `Start your first flow` while grouping remaining signed-out agents into a compact secondary list below.
