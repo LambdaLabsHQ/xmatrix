@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { CURSOR_GLIDE_CROSS_BLOCK_MS, CURSOR_GLIDE_EASING } from "./cursor-flag-motion";
 import { observeFloatingCursorFlags } from "./floating-cursor-flags";
 
 export const CURSOR_GLIDE_MAX_AGE_MS = 2_000;
@@ -17,10 +18,9 @@ export const CURSOR_GLIDE_MIN_DELTA_PX = 2;
 export const CURSOR_GLIDE_SAME_LINE_MAX_DY_PX = 4;
 export const CURSOR_GLIDE_SAME_LINE_MAX_DX_PX = 160;
 export const CURSOR_GLIDE_SAME_LINE_MS = 95;
-export const CURSOR_GLIDE_CROSS_BLOCK_MS = 260;
+export { CURSOR_GLIDE_CROSS_BLOCK_MS, CURSOR_GLIDE_EASING };
 export const CURSOR_GLIDE_FAR_DISTANCE_PX = 480;
 export const CURSOR_GLIDE_FAR_CLAMP_PX = 140;
-export const CURSOR_GLIDE_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 export interface CursorGlidePlan {
   readonly dx: number;
