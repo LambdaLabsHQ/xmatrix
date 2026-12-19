@@ -32,7 +32,7 @@ audio session release, for its 480 ms duration plus 120 ms of headroom.
 Redial, navigation and WebContent termination cancel previous playback.
 Older app builds use the Web audio elements.
 
-After changing the Web synthesizer, run `node scripts/generate-ios-voice-cues.mjs`
+After changing the Web synthesizer, run `node apps/web/scripts/generate-ios-voice-cues.mjs`
 from the repository root and commit the updated asset catalog. On a physical
 device, check ringback, pickup, manual and remote hangup, immediate redial,
 silent teardown, speaker and Bluetooth output.
