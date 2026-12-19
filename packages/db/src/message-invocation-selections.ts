@@ -4,7 +4,7 @@ import type { DatabaseTransaction } from "./contracts.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { NORN_DELIVERY_SOURCE_SQL } from "./norn-program-constants.js";
-import { messageChoiceSourceCurrentSql } from "./message-choice-source.js";
+import { CURRENT_SUMMON_SQL } from "./message-choice-source.js";
 
 /** The append/edit transaction supplies its authenticated actor and canonical
  * body. A picker reference is intent, never a grant or an execution receipt. */
@@ -79,7 +79,8 @@ export const firstMessageSummonId = (firstMessageId: string) => `xmatrix-summon:
 export async function messageAuthoredForActor(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; messageId: string; authorKind: unknown; authorId: unknown; actorUserId: string;
 }): Promise<boolean> {
-  if (input.authorKind === "user") return input.authorId === input.actorUserId;
+  if (input.authorKind === "user") return input.authorId === input.actorUserId &&
+    (!input.messageId.startsWith(firstMessageSummonId("")) || await firstMessageSummonOfActor(tx, input));
   if (input.authorKind === "system") {
     return input.authorId === XMATRIX_SYSTEM_AUTHOR_ID &&
       (await firstMessageSummonOfActor(tx, input) || await nornDeliveryOfActor(tx, input));
@@ -90,10 +91,7 @@ export async function messageAuthoredForActor(tx: DatabaseTransaction, input: {
 /** The first message this summon answers was decided to start a harness, and is the actor's. */
 async function firstMessageSummonOfActor(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; messageId: string; actorUserId: string }): Promise<boolean> {
-  const rows = await tx.query({ name: "message_invocation_first_message_summon_v2", text: `SELECT 1 AS present
-    FROM data.first_message_launch_choices choice
-    WHERE choice.space_id=$1 AND choice.channel_id=$2 AND $3='xmatrix-summon:'||choice.message_id
-      AND choice.author_user_id=$4 AND choice.choice='start' AND ${messageChoiceSourceCurrentSql("choice")}`,
+  const rows = await tx.query({ name: "message_invocation_first_message_summon_v2", text: `SELECT 1 AS present WHERE ${CURRENT_SUMMON_SQL}`,
   values: [input.spaceId, input.channelId, input.messageId, input.actorUserId], maxRows: 1 });
   return Boolean(rows[0]);
 }

@@ -4,12 +4,20 @@ import type { FirstMessageLaunchChoiceRow } from "./first-message-launch-choice-
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
-import { lockChannelLifecycle } from "./channel-capability-policy.js";
+import { requireChannelCapability } from "./channel-capability-policy.js";
 import { messageAuthoredForActor } from "./message-invocation-selections.js";
+import { messageChoiceSourceCurrentSql } from "./message-choice-source.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 /** Who decided a first message's launch: its author within the window, or Jev after it. */
 export type FirstMessageLaunchChooser = "author" | "jev";
+
+// A stale choice that never produced a declaration must not suppress a
+// different, later block. A published declaration may already have effects.
+const START_OWNS_CHANNEL_SQL = `choice.channel_id=$1 AND choice.choice='start'
+  AND (choice.summoned_at IS NOT NULL OR ${messageChoiceSourceCurrentSql("choice")}
+    OR EXISTS (SELECT 1 FROM data.messages declaration WHERE declaration.space_id=choice.space_id
+      AND declaration.channel_id=choice.channel_id AND declaration.message_id='xmatrix-summon:'||choice.message_id))`;
 
 const HARNESS = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 const harness = (value: string) => {
@@ -155,7 +163,7 @@ export class PostgresFirstMessageLaunchChoiceRepository {
         name: "channel_auto_summon_eligible_v1",
         text: `SELECT 1 AS blocked FROM data.instances WHERE channel_id=$1
           UNION ALL
-          SELECT 1 AS blocked FROM data.first_message_launch_choices WHERE channel_id=$1 AND choice='start'
+          SELECT 1 AS blocked FROM data.first_message_launch_choices choice WHERE ${START_OWNS_CHANNEL_SQL}
           LIMIT 1`,
         values: [input.channelId],
         maxRows: 1,
@@ -178,14 +186,18 @@ export class PostgresFirstMessageLaunchChoiceRepository {
     actorUserId: string;
     body: string;
     harness: string;
+    inputVersion?: number;
   }): Promise<{ claimed: boolean }> {
     const chosen = harness(input.harness);
     const evaluatedHash = await digestCanonicalCloneCborV1(input.body);
     return this.transaction(input.requestId, "first-message-launch.auto-claim", async tx => {
-      await lockChannelLifecycle(tx, { channelId: input.channelId, capability: "runtime_new_work" });
+      await requireChannelCapability(tx, { spaceId: this.placement.spaceId, channelId: input.channelId,
+        principal: { kind: "user", id: input.actorUserId }, capability: "runtime_new_work",
+        error: failure => new RegistrationAccessError(failure.code, failure.status) });
       const source = (await tx.query<FirstMessageLaunchChoiceRow>({
-        name: "channel_auto_summon_source_v2",
-        text: `SELECT author_kind,author_id,sent_at,body_hash
+        name: "channel_auto_summon_source_v3",
+        text: `SELECT author_kind,author_id,sent_at,body_hash,
+            COALESCE(invocation_input_version,entity_version) AS input_version
           FROM data.messages
           WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
             AND author_kind IN ('user','agent') AND recalled_at IS NULL AND deleted_at IS NULL FOR SHARE`,
@@ -194,7 +206,9 @@ export class PostgresFirstMessageLaunchChoiceRepository {
       }))[0];
       // Routing runs outside this transaction. An edit while Jev was
       // choosing must leave the claim available for the newer question.
-      if (!source || source.body_hash !== evaluatedHash) return { claimed: false };
+      const expected = input.inputVersion ?? 1;
+      if (!source || source.body_hash !== evaluatedHash || !Number.isSafeInteger(expected) ||
+          Number(source.input_version) !== expected) return { claimed: false };
       if (!await messageAuthoredForActor(tx, {
         spaceId: this.placement.spaceId,
         channelId: input.channelId,
@@ -216,28 +230,31 @@ export class PostgresFirstMessageLaunchChoiceRepository {
       // recovery if that request exits after claiming but before publishing.
       const priorStart = await tx.query<{ present: number }>({
         name: "channel_auto_summon_prior_start_v2",
-        text: `SELECT 1 AS present FROM data.first_message_launch_choices
-          WHERE channel_id=$1 AND choice='start' LIMIT 1`,
+        text: `SELECT 1 AS present FROM data.first_message_launch_choices choice
+          WHERE ${START_OWNS_CHANNEL_SQL} LIMIT 1`,
         values: [input.channelId],
         maxRows: 1,
       });
       if (priorStart[0]) return { claimed: false };
       await requireRoutableHarness(tx, this.placement.spaceId, chosen);
       const inserted = await tx.query<FirstMessageLaunchChoiceRow>({
-        name: "channel_auto_summon_claim_v1",
+        name: "channel_auto_summon_claim_v2",
         text: `WITH ts AS (SELECT clock_timestamp() AS now_ts)
           INSERT INTO data.first_message_launch_choices
           (channel_id,message_id,space_id,author_user_id,deadline_at,recommendation,recommended_harness,
-            choice,chosen_harness,chosen_by,chosen_at,created_at,updated_at)
-          SELECT $1,$2,$3,$4,ts.now_ts,'start',$5,'start',$5,'jev',ts.now_ts,ts.now_ts,ts.now_ts FROM ts
+            choice,chosen_harness,chosen_by,chosen_at,created_at,updated_at,source_input_version,source_body_hash)
+          SELECT $1,$2,$3,$4,ts.now_ts,'start',$5,'start',$5,'jev',ts.now_ts,ts.now_ts,ts.now_ts,$6,$7 FROM ts
           ON CONFLICT (channel_id,message_id) DO UPDATE
             SET recommendation='start',recommended_harness=$5,choice='start',chosen_harness=$5,
                 chosen_by='jev',chosen_at=GREATEST(clock_timestamp(),data.first_message_launch_choices.created_at),
-                deadline_at=clock_timestamp(),failure_code=NULL,
+                deadline_at=clock_timestamp(),source_input_version=EXCLUDED.source_input_version,source_body_hash=EXCLUDED.source_body_hash,
                 updated_at=GREATEST(clock_timestamp(),data.first_message_launch_choices.created_at)
-            WHERE data.first_message_launch_choices.choice IS NULL OR data.first_message_launch_choices.choice='none'
+            WHERE data.first_message_launch_choices.choice IS NULL AND data.first_message_launch_choices.failure_code IS NULL
+              AND data.first_message_launch_choices.author_user_id=EXCLUDED.author_user_id
+              AND data.first_message_launch_choices.source_input_version=EXCLUDED.source_input_version
+              AND data.first_message_launch_choices.source_body_hash=EXCLUDED.source_body_hash
           RETURNING message_id`,
-        values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, chosen],
+        values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, chosen, source.input_version, evaluatedHash],
         maxRows: 1,
       });
       return { claimed: Boolean(inserted[0]) };
@@ -257,7 +274,7 @@ const FIRST_MESSAGE_SUMMON_GIVE_UP_SECONDS = 15 * 60;
  * summoned, or not decided at all once its deadline passed. `choice` is the
  * table's alias. Its due time is `FIRST_MESSAGE_SUMMON_DUE_AT_SQL`.
  */
-export const FIRST_MESSAGE_SUMMON_PENDING_SQL = `choice.summoned_at IS NULL AND choice.failure_code IS NULL
+export const FIRST_MESSAGE_SUMMON_PENDING_SQL = `choice.summoned_at IS NULL AND ${messageChoiceSourceCurrentSql("choice")}
   AND choice.choice IS DISTINCT FROM 'none'
   AND COALESCE(choice.chosen_at,choice.created_at)>clock_timestamp()-make_interval(secs => ${FIRST_MESSAGE_SUMMON_GIVE_UP_SECONDS})`;
 export const FIRST_MESSAGE_SUMMON_DUE_AT_SQL = `COALESCE(choice.chosen_at,choice.deadline_at)
@@ -288,7 +305,7 @@ async function markFirstMessageSummoned(tx: DatabaseTransaction, channelId: stri
 async function firstMessage(tx: DatabaseTransaction, spaceId: string, channelId: string, messageId: string) {
   return (await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_source_v3", text: `SELECT author_kind,author_id,sent_at,body_hash
     FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id=$3 AND timeline_sequence=1
-      AND author_kind IN ('user','agent') AND edited_at IS NULL AND recalled_at IS NULL AND deleted_at IS NULL`,
+      AND author_kind IN ('user','agent') AND edited_at IS NULL AND recalled_at IS NULL AND deleted_at IS NULL FOR SHARE`,
   values: [spaceId, channelId, messageId], maxRows: 1 }))[0];
 }
 
@@ -305,9 +322,11 @@ async function authorMessage(tx: DatabaseTransaction, spaceId: string,
 
 async function insertChoice(tx: DatabaseTransaction, spaceId: string, channelId: string, messageId: string,
   authorUserId: string, sentAt: unknown, holdLimitMs = FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS) {
-  await tx.query({ name: "first_message_launch_open_v1", text: `INSERT INTO data.first_message_launch_choices
-    (channel_id,message_id,space_id,author_user_id,deadline_at,created_at,updated_at)
-    VALUES ($1,$2,$3,$4,$5::timestamptz+make_interval(secs => $6::double precision/1000),clock_timestamp(),clock_timestamp())
+  await tx.query({ name: "first_message_launch_open_v2", text: `INSERT INTO data.first_message_launch_choices
+    (channel_id,message_id,space_id,author_user_id,deadline_at,created_at,updated_at,source_input_version,source_body_hash)
+    SELECT $1,$2,$3,$4,$5::timestamptz+make_interval(secs => $6::double precision/1000),clock_timestamp(),clock_timestamp(),
+      CASE WHEN m.body_hash IS NOT NULL THEN COALESCE(m.invocation_input_version,m.entity_version) END,m.body_hash
+    FROM data.messages m WHERE m.space_id=$3 AND m.channel_id=$1 AND m.message_id=$2
     ON CONFLICT (channel_id,message_id) DO NOTHING`,
   values: [channelId, messageId, spaceId, authorUserId, sentAt, holdLimitMs], maxRows: 0 });
   const row = (await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_open_read_v2", text: `SELECT deadline_at,choice,chosen_by,author_user_id,clock_timestamp()<deadline_at AS open

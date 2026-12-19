@@ -117,6 +117,20 @@ reading (including an empty Space) may offer the new action; an explicit
 `none` remains settled. The first-message authority excludes persisted
 Automation occurrences, irrespective of their display author.
 
+Automatic choices carry the committed input revision through asynchronous
+routing. The locked claim checks the revision and body digest together and
+records both on the decision. A later edit that restores the same words has a
+new input revision. Reactions keep the original input revision. An explicit
+decline stays closed. A new block may take over a stale unpublished choice.
+
+The declaration under the original block is collaborative and Human-authored.
+Its first append, the coordinator's recovery scan, registration admission and
+initial Run input must still have the current origin. The same predicate
+covers system declarations. Missing snapshots cannot authorize recovery.
+A deliberate edit to a declaration remains subject to the editor's own
+revision-bound invocation controls. Stopping pending work does not establish
+that an external action already issued was undone.
+
 The first page of the existing, authorized invocation query carries `asks` for
 its selected publications and author. An Ask's historical unaddressed fact and
 its current `canAsk` projection are separate: current recipients, permissions,

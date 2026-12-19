@@ -11,7 +11,7 @@ import { declaredWaitStandsSql, messageIsSpeech, messageSpeechSql } from "./mess
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
-import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
+import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
 import { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import {
@@ -2089,6 +2089,10 @@ export class PostgresMessageRepository {
         if (!preflight.channel_id || !preflight.channel_mode) throw new MessageAuthorityError(
           "postgres_fact_invalid", 500, "Authorized Channel facts are unavailable",
         );
+        // Recheck after selection under the append lock, including recovery retries.
+        if (messageId.startsWith(firstMessageSummonId("")) && !await messageAuthoredForActor(transaction, {
+          spaceId, channelId, messageId, authorKind: senderKind, authorId: senderId, actorUserId: principal.id,
+        })) throw new MessageAuthorityError("invocation_source_unavailable", 409, "The original request is no longer current");
         if (preflight.duplicate_exists) throw new MessageAuthorityError(
           "message_exists", 409, "Message already exists",
         );
