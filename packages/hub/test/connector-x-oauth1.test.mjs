@@ -149,3 +149,80 @@ test("xAdsProviderJson signs https://ads-api.x.com/12 requests with OAuth 1.0a a
     ),
   );
 });
+
+test("renewing a user token binds the saved app to its owner and generation through verification and commit", async () => {
+  const { compileCommonJsSourceModule } = await import("./support/commonjs-source-module.mjs");
+  const load = await compileCommonJsSourceModule(new URL("../src/connectors/x-accounts.ts", import.meta.url));
+  const owner = { id: "123", username: "example", ownerUserId: "alice", generation: crypto.randomUUID(), ...CREDS };
+  const peer = { ...owner, id: "456", username: "peer", ownerUserId: "bob", generation: crypto.randomUUID(), apiKey: "other" };
+  let stored = { version: 1, connectionVersion: 5, connectionGeneration: "installation", values: xAccountFields([owner, peer]) };
+  let writes = 0;
+  const repo = {
+    authorizeAdmin: async () => {},
+    resolveForAdmin: async () => stored,
+    put: async ({ expectedGrant, fields }) => {
+      assert.equal(expectedGrant.version, stored.version);
+      assert.equal(expectedGrant.connectionGeneration, "installation");
+      stored = { ...stored, version: stored.version + 1, values: fields };
+      writes++;
+    },
+  };
+  const deps = {
+    "@xmatrix/db": await import("@xmatrix/db"),
+    "../apps": { getAppConnection: async () => ({}) },
+    "../postgres-error-classification": await import("../src/postgres-error-classification.ts"),
+    "../usage-cost-metering": { upstreamMeter: () => undefined },
+    "./account-list": await import("../src/connectors/account-list.ts"),
+    "./credentials": { connectorCredentialRepository: () => repo },
+    "./http": await import("../src/connectors/http.ts"),
+    "./x-oauth1": await import("../src/connectors/x-oauth1.ts"),
+  };
+  const { connectXAccount } = load(name => { assert.ok(deps[name], name); return deps[name]; });
+  const input = { spaceId: "s", actorUserId: "alice", expectedAccountId: owner.id, expectedGeneration: owner.generation,
+    credentials: { accessToken: "new-token", accessTokenSecret: "new-secret" } };
+  await withProviderResponses([], async () => {
+    for (const change of [
+      { actorUserId: "bob" }, { expectedGeneration: crypto.randomUUID() }, { expectedGeneration: undefined },
+      { expectedAccountId: undefined }, { credentials: { ...input.credentials, apiSecret: "half" } },
+    ]) {
+      await assert.rejects(connectXAccount({}, { ...input, ...change }), err => [400, 403, 409].includes(err.status));
+    }
+  });
+  const response = { body: { data: { id: "123", username: "renamed" } } };
+  await withProviderResponses([{ body: { data: { id: "789", username: "different" } } }],
+    () => assert.rejects(connectXAccount({}, input), err => err.status === 409));
+  const read = repo.resolveForAdmin;
+  let reads = 0;
+  repo.resolveForAdmin = async () => ++reads === 1 ? stored : { ...stored, values: xAccountFields([peer]) };
+  await withProviderResponses([response], () => assert.rejects(connectXAccount({}, input), err => err.status === 409));
+  assert.equal(writes, 0);
+  repo.resolveForAdmin = read;
+  const { calls, result } = await withProviderResponses([response], () => connectXAccount({}, input));
+  assert.match(calls[0].headers.get("authorization"), /oauth_consumer_key="consumer-key-123"/u);
+  assert.match(calls[0].headers.get("authorization"), /oauth_token="new-token"/u);
+  assert.equal(writes, 1);
+  const [other, saved] = parseXAccounts(stored.values.accounts);
+  assert.deepEqual(other, peer);
+  assert.notEqual(saved.generation, owner.generation);
+  assert.deepEqual(saved, { ...owner, ...input.credentials, username: "renamed", generation: saved.generation });
+  assert.deepEqual(result.find(a => a.id === owner.id), { id: owner.id, username: "renamed", generation: saved.generation,
+    ownerUserId: "alice", needsReconnect: false });
+  await withProviderResponses([], () => assert.rejects(connectXAccount({}, input), err => err.status === 409));
+});
+
+test("Ads denials distinguish app, account and billing access without echoing arbitrary provider text", async () => {
+  for (const [code, expected] of [
+    ["UNAUTHORIZED_CLIENT_APPLICATION", /UNAUTHORIZED_CLIENT_APPLICATION.*Update keys/u],
+    ["ACCOUNT_NOT_FOUND", /ACCOUNT_NOT_FOUND.*account ID/u],
+    ["FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED", /FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED.*billing/u],
+    [CREDS.apiKey, /Standard Ads API/u],
+  ]) {
+    await withProviderResponses([{ status: 403, body: { errors: [{ code, message: CREDS.accessToken }] } }],
+      () => assert.rejects(xAdsProviderJson("/12/accounts", CREDS), err => {
+        assert.equal(err.status, 403);
+        assert.match(err.message, expected);
+        assert.ok(!Object.values(CREDS).some(value => err.message.includes(value)));
+        return true;
+      }));
+  }
+});

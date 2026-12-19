@@ -132,38 +132,60 @@ export async function retryXCredentialWrite<T>(operation: () => Promise<T>): Pro
 export async function connectXAccount(env: Env, input: {
   spaceId: string;
   actorUserId: string;
-  credentials: XOAuth1Credentials;
+  credentials: Record<string, unknown>;
   expectedAccountId?: string;
+  expectedGeneration?: unknown;
 }): Promise<ReturnType<typeof listXAccounts>> {
   const repository = connectorCredentialRepository(env);
   await repository.authorizeAdmin({ requestId: crypto.randomUUID(), spaceId: input.spaceId, actorUserId: input.actorUserId });
-  const meter = upstreamMeter(env, { spaceId: input.spaceId, connector: "x", action: "connect" });
-  const profile = await verifyXCredentials(input.credentials, input.expectedAccountId, meter);
-  const existing = await getAppConnection(env, { connectionId: `${input.spaceId}:x`, actorUserId: input.actorUserId })
-    .catch((error: unknown) => { if (error instanceof ControlError && error.status === 404) return null; throw error; });
-  if (!existing) {
-    await upsertAppConnection(env, {
-      commandId: `connector-x-init:${crypto.randomUUID()}`,
-      spaceId: input.spaceId,
-      providerId: "x",
-      actorUserId: input.actorUserId,
-      body: { status: "disconnected" },
-    });
+  // Only the owner of the selected, still-current grant may reuse its App keys.
+  const { expectedGeneration, expectedAccountId, actorUserId, spaceId } = input;
+  const selectedGrant = (accounts: readonly XAccount[]) => {
+    const grant = accounts.find(a => a.id === expectedAccountId && a.generation === expectedGeneration);
+    if (!grant) throw new ProviderRequestError(409, "The X account changed. Reload its account list.");
+    if (grant.ownerUserId !== actorUserId) throw new ProviderRequestError(403, "This X account belongs to another Space member");
+    return grant;
+  };
+  let raw = input.credentials;
+  if (expectedGeneration !== undefined) {
+    if (!expectedAccountId || typeof expectedGeneration !== "string" || !UUID.test(expectedGeneration)) {
+      throw new ProviderRequestError(400, "Select an X account and its current authorization generation");
+    }
+    const stored = await repository.resolveForAdmin({ requestId: crypto.randomUUID(), spaceId, providerId: "x", actorUserId });
+    const grant = selectedGrant(parseXAccounts(stored?.values.accounts));
+    if (raw.apiKey === undefined && raw.apiSecret === undefined) {
+      raw = { ...raw, apiKey: grant.apiKey, apiSecret: grant.apiSecret };
+    }
+  }
+  const credentials = validateXOAuth1Credentials(raw);
+  const meter = upstreamMeter(env, { spaceId, connector: "x", action: "connect" });
+  const profile = await verifyXCredentials(credentials, expectedAccountId, meter);
+  if (expectedGeneration === undefined) {
+    const existing = await getAppConnection(env, { connectionId: `${spaceId}:x`, actorUserId })
+      .catch((error: unknown) => { if (error instanceof ControlError && error.status === 404) return null; throw error; });
+    if (!existing) {
+      await upsertAppConnection(env, {
+        commandId: `connector-x-init:${crypto.randomUUID()}`,
+        spaceId, providerId: "x", actorUserId, body: { status: "disconnected" },
+      });
+    }
   }
   const account: XAccount = {
     id: profile.id,
     username: profile.username,
     generation: crypto.randomUUID(),
     ownerUserId: input.actorUserId,
-    ...input.credentials,
+    ...credentials,
   };
   await retryXCredentialWrite(async () => {
     const stored = await repository.resolveForAdmin({ requestId: crypto.randomUUID(), spaceId: input.spaceId,
       providerId: "x", actorUserId: input.actorUserId });
+    const current = parseXAccounts(stored?.values.accounts);
+    // Re-check after X verification and on every CAS retry, including a concurrent disconnect.
+    if (expectedGeneration !== undefined) selectedGrant(current);
     const latest = stored ? { connectionVersion: stored.connectionVersion, credentialVersion: stored.version,
       connectionGeneration: stored.connectionGeneration } : await repository.installationSnapshot({ requestId: crypto.randomUUID(),
       spaceId: input.spaceId, providerId: "x", actorUserId: input.actorUserId });
-    const current = parseXAccounts(stored?.values.accounts);
     if (current.some(a => a.id === account.id && a.ownerUserId !== input.actorUserId)) {
       throw new ProviderRequestError(403, "This X account belongs to another Space member");
     }
@@ -173,7 +195,7 @@ export async function connectXAccount(env: Env, input: {
       expectedGrant: { connectionVersion: latest.connectionVersion, version: latest.credentialVersion,
         connectionGeneration: latest.connectionGeneration } });
   });
-  return listXAccounts(env, { spaceId: input.spaceId, actorUserId: input.actorUserId });
+  return listXAccounts(env, { spaceId, actorUserId });
 }
 
 export async function listXAccounts(env: Env, input: { spaceId: string; actorUserId: string }) {
