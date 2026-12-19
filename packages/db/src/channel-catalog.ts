@@ -452,11 +452,14 @@ const NOT_FOR_READING_KINDS = [CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESS
 const NOT_FOR_PREVIEW_KINDS = [CHANNEL_QUIET_MESSAGE_KIND, ...AGENT_INSTRUCTION_MESSAGE_KINDS,
   ...RETIRED_TRANSITION_NOTICE_KINDS].map((kind) => `'${kind}'`).join(",");
 /* A question an Agent asked with a command is read on its card: its program and its end are the asker's
-   alone (isNornAskProgramMessage), so they neither preview nor need reading. Likewise the historical
-   `norn-harness-answer:` runtime envelope settled a card in place and only wakes the parked harness. */
+   alone (isNornAskProgramMessage), so they neither preview nor need reading. */
 const notNornAskSql = (alias: string): string => `${alias}.message_id NOT LIKE '${NORN_ASK_MESSAGE_PREFIX}%'
-        AND ${alias}.message_id NOT LIKE 'norn-end:${NORN_ASK_MESSAGE_PREFIX}%'
-        AND ${alias}.message_id NOT LIKE 'norn-harness-answer:%'`;
+        AND ${alias}.message_id NOT LIKE 'norn-end:${NORN_ASK_MESSAGE_PREFIX}%'`;
+/* Historical Norn harness-answer envelopes settled a card in place; newer rows are already stored as
+   `xmatrix.quiet`, so only preview/edit fallbacks need this legacy message-id filter (keeping the
+   readable-timeline partial-index predicate untouched for Index-Only Scan probes). */
+const notHistoricalHarnessAnswerSql = (alias: string): string =>
+  `${alias}.message_id NOT LIKE 'norn-harness-answer:%'`;
 
 /* The newest message rides every catalog row so chat lists render its preview
    from the same read that ranks the row; a list that only learns previews from
@@ -466,13 +469,13 @@ const HEAD_MESSAGE_COLUMNS = `message.message_id,message.message_kind,message.ti
   message.author_kind,message.author_id,message.recalled_at,
   ${messagePreviewColumnsSql("message")}`;
 const HEAD_IS_PREVIEW_SQL = `(head.message_id IS NOT NULL AND head.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
-  AND ${notNornAskSql("head")})`;
+  AND ${notNornAskSql("head")} AND ${notHistoricalHarnessAnswerSql("head")})`;
 const PREVIEW_FALLBACK_JOIN = `LEFT JOIN LATERAL (
   SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
   WHERE head.message_id IS NOT NULL AND NOT ${HEAD_IS_PREVIEW_SQL}
     AND message.space_id=channel.space_id AND message.channel_id=channel.channel_id
     AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
-    AND ${notNornAskSql("message")}
+    AND ${notNornAskSql("message")} AND ${notHistoricalHarnessAnswerSql("message")}
   ORDER BY message.timeline_sequence DESC LIMIT 1
 ) preview_fallback ON TRUE
 LEFT JOIN LATERAL (
@@ -489,7 +492,7 @@ LEFT JOIN LATERAL (
     AND change.mutation_kind='edit'
     AND message.deleted_at IS NULL AND message.recalled_at IS NULL
     AND message.author_kind IN ('user','agent') AND message.message_kind NOT IN (${NOT_FOR_READING_KINDS})
-    AND ${notNornAskSql("message")}
+    AND ${notNornAskSql("message")} AND ${notHistoricalHarnessAnswerSql("message")}
   ORDER BY change.occurred_at DESC, message.timeline_sequence DESC LIMIT 1
 ) latest_edit ON TRUE`;
 
