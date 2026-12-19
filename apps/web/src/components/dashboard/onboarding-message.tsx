@@ -84,7 +84,7 @@ function AgentsInMessage({ spaceId, token, userId, onStartFlow, readyOnly }: Wel
   return (
     <div className="app-paper-card max-w-[34rem] text-[15px] leading-6" data-onboarding-stage="agents-in">
       {handles.length > 0 && <>
-      <p>{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
+      <p className="[overflow-wrap:anywhere]">{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
       {onStartFlow && (
         <div className="mt-3">
           <button

@@ -216,7 +216,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
           {stage === 3 && <p role="status">{copy.addMachineJoined}</p>}
         </SetupRow>}
         {!another && <SetupRow n={phone || appFirst ? 2 : 3} state={state(3)} title={copy.turnOnFound}
-          aside={stage === 4 ? listNames(enabled.map((registration) => registration.displayName))
+          aside={stage === 4 ? (surface === "welcome" ? copy.enabledCount(enabled.length) : listNames(enabled.map((registration) => registration.displayName)))
             : stage === 3 && step?.kind === "looking" ? <span className="flex items-center gap-1.5">{spinner} {copy.looking}</span> : null}>
           {stage === 3 && found && (
             <FoundAgentsList fleet={fleet} copy={copy} />
@@ -263,14 +263,16 @@ function SetupRow({ n, state, title, aside, children }: {
 }) {
   const open = Boolean(children) && state === "active";
   return (
-    <li className="m-0 grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-x-3 px-0 py-2"
+    <li className="m-0 grid grid-cols-[1.25rem_minmax(0,1fr)] items-baseline gap-x-3 px-0 py-2"
       data-state={state}>
       <span aria-hidden="true" className="text-[13px] font-semibold tabular-nums text-muted-foreground">
         {state === "done" ? <Check className="inline size-3.5 align-[-2px] text-foreground" strokeWidth={3} /> : n}
       </span>
-      <p className={cn("font-semibold", state === "pending" && "text-muted-foreground")}>{title}</p>
-      <span className="text-right text-[13px] leading-5 text-muted-foreground">{aside}</span>
-      {open && <div className="col-start-2 col-end-4 mt-2">{children}</div>}
+      <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 [overflow-wrap:anywhere]">
+        <p className={cn("min-w-0 font-semibold", state === "pending" && "text-muted-foreground")}>{title}</p>
+        {aside && <span className="min-w-0 text-[13px] leading-5 text-muted-foreground">{aside}</span>}
+      </div>
+      {open && <div className="col-start-2 mt-2 min-w-0">{children}</div>}
     </li>
   );
 }
