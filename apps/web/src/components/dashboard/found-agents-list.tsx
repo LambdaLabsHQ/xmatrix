@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { agentPresetForLauncher, type AgentAccessMode } from "@xmatrix/protocol";
 import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { actionClass } from "@/components/ui/action-tone";
+import { welcomeStepButton } from "./welcome-row";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { statusChipClass } from "@/components/ui/status-tone";
 import type { OnboardingCopy } from "@/lib/onboarding-copy";
@@ -488,7 +488,7 @@ export function FoundAgentsList({
         type="button"
         disabled={!fleet.ready || busy || selectedCandidates.length === 0}
         onClick={() => void submit()}
-        className={actionClass({ variant: "primary", size: "sm" }, "mt-3")}
+        className={welcomeStepButton}
       >
         {busy ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : null}
         {buttonLabel}

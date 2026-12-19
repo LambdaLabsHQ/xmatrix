@@ -5,7 +5,7 @@ import { ArrowRight } from "lucide-react";
 import {
   WEB_PROXY_ROUTES, type OnboardingStage,
 } from "@xmatrix/protocol";
-import { actionClass } from "@/components/ui/action-tone";
+import { welcomeRow, welcomeStepButton } from "./welcome-row";
 import { useOnboardingCopy, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { BringAgentsIn } from "./bring-agents-in";
@@ -87,19 +87,21 @@ function AgentsInMessage({ spaceId, token, userId, onStartFlow, readyOnly }: Wel
   return (
     <div className="app-paper-card max-w-[34rem] text-[15px] leading-6" data-onboarding-stage="agents-in">
       {handles.length > 0 && <>
-        <div className="mb-3 pl-8 text-sm leading-5">
-          <p className="[overflow-wrap:anywhere]">{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
-          {onStartFlow && (
-            <button
-              type="button"
-              onClick={onStartFlow}
-              data-testid="onboarding-start-first-flow"
-              className={actionClass({ variant: "primary", size: "md" }, "mt-3")}
-            >
-              {copy.startFirstFlow}
-              <ArrowRight className="size-4" aria-hidden="true" />
-            </button>
-          )}
+        <div className={welcomeRow}>
+          <div className="col-start-2 text-sm leading-5">
+            <p className="[overflow-wrap:anywhere]">{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
+            {onStartFlow && (
+              <button
+                type="button"
+                onClick={onStartFlow}
+                data-testid="onboarding-start-first-flow"
+                className={welcomeStepButton}
+              >
+                {copy.startFirstFlow}
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
         {spaceId && token && <BringWorkIn spaceId={spaceId} token={token} copy={copy} />}
       </>}
