@@ -7,10 +7,11 @@ import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { registrationSpaceCommand } from "./registration-space-command";
 import { fetchChannelCatalog, fetchMachineDaemons, removeMachine } from "./workspace-admin-views";
 
-export const resetGroups = ["agents", "machines", "work", "apps"] as const;
+export const resetGroups = ["setup", "work", "apps"] as const;
+export const resetParts = { setup: ["agents", "machines"], work: ["flows", "memory"] } as const;
 export type ResetGroup = typeof resetGroups[number];
 export type ResetScope = { spaceId: string; userId: string; token: string };
-export type ResetTarget = { group: ResetGroup; part?: "flows" | "memory"; label: string; identity: string; apply: () => Promise<void> };
+export type ResetTarget = { group: ResetGroup; part?: typeof resetParts[keyof typeof resetParts][number]; label: string; identity: string; apply: () => Promise<void> };
 
 // Read only the selected categories. Each operation uses the same scoped,
 // authenticated command as its individual control. No bulk authority or retries.
@@ -41,10 +42,13 @@ export async function resetTargets({ spaceId, userId, token }: ResetScope, group
       }, "flows"));
     return [...flows, ...memory];
   }
-  if (group === "agents") {
-    const { registrations } = await xmatrixApiRequest<{ registrations: AgentRegistrationSummary[] }>({
-      url: WEB_PROXY_ROUTES.space_agent_registrations(spaceId), token });
-    return registrations.filter(row => row.key.spaceId === spaceId && row.key.ownerUserId === userId && row.state === "enabled")
+  if (group === "setup") {
+    const [{ registrations }, daemons] = await Promise.all([
+      xmatrixApiRequest<{ registrations: AgentRegistrationSummary[] }>({
+        url: WEB_PROXY_ROUTES.space_agent_registrations(spaceId), token }),
+      fetchMachineDaemons(token),
+    ]);
+    const agents = registrations.filter(row => row.key.spaceId === spaceId && row.key.ownerUserId === userId && row.state === "enabled")
       .map(({ displayName, machineName, key, version }) =>
         target(`${displayName} · ${machineName}`, [key.machineId, key.harness, version], async () => {
           const current = await xmatrixApiRequest<AgentRegistrationDetails>({
@@ -52,13 +56,12 @@ export async function resetTargets({ spaceId, userId, token }: ResetScope, group
           const body = registrationSpaceCommand(key, current, { kind: "space-disable" });
           await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.space_agent_registration_command(spaceId), token, method: "POST",
             body: { ...body, commandId: `registration-ui:${crypto.randomUUID()}` } });
-        }));
-  }
-  if (group === "machines") {
-    const machines = new Map((await fetchMachineDaemons(token)).filter(machine => machine.userId === userId && machine.machineId)
+        }, "agents"));
+    const machines = new Map(daemons.filter(machine => machine.userId === userId && machine.machineId)
       .map(machine => [machine.machineId!, machine]));
-    return Array.from(machines, ([id, machine]) =>
-      target(machine.machineName ?? machine.name, [id, machine.activeRuns], () => removeMachine(token, id)));
+    const computers = Array.from(machines, ([id, machine]) =>
+      target(machine.machineName ?? machine.name, [id, machine.activeRuns], () => removeMachine(token, id), "machines"));
+    return [...agents, ...computers];
   }
   const { connections } = await xmatrixApiRequest<{ connections: SerializedAppConnectorConnection[] }>({
     url: WEB_PROXY_ROUTES.space_app_connections(spaceId), token });

@@ -30,10 +30,11 @@ is auto-created on load.
 ## Starting over from Settings → Account
 
 Reset reads only selected groups and lists targets before any change.
-A person can disable their own agents in the current Space. Removing a
-computer is separate and stops its agents in every Space. Reconnect with
-`xmatrix login`. To repeat Welcome from computer setup in a personal Space,
-reset both agents and computers. Other installed candidates or enabled
+Agents and computers share one restart option. Review both lists together.
+The reset disables the person's agents in the current Space, then removes
+their computers account-wide, stopping tasks on those computers in every
+Space. Use the individual management panels for narrower changes. Return to
+Welcome and reconnect with `xmatrix login`. Other installed candidates or enabled
 agents can advance Welcome past that step. Work and app connections can stay.
 
 A Space owner can remove app connections individually. Flows and Memory
