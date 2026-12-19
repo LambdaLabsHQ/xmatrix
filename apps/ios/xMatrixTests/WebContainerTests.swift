@@ -1135,20 +1135,25 @@ final class WebContainerTests: XCTestCase {
         XCTAssertTrue(script.contains("setBadge: (state) => post(\"setBadge\""))
     }
 
-    func testThermalAndPowerNotificationsFromBackgroundThreadDeliverOnMainThread() {
+    // NotificationCenter posts synchronously. The observers enqueue their UI
+    // work on main before post returns, so this next main-queue block is a
+    // barrier even when the simulator is busy tearing down previous WebViews.
+    private func postPowerNotificationFromBackground(_ name: Notification.Name) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                NotificationCenter.default.post(name: name, object: nil)
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+    }
+
+    func testThermalAndPowerNotificationsFromBackgroundThreadDeliverOnMainThread() async {
         var observedMainThread: [Bool] = []
         var scripts: [String] = []
-        var expectedCount = 0
-        var onReachExpectedCount: (() -> Void)?
         let (coordinator, container) = makeCoordinator { _, script in
             guard script.contains("window.__xmatrixThermalState=") else { return }
             observedMainThread.append(Thread.isMainThread)
             scripts.append(script)
-            if scripts.count >= expectedCount {
-                let done = onReachExpectedCount
-                onReachExpectedCount = nil
-                done?()
-            }
         }
         defer {
             withExtendedLifetime(coordinator) {}
@@ -1161,22 +1166,10 @@ final class WebContainerTests: XCTestCase {
         controller.apply(MobileTabState(visible: true, activeView: "messages", statusLive: true))
         defer { withExtendedLifetime(controller) {} }
 
-        let thermalDelivered = expectation(description: "thermal state delivered on main thread")
-        expectedCount = 1
-        onReachExpectedCount = { thermalDelivered.fulfill() }
-        DispatchQueue.global(qos: .userInitiated).async {
-            NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
-        }
-        wait(for: [thermalDelivered], timeout: 10.0)
-
-        let powerDelivered = expectation(description: "power state delivered on main thread")
-        expectedCount = 2
-        onReachExpectedCount = { powerDelivered.fulfill() }
-        DispatchQueue.global(qos: .userInitiated).async {
-            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
-        }
-        wait(for: [powerDelivered], timeout: 10.0)
-
+        XCTAssertTrue(scripts.isEmpty)
+        await postPowerNotificationFromBackground(ProcessInfo.thermalStateDidChangeNotification)
+        XCTAssertEqual(observedMainThread, [true])
+        await postPowerNotificationFromBackground(.NSProcessInfoPowerStateDidChange)
         XCTAssertEqual(observedMainThread, [true, true])
         XCTAssertEqual(scripts.count, 2)
         XCTAssertTrue(scripts.allSatisfy { $0.contains("window.__xmatrixThermalState=") && $0.contains("xmatrix:thermal-state") })
@@ -1204,15 +1197,8 @@ final class WebContainerTests: XCTestCase {
         XCTAssertNil(weakCoordinator)
         XCTAssertNil(weakController)
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
-                NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
-                DispatchQueue.main.async {
-                    continuation.resume()
-                }
-            }
-        }
+        await postPowerNotificationFromBackground(ProcessInfo.thermalStateDidChangeNotification)
+        await postPowerNotificationFromBackground(.NSProcessInfoPowerStateDidChange)
         XCTAssertEqual(callCount, 0)
     }
 
