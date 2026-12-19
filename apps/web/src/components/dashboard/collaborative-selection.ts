@@ -74,6 +74,9 @@ export interface SelectionHastNode {
   position?: SelectionHastPosition;
   properties?: Record<string, unknown>;
   children?: SelectionHastNode[];
+  /** For a paragraph with comments, only the final fragment or slot carries the
+   * original paragraph for its embeds. Earlier fragments defer them with null. */
+  paragraphEnd?: SelectionHastNode | null;
 }
 
 /**
@@ -1040,7 +1043,15 @@ function insertInlineCommentSlots(
       },
       onLeafBlock: (child, target) => {
         if (!target) return;
-        emitBlockWithSlots(child, takeHostIds(), target);
+        const ids = takeHostIds();
+        if (child.tagName === "p" && ids.length > 0) {
+          // Keep the logical paragraph boundary after every visual line and
+          // its comments, including a slot on the last (or only) line.
+          emitBlockWithSlots({ ...child, paragraphEnd: null }, ids, target);
+          target[target.length - 1]!.paragraphEnd = child;
+        } else {
+          emitBlockWithSlots(child, ids, target);
+        }
       },
     },
     true,

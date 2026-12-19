@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep Flow comments next to the highlighted line
+
+Page changes, GitHub cards and other paragraph embeds now follow the whole paragraph and its inline comments. A comment on the last line also stays above the cards.
+
+Ship Web. Verify wrapped and final-line comments in the page edit card browser tests in both reading and editing views. No migration. Recover with a CI-validated Web beta revert.
+
 ## Unreleased — Keep a starting Agent visible until it connects
 
 When you type the first message in a Flow, the Agent stays in colour and shows Starting while it connects. A failed wake or an unreachable machine still has its own status.

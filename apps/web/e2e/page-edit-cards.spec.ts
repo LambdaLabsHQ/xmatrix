@@ -83,6 +83,61 @@ async function setupPageEditCardFixtures(
   }
 }
 
+// Exercise all possible paragraph endings: continued text, a final-line slot,
+// and a final-line slot after an earlier split. Both cards share one paragraph.
+for (const quotes of [["departure"], ["arrival"], ["departure", "arrival"]]) {
+  test(`comments on ${quotes.join(" and ")} precede page edit and GitHub cards in Read and Edit`, async ({ page }) => {
+    const url = "https://github.com/LambdaLabsHQ/xmatrix/pull/2500";
+    const body = `[Plan](${url}) confirms the departure. ${"Allow time to change planes. ".repeat(6)}Check the arrival.\n\nNext paragraph.`;
+    const common = { channelId: E2E_CHANNEL.id, sentAt: E2E_NOW };
+    const comment = (quote: string, index: number) => {
+      const start = body.indexOf(quote);
+      return { ...common, sequence: 3 + index, messageId: quote, from: E2E_USER_SENDER, parentMessageId: "reply",
+        body: `\`\`\`comment\ntarget: reply\nquote: ${quote}\nrange: ${start}:${start + quote.length}\n\`\`\`\nWhich airport?` };
+    };
+    await setupPageEditCardFixtures(page);
+    await fixtureJson(page, "comment-history", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: [
+        { ...common, sequence: 1, messageId: "reply", body, from: AGENT },
+        { ...common, sequence: 2, messageId: "app:github:pr:2500:merged", body: "Merged travel plan",
+          from: { kind: "app", identityId: "app:github", label: "GitHub", userId: "app:github", email: "" },
+          metadata: { xmatrixGitHubPullRequest: { repository: "LambdaLabsHQ/xmatrix", number: 2500, url,
+            event: "merged", title: "Travel plan" } } },
+        ...quotes.map(comment),
+      ], hasMore: false,
+    });
+    await fixtureJson(page, "comment-edits", "**/api/xmatrix/channels/channel-general/page-edits/query", {
+      edits: [{ messageId: "reply", pageId: PAGE.pageId, title: PAGE.title, revisions: [{ revision: 3, basedOnRevision: 2 }],
+        cursorAnchor: { blockId: "reply", charOffset: 0, paragraphExcerpt: "confirms the departure" } }],
+    }, { method: "POST" });
+    await page.goto("/app/personal-sspaceperso/channels/channel-general");
+    const row = page.locator('[id="message:reply"]');
+    const embeds = row.getByTestId("flow-paragraph-inline-embeds");
+    const next = row.locator("p", { hasText: "Next paragraph." });
+    const checkOrder = async () => {
+      await expect(embeds.getByTestId("page-edit-card")).toBeVisible();
+      await expect(embeds.getByTestId("flow-inline-github-slip")).toBeVisible();
+      for (const id of quotes) {
+        const anchor = row.locator(`[data-comment-id="${id}"]`);
+        const card = row.locator(`[data-comment-card-id="${id}"]`);
+        await expect(card).toHaveAttribute("data-comment-anchor-aligned", "true");
+        const highlight = (await anchor.boundingBox())!;
+        const thread = (await card.boundingBox())!;
+        const gap = thread.y - (highlight.y + highlight.height);
+        expect(gap, id).toBeGreaterThanOrEqual(-1);
+        expect(gap, id).toBeLessThanOrEqual(16);
+        expect(thread.y + thread.height).toBeLessThanOrEqual((await embeds.boundingBox())!.y);
+      }
+      const group = (await embeds.boundingBox())!;
+      expect(group.y + group.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
+    };
+    await checkOrder();
+    await next.click();
+    await expect(row.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await checkOrder();
+  });
+}
+
 test("a late edit index reveals an Agent reply together with its card", async ({ page }) => {
   await setupPageEditCardFixtures(page, { deferEdits: true });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
