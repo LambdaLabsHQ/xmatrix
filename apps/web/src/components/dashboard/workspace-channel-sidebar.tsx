@@ -165,7 +165,6 @@ import {
   PinOff,
   Plus,
   RotateCw,
-  Search,
   Settings2,
   Waves,
   } from "lucide-react";
@@ -271,14 +270,12 @@ export type ChannelSidebarProps = {
   catalogPaging: SpaceChannelCatalog;
   /** Durable catalog rows, painted until this Space's live answer arrives. */
   fallbackChannels?: readonly ChannelSnapshot[];
-  /** The list's +, first under the Space: a new flow. */
+  /** New flow action for the Flow section or standalone list. */
   create?: CreateAction | null;
   /** Compact Space-level Overview entry hoisted above Flow in the unified desktop sidebar. */
   overviewSection?: ReactNode;
   /** Unified desktop Memory tree rendered directly below Flow in the same sidebar. */
   memorySection?: ReactNode;
-  /** Opens workspace search from the compact desktop Space header. */
-  onOpenSearch?: () => void;
   /** Flow channel IDs linked to the currently open Memory page (subtle `↗` cue, never a competing row fill). */
   linkedChannelIds?: ReadonlySet<string>;
   /** Called when the visible Flow list changes (including expanding "Earlier Flows" or loading older pages) so those Channels can be batch-warmed in 1 RTT. */
@@ -315,7 +312,6 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   create = null,
   overviewSection = null,
   memorySection = null,
-  onOpenSearch,
   linkedChannelIds,
   onDisplayedChannelsChange,
 }: ChannelSidebarProps) {
@@ -659,39 +655,6 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     </>
   );
 
-  const createShortcut = create?.shortcut ? newShortcutLabel() : null;
-  const headerTrailing = unifiedDesktop ? (
-    <div className="flex shrink-0 items-center gap-0.5">
-      {onOpenSearch && (
-        <button
-          type="button"
-          onClick={onOpenSearch}
-          aria-label="Search"
-          title="Search"
-          className="flex size-7 items-center justify-center rounded-md border-0! bg-transparent! text-[var(--app-panel-ink-muted,var(--muted-foreground))] shadow-none! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-[var(--app-panel-paper)]! hover:text-[var(--app-panel-ink,var(--foreground))]!"
-        >
-          <Search className="size-[14.5px]" aria-hidden="true" />
-        </button>
-      )}
-      {create && (
-        <button
-          type="button"
-          onClick={create.onCreate}
-          disabled={create.disabled}
-          aria-label={create.label}
-          title={createShortcut ? `${create.label} (${createShortcut})` : create.label}
-          className={cn(
-            "app-list-create inline-flex h-7 items-center gap-1 rounded-md border-0! bg-transparent! px-2 [font-family:var(--font-heading-family)] text-[12.4px] font-semibold text-[var(--app-panel-ink-muted,var(--muted-foreground))] shadow-none! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-[var(--app-panel-paper)]! hover:text-[var(--app-panel-ink,var(--foreground))]! disabled:pointer-events-none disabled:opacity-40",
-            create.active && "app-list-create-active bg-[var(--app-panel-paper)]! text-[var(--app-panel-ink,var(--foreground))]!",
-          )}
-        >
-          <Plus className="size-[13.5px]" aria-hidden="true" />
-          <span>New</span>
-        </button>
-      )}
-    </div>
-  ) : null;
-
   return (
     <>
       <SidebarSpaceHeader
@@ -702,7 +665,6 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         onSelectSpace={onSelectSpace}
         onRenameSpace={onRenameSpace}
         onManageSpaces={onManageSpaces}
-        trailing={headerTrailing}
       />
       {spacesError && (
         <div className="shrink-0 px-3 pb-2" data-testid="sidebar-space-error">
@@ -715,7 +677,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       )}
       {!unifiedDesktop && <ListCreate action={create} />}
       {unifiedDesktop ? (
-        <UnifiedSidebarBody count={orderedUnifiedFlows.length} overviewSection={overviewSection}
+        <UnifiedSidebarBody count={orderedUnifiedFlows.length} create={create} overviewSection={overviewSection}
           memorySection={memorySection} unifiedMarkAllDone={unifiedMarkAllDone} setListScrollRoot={setListScrollRoot}>
           {flowListContent}
         </UnifiedSidebarBody>
@@ -793,9 +755,10 @@ export const ChannelSidebar = memo(function ChannelSidebar({
 
 /** Use identical column geometry before and after the account is known. */
 function UnifiedSidebarBody({
-  count, overviewSection, memorySection, unifiedMarkAllDone, setListScrollRoot, children,
+  count, create, overviewSection, memorySection, unifiedMarkAllDone, setListScrollRoot, children,
 }: {
   count: number;
+  create?: CreateAction | null;
   overviewSection: ReactNode;
   memorySection: ReactNode;
   unifiedMarkAllDone?: ReturnType<typeof markAllDoneAction>;
@@ -803,6 +766,7 @@ function UnifiedSidebarBody({
   children: ReactNode;
 }) {
   const flowPaneBounded = count > 6;
+  const createShortcut = create?.shortcut ? newShortcutLabel() : null;
   return (
     <div
       className="app-unified-sidebar-body flex min-h-0 flex-1 flex-col overflow-hidden text-[15px]"
@@ -826,8 +790,8 @@ function UnifiedSidebarBody({
           {count > 0 && (
             <span className="ml-0.5 [font-family:var(--font-heading-family)] text-[11.5px] font-[640] tabular-nums opacity-72">{count}</span>
           )}
-          {unifiedMarkAllDone && (
-            <div className="ml-auto flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {unifiedMarkAllDone && (
               <button
                 type="button"
                 onClick={unifiedMarkAllDone.onClick}
@@ -835,8 +799,23 @@ function UnifiedSidebarBody({
               >
                 {unifiedMarkAllDone.label}
               </button>
-            </div>
-          )}
+            )}
+            {create && (
+              <button
+                type="button"
+                onClick={create.onCreate}
+                disabled={create.disabled}
+                aria-label={create.label}
+                title={createShortcut ? `${create.label} (${createShortcut})` : create.label}
+                className={cn(
+                  "app-list-create inline-flex size-7 -mr-1.5 items-center justify-center rounded-md border-0! p-0! shadow-none! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-foreground/[0.06]! disabled:pointer-events-none disabled:opacity-40",
+                  create.active ? "app-list-create-active bg-[var(--app-panel-paper)]!" : "bg-transparent!",
+                )}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
         <div
           ref={setListScrollRoot}
@@ -867,7 +846,6 @@ export function SidebarSpaceHeader({
   onSelectSpace,
   onRenameSpace,
   onManageSpaces,
-  trailing = null,
 }: {
   spaces: SerializedSpace[];
   currentSpaceId: string | null;
@@ -876,7 +854,6 @@ export function SidebarSpaceHeader({
   onSelectSpace: (spaceId: string) => void;
   onRenameSpace: (spaceId: string, name: string) => void;
   onManageSpaces: () => void;
-  trailing?: ReactNode;
 }) {
   const currentSpace = spaces.find((space) => space.id === currentSpaceId) || null;
   // Cold start knows which Space it is in before the Space record arrives. The
@@ -1016,10 +993,7 @@ export function SidebarSpaceHeader({
   return (
     <div
       ref={menuRef}
-      className={cn(
-        "app-sidebar-space-header relative z-[30] shrink-0 px-3 pt-3! pb-4! md:flex md:min-h-[var(--app-band)] md:items-start md:pt-1! md:pb-0! [&_.app-space-avatar]:rounded-[7px]",
-        trailing && "md:items-center md:gap-1 md:pt-0! md:pr-[12px]! md:pl-[10px]!",
-      )}
+      className="app-sidebar-space-header relative z-[30] shrink-0 px-3 pt-3! pb-4! md:flex md:min-h-[var(--app-band)] md:items-center md:py-0! md:pl-[10px]! [&_.app-space-avatar]:rounded-[7px]"
     >
       {editingName && currentSpace ? (
         <form
@@ -1062,8 +1036,7 @@ export function SidebarSpaceHeader({
            panel's actions inside it, floating over the list. The anchor keeps
            the row's height in the flow; the panel floats in a plain frame
            because glass forces its own position to relative. */
-        <>
-        <div className={cn("app-space-switcher-anchor relative h-[58px] md:h-[44px] md:min-w-0 md:flex-auto", trailing && "md:h-[38px]")}>
+        <div className="app-space-switcher-anchor relative h-[58px] md:h-[38px] md:min-w-0 md:flex-auto">
         <div className="app-space-switcher-float absolute inset-x-0 top-0 z-[30]">
         <div className={cn(
           "app-space-switcher-shell relative transition-[background-color,box-shadow,backdrop-filter] duration-160 ease motion-reduce:animate-none! motion-reduce:transition-none!",
@@ -1077,9 +1050,8 @@ export function SidebarSpaceHeader({
             aria-busy={currentSpacePending || undefined}
             aria-label={currentSpacePending ? "Loading workspace" : undefined}
             className={cn(
-              "app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[44px]! w-full min-w-0 items-center gap-3 rounded-[26px]! border-transparent! bg-transparent! px-3! py-2! md:py-1! text-left text-sidebar-foreground! [box-shadow:none]! backdrop-blur-none! transition-colors hover:bg-foreground/[0.045]!",
-              trailing && "md:min-h-[38px]! md:gap-1.5! md:rounded-[10px]! md:px-2!",
-              trailing && !open && "md:w-auto! md:max-w-full!",
+              "app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[38px]! w-full min-w-0 items-center gap-3 md:gap-1.5! rounded-[26px]! md:rounded-[10px]! border-transparent! bg-transparent! px-3! md:px-2! py-2! md:py-1! text-left text-sidebar-foreground! [box-shadow:none]! backdrop-blur-none! transition-colors hover:bg-foreground/[0.045]!",
+              !open && "md:w-auto! md:max-w-full!",
             )}
             onClick={() => setOpen((current) => !current)}
           >
@@ -1091,11 +1063,11 @@ export function SidebarSpaceHeader({
             {currentSpacePending ? (
               <span aria-hidden className="app-space-switcher-name-pending my-[0.15em]! block! h-[20px]! w-[8.5rem]! max-w-[70%]! rounded-[6px]! border-0! bg-[color-mix(in_oklch,var(--sidebar-foreground)_16%,transparent)]! bg-none! shadow-none! filter-none! backdrop-blur-none! animate-[app-space-switcher-name-pending-pulse_1.4s_ease-in-out_infinite] motion-reduce:animate-none" />
             ) : (
-              <span className={cn("app-space-switcher-name min-w-0 truncate text-[20px]! leading-[1.05]! font-black text-sidebar-foreground!", trailing && "md:text-[17.5px]! md:font-[780]! md:tracking-[-0.02em]")}>
+              <span className="app-space-switcher-name min-w-0 truncate text-[20px]! leading-[1.05]! font-black text-sidebar-foreground! md:text-[17.5px]! md:font-[780]! md:tracking-[-0.02em]">
                 {currentSpace?.name || "xMatrix"}
               </span>
             )}
-            <ChevronDown className={cn("app-space-switcher-chevron size-4 shrink-0 text-[var(--app-panel-ink-muted)] transition-[color,transform] duration-200 ease group-hover/trigger:text-[var(--app-panel-ink)] group-focus-visible/trigger:text-[var(--app-panel-ink)]", trailing ? "ml-0.5 size-3.5" : "ml-auto", open && "rotate-180")} />
+            <ChevronDown className={cn("app-space-switcher-chevron ml-0.5 size-3.5 shrink-0 text-[var(--app-panel-ink-muted)] transition-[color,transform] duration-200 ease group-hover/trigger:text-[var(--app-panel-ink)] group-focus-visible/trigger:text-[var(--app-panel-ink)]", open && "rotate-180")} />
           </button>
           <div
             className="grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none"
@@ -1132,8 +1104,6 @@ export function SidebarSpaceHeader({
         </div>
         </div>
         </div>
-        {trailing}
-        </>
       )}
     </div>
   );

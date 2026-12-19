@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Start a Flow from its section
+
+The desktop sidebar keeps the workspace name and switcher together. Use the plus beside Flow to start a draft, or press Ctrl+N or ⌘N. Search stays in the main header.
+
+Ship Web. Verify desktop creation, workspace switching and search with Playwright. No migration. Recover with a CI-validated Web beta revert.
+
 ## Unreleased — Keep a new Flow’s collaborator visible through the first save
 
 The Web keeps the selected Agent visible until a launch or live Instance takes over. The CLI only binds ready slots. Compatible fresh ACP Runs use the empty session that was opened during warm-up, skipping an extra session open and keeping the first prompt for the person.
