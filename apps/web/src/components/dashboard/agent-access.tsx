@@ -1,30 +1,96 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
-import { WEB_PROXY_ROUTES, type AgentAccessGrant, type AgentAccessMode, type AgentRegistrationEnvironment } from "@xmatrix/protocol";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { useQueries } from "@tanstack/react-query";
+import { WEB_PROXY_ROUTES, type AgentAccessGrant, type AgentAccessMode, type AgentPreset } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { CenteredDialogShell, DialogButton, DialogPanelFooter, DialogPanelHeader } from "./centered-dialog-shell";
+import {
+  buildConfirmedAccessMap,
+  deriveInlineCandidateAccess,
+  isResolvedEnvironmentState,
+  type AgentEnvironmentState,
+  type InlineCandidateAccess,
+} from "./found-agents-access";
 
 /* What an Agent may do on a machine is its owner's to confirm, when the Agent
-   is added. Every add path asks through this one dialog, and what it shows is
-   the grant the Hub resolves for the launch (`AgentAccessGrant`): the same data
-   the daemon applies. */
+   is added. Every add path either shows the grant inline in the Found list or
+   asks through this dialog, using the grant the Hub resolves for the launch
+   (`AgentAccessGrant`): the same data the daemon applies. */
 
-/** A machine owner's harness environment as the Hub reads it back, with what
- * full access adds to that harness's launch. */
-type AgentEnvironmentState = {
-  key: { ownerUserId: string; machineId: string; harness: string };
-  version: number;
-  environment: AgentRegistrationEnvironment | null;
-  /** Absent from a Hub that does not report it. */
-  fullAccess?: AgentAccessGrant;
-  /** The modes this harness can be given; absent means `full` alone. */
-  accessModes?: AgentAccessMode[];
-};
-
-function readAgentEnvironment(token: string, key: AgentEnvironmentState["key"]): Promise<AgentEnvironmentState> {
+export function readAgentEnvironment(token: string, key: AgentEnvironmentState["key"]): Promise<AgentEnvironmentState> {
   return xmatrixApiRequest<AgentEnvironmentState>({ url: WEB_PROXY_ROUTES.agent_environment_query, token, method: "POST",
     body: { ownerUserId: key.ownerUserId, machineId: key.machineId, harness: key.harness } });
+}
+
+type InlineAccessCandidate = {
+  id: string;
+  key: AgentEnvironmentState["key"];
+  preset: AgentPreset;
+};
+
+/** Reads each candidate's current machine-level access grant/confirmation state
+ * in the background so Found lists can render inline access controls before the
+ * user clicks Bring them in. */
+export function useCandidateAccessStates<T extends InlineAccessCandidate>(
+  token: string | null | undefined,
+  candidates: readonly T[],
+): ReadonlyMap<string, InlineCandidateAccess> {
+  const queries = useQueries({
+    queries: candidates.map((candidate) => ({
+      queryKey: xmatrixQueryKeys.domain(
+        { userId: candidate.key.ownerUserId },
+        "agent-environment",
+        [candidate.key.machineId, candidate.key.harness],
+      ),
+      queryFn: () => readAgentEnvironment(token!, candidate.key),
+      enabled: Boolean(token),
+      staleTime: 30_000,
+      retry: false,
+    })),
+  });
+  return useMemo(() => {
+    const map = new Map<string, InlineCandidateAccess>();
+    candidates.forEach((candidate, index) => {
+      const query = queries[index];
+      map.set(
+        candidate.id,
+        deriveInlineCandidateAccess(candidate.preset, query?.data, Boolean(query?.isPending)),
+      );
+    });
+    return map;
+  }, [candidates, queries]);
+}
+
+/** Resolves the final per-(machine, harness) confirmed access map for candidates
+ * whose modes the owner already configured inline in the Found list. Fetches
+ * any not-yet-settled Hub environment states so an already-confirmed harness on
+ * this machine never gets overwritten. */
+export async function resolveInlineAccessMap<T extends InlineAccessCandidate>(
+  token: string,
+  candidates: readonly T[],
+  accessById: ReadonlyMap<string, InlineCandidateAccess>,
+  chosenModes: ReadonlyMap<string, AgentAccessMode>,
+): Promise<Map<string, AgentAccessMode>> {
+  const settled = new Map(accessById);
+  const unresolved = candidates.filter((candidate) => !settled.get(candidate.id)?.resolved);
+  if (unresolved.length > 0) {
+    const results = await Promise.all(
+      unresolved.map(async (candidate) => {
+        try {
+          const state = await readAgentEnvironment(token, candidate.key);
+          return { candidate, state: isResolvedEnvironmentState(state) ? state : undefined };
+        } catch {
+          return { candidate, state: undefined };
+        }
+      }),
+    );
+    for (const { candidate, state } of results) {
+      settled.set(candidate.id, deriveInlineCandidateAccess(candidate.preset, state, false));
+    }
+  }
+  return buildConfirmedAccessMap(candidates, settled, chosenModes);
 }
 
 /** Everything the grant adds, one line each, in the words it is written in. */

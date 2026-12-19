@@ -21,8 +21,8 @@ import {
 import { signedOutRegistrations } from "./harness-sign-in";
 import { SignedOutAgents } from "./signed-out-agents";
 import { AgentInstallPicker, AgentsLine } from "./supported-agents";
-import { CandidateUpdateButton } from "./harness-update-button";
 import { DesktopSetupSteps, useDesktopSetupProgress } from "./desktop-setup-steps";
+import { FoundAgentsList } from "./found-agents-list";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
 import { useSetupIntent } from "./use-setup-intent";
 
@@ -115,7 +115,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
   const desktopNoAgents = inAppWaiting ? desktopSetup.progress?.noAgentsMachineName ?? null : null;
   const stage: Stage = another
     ? connectStage(step)
-    : enabled.length > 0
+    : enabled.length > 0 && !fleet.enablingAll
       ? 4
       : found || Boolean(desktopNoAgents)
         ? 3
@@ -215,22 +215,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
           aside={stage === 4 ? listNames(enabled.map((registration) => registration.displayName))
             : stage === 3 && step?.kind === "looking" ? <span className="flex items-center gap-1.5">{spinner} {copy.looking}</span> : null}>
           {stage === 3 && found && (
-            <div role="status">
-              <p>{copy.found(listNames(fleet.candidates.map((candidate) => candidate.preset.displayName)))}</p>
-              <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll}
-                onClick={() => void fleet.enableAll()} className={actionClass({ variant: "primary", size: "sm" }, "mt-2")}>
-                {fleet.enablingAll ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : null}
-                {copy.bringThemIn}
-              </button>
-              {fleet.candidates.map((candidate) => candidate.tooOld && (
-                <div key={candidate.id} className="mt-3 text-[13px] leading-5 text-muted-foreground">
-                  <p>{copy.tooOld(candidate.tooOld)}{copy.gap}{copy.nothingUntilUpdated}</p>
-                  {candidate.daemon.status === "online" && (
-                    <div className="mt-1.5"><CandidateUpdateButton fleet={fleet} candidate={candidate} tooOld={candidate.tooOld} /></div>
-                  )}
-                </div>
-              ))}
-            </div>
+            <FoundAgentsList fleet={fleet} copy={copy} />
           )}
           {stage === 3 && !found && step?.kind === "found" && (
             <p role="status">{copy.found(listNames(step.harnesses.map((harness) => harness.name)))}</p>

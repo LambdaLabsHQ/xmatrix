@@ -8,6 +8,7 @@ import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { harnessSpaceCreateCommand, harnessSpaceRegistration, harnessSpaceSwitch } from "./harness-space-switch";
 import { useRegistrationCommand } from "./use-registration-command";
 import { confirmAccessForAdd } from "./agent-access";
+import { lookupConfirmedAccess } from "./found-agents-access";
 import { UserFacingProblem, userErrorMessage } from "../../lib/user-facing-error";
 
 /** All owner switches use the same server commands. Inventory supplies candidates,
@@ -53,7 +54,7 @@ export function useHarnessSpaceControl(spaceId?: string | null, token?: string |
         const access = confirmed ?? await confirmAdds([{ key, preset }]);
         if (!access) return false;
         await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.space_agent_registration_command(spaceId!), token: token!,
-          method: "POST", body: harnessSpaceCreateCommand(key, preset, access.get(key.harness)) });
+          method: "POST", body: harnessSpaceCreateCommand(key, preset, lookupConfirmedAccess(access, key)) });
         // Restore may preserve a disabled Space policy; read before completing it.
         const fresh = await catalog.refetch();
         if (fresh.isError) throw fresh.error;

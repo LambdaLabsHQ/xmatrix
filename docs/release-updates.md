@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Show an inline configurable agent list after Found instead of a post-click access modal
+
+`BringAgentsIn` now renders an inline configurable list (`found-agents-list.tsx`) directly after detecting installed agents so owners can select which agents to bring in, choose `Full access` or `Ask first` per agent (or in bulk), and inspect exact launch parameters inline before clicking `Bring them in`, eliminating the long post-click multi-harness modal. `SpaceAgentSetupCard`'s `InstalledHarnessSwitchList` shares the same inline access selector and expandable details, and `apps/web/src/web/dynamic.tsx` now preserves each mounted dynamic component's initial sync/lazy render mode so lazy-loaded views do not remount and lose input state or focus on their first parent re-render.
+
+Verify with `pnpm --filter @xmatrix/web test`, `pnpm --filter @xmatrix/web typecheck`, and `pnpm --filter @xmatrix/web exec playwright test e2e/welcome-conversation.spec.ts e2e/installed-harness-switches.spec.ts e2e/desktop-setup-problem.spec.ts --project=web`.
+Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Converge Live Document block-surface contracts, prompts, and structural CI boundary guards
 
 Added `@xmatrix/protocol`'s `classifyChannelRecordSurface` (`"document_block" | "agent_inbox_wake" | "settled_transition" | "execution_activity"`) and positive `isDocumentBlockRecord` predicate, wiring them through blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), Web timeline/preview filters, and Voice delivery. Updated `channel-contract-marked.md`, `docs/design/harness-questions.md`, and `docs/architecture/live-document-boundaries.md` to reflect targeted in-place block mutation (`edit:` / `patch:` / `under:` / `after:`) and in-place card settlement without standalone withdrawal notices, and wired `scripts/check-live-document-boundaries.mjs` into `pnpm check` to forbid reintroducing generic unanchored Hub system-notice appends, retired transition message kinds, or scattered client-side runtime blacklists.
