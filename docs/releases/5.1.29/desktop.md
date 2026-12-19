@@ -1,0 +1,4 @@
+- xMatrix Desktop is now available for Linux x64. Choose the AppImage for in-app updates or the tarball for manual installation. The app selects Wayland or XWayland automatically and respects your existing display settings.
+- Switching accounts keeps the current connection intact while tasks are running. If the background service cannot confirm which account owns it, the app preserves the existing sign-in.
+- Desktop checks the same agent installations as the command line. When a check times out, it tries other installed copies and reports the version and location it found.
+- Fixed a setup loop after removing a computer. If an older preview CLI missed its update while the service was disabled, the desktop app can use its bundled CLI to reconnect.
