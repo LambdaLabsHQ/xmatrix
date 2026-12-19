@@ -2,12 +2,16 @@ package sh.xmatrix.app;
 
 import android.Manifest;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -27,6 +31,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -54,6 +59,14 @@ public final class WebAppActivity extends ComponentActivity {
   private boolean voiceSessionActive;
   private volatile boolean usePackagedAssets;
   private String lastRequestedUrl;
+  private PowerManager powerManager;
+  private Object thermalStatusListener;
+  private final BroadcastReceiver powerSaveReceiver = new BroadcastReceiver() {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+      publishPowerState();
+    }
+  };
   private final ArrayDeque<Long> renderCrashTimestamps = new ArrayDeque<>();
   private PermissionRequest pendingAudioPermissionRequest;
   private ValueCallback<Uri[]> pendingFilePathCallback;
@@ -98,6 +111,47 @@ public final class WebAppActivity extends ComponentActivity {
     } else {
       showUnsupportedWebView();
     }
+    watchPowerState();
+  }
+
+  /** Battery Saver and thermal changes reach the page as they happen, as on iOS. */
+  private void watchPowerState() {
+    powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+    ContextCompat.registerReceiver(
+      this,
+      powerSaveReceiver,
+      new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+      ContextCompat.RECEIVER_NOT_EXPORTED
+    );
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
+      PowerManager.OnThermalStatusChangedListener listener = status -> publishPowerState();
+      powerManager.addThermalStatusListener(getMainExecutor(), listener);
+      thermalStatusListener = listener;
+    }
+  }
+
+  private void unwatchPowerState() {
+    try {
+      unregisterReceiver(powerSaveReceiver);
+    } catch (IllegalArgumentException notRegistered) {
+      // onCreate did not get as far as registering it.
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null
+      && thermalStatusListener instanceof PowerManager.OnThermalStatusChangedListener) {
+      powerManager.removeThermalStatusListener((PowerManager.OnThermalStatusChangedListener) thermalStatusListener);
+    }
+    thermalStatusListener = null;
+  }
+
+  /** Publishes Battery Saver and thermal pressure as `window.__xmatrixThermalState`, the shape iOS uses. */
+  private void publishPowerState() {
+    WebView currentWebView = webView;
+    if (currentWebView == null || !bridgeInstalled || currentWebView.getUrl() == null || powerManager == null) return;
+    int thermalStatus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? powerManager.getCurrentThermalStatus() : 0;
+    currentWebView.evaluateJavascript(
+      NativePowerState.script(NativePowerState.thermalStateName(thermalStatus), powerManager.isPowerSaveMode()),
+      null
+    );
   }
 
   private FrameLayout createInsetAwareContentRoot() {
@@ -156,6 +210,11 @@ public final class WebAppActivity extends ComponentActivity {
   @Override
   protected void onStop() {
     stoppedSinceLastResume = true;
+    // Stop the page's clocks and heartbeats in the background, as iOS does; a
+    // live voice call keeps them running.
+    if (webView != null && bridgeInstalled && !voiceSessionActive && webView.getUrl() != null) {
+      webView.evaluateJavascript(NativePowerState.SUSPEND_SCRIPT, null);
+    }
     super.onStop();
   }
 
@@ -170,6 +229,7 @@ public final class WebAppActivity extends ComponentActivity {
           webView.evaluateJavascript("window.dispatchEvent(new Event('xmatrix:native-resume'));", null);
         }
       }
+      publishPowerState();
     }
     if (bridge != null && bridge.signInPending() && webView != null) {
       // A returning sign-in arrives through onNewIntent first; anything still waiting
@@ -186,6 +246,7 @@ public final class WebAppActivity extends ComponentActivity {
     setVoiceSessionActive(false);
     denyPendingAudioPermission();
     cancelPendingFileChooser();
+    unwatchPowerState();
     if (bridge != null) {
       bridge.destroy();
       bridge = null;
@@ -377,6 +438,11 @@ public final class WebAppActivity extends ComponentActivity {
       @Override
       public boolean shouldOverrideUrlLoading(WebView webView, WebResourceRequest request) {
         return handleUrl(request.getUrl());
+      }
+
+      @Override
+      public void onPageFinished(WebView finishedView, String url) {
+        if (finishedView == webView) publishPowerState();
       }
 
       @Override

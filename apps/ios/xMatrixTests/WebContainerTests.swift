@@ -61,6 +61,22 @@ final class WebContainerTests: XCTestCase {
         coordinator.webView as! RecordingWebView
     }
 
+    // A page deciding on speculative reads before didFinish must already see
+    // Low Power Mode or heat: the state is a document-start script too.
+    func testThermalStateIsAvailableAtDocumentStart() {
+        let (coordinator, container) = makeCoordinator()
+        coordinator.load(AppConfiguration.mobileTabURL(.messages))
+        XCTAssertNotNil(container.subviews.first)
+        let sources = coordinator.webView?.configuration.userContentController.userScripts
+            .filter { $0.injectionTime == .atDocumentStart }
+            .map(\.source) ?? []
+        XCTAssertTrue(sources.contains { $0.contains("window.__xmatrixThermalState=") })
+        XCTAssertEqual(
+            WebContainerView.Coordinator.thermalStateScript(thermalState: .serious, lowPowerMode: true),
+            "window.__xmatrixThermalState={thermalState:'serious',lowPowerMode:true};window.dispatchEvent(new CustomEvent('xmatrix:thermal-state',{detail:window.__xmatrixThermalState}));"
+        )
+    }
+
     func testStartupLoadsOnePage() {
         let (coordinator, container) = makeCoordinator()
         coordinator.load(AppConfiguration.mobileTabURL(.pages))

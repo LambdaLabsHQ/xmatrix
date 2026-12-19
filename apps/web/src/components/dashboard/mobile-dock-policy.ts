@@ -58,11 +58,26 @@ export function isIosThermalShell(): boolean {
   return bridge?.client === "ios" || bridge?.platform === "ios";
 }
 
-/** True when running inside an iOS or Android native mobile shell (matches Hub `isMobileHumanSession`). */
+/** True when running inside an iOS or Android native mobile shell. */
 export function isMobileThermalShell(): boolean {
   if (isIosThermalShell()) return true;
+  if (typeof document !== "undefined" && document.documentElement.getAttribute("data-desktop-platform") === "android") return true;
   const bridge = getDesktopBridge();
   return bridge?.client === "android" || bridge?.platform === "android";
+}
+
+/**
+ * True when Hub classifies this socket as mobile (`isMobileHumanSession`:
+ * platform `ios` or `android`). That covers the native shells and phone
+ * browsers whose reported platform is iOS or Android, which Hub sends no
+ * unfocused presence while they show a Channel.
+ */
+export function isHubMobileSession(): boolean {
+  if (isMobileThermalShell()) return true;
+  if (typeof navigator === "undefined") return false;
+  const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
+    || navigator.platform || "";
+  return /^(android|ios|iphone|ipad|ipod)/iu.test(platform.trim());
 }
 
 export interface NativeThermalState {
@@ -104,7 +119,7 @@ export interface ChannelWarmupBudget {
 /**
  * Thermal-aware tiered channel-history warmup budget:
  * - Thermal pressure / Low Power Mode: 0 speculative background requests.
- * - iOS nominal: preserve one batch of up to 16 Channels × 20 rows.
+ * - iOS / Android native nominal: one batch of up to 16 Channels × 20 rows.
  * - Elsewhere: return the first eight histories without waiting for 32
  *   Channels to share one response and compete for the same byte budget.
  */
@@ -112,7 +127,7 @@ export function resolveChannelWarmupBudget(limits: ChannelWarmupBudget): Channel
   if (isUnderThermalPressure()) {
     return { maxChannels: 0, batchSize: 0, limit: 0 };
   }
-  if (isIosThermalShell()) {
+  if (isMobileThermalShell()) {
     return {
       maxChannels: Math.min(16, limits.maxChannels),
       batchSize: Math.min(16, limits.batchSize),
@@ -123,8 +138,9 @@ export function resolveChannelWarmupBudget(limits: ChannelWarmupBudget): Channel
 }
 
 /**
- * Resolves the Z3-proved iOS thermal & runtime energy budget (`ios_thermal_policy.mbt`)
+ * Resolves the Z3-proved mobile thermal & runtime energy budget (`ios_thermal_policy.mbt`)
  * for passive clocks, HTTP fallback polling, composer hint rotation, and streaming coalescing.
+ * The iOS and Android native shells share one budget.
  */
 export function resolveIosThermalPolicy(input: {
   readonly wsPushLive: boolean;
@@ -132,9 +148,19 @@ export function resolveIosThermalPolicy(input: {
   readonly requestedClockMs: number;
 }): IosThermalRuntimePlan {
   return iosThermalRuntimePolicy({
-    isIos: isIosThermalShell(),
+    isIos: isMobileThermalShell(),
     wsPushLive: input.wsPushLive,
     paneActive: input.paneActive,
     requestedClockMs: input.requestedClockMs,
   });
+}
+
+/**
+ * How often streamed text may advance on screen: the policy's
+ * `streamCoalesceMs` on mobile shells (10 Hz), or 0 for once per display frame.
+ * Every streaming reveal path reads this, so none can outrun the budget.
+ */
+export function resolveStreamRevealIntervalMs(): number {
+  const { streamCoalesceMs } = resolveIosThermalPolicy({ wsPushLive: true, paneActive: true, requestedClockMs: 5_000 });
+  return streamCoalesceMs > 16 ? streamCoalesceMs : 0;
 }
