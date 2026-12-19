@@ -341,7 +341,7 @@ export {
   parseReusableInstanceRow,
   selectReusableChannelInstance,
 } from "./reusable-channel-instance.js";
-export { PostgresFirstMessageLaunchChoiceRepository, readFirstMessageLaunchChoices, readDueFirstMessageSummons,
+export { PostgresFirstMessageLaunchChoiceRepository, readFirstMessageLaunchChoices, readDueFirstMessageSummons, reserveOfflinePreview, expireOfflinePreview,
   FIRST_MESSAGE_SUMMON_PENDING_SQL, FIRST_MESSAGE_SUMMON_DUE_AT_SQL, type PendingFirstMessageSummon,
   type FirstMessageLaunchChooser } from "./first-message-launch-choice.js";
 export { ACCOUNT_QUOTA_SCOPE, clearRegistrationAccountHold, isRegistrationBillingRefusalRow,

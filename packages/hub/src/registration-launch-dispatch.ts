@@ -402,12 +402,23 @@ export async function executeChannelAutoSummon(input: {
     }
     if (error instanceof RegistrationAccessError && (error.status === 404 || error.status === 409) &&
       previewUnavailable.has(error.code)) {
+      if (input.preferFastReply && error.code === "registration_daemon_offline" && error.offline?.length) {
+        const pending = await choices.claimChannelAutoSummon({
+          requestId: `${input.commandId}:defer`.slice(0, 200), channelId: input.channelId,
+          messageId: input.messageId, actorUserId: input.actorUserId, inputVersion: input.inputVersion ?? 1,
+          body: input.body, offline: error.offline,
+        });
+        if (pending.deferred) await input.claimed?.();
+        return { claimed: false, refused: error.code };
+      }
       console.warn("First message auto-summon unavailable", { code: error.code });
       return { claimed: false, refused: error.code };
     }
     throw error;
   }
+  const declaration = formatAutoSummonDeclaration(selection);
   const { claimed } = await choices.claimChannelAutoSummon({
+    declaration,
     inputVersion: input.inputVersion ?? 1,
     body: input.body,
     requestId: `${input.commandId}:claim`.slice(0, 200),
@@ -421,7 +432,7 @@ export async function executeChannelAutoSummon(input: {
   return {
     claimed: true,
     harness: selection.harness,
-    declaration: formatAutoSummonDeclaration(selection),
+    declaration,
   };
 }
 
@@ -739,13 +750,13 @@ export async function markFirstMessageSummoned(env: Env, input: { channelId: str
 }
 
 /** The body of a Channel's first message, read as its author. */
-export async function readFirstMessageBody(env: Env, input: { channelId: string; messageId: string; authorUserId: string }) {
+export async function readFirstMessageBody(env: Env, input: { channelId: string; messageId: string; authorUserId: string; sequence?: number }) {
   const { database, directory } = runtimePlacement(env);
   const commandId = `first-message-body:${input.messageId}`.slice(0, 200);
   const { placement } = await channelLaunchRepository({ database, directory, commandId, channelId: input.channelId });
   const page = await new PostgresMessageRepository(database).history({ requestId: commandId, spaceId: placement.spaceId,
-    principal: { kind: "user", id: input.authorUserId }, channelId: input.channelId, beforeSequence: 2, limit: 1 });
-  const message = page.messages.map(postgresProductMessage).find(item => Number(item.sequence) === 1);
+    principal: { kind: "user", id: input.authorUserId }, channelId: input.channelId, beforeSequence: (input.sequence ?? 1) + 1, limit: 1 });
+  const message = page.messages.map(postgresProductMessage).find(item => Number(item.sequence) === (input.sequence ?? 1));
   if (message?.messageId !== input.messageId || typeof message.body !== "string") return undefined;
   const from = message.from as { kind?: unknown } | undefined;
   return { body: message.body, authorKind: from?.kind === "agent" ? "agent" as const : "user" as const };

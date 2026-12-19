@@ -106,3 +106,87 @@ integration("a refused first-message summon posts one receipt and finishes acros
       "an exited delivery recipient does not become failed-delivery evidence during post-commit");
   } finally { await f.close(); }
 });
+
+integration("an offline automatic selection survives a restart, preserves the target and finishes an expired preview once", async t => {
+  const { createAuthorityDatabase, PostgresRegistrationLaunchRepository, RegistrationAccessError } = await import("@xmatrix/db");
+  const { executeChannelAutoSummon } = await import("../src/registration-launch-dispatch.ts");
+  const { reconcileFirstMessageSummons } = await import("../src/first-message-summon-reconcile.ts");
+  const { publishLaunchRejectionNotices } = await import("../src/product-message-post-commit.ts");
+  const f = await isolatedPostgres("offline_preview", { shard: true });
+  const space = "space", channelId = "recovery", actorUserId = "owner";
+  const env = { RELAY_POSTGRES: { connectionString: f.url.toString() }, RELAY_POSTGRES_SHARD_ID: "shard-0",
+    RELAY_RUNTIME: recordingRuntimeNamespace([], async () => Response.json({ delivered: 1 })) };
+  const placement = { spaceId: space, shardId: "shard-0", placementEpoch: 1 };
+  const db = () => createAuthorityDatabase({ connectionString: f.url.toString(), shardId: "shard-0" });
+  const deps = { database: f.session, placement };
+  const append = (_env, _id, command) => postgresMessageAppend(env, channelId, command, deps);
+  const principal = { kind: "user", id: actorUserId };
+  let online = false, wakes = 0, starts = 0, published = 0;
+  t.mock.method(PostgresRegistrationLaunchRepository.prototype, "previewLaunch", async () => {
+    if (!online) throw new RegistrationAccessError("registration_daemon_offline", 409, undefined, [{ machineId: "mac" }]);
+    return { harness: "codex", machineId: "mac", model: "fast", source: "jev" };
+  });
+  const select = (messageId, body, inputVersion) => {
+    const database = db();
+    return executeChannelAutoSummon({ channelId, messageId, body, inputVersion, actorUserId, preferFastReply: true,
+      commandId: messageId, database, directory: database, evaluatorFor: () => async () => ({}), claimed: async () => { wakes++; } });
+  };
+  const read = async () => (await postgresMessageHistory(env, { channelId, principal, limit: 20 }, deps)).messages;
+  const advance = () => f.run("UPDATE data.first_message_launch_choices SET deadline_at=now()-interval '1 second'");
+  const reconcile = () => reconcileFirstMessageSummons(env, db(), channelId, {
+    readBody: async (_, { sequence, messageId }) => {
+      const source = (await read()).find(m => m.messageId === messageId);
+      assert.equal(source.sequence, sequence);
+      return { body: source.body, authorKind: source.from.kind };
+    },
+    rejected: (input, items) => publishLaunchRejectionNotices(input, items, undefined, async notice => {
+      await dispatchProductAgentSystemNotice({ ...notice, append });
+      if (++published === 1) throw new Error("lost notice acknowledgement");
+    }),
+    start: async input => {
+      starts++;
+      await select(input.messageId, input.body, input.inputVersion);
+      // Simulate a worker exit before append.
+    },
+    exists: async () => false,
+    summon: input => summonFirstMessageHarness(input, {
+      append: async (...args) => Response.json(await append(...args)),
+      postCommit: async () => {},
+      summoned: (_, where) => new PostgresFirstMessageLaunchChoiceRepository(db(), placement)
+        .summoned({ requestId: "done", ...where }),
+    }),
+  });
+  try {
+    await seedMessageSpace(f.client, { space, channel: channelId, at: new Date().toISOString(), tables: [] });
+    await f.run("INSERT INTO control.channel_space_directory(channel_id,space_id,updated_at) VALUES ($1,$2,now())", [channelId, space]);
+    await f.run("INSERT INTO data.space_members(space_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'owner',1,now(),now())", [space, actorUserId]);
+    for (const messageId of ["expired", "recover"]) {
+      await append(env, channelId, { commandId: messageId, messageId, channelId, principal, body: "hi" });
+      assert.equal((await select(messageId, "hi", 1)).refused, "registration_daemon_offline");
+      if (messageId === "expired") {
+        assert.equal(wakes, 1);
+        await f.run("UPDATE data.first_message_launch_choices SET preview_until=now()-interval '1 second'");
+        await advance();
+        await reconcile();
+        await advance();
+        await reconcile();
+        assert.equal(published, 2);
+        assert.equal(starts, 0);
+        assert.equal((await read()).filter(m => m.body.includes("registration_daemon_offline")).length, 1);
+      }
+    }
+    await f.run("INSERT INTO data.agent_registrations(owner_user_id,machine_id,harness,version,created_at,updated_at) VALUES ($1,'mac','codex',1,now(),now())", [actorUserId]);
+    await f.run(`INSERT INTO data.space_agent_registrations(space_id,owner_user_id,machine_id,harness,display_name,configuration_json,version,created_at,updated_at)
+      VALUES ($1,$2,'mac','codex','Codex','{}',1,now(),now())`, [space, actorUserId]);
+    await f.run(`INSERT INTO data.space_agent_registration_access(space_id,owner_user_id,machine_id,harness,grant_state,grant_revision,grant_limits,policy_state,policy_revision,policy_limits,updated_at)
+      VALUES ($1,$2,'mac','codex','active',1,$3,'enabled',1,$3,now())`, [space, actorUserId, JSON.stringify({workspaces: [], models: [], capabilities: []})]);
+    online = true;
+    await advance();
+    await Promise.all([reconcile(), reconcile()]);
+    assert.equal(starts, 1);
+    await f.run("UPDATE data.first_message_launch_choices SET chosen_at=now()-interval '1 minute' WHERE choice='start'");
+    await reconcile();
+    await reconcile();
+    assert.deepEqual((await read()).filter(m => m.messageId === "xmatrix-summon:recover").map(m => m.body), ["@codex machine:mac model:fast"]);
+  } finally { await f.close(); }
+});

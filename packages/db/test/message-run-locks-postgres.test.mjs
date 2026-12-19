@@ -234,6 +234,34 @@ integration("Run and message operations order behind Channel stops and recheck c
       assert.equal((await sql("SELECT status FROM data.runs WHERE run_id='a:1#1'")).rows[0].status, "stopped");
     });
 
+    await t.test("a collaborative patch rechecks the exact Run and grant before changing a block", async () => {
+      await sql("UPDATE data.runs SET status='running',metadata_json='{\"executionKey\":\"execution\"}' WHERE run_id='a:1#1'");
+      await sql("UPDATE data.space_agent_registration_access SET grant_state='active'");
+      await sql(`INSERT INTO data.messages
+        (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,
+         payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,body_hash,payload_bundle_base64)
+        VALUES ('space','a','revision',1,1,'user','owner','xmatrix.message.text','hash','inline','ref',now(),now(),now(),'x','body','AA')`);
+      const change = (proof, commandId = "write-after-admission") => repository.applyDocumentPatchBatch({
+        ...input, principal: { ...input.principal, writeProof: proof },
+        commandId, requestDigest: "d".repeat(64),
+        operations: [{ kind: "edit", messageId: "revision", expectedEntityVersion: 1, editedAt: new Date().toISOString(), prepared: appendInput.prepared }],
+      });
+      await assert.rejects(change({ ...input.runProof, executionKey: "old" }), e => e.code === "agent_run_forbidden");
+      await assert.rejects(change(undefined), e => e.code === "agent_run_proof_required");
+      await sql("UPDATE data.space_agent_registration_access SET grant_state='revoked'");
+      await assert.rejects(change(input.runProof), e => e.code === "registration_revoked");
+      assert.equal((await sql("SELECT entity_version FROM data.messages WHERE message_id='revision'")).rows[0].entity_version, "1");
+      await sql("UPDATE data.space_agent_registration_access SET grant_state='active'");
+      await sql("UPDATE data.runs SET metadata_json=metadata_json || '{\"executionCancellation\":true}' WHERE run_id='a:1#1'");
+      await assert.rejects(change(input.runProof), e => e.code === "agent_run_forbidden");
+      await sql("UPDATE data.runs SET metadata_json=metadata_json - 'executionCancellation' WHERE run_id='a:1#1'");
+      const committed = await change(input.runProof);
+      assert.deepEqual(await change(input.runProof), committed, "lost reply recovers the original receipt");
+      await assert.rejects(change(input.runProof, "concurrent-patch"), e => e.code === "message_version_conflict");
+      assert.equal((await sql("SELECT entity_version FROM data.messages WHERE message_id='revision'")).rows[0].entity_version, "2");
+      await sql("DELETE FROM data.messages WHERE message_id='revision'");
+    });
+
     await t.test("preparation cannot authorize a later append after the registration is revoked", async () => {
       await sql("UPDATE data.runs SET status='running' WHERE run_id='a:1#1'");
       await repository.prepareAppend(input);

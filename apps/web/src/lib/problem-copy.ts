@@ -29,6 +29,9 @@ const en = {
   resendFailed: "Your message could not be sent again. Send it once more.",
   openMachine: "Open this computer",
   machineOffline: {
+    automaticTitle: "No agent started",
+    automaticReason: "The computer was offline when xMatrix tried to start an agent.",
+    automaticRetry: "To try again, mention an agent with @ in the original block.",
     title: (machine: string | undefined) => machine ? `${machine} is offline` : "The computer this agent runs on is offline",
     explanation: (mention: string) => `${mention} didn't start, because xMatrix can't reach that computer right now. Nothing was run.`,
     someoneElses: "This computer belongs to someone else in this Space. Ask them to bring it back, or address another agent.",
@@ -178,6 +181,9 @@ const zh: ProblemCopy = {
   resendFailed: "消息没能重新发出，请再发一次。",
   openMachine: "打开这台电脑",
   machineOffline: {
+    automaticTitle: "没有 Agent 启动",
+    automaticReason: "xMatrix 尝试启动 Agent 时，电脑处于离线状态。",
+    automaticRetry: "要重试，请在原文里用 @ 点名一个 Agent。",
     title: (machine) => machine ? `${machine} 离线了` : "运行这个 Agent 的电脑离线了",
     explanation: (mention) => `${mention} 没有启动：xMatrix 现在连不上那台电脑，什么都没有运行。`,
     someoneElses: "这是 Space 里其他人的电脑。请对方让它重新上线，或者换一个 Agent。",

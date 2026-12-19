@@ -1542,7 +1542,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         commandId: runtimeCommandId("agent-activity-update", message.requestId),
         channelId: message.channelId,
         messageId: clientMessageId,
-        principal: { kind: "agent", id: session.principal.agentId },
+        principal: { kind: "agent", id: session.principal.agentId,
+          writeProof: { runId: session.principal.runId, instanceId: session.run.instanceId, executionKey: session.principal.executionKey } },
         activity,
       });
       if (updated !== null) {
