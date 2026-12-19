@@ -14,17 +14,17 @@ function functions(file, names) {
   return parsed.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
     .map(node => node.getText(parsed)).join("\n");
 }
-const source = functions("workspace-shell-presence.ts", ["memberPresence", "presenceStatusLabel"]) + "\n" +
-  functions("workspace-admin-views.tsx", ["mergeChannelPresence"]);
+const { memberPresence, presenceStatusLabel } = require("./workspace-shell-presence.ts");
+const source = functions("workspace-admin-views.tsx", ["mergeChannelPresence"]);
 const exportsForTest = evalTypeScriptModule(source, {
   globals: { channelPresenceMember, sameValue, ...require("@xmatrix/protocol") },
 });
 
 test("missing Human presence is unknown, while a complete empty map is offline", () => {
-  const unknown = exportsForTest.memberPresence({ id: "channel" }, "user:viewer");
+  const unknown = memberPresence({ id: "channel" }, "user:viewer");
   assert.equal(unknown.status, undefined);
-  assert.equal(exportsForTest.presenceStatusLabel(unknown), "Status unknown");
-  assert.equal(exportsForTest.memberPresence(decodeChannelSnapshot({ id: "channel", memberPresence: {} }), "user:viewer").status, "offline");
+  assert.equal(presenceStatusLabel(unknown), "Status unknown");
+  assert.equal(memberPresence(decodeChannelSnapshot({ id: "channel", memberPresence: {} }), "user:viewer").status, "offline");
 });
 
 test("a snapshot that speaks only for Agents keeps the people a full one gave, and says nothing of anyone else", () => {
@@ -34,13 +34,13 @@ test("a snapshot that speaks only for Agents keeps the people a full one gave, a
     memberPresence: { "user:viewer": { kind: "user", status: "offline" } } });
   // Its own people entries are not read: the cell that sent it cannot know them.
   assert.equal(agentsOnly.presence.humans.size, 0);
-  assert.equal(exportsForTest.memberPresence(agentsOnly, "user:viewer").activity, "Status unknown");
+  assert.equal(memberPresence(agentsOnly, "user:viewer").activity, "Status unknown");
   const merged = merge(full.presence, agentsOnly.presence);
   assert.equal(merged.humansCovered, undefined);
-  assert.equal(exportsForTest.memberPresence({ presence: merged }, "user:viewer").status, "online");
+  assert.equal(memberPresence({ presence: merged }, "user:viewer").status, "online");
   // A full snapshot after it is the whole truth again.
   const after = merge(merged, decodeChannelSnapshot({ id: "channel", memberPresence: {} }).presence);
-  assert.equal(exportsForTest.memberPresence({ presence: after }, "user:viewer").status, "offline");
+  assert.equal(memberPresence({ presence: after }, "user:viewer").status, "offline");
 });
 
 test("unavailable catalog presence preserves hydrated state and later full snapshots replace it", () => {
@@ -48,7 +48,7 @@ test("unavailable catalog presence preserves hydrated state and later full snaps
   const online = channel.presence;
   const merge = exportsForTest.mergeChannelPresence;
   assert.equal(merge(online, undefined), online);
-  assert.equal(exportsForTest.memberPresence(channel, "user:viewer").status, "online");
+  assert.equal(memberPresence(channel, "user:viewer").status, "online");
   assert.equal(merge(online, decodeChannelSnapshot({ id: "channel", memberPresence: {} }).presence).humans.size, 0);
-  assert.equal(exportsForTest.memberPresence({ presence: merge(online, decodeChannelSnapshot({ id: "channel", memberPresence: {} }).presence) }, "user:viewer").status, "offline");
+  assert.equal(memberPresence({ presence: merge(online, decodeChannelSnapshot({ id: "channel", memberPresence: {} }).presence) }, "user:viewer").status, "offline");
 });

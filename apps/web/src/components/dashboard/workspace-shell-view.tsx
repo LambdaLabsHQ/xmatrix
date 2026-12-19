@@ -1,5 +1,6 @@
 "use client";
 
+import { presenceDisplayStatus, presenceStatusLabel } from "./workspace-shell-presence";
 import dynamic from "@/web/dynamic";
 import { AnimationActivityScope } from "@/components/ui/decoration-animation";
 import { ErrorSlip } from "@/components/ui/error-notice";
@@ -2033,7 +2034,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       channelId: selectedChannel?.id,
       connectedAt: instance.connectedAt,
       name: instance.label || instance.agentName || instance.id,
-      status: instance.status,
+      status: presenceDisplayStatus(instance),
+      activity: presenceStatusLabel(instance),
       gitBranch: instance.gitBranch,
       runtimeState: instance.runtimeState,
       usage: instance.usage,

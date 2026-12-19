@@ -1,5 +1,6 @@
 "use client";
 
+import { presenceStatusLabel } from "./workspace-shell-presence";
 import { Pin, SlashSquare, Wrench } from "lucide-react";
 import {
   CompletionOptionButton,
@@ -128,7 +129,7 @@ export function SlashCommandPanel({
                   </span>
                 )}
                 <span className="rounded-[5px] bg-foreground/[0.07] px-1.5 py-[1px] text-[10.5px] font-medium leading-[1.45] text-foreground/65">
-                  {target.status}
+                  {presenceStatusLabel(target)}
                 </span>
               </span>
             </CompletionOptionButton>

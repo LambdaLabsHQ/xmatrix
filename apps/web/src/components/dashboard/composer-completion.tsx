@@ -1,5 +1,6 @@
 "use client";
 
+import { presenceStatusLabel } from "./workspace-shell-presence";
 import { currentPageDocumentQuery } from "@/lib/pages/page-document-query";
 import {
   useCallback,
@@ -1261,7 +1262,8 @@ export function useComposerCompletion({
                           : candidate.action === "agent-effort-switch" ? "effort" : "goal"
                         : isAppCommand ? "action"
                           : interruptsBusyInstance ? "interrupt"
-                            : candidate.kind === "agent" && !isSummonableAgent ? candidate.status : null;
+                            : candidate.kind === "agent" && !isSummonableAgent
+                              ? presenceStatusLabel(candidate) : null;
 
                     const option = (
                       <CompletionOptionButton

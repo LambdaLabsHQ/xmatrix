@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep a starting Agent visible until it connects
+
+When you type the first message in a Flow, the Agent stays in colour and shows Starting while it connects. A failed wake or an unreachable machine still has its own status.
+
+Ship Web. Verify the first character, launch, connection and machine outage with Playwright. No migration. Recover with a CI-validated Web beta revert.
+
 ## Unreleased — Start a Flow from its section
 
 The desktop sidebar keeps the workspace name and switcher together. Use the plus beside Flow to start a draft, or press Ctrl+N or ⌘N. Search stays in the main header.
