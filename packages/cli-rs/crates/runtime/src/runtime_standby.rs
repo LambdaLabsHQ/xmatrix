@@ -57,8 +57,10 @@ pub(crate) fn take_standby_claude_stream()
 
 /// The prestarted harness, once: the Run that claimed the slot takes it.
 fn take_standby_acp_session() -> Option<AcpSession> {
-    STANDBY_ACP_SESSION.lock_unpoisoned()
-        .take()
+    let mut app = STANDBY_ACP_SESSION.lock_unpoisoned().take()?;
+    // The binding and an unexpected child exit can arrive together. In
+    // that case let the bound Run start its normal cold process.
+    matches!(app.child.try_wait(), Ok(None)).then_some(app)
 }
 
 /// The ACP vendor this wrapper serves, as `cmd_external_inner` will choose it.
@@ -90,11 +92,18 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     let cwd = external_registration_cwd(prepared.as_deref())
         .map(|path| path.to_string_lossy().to_string());
     let prewarm_inference = env_flag("XMATRIX_STANDBY_PREWARM_INFERENCE");
+    let mut acp = None;
     if let Some(config) = standby_acp_config(tool) {
         let mut app = AcpSession::spawn(cmd, cmd_args, cwd.as_deref(), config).await?;
         app.handshake().await?;
-        app.warm_up_session(cwd.as_deref(), prewarm_inference).await;
-        *STANDBY_ACP_SESSION.lock_unpoisoned() = Some(app);
+        if let Err(err) = app.warm_up_session(cwd.as_deref(), prewarm_inference).await {
+            app.shutdown().await;
+            return Err(err);
+        }
+        if app.child.try_wait()?.is_some() {
+            return Err(CliError::Launch("ACP agent exited before binding".into()));
+        }
+        acp = Some(app);
     } else if env_flag("XMATRIX_CLAUDE_PRINT") {
         let standby_model = xmatrix_cli_core::run_env::var("XMATRIX_STANDBY_CLAUDE_MODEL")
             .ok()
@@ -129,14 +138,33 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
             available_models,
             initial_usage,
         });
+    } else {
+        return Err(CliError::Launch("No standby harness available".into()));
     }
+    // An idle ACP process can exit before its wrapper. Use a dedicated
+    // reader for the single binding line so blocked stdin cannot hold the
+    // Tokio runtime open after the child dies.
+    let (send, binding) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("standby-binding".into())
+        .spawn(move || {
+            let mut line = String::new();
+            let read = std::io::stdin().read_line(&mut line).map(|_| line);
+            let _ = send.send(read);
+        })?;
     write_current_run_status(STANDBY_READY_PHASE, false, None);
-
-    let mut line = String::new();
-    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
-    let read = tokio::io::AsyncBufReadExt::read_line(&mut stdin, &mut line).await?;
-    if read == 0 {
-        if let Some(mut app) = take_standby_acp_session() {
+    let line = if let Some(app) = acp.as_mut() {
+        tokio::select! {
+            biased;
+            value = binding => value,
+            _ = app.child.wait() => return Ok(false),
+        }
+    } else {
+        binding.await
+    }
+    .map_err(|_| CliError::Launch("Standby binding reader exited".into()))??;
+    if line.is_empty() {
+        if let Some(mut app) = acp {
             app.shutdown().await;
         }
         if let Some(mut codex) = take_standby_codex_session() {
@@ -156,6 +184,7 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     // The daemon authorizes the claimed wrapper as it would a spawned one.
     #[cfg(windows)]
     runtime_windows_run_adoption::complete_wrapper_bootstrap()?;
+    *STANDBY_ACP_SESSION.lock_unpoisoned() = acp;
     spawn_run_watchers();
     Ok(true)
 }

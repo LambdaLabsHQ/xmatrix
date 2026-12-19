@@ -3788,6 +3788,8 @@ struct AcpSession {
     stderr_tail: StderrTail,
     next_id: u64,
     session_id: Option<String>,
+    /// Exact session/new params and id of an untouched, unbound standby session.
+    standby_session: Option<(Value, String)>,
     /// Latest structured goal from a successful session/load history replay.
     loaded_goal: Option<protocol::AgentGoalStatus>,
     /// Live goal currently tracked on this session (kept in sync with `AcpRun`).
