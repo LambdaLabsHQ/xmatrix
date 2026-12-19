@@ -48,7 +48,7 @@ test("buildWarmStandbyCommand runs multi-query reads without single_read violati
     standby_warm_daemon_v1: [{ hostname: "workstation-1" }],
   });
 
-  const prepared = await buildWarmStandbyCommand({
+  const input = {
     database,
     directory,
     placement: { spaceId: "space-1", shardId: "shard-1", placementEpoch: 1 },
@@ -63,7 +63,8 @@ test("buildWarmStandbyCommand runs multi-query reads without single_read violati
     preferredModel: "claude-sonnet-4-6",
     effort: "medium",
     useRuntimeDefaultModel: true,
-  });
+  };
+  const prepared = await buildWarmStandbyCommand({ ...input, prewarmInference: true });
 
   assert.ok(prepared);
   assert.equal(prepared.hostId, "workstation-1");
@@ -72,6 +73,10 @@ test("buildWarmStandbyCommand runs multi-query reads without single_read violati
   assert.equal(prepared.command.requestedModel, "claude-sonnet-4-6");
   assert.equal(prepared.command.requestedEffort, "medium");
   assert.equal(prepared.command.prewarmInference, true);
+  // Preparing a slot while reading the Space must produce the same claimable
+  // launch configuration without authorizing a static model turn.
+  const passive = await buildWarmStandbyCommand({ ...input, prewarmInference: false });
+  assert.deepEqual(passive.command, { ...prepared.command, prewarmInference: false });
 });
 
 test("standbyCandidates excludes offline daemons in reconnect grace while normal launch candidates keep queuing them", async () => {

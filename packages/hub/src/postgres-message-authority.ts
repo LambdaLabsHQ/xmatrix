@@ -47,7 +47,7 @@ import {
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
 import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
-  HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, plainRecord, questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
+  voiceHandoffOf, voiceBlockOf, HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, plainRecord, questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -684,6 +684,10 @@ export async function postgresMessageAppend(
           [WORK_TARGET_INSTANCE_KEY]: workTargetMetadataValue(resolvedWorkTarget),
         }
       : sanitizedAppMetadata;
+    // A transcript is quoted speech. Only a delegated request carries launch and mention intent.
+    const transcript = effectiveAppMetadata?.xmatrixProvenance === "system_fact" && voiceBlockOf(effectiveAppMetadata);
+    const silent = imported || transcript || messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND ||
+      (messageKind === CHANNEL_QUIET_MESSAGE_KIND && !voiceHandoffOf(effectiveAppMetadata));
     const persistedAfterMessageId =
       typeof command.afterMessageId === "string" && command.afterMessageId.trim().length > 0
         ? command.afterMessageId.trim()
@@ -775,11 +779,12 @@ export async function postgresMessageAppend(
       prepared: postgresPreparedMessage(prepared),
       agentSendFingerprint: dependencies.agentSendFingerprint,
       finalReplyExecutionId: command.finalReplyExecutionId,
+      finalReplyVoiceAction: command.finalReplyVoiceAction,
       senderSnapshot,
       // An activity entry carries the Agent's own step titles, and imported
       // history replays what was said elsewhere: neither mentions nor commands.
-      attentionBody: messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND || messageKind === CHANNEL_QUIET_MESSAGE_KIND || imported ? "" : command.body,
-      certifyMessageAsk: !imported,
+      attentionBody: silent ? "" : command.body,
+      certifyMessageAsk: !silent,
       ...(command.awaitsResponse === true ? { awaitsResponse: true } : {}),
       ...(command.launch === true ? { launch: true } : {}),
       ...(command.waitsOnUserIds?.length ? { waitsOnUserIds: command.waitsOnUserIds } : {}),
@@ -1705,7 +1710,19 @@ async function loadAuthorizedChannelBlockBundle(
   const bundle = decodeRelayV2MessagePayloadBundle(
     base64UrlDecodeBytes(candidate.payloadBundleBase64),
   );
-  return { spaceId, channelId, blockId, candidate, bundle };
+  return { spaceId, channelId, blockId, candidate, bundle, channel: channelAccess.channel };
+}
+
+/** Only already published, accessible user records can establish a voice association. */
+export async function postgresReadVoiceSource(env: Env, input: {
+  channelId: string; blockId: string; principal: AuthorityPrincipal;
+}) {
+  const { spaceId, candidate, bundle, channel } = await loadAuthorizedChannelBlockBundle(env, {
+    ...input, operation: "voice-source", requireWrite: false,
+  });
+  return { spaceId, mode: (channel as { mode?: string }).mode,
+    authorId: candidate.senderKind === "user" ? candidate.senderId : undefined,
+    body: bundle.body, metadata: bundle.residual?.appMetadata };
 }
 
 /**

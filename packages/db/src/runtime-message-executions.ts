@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { cleanAgentRuntimeExecution, cleanAgentRuntimeExecutions, sha256Hex, type SerializedAgentMessageExecution , utf8ByteLength } from "@xmatrix/protocol";
+import { parseVoiceAction, CHANNEL_QUIET_MESSAGE_KIND, cleanAgentRuntimeExecution, cleanAgentRuntimeExecutions, sha256Hex, type SerializedAgentMessageExecution , utf8ByteLength } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 import { RuntimeControlError } from "./runtime-control-shared.js";
 
@@ -24,6 +24,8 @@ export interface InvocationSubqueryParams {
 export function messageExecutionsSelectSql(params: InvocationSubqueryParams): string {
   return `SELECT report.*,
       reply.message_id AS final_reply_message_id,reply.sent_at AS final_reply_at,run.owner_user_id,
+      CASE WHEN source.author_kind='user' AND source.message_kind='${CHANNEL_QUIET_MESSAGE_KIND}'
+        AND reply.voice_action->>'handoffId'=source.message_id THEN reply.voice_action END AS voice_action,
       run.status AS run_status,COALESCE(source.invocation_input_version,source.entity_version) AS source_input_version,
       to_char(report.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
     FROM data.agent_message_executions report JOIN data.runs run ON run.run_id=report.run_id
@@ -33,7 +35,8 @@ export function messageExecutionsSelectSql(params: InvocationSubqueryParams): st
       AND report.source_entity_version BETWEEN COALESCE(source.invocation_input_version,source.entity_version) AND source.entity_version
       AND source.body_hash=report.source_body_hash AND source.timeline_sequence=report.source_sequence
       AND source.deleted_at IS NULL AND source.recalled_at IS NULL
-    LEFT JOIN LATERAL (SELECT message.message_id,message.sent_at FROM data.messages message
+    LEFT JOIN LATERAL (SELECT message.message_id,message.sent_at,
+        message.agent_final_reply_json->'voiceAction' AS voice_action FROM data.messages message
       WHERE message.space_id=report.space_id AND message.channel_id=report.channel_id
         AND message.agent_final_reply_json IS NOT NULL
         AND message.agent_final_reply_json->>'runId'=report.run_id
@@ -49,6 +52,11 @@ export function messageExecutionsSelectSql(params: InvocationSubqueryParams): st
       AND (${params.cursorAt}::timestamptz IS NULL OR (report.created_at,report.binding_id)>(${params.cursorAt}::timestamptz,${params.cursorId}::text))
       AND (${params.runId}::text IS NULL OR report.run_id=${params.runId})
     ORDER BY report.created_at,report.binding_id LIMIT ${params.limit}`;
+}
+
+function finalReplyFields(row: QueryResultRow) {
+  const action = parseVoiceAction(row.voice_action);
+  return action && action.handoffId === row.source_message_id ? { voiceAction: action } : {};
 }
 
 export function serializeMessageExecutionRows(
@@ -74,7 +82,7 @@ export function serializeMessageExecutionRows(
     ...(viewerUserId && row.owner_user_id === viewerUserId && ["starting", "running"].includes(String(row.run_status)) &&
       TERMINAL.has(String(row.state)) ? { recoveryAvailable: true } : {}),
     ...(row.final_reply_message_id ? { finalReply: { messageId: String(row.final_reply_message_id),
-      committedAt: new Date(row.final_reply_at).toISOString() } } : {}),
+      ...finalReplyFields(row), committedAt: new Date(row.final_reply_at).toISOString() } } : {}),
   })), next: rows.length > limit && last ? [String(last.cursor_at), String(last.binding_id)] : null };
 }
 

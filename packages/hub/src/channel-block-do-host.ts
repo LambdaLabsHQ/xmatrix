@@ -1,3 +1,5 @@
+import { resolveVoiceFinal } from "./voice-handoff-authority";
+import type { AuthorityPrincipal } from "./product-message-command";
 import {
   blockSessionAlarmAction,
   blockSessionDormantReloadAction,
@@ -806,9 +808,12 @@ export class ChannelBlockDoHost {
             if (!payload.createCommand) {
               throw Object.assign(new Error("Missing createCommand for unpersisted block close"), { code: "invalid_payload" });
             }
+            const voiceReply = await resolveVoiceFinal(this.env, payload.channelId!,
+              payload.createCommand.principal as AuthorityPrincipal, convergedBody, payload.createCommand.finalReplyExecutionId);
+            const publishedBody = voiceReply?.goodbye ?? convergedBody;
             const createCmd = buildBlockStreamCreateCommand({
-              baseCommand: payload.createCommand,
-              convergedBody,
+              baseCommand: voiceReply ? { ...payload.createCommand, finalReplyVoiceAction: voiceReply.voiceAction } : payload.createCommand,
+              convergedBody: publishedBody,
               placement,
             });
             const committed = await appendChannelMessage(this.env, payload.channelId!, createCmd);
@@ -855,7 +860,7 @@ export class ChannelBlockDoHost {
                 entityVersion: committedEntityVersion,
                 ...committedPlacement,
                 ...messagePublicationEvidence(committed),
-                body: convergedBody,
+                body: publishedBody,
                 from: committedSender || payload.fallbackSender,
                 sentAt: committed.committedAt,
                 clientMessageId: payload.blockId!,
@@ -870,7 +875,7 @@ export class ChannelBlockDoHost {
                 env: this.env,
                 channelId: payload.channelId!,
                 messageId: payload.blockId!,
-                body: convergedBody,
+                body: publishedBody,
                 actorUserId: payload.actorUserId,
                 senderKind: principal.kind,
                 senderId: principal.id,
@@ -890,7 +895,7 @@ export class ChannelBlockDoHost {
             return {
               entityVersion: committedEntityVersion,
               sequence: Number(committed.sequence),
-              body: convergedBody,
+              body: publishedBody,
             };
           }
           if (!payload.editCommand) {

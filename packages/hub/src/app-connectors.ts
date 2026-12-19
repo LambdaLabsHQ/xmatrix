@@ -1010,6 +1010,7 @@ export async function readGitHubPullRequestTitle(
 /** Whether a pull request is open now. */
 /** A GitHub Actions workflow run as it is now. */
 export interface GitHubWorkflowRunState {
+  attempt?: number;
   status: string;
   conclusion: string;
   name: string;
@@ -1037,6 +1038,7 @@ export async function readGitHubWorkflowRun(
 
 /** How GitHub describes a run, as a followed run's verdict names it. */
 function workflowRunState(run: Record<string, unknown>): GitHubWorkflowRunState {
+  const attempt = Number(run.run_attempt);
   const headSha = githubString(run.head_sha);
   const headBranch = githubString(run.head_branch);
   const event = githubString(run.event);
@@ -1051,6 +1053,7 @@ function workflowRunState(run: Record<string, unknown>): GitHubWorkflowRunState 
     conclusion: githubString(run.conclusion) ?? "",
     name: githubString(run.display_title) || githubString(run.name) || "",
     runNumber: Number(run.run_number) || 0,
+    ...(Number.isSafeInteger(attempt) && attempt > 1 ? { attempt } : {}),
     url: githubString(run.html_url) ?? "",
     ...(headSha ? { headSha } : {}),
     ...(headBranch ? { headBranch } : {}),

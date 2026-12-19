@@ -5,6 +5,7 @@ import { connectorFactMessageId } from "./connectors/event-ingress";
 import { ServiceUnavailable } from "./error-contract";
 import { resolveGitHubSubscriptionRoutes } from "./github-subscription-route-directory";
 import {
+  commitGroupShaForWorkflowRun,
   githubSubscriptionBlockMessageId,
   githubSubscriptionBlockToken,
   mergeGitHubPullRequestStatusFact,
@@ -14,6 +15,7 @@ import {
   workflowRunBlockMessageId,
   workflowRunConclusionStatus,
   workflowRunGroupBlockMetadata,
+  type WorkflowRunGroupUpdate,
 } from "./github-fact-block-state";
 import {
   githubIssueSourceRef,
@@ -49,6 +51,7 @@ import {
   githubFeatureForWebhookEvent,
   githubSubscriptionAnchor,
   githubSubscriptionExceptions,
+  githubSubscriptionPlacementFields,
   githubSubscriptionSubscribers,
   githubRepositoryIsPublic,
   githubRepositoryWebhookEvent,
@@ -266,86 +269,57 @@ export async function dispatchProductGitHubWebhook(input: {
         if (route.sourceRef !== runSourceRef) return 0;
         const ctx = githubWebhookWorkflowRunContext({ event: input.event, payload: input.payload, repository });
         if (!ctx) return 0;
-        try {
-          if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
-            userId: route.authorityRootUserId })) return 0;
+        const allowed = await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
+          userId: route.authorityRootUserId });
+        if (allowed) {
           const subscribers = githubSubscriptionSubscribers(route.features);
           const anchorPlacement = githubSubscriptionAnchor(route.features);
-          const overrideBlockMessageId = githubSubscriptionBlockMessageId(route.features);
+          const target = { repository: repositoryName, channelId: route.channelId };
           const blockMessageId = workflowRunBlockMessageId({
-            repository: repositoryName,
-            runId: ctx.runId,
-            channelId: route.channelId,
-            commitSha: ctx.commitSha,
-            overrideBlockMessageId,
+            ...target, runId: ctx.runId, commitSha: ctx.commitSha,
+            overrideBlockMessageId: githubSubscriptionBlockMessageId(route.features),
           });
-          let successorEntry: {
-            runId: number;
-            name: string;
-            number?: number;
-            url: string;
-            status: "running" | "passed" | "failed" | "cancelled";
-            verdict?: string;
-            startedAt?: string;
-          } | undefined;
-          if (ctx.cancelled) {
-            const successor = await successorOf(input.env, { spaceId: route.spaceId, actorUserId: route.authorityRootUserId,
+          const successor = ctx.cancelled
+            ? await successorOf(input.env, { spaceId: route.spaceId, actorUserId: route.authorityRootUserId,
               owner: repository.owner, repo: repository.repo, payload: input.payload }).catch((error: unknown) => {
               console.warn("Workflow run successor unread", { channelId: route.channelId, error: errorText(error) });
               return undefined;
+            })
+            : undefined;
+          const successorSha = successor && commitGroupShaForWorkflowRun({
+            ...successor, displayTitle: successor.name, defaultBranch: text(record(input.payload.repository).default_branch) || "main",
+          });
+          // A standalone chain keeps its original block. Otherwise the replacement
+          // belongs exactly where its own subscription and webhook will write it.
+          const inline = successor && successorSha === ctx.commitSha;
+          const successorCompleted = successor?.status === "completed";
+          const successorEntry: WorkflowRunGroupUpdate["run"] | undefined = successor && {
+            runId: successor.id, attempt: successor.attempt, name: successor.name,
+            number: successor.runNumber,
+            url: successor.url || `https://github.com/${repositoryName}/actions/runs/${successor.id}`,
+            status: successorCompleted ? workflowRunConclusionStatus(successor.conclusion) : "running",
+            ...(successorCompleted ? { verdict: workflowRunVerdictWord(successor.conclusion) } : {}),
+            startedAt: successor.startedAt,
+          };
+          if (successor && !successorCompleted) {
+            const carriedFeatures = withGitHubSubscriptionAnchor(
+              withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, subscribers), anchorPlacement,
+            );
+            const blockTag = inline && !ctx.commitSha ? githubSubscriptionBlockToken(blockMessageId) : undefined;
+            await command(input.env, "put-relation", {
+              commandId: `product:github-workflow-run:successor:${successor.id}:${route.channelId}`.slice(0, 200),
+              connectionId: route.connectionId, channelId: route.channelId, sourceKind: "workflow_run",
+              sourceRef: githubWorkflowRunSourceRef(repositoryName, successor.id),
+              features: blockTag ? [...carriedFeatures, blockTag] : carriedFeatures,
+              principal,
             });
-            if (successor) {
-              const successorCompleted = successor.status === "completed";
-              const successorVerdict = successorCompleted ? workflowRunVerdictWord(successor.conclusion) : undefined;
-              successorEntry = {
-                runId: successor.id,
-                name: successor.name,
-                ...(successor.runNumber > 0 ? { number: successor.runNumber } : {}),
-                url: successor.url || `https://github.com/${repositoryName}/actions/runs/${successor.id}`,
-                status: successorCompleted ? workflowRunConclusionStatus(successor.conclusion) : "running",
-                ...(successorVerdict ? { verdict: successorVerdict } : {}),
-                ...(successor.startedAt ? { startedAt: successor.startedAt } : {}),
-              };
-              if (!successorCompleted) {
-                const carriedFeatures = withGitHubSubscriptionAnchor(
-                  withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, subscribers),
-                  anchorPlacement,
-                );
-                const blockTag = !ctx.commitSha ? githubSubscriptionBlockToken(blockMessageId) : undefined;
-                await command(input.env, "put-relation", {
-                  commandId: `product:github-workflow-run:successor:${successor.id}:${route.channelId}`.slice(0, 200),
-                  connectionId: route.connectionId, channelId: route.channelId, sourceKind: "workflow_run",
-                  sourceRef: githubWorkflowRunSourceRef(repositoryName, successor.id),
-                  features: blockTag ? [...carriedFeatures, blockTag] : carriedFeatures,
-                  principal,
-                });
-              }
-            }
           }
-          await upsertFact(input.env, {
-            commandId: `product:github-webhook:run:${ctx.runId}:a${ctx.attempt}:${ctx.action}:${input.delivery}:${route.channelId}`.slice(0, 200),
-            channelId: route.channelId,
-            messageId: blockMessageId,
-            principal,
-            subscriberInstanceIds: subscribers,
-            ...(anchorPlacement?.underMessageId ? { underMessageId: anchorPlacement.underMessageId } : {}),
-            ...(anchorPlacement?.afterMessageId ? { afterMessageId: anchorPlacement.afterMessageId } : {}),
+          const writeBlock = (messageId: string, update: WorkflowRunGroupUpdate) => upsertFact(input.env, {
+            commandId: `product:github-webhook:run:${update.run.runId}:a${ctx.attempt}:${ctx.action}:${input.delivery}:${route.channelId}`.slice(0, 200),
+            channelId: route.channelId, messageId, principal, subscriberInstanceIds: subscribers,
+            ...githubSubscriptionPlacementFields(anchorPlacement),
             merge: (existing) => {
-              const merged = mergeGitHubWorkflowRunGroupFact(existing, {
-                repository: repositoryName,
-                ...(ctx.commitSha ? { commitSha: ctx.commitSha } : {}),
-                run: {
-                  runId: ctx.runId,
-                  attempt: ctx.attempt,
-                  name: ctx.run.name,
-                  ...(ctx.run.number ? { number: ctx.run.number } : {}),
-                  url: ctx.run.url,
-                  status: ctx.completed ? workflowRunConclusionStatus(ctx.conclusion) : "running",
-                  ...(ctx.completed ? { verdict: ctx.verdict } : {}),
-                  ...(ctx.startedAt ? { startedAt: ctx.startedAt } : {}),
-                },
-                ...(successorEntry ? { successor: successorEntry } : {}),
-              });
+              const merged = mergeGitHubWorkflowRunGroupFact(existing, update);
               return {
                 body: merged.body,
                 appMetadata: workflowRunGroupBlockMetadata(merged.fact),
@@ -354,17 +328,30 @@ export async function dispatchProductGitHubWebhook(input: {
               };
             },
           });
-          return 1;
-        } finally {
-          if (ctx.completed) {
-            await command(input.env, "remove-relation", {
-              commandId: `product:github-workflow-run:${input.delivery}:${route.channelId}:remove`.slice(0, 200),
-              relationId: route.relationId, principal,
-            }).catch((error: unknown) => {
-              reportPullRequestSubscriptionFailure("workflow_end", error);
-            });
+          await writeBlock(blockMessageId, {
+            repository: repositoryName, commitSha: ctx.commitSha,
+            run: {
+              ...ctx.run, runId: ctx.runId, attempt: ctx.attempt, startedAt: ctx.startedAt,
+              status: successor ? "handed_off" : ctx.completed ? workflowRunConclusionStatus(ctx.conclusion) : "running",
+              ...(successor ? { replacedByRunId: successor.id } : ctx.completed ? { verdict: ctx.verdict } : {}),
+            },
+            ...(inline ? { successor: successorEntry } : {}),
+          });
+          if (successorEntry && !inline) {
+            await writeBlock(workflowRunBlockMessageId({ ...target, runId: successorEntry.runId, commitSha: successorSha }),
+              { repository: repositoryName, commitSha: successorSha, run: successorEntry });
           }
         }
+        // Keep the route retryable until both sides of a cross-commit handoff are durable.
+        if (ctx.completed) {
+          await command(input.env, "remove-relation", {
+            commandId: `product:github-workflow-run:${input.delivery}:${route.channelId}:remove`.slice(0, 200),
+            relationId: route.relationId, principal,
+          }).catch((error: unknown) => {
+            reportPullRequestSubscriptionFailure("workflow_end", error);
+          });
+        }
+        return allowed ? 1 : 0;
       }
 
       const number = route.sourceKind === "issue" ? issues.get(route.sourceRef) : undefined;

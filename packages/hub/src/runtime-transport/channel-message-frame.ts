@@ -1,4 +1,4 @@
-import { plainRecord as protocolRecord } from "@xmatrix/protocol";
+import { CHANNEL_QUIET_MESSAGE_KIND, voiceHandoffOf, plainRecord as protocolRecord } from "@xmatrix/protocol";
 import { connectorMessageWakeTarget } from "../connector-message-delivery";
 /**
  * One committed channel message, framed once for every audience.
@@ -211,7 +211,8 @@ export function shouldResolveDefaultWorkTarget(input: {
 }): boolean {
   if (input.containerKind !== undefined && input.containerKind !== "channel") return false;
   if (input.senderKind !== "user" && input.senderKind !== "agent") return false;
-  if (input.messageKind !== "xmatrix.message.text") return false;
+  if (input.messageKind !== "xmatrix.message.text" &&
+      !(input.messageKind === CHANNEL_QUIET_MESSAGE_KIND && voiceHandoffOf(input.metadata))) return false;
   if (input.messageId.startsWith("thread-root:")) return false;
   const metadata = input.metadata;
   if (isAgentContextMessage(metadata)) return false;

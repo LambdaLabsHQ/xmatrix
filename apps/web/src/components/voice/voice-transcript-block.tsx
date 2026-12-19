@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useState } from "react";
-import { AudioLines, ChevronDown, ChevronRight, Mic, MicOff, PhoneOff } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronRight, Mic, MicOff, PhoneOff, RotateCcw } from "lucide-react";
 import {
   deriveVoiceBlockSummary,
   parseVoiceTranscriptBlock,
@@ -14,8 +14,41 @@ import { DOCUMENT_COLUMN_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { VoiceLevelMeter } from "./codex-voice-popover";
-import { deriveVoiceControlStatus } from "./codex-voice-protocol";
+import { deriveVoiceControlStatus, type VoiceStatusTone } from "./codex-voice-protocol";
 import { useCodexVoice } from "./codex-voice-provider";
+import type { VoiceHandoffRecord } from "./voice-session-channel";
+
+function formatAgentDisplayName(label?: string): string {
+  const trimmed = label?.trim();
+  if (!trimmed) return "Agent";
+  return `${trimmed[0]!.toUpperCase()}${trimmed.slice(1)}`;
+}
+
+function describeHandoffStatus(handoff: VoiceHandoffRecord): { label: string; tone: VoiceStatusTone } {
+  switch (handoff.status) {
+    case "dispatched":
+      return { label: "Dispatched", tone: "attention" };
+    case "running":
+      return { label: handoff.phaseLabel || "Working…", tone: "attention" };
+    case "needs_input":
+      return { label: "Needs your input", tone: "attention" };
+    case "completed":
+      return { label: "Completed", tone: "settled" };
+    case "failed":
+      return { label: handoff.errorMessage || "Failed", tone: "alert" };
+    case "superseded":
+      return { label: "Superseded", tone: "secondary" };
+  }
+}
+
+function scrollToChannelMessage(messageId: string): void {
+  if (typeof document === "undefined") return;
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(messageId)
+    : messageId.replace(/"/gu, '\\"');
+  const el = document.querySelector<HTMLElement>(`[data-message-body="${escaped}"]`);
+  el?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
 
 function formatElapsedClock(elapsedMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1_000));
@@ -63,12 +96,17 @@ function VoiceTurnList({
         <div
           key={`${index}:${turn.role}:${turn.speaker}`}
           data-voice-turn-role={turn.role}
-          className="flex items-baseline gap-2 text-[13.5px] leading-relaxed"
+          className={cn(
+            "flex items-baseline gap-2 leading-relaxed",
+            turn.role === "user" ? "text-[13.5px]" : "text-[12.5px]",
+          )}
         >
           <span
             className={cn(
-              "w-12 shrink-0 truncate text-[11.5px] font-semibold tracking-tight",
-              turn.role === "user" ? "text-foreground/75" : "text-muted-foreground/80",
+              "w-12 shrink-0 truncate text-[11.5px] tracking-tight",
+              turn.role === "user"
+                ? "font-semibold text-foreground/75"
+                : "font-medium text-muted-foreground/65",
             )}
           >
             {turn.speaker}
@@ -76,7 +114,7 @@ function VoiceTurnList({
           <p
             className={cn(
               "min-w-0 flex-1 whitespace-pre-wrap break-words",
-              turn.role === "user" ? "text-foreground" : "text-muted-foreground",
+              turn.role === "user" ? "text-foreground" : "text-muted-foreground/80",
             )}
           >
             {turn.text}
@@ -87,20 +125,124 @@ function VoiceTurnList({
   );
 }
 
+function VoiceHandoffStrip({
+  handoffs,
+  canRetry,
+  onRetry,
+}: {
+  readonly handoffs: readonly VoiceHandoffRecord[];
+  readonly canRetry: boolean;
+  readonly onRetry?: (handoffId: string) => void;
+}) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  if (handoffs.length === 0) return null;
+  const latest = handoffs[handoffs.length - 1]!;
+  const status = describeHandoffStatus(latest);
+  const agentName = formatAgentDisplayName(latest.agentLabel);
+
+  return (
+    <div data-testid="voice-handoff-strip" className="mt-2 pt-1.5 text-[12px]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="font-medium text-foreground/80">{agentName}</span>
+        <span
+          data-testid="voice-handoff-status"
+          data-handoff-status={latest.status}
+          className={cn(statusInkClass(status.tone, "font-medium"), "min-w-0 truncate")}
+        >
+          {status.label}
+        </span>
+        {latest.status === "failed" && canRetry && onRetry ? (
+          <button
+            type="button"
+            data-testid="voice-handoff-retry"
+            onClick={(event) => {
+              event.stopPropagation();
+              onRetry(latest.handoffId);
+            }}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+          >
+            <RotateCcw className="size-3" aria-hidden="true" />
+            Retry
+          </button>
+        ) : null}
+        {latest.finalReplyMessageId ? (
+          <button
+            type="button"
+            data-testid="voice-handoff-jump"
+            onClick={(event) => {
+              event.stopPropagation();
+              scrollToChannelMessage(latest.finalReplyMessageId!);
+            }}
+            className="text-[11.5px] text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+          >
+            View reply
+          </button>
+        ) : null}
+        <button
+          type="button"
+          data-testid="voice-handoff-details-toggle"
+          aria-expanded={detailsOpen}
+          onClick={(event) => {
+            event.stopPropagation();
+            setDetailsOpen((open) => !open);
+          }}
+          className="ml-auto inline-flex items-center gap-0.5 text-[11.5px] text-muted-foreground/80 transition-colors hover:text-foreground"
+        >
+          {detailsOpen ? (
+            <ChevronDown className="size-3" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="size-3" aria-hidden="true" />
+          )}
+          <span>Details{handoffs.length > 1 ? ` (${handoffs.length})` : ""}</span>
+        </button>
+      </div>
+      {detailsOpen && (
+        <div
+          data-testid="voice-handoff-details"
+          className="mt-1.5 space-y-1 pl-2 text-[11.5px] text-muted-foreground"
+        >
+          {handoffs.map((item) => {
+            const itemStatus = describeHandoffStatus(item);
+            const routeBits = [
+              formatAgentDisplayName(item.agentLabel),
+              item.machineLabel,
+              item.surface ? `${item.surface.kind}:${item.surface.id}` : null,
+            ].filter(Boolean);
+            return (
+              <div key={item.handoffId} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className={statusInkClass(itemStatus.tone, "font-medium")}>
+                  {itemStatus.label}
+                </span>
+                <span className="text-foreground/75">{routeBits.join(" · ")}</span>
+                <span className="min-w-0 truncate text-muted-foreground/75">{item.intent}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function VoiceLiveBlockHeader({
   title,
   voice,
   elapsed,
+  hasInlineHandoffStatus = false,
 }: {
   readonly title: string;
   readonly voice: NonNullable<ReturnType<typeof useCodexVoice>>;
   readonly elapsed: string | null;
+  readonly hasInlineHandoffStatus?: boolean;
 }) {
   const { uiState } = voice;
+  // When the inline handoff strip already shows authoritative execution state,
+  // avoid duplicating a second `Thinking…` label in the header.
   const status = deriveVoiceControlStatus({
     uiState,
     detail: voice.detail,
     lastAction: voice.lastAction,
+    hasInlineHandoffStatus,
     activeWatchCount: voice.activeWatches.length,
     hasPendingSend: voice.pendingSend !== null,
   });
@@ -207,9 +349,19 @@ export const VoiceTranscriptBlock = memo(function VoiceTranscriptBlock({
     fold ? onToggle : () => setLocalExpanded((open) => !open),
   );
   const isOpen = isLiveBlock || controlledOrLocalExpanded;
+  const blockHandoffs = useMemo(
+    () =>
+      messageId && voice?.handoffs.length
+        ? voice.handoffs.filter((item) => item.voiceBlockId === messageId)
+        : [],
+    [messageId, voice?.handoffs],
+  );
 
   if (!parsed) return null;
 
+  const canRetryHandoff = Boolean(
+    voice && (voice.uiState === "live" || voice.uiState === "muted"),
+  );
   const segmentIndex = parsed.metadata?.segmentIndex ?? 1;
   const summary =
     fold?.summary ||
@@ -230,12 +382,20 @@ export const VoiceTranscriptBlock = memo(function VoiceTranscriptBlock({
           title={segmentIndex > 1 ? `Call · Part ${segmentIndex}` : "Call"}
           voice={voice}
           elapsed={elapsed}
+          hasInlineHandoffStatus={blockHandoffs.length > 0}
         />
         <div data-testid="voice-block-body" {...(messageId ? { "data-message-body": messageId } : {})}>
           <VoiceTurnList
             turns={parsed.turns}
             omittedEarlier={parsed.omittedEarlier}
             emptyHint="Listening…"
+          />
+          <VoiceHandoffStrip
+            handoffs={blockHandoffs}
+            canRetry={canRetryHandoff}
+            onRetry={(id) => {
+              void voice.retryHandoff(id);
+            }}
           />
         </div>
       </div>
@@ -284,6 +444,13 @@ export const VoiceTranscriptBlock = memo(function VoiceTranscriptBlock({
           {...(messageId ? { "data-message-body": messageId } : {})}
         >
           <VoiceTurnList turns={parsed.turns} omittedEarlier={parsed.omittedEarlier} />
+          <VoiceHandoffStrip
+            handoffs={blockHandoffs}
+            canRetry={canRetryHandoff}
+            onRetry={voice ? (id) => {
+              void voice.retryHandoff(id);
+            } : undefined}
+          />
         </div>
       )}
     </div>

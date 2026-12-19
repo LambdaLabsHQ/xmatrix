@@ -8,6 +8,16 @@ export function lowercaseHex(bytes: ArrayBuffer | Uint8Array): string {
 
 const UTF8_ENCODER = new TextEncoder();
 
+/** Stable UUID-shaped id for a namespaced seed. Preserve the SHA-256 layout of existing ids. */
+export async function deterministicUuid(seed: string): Promise<string> {
+  const bytes = new TextEncoder().encode(seed);
+  const raw = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).slice(0, 16);
+  raw[6] = (raw[6]! & 0x0f) | 0x50;
+  raw[8] = (raw[8]! & 0x3f) | 0x80;
+  const h = lowercaseHex(raw);
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
+}
+
 /** The UTF-8 byte length of a string, the size limit a message or row uses. */
 export function utf8ByteLength(value: string): number {
   return UTF8_ENCODER.encode(value).byteLength;

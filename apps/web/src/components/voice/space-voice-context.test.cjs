@@ -4,6 +4,7 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
   formatChannelContentForVoice,
+  normalizeChannelMessagesForVoice,
   formatPageContentForVoice,
   formatSpaceDirectory,
   diffPageDocument,
@@ -73,4 +74,13 @@ test("resolves Page and Channel targets by id, exact title, or fuzzy substring",
   assert.equal(resolveVoiceChannelTarget("#语音讨论", channels)?.id, "ch-1");
   assert.equal(resolveVoiceChannelTarget("release", channels)?.id, "ch-2");
   assert.equal(resolveVoiceChannelTarget("missing", channels), null);
+});
+
+test("voice history omits runtime handoffs while retaining the visible transcript and question cards", () => {
+  const messages = [
+    { messageId: "voice", body: "**Voice transcript**" },
+    { messageId: "runtime", body: "@codex", metadata: { xmatrixVoiceHandoff: { callId: "call", voiceBlockId: "voice" } } },
+    { messageId: "norn:question", body: "Which project?" },
+  ];
+  assert.deepEqual(normalizeChannelMessagesForVoice(messages).map(m => m.id), ["voice", "norn:question"]);
 });

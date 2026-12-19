@@ -9,9 +9,11 @@ const {
 } = require("./space-voice-context.ts");
 const {
   VoiceSessionChannelBridge,
+  buildVoiceHandoffSurface,
   formatAgentReplyForSpeech,
   formatVoiceChannelTaskBody,
   formatVoiceTranscriptBlock,
+  parseVoiceFinalReplyAction,
   selectChannelActiveAgentSummon,
   selectChannelVoiceAgentSummon,
   selectVoiceBackingAgentSummon,
@@ -41,7 +43,7 @@ function makeRegistration(overrides = {}) {
   };
 }
 
-function createBridgeHarness(overrides = {}) {
+function createBridgeHarness(overrides = {}, beforePost = () => {}) {
   const createdCalls = [];
   const posted = [];
   const patched = [];
@@ -62,9 +64,10 @@ function createBridgeHarness(overrides = {}) {
       return { id: "ch-voice-1", name: "voice-test" };
     },
     postMessage: async (input) => {
-      const messageId = `msg-${nextMsgSeq++}`;
+      beforePost(input);
+      const messageId = input.clientMessageId || `msg-${nextMsgSeq++}`;
       posted.push({ ...input, messageId });
-      return { messageId };
+      return { messageId, sequence: 10 + posted.length };
     },
     patchMessage: async (input) => {
       patched.push(input);
@@ -93,6 +96,10 @@ function channelMessageEvent(message, change = "created") {
     at: Date.now(),
     message,
   };
+}
+
+function invocationsChanged() {
+  return { kind: "channel_invocations_changed", spaceId: "sp-1", channelId: "ch-voice-1", at: Date.now() };
 }
 
 function instanceStateEvent(status) {
@@ -144,7 +151,7 @@ test("selectVoiceBackingAgentSummon prefers the user's online Codex on the voice
   assert.equal(selectVoiceBackingAgentSummon({ userId: "u-1", registrations: [] }), "@auto");
 });
 
-test("formats transcript blocks, task prompts with restricted-surface redaction, and spoken replies cleanly", () => {
+test("formats transcript blocks, clean handoff bodies, surface refs, and spoken replies without [[endcall]] residue", () => {
   const transcript = formatVoiceTranscriptBlock([
     { role: "user", text: "帮我新建一个测试频道" },
     { role: "assistant", text: "好的，我让后台马上创建" },
@@ -153,37 +160,82 @@ test("formats transcript blocks, task prompts with restricted-surface redaction,
   assert.match(transcript, /- \*\*You\*\*: 帮我新建一个测试频道/u);
   assert.match(transcript, /- \*\*Voice\*\*: 好的，我让后台马上创建/u);
 
-  const openTaskBody = formatVoiceChannelTaskBody({
+  const firstHandoffBody = formatVoiceChannelTaskBody({
     summon: "@codex machine:devbox-01",
-    spaceName: "Lambda Labs",
-    activeSurface: { kind: "page", id: "p-1", title: "Voice Companion RFC" },
     task: "把这个文档补上写入能力说明",
   });
-  assert.match(openTaskBody, /^@codex machine:devbox-01/u);
-  assert.match(openTaskBody, /Page "Voice Companion RFC" \(page:p-1\)/u);
-  assert.match(openTaskBody, /dedicated new final block/u);
-  assert.match(openTaskBody, /\[\[end_call\]\]/u);
-  assert.match(openTaskBody, /without narrating hanging up/u);
+  assert.equal(firstHandoffBody, "@codex machine:devbox-01\n\n把这个文档补上写入能力说明");
+  assert.doesNotMatch(firstHandoffBody, /\[Voice task/u);
+  assert.doesNotMatch(firstHandoffBody, /\[\[end_call\]\]/u);
+  assert.doesNotMatch(firstHandoffBody, /Voice companion will read/u);
 
-  const restrictedTaskBody = formatVoiceChannelTaskBody({
+  const followUpBody = formatVoiceChannelTaskBody({
     summon: null,
-    spaceName: "Lambda Labs",
-    activeSurface: { kind: "page", id: "p-secret", title: "Executive Comp Plan", isRestricted: true },
-    task: "新建一个公开讨论频道",
+    task: "只看今天",
   });
-  assert.doesNotMatch(restrictedTaskBody, /Executive Comp Plan/u);
-  assert.doesNotMatch(restrictedTaskBody, /p-secret/u);
-  assert.match(restrictedTaskBody, /Restricted Page/u);
+  assert.equal(followUpBody, "只看今天");
+
+  // Surface contract: omit global space, omit anchored channel itself, omit restricted, never pass title.
+  assert.equal(
+    buildVoiceHandoffSurface({
+      mode: "global",
+      activeSurface: { kind: "space", id: "sp-1", title: "Lambda Labs" },
+    }),
+    undefined,
+  );
+  assert.deepEqual(
+    buildVoiceHandoffSurface({
+      mode: "global",
+      activeSurface: { kind: "page", id: "p-1", title: "Voice Companion RFC" },
+    }),
+    { kind: "page", id: "p-1" },
+  );
+  assert.equal(
+    buildVoiceHandoffSurface({
+      mode: "global",
+      activeSurface: { kind: "page", id: "p-secret", title: "Executive Comp Plan", isRestricted: true },
+    }),
+    undefined,
+  );
+  assert.equal(
+    buildVoiceHandoffSurface({
+      mode: "channel",
+      anchoredChannel: { id: "ch-priv-1", name: "login-refactor", isRestricted: true },
+      activeSurface: { kind: "channel", id: "ch-priv-1", title: "login-refactor", isRestricted: true },
+    }),
+    undefined,
+  );
+  assert.deepEqual(
+    buildVoiceHandoffSurface({
+      mode: "channel",
+      anchoredChannel: { id: "ch-priv-1", name: "login-refactor", isRestricted: true },
+      activeSurface: { kind: "page", id: "p-open", title: "Design Spec", isRestricted: false },
+    }),
+    { kind: "page", id: "p-open" },
+  );
 
   const spoken = formatAgentReplyForSpeech(
     "### 完成\n已新建 [Voice Spec](file:///tmp/x) 频道，详情：\n```bash\nxmatrix page create\n```\n**全部完成**。",
   );
   assert.equal(spoken, "完成 已新建 Voice Spec 频道，详情： [code omitted] 全部完成。");
+
+  // Regression: stripping markdown underscores must never leave `[[endcall]]` behind.
+  assert.equal(formatAgentReplyForSpeech("拜拜！[[end_call]]"), "拜拜！");
+  assert.equal(formatAgentReplyForSpeech("关于 [[end_call]] 的说明已完成。"), "关于 的说明已完成。");
+
+  assert.deepEqual(
+    parseVoiceFinalReplyAction({ kind: "end_call", callId: "call-1", handoffId: "12345678-0000-4000-8000-000000000001" }),
+    { kind: "end_call", callId: "call-1", handoffId: "12345678-0000-4000-8000-000000000001" },
+  );
+  assert.equal(parseVoiceFinalReplyAction({ kind: "end_call", callId: "", handoffId: "12345678-0000-4000-8000-000000000001" }), null);
+  assert.equal(parseVoiceFinalReplyAction({ kind: "other", callId: "c", handoffId: "h" }), null);
 });
 
 test("waits strictly for authoritative execution.finalReply.messageId even after idle, keeps Norn cards independent, and steers follow-ups without @instance", async () => {
   let finalReplyId = null;
+  let firstHandoffId = null;
   const { bridge, createdCalls, posted, patched, replies, questions } = createBridgeHarness({
+    callId: "call-global-1",
     voiceMachineId: "machine:11111111-1111-1111-1111-111111111111",
     voiceMachineName: "devbox-01",
     getRegistrations: () => [
@@ -193,7 +245,7 @@ test("waits strictly for authoritative execution.finalReply.messageId even after
       }),
     ],
     fetchFinalReplyMessageId: async (_channelId, sourceMessageId) =>
-      sourceMessageId === "msg-2" ? finalReplyId : null,
+      sourceMessageId === firstHandoffId ? finalReplyId : null,
   });
 
   try {
@@ -203,10 +255,20 @@ test("waits strictly for authoritative execution.finalReply.messageId even after
     assert.equal(posted[0].launch, false);
     assert.equal(patched.length, 1);
 
-    const res1 = await bridge.delegateTask("帮我新建一个叫语音测试的频道，再建一篇文档叫测试计划");
+    const res1 = await bridge.delegateTask("帮我新建一个叫语音测试的频道，再建一篇文档叫测试计划", undefined, {
+      itemId: "item-1",
+    });
     assert.equal(res1.dispatched, true);
+    firstHandoffId = res1.handoffId;
+    assert.match(firstHandoffId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u);
     assert.equal(posted[1].launch, true);
-    assert.match(posted[1].body, /^@codex machine:devbox-01/u);
+    assert.equal(posted[1].clientMessageId, firstHandoffId);
+    assert.deepEqual(posted[1].voiceHandoff, {
+      callId: "call-global-1",
+      voiceBlockId: "msg-1",
+      surface: { kind: "page", id: "p-1" },
+    });
+    assert.equal(posted[1].body, "@codex machine:devbox-01\n\n帮我新建一个叫语音测试的频道，再建一篇文档叫测试计划");
 
     // Even when Agent posts plain progress prose and flips to idle with no finalReply receipt yet,
     // Voice must NOT speak it as final.
@@ -233,23 +295,22 @@ test("waits strictly for authoritative execution.finalReply.messageId even after
       body: "已完成：新建了 #语音测试 频道，并创建了《测试计划》文档。",
     }));
     finalReplyId = "agent-final-1";
-    bridge.handleLiveEvent({
-      kind: "channel_invocations_changed",
-      spaceId: "sp-1",
-      channelId: "ch-voice-1",
-      at: Date.now(),
-    });
+    bridge.handleLiveEvent(invocationsChanged());
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(replies.length, 1);
     assert.equal(replies[0].messageId, "agent-final-1");
+    assert.equal(replies[0].handoffId, firstHandoffId);
+    assert.equal(replies[0].shouldEndCall, false);
     assert.match(replies[0].spokenText, /新建了 #语音测试 频道/u);
 
-    // Follow-up delegation sends plain steer message (NO @codex:1 prefix that would interrupt an active turn).
-    const res2 = await bridge.delegateTask("再把测试计划里加一条验收标准");
+    // Follow-up delegation sends plain intent-only steer message with previousHandoffId.
+    const res2 = await bridge.delegateTask("再把测试计划里加一条验收标准", undefined, { itemId: "item-2" });
     assert.equal(res2.dispatched, true);
     assert.equal(posted.length, 3);
-    assert.doesNotMatch(posted[2].body, /^@codex:1/u);
-    assert.match(posted[2].body, /^\[Voice task/u);
+    assert.equal(posted[2].body, "再把测试计划里加一条验收标准");
+    assert.equal(posted[2].voiceHandoff.previousHandoffId, firstHandoffId);
+    assert.doesNotMatch(posted[2].body, /^@codex/u);
+    assert.doesNotMatch(posted[2].body, /^\[Voice task/u);
 
     // Norn question card keeps an independent immediate speech path even while finalReplyId is null.
     bridge.handleLiveEvent(channelMessageEvent({
@@ -423,15 +484,17 @@ test("buffers an opening assistant greeting without creating an open Voice Chann
 test("superseding a task while its final is loading cannot announce it or stop the new task's receipt check", async () => {
   const oldHistory = Promise.withResolvers();
   const loading = Promise.withResolvers();
+  let firstHandoffId = null;
   const { bridge, replies } = createBridgeHarness({
-    fetchFinalReplyMessageId: async (_, source) => source === "msg-2" ? "old" : "current",
+    fetchFinalReplyMessageId: async (_, source) => (source === firstHandoffId ? "old" : "current"),
     fetchHistory: () => {
       loading.resolve();
       return oldHistory.promise;
     },
   });
   try {
-    await bridge.delegateTask("先查发布情况");
+    const first = await bridge.delegateTask("先查发布情况");
+    firstHandoffId = first.handoffId;
     bridge.handleLiveEvent(instanceStateEvent("idle"));
     await loading.promise;
     await bridge.delegateTask("改查语音问题");
@@ -522,14 +585,18 @@ test("channel voice mode anchors strictly to the originating channel (including 
     assert.doesNotMatch(posted[1].body, /我们先看登录重构方案/u);
     assert.equal(activeBlocks.at(-1), "msg-2");
 
-    // Delegating a task in channel mode routes to the channel's active Agent (@antigravity:1) inside ch-priv-1.
+    // Delegating a task in channel mode routes to the channel's active Agent (@antigravity:1) inside ch-priv-1
+    // and omits `surface` because the active surface is the anchored channel itself.
     const delegated = await bridge.delegateTask("把上面方案里的刷新逻辑改成静默续期");
     assert.equal(delegated.dispatched, true);
     assert.equal(posted.length, 3);
     assert.equal(posted[2].channelId, "ch-priv-1");
     assert.equal(posted[2].launch, true);
-    assert.match(posted[2].body, /^@antigravity:1/u);
-    assert.match(posted[2].body, /Anchored Channel #login-refactor/u);
+    assert.equal(posted[2].body, "@antigravity:1\n\n把上面方案里的刷新逻辑改成静默续期");
+    assert.deepEqual(posted[2].voiceHandoff, {
+      callId: "call-ch-1",
+      voiceBlockId: "msg-2",
+    });
 
     // Hangup seals & folds the active voice block cleanly.
     clock += 20_000;
@@ -587,4 +654,248 @@ test("channel voice explicit anchor places continuation under target block and r
   } finally {
     bridge.dispose();
   }
+});
+
+
+test("greeting -> handoff -> user transcript -> assistant reply stays in one Voice Block with zero duplicate question or Part 2 split", async () => {
+  let clock = 1_700_000_200_000;
+  const handoffSnapshots = [];
+  const { bridge, posted, patched } = createBridgeHarness({
+    callId: "call-order-a",
+    now: () => clock,
+    getActiveSurface: () => ({ kind: "space", id: "sp-1", title: "Lambda Labs" }),
+    onHandoffsChange: (list) => handoffSnapshots.push(list),
+  });
+
+  try {
+    // 1. Opening greeting buffers in memory without creating a block yet.
+    await bridge.recordTranscript("assistant", "Hi, Daniel!");
+    assert.equal(posted.length, 0);
+
+    // 2. Handoff arrives BEFORE user_done transcript.
+    clock += 4_000;
+    const handoff = await bridge.delegateTask("看一下我们现在这个空间最近有什么要注意的事情", undefined, {
+      itemId: "item-greet-first",
+    });
+    assert.equal(handoff.dispatched, true);
+    // posted[0] is the living transcript block (launch: false); posted[1] is the runtime voiceHandoff.
+    assert.equal(posted.length, 2);
+    assert.equal(posted[0].launch, false);
+    assert.equal(posted[0].metadata.voiceBlock.segmentIndex, 1);
+    assert.equal(posted[1].launch, true);
+    assert.equal(posted[1].clientMessageId, handoff.handoffId);
+    assert.deepEqual(posted[1].voiceHandoff, {
+      callId: "call-order-a",
+      voiceBlockId: posted[0].messageId,
+    });
+    assert.equal(posted[1].voiceHandoff.surface, undefined, "global space omits surface");
+
+    // 3. User transcript arrives shortly after -> patches msg-1 IN PLACE (no Part 2!).
+    clock += 1_000;
+    await bridge.recordTranscript("user", "Hello, 你看一下我们现在这个空间最近有什么要注意的事情吗");
+    assert.equal(posted.length, 2, "must NOT create Part 2 after handoff");
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].messageId, posted[0].messageId);
+    const userMatches = patched[0].body.match(/\*\*You\*\*:/gu) ?? [];
+    assert.equal(userMatches.length, 1, "user question must appear exactly once in transcript");
+
+    // 4. Assistant acknowledgement arrives -> still patches msg-1 in place.
+    clock += 2_000;
+    await bridge.recordTranscript("assistant", "好，我来看看这个空间最近值得留意的情况。");
+    assert.equal(posted.length, 2, "must stay in a single living block");
+    assert.equal(patched.length, 2);
+
+    // 5. Sealing folds with the user's question, NOT "Hi, Daniel!".
+    clock += 10_000;
+    await bridge.sealActiveTranscriptBlock();
+    const sealPatch = patched[patched.length - 1];
+    assert.equal(sealPatch.fold.kind, "voice");
+    assert.match(sealPatch.fold.summary, /Hello, 你看一下我们现在这个空间最近有什么要注意的事情吗/u);
+    assert.doesNotMatch(sealPatch.fold.summary, /Hi, Daniel!/u);
+    assert.ok(handoffSnapshots.length >= 1);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("user transcript -> handoff -> mid-run steer -> repeat identical phrase as new request keeps idempotency and single block", async () => {
+  const handoffReceipts = new Map();
+  let failNextHandoffPost = false;
+  const { bridge, posted, patched, replies } = createBridgeHarness({
+    callId: "call-multi-1",
+    getActiveSurface: () => ({ kind: "space", id: "sp-1", title: "Lambda Labs" }),
+    fetchHandoffReceipt: async (_ch, sourceId) => handoffReceipts.get(sourceId) ?? null,
+  }, input => {
+    if (input.voiceHandoff && failNextHandoffPost) {
+      failNextHandoffPost = false;
+      throw new Error("temporary network error");
+    }
+  });
+
+  try {
+    // User speaks first, then handoff #1 dispatches.
+    await bridge.recordTranscript("user", "查一下空间动态");
+    assert.equal(posted.length, 1);
+    const voiceBlockId = posted[0].messageId;
+
+    const h1 = await bridge.delegateTask("查一下空间动态", undefined, { itemId: "item-a" });
+    assert.equal(h1.dispatched, true);
+    assert.equal(posted.length, 2);
+
+    // Replaying the exact same itemId is an idempotent no-op.
+    const h1Replay = await bridge.delegateTask("查一下空间动态", undefined, { itemId: "item-a" });
+    assert.equal(h1Replay.dispatched, false);
+    assert.equal(h1Replay.handoffId, h1.handoffId);
+    assert.equal(posted.length, 2);
+
+    // Mid-run steer ("只看今天"): does NOT split block, links previousHandoffId, supersedes h1.
+    await bridge.recordTranscript("user", "只看今天");
+    assert.equal(posted.length, 2, "must not open Part 2 on steer");
+    assert.equal(patched.length, 1);
+
+    const h2 = await bridge.delegateTask("只看今天", undefined, { itemId: "item-b" });
+    assert.equal(h2.dispatched, true);
+    assert.equal(posted.length, 3);
+    assert.deepEqual(posted[2].voiceHandoff, {
+      callId: "call-multi-1",
+      voiceBlockId,
+      previousHandoffId: h1.handoffId,
+    });
+    assert.equal(posted[2].body, "只看今天");
+    assert.equal(bridge.getHandoffs().find((h) => h.handoffId === h1.handoffId)?.status, "superseded");
+
+    // Only h2's final reply is spoken.
+    bridge.handleLiveEvent(channelMessageEvent({
+      id: "reply-h2",
+      author: "codex",
+      kind: "agent",
+      body: "今天有 2 个新 PR。",
+    }));
+    handoffReceipts.set(h2.handoffId, {
+      executionState: "completed",
+      agentName: "codex",
+      hostName: "test-voice-host",
+      finalReplyMessageId: "reply-h2",
+    });
+    bridge.handleLiveEvent(invocationsChanged());
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].handoffId, h2.handoffId);
+    assert.equal(bridge.getHandoffs().find((h) => h.handoffId === h2.handoffId)?.status, "completed");
+
+    // Repeating the EXACT same phrase "只看今天" as a NEW request (new itemId) executes independently,
+    // and if the first attempt fails, retryHandoff reuses the exact same canonical UUID clientMessageId.
+    failNextHandoffPost = true;
+    const h3Failed = await bridge.delegateTask("只看今天", undefined, { itemId: "item-c" });
+    assert.equal(h3Failed.dispatched, false);
+    assert.equal(bridge.getHandoffs().find((h) => h.handoffId === h3Failed.handoffId)?.status, "failed");
+
+    const h3Retried = await bridge.retryHandoff(h3Failed.handoffId);
+    assert.equal(h3Retried.dispatched, true);
+    assert.equal(h3Retried.handoffId, h3Failed.handoffId, "retry must reuse stable handoffId");
+    const retriedPost = posted[posted.length - 1];
+    assert.equal(retriedPost.clientMessageId, h3Failed.handoffId);
+    assert.equal(retriedPost.voiceHandoff.previousHandoffId, h2.handoffId);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("structured voiceAction hangs up ONLY when both callId and handoffId match, and prose [[end_call]] never triggers hangup", async () => {
+  const receipts = new Map();
+  const { bridge, replies } = createBridgeHarness({
+    callId: "call-hangup-1",
+    fetchHandoffReceipt: async (_ch, sourceId) => receipts.get(sourceId) ?? null,
+  });
+
+  async function deliver(intent, body, action) {
+    const count = replies.length;
+    const { handoffId } = await bridge.delegateTask(intent);
+    const id = `reply-${count}`;
+    bridge.handleLiveEvent(channelMessageEvent({ id, author: "codex", kind: "agent", body }));
+    receipts.set(handoffId, {
+      executionState: "completed",
+      finalReplyMessageId: id,
+      voiceAction: action?.(handoffId),
+    });
+    bridge.handleLiveEvent(invocationsChanged());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(replies.length, count + 1);
+    return replies[count];
+  }
+  try {
+    const prose = await deliver("解释一下 end_call 标记", "旧版使用 [[end_call]] 标记挂断，新版改为结构化动作。");
+    assert.equal(prose.shouldEndCall, false);
+    assert.doesNotMatch(prose.spokenText, /\[\[end/iu);
+    const anotherCall = await deliver("继续看下一项", "这是第二项结论。",
+      handoffId => ({ kind: "end_call", callId: "other-call", handoffId }));
+    assert.equal(anotherCall.shouldEndCall, false);
+    const stale = await deliver("接着说", "这是第三项结论。",
+      () => ({ kind: "end_call", callId: "call-hangup-1", handoffId: prose.handoffId }));
+    assert.equal(stale.shouldEndCall, false);
+    const final = await deliver("好了，拜拜", "拜拜！",
+      handoffId => ({ kind: "end_call", callId: "call-hangup-1", handoffId }));
+    assert.equal(final.shouldEndCall, true);
+    assert.equal(final.spokenText, "拜拜！");
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("handoff-only Voice Block seals using the handoff intent as its summary when no user transcript arrived", async () => {
+  const { bridge, patched } = createBridgeHarness({
+    callId: "call-intent-fallback",
+  });
+
+  try {
+    await bridge.recordTranscript("assistant", "Hi, Daniel!");
+    await bridge.delegateTask("检查发版流水线状态");
+    await bridge.sealActiveTranscriptBlock();
+    const sealPatch = patched[patched.length - 1];
+    assert.equal(sealPatch.fold.kind, "voice");
+    assert.match(sealPatch.fold.summary, /检查发版流水线状态/u);
+    assert.doesNotMatch(sealPatch.fold.summary, /Hi, Daniel!/u);
+  } finally {
+    bridge.dispose();
+  }
+});
+
+test("history replay cannot move the call below older prose, but new replies do start a segment", async () => {
+  const history = [{ id: "earlier", sequence: 8, kind: "agent", body: "Earlier message" }];
+  const { bridge, patched, posted } = createBridgeHarness({ fetchHistory: async () => history });
+  try {
+    await bridge.delegateTask("看一下发布记录");
+    assert.equal(posted[0].body, "**Voice transcript**");
+    await bridge.runSafetyPollTick();
+    await bridge.recordTranscript("user", "看一下发布记录");
+    assert.equal(posted.length, 2);
+    assert.equal(patched[0].messageId, posted[0].messageId);
+    history.push({ id: "later", sequence: 15, kind: "agent", body: "Later message" });
+    await bridge.runSafetyPollTick();
+    await bridge.recordTranscript("user", "再看一项");
+    assert.equal(posted.length, 3);
+    assert.equal(posted[2].metadata.voiceBlock.segmentIndex, 2);
+  } finally { bridge.dispose(); }
+});
+
+test("a lost acknowledgement retries the same body, view and source after navigation", async () => {
+  const attempts = [];
+  let surface = { kind: "space", id: "sp-1" };
+  const { bridge, posted } = createBridgeHarness({ getActiveSurface: () => surface }, input => {
+    if (!input.voiceHandoff) return;
+    attempts.push(input);
+    if (attempts.length === 1) throw new Error("lost acknowledgement");
+  });
+  try {
+    await bridge.recordTranscript("user", "查一下今天的变更");
+    const failed = await bridge.delegateTask("查一下今天的变更", undefined, { itemId: "item-nav" });
+    assert.equal(failed.dispatched, false);
+    surface = { kind: "page", id: "p-2" };
+    bridge.handleLiveEvent(channelMessageEvent({ id: "other", kind: "user", body: "Hello" }));
+    await bridge.recordTranscript("user", "稍等");
+    assert.notEqual(posted[0].messageId, posted[1].messageId);
+    const retried = await bridge.retryHandoff(failed.handoffId);
+    assert.equal(retried.dispatched, true);
+    assert.deepEqual(attempts[1], attempts[0]);
+  } finally { bridge.dispose(); }
 });

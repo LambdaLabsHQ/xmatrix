@@ -81,6 +81,16 @@ authorizing account can access; choose visibility and Space accordingly.
 | `publish_article` | `<account ID or @handle> {"title":"…","markdown":"…",…}` or `<account ID or @handle>/<draft ID>` | Publishes an X Article from Markdown (uploading/verifying optional cover and inline media, creating a draft, and publishing) or publishes an existing draft ID (`POST /2/articles/{id}/publish`) |
 | `quote` | `<account ID or @handle>/<post ID> <text>` | Quotes the selected post with exact text; requires X Enterprise API access |
 
+`ads_stats` reports X [analytics](https://docs.x.com/x-ads-api/analytics)
+`clicks` as `clicks`, `clickRate` (%) and `costPerClick`. The separate
+`url_clicks` series drives `urlClicks`, `linkCtr` (%) and `linkCpc`.
+A missing traffic or spend metric or an undefined ratio displays as `—` (JSON `null`).
+A reported zero stays zero. Totals require that metric for every requested
+entity. For budgets managed at the ad group level, use
+`entity=LINE_ITEM` without `ids` to include the parent campaign, objective,
+daily and total budget in millionths of the currency, and schedule when
+available. Spend covers the selected interval only.
+
 All endpoints above (`/2/users/me`, `/2/tweets`, `/2/media/upload`,
 `/2/articles`, and read-only `ads-api.x.com/12/*` endpoints) support OAuth 1.0a
 User Context. After X approves Standard Ads API access for your Developer App,
