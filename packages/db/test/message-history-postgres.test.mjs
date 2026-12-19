@@ -252,3 +252,14 @@ integration("search candidates cover only readable live messages, newest first, 
     principal: { kind: "user", id: seeded.reader }, authorKind: "user", authorId: `nobody-${id}`, limit: 50 });
   assert.deepEqual(byStranger, [], "an author with no messages finds nothing");
 }));
+
+integration("live recipients use current membership and exclude readers without Channel access", () =>
+  withSeededSpace("recipients", async ({ sql, id, database, seeded, space }) => {
+    const repository = new PostgresMessageRepository(database);
+    const read = channelId => repository.liveRecipientUserIds({ requestId: id, spaceId: space, channelId });
+    assert.deepEqual(await read(seeded.channel), [seeded.author, seeded.reader]);
+    assert.ok(!(await read(`closed-thread-${id}`)).includes(seeded.reader));
+    await sql("DELETE FROM data.space_members WHERE space_id=$1 AND user_id=$2", [space, seeded.reader]);
+    assert.deepEqual(await read(seeded.channel), [seeded.author]);
+    assert.deepEqual(await read("absent"), []);
+  }));

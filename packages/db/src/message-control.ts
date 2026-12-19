@@ -4551,7 +4551,11 @@ export class PostgresMessageRepository {
     channelId: string;
   }): Promise<string[]> {
     const { requestId, spaceId, channelId } = channelRequest(input);
-    return this.inSpace(requestId, "message.live-recipients", spaceId, (transaction) => liveRecipientUserIds(transaction, spaceId, channelId));
+    const operation = "message.live-recipients";
+    const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId);
+    return this.database.transaction({
+      requestId, operation, statement: "single_read", placement: { spaceId, shardId, placementEpoch },
+    }, (transaction) => liveRecipientUserIds(transaction, spaceId, channelId));
   }
 
   /**
