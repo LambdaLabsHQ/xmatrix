@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Resume a removed computer on login
+
+When login adds a computer back, the CLI can now wake the disabled background service before it waits for confirmation. This avoids a second start while the original process still holds the lock.
+
+Verify with the CLI account and daemon control tests. Ship CLI. Recover with a CI-validated beta revert. No migration.
+
 ## Unreleased — Recover diagnostics consent reads after a lost database response
 
 The Hub retries a lost consent read once. Only eligible beta reads with a missing signup regime attempt a conditional backfill. Consent writes retry before commit and verify the exact account row version if the commit reply is lost. The consent rules and API are unchanged.

@@ -80,6 +80,15 @@ pub async fn cmd_login(
         return Ok(());
     }
     let initial_sync = daemon_auth::reload_saved_session_in_local_daemon().await?;
+    // A disabled supervisor still holds the singleton lock. Wake it before
+    // waiting for a session broker, which only exists after enrollment.
+    let woke_disabled = rejoined
+        && initial_sync == daemon_auth::DaemonSessionReloadOutcome::Unavailable
+        && xmatrix_cli_core::daemon_control::wake_disabled_after_rejoin(
+            &config::config_dir(),
+            &session.hub_url,
+        )
+        .await?;
     match initial_sync {
         daemon_auth::DaemonSessionReloadOutcome::Reloaded => {
             println!(
@@ -99,7 +108,10 @@ pub async fn cmd_login(
                         .into(),
                 ));
             }
-            if let Err(err) = ensure_local_daemon_started(&session.hub_url, &session.token).await {
+            if !woke_disabled
+                && let Err(err) =
+                    ensure_local_daemon_started(&session.hub_url, &session.token).await
+            {
                 return Err(CliError::Launch(format!(
                     "Login was saved, but the local daemon could not be started: {err}. Run `xmatrix daemon status` to check its state."
                 )));
@@ -123,7 +135,7 @@ pub async fn cmd_login(
         }
     }
     // A removed Machine's daemon stopped connecting; restart it now.
-    if rejoined {
+    if rejoined && !woke_disabled {
         restart_daemon_after_rejoin().await;
     }
     report_daemon_connection(&session.hub_url).await;
