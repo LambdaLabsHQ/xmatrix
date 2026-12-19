@@ -82,18 +82,22 @@ pub async fn grant_candidate(hub: &str, token: &str, candidate: GrantCandidate) 
     Ok(())
 }
 
-/// Give a Space a month of Pro; the Hub enforces who may and how often.
-pub async fn grant_give(
+/// The Hub emails the recipient directly. No code passes through the CLI.
+pub async fn grant_issue(
     hub: &str,
     token: &str,
-    user: &str,
-    space: &str,
+    target: GrantCandidate,
+    resend: bool,
     reference: &str,
     reason: &str,
 ) -> Result<()> {
+    let (key, recipient) = match &target {
+        GrantCandidate::User(id) => ("userId", id),
+        GrantCandidate::Email(address) => ("email", address),
+        GrantCandidate::Handle(_) => return Err(CliError::Auth("Pass --user or --email".into())),
+    };
     for (name, value) in [
-        ("user", user),
-        ("space", space),
+        (key, recipient.as_str()),
         ("reference", reference),
         ("reason", reason),
     ] {
@@ -102,7 +106,8 @@ pub async fn grant_give(
         }
     }
     let body = serde_json::json!({
-        "userId": user.trim(), "spaceId": space.trim(), "reference": reference.trim(), "reason": reason.trim(),
+        (key): recipient.trim(), "delivery": "email", "resend": resend,
+        "reference": reference.trim(), "reason": reason.trim(),
     });
     post_and_print(hub, token, "/api/admin/billing-grants", body).await
 }

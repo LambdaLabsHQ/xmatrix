@@ -20,6 +20,7 @@ test("the feedback email says it is free, how to reply, and carries the unsubscr
   const link = "https://hub.test/api/email/unsubscribe?u=x&t=y";
   const mail = feedbackProEmail(link);
   for (const part of [mail.text, mail.html]) {
+    assert.ok(part.includes("兑换码") && part.includes("Redeem"));
     assert.ok(part.includes("不扣费") && part.includes("no charge"));
     assert.ok(part.includes("github.com/LambdaLabsHQ/xmatrix/issues"));
   }

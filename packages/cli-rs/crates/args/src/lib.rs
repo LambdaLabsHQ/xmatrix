@@ -121,7 +121,7 @@ pub enum Commands {
     Whoami,
     /// Star xMatrix on GitHub; only a person at a terminal can, never an Agent run
     Star,
-    /// Inspect billing, or give complimentary Pro as an operator; never purchases
+    /// Inspect billing, or issue Pro codes as an operator; never purchases
     Billing {
         #[command(subcommand)]
         command: BillingCommand,
@@ -323,7 +323,7 @@ pub enum BillingCommand {
     },
     /// Open the billing page; does not create a checkout or trial
     Open,
-    /// Complimentary Pro for feedback (platform admins and the Agent Runs they own)
+    /// Complimentary Pro codes (platform admins and the Agent Runs they own)
     Grant {
         #[command(subcommand)]
         command: BillingGrantCommand,
@@ -379,18 +379,21 @@ pub enum BillingGrantCommand {
         #[arg(long)]
         user: Option<String>,
     },
-    /// Give one Space its owner owns a month of Pro for one piece of feedback
-    Give {
-        /// The person's user id, from `candidate`
+    /// Email a one-time Pro code to the recipient's registered address
+    Issue {
+        /// The recipient's xMatrix user id
+        #[arg(long, conflicts_with = "email", required_unless_present = "email")]
+        user: Option<String>,
+        /// The recipient's registered email
         #[arg(long)]
-        user: String,
-        /// A Space that person owns
+        email: Option<String>,
+        /// Replace a missing code and email the new one (invalidates the old code)
         #[arg(long)]
-        space: String,
-        /// The feedback: an issue URL, or the email's Message-ID
+        resend: bool,
+        /// Unique award reference, such as an issue URL or email Message-ID
         #[arg(long)]
         reference: String,
-        /// What the feedback was about, without personal data
+        /// Reason for this award, without personal data
         #[arg(long)]
         reason: String,
     },
@@ -449,6 +452,26 @@ mod tests {
         parse_ok(&["billing", "space", "status", "--space", "space-1", "--json"]);
         parse_err(&["billing", "space", "status"]);
         parse_ok(&["billing", "open"]);
+    }
+
+    #[test]
+    fn billing_code_targets_one_person_and_never_a_space() {
+        let base = [
+            "billing",
+            "grant",
+            "issue",
+            "--reference",
+            "issue-1",
+            "--reason",
+            "report",
+        ];
+        let args = |extra: &[&'static str]| [base.as_slice(), extra].concat();
+        parse_ok(&args(&["--user", "u"]));
+        parse_ok(&args(&["--email", "u@example.org", "--resend"]));
+        parse_err(&base);
+        parse_err(&args(&["--user", "u", "--email", "u@example.org"]));
+        parse_err(&args(&["--user", "u", "--space", "s"]));
+        parse_err(&["billing", "grant", "give", "--user", "u", "--space", "s"]);
     }
 
     #[test]

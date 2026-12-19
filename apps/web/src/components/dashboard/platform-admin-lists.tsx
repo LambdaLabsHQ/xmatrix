@@ -84,6 +84,7 @@ const ACTION_LABELS: Record<AdminAuditEvent["action"], string> = {
   "agent-senders.repair": "Repaired Agent senders",
   "billing-grant.read": "Looked up a grant candidate",
   "billing-grant.give": "Gave complimentary Pro",
+  "billing-grant.issue": "Requested a Pro code",
   "email-campaign.send": "Sent a campaign email batch",
   "internal-email.manage": "Managed internal email addresses",
 };

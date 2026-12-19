@@ -1,5 +1,6 @@
 import {
   ADMIN_AUDIT_HUB_ROUTE,
+  ADMIN_BILLING_GRANTS_HUB_ROUTE,
   ADMIN_OPERATIONS_HUB_ROUTE,
   ADMIN_OVERVIEW_HUB_ROUTE,
   CHANNEL_CREATE_KEY_HEADER,
@@ -122,6 +123,7 @@ export const ROUTES: readonly RouteSpec[] = [
   ["admin/operations", G, ADMIN_OPERATIONS_HUB_ROUTE, { GET: "administration" }],
   ["admin/overview", G, picked(ADMIN_OVERVIEW_HUB_ROUTE, ["spaceLimit", "userLimit", "activityDays"]), { GET: "administration" }],
   ["admin/spaces/:spaceId", G, (p) => adminSpaceDetailHubRoute(p.spaceId), { GET: "administration" }],
+  ["admin/billing-grants", P, ADMIN_BILLING_GRANTS_HUB_ROUTE, { POST: "administration" }],
   ["admin/users/:userId", G, (p) => adminUserDetailHubRoute(p.userId), { GET: "administration" }],
   ["admin/users/:userId/deletion", G, (p) => adminUserDeletionHubRoute(p.userId), { GET: "administration" }],
   ["admin/users/:userId/delete", P, (p) => adminUserDeleteHubRoute(p.userId), { POST: "administration" }],
@@ -386,6 +388,7 @@ export const ROUTES: readonly RouteSpec[] = [
   ["spaces/:spaceId/billing/google-play/prepare", P, (p) => HUB_ROUTES.space_billing_google_play_prepare(p.spaceId), WEB_POST],
   ["spaces/:spaceId/billing/apple/reconcile", P, (p) => HUB_ROUTES.space_billing_apple_reconcile(p.spaceId), WEB_POST],
   ["spaces/:spaceId/billing/google-play/reconcile", P, (p) => HUB_ROUTES.space_billing_google_play_reconcile(p.spaceId), WEB_POST],
+  ["spaces/:spaceId/billing/redeem", P, (p) => HUB_ROUTES.space_billing_redeem(p.spaceId), WEB_POST],
   ["spaces/:spaceId/billing/checkout", P, (p) => HUB_ROUTES.space_billing_checkout(p.spaceId), WEB_POST],
   ["spaces/:spaceId/billing/credits/checkout", P, (p) => HUB_ROUTES.space_billing_credit_checkout(p.spaceId), WEB_POST],
   ["spaces/:spaceId/billing/credits/reconcile", P, (p) => HUB_ROUTES.space_billing_credit_reconcile(p.spaceId), WEB_POST],

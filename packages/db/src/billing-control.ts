@@ -772,6 +772,8 @@ export class PostgresBillingRepository {
       await requireOwner(tx, spaceId, userId);
       const prior = await replay(tx, spaceId, commandId, "billing-apply-grant", requestDigest);
       if (prior) return prior as { seatQuantity: number; billing: Record<string, unknown> };
+      if (Date.parse(periodEnd) <= Date.parse(now)) throw new BillingControlError(
+        "billing_grant_expired", 409, "The complimentary period has ended");
       const existing = (await tx.query<QueryResultRow>({
         name: "billing_grant_subscription_lock_v1",
         text: "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 FOR UPDATE",

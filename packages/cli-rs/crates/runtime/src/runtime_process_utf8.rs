@@ -750,8 +750,13 @@ pub async fn run(cli: Cli) -> error::Result<()> {
                             };
                             billing::grant_candidate(&hub_url, &token, candidate).await
                         }
-                        BillingGrantCommand::Give { user, space, reference, reason } => {
-                            billing::grant_give(&hub_url, &token, &user, &space, &reference, &reason).await
+                        BillingGrantCommand::Issue { user, email, resend, reference, reason } => {
+                            let target = match (user, email) {
+                                (Some(id), None) => billing::GrantCandidate::User(id),
+                                (None, Some(address)) => billing::GrantCandidate::Email(address),
+                                _ => return Err(CliError::Auth("Pass --user or --email".into())),
+                            };
+                            billing::grant_issue(&hub_url, &token, target, resend, &reference, &reason).await
                         }
                     }
                 }

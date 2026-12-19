@@ -14,6 +14,16 @@ import type { AccountDeletionState } from "./account-deletion.js";
  * the admin contract instead of the shared route maps so the operator surface
  * stays one reviewable module.
  */
+export const ADMIN_BILLING_GRANTS_HUB_ROUTE = "/api/admin/billing-grants";
+export const ADMIN_BILLING_GRANTS_WEB_ROUTE = "/api/xmatrix/admin/billing-grants";
+export type ProCodeDelivery = "manual" | "email";
+export interface ProCodeReceipt {
+  grant: { status: "issued" | "claiming" | "applied"; sentAt: string | null };
+  replayed: boolean;
+  /** Only on a new manual issue to a human operator. */
+  code?: string;
+}
+
 export const ADMIN_OVERVIEW_HUB_ROUTE = "/api/admin/overview";
 export const ADMIN_OVERVIEW_WEB_ROUTE = "/api/xmatrix/admin/overview";
 
@@ -410,6 +420,7 @@ export type AdminAuditAction =
   | "agent-senders.repair"
   | "billing-grant.read"
   | "billing-grant.give"
+  | "billing-grant.issue"
   | "email-campaign.send"
   | "internal-email.manage";
 

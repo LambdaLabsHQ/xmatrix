@@ -185,6 +185,7 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     setup_intent_approve: (intentId: string) => `${api}/setup-intents/${encodeURIComponent(intentId)}/approve`,
     setup_intent_decline: (intentId: string) => `${api}/setup-intents/${encodeURIComponent(intentId)}/decline`,
     space_billing: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing`,
+    space_billing_redeem: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/redeem`,
     space_billing_checkout: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/checkout`,
     space_billing_credit_checkout: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/credits/checkout`,
     space_billing_credit_reconcile: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/billing/credits/reconcile`,
