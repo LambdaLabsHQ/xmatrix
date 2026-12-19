@@ -28,6 +28,8 @@ const FAST_TIER_JOB_NAMES = new Set([
   "web-build",
   "web-check",
   "rust-clippy",
+  "rust-clippy-linux",
+  "rust-clippy-windows",
   "hub (static)",
   "hub (packages)",
   "hub (tests)",
@@ -136,6 +138,11 @@ export function summarizeRunMetrics(run, jobs) {
       hubShardDurations.push(activeSec);
     } else {
       jobDurations[name] = activeSec;
+      // Preserve the pre-split series and its ratchet. The two PR targets
+      // run concurrently, with independent queue delays accounted for below.
+      if (name === "rust-clippy-linux" || name === "rust-clippy-windows") {
+        jobDurations["rust-clippy"] = Math.max(jobDurations["rust-clippy"] ?? 0, activeSec);
+      }
     }
 
     if (activeSec > activeCriticalSec) {
