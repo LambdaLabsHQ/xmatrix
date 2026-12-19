@@ -176,7 +176,6 @@ const en = {
   anAgent: "an agent",
   turnOnInstalled: "Turn on the installed agents so they can take work.",
   reconnectMachine: "Reconnect this computer",
-  connectComputer: "Connect computer",
   connectionNeeded: "This computer isn’t connected to your account. Choose Reconnect this computer before enabling an agent.",
   checkingConnection: "Sign-in saved. Checking that this computer has connected…",
   switchingAccount: "Switching this computer to your account…",
@@ -187,7 +186,7 @@ const en = {
   switchAndRestartWarning: (count: number) => count > 0
     ? `Switch this computer to your account and restart the background service? This will interrupt ${count} active ${count === 1 ? "task" : "tasks"} on the other account.`
     : "Switch this computer to your account and restart the background service? This can interrupt running agents on the other account.",
-  stillDisconnected: "This computer still hasn’t connected. The background service may be using an earlier sign-in.",
+  stillDisconnected: "This computer is still offline. Your agents will be available when it reconnects.",
   restartService: "Restart background service",
   restartWarning: "Restart the xMatrix background service on this computer? This can interrupt running agents across all accounts. Wait until their tasks finish.",
   findAgent: "Find an agent",
@@ -435,7 +434,6 @@ const zh: OnboardingCopy = {
   anAgent: "Agent",
   turnOnInstalled: "开启已安装的 Agent，它们就能接活。",
   reconnectMachine: "重新连接这台电脑",
-  connectComputer: "连接电脑",
   connectionNeeded: "这台电脑还没连到你的账号。请先点「重新连接这台电脑」，连上后再开启 Agent。",
   checkingConnection: "已保存登录信息，正在确认这台电脑是否连上…",
   switchingAccount: "正在将这台电脑切换到你的账号…",
@@ -446,7 +444,7 @@ const zh: OnboardingCopy = {
   switchAndRestartWarning: (count) => count > 0
     ? `确定要将这台电脑切换到当前账号并重启后台服务吗？这会中断另一个账号正在运行的 ${count} 个任务。`
     : "确定要将这台电脑切换到当前账号并重启后台服务吗？这可能中断另一个账号正在运行的 Agent。",
-  stillDisconnected: "这台电脑仍未连上。后台服务可能还在使用之前的账号。",
+  stillDisconnected: "这台电脑仍未上线。连上后即可选择 Agent。",
   restartService: "重启后台服务",
   restartWarning: "要重启这台电脑的 xMatrix 后台服务吗？这可能中断所有账号正在运行的 Agent，请先等任务结束。",
   findAgent: "查找 Agent",

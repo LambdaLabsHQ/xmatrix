@@ -216,6 +216,7 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/spaces/${encodeURIComponent(spaceId)}/join-requests`,
     channel_transfer_proposals: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/transfer-proposals`,
+    machine_rejoin: (machineId: string) => `${api}/machines/${encodeURIComponent(machineId)}/rejoin`,
     machine_name: (machineId: string) => `${api}/machines/${encodeURIComponent(machineId)}/name`,
     /** The owner reads one Machine's load history; `range` is one of 1h, 24h, 7d, 30d, 90d. */
   

@@ -300,6 +300,7 @@ export const ROUTES: readonly RouteSpec[] = [
   ["machine-daemons/worktree-actions/:controlId", G, (p) => HUB_ROUTES.machine_worktree_action(p.controlId)],
   ["machines/:machineId", D, (p) => HUB_ROUTES.machine(p.machineId), WEB_DELETE],
   ["machines/:machineId/auto-assign", { PUT: true }, (p) => HUB_ROUTES.machine_auto_assign(p.machineId), WEB_PUT],
+  ["machines/:machineId/rejoin", P, (p) => HUB_ROUTES.machine_rejoin(p.machineId), WEB_POST],
   ["machines/:machineId/name", GPPu, (p) => HUB_ROUTES.machine_name(p.machineId), { POST: "submission", PUT: "submission" }],
   ["machines/:machineId/resource-history", G, picked((p) => HUB_ROUTES.machine_resource_history(p.machineId), ["range"])],
   ["observable/desktop-daemon-failure", P, HUB_ROUTES.observable_desktop_daemon_failure, WEB_POST],

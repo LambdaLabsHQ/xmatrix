@@ -5,6 +5,7 @@ import type { OnboardingLocale, SerializedMachineDaemon } from "@xmatrix/protoco
 import { AlertTriangle, Check, Loader2, RefreshCw } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
+import { localSetupMachine, rejoinDesktopMachine } from "@/lib/desktop/rejoin-machine";
 import { getDesktopBridge, type DesktopContext, type DesktopDaemonStatus } from "@/lib/desktop/bridge";
 import {
   exchangeDesktopCliSession,
@@ -127,9 +128,10 @@ export function useDesktopSetupProgress(options: {
       setConnectDelayed(false);
       return;
     }
+    if (actionBusy) return;
     const timer = window.setTimeout(() => setConnectDelayed(true), CONNECT_DELAYED_MS);
     return () => window.clearTimeout(timer);
-  }, [waitingForHubConnection]);
+  }, [waitingForHubConnection, actionBusy]);
 
   const shouldPollDaemons = Boolean(active && progress?.shouldPollDaemons);
   const missingMachineId = !desktopContext?.machineId;
@@ -174,7 +176,9 @@ export function useDesktopSetupProgress(options: {
     };
   }, [shouldPollDaemons, missingMachineId, bridge]);
 
-  const runAction = useCallback(async (action: DesktopSetupAction) => {
+  const account = useRef({ token, userId });
+  account.current = { token, userId };
+  const runAction = useCallback(async (action: DesktopSetupAction, automatic = false) => {
     const currentBridge = getDesktopBridge();
     if (!currentBridge || actionBusy) return;
 
@@ -214,6 +218,14 @@ export function useDesktopSetupProgress(options: {
       }
       const saved = await trackDesktopSessionSync(async () => {
         const session = await exchangeDesktopCliSession(token);
+        const current = () => Boolean(userId && session.user.id === userId &&
+          account.current.userId === userId && account.current.token === token);
+        if (!current()) throw new Error("Your account changed.");
+        if (!automatic && action === "reconnect" && currentBridge.restartDaemon) {
+          const id = localSetupMachine(await currentBridge.getContext(), session.user.id);
+          if (id && await rejoinDesktopMachine(currentBridge, token, session.user.id, id, current)) return null;
+        }
+        if (!current()) throw new Error("Your account changed.");
         const payload = action === "switch_and_restart" ? { ...session, forceReplaceOwner: true } : session;
         return currentBridge.saveCliSession!(payload);
       }, (err) => userErrorMessage(err, "Couldn't refresh the local daemon session") ?? "Couldn't refresh the local daemon session");
@@ -221,7 +233,7 @@ export function useDesktopSetupProgress(options: {
       const ctx = await currentBridge.getContext?.().catch(() => null);
       if (ctx) setDesktopContext(ctx);
 
-      if (saved.daemon !== "owner-busy" && saved.daemon !== "restarting") {
+      if (saved && saved.daemon !== "owner-busy" && saved.daemon !== "restarting") {
         const start = action === "switch_and_restart"
           ? (currentBridge.restartDaemon ?? currentBridge.startDaemon)
           : currentBridge.startDaemon;
@@ -234,7 +246,7 @@ export function useDesktopSetupProgress(options: {
     } finally {
       setActionBusy(null);
     }
-  }, [actionBusy, copy, progress?.ownerBusy, progress?.ownerBusyActiveRuns, token]);
+  }, [actionBusy, copy, progress?.ownerBusy, progress?.ownerBusyActiveRuns, token, userId]);
 
   // After a desktop upgrade/relaunch, Electron's in-memory sessionHandoff is empty
   // even if the daemon is running for a different account. Run one non-forced
@@ -250,7 +262,7 @@ export function useDesktopSetupProgress(options: {
     void bridge.checkCliInstalled().then((cli) => {
       if (cancelled || !cli.installed || !supportsOwnerPreflight(cli.version)) return;
       probedAccountKeyRef.current = key;
-      void runAction("reconnect");
+      void runAction("reconnect", true);
     }).catch(() => undefined);
     return () => { cancelled = true; };
   }, [shouldProbeSessionHandoff, userId, token, actionBusy, bridge, runAction]);

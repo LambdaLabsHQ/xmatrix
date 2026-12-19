@@ -3,6 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { actionClass } from "@/components/ui/action-tone";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { rejoinDesktopMachine } from "@/lib/desktop/rejoin-machine";
+import { channelAppPath, spaceAppPath } from "./channel-links";
+import { fetchChannelCatalog } from "./workspace-admin-views";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 import { CenteredDialogShell, DialogButton, DialogPanelHeader, DialogPanelFooter } from "./centered-dialog-shell";
@@ -11,12 +15,12 @@ import { ToolDetailSection, ToolSettingRow } from "./tool-split";
 
 const labels = {
   en: {
-    setup: ["Agents and computers (restart setup)", "Disable your agents in this Space and remove all your computers. Tasks on these computers stop across all Spaces. Return to Welcome and run xmatrix login on each computer to reconnect."],
+    setup: ["Agents and computers (restart setup)", "Disable your agents in this Space and remove all your computers. Tasks on these computers stop across all Spaces. The desktop app reconnects this computer if listed. Other computers stay disconnected."],
     work: ["Flows and Memory", "Permanently delete the listed flows, messages, pages and version history for everyone. Page programs stop. Welcome and governance pages stay. Finish active work first."],
     apps: ["App connections", "Remove selected connections, stored credentials and subscriptions for everyone in this Space. External accounts stay."],
   },
   zh: {
-    setup: ["Agent 和电脑（重新开始引导）", "停用你在当前 Space 的 Agent，移除你账号下的所有电脑。这些电脑在所有 Space 的任务都会停止。回到欢迎对话，在电脑上运行 xmatrix login 重新连接。"],
+    setup: ["Agent 和电脑（重新开始引导）", "停用你在当前 Space 的 Agent，移除你账号下的所有电脑。这些电脑在所有 Space 的任务都会停止。桌面端会自动重新接入清单中的本机，其他电脑保持断开。"],
     work: ["Flow 和 Memory", "永久删除清单中的 Flow、消息、页面和版本历史，停止页面上的程序，影响所有成员。保留欢迎对话和治理页。请先结束运行中的任务。"],
     apps: ["应用连接器", "移除所选连接、保存的凭据和来源订阅，影响此 Space 全体成员。保留外部账号。"],
   },
@@ -56,6 +60,7 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
   const [confirmation, setConfirmation] = useState("");
   const [completed, setCompleted] = useState(0);
   const [current, setCurrent] = useState<ResetTarget | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
   const mounted = useRef(true);
   const lock = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -81,6 +86,16 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
         await byId.get(item.identity)!.apply();
         setCompleted(n => n + 1);
       }
+      const localId = confirmed.find(item => item.localMachineId)?.localMachineId;
+      if (!localId || !mounted.current) return;
+      setCurrent(null);
+      setReconnecting(true);
+      const bridge = getDesktopBridge();
+      if (!bridge) throw new UserFacingProblem("The desktop app is unavailable.");
+      await rejoinDesktopMachine(bridge, scope.token, scope.userId, localId, () => mounted.current);
+      const catalog = await fetchChannelCatalog(scope.token, { spaceId: scope.spaceId }).catch(() => null);
+      const welcome = catalog?.channels.find(row => row.spaceId === scope.spaceId && row.metadata?.welcome === true);
+      if (mounted.current) window.location.replace(welcome ? channelAppPath(welcome, []) : spaceAppPath(scope.spaceId, []));
     },
   });
   const busy = preview.isPending || apply.isPending;
@@ -113,7 +128,7 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
             const rows = items.filter(item => item.part === part);
             return <div key={part} className="mt-2">
               <h4 className="font-semibold">{parts[part]} ({rows.length})</h4>
-              <ul className="list-inside list-disc">{rows.map(row => <li key={row.identity}>{row.label}</li>)}</ul>
+              <ul className="list-inside list-disc">{rows.map(row => <li key={row.identity}>{row.label}{row.localMachineId && (zh ? "（本机，自动重连）" : " (this computer, reconnect automatically)")}</li>)}</ul>
             </div>;
           }) : items.map(item =>
             <label key={item.identity} className="flex items-start gap-2 py-1">
@@ -133,13 +148,15 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
           onChange={e => setConfirmation(e.target.value)} />
       </label> : <p>{zh ? "没有可重置的项目。" : "Nothing selected to reset."}</p>)}
       {(apply.isPending || finished) && <p role="status">{zh ? "已完成" : "Completed"} {completed} / {targets.length}</p>}
+      {reconnecting && apply.isPending && <p>{zh ? "正在重新连接这台电脑…" : "Reconnecting this computer…"}</p>}
       {apply.isError && completed > 0 && <ul className="list-inside list-disc">
         {targets.slice(0, completed).map(item => <li key={item.identity}>{item.part ? parts[item.part] : words[item.group][0]} · {item.label}</li>)}
       </ul>}
       {current && !apply.isSuccess && <p>{apply.isError ? (zh ? "未确认完成" : "Unconfirmed") : (zh ? "正在处理" : "Processing")} · {current.label}</p>}
       {apply.isSuccess && <p>{zh ? "刷新后查看更新。" : "Refresh to see your changes."}</p>}
       {preview.isError && <p role="alert">{zh ? "读取失败，未做任何更改。请重试。" : "Could not load the list. Nothing changed. Try again."}</p>}
-      {apply.isError && <p role="alert">{zh ? "操作已停止。刷新后重新核对剩余项目。" : "Stopped. Refresh and review remaining items."} {userErrorMessage(apply.error, "That didn't work")}</p>}
+      {apply.isError && <p role="alert">{reconnecting ? (zh ? "重置已完成，本机还未连上。" : "Reset complete. This computer has not reconnected yet.")
+        : (zh ? "操作已停止。刷新后重新核对剩余项目。" : "Stopped. Refresh and review remaining items.")} {userErrorMessage(apply.error, "That didn't work")}</p>}
     </div>
     <DialogPanelFooter>
       {finished ? <DialogButton onClick={close}>{zh ? "刷新" : "Refresh"}</DialogButton> : <>
