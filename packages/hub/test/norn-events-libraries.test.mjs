@@ -199,6 +199,34 @@ test("GitHub built-in library (issueOpened, ciFailed, prMerged) runs through Eve
   assert.equal(prog.state.ledger.requests[pMain.write.requests[0].requestId].text, "Investigate CI on main");
 });
 
+test("a workflow subscriber can select a successful scoped deployment without waking on unrelated releases", () => {
+  const source = `
+    type release = {workflow: string, displayTitle: string, branch: string, conclusion: string, url: string}
+    let completed: Events.kind<release> = Events.kind("github", "workflow_run.completed")
+    Events.events(completed, ~source="acme/app")
+      ->filterMap(e => if e.data.workflow == "Release" && e.data.conclusion == "success"
+        && e.data.displayTitle == ("Release " ++ e.data.branch ++ " web") { Some(e.data) } else { None })
+      ->scan("", (last, r) => if last == r.branch { (last, None) } else { (r.branch, Some(r.url)) })
+      ->forEach(~each=Queue, url => run(@codex, url, ~by=2h)->wait)
+  `;
+  assert.equal(checkNornProgram(source).refusal, undefined);
+  const prog = makeProgram(source);
+  const streams = prog.step().write.waits.filter(eventsStream("github", "workflow_run.completed", "acme/app"));
+  const send = (id, component, conclusion) => prog.step(undefined, {
+    id, streams, what: "release", cloudEvent: {
+      app: "github", source: "acme/app", kind: "workflow_run.completed", id,
+      data: { type: "record", fields: { workflow: text("Release"), branch: text("v1"), defaultBranch: text("main"),
+        displayTitle: text("Release v1 " + component), conclusion: text(conclusion), url: text("release " + id) } },
+    },
+  });
+  assert.equal(send("cli", "cli", "success").write.requests.length, 0);
+  assert.equal(send("failed", "web", "failure").write.requests.length, 0);
+  const request = send("live", "web", "success").write.requests[0];
+  assert.equal(prog.state.ledger.requests[request.requestId].text, "release live");
+  assert.equal(send("live", "web", "success").write, null);
+  assert.equal(send("retry", "web", "success").write.requests[0].requestId, request.requestId);
+});
+
 test("Page Space libraries (norn 1 lib) support pub opaque type, content-hash pinning, and 3-way upgrade diff", () => {
   const pageBody = `# Review workflow
 

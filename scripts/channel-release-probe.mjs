@@ -1,0 +1,89 @@
+// Run from an authorized Space checkout, never a hosted CI runner. Both tagged
+// trees are built from scratch with mock auth. Only lengths reach the browser.
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { preferredPlaywrightPort } from "./ci-playwright-port.mjs";
+import { runCliMain } from "./cli-entrypoint.mjs";
+import { computeWebTreeKey } from "./web-release-handoff.mjs";
+import { sampleChannels } from "./channel-release-sample.mjs";
+
+export function releaseTag(version) {
+  if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-beta\.\d{1,6})?$/u.test(version)) throw new Error("Expected a release version.");
+  return "xmatrix-v" + version;
+}
+
+async function liveWeb(version) {
+  const host = version.includes("-beta.") ? "beta.xmatrix.page" : "xmatrix.page";
+  const response = await fetch("https://" + host + "/api/web-build", { redirect: "error", signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new Error("Web identity unavailable");
+  const info = await response.json();
+  if (version !== info.version) throw new Error("Release superseded or not live. No probe.");
+  if (!/^[0-9a-f]{40}$/u.test(info.buildId)) throw new Error("No deployed commit.");
+  return info.buildId;
+}
+
+function commit(version) {
+  const ref = "refs/tags/" + releaseTag(version);
+  if (spawnSync("git", ["show-ref", "--verify", "--quiet", ref]).status !== 0) {
+    execFileSync("git", ["fetch", "--no-tags", "origin", ref + ":" + ref]);
+  }
+  return execFileSync("git", ["rev-parse", "--verify", ref + "^{commit}"], { encoding: "utf8" }).trim();
+}
+
+function build(sha, directory) {
+  const archive = join(directory, "tree.tar");
+  execFileSync("git", ["archive", "--output", archive, sha]);
+  execFileSync("tar", ["-xf", archive, "-C", directory]);
+  rmSync(archive);
+  const run = (...args) => execFileSync("pnpm", args, { cwd: directory, stdio: "inherit" });
+  run("install", "--frozen-lockfile", "--filter", ".", "--filter", "@xmatrix/web...");
+  run("--filter", "@xmatrix/protocol", "build");
+  run("--filter", "@xmatrix/web", "e2e:build");
+}
+
+function probe(version, sha, shapes) {
+  const directory = mkdtempSync(join(tmpdir(), "channel-probe-"));
+  try {
+    console.log("[channel-build]", version, sha);
+    build(sha, directory);
+    const result = spawnSync("pnpm", ["exec", "playwright", "test", "--project=performance", "--no-deps",
+      "--workers=1", "--retries=0", "--grep", "Space sample|a click during Memory warmup",
+      "e2e/channel-release-performance.spec.ts", "e2e/channel-visible-performance.spec.ts"], {
+      cwd: "apps/web", stdio: "inherit",
+      env: { ...process.env, PLAYWRIGHT_PREBUILT: "1", PLAYWRIGHT_REUSE_SERVER: "0",
+        PLAYWRIGHT_PORT: String(preferredPlaywrightPort()), XMATRIX_CHANNEL_WEB_ROOT: join(directory, "apps/web"),
+        XMATRIX_CHANNEL_SHAPES: JSON.stringify(shapes) },
+    });
+    if (result.error) throw result.error;
+    return result.status === 0;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+await runCliMain(import.meta.url, async () => {
+  const [, , version, previous] = process.argv;
+  releaseTag(version);
+  releaseTag(previous);
+  const channel = version.includes("-beta.") ? "beta" : "stable";
+  if (previous.includes("-beta.") !== (channel === "beta")) throw new Error("Choose a reference on the same release track.");
+  const deployed = await liveWeb(version);
+  const candidate = commit(version);
+  const reference = commit(previous);
+  if (deployed !== candidate) throw new Error("Tag and live build disagree. No probe.");
+  if (computeWebTreeKey({ rev: reference, channel }) === computeWebTreeKey({ rev: candidate, channel })) {
+    return console.log("Identical Web content. Skipped.");
+  }
+  const shapes = await sampleChannels(candidate);
+  console.log("[channel-cohort]", candidate, JSON.stringify(shapes));
+  // Counterbalance which build runs first across releases. An old failure
+  // is valuable evidence, so run the candidate even when that test fails.
+  const pair = [[version, candidate], [previous, reference]];
+  if (Number.parseInt(candidate.slice(-1), 16) % 2) pair.reverse();
+  const results = pair.map(([tag, sha]) => ({ version: tag, contractsPassed: probe(tag, sha, shapes) }));
+  if (await liveWeb(version) !== deployed) throw new Error("Deployment changed during comparison.");
+  console.log("[channel-contracts]", JSON.stringify(results));
+  if (!results.find(result => result.version === version).contractsPassed) process.exitCode = 1;
+});

@@ -331,7 +331,7 @@ export function assessLoadingReport(
   return { startup, switches, operations, queryBytes, initialOpen, modelGaps, failures, insufficientSamples };
 }
 
-async function analyticsSql(account, token, sql, fetchImpl) {
+export async function analyticsSql(account, token, sql, fetchImpl) {
   const response = await fetchImpl(
     `https://api.cloudflare.com/client/v4/accounts/${account}/analytics_engine/sql`,
     { method: "POST", headers: { authorization: `Bearer ${token}` }, body: sql },
@@ -344,7 +344,9 @@ async function analyticsSql(account, token, sql, fetchImpl) {
         : `Analytics Engine answered ${response.status}`,
     );
   }
-  return (await response.json()).data ?? [];
+  const { data } = await response.json();
+  if (!Array.isArray(data)) throw new Error("Analytics Engine returned no dataset");
+  return data;
 }
 
 export async function loadingBudgetReport({ account, token, hours = 24, appVersion }, fetchImpl = fetch) {

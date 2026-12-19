@@ -1,5 +1,5 @@
 import { expect, type Page } from "./fixtures";
-import { fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import {
   conversationOpened, E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, installWorkspaceStubs, routeHumanSocket,
 } from "./workspace-fixtures";
@@ -132,7 +132,7 @@ export function buildSwitchBundle(channelId: string) {
   };
 }
 
-export async function deferAllChannelReads(page: Page, channelId: string) {
+export async function deferAllChannelReads(page: Page, channelId: string, { allowOpen = false } = {}) {
   const routes = [
     ["held-open", "**/api/xmatrix/channels/open"],
     ["held-edits", `**/api/xmatrix/channels/${channelId}/page-edits/query`],
@@ -141,6 +141,7 @@ export async function deferAllChannelReads(page: Page, channelId: string) {
     ["held-pages", `**/api/xmatrix/spaces/*/pages/${SWITCH_PAGE_ID}**`],
   ] as const;
   for (const [id, pattern] of routes) {
+    if (allowOpen && id === "held-open") continue;
     await fixtureRule(page, { id, pattern, responder: { kind: "deferred", json: {} } });
   }
 }
@@ -159,33 +160,60 @@ export async function assertSwitchVisible(page: Page, channelId: string, expecte
   await conversationOpened(page);
 }
 
-export async function openWithPendingMemory(page: Page) {
+export type SwitchShape = { count: number; lengths: number[] };
+
+export async function openWithPendingMemory(page: Page, shape?: SwitchShape, cold = false) {
   await routeHumanSocket(page);
   const current = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
-  const target = buildChannelRow("channel-memory-top", "release-committee", 30_000, 18, 5);
+  const head = shape?.count ?? 18;
+  const rows = shape?.lengths.length ?? 18;
+  const target = buildChannelRow("channel-memory-top", "release-committee", 30_000, head, 5);
   const text = "Prewarmed release committee update.";
   const id = target.id;
   const history = {
-    channelId: id, hasMore: false, historyHeadSequence: target.historyHeadSequence,
+    channelId: id, hasMore: rows < head, historyHeadSequence: target.historyHeadSequence,
     contentAuthority: target.contentAuthority,
     messages: [
-      ...Array.from({ length: 16 }, (_, i) => ({
+      ...Array.from({ length: rows - 2 }, (_, i) => ({
         channelId: id, messageId: `${id}-note-${i}`, from: E2E_USER_SENDER,
-        body: `Review note ${i}`, sequence: i + 1, sentAt: E2E_NOW,
+        body: shape ? "Review note. ".repeat(158).slice(0, shape.lengths[i]) : `Review note ${i}`,
+        sequence: head - rows + i + 1, sentAt: E2E_NOW,
       })),
-      ...buildSwitchMessages(id, text).map(message => ({ ...message, sequence: message.sequence + 16 })),
+      ...buildSwitchMessages(id, text).map(message => ({ ...message, sequence: message.sequence + head - 2 })),
     ],
   };
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [current, target] });
-  // The batch carries all the messages but no Memory context or verified edit index.
+  if (shape) {
+    await fixtureJson(page, "allow-diagnostics", /\/me\/diagnostics(?:\?|$)/u, {
+      accountRegime: "consent-required", requestRegime: "consent-required", choice: "opted-in",
+    }, { method: "GET" });
+    await fixtureJson(page, "sample-timing", "**/api/xmatrix/observable/channel-switch-timing", null, { method: "POST", status: 204 });
+  }
+  // A cold selection has no local tail. Otherwise only the messages are ready.
   await fixtureRule(page, {
     id: "tails-half-warmed", pattern: "**/api/xmatrix/channels/tails",
-    responder: { kind: "static", json: { tails: [history] } },
+    responder: { kind: "static", json: { tails: cold ? [] : [history] } },
   });
   await fixtureRule(page, {
     id: "open-bundle-b", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "deferred", json: { history, openBundle: buildSwitchBundle(id) } },
+    responder: cold
+      ? { kind: "static", forChannelId: id, delayMs: 500, json: { history, openBundle: buildSwitchBundle(id) } }
+      : { kind: "deferred", json: { history, openBundle: buildSwitchBundle(id) } },
   });
+  if (shape) {
+    // A position fetch extends the window and a sequence check confirms it.
+    // Neither should replay the original tail as newly arrived messages.
+    const empty = { ...history, messages: [], hasMore: false };
+    await fixtureRule(page, {
+      id: "open-delta", pattern: "**/api/xmatrix/channels/open",
+      responder: { kind: "static", forChannelId: id, forOpenCursor: { afterSequence: head }, json: { history: empty } },
+    });
+    if (history.hasMore) await fixtureRule(page, {
+      id: "open-older", pattern: "**/api/xmatrix/channels/open",
+      responder: { kind: "static", forChannelId: id, forOpenCursor: { beforeMessageId: `${id}-note-0` },
+        json: { history: empty, openBundle: buildSwitchBundle(id) } },
+    });
+  }
   await fixtureRule(page, {
     id: "open-empty-a", pattern: "**/api/xmatrix/channels/open",
     responder: { kind: "static", forChannelId: current.id,
@@ -193,6 +221,11 @@ export async function openWithPendingMemory(page: Page) {
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
-  await expect.poll(async () => (await fixtureRequestBodies(page, "open-bundle-b")).map(body => body.channelId)).toEqual([id]);
+  if (cold) {
+    await expect.poll(() => fixtureRequestBodies(page, "tails-half-warmed")).not.toHaveLength(0);
+    expect(await fixtureRequestBodies(page, "open-bundle-b")).toHaveLength(0);
+  } else {
+    await expect.poll(async () => (await fixtureRequestBodies(page, "open-bundle-b")).map(body => body.channelId)).toEqual([id]);
+  }
   return { id, text };
 }

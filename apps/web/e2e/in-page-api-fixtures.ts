@@ -26,7 +26,7 @@ export type FixtureResponder =
   | { kind: "channelRead"; attention?: unknown }
   /** A successful message edit acknowledges the submitted text, including subsequent edits. */
   | { kind: "messageEdit"; message: Record<string, unknown> }
-  | { kind: "static"; status?: number; json: unknown; forChannelId?: string; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
+  | { kind: "static"; status?: number; json: unknown; forChannelId?: string; forOpenCursor?: { beforeMessageId: string } | { afterSequence: number }; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
   /**
    * Keyset history: `beforeSequence` is exclusive, newest page first.
    *
@@ -547,6 +547,13 @@ function installInterceptor({
           // request before logging it as evidence of a particular prewarm.
           if (rule.responder.kind === "static" && rule.responder.forChannelId !== undefined
             && JSON.parse(body || "{}").channelId !== rule.responder.forChannelId) continue;
+          if (rule.responder.kind === "static" && rule.responder.forOpenCursor) {
+            const cursor = rule.responder.forOpenCursor as { beforeMessageId: string } | { afterSequence: number };
+            const requestBody = JSON.parse(body || "{}");
+            if ("afterSequence" in cursor
+              ? requestBody.afterSequence !== cursor.afterSequence || requestBody.includeOpenBundle !== false
+              : requestBody.beforeMessageId !== cursor.beforeMessageId || !requestBody.beforePosition) continue;
+          }
           if (rule.responder.kind === "relayV2UploadIntent" && rule.responder.forContentHash !== undefined
             && JSON.parse(body || "{}").contentHash !== rule.responder.forContentHash) continue;
           store.log.push({ id: rule.id, method, url: url.href, body });

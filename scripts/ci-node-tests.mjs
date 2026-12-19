@@ -7,6 +7,7 @@ const pureContractFiles = Object.freeze([
   "scripts/android-gradle-retry.test.mjs",
   "scripts/android-release-assets.test.mjs",
   "scripts/beta-ui-walkthrough.test.mjs",
+  "scripts/channel-release.test.mjs",
   "scripts/check-css-duplicate-rules.test.mjs",
   "scripts/check-declarative-control-invariants.test.mjs",
   "scripts/check-formal-verification-hygiene.test.mjs",
