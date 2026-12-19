@@ -2147,6 +2147,7 @@ function FullMessageRow({
         token={token}
         userId={viewerUserId}
         onStartFlow={composeActions?.onStartFlow}
+        recoverGuide={composeActions?.recoverWelcomeGuide}
       />
     );
   } else if (supportHandoff) {

@@ -20,9 +20,10 @@ import { useInstalledHarnesses } from "./use-installed-harnesses";
    agents, the machine's report), so reopening the conversation later shows
    what happened, never a stale command. */
 
-export function OnboardingMessage({ stage, spaceId, token, userId, onStartFlow }: {
-  stage: OnboardingStage; spaceId: string | null; token: string | null; userId: string; onStartFlow?: () => void;
+export function OnboardingMessage({ stage, recoverGuide, ...props }: WelcomeProps & {
+  stage: OnboardingStage; recoverGuide?: boolean;
 }) {
+  const { spaceId, token, userId } = props;
   const copy = useOnboardingCopy(spaceId, token, userId);
   // A first message in a new conversation that no agent could answer: xMatrix
   // replies with the same steps that bring one in, under a line saying why.
@@ -32,9 +33,11 @@ export function OnboardingMessage({ stage, spaceId, token, userId, onStartFlow }
       <BringAgentsIn spaceId={spaceId} token={token} userId={userId} surface="conversation" />
     </div>
   );
-  return stage === "bring-agents"
-    ? <BringAgentsMessage spaceId={spaceId} token={token} userId={userId} />
-    : <AgentsInMessage spaceId={spaceId} token={token} userId={userId} onStartFlow={onStartFlow} />;
+  if (stage === "bring-agents") return <>
+    <BringAgentsMessage spaceId={spaceId} token={token} userId={userId} />
+    {recoverGuide && <AgentsInMessage {...props} readyOnly />}
+  </>;
+  return <AgentsInMessage {...props} />;
 }
 
 type WelcomeProps = {
@@ -43,9 +46,9 @@ type WelcomeProps = {
 
 // Project missing controls outside the editable document. Never replay a
 // deleted body or append a replacement message to recover the UI.
-export function WelcomeRecovery({ setup, guide, ...props }: WelcomeProps & { setup: boolean; guide: boolean }) {
+export function WelcomeRecovery({ guide, ...props }: WelcomeProps & { guide: boolean }) {
   return <div className="space-y-3 px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] empty:hidden">
-    {setup && <BringAgentsIn {...props} surface="welcome" />}
+    <BringAgentsIn {...props} surface="welcome" />
     {guide && <AgentsInMessage {...props} readyOnly />}
   </div>;
 }
@@ -84,21 +87,21 @@ function AgentsInMessage({ spaceId, token, userId, onStartFlow, readyOnly }: Wel
   return (
     <div className="app-paper-card max-w-[34rem] text-[15px] leading-6" data-onboarding-stage="agents-in">
       {handles.length > 0 && <>
-      <p className="[overflow-wrap:anywhere]">{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
-      {onStartFlow && (
-        <div className="mt-3">
-          <button
-            type="button"
-            onClick={onStartFlow}
-            data-testid="onboarding-start-first-flow"
-            className={actionClass({ variant: "primary", size: "sm" })}
-          >
-            {copy.startFirstFlow}
-            <ArrowRight className="size-3.5" aria-hidden="true" />
-          </button>
+        <div className="mb-3 pl-8 text-sm leading-5">
+          <p className="[overflow-wrap:anywhere]">{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
+          {onStartFlow && (
+            <button
+              type="button"
+              onClick={onStartFlow}
+              data-testid="onboarding-start-first-flow"
+              className={actionClass({ variant: "primary", size: "md" }, "mt-3")}
+            >
+              {copy.startFirstFlow}
+              <ArrowRight className="size-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
-      )}
-      {spaceId && token && <BringWorkIn spaceId={spaceId} token={token} copy={copy} />}
+        {spaceId && token && <BringWorkIn spaceId={spaceId} token={token} copy={copy} />}
       </>}
       <SignedOutAgents registrations={signedOut} token={token} userId={userId} copy={copy} compact={handles.length > 0} />
       {handles[0] && <WelcomeExamples key={handles[0]} handle={handles[0]} copy={copy} />}

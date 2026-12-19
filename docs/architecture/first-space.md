@@ -161,11 +161,17 @@ is how to connect one.
   Reactions and comments remain available. The editor excludes these blocks
   from direct edits, selection deletion, merging and recall. Other prose and
   deletion of the whole conversation retain their usual permissions.
-- If a step is missing or recalled, a Flow marked `metadata.welcome` renders
-  the missing controls in the document header from current setup facts.
-  This preserves prior deletions and never depends on the conversation title.
-- Once an agent can answer, the first Flow action leads. The optional examples
-  below it use a ready agent's handle. Copying a prompt sends nothing. The
+- A Flow marked `metadata.welcome` projects missing or recalled controls
+  from current setup facts. Missing setup appears in the document header.
+  A missing guide follows setup in either location. This preserves prior
+  deletions and never depends on the conversation title.
+- The completed welcome replaces setup instructions with the computers and
+  enabled agent count. Once an agent can answer, the first Flow action appears
+  only when the personal Space catalog is complete and the viewer has no
+  other Flow of their own. The welcome, agent-created and Memory Dream Flows
+  do not count. The stored step and recovered guide share this live check.
+  Connecting GitHub and opening examples are secondary actions. The examples
+  use a ready agent's handle. Copying a prompt sends nothing. The
   project wiki tutorial and document import help the user start a page tree.
   The guide can be kept or the welcome Flow deleted. GitHub connection is
   offered only while disconnected.
