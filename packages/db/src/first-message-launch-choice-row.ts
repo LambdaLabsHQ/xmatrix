@@ -8,6 +8,7 @@ export interface FirstMessageLaunchChoiceRow {
   author_user_id: string;
   sent_at: string | Date;
   body_hash: string;
+  input_version: string;
   deadline_at: string | Date;
   choice: "start" | "none" | null;
   chosen_by: "author" | "jev" | null;

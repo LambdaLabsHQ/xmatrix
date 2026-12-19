@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import { messagePublicationEvidence, type AgentRuntimeMessageSource } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
-import { messageChoiceSourceCurrentSql } from "./message-choice-source.js";
+import { CURRENT_SUMMON_SQL } from "./message-choice-source.js";
 import { NORN_DELIVERY_SOURCE_SQL } from "./norn-program-constants.js";
 
 export interface InitialMessageSourceInput {
@@ -34,7 +34,8 @@ export async function readInitialMessageSource(tx: DatabaseTransaction, input: I
         OR COALESCE(message.invocation_input_version,message.entity_version)>1)
       AND ($5::bigint IS NULL OR COALESCE(message.invocation_input_version,message.entity_version)=$5)
       AND ($6::text IS NULL OR message.body_hash=$6)
-      AND ((message.author_kind='user' AND message.author_id=$4)
+      AND ((message.author_kind='user' AND message.author_id=$4
+          AND (message.message_id NOT LIKE 'xmatrix-summon:%' OR ${CURRENT_SUMMON_SQL}))
         OR (message.agent_invocation_targets_json->>'editorUserId'=$4
           AND message.agent_invocation_targets_json->>'bodyHash'=message.body_hash
           AND message.agent_invocation_targets_json->>'entityVersion'=COALESCE(message.invocation_input_version,message.entity_version)::text)
@@ -43,10 +44,7 @@ export async function readInitialMessageSource(tx: DatabaseTransaction, input: I
             JOIN data.run_agent_registrations author_run ON author_run.run_id=author_instance.run_id
             WHERE author_instance.instance_id=message.author_id
               AND author_run.space_id=$1 AND author_run.owner_user_id=$4))
-        OR (message.author_kind='system' AND message.author_id='xmatrix' AND (EXISTS (SELECT 1
-          FROM data.first_message_launch_choices choice WHERE choice.space_id=$1 AND choice.channel_id=$2
-            AND $3='xmatrix-summon:'||choice.message_id AND choice.author_user_id=$4 AND choice.choice='start'
-            AND ${messageChoiceSourceCurrentSql("choice")}) OR ${NORN_DELIVERY_SOURCE_SQL}))) LIMIT 1`,
+        OR (message.author_kind='system' AND message.author_id='xmatrix' AND (${CURRENT_SUMMON_SQL} OR ${NORN_DELIVERY_SOURCE_SQL}))) LIMIT 1`,
     values: [input.spaceId, input.channelId, input.messageId, input.actorUserId,
       input.expectedInputVersion ?? null, input.expectedBodyHash ?? null], maxRows: 1 }))[0];
   if (!row) return undefined;
