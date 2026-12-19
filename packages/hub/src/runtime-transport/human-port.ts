@@ -418,13 +418,13 @@ export class HumanRuntimeTransport {
         }
         continue;
       }
-      if (message.type === "instance_records" && isMobileHumanSession(session) && session.focusedChannelId !== null) {
+      if (message.type === "instance_records") {
         // Z3-proved mobile fanout policy: a phone inside one Channel takes no other
         // Channel's Instance facts (0 bytes, 0 radio wakeups); returning to the list
         // reconciles them once over HTTP.
         const fanout = iosHubMobileFanoutPolicy({
-          isMobile: true,
-          hasFocusedChannel: true,
+          isMobile: isMobileHumanSession(session),
+          hasFocusedChannel: session.focusedChannelId !== null,
           sameChannel: false,
           isEditOnlyUpdate: false,
           isUserAttentionEvent: false,
