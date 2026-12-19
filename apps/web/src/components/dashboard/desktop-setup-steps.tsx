@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import {
   deriveDesktopSetupProgress,
   desktopSetupPollIntervalMs,
+  supportsOwnerPreflight,
   type DesktopSetupAction,
   type DesktopSetupProgress,
   type DesktopSetupStep,
@@ -195,7 +196,7 @@ export function useDesktopSetupProgress(options: {
         return;
       }
 
-      if (action === "check_again") {
+      if (action === "check_again" && !(progress?.ownerBusy && token && currentBridge.saveCliSession)) {
         const [status, ctx] = await Promise.all([
           currentBridge.getDaemonStatus?.().catch(() => null),
           currentBridge.getContext?.().catch(() => null),
@@ -206,7 +207,7 @@ export function useDesktopSetupProgress(options: {
         return;
       }
 
-      // reconnect or switch_and_restart
+      // reconnect, switch_and_restart, or re-probing owner-busy via check_again
       if (!token || !currentBridge.saveCliSession) {
         await refetchRef.current();
         return;
@@ -233,7 +234,26 @@ export function useDesktopSetupProgress(options: {
     } finally {
       setActionBusy(null);
     }
-  }, [actionBusy, copy, progress?.ownerBusyActiveRuns, token]);
+  }, [actionBusy, copy, progress?.ownerBusy, progress?.ownerBusyActiveRuns, token]);
+
+  // After a desktop upgrade/relaunch, Electron's in-memory sessionHandoff is empty
+  // even if the daemon is running for a different account. Run one non-forced
+  // probe per (userId, token) so owner-busy surfaces immediately or an idle
+  // daemon switches automatically without touching active runs.
+  const probedAccountKeyRef = useRef<string | null>(null);
+  const shouldProbeSessionHandoff = Boolean(active && progress?.shouldProbeSessionHandoff);
+  useEffect(() => {
+    if (!shouldProbeSessionHandoff || !userId || !token || actionBusy || !bridge?.checkCliInstalled) return;
+    const key = `${userId}:${token}`;
+    if (probedAccountKeyRef.current === key) return;
+    let cancelled = false;
+    void bridge.checkCliInstalled().then((cli) => {
+      if (cancelled || !cli.installed || !supportsOwnerPreflight(cli.version)) return;
+      probedAccountKeyRef.current = key;
+      void runAction("reconnect");
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [shouldProbeSessionHandoff, userId, token, actionBusy, bridge, runAction]);
 
   return { progress, actionBusy, actionError, runAction };
 }
