@@ -10,6 +10,7 @@ import {
 } from "@xmatrix/protocol";
 import { useControlledFoldState } from "@/components/dashboard/collapsible-block-fold";
 import { formatMessageDateTime, formatMessageTimestamp } from "@/components/dashboard/channel-history";
+import { escapeAttributeValue } from "@/components/dashboard/inline-comment-anchor-layout";
 import { DOCUMENT_COLUMN_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
@@ -43,10 +44,7 @@ function describeHandoffStatus(handoff: VoiceHandoffRecord): { label: string; to
 
 function scrollToChannelMessage(messageId: string): void {
   if (typeof document === "undefined") return;
-  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(messageId)
-    : messageId.replace(/"/gu, '\\"');
-  const el = document.querySelector<HTMLElement>(`[data-message-body="${escaped}"]`);
+  const el = document.querySelector<HTMLElement>(`[data-message-body="${escapeAttributeValue(messageId)}"]`);
   el?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
