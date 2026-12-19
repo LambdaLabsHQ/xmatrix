@@ -796,6 +796,9 @@ pub struct MachineQuotaProbeRequest {
     /// only its balance and currency) only when it sets this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_balance: bool,
+    /// Accept a positive Codex account verdict while plan windows are absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_verdict_only: bool,
     /// The Hub accepts a result's `scopedQuotaUsages` (windows that constrain
     /// only the models of their `scope`) only when it sets this; it then also
     /// accepts an observed result whose only windows are scoped.
