@@ -342,6 +342,7 @@ mod tests {
                 .response
                 .send(tracker_for_cmd.control_response())
                 .unwrap();
+            commands
         });
         let outcome = xmatrix_cli_core::daemon_control::request_daemon_restart(&root)
             .await
@@ -354,7 +355,7 @@ mod tests {
                 }
             )
         );
-        cmd_task.await.unwrap();
+        let mut commands = cmd_task.await.unwrap();
 
         let status = xmatrix_cli_core::daemon_control::daemon_status(&root)
             .await
@@ -375,14 +376,18 @@ mod tests {
             assert!(command.only_if_disabled);
             command.response.send(tracker.control_response()).unwrap();
         };
-        let (woke, ()) = tokio::join!(
-            xmatrix_cli_core::daemon_control::wake_disabled_after_rejoin(
-                &root,
-                "https://example.com"
-            ),
-            receive
-        );
-        assert!(woke.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            let (woke, ()) = tokio::join!(
+                xmatrix_cli_core::daemon_control::wake_disabled_after_rejoin(
+                    &root,
+                    "https://example.com"
+                ),
+                receive
+            );
+            assert!(woke.unwrap());
+        })
+        .await
+        .unwrap();
         drop(server);
         assert!(!root.join("daemon-control.json").exists());
         let _ = std::fs::remove_dir_all(root);
