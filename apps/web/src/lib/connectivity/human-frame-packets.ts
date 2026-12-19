@@ -42,17 +42,16 @@ const MAX_PACKET_CHARACTERS = 1_048_576;
 /**
  * Returns the deferred-frame coalescing window for the current JS context
  * (works both on the main thread and inside Dedicated/Shared Web Workers):
- * 100 ms (10 Hz) on iOS WKWebView/Safari to cut main-thread & radio wakeups by
- * 6.25x, 16 ms (60 Hz) on desktop. Control frames and chat messages still flush
- * immediately at 0 ms.
+ * 100 ms (10 Hz) on iOS and Android (native shells and phone browsers) to cut
+ * main-thread & radio wakeups by 6.25x, 16 ms (60 Hz) on desktop. Control frames
+ * and chat messages still flush immediately at 0 ms.
  */
 export function resolveHumanPacketMs(explicitMs?: number): number {
   if (typeof explicitMs === "number" && explicitMs > 0) return explicitMs;
-  if (typeof document !== "undefined" && document.documentElement?.getAttribute("data-desktop-platform") === "ios") {
-    return IOS_HUMAN_PACKET_MS;
-  }
+  const shell = typeof document !== "undefined" ? document.documentElement?.getAttribute("data-desktop-platform") : null;
+  if (shell === "ios" || shell === "android") return IOS_HUMAN_PACKET_MS;
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (/\b(iPhone|iPad|iPod)\b/u.test(ua)) return IOS_HUMAN_PACKET_MS;
+  if (/\b(iPhone|iPad|iPod|Android)\b/u.test(ua)) return IOS_HUMAN_PACKET_MS;
   return HUMAN_PACKET_MS;
 }
 

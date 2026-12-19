@@ -125,9 +125,11 @@ test("iOS WKWebView thermal boundaries eliminate backdrop blur, idle 120Hz anima
   assert.doesNotMatch(globals, /blur\(8px\)/u, "globals.css must not force 8px backdrop-filter blur on mobile sidebar");
 
   const materials = read("app/themes/materials.css");
-  assert.match(materials, /html\[data-desktop-platform="ios"\]\s*\{[\s\S]*--app-liquid-backdrop-filter:\s*none;/u, "materials.css must zero glass blur tokens on iOS");
-  assert.match(materials, /html\[data-desktop-platform="ios"\]\s+\.xmatrix-app\.xmatrix-app\.xmatrix-app\.xmatrix-app\.xmatrix-app-shell\s+:is\([\s\S]*backdrop-filter:\s*none\s*!important;/u, "materials.css must override backdrop-filter to none on iOS");
-  assert.match(materials, /html\[data-desktop-platform="ios"\]\s+\.xmatrix-app\s+:is\([\s\S]*\.app-live-doing[\s\S]*animation:\s*none\s*!important;/u, "materials.css must disable passive infinite 120Hz animations on iOS");
+  const mobileShell = String.raw`html:is\(\[data-desktop-platform="ios"\], \[data-desktop-platform="android"\]\)`;
+  assert.match(materials, new RegExp(`${mobileShell}\\s*\\{[\\s\\S]*--app-liquid-backdrop-filter:\\s*none;`, "u"), "materials.css must zero glass blur tokens on iOS and Android shells");
+  assert.match(materials, new RegExp(`${mobileShell}\\s+\\.xmatrix-app\\.xmatrix-app\\.xmatrix-app\\.xmatrix-app\\.xmatrix-app-shell\\s+:is\\([\\s\\S]*backdrop-filter:\\s*none\\s*!important;`, "u"), "materials.css must override backdrop-filter to none on mobile shells");
+  assert.match(materials, new RegExp(`${mobileShell}\\s+\\.xmatrix-app\\s+:is\\([\\s\\S]*\\.app-live-doing[\\s\\S]*animation:\\s*none\\s*!important;`, "u"), "materials.css must disable passive infinite 120Hz animations on mobile shells");
+  assert.match(materials, /--app-mobile-glass-off:\s*none;/u, "portaled popovers and dialogs must read the mobile glass-off token");
 
   assert.match(read("components/dashboard/channel-history-read.ts"), /resolveIosThermalPolicy\([\s\S]*wsPushLive:\s*relaySocketLive\(\)/u, "channel-history-read must skip 30s HTTP fallback polls when WS push is connected");
   assert.match(read("components/dashboard/composer-hints.ts"), /resolveIosThermalPolicy\(/u, "composer-hints must disable 4s hint rotation timers on iOS and inactive panes");
@@ -180,7 +182,7 @@ test("zero-seesaw loading & mobile thermal guardrails: edge fast-paths, conditio
   assert.doesNotMatch(warmup, /prefetchChannelPrivateConnectorResults/u, "useChannelHistoryWarmup must not fan out per-channel private connector POSTs for unviewed channels");
 
   const shellState = read("components/dashboard/use-workspace-shell-state.ts");
-  assert.match(shellState, /leavingFocusedChannel\s*&&\s*relayPushConnectedRef\.current\s*&&\s*isMobileThermalShell\(\)/u, "leavingFocusedChannel reconcileInstances must stay scoped to mobile shells (0 redundant desktop POST /channels/resolve)");
+  assert.match(shellState, /leavingFocusedChannel\s*&&\s*relayPushConnectedRef\.current\s*&&\s*isHubMobileSession\(\)/u, "leavingFocusedChannel reconcileInstances must stay scoped to Hub-mobile sockets (0 redundant desktop POST /channels/resolve)");
 
   const pageTree = read("components/pages/page-tree-panel.tsx");
   assert.match(pageTree, /readCachedPageDocument\(userId,\s*spaceId,\s*pageId,\s*knownHeadRevision\)/u, "pageDocumentQuery must short-circuit IDB hits matching knownHeadRevision with 0 HTTP requests");

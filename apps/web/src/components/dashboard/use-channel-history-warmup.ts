@@ -23,7 +23,6 @@ import {
   seedBundledPageSummaries,
 } from "./channel-open-bundle-cache";
 import {
-  isIosThermalShell,
   isMobileThermalShell,
   isUnderThermalPressure,
   resolveChannelWarmupBudget,
@@ -384,7 +383,7 @@ export function useChannelHistoryWarmup(input: {
                   // A partial response may have exhausted its byte budget.
                   // Reconsider omitted rows once through the normal eligibility
                   // checks. An absent or revoked Channel cannot spin the lane.
-                  if (attempt && batchResult.pages.size > 0 && !retries.has(id) && !isIosThermalShell()) {
+                  if (attempt && batchResult.pages.size > 0 && !retries.has(id) && !isMobileThermalShell()) {
                     attempt.retryOmission = true;
                   }
                 }

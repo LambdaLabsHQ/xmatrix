@@ -265,10 +265,19 @@ struct WebContainerView: UIViewRepresentable {
 
         private func publishThermalState() {
             guard let webView else { return }
-            let info = ProcessInfo.processInfo
-            let stateName = Self.thermalStateName(info.thermalState)
-            let lowPower = info.isLowPowerModeEnabled ? "true" : "false"
-            runScript(webView, "window.__xmatrixThermalState={thermalState:'\(stateName)',lowPowerMode:\(lowPower)};window.dispatchEvent(new CustomEvent('xmatrix:thermal-state',{detail:window.__xmatrixThermalState}));")
+            runScript(webView, Self.thermalStateScript())
+        }
+
+        /// The device's thermal state and Low Power Mode as `window.__xmatrixThermalState`.
+        /// Also injected at document start, so a page that decides on speculative
+        /// reads before `didFinish` already sees Low Power Mode or heat.
+        static func thermalStateScript(
+            thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
+            lowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
+        ) -> String {
+            let stateName = thermalStateName(thermalState)
+            let lowPower = lowPowerMode ? "true" : "false"
+            return "window.__xmatrixThermalState={thermalState:'\(stateName)',lowPowerMode:\(lowPower)};window.dispatchEvent(new CustomEvent('xmatrix:thermal-state',{detail:window.__xmatrixThermalState}));"
         }
 
         /// Handles iOS reclaiming WKWebView's WebContent process without wasting
@@ -359,6 +368,13 @@ struct WebContainerView: UIViewRepresentable {
                     )
                 )
             }
+            userContentController.addUserScript(
+                WKUserScript(
+                    source: Self.thermalStateScript(),
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: true
+                )
+            )
 
             let configuration = WKWebViewConfiguration()
             configuration.defaultWebpagePreferences.allowsContentJavaScript = true
