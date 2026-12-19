@@ -74,6 +74,8 @@ export interface HarnessManagement {
   /** Removes the program and keeps the user's settings and sessions. */
   uninstall: { unix: HarnessCommand | null; windows: HarnessCommand | null };
   autoUpdate: HarnessAutoUpdate;
+  /** Read-only status command independent of remote sign-in support. */
+  inventoryStatus?: HarnessCommand;
   /** Absent means no official sign-in the daemon can drive remotely. */
   login?: HarnessLogin;
   /** A separate first-party sign-in where the original login connects a provider. */
@@ -109,12 +111,12 @@ export interface HarnessInventoryItem {
   latestVersion?: string;
   /** Effective automatic updating on this machine: native control or the daemon's own update. */
   autoUpdate?: "enabled" | "disabled" | "unknown";
-  /** The harness's own sign-in status: its status command's answer, or for an ACP harness without one,
-   * whether it opened a session when started the way a launch starts it. */
+  /** Status command or local sign-in observation. Older daemons may omit it.
+   * No observation proves that an upstream service will accept a future request. */
   login?: HarnessLoginState;
   /** The harness's signed-in account label (e.g. email), visible only to this machine's owner. */
   loginAccount?: string;
-  /** Why a harness started the way a launch starts it refused to open a session, in its own words. */
+  /** A refusal from a legacy daemon that checked by opening an ACP session. */
   loginDetail?: string;
   /** For a harness whose quota is read only under its owner's grant: whether
    * this machine has one (`probes_off`: every quota probe is off there). */

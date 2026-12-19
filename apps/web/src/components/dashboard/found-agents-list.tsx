@@ -15,6 +15,7 @@ import {
   compactFullAccessTokens,
   effectiveInlineMode,
   isCandidateSelected,
+  isCandidateSignedIn,
   isCandidateSignedOut,
   orderFoundCandidates,
   type InlineCandidateAccess,
@@ -146,10 +147,31 @@ export function InlineAccessSummary({
   );
 }
 
-export function CandidateSignedOutBadge({ copy }: { copy: OnboardingCopy }) {
+type InstalledCandidate = ReturnType<typeof useInstalledHarnesses>["candidates"][number];
+
+export function CandidateFace({ candidate, className }: { candidate: InstalledCandidate; className?: string }) {
   return (
-    <span className={statusChipClass("attention", "px-1.5 py-0 text-[11px] leading-4")}>
-      {copy.notSignedInBadge}
+    <Face
+      of={{ kind: "agent", name: candidate.preset.displayName, harness: candidate.preset.id }}
+      size="sm"
+      className={cn("shrink-0", className)}
+    />
+  );
+}
+
+export function CandidateName({ candidate, copy }: {
+  candidate: InstalledCandidate;
+  copy: OnboardingCopy;
+}) {
+  const signedOut = isCandidateSignedOut(candidate);
+  return (
+    <span className="flex flex-wrap items-center gap-1.5">
+      <span className="text-[14px] font-semibold leading-5 text-foreground">{candidate.preset.displayName}</span>
+      {!isCandidateSignedIn(candidate) && (
+        <span className={statusChipClass(signedOut ? "attention" : "secondary", "px-1.5 py-0 text-[11px] leading-4")}>
+          {signedOut ? copy.notSignedInBadge : copy.unknownLoginBadge}
+        </span>
+      )}
     </span>
   );
 }
@@ -166,7 +188,7 @@ export function CandidateInlineFooter({
   onSignedIn,
 }: {
   fleet: ReturnType<typeof useInstalledHarnesses>;
-  candidate: ReturnType<typeof useInstalledHarnesses>["candidates"][number];
+  candidate: InstalledCandidate;
   access: InlineCandidateAccess | undefined;
   mode: AgentAccessMode;
   showAccessSummary: boolean;
@@ -325,6 +347,7 @@ export function FoundAgentsList({
 
   const buttonLabel = busy
     ? copy.enabling
+    : !selectedCandidates.length ? copy.chooseAgents
     : allSelected
       ? copy.bringThemIn
       : copy.bringSelectedIn(selectedCandidates.length);
@@ -399,7 +422,7 @@ export function FoundAgentsList({
               data-signed-out={signedOut ? "true" : undefined}
               className={cn(
                 "border-b border-border py-2.5 last:border-0",
-                !checked && !signedOut && "opacity-55",
+                !checked && isCandidateSignedIn(candidate) && "opacity-55",
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
@@ -414,18 +437,9 @@ export function FoundAgentsList({
                     onChange={() => toggleCandidate(candidate)}
                     className="size-4 shrink-0 cursor-pointer accent-foreground"
                   />
-                  <Face
-                    of={{ kind: "agent", name: candidate.preset.displayName, harness: candidate.preset.id }}
-                    size="sm"
-                    className="shrink-0"
-                  />
+                  <CandidateFace candidate={candidate} />
                   <span className="min-w-0">
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[14px] font-semibold leading-5 text-foreground">
-                        {candidate.preset.displayName}
-                      </span>
-                      {signedOut && <CandidateSignedOutBadge copy={copy} />}
-                    </span>
+                    <CandidateName candidate={candidate} copy={copy} />
                     {showMachine && (
                       <span className="block truncate text-[12px] leading-4 text-muted-foreground">
                         {candidate.daemon.status === "online"

@@ -676,21 +676,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const installedFleet = useInstalledHarnesses(currentSpaceId, token, user?.id, channelsLoaded && !selectedChannel);
   const [bringingLocal, setBringingLocal] = useState(false);
   const bringingLocalLock = useRef(false);
-  function enableLocalHarnesses(presetIds: string[]) {
+  function enableLocalHarness(presetId: string) {
     if (bringingLocalLock.current || !currentSpaceId || !user || !desktopContext?.machineId) return Promise.resolve();
+    const preset = AGENT_PRESETS.find((candidate) => candidate.id === presetId);
+    if (!preset) return Promise.resolve();
     bringingLocalLock.current = true;
     setBringingLocal(true);
-    const machineId = desktopContext.machineId;
-    const adds = presetIds.flatMap((presetId) => {
-      const preset = AGENT_PRESETS.find((candidate) => candidate.id === presetId);
-      return preset ? [{ key: harnessSpaceKey(currentSpaceId, user.id, machineId, presetId), preset }] : [];
-    });
-    // One question for everything about to be added, not one per harness.
-    return installedFleet.confirmAdds(adds)
-      .then(async (confirmed) => {
-        if (!confirmed) return;
-        for (const add of adds) if (!(await installedFleet.set(add.key, add.preset, true, confirmed))) break;
-      })
+    const key = harnessSpaceKey(currentSpaceId, user.id, desktopContext.machineId, presetId);
+    return installedFleet.set(key, preset, true)
       .finally(() => {
         bringingLocalLock.current = false;
         setBringingLocal(false);
@@ -3718,14 +3711,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             error={installedFleet.error ?? localActionError}
             fleet={installedFleet}
             onManageMachines={() => changeAppView("machines")}
-            onBringAll={() => installedFleet.candidates.length > 0 ? void installedFleet.enableAll() :
-              void enableLocalHarnesses(agentPresetDiscoveries.filter((candidate) => candidate.runtimeAvailable).map((candidate) => candidate.presetId))}
             onStartDaemon={() => void startDesktopDaemon()}
             onRefresh={() => void refreshAgentPresetDiscoveries()}
             // Re-reads the registrations, not the local runtime discovery:
             // the failure this retries is the registration read.
             onRetryAgents={() => void registrationCatalog.refetch()}
-            onBindAgent={(candidate) => void enableLocalHarnesses([candidate.presetId])}
+            onBindAgent={(candidate) => void enableLocalHarness(candidate.presetId)}
             daemonStatus={desktopDaemonStatus}
             onReportDaemonFailure={desktopContext && token
               ? (failure) => reportDesktopDaemonFailure(token, failure, desktopContext, { explicit: true })

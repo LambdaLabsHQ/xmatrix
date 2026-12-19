@@ -46,6 +46,8 @@ test("buildCleanSandboxEnv isolates HOME/XMATRIX_CONFIG_DIR and strips secrets",
     {
       PATH: "/usr/local/bin:/usr/bin:/bin",
       OPENAI_API_KEY: "sk-secret",
+      AMP_API_KEY: "example",
+      VIBE_HOME: "/outside",
       GITHUB_TOKEN: "ghp_secret",
       XMATRIX_TOKEN: "xm_secret",
       HTTPS_PROXY: "http://127.0.0.1:7897",
@@ -55,6 +57,8 @@ test("buildCleanSandboxEnv isolates HOME/XMATRIX_CONFIG_DIR and strips secrets",
   assert.equal(env.HOME, "/tmp/sandbox-1/home");
   assert.equal(env.XMATRIX_CONFIG_DIR, "/tmp/sandbox-1/xmatrix-config");
   assert.equal(env.OPENAI_API_KEY, undefined);
+  assert.equal(env.AMP_API_KEY, undefined);
+  assert.equal(env.VIBE_HOME, undefined);
   assert.equal(env.GITHUB_TOKEN, undefined);
   assert.equal(env.XMATRIX_TOKEN, undefined);
   assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7897");

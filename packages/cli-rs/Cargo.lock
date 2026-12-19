@@ -3398,6 +3398,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite",
+ "toml_edit",
  "unicode-normalization",
  "urlencoding",
  "uuid",

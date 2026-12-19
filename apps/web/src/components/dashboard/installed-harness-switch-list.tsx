@@ -5,7 +5,6 @@ import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ONBOARDING_COPY, type OnboardingCopy } from "@/lib/onboarding-copy";
 import { resolveInlineAccessMap } from "./agent-access";
-import { Face } from "./face";
 import {
   effectiveInlineMode,
   isCandidateSignedOut,
@@ -14,7 +13,8 @@ import {
 } from "./found-agents-access";
 import {
   CandidateInlineFooter,
-  CandidateSignedOutBadge,
+  CandidateFace,
+  CandidateName,
   InlineAccessModeControl,
 } from "./found-agents-list";
 import { harnessSpaceSwitch } from "./harness-space-switch";
@@ -70,18 +70,11 @@ export function InstalledHarnessSwitchList({
         className="border-b border-border py-3 last:border-0">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-1 items-start gap-2.5 text-sm">
-            <Face
-              of={{ kind: "agent", name: candidate.preset.displayName, harness: candidate.preset.id }}
-              size="sm"
-              className="mt-0.5 shrink-0"
-            />
+            <CandidateFace candidate={candidate} className="mt-0.5" />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <p className="font-semibold">{candidate.preset.displayName}</p>
-                  {signedOut && <CandidateSignedOutBadge copy={copy} />}
-                </div>
-                {showInlineAccess && access && onChooseMode && !signedOut && (
+                <CandidateName candidate={candidate} copy={copy} />
+                {showInlineAccess && access && onChooseMode && (
                   <InlineAccessModeControl
                     name={candidate.preset.displayName}
                     access={access}
@@ -102,7 +95,7 @@ export function InstalledHarnessSwitchList({
                 candidate={candidate}
                 access={access}
                 mode={mode}
-                showAccessSummary={showInlineAccess && !signedOut}
+                showAccessSummary={showInlineAccess}
                 signedOut={signedOut}
                 copy={copy}
               />

@@ -87,7 +87,7 @@ test("first desktop add waits for this account's Machine before offering Codex, 
       json: { code: "registration_creation_restricted", error: "registration_creation_restricted" } } });
   await fixtureJson(page, "pc-connected", "**/api/xmatrix/machine-daemons", { daemons: [pc] });
   await expect(enable).toBeEnabled();
-  await expect(bring).toBeEnabled();
+  await expect(bring).toHaveCount(0);
   await enable.click();
   await page.getByRole("button", { name: "Add with full access" }).click();
   await expect(page.getByRole("alert")).toContainText("Only Space owners and admins can add agents");
@@ -112,14 +112,15 @@ test("reconnecting an already signed-in desktop picks up the new account's Machi
   await fixtureJson(page, "add", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
   await fixtureUnconfirmedAccess(page, "codex");
   await reconnect.click();
-  const bring = page.getByRole("button", { name: "Bring them in" });
-  await expect(bring).toBeEnabled();
+  const enable = page.getByRole("button", { name: "Enable", exact: true });
+  await expect(enable).toBeEnabled();
+  await expect(page.getByText("Sign-in status unknown")).toBeVisible();
   expect(await fixtureRequestBodies(page, "add")).toEqual([]);
   await fixtureJson(page, "catalog", /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?[^#]*)?$/u, {
     registrations: [{ key, displayName: "codex", state: "enabled", machineName: "Office", models: [] }], capabilities: [] });
-  await bring.click();
+  await enable.click();
   await page.getByRole("button", { name: "Add with full access" }).click();
-  await expect(bring).toHaveCount(0);
+  await expect(enable).toHaveCount(0);
   expect(await fixtureRequestBodies(page, "add")).toEqual([expect.objectContaining({ action: "create", key })]);
 });
 

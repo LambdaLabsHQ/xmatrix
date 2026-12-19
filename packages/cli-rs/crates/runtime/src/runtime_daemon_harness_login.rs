@@ -291,7 +291,6 @@ async fn logout(preset: &AgentPreset, login: &HarnessLogin) -> HarnessActionResu
     }
     let outcome = run_recipe(&preset.id, HarnessAction::Logout, recipe, LOGOUT_TIMEOUT).await;
     reset_after_account_change(preset).await;
-    crate::runtime_daemon_harness_inventory::refresh_readiness_of(preset).await;
     outcome
 }
 
@@ -761,18 +760,18 @@ fn antigravity_account_from_json(raw: &str) -> Option<String> {
     sanitize_login_account(email)
 }
 
-fn read_bounded_json_file(path: &std::path::Path) -> Option<String> {
+fn read_bounded_login_file(path: &std::path::Path) -> Option<String> {
     let metadata = std::fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > 256 * 1024 {
         return None;
     }
-    std::fs::read_to_string(path).ok()
-}
-
-/// Presets whose login state is read directly from documented local state files
-/// and environment variables without spawning an ACP session or browser flow.
-pub(crate) fn has_local_login_observer(preset_id: &str) -> bool {
-    matches!(preset_id, "gemini" | "deepseek" | "copilot" | "kimi" | "auggie")
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(256 * 1024 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() <= 256 * 1024).then_some(text)
 }
 
 fn non_empty_env(env: &dyn Fn(&str) -> Option<String>, name: &str) -> bool {
@@ -835,12 +834,12 @@ fn gemini_local_login(
         return ("signed_in", None);
     }
     if let Some(dir) = home.map(|base| base.join(".gemini")) {
-        if let Some(raw) = read_bounded_json_file(&dir.join("google_accounts.json"))
+        if let Some(raw) = read_bounded_login_file(&dir.join("google_accounts.json"))
             && let Some(account) = gemini_account_from_json(&raw)
         {
             return ("signed_in", Some(account));
         }
-        if let Some(raw) = read_bounded_json_file(&dir.join("oauth_creds.json"))
+        if let Some(raw) = read_bounded_login_file(&dir.join("oauth_creds.json"))
             && json_has_non_empty_string_key(&raw, &["access_token", "refresh_token", "id_token"])
         {
             return ("signed_in", None);
@@ -892,7 +891,11 @@ fn dotenv_has_non_empty_key(raw: &str, name: &str) -> bool {
         let Some((key, value)) = line.split_once('=') else {
             return false;
         };
-        key.trim() == name && unquoted_line_value(value).is_some()
+        key.trim() == name
+            && unquoted_line_value(value).is_some_and(|value| {
+                let value = value.trim();
+                !value.is_empty() && !value.starts_with(['#', '$', '`'])
+            })
     })
 }
 
@@ -907,12 +910,12 @@ fn deepseek_local_login(
         .and_then(|value| expand_tilde_path(&value, home))
         .or_else(|| home.map(|base| base.join(".dsh")));
     if let Some(dir) = dsh_home {
-        if let Some(raw) = read_bounded_json_file(&dir.join(".credentials.yaml"))
+        if let Some(raw) = read_bounded_login_file(&dir.join(".credentials.yaml"))
             && dsh_credentials_yaml_has_secret(&raw)
         {
             return ("signed_in", None);
         }
-        if let Some(raw) = read_bounded_json_file(&dir.join(".env"))
+        if let Some(raw) = read_bounded_login_file(&dir.join(".env"))
             && dotenv_has_non_empty_key(&raw, "DEEPSEEK_API_KEY")
         {
             return ("signed_in", None);
@@ -988,7 +991,7 @@ fn copilot_local_login(
         config_paths.push(base.join(".copilot").join("config.json"));
     }
     for path in config_paths {
-        if let Some(raw) = read_bounded_json_file(&path)
+        if let Some(raw) = read_bounded_login_file(&path)
             && let Some(account) = copilot_config_account(&raw)
         {
             return ("signed_in", account);
@@ -1004,7 +1007,7 @@ fn copilot_local_login(
         .or_else(|| home.map(|base| base.join(".config").join("gh")))
         .map(|dir| dir.join("hosts.yml"));
     if let Some(path) = gh_hosts
-        && let Some(raw) = read_bounded_json_file(&path)
+        && let Some(raw) = read_bounded_login_file(&path)
         && let Some(account) = gh_hosts_github_account(&raw)
     {
         return ("signed_in", account);
@@ -1047,7 +1050,7 @@ fn kimi_local_login(
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|ext| ext.to_str()) == Some("json")
-                    && let Some(raw) = read_bounded_json_file(&path)
+                    && let Some(raw) = read_bounded_login_file(&path)
                     && json_has_non_empty_string_key(
                         &raw,
                         &["access_token", "refresh_token", "token"],
@@ -1057,7 +1060,7 @@ fn kimi_local_login(
                 }
             }
         }
-        if let Some(raw) = read_bounded_json_file(&root.join("config.toml"))
+        if let Some(raw) = read_bounded_login_file(&root.join("config.toml"))
             && kimi_config_toml_has_credential(&raw)
         {
             return ("signed_in", None);
@@ -1074,12 +1077,181 @@ fn auggie_local_login(
         return ("signed_in", None);
     }
     if let Some(path) = home.map(|base| base.join(".augment").join("session.json"))
-        && let Some(raw) = read_bounded_json_file(&path)
+        && let Some(raw) = read_bounded_login_file(&path)
         && json_has_non_empty_string_key(&raw, &["accessToken", "access_token", "token"])
     {
         return ("signed_in", None);
     }
     ("signed_out", None)
+}
+
+/// Positive evidence only. These tools can also use OS keychains, profiles,
+/// custom providers or keyless local models, so absence remains unknown.
+/// Only fixed vendor variable names are read from the process environment.
+fn configured_login(
+    preset_id: &str,
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let has = |name| non_empty_env(env, name);
+    let root = |name: &str, default: &str| {
+        env(name)
+            .and_then(|value| expand_tilde_path(&value, home))
+            .or_else(|| home.map(|base| base.join(default)))
+            .filter(|dir| dir.is_absolute())
+    };
+    match preset_id {
+        "amp" => has("AMP_API_KEY"),
+        "junie" => has("JUNIE_API_KEY"),
+        "codebuddy" => has("CODEBUDDY_API_KEY"),
+        "cline" => has("CLINE_API_KEY"),
+        "droid" => has("FACTORY_API_KEY"),
+        "prime" => has("PRIME_API_KEY"),
+        "goose" => has("GOOSE_PROVIDER") && has("GOOSE_MODEL") && has("GOOSE_PROVIDER__API_KEY"),
+        "vibe" => {
+            has("MISTRAL_API_KEY")
+                || root("VIBE_HOME", ".vibe")
+                    .and_then(|dir| read_bounded_login_file(&dir.join(".env")))
+                    .is_some_and(|raw| dotenv_has_non_empty_key(&raw, "MISTRAL_API_KEY"))
+        }
+        "pi" => root("PI_CODING_AGENT_DIR", ".pi/agent").is_some_and(|dir| pi_configured(&dir)),
+        "qwen" => home
+            .and_then(|dir| read_login_json(&dir.join(".qwen/settings.json")))
+            .is_some_and(|settings| qwen_configured(&settings, env)),
+        "autohand" => root("AUTOHAND_HOME", ".autohand").is_some_and(|dir| {
+            // Do not read a shadowed JSON configuration.
+            if ["config.toml", "config.yaml", "config.yml"]
+                .iter()
+                .any(|file| dir.join(file).exists())
+            {
+                return false;
+            }
+            let Some(config) = read_login_json(&dir.join("config.json")) else {
+                return false;
+            };
+            let auth = &config["auth"];
+            configured_string(&auth["token"])
+                && auth["expiresAt"]
+                    .as_str()
+                    .and_then(|expiry| {
+                        time::OffsetDateTime::parse(
+                            expiry,
+                            &time::format_description::well_known::Rfc3339,
+                        )
+                        .ok()
+                    })
+                    .is_some_and(|expiry| expiry > time::OffsetDateTime::now_utc())
+        }),
+        "reasonix" => {
+            let dir = if cfg!(windows) && env("REASONIX_HOME").is_none() {
+                env("APPDATA").map(|path| std::path::PathBuf::from(path).join("reasonix"))
+            } else {
+                root("REASONIX_HOME", ".reasonix")
+            };
+            dir.is_some_and(|dir| reasonix_configured(&dir) == Some(true))
+        }
+        _ => false,
+    }
+}
+
+fn read_login_json(path: &std::path::Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&read_bounded_login_file(path)?).ok()
+}
+
+fn configured_string(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        let s = s.trim();
+        !s.is_empty() && !s.starts_with(['!', '$'])
+    })
+}
+
+/// Ignore command-backed keys. Running a provider preflight could execute
+/// a configured !command, and an inactive provider does not verify the default.
+fn pi_configured(dir: &std::path::Path) -> bool {
+    let Some(store) = read_login_json(&dir.join("auth.json")) else {
+        return false;
+    };
+    let Some(providers) = store.as_object() else {
+        return false;
+    };
+    let settings = dir.join("settings.json");
+    let selected = if settings.exists() {
+        let Some(settings) = read_login_json(&settings) else {
+            return false;
+        };
+        settings["defaultProvider"].as_str().map(String::from)
+    } else {
+        None
+    };
+    let entry = match selected {
+        Some(id) => providers.get(&id),
+        None if providers.len() == 1 => providers.values().next(),
+        None => None,
+    };
+    entry.is_some_and(|entry| match entry["type"].as_str() {
+        Some("api_key") => configured_string(&entry["key"]),
+        Some("oauth") => {
+            configured_string(&entry["access"])
+                && configured_string(&entry["refresh"])
+                && entry["expires"].as_i64().is_some_and(|ms| {
+                    i128::from(ms)
+                        > time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000
+                })
+        }
+        _ => false,
+    })
+}
+
+fn qwen_configured(settings: &serde_json::Value, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let auth = &settings["security"]["auth"];
+    let Some(kind) = auth["selectedType"].as_str() else {
+        return false;
+    };
+    let default_key = match kind {
+        "openai" | "openai-responses" => "OPENAI_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "gemini" => "GEMINI_API_KEY",
+        _ => return false,
+    };
+    let model = &settings["model"];
+    let mut matches = settings["modelProviders"][kind]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["id"].is_string()
+                && row["id"] == model["name"]
+                && (model["baseUrl"].is_null() || row["baseUrl"] == model["baseUrl"])
+        });
+    let selected = matches.next();
+    if matches.next().is_some() {
+        return false;
+    }
+    if let Some(key) = selected.and_then(|row| row["envKey"].as_str()) {
+        return configured_string(&settings["env"][key])
+            || (matches!(
+                key,
+                "QWENCLOUD_API_KEY" | "QWENCLOUD_TOKEN_PLAN_API_KEY" | "DASHSCOPE_API_KEY"
+            ) || key == default_key)
+                && non_empty_env(env, key);
+    }
+    configured_string(&auth["apiKey"])
+        || configured_string(&settings["env"][default_key])
+        || non_empty_env(env, default_key)
+}
+
+fn reasonix_configured(dir: &std::path::Path) -> Option<bool> {
+    let config = read_bounded_login_file(&dir.join("config.toml"))?
+        .parse::<toml_edit::DocumentMut>()
+        .ok()?;
+    let model = config.get("default_model")?.as_str()?.split('/').next()?;
+    let providers = config.get("providers")?.as_array_of_tables()?;
+    let selected = providers
+        .iter()
+        .find(|row| row.get("name").and_then(toml_edit::Item::as_str) == Some(model))?;
+    let name = selected.get("api_key_env")?.as_str()?;
+    let dotenv = read_bounded_login_file(&dir.join(".env"))?;
+    Some(!name.is_empty() && dotenv_has_non_empty_key(&dotenv, name))
 }
 
 fn local_login_observation_with(
@@ -1093,14 +1265,11 @@ fn local_login_observation_with(
         "copilot" => Some(copilot_local_login(home, env)),
         "kimi" => Some(kimi_local_login(home, env)),
         "auggie" => Some(auggie_local_login(home, env)),
-        _ => None,
+        _ => configured_login(preset_id, home, env).then_some(("signed_in", None)),
     }
 }
 
 fn local_login_observation(preset: &AgentPreset) -> Option<(&'static str, Option<String>)> {
-    if !has_local_login_observer(&preset.id) {
-        return None;
-    }
     let home = dirs::home_dir();
     local_login_observation_with(&preset.id, home.as_deref(), &|name| {
         std::env::var(name).ok()
@@ -1121,12 +1290,12 @@ async fn fallback_login_account(preset: &AgentPreset) -> Option<String> {
             let path = dirs::home_dir()?
                 .join(".gemini")
                 .join("google_accounts.json");
-            let raw = read_bounded_json_file(&path)?;
+            let raw = read_bounded_login_file(&path)?;
             gemini_account_from_json(&raw)
         }
         "grok" => {
             let path = dirs::home_dir()?.join(".grok").join("auth.json");
-            let raw = read_bounded_json_file(&path)?;
+            let raw = read_bounded_login_file(&path)?;
             grok_account_from_auth_json(&raw)
         }
         "antigravity" => {
@@ -1136,7 +1305,7 @@ async fn fallback_login_account(preset: &AgentPreset) -> Option<String> {
                     dirs::home_dir().map(|home| home.join(".gemini").join("antigravity-cli"))
                 })?;
             for name in ["antigravity-oauth-token", "oauth_creds.json"] {
-                if let Some(raw) = read_bounded_json_file(&dir.join(name))
+                if let Some(raw) = read_bounded_login_file(&dir.join(name))
                     && let Some(account) = antigravity_account_from_json(&raw)
                 {
                     return Some(account);
@@ -1146,19 +1315,6 @@ async fn fallback_login_account(preset: &AgentPreset) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// The harness's own answer to whether it is signed in and which account is
-/// active; `None` when it has no status command or did not answer.
-pub(crate) async fn status_observation(preset: &AgentPreset) -> Option<(bool, Option<String>)> {
-    let recipe = preset
-        .management
-        .as_ref()?
-        .login
-        .as_ref()?
-        .status
-        .as_ref()?;
-    check_status(preset, recipe).await
 }
 
 fn stored_integration(text: &str, id: &str) -> bool {
@@ -1212,10 +1368,25 @@ async fn check_status(
     preset: &AgentPreset,
     recipe: &LoginStatus,
 ) -> Option<(bool, Option<String>)> {
-    let program = program(preset, &recipe.command)?;
-    let mut command = harness_command(&program, &recipe.args);
-    if recipe.stored_integration.is_some() {
-        // Only stdout carries the structured integration list.
+    let (success, text) = status_output(
+        preset,
+        &recipe.command,
+        &recipe.args,
+        recipe.stored_integration.is_some(),
+    )
+    .await?;
+    classify_status_output(success, recipe, &text)
+}
+
+async fn status_output(
+    preset: &AgentPreset,
+    executable: &str,
+    args: &[String],
+    stdout_only: bool,
+) -> Option<(bool, String)> {
+    let program = program(preset, executable)?;
+    let mut command = harness_command(&program, args);
+    if stdout_only {
         command.stderr(Stdio::null());
     }
     let mut child = command.spawn().ok()?;
@@ -1241,20 +1412,89 @@ async fn check_status(
     .await;
     pumps.iter().for_each(tokio::task::JoinHandle::abort);
     let text = plain_output(&snapshot(&output));
-    classify_status_output(exit.success(), recipe, &text)
+    Some((exit.success(), text))
+}
+
+/// These CLIs expose status separately from any remote sign-in flow.
+/// Unknown output and failures without an explicit refusal are inconclusive.
+fn inventory_status_answer(id: &str, success: bool, text: &str) -> Option<bool> {
+    match id {
+        // The plain status is a boolean. JSON would also include key previews.
+        "dimcode" => match text.trim() {
+            "Authenticated" if success => Some(true),
+            "Not authenticated" => Some(false),
+            _ => None,
+        },
+        "trae" => {
+            let mut lines = text.lines().map(str::trim);
+            if lines
+                .clone()
+                .any(|line| line.eq_ignore_ascii_case("Not logged in"))
+            {
+                return Some(false);
+            }
+            (success
+                && lines.any(|line| line == "Logged in" || line.starts_with("Logged in using ")))
+            .then_some(true)
+        }
+        "commandcode" => {
+            let report: serde_json::Value = serde_json::from_str(text).ok()?;
+            if !report["error"].is_null() {
+                return None;
+            }
+            let authenticated = report["authenticated"].as_bool()?;
+            (success || !authenticated).then_some(authenticated)
+        }
+        "omp" if success => {
+            // Lists OAuth only. An empty list says nothing about API keys.
+            let report: serde_json::Value = serde_json::from_str(text).ok()?;
+            report["accounts"]
+                .as_array()?
+                .iter()
+                .any(|row| {
+                    row["provider"]
+                        .as_str()
+                        .is_some_and(|name| !name.trim().is_empty())
+                        && row.get("identityKey").is_some()
+                })
+                .then_some(true)
+        }
+        "openclaw" => {
+            // --check also fails for unavailable runtimes, indeterminate
+            // routes and expiring accounts. None of those means signed out.
+            let report: serde_json::Value = serde_json::from_str(text).ok()?;
+            let missing = report["auth"]["missingProvidersInUse"].as_array()?;
+            (success
+                && missing.is_empty()
+                && report["resolvedDefault"]
+                    .as_str()
+                    .is_some_and(|name| !name.trim().is_empty()))
+            .then_some(true)
+        }
+        _ => None,
+    }
 }
 
 /// The inventory's sign-in and account observations for an installed preset.
 pub(crate) async fn inventory_login(
     preset: &AgentPreset,
 ) -> (Option<&'static str>, Option<String>) {
-    let has_status = preset
-        .management
-        .as_ref()
-        .and_then(|management| management.login.as_ref())
-        .is_some_and(|login| login.status.is_some());
-    if has_status {
-        match status_observation(preset).await {
+    let management = preset.management.as_ref();
+    if let Some(recipe) = management.and_then(|m| m.inventory_status.as_ref()) {
+        let observation = status_output(preset, &recipe.command, &recipe.args, preset.id != "trae")
+            .await
+            .and_then(|(ok, text)| inventory_status_answer(&preset.id, ok, &text));
+        return (
+            Some(match observation {
+                Some(true) => "signed_in",
+                Some(false) => "signed_out",
+                None => "unknown",
+            }),
+            None,
+        );
+    }
+    if let Some(recipe) = management.and_then(|m| m.login.as_ref()?.status.as_ref()) {
+        match check_status(preset, recipe).await {
             Some((true, account)) => {
                 let account = match account {
                     Some(account) => Some(account),
@@ -1276,7 +1516,7 @@ pub(crate) async fn inventory_login(
         };
         (Some(state), account)
     } else {
-        (None, fallback_login_account(preset).await)
+        (Some("unknown"), None)
     }
 }
 
@@ -1917,6 +2157,141 @@ mod tests {
             classify_status_output(true, devin_status, "Not logged in.\nRun `devin auth login` to authenticate.\n"),
             Some((false, None)),
         );
+    }
+
+    #[test]
+    fn inventory_status_requires_provider_evidence_and_distinguishes_failure_from_logout() {
+        for (id, ok, output, expected) in [
+            ("commandcode", true, r#"{"authenticated":true}"#, Some(true)),
+            (
+                "commandcode",
+                false,
+                r#"{"authenticated":false}"#,
+                Some(false),
+            ),
+            (
+                "commandcode",
+                false,
+                r#"{"authenticated":false,"error":"timeout"}"#,
+                None,
+            ),
+            ("dimcode", true, "Authenticated\n", Some(true)),
+            ("dimcode", false, "Not authenticated\n", Some(false)),
+            ("trae", true, "Warning\nLogged in using Trae\n", Some(true)),
+            ("trae", false, "Not logged in\n", Some(false)),
+            (
+                "omp",
+                true,
+                r#"{"accounts":[{"provider":"example","identityKey":null}]}"#,
+                Some(true),
+            ),
+            ("omp", true, r#"{"accounts":[]}"#, None),
+            (
+                "openclaw",
+                true,
+                r#"{"resolvedDefault":"p/m","auth":{"missingProvidersInUse":[]}}"#,
+                Some(true),
+            ),
+            (
+                "openclaw",
+                false,
+                r#"{"resolvedDefault":"p/m","auth":{"missingProvidersInUse":[]}}"#,
+                None,
+            ),
+        ] {
+            assert_eq!(inventory_status_answer(id, ok, output), expected, "{id}");
+            assert_eq!(inventory_status_answer(id, true, "unknown option"), None);
+        }
+    }
+
+    #[test]
+    fn partial_login_sources_never_infer_logout_or_disclose_a_key() {
+        let home = xmatrix_test_support::TempDir::new("local-login");
+        for (id, key) in [
+            ("junie", "JUNIE_API_KEY"),
+            ("amp", "AMP_API_KEY"),
+            ("droid", "FACTORY_API_KEY"),
+            ("cline", "CLINE_API_KEY"),
+            ("prime", "PRIME_API_KEY"),
+            ("codebuddy", "CODEBUDDY_API_KEY"),
+            ("vibe", "MISTRAL_API_KEY"),
+        ] {
+            let observe = |value: &str| {
+                local_login_observation_with(id, Some(&home), &|name| {
+                    (name == key).then(|| value.to_string())
+                })
+            };
+            assert_eq!(observe("  "), None, "{id}");
+            assert_eq!(observe("example"), Some(("signed_in", None)), "{id}");
+        }
+        assert!(!configured_login("goose", None, &|name| (name
+            == "GOOSE_PROVIDER__API_KEY")
+            .then(|| "example".into())));
+        assert!(configured_login("goose", None, &|name| match name {
+            "GOOSE_PROVIDER" | "GOOSE_MODEL" | "GOOSE_PROVIDER__API_KEY" => Some("example".into()),
+            _ => None,
+        }));
+    }
+
+    #[test]
+    fn local_provider_evidence_is_scoped_to_the_active_configuration() {
+        let dir = xmatrix_test_support::TempDir::new("provider-config");
+        let env = |_: &str| None;
+        let file = |name: &str, data: &str| std::fs::write(dir.join(name), data).unwrap();
+        file("settings.json", r#"{"defaultProvider":"work"}"#);
+        file(
+            "auth.json",
+            r#"{"other":{"type":"api_key","key":"example"},"work":{"type":"api_key","key":"!command"}}"#,
+        );
+        assert!(!pi_configured(&dir));
+        file(
+            "auth.json",
+            r#"{"work":{"type":"api_key","key":"example"}}"#,
+        );
+        assert!(pi_configured(&dir));
+        file(
+            "auth.json",
+            r#"{"work":{"type":"oauth","access":"old","refresh":"example","expires":1}}"#,
+        );
+        assert!(!pi_configured(&dir));
+
+        let mut settings = serde_json::json!({
+            "security": {"auth": {"selectedType":"openai"}},
+            "model": {"name":"active"},
+            "modelProviders": {"openai":[{"id":"active","envKey":"DASHSCOPE_API_KEY"}]},
+            "env": {"OPENAI_API_KEY":"other"}
+        });
+        assert!(!qwen_configured(&settings, &env));
+        settings["env"]["DASHSCOPE_API_KEY"] = "example".into();
+        assert!(qwen_configured(&settings, &env));
+
+        file(
+            "config.toml",
+            "default_model = 'p/model'\n[[providers]]\nname = 'p'\napi_key_env = 'P_KEY'\n",
+        );
+        file(
+            ".env",
+            "OTHER_KEY=example\nP_KEY= # missing\nMISTRAL_API_KEY='  '",
+        );
+        assert_eq!(reasonix_configured(&dir), Some(false));
+        let override_dir = |_: &str| Some(dir.display().to_string());
+        let vibe_env = |name: &str| (name == "VIBE_HOME").then(|| dir.display().to_string());
+        assert!(!configured_login("vibe", None, &vibe_env));
+        file(".env", "P_KEY=example\nMISTRAL_API_KEY=example");
+        assert!(configured_login("reasonix", None, &override_dir));
+        assert!(configured_login("vibe", None, &vibe_env));
+
+        std::fs::remove_file(dir.join("config.toml")).unwrap();
+        file(
+            "config.json",
+            r#"{"auth":{"token":"example","expiresAt":"2000-01-01T00:00:00Z"}}"#,
+        );
+        assert!(!configured_login("autohand", None, &override_dir));
+        file(
+            "config.json",
+            r#"{"auth":{"token":"example","expiresAt":"2999-01-01T00:00:00Z"}}"#,
+        );
+        assert!(configured_login("autohand", None, &override_dir));
     }
 
     #[test]
