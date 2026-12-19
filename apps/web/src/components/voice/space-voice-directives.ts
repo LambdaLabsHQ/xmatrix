@@ -40,7 +40,6 @@ export interface SpaceVoiceDirectiveEnv {
   onOpenChannel: (channelId: string) => void;
   onOpenVoiceChannel?: () => { ok: boolean; label: string };
   onDelegateToAgent?: (task: string) => Promise<{ dispatched: boolean; summary: string }>;
-  onEndCall?: () => void;
   onRestrictedContextRead?: () => void;
   onPagesLoaded?: (pages: VoiceSpacePageSummary[]) => void;
   watcher?: SpaceVoiceWatcher | null;
@@ -325,13 +324,6 @@ export async function executeSpaceVoiceDirectives(
       const res = await env.onDelegateToAgent(directive.task);
       if (!res.dispatched && res.summary) replyParts.push(res.summary);
       if (res.dispatched) executed = true;
-      continue;
-    }
-
-    if (directive.kind === "end_call") {
-      // Do not append a delegation reply; even developer context can trigger another assistant turn.
-      env.onEndCall?.();
-      executed = true;
       continue;
     }
 

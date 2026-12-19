@@ -4052,6 +4052,16 @@ export class PostgresPageRepository {
     );
   }
 
+  /** Check inherited restrictions without returning content, creating links or reading the Share panel. */
+  async isOpenToSpace(input: PageScopeInput): Promise<boolean> {
+    const { principal, requestId, spaceId, pageId } = input;
+    return this.readInSpace(requestId, "page.openToSpace", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, principal, false);
+      const tree = await this.accessibleTree(tx, spaceId, actor, [pageId], [pageId]);
+      return tree.some(row => row.page_id === pageId && row.openToAll);
+    });
+  }
+
   /** Who reads a page, for its Share panel: a Space owner's or admin's to see and change. */
   async sharing(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal }):
     Promise<{ sharing: PageSharing }> {

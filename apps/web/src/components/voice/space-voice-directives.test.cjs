@@ -113,7 +113,7 @@ test("an unresolved, ambiguous or restricted watch target never widens to a Spac
   assert.equal(watches[0].channels[0].id, "one");
 });
 
-test("[[end_call]] invokes onEndCall without emitting a delegation reply that would trigger another turn", async () => {
+test("a legacy end_call directive cannot end a call or trigger another turn", async () => {
   let endCalls = 0;
   const result = await executeSpaceVoiceDirectives([{ kind: "end_call" }], {
     spaceId: "sp-1",
@@ -133,8 +133,8 @@ test("[[end_call]] invokes onEndCall without emitting a delegation reply that wo
       endCalls += 1;
     },
   });
-  assert.equal(endCalls, 1);
-  assert.equal(result.executed, true);
+  assert.equal(endCalls, 0);
+  assert.equal(result.executed, false);
   assert.equal(result.viewportMoved, false);
   assert.deepEqual(result.replyParts, []);
 });

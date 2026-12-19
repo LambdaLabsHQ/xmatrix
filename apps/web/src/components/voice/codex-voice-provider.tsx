@@ -67,8 +67,11 @@ import {
 } from "./space-voice-directives";
 import { subscribeSpaceLiveEvents } from "./space-live-events";
 import {
+  parseVoiceFinalReplyAction,
   selectChannelActiveAgentSummon,
   VoiceSessionChannelBridge,
+  type VoiceHandoffReceipt,
+  type VoiceHandoffRecord,
   type VoiceSessionChannelInfo,
 } from "./voice-session-channel";
 import {
@@ -126,6 +129,7 @@ export interface CodexVoiceContextValue {
   lastAction: string | null;
   surfaceLabel: string | null;
   transcripts: readonly VoiceTranscriptEntry[];
+  handoffs: readonly VoiceHandoffRecord[];
   activeWatches: readonly SpaceVoiceWatchSummary[];
   voiceChannel: VoiceSessionChannelInfo | null;
   pendingSend: PendingVoiceSend | null;
@@ -134,6 +138,7 @@ export interface CodexVoiceContextValue {
   startVoice: (options?: StartVoiceOptions) => Promise<boolean>;
   stopVoice: () => Promise<void>;
   toggleMute: () => void;
+  retryHandoff: (handoffId: string) => Promise<void>;
   clearWatches: () => void;
   saveVoiceDiagnostics: () => void;
   openVoiceChannel: () => void;
@@ -223,6 +228,7 @@ export function CodexVoiceProvider({
   const [activeWatches, setActiveWatches] = useState<SpaceVoiceWatchSummary[]>([]);
   const [voiceChannel, setVoiceChannel] = useState<VoiceSessionChannelInfo | null>(null);
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
+  const [handoffs, setHandoffs] = useState<VoiceHandoffRecord[]>([]);
 
   const slotRef = useRef<VoiceSessionSlot<VoiceSessionTransport> | null>(null);
   if (!slotRef.current) {
@@ -388,8 +394,11 @@ export function CodexVoiceProvider({
   // Only stop an active voice call when switching to a different Space or unmounting the app shell.
   const activeSpaceRef = useRef<string>(spaceId);
   useEffect(() => {
-    if (activeSpaceRef.current && activeSpaceRef.current !== spaceId && slotRef.current?.isBusy()) {
-      void stopVoice({ playEndTone: false });
+    if (activeSpaceRef.current && activeSpaceRef.current !== spaceId) {
+      setHandoffs([]);
+      if (slotRef.current?.isBusy()) {
+        void stopVoice({ playEndTone: false });
+      }
     }
     activeSpaceRef.current = spaceId;
   }, [spaceId, stopVoice]);
@@ -485,9 +494,6 @@ export function CodexVoiceProvider({
         }
         const res = await bridge.delegateTask(task, liveRef.current.activeSurface);
         return { dispatched: res.dispatched, summary: res.summary };
-      },
-      onEndCall: () => {
-        autoHangupRef.current?.arm();
       },
       onRestrictedContextRead: () => {
         restrictedContextTouchedRef.current = true;
@@ -701,6 +707,7 @@ export function CodexVoiceProvider({
       }
       setCallStartedAt(Date.now());
       setTranscripts([]);
+      setHandoffs([]);
 
       let activeMachine: { machineId: string; machineName: string } = {
         machineId: machine.machineId,
@@ -850,9 +857,10 @@ export function CodexVoiceProvider({
             if (!slot.isCurrentSession(session)) return;
             const directives = parseDelegatedVoiceDirectives(text);
             if (directives.length === 0) {
+              if (!stripVoiceDirectives(text).trim()) return;
               const bridge = voiceChannelBridgeRef.current;
               if (bridge) {
-                void bridge.delegateTask(text, liveRef.current.activeSurface).then((res) => {
+                void bridge.delegateTask(text, liveRef.current.activeSurface, { itemId }).then((res) => {
                   // A successful handoff only changes the status strip. Even a
                   // developer-role append can make the live model start a turn.
                   if (slot.isCurrentSession(session) && !res.dispatched && res.summary) {
@@ -874,8 +882,7 @@ export function CodexVoiceProvider({
                 d.kind === "list_space" ||
                 d.kind === "watch" ||
                 d.kind === "unwatch" ||
-                d.kind === "send" ||
-                d.kind === "end_call",
+                d.kind === "send",
             );
             const shouldRun =
               hasSpaceAction || Date.now() - lastViewportActionAtRef.current > 1_500;
@@ -941,7 +948,7 @@ export function CodexVoiceProvider({
           liveRef.current.onChannelCreated?.(created);
           return { id: created.id, name: created.name || "Voice" };
         },
-        postMessage: async ({ channelId, body, launch, underMessageId, metadata, fold }) => {
+        postMessage: async ({ channelId, body, launch, clientMessageId, underMessageId, metadata, fold, voiceHandoff }) => {
           const activeToken = liveRef.current.token;
           if (!activeToken) throw new Error("Voice session is no longer authenticated.");
           return sendVoiceMessageToChannel({
@@ -949,9 +956,11 @@ export function CodexVoiceProvider({
             body,
             token: activeToken,
             launch,
+            ...(clientMessageId ? { clientMessageId } : {}),
             ...(underMessageId ? { underMessageId } : {}),
             ...(metadata ? { metadata } : {}),
             ...(fold ? { fold } : {}),
+            ...(voiceHandoff ? { voiceHandoff } : {}),
           });
         },
         patchMessage: async ({ channelId, messageId, body, baseBody, expectedEntityVersion, fold }) => {
@@ -972,7 +981,7 @@ export function CodexVoiceProvider({
           if (!activeToken) return [];
           return fetchVoiceChannelHistory(channelId, activeToken, limit, signal);
         },
-        fetchFinalReplyMessageId: async (channelId, sourceMessageId, signal) => {
+        fetchHandoffReceipt: async (channelId, sourceMessageId, signal): Promise<VoiceHandoffReceipt | null> => {
           const activeToken = liveRef.current.token;
           if (!activeToken) return null;
           const page = await readChannelInvocations(
@@ -981,10 +990,28 @@ export function CodexVoiceProvider({
             [sourceMessageId],
             signal ?? new AbortController().signal,
           );
-          const match = (page.executions ?? []).find(
-            (exec) => exec.sourceMessageId === sourceMessageId && exec.finalReply?.messageId,
-          );
-          return match?.finalReply?.messageId ?? null;
+          const exec = (page.executions ?? []).find((item) => item.sourceMessageId === sourceMessageId);
+          const launch = (page.launches ?? []).find((item) => item.sourceMessageId === sourceMessageId);
+          const rejection = (page.rejections ?? []).find((item) => item.sourceMessageId === sourceMessageId);
+          if (!exec && !launch && !rejection) return null;
+          const rawFinalReply = exec?.finalReply;
+          return {
+            ...(exec?.state ? { executionState: exec.state } : {}),
+            ...(launch?.state ? { launchState: launch.state } : {}),
+            ...(exec?.agentName ? { agentName: exec.agentName } : {}),
+            ...(launch?.targetHarness ? { targetHarness: launch.targetHarness } : {}),
+            ...(launch?.activity?.hostName ? { hostName: launch.activity.hostName } : {}),
+            ...(exec?.runId ? { runId: exec.runId } : launch?.runId ? { runId: launch.runId } : {}),
+            ...(exec?.instanceId ? { instanceId: exec.instanceId } : launch?.instanceId ? { instanceId: launch.instanceId } : {}),
+            ...(launch?.activity?.phase ? { phase: launch.activity.phase } : {}),
+            ...(rejection?.message
+              ? { errorMessage: rejection.message }
+              : launch?.errorMessage
+                ? { errorMessage: launch.errorMessage }
+                : {}),
+            finalReplyMessageId: rawFinalReply?.messageId ?? null,
+            voiceAction: parseVoiceFinalReplyAction(rawFinalReply?.voiceAction),
+          };
         },
         onChannelReady: (ch) => {
           if (slot.isCurrentSession(session)) {
@@ -994,6 +1021,11 @@ export function CodexVoiceProvider({
         onActiveVoiceBlockChange: (messageId) => {
           if (slot.isCurrentSession(session)) {
             setActiveVoiceBlockId(messageId);
+          }
+        },
+        onHandoffsChange: (nextHandoffs) => {
+          if (slot.isCurrentSession(session)) {
+            setHandoffs([...nextHandoffs]);
           }
         },
         onChannelDocumentUpdate: (message) => {
@@ -1012,8 +1044,11 @@ export function CodexVoiceProvider({
         },
         onAgentReply: (reply) => {
           if (!slot.isCurrentSession(session)) return;
-          const shouldEndCall = parseVoiceDirectives(reply.rawBody).some((d) => d.kind === "end_call");
-          const spoken = stripVoiceDirectives(reply.spokenText);
+          // Hangup is driven strictly by a matching structured
+          // `execution.finalReply.voiceAction` (`callId` + `handoffId`), never
+          // by regex-matching `[[end_call]]` in Channel prose.
+          const shouldEndCall = Boolean(reply.shouldEndCall);
+          const spoken = reply.spokenText;
           if (!spoken) {
             if (shouldEndCall) autoHangup?.arm({ expectSpeech: false });
             return;
@@ -1283,6 +1318,12 @@ export function CodexVoiceProvider({
     setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }, []);
 
+  const retryHandoff = useCallback(async (handoffId: string) => {
+    const bridge = voiceChannelBridgeRef.current;
+    if (!bridge) return;
+    await bridge.retryHandoff(handoffId);
+  }, []);
+
   const surfaceLabel =
     uiState === "idle"
       ? null
@@ -1305,6 +1346,7 @@ export function CodexVoiceProvider({
       lastAction,
       surfaceLabel,
       transcripts,
+      handoffs,
       activeWatches,
       voiceChannel,
       pendingSend,
@@ -1313,6 +1355,7 @@ export function CodexVoiceProvider({
       startVoice,
       stopVoice,
       toggleMute,
+      retryHandoff,
       clearWatches,
       saveVoiceDiagnostics,
       openVoiceChannel,
@@ -1330,10 +1373,12 @@ export function CodexVoiceProvider({
       saveVoiceDiagnostics,
       confirmPendingSend,
       detail,
+      handoffs,
       lastAction,
       openVoiceChannel,
       pendingSend,
       refreshAvailability,
+      retryHandoff,
       sendingPending,
       spaceId,
       startVoice,

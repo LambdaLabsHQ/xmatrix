@@ -1,4 +1,4 @@
-import { lowercaseHex } from "./hex.js";
+import { deterministicUuid } from "./hex.js";
 import { sanitizePageTitle } from "./page-markdown.js";
 
 /**
@@ -142,23 +142,14 @@ export function extractNotionIdFromUrl(url: string): string | null {
   return match?.[0] ? normalizeNotionId(match[0]) : null;
 }
 
-async function deterministicUuidV5(seed: string): Promise<string> {
-  const bytes = new TextEncoder().encode(seed);
-  const raw = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).slice(0, 16);
-  raw[6] = (raw[6]! & 0x0f) | 0x50;
-  raw[8] = (raw[8]! & 0x3f) | 0x80;
-  const h = lowercaseHex(raw);
-  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
-}
-
 /** Deterministic RFC 4122 UUIDv5-shaped page ID for `(spaceId, sourceKey)`. Matches `PAGE_ID`. */
 export function notionMigratedPageId(spaceId: string, sourceKey: string): Promise<string> {
-  return deterministicUuidV5(`xmatrix-notion-migration:${spaceId}:${sourceKey}`);
+  return deterministicUuid(`xmatrix-notion-migration:${spaceId}:${sourceKey}`);
 }
 
 /** Deterministic RFC 4122 UUIDv5 Space ID for idempotent new-Space Notion migrations. */
 export function notionMigrationSpaceId(ownerUserId: string, importKey: string): Promise<string> {
-  return deterministicUuidV5(`xmatrix-notion-space:${ownerUserId}:${importKey}`);
+  return deterministicUuid(`xmatrix-notion-space:${ownerUserId}:${importKey}`);
 }
 
 /** Strips Notion's trailing 32-hex export suffix from a filename or directory segment. */

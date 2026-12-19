@@ -125,6 +125,8 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     uiState,
     detail: voice.detail,
     lastAction: voice.lastAction,
+    hasInlineHandoffStatus: containerKind === "channel" && containerId === voice.voiceChannel?.id &&
+      voice.activeVoiceBlockId !== null && voice.handoffs.some(item => item.voiceBlockId === voice.activeVoiceBlockId),
     activeWatchCount: voice.activeWatches.length,
     hasPendingSend: voice.pendingSend !== null,
   });
