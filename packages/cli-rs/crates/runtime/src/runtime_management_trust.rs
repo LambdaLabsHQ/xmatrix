@@ -2547,10 +2547,18 @@ fn daemon_restart_waits_for_lock() -> bool {
 }
 
 fn acquire_daemon_lock(wait: bool) -> error::Result<DaemonLock> {
+    let mut file = lock_daemon_file(wait)?;
+    file.set_len(0)?;
+    writeln!(file, "pid={}", std::process::id())?;
+    Ok(DaemonLock { _file: file })
+}
+
+// Session import can exclude daemon startup without claiming to be the daemon.
+fn lock_daemon_file(wait: bool) -> error::Result<std::fs::File> {
     let dir = config::config_dir();
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("daemon.lock");
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -2564,11 +2572,7 @@ fn acquire_daemon_lock(wait: bool) -> error::Result<DaemonLock> {
     };
 
     match lock_result {
-        Ok(()) => {
-            file.set_len(0)?;
-            writeln!(file, "pid={}", std::process::id())?;
-            Ok(DaemonLock { _file: file })
-        }
+        Ok(()) => Ok(file),
         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Err(CliError::Launch(format!(
             "xMatrix daemon is already running for {}; stop it before starting another daemon",
             dir.display()

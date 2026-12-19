@@ -17,7 +17,7 @@ use xmatrix_cli_core::protocol::AuthUser;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionImport {
     /// Foreground Desktop setup only. A background session refresh never
-    /// names a Machine or changes the running profile's owner.
+    /// names a Machine or changes the running daemon's owner.
     #[serde(default)]
     pub setup_machine: bool,
     /// Set only after the user explicitly confirms replacing a different
@@ -161,6 +161,38 @@ async fn connect_imported_session(
     }
 }
 
+// Hold the singleton lock through the write if no live owner answered.
+// A busy lock and no answer (e.g. an older daemon or a timeout) cannot
+// distinguish an idle owner from one with live grants.
+async fn save_desktop_import(import: SessionImport) -> error::Result<CliSession> {
+    let _offline_guard = if import.setup_machine && import.force_replace_owner {
+        None
+    } else if let Some(owner) = daemon_auth::local_daemon_session_owner().await? {
+        if owner.user_id != import.user.id && (owner.active_runs > 0 || !import.setup_machine) {
+            return Err(CliError::DaemonOwnerBusy {
+                active_runs: owner.active_runs,
+            });
+        }
+        None
+    } else {
+        Some(crate::lock_daemon_file(false).map_err(|err| match err {
+            CliError::Launch(_) => CliError::Auth(
+                "Could not confirm which account is running the background service. Your sign-in was left unchanged. Try again when the service is ready.".into(),
+            ),
+            other => other,
+        })?)
+    };
+    save_session(
+        import.token,
+        import.refresh_token,
+        import.user,
+        import.hub_url,
+        import.relay_url,
+        import.expires_at,
+    )
+    .await
+}
+
 pub(crate) async fn cmd_session(hub_url: &str, command: SessionCommand) -> error::Result<()> {
     match command {
         SessionCommand::Import { stdin, json } => {
@@ -174,53 +206,34 @@ pub(crate) async fn cmd_session(hub_url: &str, command: SessionCommand) -> error
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut payload)?;
             let import = parse_session_import(&payload)?;
             ensure_hub_matches(&import.hub_url, hub_url)?;
-            // Never overwrite a different owner's on-disk CLI session while the
-            // running daemon still holds active Agent grants, unless the caller
-            // explicitly confirmed replacing that owner.
-            if !import.force_replace_owner
-                && let Some(owner) = daemon_auth::local_daemon_session_owner()
-                    .await
-                    .ok()
-                    .flatten()
-                && owner.user_id != import.user.id
-                && (owner.active_runs > 0 || !import.setup_machine)
-            {
-                let outcome = SessionConnectOutcome {
-                    daemon: "owner-busy",
-                    active_runs: Some(owner.active_runs),
-                };
-                if json {
-                    println!(
-                        "{}",
-                        json!({
-                            "hubUrl": normalized_hub_origin(&import.hub_url),
-                            "userId": import.user.id,
-                            "updatedAt": "",
-                            "expiresAt": "",
-                            "daemon": outcome.daemon,
-                            "activeRuns": owner.active_runs,
-                        })
-                    );
-                } else {
-                    println!(
-                        "Kept existing xMatrix session: another account owns the running daemon with {} active task(s).",
-                        owner.active_runs
-                    );
+            let setup_machine = import.setup_machine;
+            let force = setup_machine && import.force_replace_owner;
+            let user_id = import.user.id.clone();
+            let saved = match save_desktop_import(import).await {
+                Ok(saved) => saved,
+                Err(CliError::DaemonOwnerBusy { active_runs }) => {
+                    if json {
+                        println!(
+                            "{}",
+                            json!({
+                                "hubUrl": normalized_hub_origin(hub_url),
+                                "userId": user_id,
+                                "updatedAt": "",
+                                "expiresAt": "",
+                                "daemon": "owner-busy",
+                                "activeRuns": active_runs,
+                            })
+                        );
+                    } else {
+                        println!(
+                            "Kept existing xMatrix session: another account owns the running daemon with {active_runs} active task(s)."
+                        );
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            let saved = save_session(
-                import.token,
-                import.refresh_token,
-                import.user,
-                import.hub_url,
-                import.relay_url,
-                import.expires_at,
-            )
-            .await?;
-            let outcome =
-                connect_imported_session(&saved, import.setup_machine, import.force_replace_owner)
-                    .await?;
+                Err(err) => return Err(err),
+            };
+            let outcome = connect_imported_session(&saved, setup_machine, force).await?;
             if json {
                 let mut report = json!({
                     "hubUrl": saved.hub_url,
@@ -430,6 +443,37 @@ mod tests {
     }
 
     #[test]
+    fn unreachable_daemon_cannot_be_mistaken_for_an_idle_owner() {
+        with_desktop_config(None, async {
+            let mut first = parse_session_import(&payload()).unwrap();
+            first.setup_machine = true;
+            let saved = save_desktop_import(first).await.unwrap();
+            let daemon = crate::acquire_daemon_lock(false).unwrap();
+            let next = || {
+                let mut import = parse_session_import(&payload()).unwrap();
+                import.setup_machine = true;
+                import.user.id = "new-owner".into();
+                import
+            };
+            assert!(matches!(
+                save_desktop_import(next()).await,
+                Err(CliError::Auth(_))
+            ));
+            let mut background = next();
+            background.setup_machine = false;
+            background.force_replace_owner = true;
+            assert!(save_desktop_import(background).await.is_err());
+            let retained = load_session_for_hub(&saved.hub_url).await.unwrap();
+            assert_eq!(retained.user.id, saved.user.id);
+            drop(daemon);
+            assert_eq!(
+                save_desktop_import(next()).await.unwrap().user.id,
+                "new-owner"
+            );
+        });
+    }
+
+    #[test]
     fn desktop_setup_names_the_new_owners_machine_before_daemon_enrollment() {
         use xmatrix_test_support::http;
         with_desktop_config(None, async {
@@ -592,6 +636,13 @@ mod tests {
                 .unwrap();
             assert_eq!(owner.user_id, "old-owner");
             assert_eq!(owner.active_runs, 1);
+            let mut import = parse_session_import(&payload()).unwrap();
+            import.hub_url = hub.clone();
+            import.setup_machine = true;
+            assert!(matches!(
+                save_desktop_import(import).await,
+                Err(CliError::DaemonOwnerBusy { active_runs: 1 })
+            ));
             assert_eq!(
                 connect_imported_session(&saved, true, false).await.unwrap(),
                 SessionConnectOutcome {
