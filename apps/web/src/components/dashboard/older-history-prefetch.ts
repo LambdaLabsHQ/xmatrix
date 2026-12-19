@@ -1,3 +1,4 @@
+import { canPrefetchInBackground } from "./mobile-dock-policy";
 import { compareMessagePosition, type ChannelMessage, type ChannelOpenBundle } from "@xmatrix/protocol";
 import { untilCallerAborts } from "../../lib/query/caller-abort";
 import {
@@ -325,7 +326,7 @@ export function createOlderHistoryPrefetcher(
   }): Promise<void> => {
     const { channelId, startCursor, contentRevision, fetcher, signal } = input;
     const epochAtStart = channelEpoch.get(channelId) ?? 0;
-    while (!signal.aborted) {
+    while (!signal.aborted && canPrefetchInBackground()) {
       if ((channelEpoch.get(channelId) ?? 0) !== epochAtStart) return;
       const nextCursor = planNextOlderPrefetchCursor(
         startCursor,

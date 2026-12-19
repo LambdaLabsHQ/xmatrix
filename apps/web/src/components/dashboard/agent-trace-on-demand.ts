@@ -1,3 +1,4 @@
+import { whilePageActive } from "@/lib/connectivity/connectivity";
 import { agentTraceOrderCursor, parseAgentTraceOrder, parseAgentTraceOrderCursor, rfc3339TimestampEpochNanoseconds } from "@xmatrix/protocol";
 import type { ObservabilityEvent } from "@xmatrix/protocol";
 
@@ -7,7 +8,6 @@ export const AGENT_TRACE_ON_DEMAND_CONCURRENCY = 4;
 export const AGENT_TRACE_ON_DEMAND_TIMEOUT_MS = 10_000;
 export const AGENT_TRACE_LIVE_SYNC_INTERVAL_MS = 1_000;
 const AGENT_TRACE_LIVE_SYNC_MAX_BACKOFF_MS = 30_000;
-const AGENT_TRACE_LIVE_SYNC_HIDDEN_MS = 15_000;
 export const AGENT_TRACE_REPLICA_MAX_EVENTS = 5_000;
 export const AGENT_TRACE_DELTA_MAX_PAGES = 10;
 export const AGENT_TRACE_LIVE_WAIT_MS = 25_000;
@@ -73,14 +73,12 @@ export function liveSyncDelayMs(input: {
   refreshIntervalMs: number;
   failures: Map<string, number>;
   instanceId: string;
-  hidden: boolean;
 }): number {
   const failures = input.failed ? (input.failures.get(input.instanceId) ?? 0) + 1 : 0;
   input.failures.set(input.instanceId, failures);
-  const delay = failures > 0
+  return failures > 0
     ? Math.min(AGENT_TRACE_LIVE_SYNC_MAX_BACKOFF_MS, input.refreshIntervalMs * 2 ** failures)
     : input.held ? 0 : input.refreshIntervalMs;
-  return input.hidden ? Math.max(delay, AGENT_TRACE_LIVE_SYNC_HIDDEN_MS) : delay;
 }
 
 function assertBoundedInt(value: number, min: number, max: number, label: string): void {
@@ -389,8 +387,8 @@ export function startAgentTraceHistorySync(
     },
   };
 
-  const followInstance = async (instanceId: string): Promise<void> => {
-    let delayMs = input.waitMs ? 0 : refreshIntervalMs;
+  const followInstance = async (instanceId: string, signal: AbortSignal, delay: number): Promise<void> => {
+    let delayMs = delay;
     while (!signal.aborted) {
       await sleepAbortable(delayMs, signal);
       if (signal.aborted) return;
@@ -407,7 +405,6 @@ export function startAgentTraceHistorySync(
       const held = waitMs > 0 && (received || Date.now() - startedAt >= waitMs / 2);
       delayMs = liveSyncDelayMs({
         held, failed, refreshIntervalMs, failures, instanceId,
-        hidden: typeof document !== "undefined" && document.hidden,
       });
     }
   };
@@ -423,7 +420,14 @@ export function startAgentTraceHistorySync(
   }, signal);
   const firstDone = first.done.then(() => {
     if (signal.aborted) return;
-    for (const instanceId of plan.instanceIds) void followInstance(instanceId);
+    let delay = input.waitMs ? 0 : refreshIntervalMs;
+    const stop = whilePageActive(() => {
+      const foreground = new AbortController();
+      for (const id of plan.instanceIds) void followInstance(id, foreground.signal, delay);
+      delay = 0;
+      return () => foreground.abort();
+    });
+    signal.addEventListener("abort", stop, { once: true });
   });
 
   const loadOlder = (instanceId: string, before: string): Promise<AgentTraceOlderPageResult> => {

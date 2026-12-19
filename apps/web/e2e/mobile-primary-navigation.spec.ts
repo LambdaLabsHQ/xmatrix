@@ -759,7 +759,9 @@ test("Flow details list Space and GitHub sources together without a separate sub
   await expect(details.getByText("team/project", { exact: true })).toBeVisible();
   await expect(details.getByRole("heading", { name: "Subscriptions" })).toHaveCount(1);
   await expect(details.getByText("space:flows", { exact: true })).toBeVisible();
-  await expect(details.getByText("Open Flow updates", { exact: true })).toBeVisible();
+  await expect(details.getByText("Updates", { exact: true })).toBeVisible();
+  await expect(details.getByRole("button", { name: "Unsubscribe space:flows", exact: true })).toBeVisible();
+  await expect(details.getByText("Issues", { exact: true })).toBeVisible();
   await expect(details.getByRole("button", { name: /^Subscribe/ })).toHaveCount(0);
 });
 
