@@ -47,7 +47,9 @@ test("rankStandbyCollaborators orders eligible online agents and skips unavailab
     autoAssign: false,
   });
 
-  const ranked = rankStandbyCollaborators([slow, signedOut, noAuto, fast]);
+  const offered = [slow, signedOut, noAuto, fast];
+  const ranked = rankStandbyCollaborators(offered);
+  assert.deepEqual(rankStandbyCollaborators(offered, Date.now(), "first").map(item => item.candidate), [fast]);
   assert.deepEqual(
     ranked.map((item) => item.candidate.key.harness),
     ["antigravity", "claude"],
@@ -208,14 +210,15 @@ test("machine daemon hibernation attachment round-trips standbySlots cleanly", (
   assert.equal(restored.session.standbySlots?.[0]?.phase, "ready");
 });
 
-test("registerStandbyCollaboratorRoutes matches /api/spaces/:spaceId/standby-collaborator (not 404)", async () => {
+test("draft and background standby both require authentication", async () => {
   const app = new Hono();
   registerStandbyCollaboratorRoutes(app);
-  const res = await app.request("/api/spaces/space-abc/standby-collaborator", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
-  assert.notEqual(res.status, 404, "route must match dynamic :spaceId without URL-encoding the colon");
-  assert.equal(res.status, 401);
+  for (const suffix of ["", "/prepare"]) {
+    const res = await app.request(`/api/spaces/space-abc/standby-collaborator${suffix}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(res.status, 401);
+  }
 });
