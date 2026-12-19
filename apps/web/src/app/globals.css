@@ -3056,7 +3056,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
    reads as the list's action rather than one of its items; Ctrl/⌘+N sits at
    the row's end, where the rows' times end, on the label's baseline. */
 @media (min-width: 768px) {
-  html[data-app-theme] .xmatrix-app.xmatrix-app .app-list-create.app-list-create {
+  html[data-app-theme] .xmatrix-app.xmatrix-app .app-list-create.app-list-row {
     width: 100%;
     column-gap: 12px;
     padding-left: 20px !important;
@@ -3064,11 +3064,11 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     color: color-mix(in oklch, var(--app-panel-ink-muted) 70%, transparent) !important;
   }
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app .app-list-create.app-list-create:not(:hover, .app-list-create-active) {
+  html[data-app-theme] .xmatrix-app.xmatrix-app .app-list-create.app-list-row:not(:hover, .app-list-create-active) {
     background: oklch(0.961 0.006 84) !important;
   }
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app .app-list-create.app-list-create span.app-list-row-title {
+  html[data-app-theme] .xmatrix-app.xmatrix-app .app-list-create.app-list-row span.app-list-row-title {
     font-weight: 500 !important;
   }
 
