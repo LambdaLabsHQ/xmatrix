@@ -67,11 +67,11 @@ function AgentsInMessage({ spaceId, token, userId, onStartFlow }: {
     .map((registration) => `@${registration.displayName}`))];
   if (handles.length === 0 && signedOut.length === 0) return null;
   // One line plus a direct jump into a fresh Flow where the agent is already standing by.
+  // Ready agents and primary actions lead; any signed-out agents follow as a compact secondary list.
   return (
     <div className="app-paper-card max-w-[34rem] text-[15px] leading-6" data-onboarding-stage="agents-in">
-      <SignedOutAgents registrations={signedOut} token={token} userId={userId} copy={copy} />
       {handles.length > 0 && <>
-      <p className={signedOut.length > 0 ? "mt-3" : undefined}>{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
+      <p>{copy.agentsIn(copy.listNames(handles), handles.length === 1)}</p>
       {onStartFlow && (
         <div className="mt-3">
           <button
@@ -87,6 +87,7 @@ function AgentsInMessage({ spaceId, token, userId, onStartFlow }: {
       )}
       {spaceId && token && <BringWorkIn spaceId={spaceId} token={token} copy={copy} />}
       </>}
+      <SignedOutAgents registrations={signedOut} token={token} userId={userId} copy={copy} compact={handles.length > 0} />
     </div>
   );
 }

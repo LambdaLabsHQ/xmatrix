@@ -421,11 +421,13 @@ async function checkHarnessAgain(
  * only on its machine, its own words and a check after setting it up. With
  * `agent`, the owner may instead turn that Agent off (agent-turn-off.tsx),
  * and one already off says so and nothing else. */
-export function HarnessSignedOutBody({ registration, token, userId, copy, program, machine, onSignedIn, agent }: {
+export function HarnessSignedOutBody({ registration, token, userId, copy, program, machine, onSignedIn, agent, compact = false }: {
   registration: HarnessSignInTarget; token: string; userId: string; copy: OnboardingCopy;
   program: string; machine: string; onSignedIn?: () => void;
   /** The viewer's own Agent for this program in this Space, where its switch is not already beside this. */
   agent?: AgentRegistrationSummary;
+  /** Compact inline controls without repeating the full prose sentence (used inside lists). */
+  compact?: boolean;
 }) {
   const queryClient = useQueryClient();
   const turn = useAgentTurnOff(agent, token, userId);
@@ -442,21 +444,21 @@ export function HarnessSignedOutBody({ registration, token, userId, copy, progra
   });
   if (agent && turn.off) return <AgentTurnedOff agent={agent} copy={copy} program={program} machine={machine} />;
   const mayTurnOff = turn.offered && !takesWork;
-  const turnOff = mayTurnOff ? <AgentTurnOffButton turn={turn} copy={copy} program={program} machine={machine} /> : null;
+  const turnOff = mayTurnOff ? <AgentTurnOffButton turn={turn} copy={copy} program={program} machine={machine} compact={compact} /> : null;
   const turnOffFailed = turn.error && <p role="status" className="mt-2 text-[13px] text-destructive">{turn.error}</p>;
   if (!view.setUpThere) {
     return <>
-      <p>{copy.signedOut(program, machine)}</p>
-      <div className="mt-2"><HarnessSignInSection registration={registration} token={token} userId={userId} bare
+      {!compact && <p>{copy.signedOut(program, machine)}</p>}
+      <div className={compact ? undefined : "mt-2"}><HarnessSignInSection registration={registration} token={token} userId={userId} bare
         signInLabel={copy.signIn} onSignedIn={signedIn} otherChoice={turnOff} /></div>
       {turnOffFailed}
     </>;
   }
   const command = agentPresetById(registration.key.harness)?.runtime ?? registration.key.harness;
   return <>
-    <p>{copy.cannotTakeWork(program, machine)}</p>
-    {view.detail && <p className="mt-1 text-muted-foreground">{copy.itSays} <q>{view.detail}</q></p>}
-    <p className="mt-1">{copy.setUpThere(command)}</p>
+    {!compact && <p>{copy.cannotTakeWork(program, machine)}</p>}
+    {view.detail && <p className={compact ? "text-[12px] text-muted-foreground" : "mt-1 text-muted-foreground"}>{copy.itSays} <q>{view.detail}</q></p>}
+    <p className={compact ? "mt-1 text-[12px] text-muted-foreground" : "mt-1"}>{copy.setUpThere(command)}</p>
     <div className="mt-2 flex flex-wrap items-center gap-2">
       <Button size="sm" variant="outline" disabled={check.isPending || !view.daemon} onClick={() => check.mutate()}>
         {check.isPending ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : null}{copy.checkAgain}

@@ -11,8 +11,11 @@ const {
   compactFullAccessTokens,
   deriveInlineCandidateAccess,
   effectiveInlineMode,
+  isCandidateSelected,
+  isCandidateSignedOut,
   isResolvedEnvironmentState,
   lookupConfirmedAccess,
+  orderFoundCandidates,
 } = require("./found-agents-access.ts");
 
 test("deriveInlineCandidateAccess falls back to real preset grant and modes before Hub answers", () => {
@@ -110,4 +113,29 @@ test("multi-machine candidates with the same harness keep distinct confirmed acc
   assert.equal(lookupConfirmedAccess(confirmed, { machineId: "linux", harness: "codex" }), "full");
   // Backward compatibility with legacy harness-keyed maps
   assert.equal(lookupConfirmedAccess(new Map([["codex", "ask"]]), { machineId: "other", harness: "codex" }), "ask");
+});
+
+test("orderFoundCandidates places ready candidates ahead of signed-out ones and defaults signed-out unchecked", () => {
+  const candidates = [
+    { id: "claude", loginState: "signed_out", preset: { displayName: "Claude Code" }, machineName: "Mac" },
+    { id: "codex", loginState: "signed_in", preset: { displayName: "Codex" }, machineName: "Mac" },
+    { id: "cursor", loginState: "signed_out", preset: { displayName: "Cursor" }, machineName: "Mac" },
+    { id: "deepseek", loginState: undefined, preset: { displayName: "DeepSeek Harness" }, machineName: "Mac" },
+  ];
+
+  const ordered = orderFoundCandidates(candidates);
+  assert.deepEqual(ordered.map((c) => c.id), ["codex", "deepseek", "claude", "cursor"]);
+  assert.equal(isCandidateSignedOut(ordered[0]), false);
+  assert.equal(isCandidateSignedOut(ordered[1]), false);
+  assert.equal(isCandidateSignedOut(ordered[2]), true);
+
+  const emptyOverrides = new Map();
+  assert.equal(isCandidateSelected(ordered[0], emptyOverrides), true);
+  assert.equal(isCandidateSelected(ordered[1], emptyOverrides), true);
+  assert.equal(isCandidateSelected(ordered[2], emptyOverrides), false);
+  assert.equal(isCandidateSelected(ordered[3], emptyOverrides), false);
+
+  const overrides = new Map([["claude", true], ["codex", false]]);
+  assert.equal(isCandidateSelected(ordered[0], overrides), false);
+  assert.equal(isCandidateSelected(ordered[2], overrides), true);
 });

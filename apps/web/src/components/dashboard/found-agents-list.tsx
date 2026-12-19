@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
 import { ErrorSlip } from "@/components/ui/error-notice";
+import { statusChipClass } from "@/components/ui/status-tone";
 import type { OnboardingCopy } from "@/lib/onboarding-copy";
 import { cn } from "@/lib/utils";
 import { AgentAccessLines, resolveInlineAccessMap, useCandidateAccessStates } from "./agent-access";
@@ -13,8 +14,12 @@ import { Face } from "./face";
 import {
   compactFullAccessTokens,
   effectiveInlineMode,
+  isCandidateSelected,
+  isCandidateSignedOut,
+  orderFoundCandidates,
   type InlineCandidateAccess,
 } from "./found-agents-access";
+import { HarnessSignedOutBody } from "./harness-sign-in";
 import { CandidateUpdateButton } from "./harness-update-button";
 import type { useInstalledHarnesses } from "./use-installed-harnesses";
 
@@ -151,56 +156,70 @@ export function FoundAgentsList({
   fleet: ReturnType<typeof useInstalledHarnesses>;
   copy: OnboardingCopy;
 }) {
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectionOverrides, setSelectionOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [chosenModes, setChosenModes] = useState<ReadonlyMap<string, AgentAccessMode>>(() => new Map());
   const [search, setSearch] = useState("");
   const [resolving, setResolving] = useState(false);
 
-  const accessById = useCandidateAccessStates(fleet.token, fleet.candidates);
+  const orderedCandidates = useMemo(
+    () => orderFoundCandidates(fleet.candidates),
+    [fleet.candidates],
+  );
+  const accessById = useCandidateAccessStates(fleet.token, orderedCandidates);
   const query = search.trim().toLowerCase();
   const searchPreset = agentPresetForLauncher(query);
 
   const visibleCandidates = useMemo(() => {
-    if (!query) return fleet.candidates;
-    return fleet.candidates.filter(({ preset, machineName }) =>
+    if (!query) return orderedCandidates;
+    return orderedCandidates.filter(({ preset, machineName }) =>
       searchPreset?.id === preset.id
       || [preset.displayName, preset.runtime, preset.id, machineName].some((value) =>
         value.toLowerCase().includes(query)),
     );
-  }, [fleet.candidates, query, searchPreset]);
+  }, [orderedCandidates, query, searchPreset]);
 
   const selectedCandidates = useMemo(
-    () => fleet.candidates.filter((candidate) => !excluded.has(candidate.id)),
-    [fleet.candidates, excluded],
+    () => orderedCandidates.filter((candidate) => isCandidateSelected(candidate, selectionOverrides)),
+    [orderedCandidates, selectionOverrides],
   );
 
   const uniqueMachines = useMemo(
-    () => new Set(fleet.candidates.map((candidate) => candidate.machineName)).size,
-    [fleet.candidates],
+    () => new Set(orderedCandidates.map((candidate) => candidate.machineName)).size,
+    [orderedCandidates],
   );
 
   const askCapableUnconfirmed = useMemo(
-    () => fleet.candidates.filter((candidate) => {
+    () => orderedCandidates.filter((candidate) => {
       const access = accessById.get(candidate.id);
       return Boolean(access && !access.confirmedMode && access.modes.includes("ask"));
     }),
-    [fleet.candidates, accessById],
+    [orderedCandidates, accessById],
   );
 
   const busy = Boolean(fleet.pending) || fleet.enablingAll || resolving;
-  const allSelected = selectedCandidates.length === fleet.candidates.length;
+  const allSelected = selectedCandidates.length === orderedCandidates.length;
 
-  function toggleCandidate(id: string) {
-    setExcluded((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+  function toggleCandidate(candidate: (typeof orderedCandidates)[number]) {
+    setSelectionOverrides((current) => {
+      const next = new Map(current);
+      const wasSelected = isCandidateSelected(candidate, current);
+      next.set(candidate.id, !wasSelected);
+      return next;
+    });
+  }
+
+  function handleSignedIn(candidateId: string) {
+    setSelectionOverrides((current) => {
+      const next = new Map(current);
+      next.set(candidateId, true);
       return next;
     });
   }
 
   function setAllSelected(selectAll: boolean) {
-    setExcluded(selectAll ? new Set() : new Set(fleet.candidates.map((candidate) => candidate.id)));
+    setSelectionOverrides(
+      new Map(orderedCandidates.map((candidate) => [candidate.id, selectAll] as const)),
+    );
   }
 
   function setModeFor(id: string, mode: AgentAccessMode) {
@@ -297,7 +316,8 @@ export function FoundAgentsList({
 
       <ul className="m-0 mt-2 list-none p-0" data-testid="found-agents-list">
         {visibleCandidates.map((candidate) => {
-          const checked = !excluded.has(candidate.id);
+          const checked = isCandidateSelected(candidate, selectionOverrides);
+          const signedOut = isCandidateSignedOut(candidate);
           const access = accessById.get(candidate.id)!;
           const mode = effectiveInlineMode(access, chosenModes.get(candidate.id));
           const showMachine = uniqueMachines > 1 || candidate.daemon.status !== "online";
@@ -306,13 +326,14 @@ export function FoundAgentsList({
               key={candidate.id}
               data-testid="found-agent-row"
               data-harness={candidate.preset.id}
+              data-signed-out={signedOut ? "true" : undefined}
               className={cn(
                 "border-b border-border py-2.5 last:border-0",
-                !checked && "opacity-55",
+                !checked && !signedOut && "opacity-55",
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5">
+                <label className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1.5", !checked && signedOut && "opacity-75")}>
                   <input
                     type="checkbox"
                     checked={checked}
@@ -320,7 +341,7 @@ export function FoundAgentsList({
                     aria-label={uniqueMachines > 1
                       ? `${candidate.preset.displayName} (${candidate.machineName})`
                       : candidate.preset.displayName}
-                    onChange={() => toggleCandidate(candidate.id)}
+                    onChange={() => toggleCandidate(candidate)}
                     className="size-4 shrink-0 cursor-pointer accent-foreground"
                   />
                   <Face
@@ -329,8 +350,15 @@ export function FoundAgentsList({
                     className="shrink-0"
                   />
                   <span className="min-w-0">
-                    <span className="block text-[14px] font-semibold leading-5 text-foreground">
-                      {candidate.preset.displayName}
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[14px] font-semibold leading-5 text-foreground">
+                        {candidate.preset.displayName}
+                      </span>
+                      {signedOut && (
+                        <span className={statusChipClass("attention", "px-1.5 py-0 text-[11px] leading-4")}>
+                          {copy.notSignedInBadge}
+                        </span>
+                      )}
                     </span>
                     {showMachine && (
                       <span className="block truncate text-[12px] leading-4 text-muted-foreground">
@@ -342,14 +370,16 @@ export function FoundAgentsList({
                   </span>
                 </label>
 
-                <InlineAccessModeControl
-                  name={candidate.preset.displayName}
-                  access={access}
-                  mode={mode}
-                  disabled={busy || !checked}
-                  copy={copy}
-                  onChange={(next) => setModeFor(candidate.id, next)}
-                />
+                {(!signedOut || checked) && (
+                  <InlineAccessModeControl
+                    name={candidate.preset.displayName}
+                    access={access}
+                    mode={mode}
+                    disabled={busy || !checked}
+                    copy={copy}
+                    onChange={(next) => setModeFor(candidate.id, next)}
+                  />
+                )}
               </div>
 
               {checked && (
@@ -360,6 +390,21 @@ export function FoundAgentsList({
                   copy={copy}
                   className="mt-1 pl-6"
                 />
+              )}
+
+              {signedOut && fleet.token && (
+                <div className="mt-2 pl-6" data-testid="found-agent-sign-in">
+                  <HarnessSignedOutBody
+                    registration={{ key: candidate.key, machineName: candidate.machineName }}
+                    token={fleet.token}
+                    userId={candidate.key.ownerUserId}
+                    copy={copy}
+                    program={candidate.preset.displayName}
+                    machine={candidate.machineName}
+                    compact
+                    onSignedIn={() => handleSignedIn(candidate.id)}
+                  />
+                </div>
               )}
 
               {candidate.tooOld && (
