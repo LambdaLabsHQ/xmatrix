@@ -1,4 +1,4 @@
-import { subscribeResume, type ResumeSignal } from "./connectivity";
+import { whilePageActive, subscribeResume, type ResumeSignal } from "./connectivity";
 
 /**
  * The one way the web client keeps a WebSocket up (docs/architecture/client-resilience.md).
@@ -228,7 +228,7 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
   private live(socket: S): Promise<{ next: Ending | Promise<Ending> }> {
     return new Promise((settle) => {
       const heartbeat = this.options.heartbeat;
-      let pingTimer: ReturnType<typeof setInterval> | undefined;
+      let stopHeartbeat: (() => void) | undefined;
       let unsubscribePackets: (() => void) | undefined;
       let receivedSinceHeartbeat = false;
       const connectTimer = setTimeout(() => {
@@ -240,7 +240,7 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
         this.end = null;
         this.socket = null;
         clearTimeout(connectTimer);
-        clearInterval(pingTimer);
+        stopHeartbeat?.();
         this.clearPong();
         unsubscribePackets?.();
         this.options.onDown?.();
@@ -258,16 +258,18 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
         if (!live()) return;
         clearTimeout(connectTimer);
         if (heartbeat) {
-          pingTimer = setInterval(() => {
-            if (typeof document !== "undefined" && document.hidden) return;
-            // Any inbound traffic within the last heartbeat window already proves
-            // the connection is live; skip redundant radio ping/pong round-trips.
-            if (receivedSinceHeartbeat) {
-              receivedSinceHeartbeat = false;
-              return;
-            }
-            this.probe();
-          }, heartbeat.intervalMs);
+          stopHeartbeat = whilePageActive(() => {
+            const timer = setInterval(() => {
+              if (typeof document !== "undefined" && document.hidden) return;
+              // Recent inbound traffic already proves the connection is live.
+              if (receivedSinceHeartbeat) receivedSinceHeartbeat = false;
+              else this.probe();
+            }, heartbeat.intervalMs);
+            return () => {
+              clearInterval(timer);
+              this.clearPong();
+            };
+          });
         }
         this.options.onOpen?.(socket);
       });

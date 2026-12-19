@@ -8,7 +8,7 @@ import {
   hasVerifiedOpeningPageEdits,
   prefetchMissingPageEditSnapshots,
 } from "./channel-open-bundle-cache";
-import { isMobileThermalShell, isUnderThermalPressure } from "./mobile-dock-policy";
+import { isMobilePowerClient, isUnderThermalPressure } from "./mobile-dock-policy";
 import {
   PAGE_EDITS_STALE_MS,
   pageEditsQueryKey,
@@ -95,7 +95,7 @@ export function watchDepartedFlowEdits(
   token: () => string | undefined,
   options?: WatchDepartedFlowEditsOptions,
 ) {
-  if (isMobileThermalShell()) return;
+  if (isMobilePowerClient()) return;
   const prior = openingScope(book, userId, channelId);
   if (!prior) return;
   if (!hasVerifiedOpeningPageEdits(client, userId, channelId, prior.revision, prior.ids)) return;

@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
+import { mobilePlatform } from "@/lib/mobile-power";
 import { observeAnimationVisibility } from "./animation-visibility";
 
 const AnimationActivity = createContext(true);
@@ -83,7 +84,7 @@ function useDecorationClock(createClock: ClockFactory, enabled: boolean, visibil
     }
   }, [active]);
   return useCallback((element: HTMLElement | null) => {
-    if (!element || !enabled || typeof element.animate !== "function") return;
+    if (!element || !enabled || mobilePlatform() || typeof element.animate !== "function") return;
     const target = visibilityTarget?.(element) ?? { element };
     const decoration: Decoration = { ...target, createClock: () => createClock(element), active: activeRef.current, visible: false };
     decorationRef.current = decoration;
