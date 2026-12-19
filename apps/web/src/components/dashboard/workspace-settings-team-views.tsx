@@ -26,6 +26,7 @@ import {
 } from "./workspace-shell-helpers";
 
 import type { SpaceJoinRequest } from "@/components/dashboard/space-join-requests";
+import { AccountReset } from "./account-reset";
 import { AdmissionPolicyRow } from "@/components/dashboard/admission-policy-row";
 import { HumanProfileSummary } from "@/components/dashboard/human-profile-summary";
 import {
@@ -379,13 +380,8 @@ export function SettingsView({
               emailClassName="mt-1 truncate text-sm text-muted-foreground"
             />
           </ToolDetailSection>
-          <ToolDetailSection title="Delete account">
-            <ToolSettingRow
-              title="Delete your account"
-              description="Permanently removes your profile, sessions and private settings. Close the Spaces you own first."
-              control={<a href="/account/delete" className={actionClass({ variant: "danger" })}>Delete account…</a>}
-            />
-          </ToolDetailSection>
+          <AccountReset key={JSON.stringify([user.id, space?.id, model.currentSpace?.ownerId])} space={space}
+            userId={user.id} token={token} owner={model.currentSpace?.id === space?.id && model.currentSpace?.ownerId === user.id} />
         </div>
       ) },
     { key: "secrets", label: "Secrets", icon: Key,
