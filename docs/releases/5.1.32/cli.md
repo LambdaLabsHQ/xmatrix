@@ -1,0 +1,2 @@
+- Platform administrators can use `xmatrix billing grant issue` with `--user` or `--email` to email a one-time Pro code. Include a unique `--reference` and a short `--reason`. The recipient chooses the Space on the web.
+- Update scripts that used `billing grant give --space`. The CLI no longer assigns Pro to a Space directly. To replace a missing, unused code, wait at least one minute and repeat the original request with `--resend`. This invalidates the previous code.
