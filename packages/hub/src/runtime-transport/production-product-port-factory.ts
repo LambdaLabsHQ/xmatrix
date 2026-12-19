@@ -20,6 +20,7 @@ import type { Env } from "../types";
 import {
   PostgresAgentInstancePort,
   type AgentInstanceRuntimeSignalsPort,
+  type PostgresAgentInstancePortDependencies,
 } from "./postgres-agent-instance-port";
 import {
   AgentInstanceControlResultWaiterRegistry,
@@ -118,6 +119,7 @@ export function createProductionRelayRuntimeProductPortFactory(
     runtime?: AgentInstanceRuntime;
     /** The Agent Instance socket's message commands; PostgreSQL by default. */
     messages?: RuntimeMessages;
+    agentInbox?: PostgresAgentInstancePortDependencies["agentInbox"];
     /** How Agent sockets read Channel history; PostgreSQL by default. */
     readHistory?: ReadAgentChannelHistory;
     /** How Agent sockets catch up edited blocks at or below their waterline; PostgreSQL by default. */
@@ -290,6 +292,7 @@ export function createProductionRelayRuntimeProductPortFactory(
       ...(options.runtimeSelf ? { runtimeSelf: options.runtimeSelf } : {}),
       ...(options.runtime ? { runtime: options.runtime } : {}),
       ...(options.messages ? { messages: options.messages } : {}),
+      ...(options.agentInbox ? { agentInbox: options.agentInbox } : {}),
       instanceRecords,
     })),
     onRegistrationQuotaChange: async ({ ownerUserId, deliver }) => {

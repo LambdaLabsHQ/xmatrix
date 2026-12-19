@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_NORN_PROGRAMS, NORN_ASK_MESSAGE_PREFIX, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
+import { MAX_MESSAGE_NORN_PROGRAMS, NORN_ASK_MESSAGE_PREFIX, NORN_HARNESS_PREFIX, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
@@ -792,8 +792,10 @@ export class PostgresNornProgramRepository {
         WHERE r.channel_id=$1 AND r.settled_at IS NULL AND r.delivered_at IS NULL
           AND ${NORN_REQUEST_DELIVERABLE_WHILE_STOPPING_SQL}
         ORDER BY r.created_at,r.request_id LIMIT 200`, values: [input.channelId, NORN_HANDED_ON_REASON], maxRows: 200 });
-      const reports = await tx.query<QueryResultRow>({ name: "norn_channel_reports_v5", text: `SELECT p.program_id,p.state,
+      const reports = await tx.query<QueryResultRow>({ name: "norn_channel_reports_v6", text: `SELECT p.program_id,p.state,
           p.authority_user_id,p.page_id,p.page_name,p.ledger_json->'ended' AS ended_json,
+          CASE WHEN starts_with(p.program_id,$2) THEN p.source END AS harness_source,
+          p.ledger_json->'harnessAnswers' AS harness_answers,
           -- What the program asked of connected apps: an approval it never used is void once it has ended.
           (SELECT COALESCE(jsonb_agg(app.request_ref),'[]'::jsonb) FROM data.norn_requests app
             WHERE app.space_id=p.space_id AND app.program_id=p.program_id AND starts_with(app.holder,'app:')) AS app_refs_json,
@@ -809,7 +811,7 @@ export class PostgresNornProgramRepository {
           -- The Agent Instance that wrote the program: norn-end wakes it without registration launch (XMATRIX-HUB-FJ).
           CASE WHEN p.author_kind='agent' THEN p.author_id END AS author_instance_id
         FROM data.norn_programs p WHERE p.channel_id=$1 AND p.state<>'running' AND p.reported_at IS NULL
-        ORDER BY p.updated_at,p.program_id LIMIT 200`, values, maxRows: 200 });
+        ORDER BY p.updated_at,p.program_id LIMIT 200`, values: [input.channelId, NORN_HARNESS_PREFIX], maxRows: 200 });
       // The Instance a request started exists for that request alone. Once the request has ended, its Run is
       // stopped if still live, and the Instance is retired if it rests: an Instance at rest outlives its Run.
       const started = (instance: string) => `LEFT JOIN LATERAL (SELECT CASE WHEN run.status IN ('starting','running') THEN run.run_id END
@@ -890,6 +892,10 @@ export class PostgresNornProgramRepository {
           delegation: row.delegation_json as unknown,
           request: row.request_json as unknown })),
         reports: reports.map(row => ({ programId: String(row.program_id), state: String(row.state),
+          ...(typeof row.harness_source === "string" ? {
+            harnessSource: row.harness_source,
+            harnessAnswers: (row.harness_answers ?? undefined) as Record<string, string[]> | undefined,
+          } : {}),
           authorMention: typeof row.author_mention === "string" ? row.author_mention : null, onPage: row.page_id !== null,
           authorInstanceId: typeof row.author_instance_id === "string" ? row.author_instance_id : null,
           name: typeof row.page_name === "string" ? row.page_name : null,

@@ -79,6 +79,8 @@ switch run(@codex, "Review the design")->wait {
       return current?.state === "completed" ? current : null;
     }, "the program's owned completion state");
     assert.equal(ended.result, "no owner on failure");
+    assert.equal((await messages()).some(message => message.messageId.startsWith("norn-answer:")), false,
+      "an Agent's accepted answer edits the request card without an answer block");
     const stop = await daemon.inbox.waitFor(message => message.type === "machine_stop_agent" && message.runId === spawn.runId, "the holder's stop");
     assert.equal(stop.runId, spawn.runId);
     assert.equal((await messages()).some(message =>

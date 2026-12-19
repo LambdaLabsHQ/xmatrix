@@ -1,6 +1,6 @@
 import { nornBrokeHandoffGate, nornQuestionAskGate } from "@xmatrix/core-mbt";
 import {
-  APP_CONNECTOR_PROVIDER_MANIFESTS, inferSelectedValuesFromAnswer, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS,
+  APP_CONNECTOR_PROVIDER_MANIFESTS, inferSelectedValuesFromAnswer, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS, NORN_HARNESS_PREFIX,
   nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, parseNornCardPresentation,
   parseNornFormAnswers, parseNornRequestOptionShorthand, requestReferenceToken, serializeNornCardPresentation, utf8ByteLength,
   type NornRequestCardMetadata, type NornRequestCardPresentation, type NornRequestFormQuestion, type NornRequestHarnessBridge,
@@ -1216,15 +1216,6 @@ export const plainAnswer = (value: Value): string =>
 export const plainResult = (value: Value): string =>
   value.type === "variant" && value.name === "Answered" && value.args.length === 1 ? plainAnswer(value.args[0]!) : show(value);
 
-/**
- * What a holder's own ending of a request reads as, in the message xMatrix
- * posts under the holder's name. A delegate who refuses or fails gives the
- * request back to whoever delegated it, and says so.
- */
-export const nornAnswerBody = (outcome: "answered" | "refused" | "broke", words: string, returnedTo?: string): string =>
-  outcome === "answered" ? words : returnedTo ? `I gave this back to ${named(returnedTo)}: ${words}`
-    : `${outcome === "refused" ? "I will not do this" : "I could not do this"}: ${words}`;
-
 /** A program ended from outside, by whoever may stop it: nobody is to be told that it stopped by itself. */
 const ENDED_FROM_OUTSIDE = /^(?:Stopped in the conversation|Removed (?:from|with) its page)$/u;
 /** How a request ended without an answer, after its holder's name. */
@@ -1301,7 +1292,7 @@ export interface NornHoldUpdate {
 /** What a call does to one request of the program, in the step that runs its pass. */
 export type NornAct =
   /** Its holder ends it: an answer typed or given, a refusal, a failure. */
-  | { requestId: string; epoch: number; reply: Reply | { typed: string } }
+  | { requestId: string; epoch: number; reply: Reply | { typed: string }; formAnswers?: Record<string, string[]> }
   /** Its holder delegates it to one participant, who answers it for them (Norn spec §7). */
   | { requestId: string; epoch: number; delegateTo: string; reason?: string }
   /** Whoever delegated it takes it back. */
@@ -1419,6 +1410,7 @@ export function nornStep(act?: NornAct,
     // The host's receipt travels with the occurrence. Older ledgers have no receipt on their occurrences.
     const ledger = state.ledger as Omit<Ledger, "occurrences"> & {
       occurrences: (Ledger["occurrences"][number] & { outsideEventId?: string })[];
+      harnessAnswers?: Record<string, string[]>;
       pinnedLibraries?: Record<string, string>;
       pinnedStd?: string;
       pinnedBuiltinLibraries?: Record<string, string>;
@@ -1801,6 +1793,12 @@ export function nornStep(act?: NornAct,
           activeBranchIds.add(entry.channelId);
         }
       }
+    }
+    // A report can race the immediate bridge or retry it after a crash. Labels
+    // can contain commas and newlines, so the text reply alone is lossy.
+    if (act && "reply" in act && act.formAnswers && settledReply?.tag === "Answered" &&
+        refusal === undefined && !returnedTo && state.programId.startsWith(NORN_HARNESS_PREFIX)) {
+      ledger.harnessAnswers = act.formAnswers;
     }
     compactNornSeenEvents(ledger, now);
     const write: NornProgramWrite = { ledger, state: status, nextDueMs: ledger.ended ? null : nextDue,

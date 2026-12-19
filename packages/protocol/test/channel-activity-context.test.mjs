@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { activityMessageKind, isAgentContextMessage, isChannelActivity, QUESTIONNAIRE_ANSWER_KIND } from "../dist/index.js";
+import { activityMessageKind, classifyChannelRecordSurface, isAgentContextMessage, isChannelActivity, QUESTIONNAIRE_ANSWER_KIND } from "../dist/index.js";
 
 test("an activity entry is one by its provenance, whoever writes it, and its kind follows", () => {
   const following = { xmatrixProvenance: "activity", xmatrixGitHubPullRequest: { repository: "o/r", number: 7 } };
@@ -20,8 +20,7 @@ test("a questionnaire answer is a runtime-only envelope, never a readable messag
     requestKey: "rq-1",
     answers: { q1: ["allow"] },
   };
-  assert.equal(activityMessageKind(undefined, answer), "xmatrix.quiet");
-  assert.equal(activityMessageKind("xmatrix.message.text", answer), "xmatrix.quiet");
+  assert.equal(classifyChannelRecordSurface({ metadata: answer }), "agent_inbox_wake");
 });
 
 test("facts and activity entries are context for Agents; anything else is not", () => {

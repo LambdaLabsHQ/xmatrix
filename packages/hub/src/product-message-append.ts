@@ -15,7 +15,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 /**
  * Decides the Channel About trigger event for a product-internal message append
- * (`dispatchProductMessageAppend`), covering Norn prompts/answers, connector
+ * (`dispatchProductMessageAppend`), covering Norn prompts, connector
  * calls (`xmatrix call`), inbound connector/app messages, cross-channel replies,
  * and Memory Dream posts while skipping idempotent replays, non-text system or
  * activity kinds, and Hub system notices (`xmatrixSystemNotice: true`).
@@ -38,7 +38,6 @@ export function productMessageAppendAboutEvent(
   const sequence = Number(committed.sequence);
   if (!Number.isSafeInteger(sequence) || sequence < 1) return undefined;
   if (sequence === 1) return { kind: "first_message" };
-  if (messageId.startsWith("norn-answer:")) return { kind: "final_turn" };
   return { kind: "new_message" };
 }
 

@@ -85,6 +85,10 @@ export function productionAgentInstanceTransport(runtime) {
   const factory = createProductionRelayRuntimeProductPortFactory({}, {
     readChannel: async () => undefined,
     ...(runtime ? { runtime } : {}),
+    agentInbox: {
+      listPending: async () => [],
+      acknowledge: async () => { throw Error("unexpected inbox acknowledgement"); },
+    },
     messages: {
       append: async () => { throw Error("unexpected message append"); },
       acknowledge: async () => { throw Error("unexpected message acknowledge"); },

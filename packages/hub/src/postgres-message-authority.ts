@@ -47,7 +47,7 @@ import {
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
 import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
-  plainRecord, questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
+  HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, plainRecord, questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -538,6 +538,9 @@ export async function postgresMessageAppend(
   const commandId = bounded(command.commandId, "commandId");
   const messageId = bounded(command.messageId, "messageId");
   const actor = principal(command.principal);
+  if (isQuestionnaireAnswerMetadata(command.residual?.appMetadata)) {
+    throw new MessageAuthorityError("invalid_command", 400, "Answer the questionnaire on its card");
+  }
   const appAuthorId = command.appAuthorId === undefined
     ? undefined
     : bounded(command.appAuthorId, "appAuthorId");
@@ -3218,66 +3221,45 @@ export async function postgresMessagePatchSystemAnnotation(
   return annotation;
 }
 
-/**
- * The card facts needed to settle an answer and route its runtime wake: the
- * card's current state, its harness request key, and the Agent Instance that
- * posted it (from the card's stamped metadata or sender snapshot).
- */
-export async function postgresQuestionnaireCardInfo(
-  env: Env,
-  input: { channelId: string; messageId: string; principal: AuthorityPrincipal },
-  dependencies: PostgresMessageDependencies = {},
-): Promise<{ state?: QuestionnaireState; requestKey?: string; targetInstanceId?: string } | undefined> {
-  const { actor, requestId, channelId, spaceId, messages } =
-    await postgresMessageQueryContextFromDependencies(env, input, "message-questionnaire-card-info", dependencies);
-  try {
-    const card = await messages.mutationCandidate({
-      requestId, spaceId, channelId, messageId: input.messageId, principal: actor, access: "participant",
-    });
-    const state = questionnaireStateOf(card.annotations);
-    const payload = typeof card.payloadBundleBase64 === "string"
-      ? decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(card.payloadBundleBase64))
-      : null;
-    const rich = relayV2MessageRichFieldsFromBundle(payload ?? null);
-    const metadata = plainRecord(rich.appMetadata);
-    const snapshot = plainRecord(payload?.senderSnapshot);
-    const trimmed = (value: unknown): string | undefined =>
-      typeof value === "string" && value.trim() ? value.trim() : undefined;
-    const requestKey = trimmed(metadata?.requestKey) ?? trimmed(metadata?.toolUseId);
-    const targetInstanceId = trimmed(metadata?.xmatrixQuestionnaireInstanceId) ?? trimmed(snapshot?.instanceId);
-    if (!state && !requestKey && !targetInstanceId) return undefined;
-    return {
-      ...(state ? { state } : {}),
-      ...(requestKey ? { requestKey } : {}),
-      ...(targetInstanceId ? { targetInstanceId } : {}),
-    };
-  } catch (error) {
-    if (error instanceof MessageAuthorityError && error.code === "message_not_found") return undefined;
-    throw error;
-  }
+/** Decode the locked card. Only its Run snapshot may address the harness. */
+function questionnaireRoute(encoded: string | null, fromLedger: boolean) {
+  if (!encoded) return undefined;
+  const payload = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(encoded));
+  const metadata = plainRecord(relayV2MessageRichFieldsFromBundle(payload).appMetadata);
+  if (metadata?.kind !== HARNESS_QUESTIONNAIRE_KIND) return undefined;
+  // Only the Norn ledger can establish who currently holds a delegated card.
+  if (metadata.nornRequest && !fromLedger) return undefined;
+  const trimmed = (value: unknown) => typeof value === "string" ? value.trim() : "";
+  const targetInstanceId = trimmed(plainRecord(payload?.senderSnapshot)?.instanceId);
+  const requestKey = trimmed(metadata.requestKey) || trimmed(metadata.toolUseId);
+  return targetInstanceId && requestKey ? { targetInstanceId, requestKey } : undefined;
 }
 
-/**
- * Settle a questionnaire card once, as answered or withdrawn: the Hub's own
- * annotation records it and the card stops waiting on its person.
- */
+/** Bind the person or the Hub's own harness ledger to the locked card. */
 export async function postgresSettleQuestionnaire(
   env: Env,
   input: {
     channelId: string;
     messageId: string;
-    settlement: QuestionnaireState;
-    askedByInstanceId?: string;
-  },
+  } & ({
+    settlement: QuestionnaireState & { state: "cancelled" };
+    askedByInstanceId: string;
+  } | ({
+    settlement: { state: "answered"; answers: Record<string, string[]> };
+  } & ({ participant: AuthorityPrincipal } | { harnessProgramId: string }))),
   dependencies: PostgresMessageDependencies = {},
-): Promise<{ state: QuestionnaireState; changed: boolean } | null> {
+) {
+  if ("harnessProgramId" in input && input.harnessProgramId !== harnessProgramId(input.messageId)) return null;
   const { requestId, channelId, spaceId, messages } = await postgresMessageBackgroundContext(
     env, input.channelId, "message-questionnaire-settle", dependencies);
   return messages.settleQuestionnaire({
     requestId, spaceId, channelId,
     messageId: input.messageId,
     settlement: input.settlement,
-    ...(input.askedByInstanceId ? { askedByInstanceId: input.askedByInstanceId } : {}),
+    ...("askedByInstanceId" in input ? { askedByInstanceId: input.askedByInstanceId } : {
+      answerRoute: (payload: string | null) => questionnaireRoute(payload, "harnessProgramId" in input),
+      ...("participant" in input ? { participant: principal(input.participant) } : {}),
+    }),
     requestDigest: await sha256Hex(JSON.stringify([input.messageId, input.settlement])),
   });
 }
