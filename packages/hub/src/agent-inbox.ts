@@ -148,9 +148,8 @@ export async function acknowledgeAgentInboxWake(
 }
 
 /**
- * Deliver one wake as a typed runtime frame to the target Instance's live
- * socket(s), without reading or writing any Channel message. Falls back to
- * reporting `unsupported` when the only matching socket predates the frame.
+ * Route a wake to the target Instance. The socket adapter selects the wire
+ * format and an undelivered wake remains pending for reconnect.
  */
 export async function deliverAgentInboxWake(
   env: Env,

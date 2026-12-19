@@ -316,6 +316,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     runtime?: AgentInstanceRuntime;
     /** Message authority commands; PostgreSQL by default. */
     messages?: RuntimeMessages;
+    agentInbox?: PostgresAgentInstancePortDependencies["agentInbox"];
     instanceRecords?: InstanceRecordCache;
   }): PostgresAgentInstancePort {
     return new PostgresAgentInstancePort({
@@ -395,7 +396,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         requestId: crypto.randomUUID(), runId: session.principal.runId,
         actorUserId: session.principal.ownerUserId, at: new Date().toISOString() }),
       settleQuestionnaire: (settle) => settleQuestionnaireInPlace(input.env, settle),
-      agentInbox: {
+      agentInbox: input.agentInbox ?? {
         listPending: (request) => listPendingAgentInboxWakes(input.env, request),
         acknowledge: (request) => acknowledgeAgentInboxWake(input.env, request),
       },
