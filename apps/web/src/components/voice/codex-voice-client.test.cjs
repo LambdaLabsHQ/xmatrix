@@ -500,10 +500,8 @@ test("sendVoiceMessageToChannel sends top-level clientMessageId and voiceHandoff
     };
   });
 
-  const result = await sendVoiceMessageToChannel({
-    channelId: "ch-1",
+  const payload = {
     body: "@codex\n\n查一下空间动态",
-    token: "tok-1",
     launch: true,
     clientMessageId: "11111111-1111-4111-8111-111111111111",
     voiceHandoff: {
@@ -512,21 +510,11 @@ test("sendVoiceMessageToChannel sends top-level clientMessageId and voiceHandoff
       previousHandoffId: "00000000-0000-4000-8000-000000000000",
       surface: { kind: "page", id: "p-1" },
     },
-  });
-
-  assert.equal(result.messageId, "11111111-1111-4111-8111-111111111111");
+  };
+  const result = await sendVoiceMessageToChannel({ channelId: "ch-1", token: "tok-1", ...payload });
+  assert.equal(result.messageId, payload.clientMessageId);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, "/api/xmatrix/channels/ch-1/messages");
   assert.equal(requests[0].method, "POST");
-  assert.deepEqual(requests[0].body, {
-    body: "@codex\n\n查一下空间动态",
-    launch: true,
-    clientMessageId: "11111111-1111-4111-8111-111111111111",
-    voiceHandoff: {
-      callId: "call-1",
-      voiceBlockId: "vb-1",
-      previousHandoffId: "00000000-0000-4000-8000-000000000000",
-      surface: { kind: "page", id: "p-1" },
-    },
-  });
+  assert.deepEqual(requests[0].body, payload);
 });

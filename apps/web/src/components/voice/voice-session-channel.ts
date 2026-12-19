@@ -3,6 +3,7 @@ import {
   deriveVoiceBlockSummary,
   formatAutoLaunchMention,
   machineMentionValue,
+  parseVoiceAction,
   unwrapMarkdownLinks,
   VOICE_BLOCK_METADATA_KEY,
   type AgentRegistrationSummary,
@@ -237,13 +238,7 @@ function createCanonicalUuid(): string {
 
 /** Validates structured `execution.finalReply.voiceAction` from Hub receipts. */
 export function parseVoiceFinalReplyAction(raw: unknown): VoiceFinalReplyAction | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const candidate = raw as Record<string, unknown>;
-  if (candidate.kind !== "end_call") return null;
-  const callId = typeof candidate.callId === "string" ? candidate.callId.trim() : "";
-  const handoffId = typeof candidate.handoffId === "string" ? candidate.handoffId.trim() : "";
-  if (!callId || !handoffId) return null;
-  return { kind: "end_call", callId, handoffId };
+  return parseVoiceAction(raw) ?? null;
 }
 
 /**

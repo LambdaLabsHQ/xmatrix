@@ -43,7 +43,7 @@ function makeRegistration(overrides = {}) {
   };
 }
 
-function createBridgeHarness(overrides = {}) {
+function createBridgeHarness(overrides = {}, beforePost = () => {}) {
   const createdCalls = [];
   const posted = [];
   const patched = [];
@@ -64,6 +64,7 @@ function createBridgeHarness(overrides = {}) {
       return { id: "ch-voice-1", name: "voice-test" };
     },
     postMessage: async (input) => {
+      beforePost(input);
       const messageId = input.clientMessageId || `msg-${nextMsgSeq++}`;
       posted.push({ ...input, messageId });
       return { messageId };
@@ -95,6 +96,10 @@ function channelMessageEvent(message, change = "created") {
     at: Date.now(),
     message,
   };
+}
+
+function invocationsChanged() {
+  return { kind: "channel_invocations_changed", spaceId: "sp-1", channelId: "ch-voice-1", at: Date.now() };
 }
 
 function instanceStateEvent(status) {
@@ -219,10 +224,10 @@ test("formats transcript blocks, clean handoff bodies, surface refs, and spoken 
   assert.equal(formatAgentReplyForSpeech("关于 [[end_call]] 的说明已完成。"), "关于 的说明已完成。");
 
   assert.deepEqual(
-    parseVoiceFinalReplyAction({ kind: "end_call", callId: "call-1", handoffId: "h-1" }),
-    { kind: "end_call", callId: "call-1", handoffId: "h-1" },
+    parseVoiceFinalReplyAction({ kind: "end_call", callId: "call-1", handoffId: "12345678-0000-4000-8000-000000000001" }),
+    { kind: "end_call", callId: "call-1", handoffId: "12345678-0000-4000-8000-000000000001" },
   );
-  assert.equal(parseVoiceFinalReplyAction({ kind: "end_call", callId: "", handoffId: "h-1" }), null);
+  assert.equal(parseVoiceFinalReplyAction({ kind: "end_call", callId: "", handoffId: "12345678-0000-4000-8000-000000000001" }), null);
   assert.equal(parseVoiceFinalReplyAction({ kind: "other", callId: "c", handoffId: "h" }), null);
 });
 
@@ -290,12 +295,7 @@ test("waits strictly for authoritative execution.finalReply.messageId even after
       body: "已完成：新建了 #语音测试 频道，并创建了《测试计划》文档。",
     }));
     finalReplyId = "agent-final-1";
-    bridge.handleLiveEvent({
-      kind: "channel_invocations_changed",
-      spaceId: "sp-1",
-      channelId: "ch-voice-1",
-      at: Date.now(),
-    });
+    bridge.handleLiveEvent(invocationsChanged());
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(replies.length, 1);
     assert.equal(replies[0].messageId, "agent-final-1");
@@ -721,35 +721,15 @@ test("greeting -> handoff -> user transcript -> assistant reply stays in one Voi
 test("user transcript -> handoff -> mid-run steer -> repeat identical phrase as new request keeps idempotency and single block", async () => {
   const handoffReceipts = new Map();
   let failNextHandoffPost = false;
-  let nextSeq = 1;
-  const posted = [];
-  const patched = [];
-  const replies = [];
-
-  const bridge = new VoiceSessionChannelBridge({
-    spaceId: "sp-1",
-    spaceName: "Lambda Labs",
-    memberName: "Daniel",
-    userId: "u-1",
+  const { bridge, posted, patched, replies } = createBridgeHarness({
     callId: "call-multi-1",
     getActiveSurface: () => ({ kind: "space", id: "sp-1", title: "Lambda Labs" }),
-    createChannel: async () => ({ id: "ch-voice-1", name: "voice-test" }),
-    postMessage: async (input) => {
-      if (input.voiceHandoff && failNextHandoffPost) {
-        failNextHandoffPost = false;
-        throw new Error("temporary network error");
-      }
-      const messageId = input.clientMessageId || `msg-${nextSeq++}`;
-      posted.push({ ...input, messageId });
-      return { messageId };
-    },
-    patchMessage: async (input) => {
-      patched.push(input);
-    },
-    fetchHistory: async () => [],
     fetchHandoffReceipt: async (_ch, sourceId) => handoffReceipts.get(sourceId) ?? null,
-    onAgentReply: (payload) => replies.push(payload),
-    onAgentQuestion: () => {},
+  }, input => {
+    if (input.voiceHandoff && failNextHandoffPost) {
+      failNextHandoffPost = false;
+      throw new Error("temporary network error");
+    }
   });
 
   try {
@@ -797,12 +777,7 @@ test("user transcript -> handoff -> mid-run steer -> repeat identical phrase as 
       hostName: "srv2006562",
       finalReplyMessageId: "reply-h2",
     });
-    bridge.handleLiveEvent({
-      kind: "channel_invocations_changed",
-      spaceId: "sp-1",
-      channelId: "ch-voice-1",
-      at: Date.now(),
-    });
+    bridge.handleLiveEvent(invocationsChanged());
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(replies.length, 1);
     assert.equal(replies[0].handoffId, h2.handoffId);
@@ -833,61 +808,35 @@ test("structured voiceAction hangs up ONLY when both callId and handoffId match,
     fetchHandoffReceipt: async (_ch, sourceId) => receipts.get(sourceId) ?? null,
   });
 
+  async function deliver(intent, body, action) {
+    const count = replies.length;
+    const { handoffId } = await bridge.delegateTask(intent);
+    const id = `reply-${count}`;
+    bridge.handleLiveEvent(channelMessageEvent({ id, author: "codex", kind: "agent", body }));
+    receipts.set(handoffId, {
+      executionState: "completed",
+      finalReplyMessageId: id,
+      voiceAction: action?.(handoffId),
+    });
+    bridge.handleLiveEvent(invocationsChanged());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(replies.length, count + 1);
+    return replies[count];
+  }
   try {
-    // 1. Prose mentioning [[end_call]] without structured voiceAction must NOT hang up.
-    const h1 = await bridge.delegateTask("解释一下 end_call 标记");
-    bridge.handleLiveEvent(channelMessageEvent({
-      id: "reply-prose",
-      author: "codex",
-      kind: "agent",
-      body: "旧版使用 [[end_call]] 标记挂断，新版改为结构化动作。",
-    }));
-    receipts.set(h1.handoffId, {
-      executionState: "completed",
-      finalReplyMessageId: "reply-prose",
-    });
-    bridge.handleLiveEvent({ kind: "channel_invocations_changed", spaceId: "sp-1", channelId: "ch-voice-1", at: Date.now() });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(replies.length, 1);
-    assert.equal(replies[0].shouldEndCall, false);
-    assert.doesNotMatch(replies[0].spokenText, /\[\[end/iu);
-
-    // 2. Mismatched callId or handoffId must NOT hang up.
-    const h2 = await bridge.delegateTask("继续看下一项");
-    bridge.handleLiveEvent(channelMessageEvent({
-      id: "reply-mismatch",
-      author: "codex",
-      kind: "agent",
-      body: "这是第二项结论。",
-    }));
-    receipts.set(h2.handoffId, {
-      executionState: "completed",
-      finalReplyMessageId: "reply-mismatch",
-      voiceAction: { kind: "end_call", callId: "other-call", handoffId: h2.handoffId },
-    });
-    bridge.handleLiveEvent({ kind: "channel_invocations_changed", spaceId: "sp-1", channelId: "ch-voice-1", at: Date.now() });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(replies.length, 2);
-    assert.equal(replies[1].shouldEndCall, false);
-
-    // 3. Exact dual-ID match sets shouldEndCall = true.
-    const h3 = await bridge.delegateTask("好了，拜拜");
-    bridge.handleLiveEvent(channelMessageEvent({
-      id: "reply-bye",
-      author: "codex",
-      kind: "agent",
-      body: "拜拜！",
-    }));
-    receipts.set(h3.handoffId, {
-      executionState: "completed",
-      finalReplyMessageId: "reply-bye",
-      voiceAction: { kind: "end_call", callId: "call-hangup-1", handoffId: h3.handoffId },
-    });
-    bridge.handleLiveEvent({ kind: "channel_invocations_changed", spaceId: "sp-1", channelId: "ch-voice-1", at: Date.now() });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(replies.length, 3);
-    assert.equal(replies[2].shouldEndCall, true);
-    assert.equal(replies[2].spokenText, "拜拜！");
+    const prose = await deliver("解释一下 end_call 标记", "旧版使用 [[end_call]] 标记挂断，新版改为结构化动作。");
+    assert.equal(prose.shouldEndCall, false);
+    assert.doesNotMatch(prose.spokenText, /\[\[end/iu);
+    const anotherCall = await deliver("继续看下一项", "这是第二项结论。",
+      handoffId => ({ kind: "end_call", callId: "other-call", handoffId }));
+    assert.equal(anotherCall.shouldEndCall, false);
+    const stale = await deliver("接着说", "这是第三项结论。",
+      () => ({ kind: "end_call", callId: "call-hangup-1", handoffId: prose.handoffId }));
+    assert.equal(stale.shouldEndCall, false);
+    const final = await deliver("好了，拜拜", "拜拜！",
+      handoffId => ({ kind: "end_call", callId: "call-hangup-1", handoffId }));
+    assert.equal(final.shouldEndCall, true);
+    assert.equal(final.spokenText, "拜拜！");
   } finally {
     bridge.dispose();
   }

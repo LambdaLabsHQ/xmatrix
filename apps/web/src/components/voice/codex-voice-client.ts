@@ -8,6 +8,8 @@ import {
   WEB_PROXY_ROUTES,
   type BlockFold,
   type ChannelMessage,
+  type VoiceHandoff,
+  type VoiceAction,
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
   type CodexVoiceDynamicTool,
@@ -261,23 +263,9 @@ export async function fetchVoiceChannelHistory(
   return normalizeChannelMessagesForVoice(data.messages ?? []);
 }
 
-export interface VoiceHandoffSurfaceRef {
-  readonly kind: "channel" | "page";
-  readonly id: string;
-}
-
-export interface VoiceHandoffPayload {
-  readonly callId: string;
-  readonly voiceBlockId: string;
-  readonly previousHandoffId?: string;
-  readonly surface?: VoiceHandoffSurfaceRef;
-}
-
-export interface VoiceFinalReplyAction {
-  readonly kind: "end_call";
-  readonly callId: string;
-  readonly handoffId: string;
-}
+export type VoiceHandoffSurfaceRef = NonNullable<VoiceHandoff["surface"]>;
+export type VoiceHandoffPayload = VoiceHandoff;
+export type VoiceFinalReplyAction = VoiceAction;
 
 export async function sendVoiceMessageToChannel(input: {
   channelId: string;

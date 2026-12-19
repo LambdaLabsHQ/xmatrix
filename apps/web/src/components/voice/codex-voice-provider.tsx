@@ -997,9 +997,7 @@ export function CodexVoiceProvider({
           const launch = (page.launches ?? []).find((item) => item.sourceMessageId === sourceMessageId);
           const rejection = (page.rejections ?? []).find((item) => item.sourceMessageId === sourceMessageId);
           if (!exec && !launch && !rejection) return null;
-          const rawFinalReply = exec?.finalReply as
-            | { messageId?: string; committedAt?: string; voiceAction?: unknown }
-            | undefined;
+          const rawFinalReply = exec?.finalReply;
           return {
             ...(exec?.state ? { executionState: exec.state } : {}),
             ...(launch?.state ? { launchState: launch.state } : {}),
