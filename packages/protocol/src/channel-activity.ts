@@ -45,6 +45,10 @@ export const isChannelActivity = (metadata: unknown): boolean => provenanceOf(me
 export const isAgentContextMessage = (metadata: unknown): boolean =>
   activityIsAgentContext(provenanceOf(metadata));
 
+export const NORN_HARNESS_PREFIX = "norn-harness:";
+export const harnessProgramId = (cardId: string) => `${NORN_HARNESS_PREFIX}${cardId}`.slice(0, 240);
+export const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
+
 /**
  * Metadata `kind` of a person's answer to a questionnaire card. The answer is
  * settled in place on the card (`questionnaireState` / `nornResolution`); the
@@ -68,7 +72,7 @@ export function isQuestionnaireAnswerMetadata(metadata: unknown): boolean {
 export const activityMessageKind = (requested: string | undefined, metadata: unknown): string | undefined =>
   isChannelActivity(metadata)
     ? CHANNEL_ACTIVITY_MESSAGE_KIND
-    : isQuestionnaireAnswerMetadata(metadata) || isQuietMessage(metadata)
+    : isQuietMessage(metadata)
       ? CHANNEL_QUIET_MESSAGE_KIND
       : requested;
 
@@ -207,13 +211,8 @@ export function extractAgentInboxWakeSpec(input: {
   const metadata = input.metadata ?? undefined;
   const str = (value: unknown): string | null =>
     typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-  if (isQuestionnaireAnswerMetadata(metadata) && metadata) {
-    return {
-      wakeKind: QUESTIONNAIRE_ANSWER_WAKE_KIND,
-      targetInstanceId: str(metadata.xmatrixQuestionnaireInstanceId),
-      sourceBlockId: str(metadata.questionnaireMessageId) ?? str(input.replyToMessageId),
-    };
-  }
+  // Card edits enqueue directly. Never mirror an old answer envelope.
+  if (isQuestionnaireAnswerMetadata(metadata)) return undefined;
   if (!isAgentInstruction(metadata) || !metadata) return undefined;
   const switchCont = metadata.xmatrixSwitchContinuation as { instanceId?: unknown } | undefined;
   if (switchCont !== undefined) {

@@ -7,7 +7,7 @@ import { deliverAgentInboxWake, mirrorAgentInboxWake } from "../src/agent-inbox.
 import { isVisibleDocumentChunk, projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
 import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
 
-test("extractAgentInboxWakeSpec and mirrorAgentInboxWake persist every runtime wake family into data.agent_inbox and ignore Document Blocks", async () => {
+test("extractAgentInboxWakeSpec and mirrorAgentInboxWake mirror instructions but skip direct answers and Document Blocks", async () => {
   const enqueued = [];
   const deps = {
     enqueue: async (entry) => {
@@ -47,12 +47,6 @@ test("extractAgentInboxWakeSpec and mirrorAgentInboxWake persist every runtime w
       residual: { replyToMessageId: "cmd-1", appMetadata: { xmatrixProvenance: "system_fact", xmatrixConnectorRequesterInstanceId: "ins-4", xmatrixConnectorReceiptWake: { version: 1, commandMessageId: "cmd-1", receiptId: "r-1" } } },
       expected: { wakeKind: "connector-receipt-wake", targetInstanceId: "ins-4", sourceBlockId: "cmd-1" },
     },
-    {
-      messageId: "norn-harness-answer:rq-1",
-      body: "allow",
-      residual: { replyToMessageId: "card-1", appMetadata: { kind: QUESTIONNAIRE_ANSWER_KIND, questionnaireMessageId: "card-1", xmatrixQuestionnaireInstanceId: "ins-5", requestKey: "rq-1", answers: { q1: ["allow"] } } },
-      expected: { wakeKind: "questionnaire-answer", targetInstanceId: "ins-5", sourceBlockId: "card-1" },
-    },
   ];
   for (const item of cases) {
     assert.deepEqual(
@@ -62,6 +56,10 @@ test("extractAgentInboxWakeSpec and mirrorAgentInboxWake persist every runtime w
     const mirrored = await mirrorAgentInboxWake({}, { spaceId: "sp-1", channelId: "ch-1", command: item }, deps);
     assert.equal(mirrored, true);
   }
+  assert.equal(await mirrorAgentInboxWake({}, { spaceId: "sp-1", channelId: "ch-1", command: {
+    messageId: "norn-harness-answer:rq-1",
+    residual: { appMetadata: { kind: QUESTIONNAIRE_ANSWER_KIND, questionnaireMessageId: "card-1" } },
+  } }, deps), false);
   assert.equal(enqueued.length, cases.length);
   assert.equal(
     await mirrorAgentInboxWake({}, { spaceId: "sp-1", channelId: "ch-1", command: { messageId: "doc-1", body: "Hello world" } }, deps),
@@ -77,7 +75,7 @@ test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowl
         async query(q) {
           calls.push(q);
           if (q.name === "agent_inbox_enqueue_v1") return [{ inbox_id: q.values[2] }];
-          if (q.name === "agent_inbox_list_pending_v1") {
+          if (q.name === "agent_inbox_list_pending_v2") {
             return [{
               space_id: "sp-1",
               channel_id: "ch-1",
@@ -91,7 +89,7 @@ test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowl
               acknowledged_at: null,
             }];
           }
-          if (q.name === "agent_inbox_acknowledge_v1") return [{ inbox_id: q.values[2] }];
+          if (q.name === "agent_inbox_acknowledge_v2") return [{ inbox_id: q.values[2] }];
           return [];
         },
       });
@@ -114,6 +112,7 @@ test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowl
     spaceId: "sp-1",
     channelId: "ch-1",
     instanceId: "ins-1",
+    wakeKind: "settings-ready",
   });
   assert.equal(pending.length, 1);
   assert.equal(pending[0].wakeKind, "settings-ready");
@@ -122,12 +121,14 @@ test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowl
     spaceId: "sp-1",
     channelId: "ch-1",
     inboxId: "wake-1",
+    instanceId: "ins-1",
+    wakeKind: "settings-ready",
   });
   assert.equal(acked, true);
   assert.deepEqual(calls.map((c) => c.name), [
     "agent_inbox_enqueue_v1",
-    "agent_inbox_list_pending_v1",
-    "agent_inbox_acknowledge_v1",
+    "agent_inbox_list_pending_v2",
+    "agent_inbox_acknowledge_v2",
   ]);
 });
 

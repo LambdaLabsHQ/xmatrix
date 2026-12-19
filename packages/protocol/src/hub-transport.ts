@@ -141,6 +141,7 @@ export const HUB_TRANSPORT_ROUTES: readonly Rule[] = [
   ["POST", "command", "channels/:channelId/read"],
   ["POST", "command", "channels/:channelId/messages"],
   ["PATCH", "command", "channels/:channelId/messages/:messageId"],
+  ["POST", "command", "channels/:channelId/blocks/:blockId/answer"],
   ["POST", "command", "channels/:channelId/blocks/:blockId/yjs"],
   ["POST", "command", "channels/:channelId/collaborators/reconcile"],
   ["POST", "command", "channels/:channelId/norn-requests/:requestRef/answer"],

@@ -2,8 +2,8 @@
 
 // A question an Agent's harness asks through its own protocol (Claude's
 // AskUserQuestion, Codex's request_user_input, an ACP elicitation). The Run
-// parks the harness's request and posts it as this card; the answer goes back
-// as a reply the Run hands to that request, so the harness continues its turn.
+// parks the request while the person edits this card. The Run receives the
+// answer through its inbox and resumes the waiting harness.
 
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Check, Square, SquareCheck } from "lucide-react";
@@ -12,10 +12,8 @@ import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
 import { sameValue } from "@/lib/same-value";
 import { actionClass } from "@/components/ui/action-tone";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
-import { QUESTIONNAIRE_ANSWER_KIND, type QuestionnaireState } from "@xmatrix/protocol";
+import { HARNESS_QUESTIONNAIRE_KIND, QUESTIONNAIRE_ANSWER_KIND, type QuestionnaireState } from "@xmatrix/protocol";
 import type { TimelineItem } from "./workspace-shell-message-model";
-
-const QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
 
 type QuestionnaireOption = {
   id: string;
@@ -34,39 +32,20 @@ type QuestionnaireQuestion = {
 };
 
 type QuestionnaireMetadata = {
-  kind: typeof QUESTIONNAIRE_KIND;
+  kind: typeof HARNESS_QUESTIONNAIRE_KIND;
   harness?: string;
-  requestKey?: string;
   questions: QuestionnaireQuestion[];
 };
 
-/** What a person sends from a card: readable text and, per question id, the
- * labels they picked or the text they typed. */
-export type QuestionnaireAnswer = {
-  body: string;
-  requestKey?: string;
-  answers: Record<string, string[]>;
-};
-
-export function questionnaireAnswerPayload(message: TimelineItem, answer: QuestionnaireAnswer) {
-  return {
-    body: answer.body,
-    replyToMessageId: message.messageId,
-    metadata: {
-      kind: QUESTIONNAIRE_ANSWER_KIND,
-      questionnaireMessageId: message.messageId,
-      ...(answer.requestKey ? { requestKey: answer.requestKey } : {}),
-      answers: answer.answers,
-    },
-  };
-}
+/** A block edit carries only the choices. The Hub resolves the parked request. */
+export type QuestionnaireAnswer = { answers: Record<string, string[]> };
 
 function trimmed(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
 export function questionnaireMetadata(metadata: Record<string, unknown> | undefined): QuestionnaireMetadata | null {
-  if (!metadata || metadata.kind !== QUESTIONNAIRE_KIND) return null;
+  if (!metadata || metadata.kind !== HARNESS_QUESTIONNAIRE_KIND) return null;
   const rawQuestions = Array.isArray(metadata.questions) ? metadata.questions : [];
   const questions = rawQuestions.flatMap((item, index): QuestionnaireQuestion[] => {
     if (!item || typeof item !== "object") return [];
@@ -100,10 +79,8 @@ export function questionnaireMetadata(metadata: Record<string, unknown> | undefi
   });
   if (questions.length === 0) return null;
   return {
-    kind: QUESTIONNAIRE_KIND,
+    kind: HARNESS_QUESTIONNAIRE_KIND,
     harness: trimmed(metadata.harness) || undefined,
-    // Claude cards from before `requestKey` named their tool use instead.
-    requestKey: trimmed(metadata.requestKey) || trimmed(metadata.toolUseId) || undefined,
     questions,
   };
 }
@@ -206,16 +183,10 @@ export function QuestionnaireMessage({
   }
 
   function submit() {
-    const picked: Record<string, string[]> = {};
-    const lines = questionnaire.questions.map((question) => {
-      picked[question.id] = answerFor(question);
-      const value = picked[question.id].join(", ");
-      return questionnaire.questions.length === 1 ? value : `${question.label}: ${value}`;
-    });
+    const picked = Object.fromEntries(questionnaire.questions.map(question => [question.id, answerFor(question)]));
     setSent(picked);
-    // A failed send reopens the card; the channel shows why.
-    void onAnswer(message, { body: lines.join("\n"), requestKey: questionnaire.requestKey, answers: picked }).then((posted) => {
-      if (!posted) setSent(null);
+    void onAnswer(message, { answers: picked }).then((saved) => {
+      if (!saved) setSent(null);
     });
   }
 

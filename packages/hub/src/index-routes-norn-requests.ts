@@ -70,7 +70,7 @@ export function registerNornRequestRoutes(app: Hono<{ Bindings: Env }>): void {
     }
     return c.json(await answerNornRequest(c.env, { channelId: run.channelId, runId: run.runId, instanceId: run.instanceId,
       ownerUserId: run.ownerUserId, requestRef: body.requestRef, outcome, text: body.text.trim(),
-      agent: { agentId: run.agentId, agentName: run.agentName || run.agentId, executionKey: run.executionKey } }), 200, NO_STORE);
+      agentName: run.agentName || run.agentId }), 200, NO_STORE);
   }));
   // The Run that holds a request delegates it to someone who answers it for them; the repository checks it holds it.
   app.post(HUB_ROUTES.norn_request_delegate, c => jsonErrors(c, async () => {

@@ -230,6 +230,7 @@ export const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/messages/:messageId/revisions", G, picked((p) => HUB_ROUTES.channel_message_revisions(p.channelId, p.messageId), ["limit"])],
   ["channels/:channelId/messages/:messageId/settled-ops", G, picked((p) => HUB_ROUTES.channel_message_settled_ops(p.channelId, p.messageId), ["opIds"])],
   ["channels/:channelId/messages/:messageId/undo", P, (p) => HUB_ROUTES.channel_message_undo(p.channelId, p.messageId), WEB_POST],
+  ["channels/:channelId/blocks/:blockId/answer", P, (p) => HUB_ROUTES.channel_block_answer(p.channelId, p.blockId)],
   ["channels/:channelId/blocks/:blockId/yjs", P, (p) => HUB_ROUTES.channel_block_yjs(p.channelId, p.blockId)],
   ["channels/:channelId/collaborators/reconcile", P, (p) => HUB_ROUTES.channel_collaborators_reconcile(p.channelId)],
   ["channels/:channelId/document/comments/:commentId", P, (p) => HUB_ROUTES.channel_document_comment(p.channelId, p.commentId), WEB_POST],

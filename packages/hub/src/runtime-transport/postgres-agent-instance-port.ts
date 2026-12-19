@@ -28,7 +28,6 @@ import type { InstanceRecordCache } from "./instance-record-cache";
 import {
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
   AGENT_INBOX_ACK_CAPABILITY,
-  AGENT_INBOX_FRAME_CAPABILITY,
   AGENT_JOIN_EDIT_CATCHUP_CAPABILITY,
   AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_RUNTIME_TURN_INTERRUPT,
@@ -36,6 +35,7 @@ import {
   type AgentInstanceConnectMessage,
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
+import { inboxDelivery, legacyInboxAck } from "./inbox-delivery";
 import { acknowledgeAgentInboxWake, listPendingAgentInboxWakes } from "../agent-inbox";
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import {
@@ -136,7 +136,7 @@ import { deliverQuotaWakes } from "../quota-waits";
 import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";
 import { openNornRequests, registerHarnessQuestionInNorn, withdrawHarnessQuestionInNorn } from "../norn-programs";
-import { normalizeNornCardPresentation, type NornRequestCardMetadata, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1, HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1 } from "@xmatrix/protocol";
+import { HARNESS_QUESTIONNAIRE_KIND, normalizeNornCardPresentation, type NornRequestCardMetadata, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1, HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1 } from "@xmatrix/protocol";
 import { ControlError, readRunLaunchContextWatermark, type RegistrationUsageLimit, type RunLaunchContextWatermark } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "../postgres-authority-fleet";
 import { resolveHubHandshakeIdentity, type HubHandshakeIdentity } from "./hub-handshake-metadata";
@@ -201,9 +201,6 @@ interface TrackedAgentBlockStream {
   mirrorComplete: boolean;
 }
 
-/** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
-const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
-
 /** Channel history for an Agent Instance socket: join, leave, catch-up replay and paged reads. */
 export interface AgentChannelHistoryPort {
   readonly readDocumentWindows?: AgentInstanceSocketBackend["readDocumentWindows"];
@@ -261,7 +258,7 @@ export interface PostgresAgentInstancePortDependencies {
       sourceBlockId: string | null; payload: Record<string, unknown>;
     }[]>;
     acknowledge(input: {
-      spaceId: string; channelId: string; inboxId: string; requestId: string;
+      spaceId: string; channelId: string; inboxId: string; instanceId: string; requestId: string;
     }): Promise<boolean>;
   };
   /** Record a command or parameter control outcome in place on its source block (recordCommandResult). */
@@ -319,6 +316,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     runtime?: AgentInstanceRuntime;
     /** Message authority commands; PostgreSQL by default. */
     messages?: RuntimeMessages;
+    agentInbox?: PostgresAgentInstancePortDependencies["agentInbox"];
     instanceRecords?: InstanceRecordCache;
   }): PostgresAgentInstancePort {
     return new PostgresAgentInstancePort({
@@ -398,7 +396,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         requestId: crypto.randomUUID(), runId: session.principal.runId,
         actorUserId: session.principal.ownerUserId, at: new Date().toISOString() }),
       settleQuestionnaire: (settle) => settleQuestionnaireInPlace(input.env, settle),
-      agentInbox: {
+      agentInbox: input.agentInbox ?? {
         listPending: (request) => listPendingAgentInboxWakes(input.env, request),
         acknowledge: (request) => acknowledgeAgentInboxWake(input.env, request),
       },
@@ -810,8 +808,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     this.persistedPresentationDigests.delete(session.run.instanceId);
     this.cancelPendingDisconnectStreamAbort(session.run.instanceId);
     await this.dependencies.signals.connected?.(session, deliver);
-    if (!this.dependencies.agentInbox ||
-        !session.clientCapabilities?.includes(AGENT_INBOX_FRAME_CAPABILITY)) return;
+    if (!this.dependencies.agentInbox) return;
     try {
       const pending = await this.dependencies.agentInbox.listPending({
         spaceId: session.principal.spaceId,
@@ -821,14 +818,15 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       });
       for (const entry of pending) {
         if (entry.channelId !== session.run.channelId) continue;
-        await deliver({
+        const frame = inboxDelivery({
           type: "agent_inbox_wake",
           channelId: entry.channelId,
           inboxId: entry.inboxId,
           wakeKind: entry.wakeKind,
           ...(entry.sourceBlockId ? { sourceBlockId: entry.sourceBlockId } : {}),
           payload: entry.payload,
-        });
+        }, session.clientCapabilities);
+        if (frame) await deliver(frame);
       }
     } catch (error) {
       console.warn("Agent Inbox pending wake replay on connect failed", {
@@ -2176,7 +2174,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     if (!inboxId || inboxId.length > 300) throw new RuntimeClientOperationError("invalid_agent_message_fields");
     await this.dependencies.agentInbox.acknowledge({
       spaceId: session.principal.spaceId,
-      channelId: message.channelId,
+      channelId: session.run.channelId,
+      instanceId: session.run.instanceId,
       inboxId,
       requestId: `agent-inbox-ack:${session.run.instanceId}:${inboxId}`.slice(0, 200),
     });
@@ -2187,6 +2186,11 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     session: Readonly<AgentInstanceRuntimeSession>,
     message: Message<"channel_message_ack">,
   ): Promise<undefined> {
+    if (legacyInboxAck(message)) {
+      return this.acknowledgeInboxWake(session, {
+        type: "agent_inbox_ack", channelId: message.channelId, inboxId: message.messageId,
+      });
+    }
     const sequence = requiredNonnegativeInteger(message.sequence, "channel_message_ack.sequence");
     await this.dependencies.messages.acknowledge({
       commandId: runtimeCommandId("agent-ack", `${session.run.instanceId}:${message.channelId}:${sequence}`),
