@@ -165,3 +165,52 @@ test("local privacy settings read and write through xmatrix config", async () =>
     null,
   );
 });
+
+test("foreground setup can recover a rejoined machine even if the installed CLI missed its update", async () => {
+  const installed = "/usr/local/bin/xmatrix";
+  const recoverySeed = "/App/Resources/cli/xmatrix";
+  for (const [version, setupMachine, expected] of [
+    ["5.1.29-beta.107", true, recoverySeed],
+    ["5.1.29-beta.72", true, recoverySeed],
+    ["5.1.29-beta.58", true, recoverySeed],
+    ["5.1.29-beta.109", true, recoverySeed],
+    ["5.1.29-beta.110", true, installed],
+    ["5.1.29-beta.112", true, installed],
+    ["5.1.29-beta.57", true, installed], // previous profile layout
+    ["5.1.28", true, installed],
+    ["unknown", true, installed],
+    [null, true, installed],
+    ["5.1.29-beta.107", false, installed],
+  ]) {
+    const calls = [];
+    const probes = [];
+    const payload = { setupMachine, token: "fixture" };
+    await cliContext.importCliSession({
+      executable: installed, recoverySeed, payload, env: {},
+      run: async (file, args, options) => {
+        if (args[0] === "--version") {
+          probes.push([file, options.input]);
+          if (!version) throw new Error("unavailable");
+          return { stdout: `xmatrix ${version}\n`, stderr: "" };
+        }
+        calls.push([file, JSON.parse(options.input)]);
+        return { stdout: JSON.stringify({ hubUrl: "https://hub", userId: "owner", daemon: "owner-busy", activeRuns: 1 }), stderr: "" };
+      },
+    });
+    assert.deepEqual(probes, setupMachine ? [[installed, undefined]] : []);
+    assert.deepEqual(calls, [[expected, payload]], String(version));
+  }
+});
+
+test("an explicit CLI path stays pinned and an ambiguous failure never replays the import", async () => {
+  const calls = [];
+  await assert.rejects(cliContext.importCliSession({
+    executable: "/custom/xmatrix", recoverySeed: "/App/Resources/cli/xmatrix",
+    env: { XMATRIX_CLI_PATH: "/custom/xmatrix" }, payload: { setupMachine: true },
+    run: async (file, args) => {
+      calls.push([file, args[0]]);
+      throw new Error("timed out");
+    },
+  }), /timed out/);
+  assert.deepEqual(calls, [["/custom/xmatrix", "session"]]);
+});
