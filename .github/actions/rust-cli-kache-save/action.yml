@@ -22,6 +22,11 @@ runs:
         KACHE_MAX_SIZE: 640MiB
       run: |
         set -euo pipefail
+        # Stop the build daemon (spawned with scripts/kache.toml's 100GiB cap)
+        # before running `kache gc`, otherwise IPC forwards GC to the 100GiB
+        # daemon and evicts nothing. Stop again after GC because `kache gc`
+        # auto-starts a daemon when none is running.
+        bash "${{ github.action_path }}/../../scripts/stop-kache-daemon.sh"
         "$RUSTC_WRAPPER" gc
         bash "${{ github.action_path }}/../../scripts/stop-kache-daemon.sh"
     - name: Save the kache store
