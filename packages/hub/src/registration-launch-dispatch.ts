@@ -297,7 +297,17 @@ export async function messageAskAction(input: { env: Env; channelId: string; mes
 }
 
 /** What decided a first message: `harness` absent is "start nothing". */
-export interface FirstMessageDecision { claimed: boolean; harness?: string; declaration?: string }
+export type FirstMessageDecision =
+  | { claimed: false; refused?: string }
+  | { claimed: true; harness?: string; declaration?: string };
+
+// Only availability outcomes from a read-only preview belong here. Other
+// conflicts (e.g. an invalid routing selection) still need a fault diagnostic.
+const previewUnavailable = new Set([
+  "registration_daemon_offline", "registration_not_found", "registration_quota_exhausted",
+  "registration_harness_outdated", "registration_harness_unavailable", "registration_harness_refused",
+  "registration_machine_not_auto_assigned", "registration_model_unavailable",
+]);
 
 /** Formats Jev's chosen registration and parameters into canonical declarative summon syntax. */
 export function formatAutoSummonDeclaration(selection: SpaceLaunchPreviewSelection): string {
@@ -388,6 +398,11 @@ export async function executeChannelAutoSummon(input: {
   } catch (error) {
     if (error instanceof RegistrationAccessError && error.code === START_INTENT_DECLINED) {
       return { claimed: false };
+    }
+    if (error instanceof RegistrationAccessError && (error.status === 404 || error.status === 409) &&
+      previewUnavailable.has(error.code)) {
+      console.warn("First message auto-summon unavailable", { code: error.code });
+      return { claimed: false, refused: error.code };
     }
     throw error;
   }
