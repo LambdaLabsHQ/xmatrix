@@ -108,7 +108,7 @@ const EVENT_MANIFESTS: readonly ConnectorManifest[] = [
     app: "github",
     events: [
       { kind: "issues.opened", fields: [field("number", "int"), field("title", "string"), field("author", "string"), field("url", "string")] },
-      { kind: "workflow_run.completed", fields: [field("workflow", "string"), field("conclusion", "string"), ...GITHUB_BRANCH_FIELDS] },
+      { kind: "workflow_run.completed", fields: [field("workflow", "string"), field("displayTitle", "string", false), field("conclusion", "string"), ...GITHUB_BRANCH_FIELDS] },
       { kind: "pull_request.closed", fields: [field("number", "int"), field("title", "string"), field("merged", "bool"), ...GITHUB_BRANCH_FIELDS] },
     ],
   },

@@ -89,6 +89,17 @@ test("non-default-branch workflows reach Events libraries but NOT legacy ciFaile
   assert.deepEqual(f.asked, []);
 });
 
+test("workflow events keep the run title separate from the workflow name for scoped releases", async () => {
+  const f = ingress();
+  const delivery = failedRun("xmatrix-v1.2.3");
+  await f.githubEventArrived({}, "workflow_run", { ...delivery, workflow_run: { ...delivery.workflow_run,
+    name: "Production Release", display_title: "Production Release xmatrix-v1.2.3 hub,web", conclusion: "success" } });
+  const fields = f.heard[0].cloudEvent.data.fields;
+  assert.equal(fields.workflow.value, "Production Release");
+  assert.equal(fields.displayTitle.value, "Production Release xmatrix-v1.2.3 hub,web");
+  assert.equal(fields.branch.value, "xmatrix-v1.2.3");
+});
+
 test("a connector event reaches the programs of its Space waiting on the app's stream", async () => {
   const f = ingress();
   const input = { spaceId: "space", provider: "sentry", event: { eventId: "e1", sourceRef: "sentry:project",

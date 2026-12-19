@@ -10,6 +10,7 @@ function createOnboardingApp() {
   registerOnboardingFunnelRoutes(app);
   const written = [];
   const env = {
+    XMATRIX_SENTRY_RELEASE: "xmatrix-v5.1.33-beta.6",
     XMATRIX_MOCK_AUTH_TOKEN: OWNER_TOKEN,
     XMATRIX_MOCK_AUTH_USER_ID: "ada-lovelace",
     XMATRIX_MOCK_AUTH_EMAIL: "ada@example.com",
@@ -92,10 +93,12 @@ test("channel-switch-timing route writes anonymous hit/preload/miss durations an
   assert.equal(written[0].blobs[1], "desktop_app");
   assert.equal(written[0].blobs[2], "channel_switch_timing");
   assert.equal(written[0].blobs[3], "hit");
+  assert.equal(written[0].blobs[11], "5.1.33-beta.6");
   assert.deepEqual(written[0].doubles.slice(-2), [18, 0]);
   assert.deepEqual(written[1].doubles.slice(-2), [313, -1]);
 
   for (const invalid of [
+    { device: "desktop_app", cache: "hit", visibleMs: 10, hubVersion: "1.2.3" },
     { device: "desktop_app", cache: "hit", visibleMs: -1 },
     { device: "desktop_app", cache: "stale", visibleMs: 25 },
     { device: "desktop_app", cache: "hit", visibleMs: 25, channelId: "f3feeab5" },
