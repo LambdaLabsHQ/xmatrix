@@ -161,27 +161,106 @@ async fn connect_imported_session(
     }
 }
 
-// Hold the singleton lock through the write if no live owner answered.
-// A busy lock and no answer (e.g. an older daemon or a timeout) cannot
-// distinguish an idle owner from one with live grants.
-async fn save_desktop_import(import: SessionImport) -> error::Result<CliSession> {
-    let _offline_guard = if import.setup_machine && import.force_replace_owner {
-        None
-    } else if let Some(owner) = daemon_auth::local_daemon_session_owner().await? {
-        if owner.user_id != import.user.id && (owner.active_runs > 0 || !import.setup_machine) {
-            return Err(CliError::DaemonOwnerBusy {
-                active_runs: owner.active_runs,
-            });
-        }
-        None
-    } else {
-        Some(crate::lock_daemon_file(false).map_err(|err| match err {
-            CliError::Launch(_) => CliError::Auth(
-                "Could not confirm which account is running the background service. Your sign-in was left unchanged. Try again when the service is ready.".into(),
-            ),
-            other => other,
-        })?)
+// Desktop can already have rejoined this Machine at the Hub while the local
+// supervisor still holds the lock without a broker. A directory entry permits
+// a wake only. Only the live broker can confirm the owner for the write.
+async fn recover_desktop_owner(
+    import: &SessionImport,
+) -> error::Result<Option<daemon_auth::DaemonSessionOwnerStatus>> {
+    use std::time::Duration;
+    use xmatrix_cli_core::daemon_control::{
+        DaemonControlOutcome, daemon_status, wake_disabled_after_rejoin,
     };
+
+    let root = config::config_dir();
+    let hub = normalized_hub_origin(&import.hub_url);
+    let DaemonControlOutcome::Available(status) = daemon_status(&root).await? else {
+        return Ok(None);
+    };
+    if normalized_hub_origin(&status.hub_url) != hub {
+        return Ok(None);
+    }
+    match status.lifecycle.as_str() {
+        "disabled" => {
+            let Some(saved) = load_session_for_hub(&hub)
+                .await
+                .filter(|s| s.user.id == import.user.id)
+            else {
+                return Ok(None);
+            };
+            let local = config::machine_identity_for_owner(&import.user.id).await?;
+            let machines = xmatrix_cli_agent::list_machine_daemons_api(&hub, &import.token).await?;
+            if !machines.iter().any(|m| {
+                m.user_id == import.user.id
+                    && m.machine_id.as_deref() == Some(local.machine_id.as_str())
+                    && m.paused != Some(true)
+            }) || load_session_for_hub(&hub)
+                .await
+                .is_none_or(|s| s.token != saved.token || s.user.id != saved.user.id)
+            {
+                return Ok(None);
+            }
+            // This never POSTs rejoin. A removed computer stays removed.
+            wake_disabled_after_rejoin(&root, &hub).await?;
+        }
+        "starting" | "draining" | "backoff" => {}
+        _ => return Ok(None),
+    }
+    loop {
+        if let Some(owner) = daemon_auth::local_daemon_session_owner().await? {
+            return Ok(Some(owner));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn desktop_import_guard(import: &SessionImport) -> error::Result<Option<std::fs::File>> {
+    if import.setup_machine && import.force_replace_owner {
+        return Ok(None);
+    }
+    let Some(owner) = daemon_auth::local_daemon_session_owner().await? else {
+        // Exclude startup through the write if there is no running daemon.
+        match crate::lock_daemon_file(false) {
+            Ok(guard) => return Ok(Some(guard)),
+            Err(CliError::Launch(_)) => {}
+            Err(err) => return Err(err),
+        }
+        let unknown = || {
+            CliError::Auth(
+                concat!(
+                    "Could not confirm which account is running the background service. ",
+                    "Your sign-in was left unchanged. Try again when the service is ready."
+                )
+                .into(),
+            )
+        };
+        if !import.setup_machine {
+            return Err(unknown());
+        }
+        // Leave room for naming and reload inside the Desktop's 30s deadline.
+        let owner = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            recover_desktop_owner(import),
+        )
+        .await
+        .map_err(|_| unknown())??
+        .ok_or_else(unknown)?;
+        // A concurrent account change during recovery supersedes this request.
+        if owner.user_id != import.user.id {
+            return Err(unknown());
+        }
+        return Ok(None);
+    };
+    if owner.user_id != import.user.id && (owner.active_runs > 0 || !import.setup_machine) {
+        return Err(CliError::DaemonOwnerBusy {
+            active_runs: owner.active_runs,
+        });
+    }
+    Ok(None)
+}
+
+async fn save_desktop_import(import: SessionImport) -> error::Result<CliSession> {
+    let _offline_guard = desktop_import_guard(&import).await?;
     save_session(
         import.token,
         import.refresh_token,
