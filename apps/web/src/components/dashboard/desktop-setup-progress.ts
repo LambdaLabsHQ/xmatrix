@@ -194,6 +194,9 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
   );
 
   const steps: DesktopSetupStep[] = [];
+  const recoveryActions: DesktopSetupAction[] | undefined = input.daemonsLoaded && input.connectDelayed
+    ? (input.canReconnect ? ["reconnect", "check_again"] : ["check_again"])
+    : undefined;
 
   // Step 1: Sign in on this computer (shown whenever the bridge reports local state or session handoff).
   let signInDone = true;
@@ -225,7 +228,8 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
         id: "sign_in",
         state: "active",
         title: words.signInTitle,
-        detail: copy.switchingAccount,
+        detail: recoveryActions ? copy.switchDelayed : copy.switchingAccount,
+        ...(recoveryActions && { actions: recoveryActions }),
       };
     } else if (savingSession) {
       signInStep = {
@@ -323,9 +327,7 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
         : input.connectDelayed
           ? words.connectingDelayed(hostLabel)
           : words.connectingHost(hostLabel),
-      ...(input.daemonsLoaded && input.connectDelayed
-        ? { actions: [...(input.canReconnect ? (["reconnect"] as const) : []), "check_again"] }
-        : {}),
+      ...(recoveryActions && { actions: recoveryActions }),
     };
   }
   steps.push(connectStep);
@@ -345,7 +347,9 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
 
   const hasTerminalProblem = steps.some((step) => step.state === "error" || step.state === "blocked");
   const shouldPollDaemons = !inventoryReady && !hasTerminalProblem;
-  const waitingForHubConnection = connectStep.state === "active" && input.daemonsLoaded;
+  // A restarting handoff keeps the connect step pending until the Hub
+  // confirms this machine. It needs the same bounded wait as a normal start.
+  const waitingForHubConnection = (switchingAccount || connectStep.state === "active") && input.daemonsLoaded;
   const shouldProbeSessionHandoff = Boolean(
     waitingForHubConnection &&
     supportsOwnerPreflight(input.desktopContext?.version) &&

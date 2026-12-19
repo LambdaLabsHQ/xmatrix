@@ -92,7 +92,8 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
       setReconnecting(true);
       const bridge = getDesktopBridge();
       if (!bridge) throw new UserFacingProblem("The desktop app is unavailable.");
-      await rejoinDesktopMachine(bridge, scope.token, scope.userId, localId, () => mounted.current);
+      const rejoined = await rejoinDesktopMachine(bridge, scope.token, scope.userId, localId, () => mounted.current);
+      if (!rejoined) throw new UserFacingProblem(zh ? "未确认这台电脑已重新加入。" : "Could not verify that this computer rejoined.");
       const catalog = await fetchChannelCatalog(scope.token, { spaceId: scope.spaceId }).catch(() => null);
       const welcome = catalog?.channels.find(row => row.spaceId === scope.spaceId && row.metadata?.welcome === true);
       if (mounted.current) window.location.replace(welcome ? channelAppPath(welcome, []) : spaceAppPath(scope.spaceId, []));

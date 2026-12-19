@@ -74,49 +74,77 @@ test.describe("selective reset", () => {
     for (const id of ["page-delete", "flow-delete", "app-delete"]) expect(await fixtureRequests(page, id)).toEqual([]);
   });
 
-  test("desktop setup reset reconnects only this Mac and opens Welcome to select agents", async ({ page }) => {
-    await page.addInitScript(() => {
-      const status = { state: "running", updatedAt: new Date().toISOString() };
-      Object.assign(window, { xmatrixDesktop: {
-        client: "desktop", platform: "darwin", getContext: async () => ({
-          client: "desktop", platform: "darwin", machineId: "laptop", version: "5.1.29-beta.60", hostname: "Laptop",
-        }),
-        getDaemonStatus: async () => status, getUpdateStatus: async () => ({ state: "disabled" }),
-        getSetupStatus: async () => ({ setupVersion: 1, completedAt: status.updatedAt }),
-        setTitle: async () => {}, setBadge: async () => {}, discoverAgentPresets: async () => [],
-        restartDaemon: async () => {
-          sessionStorage.setItem("restarts", String(Number(sessionStorage.getItem("restarts")) + 1));
-          return status;
-        },
-      } });
+  for (const result of ["accepted", "unchanged", "restart-failed", "changed-owner"] as const) {
+    test(`desktop setup reset on this Mac with a second computer (${result})`, async ({ page }) => {
+      await page.addInitScript(() => {
+        const status = { state: "running", updatedAt: new Date().toISOString() };
+        Object.assign(window, { xmatrixDesktop: {
+          client: "desktop", platform: "darwin", getContext: async () => ({
+            client: "desktop", platform: "darwin", machineId: "laptop", version: "5.1.29-beta.60", hostname: "Laptop",
+          }),
+          getDaemonStatus: async () => status, getUpdateStatus: async () => ({ state: "disabled" }),
+          getSetupStatus: async () => ({ setupVersion: 1, completedAt: status.updatedAt }),
+          setTitle: async () => {}, setBadge: async () => {}, discoverAgentPresets: async () => [],
+          restartDaemon: async () => {
+            const restart = (window as unknown as { restartLocalService: () => Promise<boolean> }).restartLocalService;
+            return await restart() ? status : { ...status, state: "error" };
+          },
+        } });
+      });
+      const dialog = await open(page);
+      const laptop = { id: "daemon", userId: owner, name: "Laptop", machineId: "laptop", status: "online", metadata: {} };
+      await fixtureJson(page, "devices", "**/api/xmatrix/machine-daemons", { daemons: [laptop, { ...laptop, machineId: "server", name: "Server" }] });
+      await fixtureRule(page, { id: "local-rejoin", pattern: "**/api/xmatrix/machines/laptop/rejoin", method: "POST",
+        responder: { kind: "deferred", json: { machineId: "laptop", rejoined: result !== "unchanged" } } });
+      await fixtureJson(page, "remote-rejoin", "**/api/xmatrix/machines/server/rejoin", {}, { method: "POST" });
+      await dialog.getByRole("checkbox", { name: /Agents and computers/ }).check();
+      await dialog.getByText("Review").click();
+      await expect(dialog.getByText("Laptop (this computer, reconnect automatically)")).toBeVisible();
+      expect(await fixtureRequests(page, "local-rejoin")).toEqual([]);
+      await fixtureJson(page, "welcome-history", "**/api/xmatrix/channels/guide/history**", { messages: [], hasMore: false });
+      await dialog.getByRole("textbox").fill("RESET");
+      await dialog.getByText("Confirm reset").click();
+      await expect.poll(() => fixtureRequests(page, "local-rejoin")).toHaveLength(1);
+      await fixtureJson(page, "disabled", "**/api/xmatrix/spaces/*/agent-registrations", { registrations: [], capabilities: [] });
+      // Removal must happen before rejoin. A successful HTTP reply alone
+      // cannot populate the directory. Only a subsequent bridge restart can.
+      expect(await fixtureRequests(page, "machine-delete")).toHaveLength(2);
+      await fixtureJson(page, "retired", "**/api/xmatrix/machine-daemons", { daemons: [] });
+      let restarts = 0;
+      await page.exposeFunction("restartLocalService", async () => {
+        restarts++;
+        if (result !== "accepted") return false;
+        await fixtureJson(page, "online", "**/api/xmatrix/machine-daemons", { daemons: [{ ...laptop,
+          metadata: { harnesses: { schemaVersion: 1, capturedAt: new Date().toISOString(),
+            items: [{ id: "codex", installed: true, probeStatus: "ok", version: "0.177.3" }] } } }] });
+        return true;
+      });
+      if (result === "changed-owner") {
+        await page.evaluate(() => {
+          const bridge = window.xmatrixDesktop!;
+          const previous = bridge.getContext;
+          bridge.getContext = async () => ({ ...await previous(),
+            sessionHandoff: { userId: "other", daemon: "reloaded", updatedAt: new Date().toISOString() } });
+        });
+      }
+      await releaseFixture(page, "local-rejoin");
+      if (result === "accepted") {
+        await expect(page).toHaveURL(/\/channels\/keep-welcome--guide/);
+        const codex = page.getByTestId("connect-machine").getByRole("checkbox", { name: "Codex" });
+        await expect(codex).toBeVisible();
+        await expect(codex).not.toBeChecked();
+        await codex.check();
+        await expect(codex).toBeChecked();
+      } else {
+        await expect(dialog.getByRole("alert")).toContainText("Reset complete. This computer has not reconnected yet.");
+        await expect(dialog.getByText("Confirm reset")).toHaveCount(0);
+      }
+      expect(await fixtureRequests(page, "machine-delete")).toHaveLength(2);
+      expect(await fixtureRequests(page, "local-rejoin")).toHaveLength(1);
+      expect(await fixtureRequests(page, "remote-rejoin")).toHaveLength(0);
+      expect(restarts).toBe(result === "accepted" || result === "restart-failed" ? 1 : 0);
     });
-    const dialog = await open(page);
-    const laptop = { id: "daemon", userId: owner, name: "Laptop", machineId: "laptop", status: "online", metadata: {} };
-    await fixtureJson(page, "devices", "**/api/xmatrix/machine-daemons", { daemons: [laptop, { ...laptop, machineId: "server", name: "Server" }] });
-    await fixtureRule(page, { id: "local-rejoin", pattern: "**/api/xmatrix/machines/laptop/rejoin", method: "POST",
-      responder: { kind: "deferred", json: { machineId: "laptop", rejoined: true } } });
-    await fixtureJson(page, "remote-rejoin", "**/api/xmatrix/machines/server/rejoin", {}, { method: "POST" });
-    await dialog.getByRole("checkbox", { name: /Agents and computers/ }).check();
-    await dialog.getByText("Review").click();
-    await expect(dialog.getByText("Laptop (this computer, reconnect automatically)")).toBeVisible();
-    expect(await fixtureRequests(page, "local-rejoin")).toEqual([]);
-    await fixtureJson(page, "welcome-history", "**/api/xmatrix/channels/guide/history**", { messages: [], hasMore: false });
-    await dialog.getByRole("textbox").fill("RESET");
-    await dialog.getByText("Confirm reset").click();
-    await expect.poll(() => fixtureRequests(page, "local-rejoin")).toHaveLength(1);
-    await fixtureJson(page, "disabled", "**/api/xmatrix/spaces/*/agent-registrations", { registrations: [], capabilities: [] });
-    await fixtureJson(page, "online", "**/api/xmatrix/machine-daemons", { daemons: [{ ...laptop,
-      metadata: { harnesses: { schemaVersion: 1, capturedAt: new Date().toISOString(),
-        items: [{ id: "codex", installed: true, probeStatus: "ok", version: "0.177.3" }] } } }] });
-    await releaseFixture(page, "local-rejoin");
-    await expect(page).toHaveURL(/\/channels\/keep-welcome--guide/);
-    expect(await fixtureRequests(page, "machine-delete")).toHaveLength(2);
-    expect(await fixtureRequests(page, "local-rejoin")).toHaveLength(1);
-    expect(await fixtureRequests(page, "remote-rejoin")).toHaveLength(0);
-    expect(await page.evaluate(() => sessionStorage.getItem("restarts"))).toBe("1");
-    await expect(page.getByTestId("connect-machine").getByRole("checkbox", { name: "Codex" })).toBeVisible();
-    await expect(page.getByTestId("connect-machine").getByRole("checkbox", { name: "Codex" })).not.toBeChecked();
-  });
+  }
 
   test("a new computer requires a fresh review before disabling any agent", async ({ page }) => {
     const dialog = await open(page);
