@@ -2,6 +2,7 @@ import { loadDocumentWindows, needsDocumentWindow, renderAgentTurnMessage, type 
 import { SWITCH_CONTINUATION_FRAME_CAPABILITY } from "../product-agent-model-effort";
 import { plainDeliveryRecord } from "./delivery-record";
 import {
+  AGENT_INBOX_FRAME_CAPABILITY,
   AGENT_RUNTIME_LIVE_OUTPUT,
   AGENT_RUNTIME_TURN_INTERRUPT,
   type AgentInstanceClientMessage,
@@ -778,6 +779,34 @@ export class AgentInstanceRuntimeTransport {
     this.sockets.send(targets[0]![0], { type: "agent_switch_continuation", channelId: input.channelId,
       instanceId: input.instanceId, requestIds: input.requestIds, prompt: input.prompt });
     return true;
+  }
+
+  /**
+   * Hand one durable Agent Inbox wake to the targeted live Instance socket(s)
+   * as a typed frame, never as a Channel message. Reports `unsupported` when
+   * matching socket(s) predate the frame so the Hub may keep the legacy path
+   * only for those runtimes.
+   */
+  deliverAgentInboxWake(input: {
+    channelId: string;
+    instanceId?: string;
+    wake: Extract<AgentInstanceServerMessage, { type: "agent_inbox_wake" }>;
+  }): { delivered: boolean; unsupported: boolean } {
+    let matched = 0;
+    let delivered = 0;
+    for (const [socket, session] of this.sockets.entries()) {
+      if (session.run.channelId !== input.channelId) continue;
+      if (input.instanceId && session.run.instanceId !== input.instanceId) continue;
+      matched += 1;
+      if (!session.clientCapabilities?.includes(AGENT_INBOX_FRAME_CAPABILITY)) continue;
+      try {
+        this.sockets.send(socket, input.wake);
+        delivered += 1;
+      } catch {
+        // A closing socket reports nothing; reconnect replays from data.agent_inbox.
+      }
+    }
+    return { delivered: delivered > 0, unsupported: matched > 0 && delivered === 0 };
   }
 
   async switchInstanceControl(input: {

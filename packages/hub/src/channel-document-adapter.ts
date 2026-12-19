@@ -7,10 +7,11 @@ import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   CHANNEL_DOCUMENT_SEPARATOR,
   channelActivityOf,
+  classifyChannelRecordSurface,
   compareMessagePosition,
   effectiveBlockPosition,
   extractChannelDocumentOutline,
-  isRetiredPlanActivity,
+  isDocumentBlockRecord,
   parseChannelDocumentCommentPayload,
   type ChannelDocumentCommentPayload,
   type ChannelDocumentCommentView,
@@ -99,10 +100,12 @@ export type ChannelDocumentPatchPlan =
 export function isVisibleDocumentChunk(chunk: StorageChunkInput): boolean {
   if (!chunk.messageId || chunk.recalledAt || chunk.deletedAt) return false;
   const meta = chunk.metadata ?? undefined;
-  if (meta) {
-    if (isRetiredPlanActivity(meta)) return false;
-    const activity = channelActivityOf(meta);
-    if (activity?.kind === "work") return false;
+  const record = { messageId: chunk.messageId, body: chunk.body, metadata: meta };
+  if (!isDocumentBlockRecord(record)) {
+    return false;
+  }
+  if (classifyChannelRecordSurface(record) === "execution_activity" && channelActivityOf(meta)?.kind === "work") {
+    return false;
   }
   return chunk.body.length > 0;
 }

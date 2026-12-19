@@ -7,6 +7,41 @@ When the desktop app relaunches already signed into a different account while th
 Verify with `pnpm --filter @xmatrix/web test -- src/components/dashboard/desktop-setup-progress.test.cjs`, `pnpm --filter @xmatrix/web exec tsc --noEmit`, and `pnpm --filter @xmatrix/web lint`.
 Ship Web. Recovery is a CI-validated beta revert. No migration is required.
 
+## Unreleased — Add direct, non-interactive login-state detection for Grok, Devin, Gemini, DeepSeek, Copilot, Kimi, and Auggie
+
+Added official non-interactive `login.status` recipes in `agent-presets.json` for Grok (`grok models`) and Devin (`devin auth status --process-model in-process`), and pure read-only local state/environment observers in `runtime_daemon_harness_login.rs` for Gemini (`~/.gemini/google_accounts.json`, `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`/Vertex env), DeepSeek (`$DSH_HOME/.credentials.yaml`, `$DSH_HOME/.env`, `DEEPSEEK_API_KEY`), Copilot (`~/.copilot/config.json`, `gh` `hosts.yml`, `COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`), Kimi (`~/.kimi-code`/`~/.kimi` credentials and `config.toml`, `KIMI_API_KEY`/`MOONSHOT_API_KEY`), and Auggie (`~/.augment/session.json`, `AUGMENT_SESSION_AUTH`/`AUGMENT_API_TOKEN`). All seven report deterministic `signed_in` / `signed_out` inventory status directly during daemon probing with zero ACP process spawns, zero browser popups, and zero model token usage.
+
+Verify with `pnpm --filter @xmatrix/protocol test`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime runtime_daemon_harness_login`, and `cargo clippy --manifest-path packages/cli-rs/Cargo.toml --all-targets -- -D warnings`.
+Ship CLI and Protocol/Web. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Surface signed-out state inline in Found lists and deduplicate/compact post-onboarding sign-in notices
+
+`installedHarnessCandidates` now forwards each daemon inventory item's existing `login` state (zero extra probes or tokens). `FoundAgentsList` and `InstalledHarnessSwitchList` order ready agents ahead of explicitly `signed_out` harnesses, leave signed-out harnesses unchecked by default in `FoundAgentsList`, label them `Not signed in`, and offer inline `Sign in` directly in the row (auto-selecting the row once sign-in finishes). In `Welcome to xMatrix`, `BringAgentsIn` no longer duplicates `<SignedOutAgents>` once ready agents are present in `AgentsInMessage`, and `AgentsInMessage` leads with ready agents + `Start your first flow` while grouping remaining signed-out agents into a compact secondary list below.
+
+Verify with `pnpm --filter @xmatrix/web typecheck`, `pnpm --filter @xmatrix/web test`, and `pnpm --filter @xmatrix/web exec playwright test e2e/welcome-conversation.spec.ts e2e/installed-harness-switches.spec.ts --project=web`.
+Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Show an inline configurable agent list after Found instead of a post-click access modal
+
+`BringAgentsIn` now renders an inline configurable list (`found-agents-list.tsx`) directly after detecting installed agents so owners can select which agents to bring in, choose `Full access` or `Ask first` per agent (or in bulk), and inspect exact launch parameters inline before clicking `Bring them in`, eliminating the long post-click multi-harness modal. `SpaceAgentSetupCard`'s `InstalledHarnessSwitchList` shares the same inline access selector and expandable details, and `apps/web/src/web/dynamic.tsx` now preserves each mounted dynamic component's initial sync/lazy render mode so lazy-loaded views do not remount and lose input state or focus on their first parent re-render.
+
+Verify with `pnpm --filter @xmatrix/web test`, `pnpm --filter @xmatrix/web typecheck`, and `pnpm --filter @xmatrix/web exec playwright test e2e/welcome-conversation.spec.ts e2e/installed-harness-switches.spec.ts e2e/desktop-setup-problem.spec.ts --project=web`.
+Ship Web. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Converge Live Document block-surface contracts, prompts, and structural CI boundary guards
+
+Added `@xmatrix/protocol`'s `classifyChannelRecordSurface` (`"document_block" | "agent_inbox_wake" | "settled_transition" | "execution_activity"`) and positive `isDocumentBlockRecord` predicate, wiring them through blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), Web timeline/preview filters, and Voice delivery. Updated `channel-contract-marked.md`, `docs/design/harness-questions.md`, and `docs/architecture/live-document-boundaries.md` to reflect targeted in-place block mutation (`edit:` / `patch:` / `under:` / `after:`) and in-place card settlement without standalone withdrawal notices, and wired `scripts/check-live-document-boundaries.mjs` into `pnpm check` to forbid reintroducing generic unanchored Hub system-notice appends, retired transition message kinds, or scattered client-side runtime blacklists.
+
+Verify with `pnpm check:live-doc`, `pnpm --filter @xmatrix/protocol test`, `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-core -p xmatrix-cli-runtime`, and `pnpm check`.
+Ship Hub, Web, and CLI. Recovery is a CI-validated beta revert. No migration is required.
+
+## Unreleased — Add `data.agent_inbox` storage and unify non-document runtime record isolation across Hub, Document API, and Web
+
+Added the expand-only `data.agent_inbox` table (`0328_expand_agent_inbox.sql`, `0329_expand_agent_inbox_indexes.sql`) and `PostgresAgentInboxRepository`, mirroring Agent runtime coordination wakes (`switch-continuation`, `capacity-retry`, `page-co-write`, `norn-end-wake`, `connector-receipt-wake`, `settings-ready`, and `collaborator-goal-sync`) at the single Hub append boundary (`mirrorAgentInboxWake`). Consolidated all scattered Web/adapter blacklists onto `@xmatrix/protocol`'s `isNonDocumentRuntimeRecord` and `isSettledSystemTransitionRecord`, excluding non-document runtime records from blockless document projection (`isVisibleDocumentChunk`), fold-aware pagination (`classifyFoldableHistoryRow`), human live WebSocket fanout and push notifications (`deliverChannelMessage`, `HumanPort.deliverChannelMessage`), and Web/Voice timeline views.
+
+Verify with `pnpm --filter @xmatrix/db migrations:check`, `pnpm --filter @xmatrix/protocol test`, `node packages/hub/test/run-suite.mjs test/agent-inbox-isolation.test.mjs`, `pnpm --filter @xmatrix/web test`, and `pnpm check`.
+Ship DB, Hub, and Web. Recovery is a CI-validated beta revert; `data.agent_inbox` is expand-only.
+
 ## Unreleased — Eliminate standalone transition notices for settings-ready wakes, turn retries, clean stops, channel leaves, and recovered stalls
 
 Settings card completions (`answerSettingsCard`) now record in place on the settings card via `recordCommandResult` (`code: "settings_ready"`) and wake the requesting Agent Instance with a quiet instruction (`xmatrix.quiet` + `isAgentInstruction`) instead of posting a human-facing `xmatrix.system.settings-ready` prose row. Model-capacity retry polling (`reconcileAgentTurnRetries`) no longer appends unread-polluting `xmatrix.system.turn-retry` rows alongside the `xmatrix.capacity-retry` continuation wake; Agent channel-leave stops (`stopAgentRunLeavingChannel`) no longer post `@agent left the channel.` chat rows (`ProductAgentInterventionPort.publishSystemNotice` removed); unprompted routine clean stop confirmations (`publishMachineStopResultNotice`) no longer append standalone `xmatrix.system.stop-result` rows; and stalled-turn warning notices are updated in place with `xmatrixStallRecoveredAt` once the Instance resumes real progress.

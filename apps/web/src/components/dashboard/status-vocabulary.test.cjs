@@ -79,9 +79,9 @@ test("there is no native select", () => {
      year old and twenty native selects had accumulated under it. */
   const offenders = [];
   for (const file of tree.files(/\.tsx?$/)) {
-    const lines = strippedOfComments(tree.read(file)).split("\n");
+    const lines = strippedOfComments(tree.read(file)).split(/\r?\n/);
     lines.forEach((line, index) => {
-      if (/<select[\s>]/.test(line)) {
+      if (/<select(?:\s|>|$)/.test(line)) {
         offenders.push(`${tree.relative(file)}:${index + 1}`);
       }
     });
@@ -90,6 +90,23 @@ test("there is no native select", () => {
     offenders,
     [],
     "use GlassSelect from @/components/ui/glass-select:\n" + offenders.join("\n")
+  );
+
+  /* Also guard that `.app-glass-select-list` is excluded from the generic
+     `.bg-popover` glass/overflow-hidden sweep and stays flat scrollable paper
+     on tool/paper surfaces. */
+  const globalsFiles = tree.files(/globals\.css$/);
+  assert.equal(globalsFiles.length, 1, "expected globals.css");
+  const globalsSrc = strippedOfComments(tree.read(globalsFiles[0]));
+  assert.match(
+    globalsSrc,
+    /\.bg-popover:not\(\.app-glass-select-list\)/u,
+    "globals.css .bg-popover glass sweep must exclude .app-glass-select-list so long lists stay scrollable"
+  );
+  assert.match(
+    globalsSrc,
+    /\.app-glass-select-trigger,\s*\.app-glass-select-list\)/u,
+    "globals.css must style in-flow .app-glass-select-list alongside .app-glass-select-trigger on paper surfaces"
   );
 });
 

@@ -32,7 +32,7 @@ async function openRefusedSummon(page: Parameters<typeof openWorkspaceWithStubs>
   const machineDaemons = [{ id: "daemon-mac", userId: ownerUserId, email: "e2e@xmatrix.test", name: "mac-mini",
     machineId: MACHINE, machineName: "mac-mini", hostId: "host-mac", hostName: "mac-mini", status: "online",
     connectedAt: E2E_NOW, lastSeenAt: new Date().toISOString(), daemonVersion: "1.0.562",
-    metadata: { platform: "macos", capabilities: ["machine_harness_action_v1", "machine_harness_login_v1"],
+    metadata: { platform: "macos", capabilities: ["machine_harness_action_v1", "machine_harness_login_v1", "machine_harness_check_v1"],
       harnesses: { schemaVersion: 1, capturedAt: E2E_NOW,
         items: [item] } } }];
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], registrations, machineDaemons, channels: [CHANNEL] });
@@ -137,13 +137,15 @@ test("a program set up only on its machine shows its own words, and a check afte
   await expect(notice).toContainText("Run qwen in a terminal on that computer, set it up as it asks, then check again.");
   await expect(notice.getByRole("button", { name: "Disable Qwen Code on mac-mini", exact: true })).toBeVisible();
   await expect(notice.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
-  // The machine starts Qwen Code again the way a launch does, and now it opens a session.
+  // The machine checks only Qwen Code on demand, and now it opens a session.
   await fixtureJson(page, "check-again", `**/api/xmatrix/machine-daemons/harness-actions/${encodeURIComponent(START)}`, {
-    controlId: START, presetId: "custom", action: "refresh", status: "succeeded",
-    result: { presetId: "custom", action: "refresh", status: "succeeded", inventory: { schemaVersion: 1, capturedAt: E2E_NOW,
-      items: [{ id: "qwen", installed: true, probeStatus: "ok", version: "0.26.0", login: "signed_in" }] } } });
+    controlId: START, presetId: "qwen", action: "check", status: "succeeded",
+    result: { presetId: "qwen", action: "check", status: "succeeded",
+      item: { id: "qwen", installed: true, probeStatus: "ok", version: "0.26.0", login: "signed_in" } } });
   await notice.getByRole("button", { name: "Check again" }).click();
   await expect(notice).toContainText("Your message went to it again.", { timeout: 20_000 });
+  await expect.poll(() => fixtureRequestBodies(page, "sign-in-issue"))
+    .toEqual([{ machineId: MACHINE, hostId: "host-mac", presetId: "qwen", action: "check" }]);
   await expect.poll(() => fixtureRequestBodies(page, "launch-anyway"))
     .toEqual([{ body: "@auto fix the build", sourceMention: "@auto" }]);
   await page.screenshot({ path: test.info().outputPath("set-up-there-notice.png") });

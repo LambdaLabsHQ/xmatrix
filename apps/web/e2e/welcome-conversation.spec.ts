@@ -2,7 +2,7 @@ import type { DesktopAgentPresetDiscovery } from "../src/lib/desktop/bridge";
 import { expect, test } from "./fixtures";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureChannelCatalog, fixtureJson,
-  fixtureRequestBodies, fixtureRequests, fixtureRule, harnessRegistrations, installWorkspaceStubs, openWorkspaceWithStubs,
+  fixtureRequestBodies, fixtureRequests, fixtureRule, fixtureUnconfirmedAccessEach, harnessRegistrations, installWorkspaceStubs, openWorkspaceWithStubs,
   releaseFixture,
 } from "./workspace-fixtures";
 
@@ -166,6 +166,166 @@ test.describe("an agent too old for xMatrix", () => {
     await expect.poll(() => fixtureRequestBodies(page, "update")).toEqual([
       { machineId: "machine:laptop", hostId: "host-laptop", presetId: "cursor", action: "update" },
     ]);
+  });
+});
+
+test.describe("found agents inline configuration", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+
+  const laptopDaemonWith = (items: Array<Record<string, unknown>>, withLogin = false) => ({
+    ...laptop(),
+    ...(withLogin ? { daemonVersion: "1.0.546" } : {}),
+    metadata: {
+      platform: "macos",
+      ...(withLogin ? { capabilities: ["machine_harness_action_v1", "machine_harness_login_v1"] } : {}),
+      harnesses: { schemaVersion: 1, capturedAt: E2E_NOW, items },
+    },
+  });
+
+  const ownedRegistrations = (harnesses: string[], machineId = "machine:laptop", machineName = "Laptop") =>
+    harnessRegistrations(harnesses).map((registration) => ({
+      ...registration,
+      key: { ...registration.key, ownerUserId: "e2e-user", machineId },
+      machineName,
+      canManageOwnerGrant: true,
+      canConfigureSpace: true,
+      canRemoveFromSpace: true,
+    }));
+
+  test("lists found agents right after Found and applies inline selection and access without a modal", async ({ page }) => {
+    const daemon = laptopDaemonWith([
+      { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302" },
+      { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0" },
+      { id: "deepseek", installed: true, probeStatus: "ok", version: "1.0.0" },
+    ]);
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [daemon] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
+    await fixtureUnconfirmedAccessEach(page, ["claude", "codex", "deepseek"]);
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+
+    const list = page.getByTestId("found-agents-list");
+    await expect(list).toBeVisible({ timeout: 20_000 });
+    await expect(list.getByTestId("found-agent-row")).toHaveCount(3);
+
+    // Inline details reveal exact launch parameters before bringing agents in.
+    const codexRow = list.locator('[data-testid="found-agent-row"][data-harness="codex"]');
+    await codexRow.getByRole("button", { name: "Details" }).click();
+    await expect(codexRow.getByTestId("agent-access-lines")).toContainText("Starts each session with sandbox=danger-full-access");
+
+    // Configure Codex as Ask first directly in the list, and exclude DeepSeek.
+    await codexRow.getByRole("radio", { name: "Ask first" }).click();
+    await list.locator('[data-testid="found-agent-row"][data-harness="deepseek"]').getByRole("checkbox").uncheck();
+    const submit = page.getByRole("button", { name: "Bring 2 in", exact: true });
+    await expect(submit).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("found-agents-inline-mobile.png") });
+
+    await fixtureJson(page, "enable-command", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
+    await fixtureRule(page, {
+      id: "enabled-catalog",
+      pattern: /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?[^#]*)?$/u,
+      responder: {
+        kind: "sequence",
+        responses: [
+          { json: { registrations: ownedRegistrations(["claude"]), capabilities: [] } },
+          { json: { registrations: ownedRegistrations(["claude", "codex"]), capabilities: [] } },
+        ],
+      },
+    });
+    await submit.click();
+    // No modal dialog pops up after clicking Bring in.
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => fixtureRequestBodies(page, "enable-command")).toEqual([
+      expect.objectContaining({
+        action: "create",
+        key: expect.objectContaining({ machineId: "machine:laptop", harness: "claude" }),
+        environment: expect.objectContaining({ launch: expect.objectContaining({ access: "full" }) }),
+      }),
+      expect.objectContaining({
+        action: "create",
+        key: expect.objectContaining({ machineId: "machine:laptop", harness: "codex" }),
+        environment: expect.objectContaining({ launch: expect.objectContaining({ access: "ask" }) }),
+      }),
+    ]);
+  });
+
+  test("marks signed-out found agents unchecked by default with inline sign-in, and deduplicates compact post-add notices", async ({ page }) => {
+    const daemon = laptopDaemonWith([
+      { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
+      { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
+      { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
+    ], true);
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [daemon] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
+    await fixtureUnconfirmedAccessEach(page, ["codex"]);
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+
+    const list = page.getByTestId("found-agents-list");
+    await expect(list).toBeVisible({ timeout: 20_000 });
+    const rows = list.getByTestId("found-agent-row");
+    await expect(rows).toHaveCount(3);
+    // Ready agent (Codex) is ordered first and checked; signed-out agents follow unchecked with inline Sign in.
+    await expect(rows.nth(0)).toHaveAttribute("data-harness", "codex");
+    await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
+    await expect(rows.nth(1)).toHaveAttribute("data-harness", "claude");
+    await expect(rows.nth(1).getByRole("checkbox")).not.toBeChecked();
+    await expect(rows.nth(1)).toContainText("Not signed in");
+    await expect(rows.nth(1).getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    await expect(rows.nth(2)).toHaveAttribute("data-harness", "cursor");
+    await expect(rows.nth(2).getByRole("checkbox")).not.toBeChecked();
+    await page.screenshot({ path: test.info().outputPath("found-agents-signed-out-mobile.png") });
+
+    const submit = page.getByRole("button", { name: "Bring 1 in", exact: true });
+    await expect(submit).toBeVisible();
+    await fixtureJson(page, "enable-command", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
+    await fixtureJson(page, "enabled-catalog", /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?[^#]*)?$/u, {
+      registrations: ownedRegistrations(["codex"]),
+      capabilities: [],
+    });
+    await submit.click();
+    await expect.poll(() => fixtureRequestBodies(page, "enable-command")).toEqual([
+      expect.objectContaining({
+        action: "create",
+        key: expect.objectContaining({ machineId: "machine:laptop", harness: "codex" }),
+      }),
+    ]);
+  });
+
+  test("when ready and signed-out agents coexist in welcome, signed-out items appear once below ready agents in compact rows", async ({ page }) => {
+    const machineDaemons = [{
+      ...laptopDaemonWith([
+        { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0", login: "signed_in" },
+        { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302", login: "signed_out" },
+        { id: "cursor", installed: true, probeStatus: "ok", version: "2026.02.01", login: "signed_out" },
+      ], true),
+      id: "daemon-1",
+      name: "Workstation",
+      machineId: "machine",
+      machineName: "Workstation",
+      hostId: "host-1",
+      hostName: "Workstation",
+    }];
+    await openWorkspaceWithStubs(page, {
+      spaces: [E2E_SPACE],
+      registrations: ownedRegistrations(["codex", "claude", "cursor"], "machine", "Workstation"),
+      machineDaemons,
+      channels: [{ ...WELCOME, messageCount: 2, lastMessageSequence: 2 }],
+    });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, {
+      messages: [BRING, IN],
+      hasMore: false,
+    });
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+
+    // BringAgentsIn does not duplicate signed-out items once AgentsInMessage has ready agents.
+    await expect(page.getByTestId("connect-machine").getByTestId("signed-out-agent")).toHaveCount(0, { timeout: 20_000 });
+    const agentsIn = page.locator('[data-onboarding-stage="agents-in"]');
+    await expect(agentsIn).toContainText("@codex is in. Mention it here to give it work.");
+    const compact = agentsIn.getByTestId("signed-out-agents-compact");
+    await expect(compact).toBeVisible();
+    await expect(compact).toContainText("2 agents on Workstation aren't signed in yet");
+    await expect(compact.getByTestId("signed-out-agent")).toHaveCount(2);
+    await expect(compact.getByRole("button", { name: "Disable Claude Code on Workstation", exact: true })).toHaveText("Disable");
+    await page.screenshot({ path: test.info().outputPath("welcome-signed-out-compact-mobile.png") });
   });
 });
 

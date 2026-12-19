@@ -47,6 +47,7 @@ export { agentInstancePresenceLabel } from "./workspace-shell-presence";
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
@@ -420,7 +421,9 @@ function channelRowIdFromEventTarget(target: EventTarget | null): string {
 }
 
 export function usePointerFirstSelect(select: () => void) {
-  return {
+  const selectRef = useRef(select);
+  selectRef.current = select;
+  return useMemo(() => ({
     onRowPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
       if (event.pointerType !== "mouse" || event.button !== 0) return false;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
@@ -428,7 +431,7 @@ export function usePointerFirstSelect(select: () => void) {
       if (pointerActivationAlreadyHandled(rowId)) return true;
       event.currentTarget.classList.add("app-channel-row-active");
       try {
-        select();
+        selectRef.current();
       } finally {
         rememberPointerActivation(rowId);
       }
@@ -436,9 +439,9 @@ export function usePointerFirstSelect(select: () => void) {
     },
     onRowClick: () => {
       if (pointerActivationIsPending()) return;
-      select();
+      selectRef.current();
     },
-  };
+  }), []);
 }
 
 export const productMessageAttachmentMediaClient = new ProductMessageAttachmentMediaClient();
@@ -717,12 +720,19 @@ export function scrollElementIntoContainerTop(
   scrollContainerToDesiredElementTop(scrollContainer, elementBox.top, containerBox.top + topOffsetPx, options?.behavior);
 }
 
+const STABLE_CALLBACK_WRAPPERS = new WeakSet<(...args: never[]) => unknown>();
+
 export function useStableCallback<T extends (...args: never[]) => unknown>(callback: T): T {
   const callbackRef = useRef(callback);
   useLayoutEffect(() => {
     callbackRef.current = callback;
   }, [callback]);
-  return useCallback(((...args: Parameters<T>) => callbackRef.current(...args)) as T, []);
+  const wrapped = useCallback(((...args: Parameters<T>) => callbackRef.current(...args)) as T, []);
+  if (typeof callback === "function" && STABLE_CALLBACK_WRAPPERS.has(callback)) {
+    return callback;
+  }
+  STABLE_CALLBACK_WRAPPERS.add(wrapped);
+  return wrapped;
 }
 
 const PHONE_MEDIA_QUERY = "(max-width: 767px)";

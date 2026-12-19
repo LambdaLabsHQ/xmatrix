@@ -101,12 +101,15 @@ function installedHarnessTests(name: string, context: typeof E2E_DESKTOP_CONTEXT
       await fixtureRule(page, { id: "enabled-catalog", pattern: CATALOG, responder: { kind: "sequence",
         responses: [catalog(["claude"]), catalog(["claude", "codex"])].map((json) => ({ json })) } });
       await fixtureUnconfirmedAccessEach(page, ["claude", "codex"]);
+      // Access is configured directly inside the Found list, so Bring them in applies it without a modal.
+      await page.locator('[data-testid="installed-harness-switches"] [data-harness="codex"]').getByRole("radio", { name: "Ask first" }).click();
       await bring.click();
-      // One question covers every harness about to be added.
-      await page.getByRole("dialog", { name: "Full access on this machine?" }).getByRole("button", { name: "Add 2 with full access" }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
       await expect.poll(() => fixtureRequestBodies(page, "enable-command")).toEqual([
-        expect.objectContaining({ action: "create", key: key("claude") }),
-        expect.objectContaining({ action: "create", key: key("codex") }),
+        expect.objectContaining({ action: "create", key: key("claude"),
+          environment: expect.objectContaining({ launch: expect.objectContaining({ access: "full" }) }) }),
+        expect.objectContaining({ action: "create", key: key("codex"),
+          environment: expect.objectContaining({ launch: expect.objectContaining({ access: "ask" }) }) }),
       ]);
       await expect(bring).toHaveCount(0);
       await page.screenshot({ path: test.info().outputPath(`onboarding-enabled-${name}.png`) });
@@ -156,14 +159,14 @@ test("bulk failure stays visible and retry continues with the remaining pair", a
   await fixtureJson(page, "partial-catalog", CATALOG, catalog(["claude"]));
   await fixtureUnconfirmedAccessEach(page, ["claude", "codex"]);
   await bring.click();
-  await page.getByRole("button", { name: "Add 2 with full access" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByTestId("installed-harness-switches").getByRole("alert")).toHaveText("Couldn't save the harness switch. Space policy changed. Try again.");
   await expect(bring).toBeVisible();
   await fixtureJson(page, "retry-enable", COMMANDS, { version: 1 }, { method: "POST" });
   await fixtureJson(page, "retry-catalog", CATALOG, catalog(["claude", "codex"]));
   await fixtureUnconfirmedAccess(page, "codex");
   await bring.click();
-  await page.getByRole("button", { name: "Add with full access" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect.poll(() => fixtureRequestBodies(page, "retry-enable")).toEqual([
     expect.objectContaining({ action: "create", key: key("codex") }),
   ]);

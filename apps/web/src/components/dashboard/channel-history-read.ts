@@ -269,6 +269,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             }
           });
         }
+        if (held().length > 0) {
+          ctx.onChannelSwitchMessages?.(channelId);
+        }
         return true;
       }
       if (readPlan === "wait_socket_painted_grace") {

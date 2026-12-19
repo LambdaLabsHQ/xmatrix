@@ -1,6 +1,12 @@
 import { activityIsAgentContext, activityWorkDiffAdmits } from "@xmatrix/core-mbt";
 import { CHANNEL_QUIET_MESSAGE_KIND, isQuietMessage } from "./block-fold.js";
 import {
+  CHANNEL_ACTIVITY_MESSAGE_KIND,
+  COMMAND_RESULT_ANNOTATION_NAMESPACE,
+  SYSTEM_ANNOTATION_AUTHOR,
+  isNornAskProgramMessage,
+} from "./channel-activity-constants.js";
+import {
   CONNECTOR_RECEIPT_FIXES_KEY,
   connectorReceiptFixesOf,
   type ConnectorReceiptFix,
@@ -13,9 +19,6 @@ import { rfc3339TimestampEpochNanoseconds } from "./timestamp.js";
  * kept in the Channel timeline as compact entries instead of narration
  * (docs/design/conversation-activity.md).
  */
-
-/** Timeline message kind of an activity entry. */
-export const CHANNEL_ACTIVITY_MESSAGE_KIND = "xmatrix.activity";
 
 /** Metadata provenance of an activity entry: context for Agents, never unread for people. */
 export const CHANNEL_ACTIVITY_PROVENANCE = "activity";
@@ -42,39 +45,32 @@ export const isChannelActivity = (metadata: unknown): boolean => provenanceOf(me
 export const isAgentContextMessage = (metadata: unknown): boolean =>
   activityIsAgentContext(provenanceOf(metadata));
 
-/** The timeline kind a message is appended with: activity or quiet source takes precedence over caller input. */
+/**
+ * Metadata `kind` of a person's answer to a questionnaire card. The answer is
+ * settled in place on the card (`questionnaireState` / `nornResolution`); the
+ * record carrying `requestKey` + `answers` is only an Agent-runtime wake for the
+ * parked harness, never a readable Document Block.
+ */
+export const QUESTIONNAIRE_ANSWER_KIND = "xmatrix.questionnaire_answer.v1";
+
+/** `data.agent_inbox.wake_kind` for a questionnaire card answer. */
+export const QUESTIONNAIRE_ANSWER_WAKE_KIND = "questionnaire-answer";
+
+/** Whether metadata belongs to a questionnaire-answer runtime wake record. */
+export function isQuestionnaireAnswerMetadata(metadata: unknown): boolean {
+  return Boolean(
+    metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+    (metadata as Record<string, unknown>).kind === QUESTIONNAIRE_ANSWER_KIND,
+  );
+}
+
+/** The timeline kind a message is appended with: activity or runtime-only envelopes take precedence over caller input. */
 export const activityMessageKind = (requested: string | undefined, metadata: unknown): string | undefined =>
   isChannelActivity(metadata)
     ? CHANNEL_ACTIVITY_MESSAGE_KIND
-    : isQuietMessage(metadata)
+    : isQuestionnaireAnswerMetadata(metadata) || isQuietMessage(metadata)
       ? CHANNEL_QUIET_MESSAGE_KIND
       : requested;
-
-/** The Hub's record that a questionnaire card was answered or withdrawn. */
-export const QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE = "xmatrix.questionnaire";
-
-/** The Hub's answer to a command a message wrote (`/model`, `/effort`, a stop, a reborn or handoff). */
-export const COMMAND_RESULT_ANNOTATION_NAMESPACE = "xmatrix.command-result";
-
-/**
- * Message kinds the Hub commits for one Agent Instance to act on: continue a
- * turn a switch cancelled, retry one capacity cut short, co-write a page. The
- * Channel log is their durable inbox, so a resting or reconnecting Instance
- * still reads them; no person reads them. They neither preview, count as
- * unread, nor take a row.
- */
-export const NORN_END_WAKE_MESSAGE_KIND = "xmatrix.system.norn-end-wake";
-export const CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND = "xmatrix.system.connector-receipt-wake";
-/** Legacy collaborator goal sync message kind written before `xmatrix.quiet` adoption. */
-export const COLLABORATOR_INSTRUCTION_MESSAGE_KIND = "xmatrix.agent.instruction";
-
-export const AGENT_INSTRUCTION_MESSAGE_KINDS = [
-  "xmatrix.switch-continuation",
-  "xmatrix.capacity-retry",
-  "xmatrix.system.page-co-write",
-  NORN_END_WAKE_MESSAGE_KIND,
-  CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
-] as const;
 
 /** Whether a message's metadata is an Agent instruction (AGENT_INSTRUCTION_MESSAGE_KINDS). */
 export function isAgentInstruction(metadata: Record<string, unknown> | undefined): boolean {
@@ -97,32 +93,190 @@ export function isAgentInstruction(metadata: Record<string, unknown> | undefined
       (retry as { version?: unknown }).version === 1);
 }
 
+export interface RuntimeRecordClassificationInput {
+  readonly messageId?: string;
+  readonly body?: string;
+  readonly metadata?: Record<string, unknown> | null;
+}
+
 /**
- * The message xMatrix writes for a question an Agent asks with a command
- * (`xmatrix ask`, `confirm`, `choose`): the program's message is its identity,
- * and its end is the asker's answer. A person reads the question on its card,
- * which names the asker and says how it was answered, so neither message takes
- * a row of its own; the asking Instance still reads both.
+ * Single protocol-owned classifier for retired or already-settled system
+ * transition records (e.g. legacy `norn-end:` answered receipts, `settings-ready:`
+ * wakes, withdrawn questionnaire notices, switch continuations, retry notices,
+ * recovered stall notices, and routine clean stop confirmations).
  */
-export const NORN_ASK_MESSAGE_PREFIX = "norn-ask:";
-const NORN_ASK_END_PREFIX = `norn-end:${NORN_ASK_MESSAGE_PREFIX}`;
-/** Whether a message is the program or the end of a question an Agent asked with a command. */
-export const isNornAskProgramMessage = (messageId: string): boolean =>
-  messageId.startsWith(NORN_ASK_MESSAGE_PREFIX) || messageId.startsWith(NORN_ASK_END_PREFIX);
+export function isSettledSystemTransitionRecord(entry: RuntimeRecordClassificationInput): boolean {
+  const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
+  const body = typeof entry.body === "string" ? entry.body : "";
+  if (messageId.startsWith("norn-end:") && /\bThe program finished:\s*Answered\(/u.test(body)) {
+    return true;
+  }
+  const metadata = entry.metadata ?? undefined;
+  if (!metadata || metadata.xmatrixSystemNotice !== true) return false;
+  if (
+    metadata.source === "machine_stop_result" &&
+    metadata.stopOutcome === "completed" &&
+    metadata.startupFailed !== true &&
+    !metadata.stopCause
+  ) {
+    return true;
+  }
+  if (metadata.xmatrixSettingsReady !== undefined || messageId.startsWith("settings-ready:")) {
+    return true;
+  }
+  if (metadata.xmatrixSwitchContinuation !== undefined) {
+    return true;
+  }
+  if (metadata.xmatrixTurnRetry !== undefined) {
+    return true;
+  }
+  if (metadata.xmatrixStallRecoveredAt !== undefined) {
+    return true;
+  }
+  if (
+    metadata.xmatrixQuestionnaireState !== undefined ||
+    metadata.kind === "xmatrix.questionnaire.withdrawn" ||
+    messageId.startsWith("questionnaire-withdrawn:")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export type ChannelRecordSurface =
+  | "document_block"
+  | "agent_inbox_wake"
+  | "settled_transition"
+  | "execution_activity";
+
+/**
+ * Classifies any stored or live Channel record into one of the three orthogonal
+ * Live Document surfaces (`document_block`, `agent_inbox_wake`, `execution_activity`)
+ * plus retired historical `settled_transition` rows.
+ */
+export function classifyChannelRecordSurface(entry: RuntimeRecordClassificationInput): ChannelRecordSurface {
+  const metadata = entry.metadata ?? undefined;
+  const messageId = typeof entry.messageId === "string" ? entry.messageId : "";
+  if (isAgentInstruction(metadata) || isQuestionnaireAnswerMetadata(metadata) ||
+      (messageId && isNornAskProgramMessage(messageId))) {
+    return "agent_inbox_wake";
+  }
+  if (isSettledSystemTransitionRecord(entry) || isRetiredPlanActivity(metadata)) {
+    return "settled_transition";
+  }
+  if (channelActivityOf(metadata) !== undefined) {
+    return "execution_activity";
+  }
+  return "document_block";
+}
+
+/**
+ * Single authoritative boundary predicate distinguishing non-document Agent
+ * runtime coordination / retired transition records from human Document Blocks.
+ * Consumed by Hub live delivery, blockless document projection, fold-aware
+ * pagination, and Web/Voice views so no consumer maintains a drifting blacklist.
+ */
+export function isNonDocumentRuntimeRecord(entry: RuntimeRecordClassificationInput): boolean {
+  const surface = classifyChannelRecordSurface(entry);
+  return surface === "agent_inbox_wake" || surface === "settled_transition";
+}
+
+/**
+ * Positive Live Document domain predicate: true when a record belongs to the
+ * reader-facing Document surface (`document_block` or block-attached `execution_activity`),
+ * false for `agent_inbox_wake` signals and retired `settled_transition` rows.
+ */
+export function isDocumentBlockRecord(entry: RuntimeRecordClassificationInput): boolean {
+  return !isNonDocumentRuntimeRecord(entry);
+}
+
+export interface AgentInboxWakeSpec {
+  readonly wakeKind: string;
+  readonly targetInstanceId: string | null;
+  readonly sourceBlockId: string | null;
+}
+
+/**
+ * Extracts structured `data.agent_inbox` routing metadata from an Agent runtime
+ * instruction record, or returns `undefined` for ordinary Document Blocks.
+ */
+export function extractAgentInboxWakeSpec(input: {
+  readonly metadata?: Record<string, unknown> | null;
+  readonly replyToMessageId?: string | null;
+}): AgentInboxWakeSpec | undefined {
+  const metadata = input.metadata ?? undefined;
+  const str = (value: unknown): string | null =>
+    typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  if (isQuestionnaireAnswerMetadata(metadata) && metadata) {
+    return {
+      wakeKind: QUESTIONNAIRE_ANSWER_WAKE_KIND,
+      targetInstanceId: str(metadata.xmatrixQuestionnaireInstanceId),
+      sourceBlockId: str(metadata.questionnaireMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  if (!isAgentInstruction(metadata) || !metadata) return undefined;
+  const switchCont = metadata.xmatrixSwitchContinuation as { instanceId?: unknown } | undefined;
+  if (switchCont !== undefined) {
+    return {
+      wakeKind: "switch-continuation",
+      targetInstanceId: str(switchCont?.instanceId),
+      sourceBlockId: str(metadata.sourceMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  const retry = metadata.xmatrixTurnRetry as { instanceId?: unknown } | undefined;
+  if (retry !== undefined) {
+    return {
+      wakeKind: "capacity-retry",
+      targetInstanceId: str(retry?.instanceId),
+      sourceBlockId: str(input.replyToMessageId),
+    };
+  }
+  if (metadata.xmatrixPageCoWrite !== undefined) {
+    return {
+      wakeKind: "page-co-write",
+      targetInstanceId: str(metadata.xmatrixRequesterInstanceId),
+      sourceBlockId: str(input.replyToMessageId),
+    };
+  }
+  const nornWake = metadata.xmatrixNornEndWake as { programId?: unknown } | undefined;
+  if (nornWake !== undefined) {
+    return {
+      wakeKind: "norn-end-wake",
+      targetInstanceId: str(metadata.xmatrixOnlyInstanceId) ?? str(metadata.xmatrixRequesterInstanceId),
+      sourceBlockId: str(input.replyToMessageId) ?? str(nornWake?.programId),
+    };
+  }
+  const receiptWake = metadata.xmatrixConnectorReceiptWake as { commandMessageId?: unknown } | undefined;
+  if (receiptWake !== undefined) {
+    return {
+      wakeKind: "connector-receipt-wake",
+      targetInstanceId: str(metadata.xmatrixConnectorRequesterInstanceId),
+      sourceBlockId: str(receiptWake?.commandMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  const settingsReady = metadata.xmatrixSettingsReady as { cardMessageId?: unknown } | undefined;
+  if (settingsReady !== undefined) {
+    return {
+      wakeKind: "settings-ready",
+      targetInstanceId: str(metadata.xmatrixConnectorRequesterInstanceId),
+      sourceBlockId: str(settingsReady?.cardMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  if (metadata.xmatrixCollaboratorGoalSync === true) {
+    return {
+      wakeKind: "collaborator-goal-sync",
+      targetInstanceId: str(metadata.target),
+      sourceBlockId: str(input.replyToMessageId),
+    };
+  }
+  return undefined;
+}
 /**
  * How the Hub's note on a person's Norn request card begins once they
  * delegated the request from it, followed by to whom: the card then asks the
  * Hub whether the request is still theirs to take back.
  */
 export const NORN_DELEGATED_NOTE = "Delegated to ";
-
-/** Author of annotations the Hub writes itself. Public writers cannot take it. */
-export const SYSTEM_ANNOTATION_AUTHOR = "system:xmatrix";
-
-/** Annotation namespaces that hold the Hub's own judgments, written only as system. */
-export function isReservedAnnotationNamespace(namespace: string): boolean {
-  return namespace.trim().toLowerCase().startsWith("xmatrix.");
-}
 
 /** Maximum steps stored in one committed work activity entry. */
 export const WORK_ACTIVITY_MAX_STEPS = 50;
@@ -373,16 +527,6 @@ export function channelActivityOf(metadata: unknown): ChannelActivity | undefine
   } catch {
     return undefined;
   }
-}
-
-/** The payloads of the Hub's own annotations in `namespace`; no other author counts. */
-function hubJudgments(annotations: unknown, namespace: string): Record<string, unknown>[] {
-  if (!Array.isArray(annotations)) return [];
-  return annotations.flatMap((entry) => {
-    const annotation = entry && typeof entry === "object" ? entry as Record<string, unknown> : undefined;
-    if (annotation?.namespace !== namespace || annotation.authorUserId !== SYSTEM_ANNOTATION_AUTHOR) return [];
-    return [annotation.payload && typeof annotation.payload === "object" ? annotation.payload as Record<string, unknown> : {}];
-  });
 }
 
 export type TurnInterruptReceiptStatus = "interrupted" | "idle" | "unsupported" | "error" | "no_instance";
@@ -679,29 +823,6 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
     if (reusedInstances.length) next.reusedInstances = reusedInstances;
   }
   return mergeCommandResults(result, next);
-}
-
-/** How a questionnaire card was settled, as the Hub recorded it. */
-export interface QuestionnaireState {
-  state: "answered" | "cancelled";
-  /** Why a cancelled card closed, when the harness turn was interrupted. */
-  reason?: "interrupted";
-  /** What the person picked or typed, per question id, when answered. */
-  answers?: Record<string, string[]>;
-}
-
-/** The card's settled state from the Hub's own annotation; absent while it is open. */
-export function questionnaireStateOf(annotations: unknown): QuestionnaireState | undefined {
-  for (const payload of hubJudgments(annotations, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE)) {
-    if (payload.state !== "answered" && payload.state !== "cancelled") continue;
-    const reason = payload.state === "cancelled" && payload.reason === "interrupted" ? "interrupted" as const : undefined;
-    const answers = payload.answers && typeof payload.answers === "object" && !Array.isArray(payload.answers)
-      ? Object.fromEntries(Object.entries(payload.answers as Record<string, unknown>).map(([id, values]) =>
-        [id, Array.isArray(values) ? values.filter((value): value is string => typeof value === "string") : []]))
-      : undefined;
-    return { state: payload.state, ...(reason ? { reason } : {}), ...(answers ? { answers } : {}) };
-  }
-  return undefined;
 }
 
 /** Message metadata keys only the Hub writes. Caller-supplied metadata drops them. */

@@ -519,6 +519,11 @@ export {
   type StoredPageBlock,
 } from "./page-block-storage.js";
 export {
+  PostgresAgentInboxRepository,
+  type AgentInboxEntry,
+  type EnqueueAgentInboxInput,
+} from "./agent-inbox.js";
+export {
   BlockPlacementError,
   PostgresBlockPlacementRepository,
   type BlockPlacementPrincipal,

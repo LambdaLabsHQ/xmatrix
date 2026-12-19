@@ -162,6 +162,14 @@ fn inline_comment_turns_keep_default_reply_anchor_inside_comment_thread() {
         "{fallback_prompt}"
     );
     assert!(
+        fallback_prompt.contains("decide for yourself whether to mark"),
+        "{fallback_prompt}"
+    );
+    assert!(
+        fallback_prompt.contains("resolved comments and replies disappear from the document flow"),
+        "{fallback_prompt}"
+    );
+    assert!(
         !fallback_prompt.contains("Do NOT blindly reply"),
         "{fallback_prompt}"
     );

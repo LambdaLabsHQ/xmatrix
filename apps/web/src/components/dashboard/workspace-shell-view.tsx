@@ -15,7 +15,7 @@ import {
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 
 import {
-  memo, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
+  memo, startTransition, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -120,6 +120,8 @@ import {
 } from "./conversation-surface-target";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
+import { OpeningHostPoolProvider } from "./opening-host-pool";
+import { FastConversationSwitchBoundary } from "./fast-channel-switch-stage";
 import { automaticConversationName, browserPageMetadata, channelPresenceInstances, channelVisibilityScope, discussionHead, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import type { HandoffActionResult } from "./handoff-candidates";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
@@ -239,13 +241,30 @@ import type { TimelineEditBridge } from "@/components/document/document-flow-con
 import { LazyPagesSurface } from "@/components/document/lazy-pages-surface";
 import type { QueuedPageSectionTarget } from "@/components/pages/pages-view";
 
+import {
+  getPreloadedMessageTimeline,
+  preloadMessageTimeline,
+} from "./preloaded-message-timeline";
+
 // Views the first screen does not draw load when first shown, so their code is
 // not downloaded and parsed before the app opens. A view panel shows its own
 // layout skeleton while it loads; the trace window opens over the app once loaded.
-const loadTimeline = () => import("./workspace-message-timeline").then(m => m.MessageTimeline);
+const loadTimeline = () => preloadMessageTimeline();
 const MessageTimeline = dynamic(loadTimeline, {
   loading: () => <MessageTimelineSkeleton messageCount={3} />,
+  initialResolved: getPreloadedMessageTimeline,
 });
+if (
+  typeof window !== "undefined"
+  && (
+    window.location.pathname === "/app"
+    || window.location.pathname.startsWith("/app/")
+    || window.location.pathname === "/workspace"
+    || window.location.pathname.startsWith("/workspace/")
+  )
+) {
+  void MessageTimeline.preload().catch(() => undefined);
+}
 const FlowPlacedMemoryWindows = dynamic(() => import("./memory-live-block-window").then(m => m.FlowPlacedMemoryWindows));
 
 // Optional destinations must not load the history renderer or the setup
@@ -341,9 +360,33 @@ function DeferredDetails({ channel, timeline, history, fallback = null, children
   children: (channel: NonNullable<WorkspaceShellModel["selectedChannel"]>,
     timeline: WorkspaceShellModel["timeline"], history: WorkspaceShellModel["renderableHistory"]) => ReactNode;
 }) {
-  const shown = useDeferredValue(channel);
-  const rows = useDeferredValue(timeline);
-  const messages = useDeferredValue(history);
+  const [deferred, setDeferred] = useState(() => ({ channel, timeline, history }));
+  useEffect(() => {
+    if (
+      deferred.channel === channel
+      && deferred.timeline === timeline
+      && deferred.history === history
+    ) {
+      return;
+    }
+    if (!channel || !deferred.channel) {
+      setDeferred({ channel, timeline, history });
+      return;
+    }
+    let timer = 0;
+    const raf = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        setDeferred({ channel, timeline, history });
+      }, 0);
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [channel, deferred.channel, deferred.history, deferred.timeline, history, timeline]);
+  const shown = channel ? (deferred.channel ?? channel) : null;
+  const rows = deferred.channel ? deferred.timeline : timeline;
+  const messages = deferred.channel ? deferred.history : history;
   return shown ? children(shown, rows, messages) : fallback;
 }
 
@@ -2710,24 +2753,51 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (timeline.length > 0) markStartup("messages");
   }, [timeline.length]);
-  // Overlap returning native shells and deep-linked browser routes with sign-in.
-  // Keep the editor below the initial read unless a draft already needs it.
+  // Overlap returning native shells and deep-linked browser routes with sign-in
+  // and warm pre-started sessions so the lazy timeline chunk never serializes
+  // behind IDB / session admission.
   useEffect(() => {
-    if (loading && routeInfo.view === "messages" && (desktopBridge || routeInfo.channelKey || routeInfo.legacyChannelId)) {
+    if (routeInfo.view === "messages" && (desktopBridge || routeInfo.channelKey || routeInfo.legacyChannelId || selectedChannelId)) {
       void loadTimeline().catch(() => undefined);
     }
-  }, [loading, desktopBridge, routeInfo.channelKey, routeInfo.legacyChannelId, routeInfo.view]);
-  // Warm the lazy ProseMirror/Yjs editor chunks once an interactive conversation
-  // is open, or during desktop idle after startup settles so clicking `+` /
-  // opening a brand-new or empty channel mounts the editor in 0ms.
+  }, [desktopBridge, routeInfo.channelKey, routeInfo.legacyChannelId, routeInfo.view, selectedChannelId]);
+  // Warm the lazy ProseMirror/Yjs editor chunks immediately when actively
+  // composing a new flow, or 120 ms after post-startup frame settlement once an
+  // interactive conversation is open so editor compilation finishes well after
+  // `entry -> visible` (~45 ms) and well before the user's first channel switch.
+  const hasSelectedChannelId = Boolean(selectedChannelId);
   useEffect(() => {
-    if (selectedChannelId && !composingConversation && timelineLoading) return;
-    if (selectedChannelId || composingConversation) {
-      void preloadLiveBlockEditor();
-      void preloadComposerEditor();
-      return;
+    if (composingConversation) {
+      let timer: number | null = null;
+      const raf = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => {
+          timer = null;
+          void preloadLiveBlockEditor();
+          void preloadComposerEditor();
+        }, 0);
+      });
+      return () => {
+        window.cancelAnimationFrame(raf);
+        if (timer !== null) window.clearTimeout(timer);
+      };
     }
-    if (isMobileViewport || !startupBackgroundReady) return;
+    if (!startupBackgroundReady) return;
+    if (hasSelectedChannelId && timelineLoading) return;
+    if (hasSelectedChannelId) {
+      let timer: number | null = null;
+      const raf = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => {
+          timer = null;
+          void preloadLiveBlockEditor();
+          void preloadComposerEditor();
+        }, 120);
+      });
+      return () => {
+        window.cancelAnimationFrame(raf);
+        if (timer !== null) window.clearTimeout(timer);
+      };
+    }
+    if (isMobileViewport) return;
     const warm = () => {
       void preloadLiveBlockEditor();
       void preloadComposerEditor();
@@ -2742,7 +2812,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
     const timer = window.setTimeout(warm, 400);
     return () => window.clearTimeout(timer);
-  }, [composingConversation, isMobileViewport, selectedChannelId, startupBackgroundReady, timelineLoading]);
+  }, [composingConversation, hasSelectedChannelId, isMobileViewport, startupBackgroundReady, timelineLoading]);
   // A slow open must not disappear from the sample at the five-second
   // list deadline. Empty and failed conversations still have a bound.
   const waitingForBody = Boolean((selectedChannelId || resolvingConversation) && timelineLoading && !historyError);
@@ -3995,83 +4065,99 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       <DocumentComposeActionsContext.Provider value={documentComposeActionsContext}>
       <DocumentComposeContext.Provider value={documentComposeContext}>
       <LiveWorkControlsContext.Provider value={liveWorkControls}>
-      <MessageTimeline
-        channel={isDraftSurface ? null : selectedChannel}
-        onRunChannelCommand={!isDraftSurface && canUseSelectedChannel ? sendSelectedChannelCommand : undefined}
-        onInterruptAgentInstance={!isDraftSurface && canUseSelectedChannel ? interruptDockInstance : undefined}
-        onHandoffCursorInstance={!isDraftSurface && canUseSelectedChannel ? handoffCursorInstance : undefined}
-        onComposeMention={!isDraftSurface && canUseSelectedChannel ? handleDocumentComposeMention : undefined}
-        space={currentSpace}
-        token={canUseSelectedChannel ? (token ?? null) : null}
-        localContext={localMentionContext}
-        isJoined={isDraftSurface ? Boolean(currentSpace) : canUseSelectedChannel}
-        provisional={!isDraftSurface && selectedChannelProvisional}
-        // Until the list has answered, "no conversations" would be a guess:
-        // the empty pane waits on the skeleton instead. Once local cache or
-        // live state already has rows for the selected channel, paint them at once.
-        loading={isDraftSurface ? false : timelineLoading}
-        openingFrameVersion={isDraftSurface ? undefined : openingFrameVersion}
-        openingJumpTarget={isDraftSurface ? undefined : (openingJumpTarget ?? undefined)}
-        highlightMessageId={isDraftSurface ? undefined : (highlightedMessageId ?? undefined)}
-        timeline={isDraftSurface ? EMPTY_TIMELINE : timeline}
-        hasWorkDock={hasBottomDock}
-        hasChannels={channels.length > 0 || cachedCatalogChannels.length > 0 || !channelsLoaded}
-        hasOlderMessages={!isDraftSurface && canUseSelectedChannel && historyRenderAuthorized && hasOlderMessages}
-        olderLoading={!isDraftSurface && olderLoading}
-        olderLoadFailed={!isDraftSurface && olderLoadFailed}
-        error={isDraftSurface ? null : historyError}
-        onDismissError={dismissTimelineError}
-        timelineScrollRef={timelineScrollRef}
-        timelineJumpRef={timelineJumpRef}
-        onJumpCanLand={bumpMessageJumpRevision}
-        messagesEndRef={messagesEndRef}
-        onScrollPositionChange={handleTimelineScrollPositionChange}
-        onScrollGesture={handleTimelineScrollGesture}
-        onNearTop={handleTimelineNearTop}
-        onLoadOlder={handleTimelineLoadOlder}
-        onConsumePrefetchedOlder={handleConsumePrefetchedOlder}
-        onOpenAgentTrace={openAgentTraceStable}
-        onOpenHumanProfile={openTimelineHumanProfile}
-        currentUserIdentityId={`user:${user.id}`}
-        onReact={handleTimelineReact}
-        onEdit={handleTimelineEdit}
-        onRecall={handleTimelineRecall}
-        onUnsentAction={handleTimelineUnsentAction}
-        onOpenThread={handleTimelineOpenThread}
-        onMentionSender={handleDocumentMentionSender}
-        onRebornSender={handleTimelineRebornSender}
-        reborningSenderKeys={reborningAgentInstanceIds}
-        onQuestionnaireAnswer={handleTimelineQuestionnaireAnswer}
-        onOpenInternalAppLink={handleTimelineOpenInternalAppLink}
-        onOpenPage={openPageAt}
-        onJumpToMessage={handleTimelineJumpToMessage}
-        onMessageExposed={canUseSelectedChannel ? handleTimelineMessageExposed : noopMessageExposed}
-        threadRootMessage={isDraftSurface ? undefined : selectedThreadRootContext?.message}
-        threadRootChannel={isDraftSurface ? undefined : selectedThreadRootContext?.channel}
-        compactLayout={Boolean(companion)}
-        mobileHeaderSlot={!isDraftSurface ? memoizedMobileHeaderSlot : undefined}
-        documentHeaderSlot={!isDraftSurface ? memoizedDocumentHeaderSlot : undefined}
-        pendingMemoryPages={isDraftSurface ? undefined : pendingConversationPages}
-        linkedMemoryPages={
-          isDraftSurface
-            ? undefined
-            : placement === "beside-page" && selectedPageId
-              ? linkedConversationPages.filter((entry) => entry.pageId !== selectedPageId)
-              : linkedConversationPages
+      <FastConversationSwitchBoundary
+        TimelineComponent={MessageTimeline}
+        store={model.fastChannelSwitchStore}
+        renderPreviewHeaderSlot={
+          !companion && placementSpaceId && token
+            ? (previewChannelId) => (
+                <FlowPlacedMemoryWindows
+                  spaceId={placementSpaceId}
+                  channelId={previewChannelId}
+                  token={token}
+                  canWriteFlow
+                  onOpenPage={openPlacedMemoryPage}
+                />
+              )
+            : undefined
         }
-        desktopDocumentFlow={unifiedDocumentTail}
-        draftChannelMode={isDraftSurface}
-        channelCreating={!isDraftSurface && selectedChannelCreating}
-        timelineEditBridgeRef={timelineEditBridgeRef}
-        suppressedClientMessageIds={suppressedTailClientIds}
-        renderTailSlot={renderTailSlot}
-        onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && canUseSelectedChannel ? handleOpenSelectedTailDraft : undefined}
-        onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
-        onFocusTailComposer={unifiedDocumentTail && (canUseSelectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
-        onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
-        onPromoteCommentToChannel={!isDraftSurface && canUseSelectedChannel ? promoteCommentToChannel : undefined}
-        onMarkDone={!isDraftSurface && canUseSelectedChannel ? markSidebarDone : undefined}
-        pendingCrossSpaceGrantIds={isDraftSurface ? undefined : pendingCrossSpaceGrantIds}
+        timelineProps={{
+          channel: isDraftSurface ? null : selectedChannel,
+          onRunChannelCommand: !isDraftSurface && canUseSelectedChannel ? sendSelectedChannelCommand : undefined,
+          onInterruptAgentInstance: !isDraftSurface && canUseSelectedChannel ? interruptDockInstance : undefined,
+          onHandoffCursorInstance: !isDraftSurface && canUseSelectedChannel ? handoffCursorInstance : undefined,
+          onComposeMention: !isDraftSurface && canUseSelectedChannel ? handleDocumentComposeMention : undefined,
+          space: currentSpace,
+          token: canUseSelectedChannel ? (token ?? null) : null,
+          localContext: localMentionContext,
+          isJoined: isDraftSurface ? Boolean(currentSpace) : canUseSelectedChannel,
+          provisional: !isDraftSurface && selectedChannelProvisional,
+          // Until the list has answered, "no conversations" would be a guess:
+          // the empty pane waits on the skeleton instead. Once local cache or
+          // live state already has rows for the selected channel, paint them at once.
+          loading: isDraftSurface ? false : timelineLoading,
+          openingFrameVersion: isDraftSurface ? undefined : openingFrameVersion,
+          openingJumpTarget: isDraftSurface ? undefined : (openingJumpTarget ?? undefined),
+          highlightMessageId: isDraftSurface ? undefined : (highlightedMessageId ?? undefined),
+          timeline: isDraftSurface ? EMPTY_TIMELINE : timeline,
+          hasWorkDock: hasBottomDock,
+          hasChannels: channels.length > 0 || cachedCatalogChannels.length > 0 || !channelsLoaded,
+          hasOlderMessages: !isDraftSurface && canUseSelectedChannel && historyRenderAuthorized && hasOlderMessages,
+          olderLoading: !isDraftSurface && olderLoading,
+          olderLoadFailed: !isDraftSurface && olderLoadFailed,
+          error: isDraftSurface ? null : historyError,
+          onDismissError: dismissTimelineError,
+          timelineScrollRef,
+          timelineJumpRef,
+          onJumpCanLand: bumpMessageJumpRevision,
+          messagesEndRef,
+          onScrollPositionChange: handleTimelineScrollPositionChange,
+          onScrollGesture: handleTimelineScrollGesture,
+          onNearTop: handleTimelineNearTop,
+          onLoadOlder: handleTimelineLoadOlder,
+          onConsumePrefetchedOlder: handleConsumePrefetchedOlder,
+          onOpenAgentTrace: openAgentTraceStable,
+          onOpenHumanProfile: openTimelineHumanProfile,
+          currentUserIdentityId: `user:${user.id}`,
+          onReact: handleTimelineReact,
+          onEdit: handleTimelineEdit,
+          onRecall: handleTimelineRecall,
+          onUnsentAction: handleTimelineUnsentAction,
+          onOpenThread: handleTimelineOpenThread,
+          onMentionSender: handleDocumentMentionSender,
+          onRebornSender: handleTimelineRebornSender,
+          reborningSenderKeys: reborningAgentInstanceIds,
+          onQuestionnaireAnswer: handleTimelineQuestionnaireAnswer,
+          onOpenInternalAppLink: handleTimelineOpenInternalAppLink,
+          onOpenPage: openPageAt,
+          onJumpToMessage: handleTimelineJumpToMessage,
+          onMessageExposed: canUseSelectedChannel ? handleTimelineMessageExposed : noopMessageExposed,
+          threadRootMessage: isDraftSurface ? undefined : selectedThreadRootContext?.message,
+          threadRootChannel: isDraftSurface ? undefined : selectedThreadRootContext?.channel,
+          compactLayout: Boolean(companion),
+          mobileHeaderSlot: !isDraftSurface ? memoizedMobileHeaderSlot : undefined,
+          documentHeaderSlot: !isDraftSurface ? memoizedDocumentHeaderSlot : undefined,
+          pendingMemoryPages: isDraftSurface ? undefined : pendingConversationPages,
+          linkedMemoryPages:
+            isDraftSurface
+              ? undefined
+              : placement === "beside-page" && selectedPageId
+                ? linkedConversationPages.filter((entry) => entry.pageId !== selectedPageId)
+                : linkedConversationPages,
+          desktopDocumentFlow: unifiedDocumentTail,
+          draftChannelMode: isDraftSurface,
+          channelCreating: !isDraftSurface && selectedChannelCreating,
+          timelineEditBridgeRef,
+          suppressedClientMessageIds: suppressedTailClientIds,
+          renderTailSlot,
+          onOpenTailDraft: unifiedDocumentTail && !isDraftSurface && canUseSelectedChannel ? handleOpenSelectedTailDraft : undefined,
+          onInlineDraftStateChange: unifiedDocumentTail ? setInlineDraftState : undefined,
+          onFocusTailComposer: unifiedDocumentTail && (canUseSelectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined,
+          onHandleApprovalInSidePanel: handleInlineApprovalInSidePanel,
+          onPromoteCommentToChannel: !isDraftSurface && canUseSelectedChannel ? promoteCommentToChannel : undefined,
+          onMarkDone: !isDraftSurface && canUseSelectedChannel ? markSidebarDone : undefined,
+          pendingCrossSpaceGrantIds: isDraftSurface ? undefined : pendingCrossSpaceGrantIds,
+        }}
       />
       </LiveWorkControlsContext.Provider>
       </DocumentComposeContext.Provider>
@@ -4291,6 +4377,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <MessageReferenceCatalogProvider catalog={messageReferenceCatalog}>
     <MachineLinkProvider links={machineLinks}>
     <ManageSecretsProvider value={manageSecrets}>
+    <OpeningHostPoolProvider ownerKey={user.id}>
     <DocumentSessionPoolProvider
       spaceId={currentSpaceId}
       userId={user.id}
@@ -4699,6 +4786,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     </div>
     </CodexVoiceProvider>
     </DocumentSessionPoolProvider>
+    </OpeningHostPoolProvider>
     </ManageSecretsProvider>
     </MachineLinkProvider>
     </MessageReferenceCatalogProvider>

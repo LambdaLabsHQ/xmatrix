@@ -8,13 +8,25 @@ pub const LOAD_MAX_BLOCKS_PER_PAGE : Int32 = 100000
 
 pub const LOAD_MAX_BPS : Int32 = 10000
 
+pub const LOAD_MAX_COMMIT_PASSES : Int32 = 4
+
+pub const LOAD_MAX_OPENING_ROWS : Int64 = 1000
+
+pub const LOAD_MAX_PORTAL_ROW_US : Int64 = 100000
+
 pub const LOAD_MAX_ROW_CAP : Int32 = 1000000000
+
+pub const LOAD_MAX_SINGLE_PASS_US : Int64 = 30000000
 
 pub const LOAD_MAX_STAGE_US : Int64 = 600000000
 
 pub const LOAD_MAX_UNITS : Int64 = 1000000
 
 pub const LOAD_MAX_UNIT_COST_US : Int64 = 1000000
+
+pub const LOAD_MAX_VSYNC_PERIOD_US : Int64 = 100000
+
+pub const LOAD_MEDIAN_VIOL_BPS : Int32 = 5000
 
 pub const LOAD_VERDICT_INFEASIBLE : Int32 = 2
 
@@ -438,7 +450,13 @@ pub fn load_compose_serial(Int64, Int64, Int32, Int64, Int64, Int32) -> LoadStag
 
 pub fn load_decide_quantile_budget(Int64, Int64, Int32, Int32, Int64, Int64, Int64, Int32) -> LoadBudgetDecision
 
+pub fn load_stage_frame0_commit_bound(Int64, Int64, Int32, Int64, Int64, Int64, Int64, Int32) -> LoadStageBound
+
+pub fn load_stage_frame0_row_mount_bound(Int64, Int64, Int64, Int64, Int64, Bool, Bool, Int32) -> LoadStageBound
+
 pub fn load_stage_linear_bound(Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int32) -> LoadStageBound
+
+pub fn load_stage_vsync_paint_bound(Int64, Int64, Int32, Int64, Int64, Int64, Int32, Int32) -> LoadStageBound
 
 pub fn load_verify_batch_row_cap(Int32, Int32, Int32, Bool, Int32) -> Bool
 

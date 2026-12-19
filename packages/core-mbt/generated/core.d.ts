@@ -459,6 +459,33 @@ export function load_compose_serial(a_lower_us: MoonBit.Int64,
                                     b_upper_us: MoonBit.Int64,
                                     b_viol_bps: MoonBit.Int): any;
 
+export function load_stage_vsync_paint_bound(pre_paint_lower_us: MoonBit.Int64,
+                                             pre_paint_upper_us: MoonBit.Int64,
+                                             pre_paint_viol_bps: MoonBit.Int,
+                                             vsync_period_us: MoonBit.Int64,
+                                             paint_lower_us: MoonBit.Int64,
+                                             paint_upper_us: MoonBit.Int64,
+                                             paint_viol_bps: MoonBit.Int,
+                                             max_viol_bps: MoonBit.Int): any;
+
+export function load_stage_frame0_row_mount_bound(base_lower_us: MoonBit.Int64,
+                                                  base_upper_us: MoonBit.Int64,
+                                                  opening_rows: MoonBit.Int64,
+                                                  passive_live_editor_row_us: MoonBit.Int64,
+                                                  cold_markdown_row_us: MoonBit.Int64,
+                                                  defers_passive_live_editor: MoonBit.Bool,
+                                                  prewarmed_resting_ast: MoonBit.Bool,
+                                                  base_viol_bps: MoonBit.Int): any;
+
+export function load_stage_frame0_commit_bound(single_pass_lower_us: MoonBit.Int64,
+                                               single_pass_upper_us: MoonBit.Int64,
+                                               commit_passes: MoonBit.Int,
+                                               unpooled_portal_row_us: MoonBit.Int64,
+                                               opening_rows: MoonBit.Int64,
+                                               sync_teardown_us: MoonBit.Int64,
+                                               deferred_preempt_us: MoonBit.Int64,
+                                               single_pass_viol_bps: MoonBit.Int): any;
+
 export function load_stage_linear_bound(min_fixed_us: MoonBit.Int64,
                                         base_upper_us: MoonBit.Int64,
                                         queue_wait_us: MoonBit.Int64,

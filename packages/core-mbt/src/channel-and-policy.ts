@@ -1886,6 +1886,87 @@ export function loadStageLinearBound(input: {
   return mapLoadStageBound(raw);
 }
 
+export function loadStageFrame0CommitBound(input: {
+  readonly singlePass: LoadStageBound;
+  readonly commitPasses: number;
+  readonly unpooledPortalRowUs: number;
+  readonly openingRows: number;
+  readonly syncTeardownUs: number;
+  readonly deferredPreemptUs?: number;
+}): LoadStageBound {
+  const low = Math.min(30_000_000, clampStageNum(input.singlePass.lowerUs));
+  const up = Math.max(low, Math.min(30_000_000, clampStageNum(input.singlePass.upperUs)));
+  const passes = Math.max(1, Math.min(4, Math.trunc(Number.isFinite(input.commitPasses) ? input.commitPasses : 1)));
+  const portalRowUs = Math.max(0, Math.min(100_000, Math.round(Number.isFinite(input.unpooledPortalRowUs) ? input.unpooledPortalRowUs : 0)));
+  const rows = Math.max(0, Math.min(1_000, Math.round(Number.isFinite(input.openingRows) ? input.openingRows : 0)));
+  const teardownUs = Math.max(0, Math.min(30_000_000, Math.round(Number.isFinite(input.syncTeardownUs) ? input.syncTeardownUs : 0)));
+  const preemptUs = Math.max(0, Math.min(30_000_000, Math.round(Number.isFinite(input.deferredPreemptUs) ? (input.deferredPreemptUs ?? 0) : 0)));
+  return mapLoadStageBound(
+    mbt.load_stage_frame0_commit_bound(
+      i64(low),
+      i64(up),
+      passes,
+      i64(portalRowUs),
+      i64(rows),
+      i64(teardownUs),
+      i64(preemptUs),
+      clampBps(input.singlePass.tailViolBps),
+    ),
+  );
+}
+
+export function loadStageFrame0RowMountBound(input: {
+  readonly base: LoadStageBound;
+  readonly openingRows: number;
+  readonly passiveLiveEditorRowUs: number;
+  readonly coldMarkdownRowUs: number;
+  readonly defersPassiveLiveEditor: boolean;
+  readonly prewarmedRestingAst: boolean;
+}): LoadStageBound {
+  const low = Math.min(30_000_000, clampStageNum(input.base.lowerUs));
+  const up = Math.max(low, Math.min(30_000_000, clampStageNum(input.base.upperUs)));
+  const rows = Math.max(0, Math.min(1_000, Math.round(Number.isFinite(input.openingRows) ? input.openingRows : 0)));
+  const editorRowUs = Math.max(0, Math.min(100_000, Math.round(Number.isFinite(input.passiveLiveEditorRowUs) ? input.passiveLiveEditorRowUs : 0)));
+  const astRowUs = Math.max(0, Math.min(100_000, Math.round(Number.isFinite(input.coldMarkdownRowUs) ? input.coldMarkdownRowUs : 0)));
+  return mapLoadStageBound(
+    mbt.load_stage_frame0_row_mount_bound(
+      i64(low),
+      i64(up),
+      i64(rows),
+      i64(editorRowUs),
+      i64(astRowUs),
+      Boolean(input.defersPassiveLiveEditor),
+      Boolean(input.prewarmedRestingAst),
+      clampBps(input.base.tailViolBps),
+    ),
+  );
+}
+
+export function loadStageVsyncPaintBound(input: {
+  readonly prePaint: LoadStageBound;
+  readonly vsyncPeriodUs: number;
+  readonly paint: LoadStageBound;
+  readonly maxViolBps: number;
+}): LoadStageBound {
+  const preLow = clampStageNum(input.prePaint.lowerUs);
+  const preUp = Math.max(preLow, clampStageNum(input.prePaint.upperUs));
+  const paintLow = clampStageNum(input.paint.lowerUs);
+  const paintUp = Math.max(paintLow, clampStageNum(input.paint.upperUs));
+  const vsync = Math.max(0, Math.min(100_000, Math.round(Number.isFinite(input.vsyncPeriodUs) ? input.vsyncPeriodUs : 16_667)));
+  return mapLoadStageBound(
+    mbt.load_stage_vsync_paint_bound(
+      i64(preLow),
+      i64(preUp),
+      clampBps(input.prePaint.tailViolBps),
+      i64(vsync),
+      i64(paintLow),
+      i64(paintUp),
+      clampBps(input.paint.tailViolBps),
+      clampBps(input.maxViolBps),
+    ),
+  );
+}
+
 function clampPairArgs(a: LoadStageBound, b: LoadStageBound) {
   const aLow = clampStageNum(a.lowerUs);
   const aUp = Math.max(aLow, clampStageNum(a.upperUs));

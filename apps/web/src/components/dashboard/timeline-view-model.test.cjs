@@ -389,6 +389,13 @@ test("Law 12: resolveNextFirstItemIndex preserves exact prepend shift across bou
   // 6. Pure shrinks/deletions without a prepend still leave `firstItemIndex` unchanged.
   assertShift([row(50), row(51), row(52)], [row(51), row(52)], 0);
   assertShift([row(50), row(51), row(52)], [row(50), row(52)], 0);
+
+  // 7. Mid-document gap fill after distant seek (`[1..5, 37..61] -> [1..61]`) keeps
+  //    `rows[0]` at index 0 and must NOT shift `firstItemIndex` by the +31 tail shift.
+  const seekPrefix = Array.from({ length: 5 }, (_, i) => row(i + 1));
+  const gapMiddle = Array.from({ length: 31 }, (_, i) => row(i + 6));
+  const tailWindow = Array.from({ length: 25 }, (_, i) => row(i + 37));
+  assertShift([...seekPrefix, ...tailWindow], [...seekPrefix, ...gapMiddle, ...tailWindow], 0);
 });
 
 test("assignStableTimelineRowKeys preserves fold keys across prepends/appends and never duplicates keys on mid-fold splits", () => {

@@ -4,7 +4,8 @@ import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NORN_END_WAKE_MESSAGE_KIND, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { markCardAnswered } from "./channel-messages";
-import { recordCommandResult, settleQuestionnaireInPlace } from "./command-result";
+import { recordCommandResult } from "./command-result";
+import { answerQuestionnaireCard } from "./questionnaire-answer-inbox";
 import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
@@ -30,7 +31,6 @@ import type { Delegation, Ledger, LedgerRequest, Reply } from "./vendor/norn/run
 const NORN_ASK_PREFIX = NORN_ASK_MESSAGE_PREFIX;
 /** A Norn program backing a harness questionnaire (`AskUserQuestion`, `request_user_input`, ACP `elicitation`). */
 const NORN_HARNESS_PREFIX = "norn-harness:";
-const QUESTIONNAIRE_ANSWER_KIND = "xmatrix.questionnaire_answer.v1";
 /** What xMatrix says for a program is a reply to the program's message, where a person or an Agent wrote that message. */
 const replyTo = (program: { programId: string; onPage: boolean }): { replyTo?: string } =>
   program.onPage || program.programId.startsWith(NORN_ASK_PREFIX) || program.programId.startsWith(NORN_HARNESS_PREFIX)
@@ -783,9 +783,9 @@ export async function answerNornRequestAsPerson(env: Env, input: { channelId: st
 
 /**
  * Bridges a settled Norn request answer back to a parked harness tool call
- * (`AskUserQuestion`, `request_user_input`, ACP `elicitation/create`) by
- * settling the questionnaire annotation and appending the structured answer
- * message the runtime listens for.
+ * (`AskUserQuestion`, `request_user_input`, ACP `elicitation/create`): the
+ * card block is edited in place, then one Agent Inbox wake reaches the parked
+ * Instance. No Channel message row is appended.
  */
 async function bridgeHarnessAnswerIfNeeded(env: Env, input: {
   channelId: string;
@@ -799,27 +799,14 @@ async function bridgeHarnessAnswerIfNeeded(env: Env, input: {
   const bridge = presentation?.harnessBridge;
   if (!bridge?.requestKey || !bridge.cardMessageId) return;
   const answers = parseNornFormAnswers(input.answerText, presentation?.questions ?? [], input.explicitAnswers);
-  await settleQuestionnaireInPlace(env, {
+  await answerQuestionnaireCard(env, {
     channelId: input.channelId,
     messageId: bridge.cardMessageId,
-    settlement: { state: "answered", answers },
-  }).catch(() => undefined);
-  const answerMessageId = `norn-harness-answer:${input.requestRef}`.slice(0, 200);
-  await dispatchProductMessageAppend(env, input.channelId, {
-    commandId: `norn-harness-answer:${input.requestRef}`.slice(0, 200),
-    messageId: answerMessageId,
-    channelId: input.channelId,
-    body: input.answerText,
+    answers,
+    answerText: input.answerText,
+    requestKey: bridge.requestKey,
+    ...(bridge.instanceId ? { targetInstanceId: bridge.instanceId } : {}),
     principal: input.principal,
-    residual: {
-      replyToMessageId: bridge.cardMessageId,
-      appMetadata: {
-        kind: QUESTIONNAIRE_ANSWER_KIND,
-        questionnaireMessageId: bridge.cardMessageId,
-        requestKey: bridge.requestKey,
-        answers,
-      },
-    },
   }).catch((error: unknown) => {
     console.warn("Failed to bridge Norn answer back to harness questionnaire", {
       channelId: input.channelId, requestRef: input.requestRef,
@@ -854,6 +841,7 @@ export async function registerHarnessQuestionInNorn(env: Env, input: {
     ...(input.harness ? { harness: input.harness } : {}),
     ...(input.source ? { source: input.source } : {}),
     cardMessageId: input.cardMessageId,
+    instanceId: input.instanceId,
   };
   const built = nornHarnessQuestionSource({ who, questions: input.questions, harnessBridge });
   if ("refusal" in built) return undefined;

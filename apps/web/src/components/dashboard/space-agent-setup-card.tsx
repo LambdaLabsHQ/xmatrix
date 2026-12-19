@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { agentPresetForLauncher, type DesktopSessionHandoff } from "@xmatrix/protocol";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { agentPresetForLauncher, type AgentAccessMode, type DesktopSessionHandoff } from "@xmatrix/protocol";
 import { useDesktopDaemonFailureDelivered } from "@/lib/desktop-daemon-failure-report";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
@@ -17,6 +17,8 @@ import { SetupCardHeader, SetupCardShell } from "./space-setup-card-chrome";
 import { Face } from "./face";
 import { defaultInstallPlatform, type InstallPlatform } from "./connect-machine";
 import { InstalledHarnessSwitchList } from "./installed-harness-switch-list";
+import { resolveInlineAccessMap, useCandidateAccessStates } from "./agent-access";
+import { isCandidateSignedOut } from "./found-agents-access";
 import { AgentInstallPicker } from "./supported-agents";
 import { BringAgentsIn, RemoteMachineHint } from "./bring-agents-in";
 import type { useInstalledHarnesses } from "./use-installed-harnesses";
@@ -99,6 +101,10 @@ export function SpaceAgentSetupCard({
   const waiting = !connected && (state.kind === "ready-to-bind" || (state.kind === "daemon-stopped" && Boolean(busy)));
   const connection = useMachineConnection(connected, waiting, Boolean(busy), copy, fleet?.daemons.refetch, onReconnect, sessionHandoff);
   const [search, setSearch] = useState("");
+  const [chosenModes, setChosenModes] = useState<ReadonlyMap<string, AgentAccessMode>>(() => new Map());
+  const [resolvingAll, setResolvingAll] = useState(false);
+  const fleetCandidates = useMemo(() => fleet?.candidates ?? [], [fleet?.candidates]);
+  const accessById = useCandidateAccessStates(fleet?.token ?? token, fleetCandidates);
   const query = search.trim().toLowerCase();
   const findAgent = <input type="search" aria-label={copy.findAgent} placeholder={copy.findAgent} value={search}
     onChange={event => setSearch(event.target.value)}
@@ -122,21 +128,77 @@ export function SpaceAgentSetupCard({
     const candidates = fleet.candidates.filter(({ preset }) => matchesQuery(preset.displayName, preset.runtime, preset.id));
     const reportedHere = (presetId: string) => candidates.some(c => c.key.machineId === localMachineId && c.preset.id === presetId);
     const missing = connected ? notices.filter(n => !n.runtimeAvailable && !reportedHere(n.presetId)) : [];
+    const askCapableUnconfirmed = fleet.candidates.filter((candidate) => {
+      const access = accessById.get(candidate.id);
+      return Boolean(access && !access.confirmedMode && access.modes.includes("ask"));
+    });
+    const setModeFor = (id: string, mode: AgentAccessMode) => {
+      setChosenModes((current) => {
+        const next = new Map(current);
+        next.set(id, mode);
+        return next;
+      });
+    };
+    const setModeForAll = (mode: AgentAccessMode) => {
+      setChosenModes((current) => {
+        const next = new Map(current);
+        for (const candidate of askCapableUnconfirmed) next.set(candidate.id, mode);
+        return next;
+      });
+    };
+    const readyCandidates = fleet.candidates.filter((candidate) => !isCandidateSignedOut(candidate));
+    const bulkTargets = readyCandidates.length > 0 ? readyCandidates : fleet.candidates;
+    const bringAllInline = async () => {
+      if (resolvingAll || !fleet.ready || Boolean(fleet.pending) || fleet.enablingAll) return;
+      if (!fleet.token) {
+        onBringAll();
+        return;
+      }
+      setResolvingAll(true);
+      try {
+        const confirmed = await resolveInlineAccessMap(fleet.token, bulkTargets, accessById, chosenModes);
+        await fleet.enableCandidates(bulkTargets, confirmed);
+      } finally {
+        setResolvingAll(false);
+      }
+    };
     return <SetupCardShell>
       <SetupCardHeader title={copy.installedTitle} body={copy.installedBody} />
       {(fleet.candidates.length > 4 || search || missing.length > 0) && <div className="mt-4 flex flex-wrap items-center gap-2">
         {findAgent}{missing.length > 0 && scanButton}
       </div>}
+      {askCapableUnconfirmed.length >= 2 && !query && (
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5 text-xs text-muted-foreground">
+          <span>{copy.accessAll}</span>
+          <button type="button" disabled={Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
+            onClick={() => setModeForAll("full")}
+            className="font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50">
+            {copy.accessFull}
+          </button>
+          <span aria-hidden="true">·</span>
+          <button type="button" disabled={Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
+            onClick={() => setModeForAll("ask")}
+            className="font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50">
+            {copy.accessAsk}
+          </button>
+        </div>
+      )}
       {query && candidates.length === 0 && !missing.length && <p role="status" className="mt-4 text-sm">{copy.noReportedMatch}</p>}
       {error && !fleet.error && <ErrorSlip className="mt-4" message={error} />}
       {!scanning && <ScanResults copy={copy} mac={platform === "darwin"} notices={missing} />}
       {connected && !scanning && <ScanResults copy={copy} mac={platform === "darwin"}
         notices={notices.filter(n => n.multiple && reportedHere(n.presetId))} inventory />}
-      <InstalledHarnessSwitchList fleet={{ ...fleet, candidates }} />
-      {!query && <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll}
-        onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
-        {fleet.enablingAll ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Check className="size-4" />}
-        {fleet.enablingAll ? copy.enabling : copy.bringThemIn}
+      <InstalledHarnessSwitchList
+        fleet={{ ...fleet, candidates }}
+        accessById={accessById}
+        chosenModes={chosenModes}
+        onChooseMode={setModeFor}
+        copy={copy}
+      />
+      {!query && <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
+        onClick={() => void bringAllInline()} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
+        {(fleet.enablingAll || resolvingAll) ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Check className="size-4" />}
+        {(fleet.enablingAll || resolvingAll) ? copy.enabling : copy.bringThemIn}
       </button>}
       <button type="button" onClick={onManageMachines} className={actionClass({ variant: "secondary", size: "md" }, "mt-4 ml-2")}>{copy.manageMachines}</button>
     </SetupCardShell>;

@@ -173,8 +173,18 @@ export async function loadBetterAuthSession(): Promise<{
       sessionResponse.error.status,
     );
   }
+  return parseBetterAuthSessionPayload(sessionResponse.data, sessionJwt);
+}
 
-  const data = sessionResponse.data as
+function parseBetterAuthSessionPayload(
+  rawPayload: unknown,
+  sessionJwt: string | null,
+): {
+  session: WebAuthSession | null;
+  user: AuthUser | null;
+  gap?: SessionReadGap;
+} {
+  const data = rawPayload as
     | {
         user?: {
           id?: string;
@@ -230,6 +240,27 @@ export async function loadBetterAuthSession(): Promise<{
       },
     },
   };
+}
+
+export function takeResolvedPrestartedBrowserSession(): {
+  session: WebAuthSession;
+  user: AuthUser;
+} | null {
+  if (accountCallsThroughApp || typeof window === "undefined") return null;
+  if (isSiteOnlyOrigin(window.location.origin)) return null;
+  const expectedUrl = accountUrl(`${authBaseUrl()}/api/auth/get-session`);
+  const slot = Reflect.get(window, BROWSER_SESSION_PREFETCH_SLOT) as
+    | { url?: string; resolved?: { token?: string; payload?: unknown } }
+    | undefined;
+  if (!slot?.resolved?.token || slot.url !== expectedUrl) return null;
+  try {
+    const parsed = parseBetterAuthSessionPayload(slot.resolved.payload, slot.resolved.token);
+    if (!parsed.session || !parsed.user) return null;
+    Reflect.deleteProperty(window, BROWSER_SESSION_PREFETCH_SLOT);
+    return { session: parsed.session, user: parsed.user };
+  } catch {
+    return null;
+  }
 }
 
 /** Raises `AuthClientError` when a Better Auth result carries an error. */

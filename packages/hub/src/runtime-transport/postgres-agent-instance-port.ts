@@ -27,6 +27,8 @@ import { sanitizeRunLaunchContextWatermark } from "./agent-instance-hibernation"
 import type { InstanceRecordCache } from "./instance-record-cache";
 import {
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
+  AGENT_INBOX_ACK_CAPABILITY,
+  AGENT_INBOX_FRAME_CAPABILITY,
   AGENT_JOIN_EDIT_CATCHUP_CAPABILITY,
   AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_RUNTIME_TURN_INTERRUPT,
@@ -34,6 +36,7 @@ import {
   type AgentInstanceConnectMessage,
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
+import { acknowledgeAgentInboxWake, listPendingAgentInboxWakes } from "../agent-inbox";
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import {
   appendNoticeWithReplyFallback,
@@ -151,7 +154,7 @@ type HistoryMessage = Message<"join_channel"> | Message<"leave_channel"> |
 type RuntimeSignalMessage = Exclude<
   PortMessage,
   HistoryMessage | Message<"unregister"> | Message<"channel_message"> | Message<"channel_activity"> |
-  Message<"channel_message_ack"> | Message<"agent_turn_retry"> | Message<"harness_question_closed"> |
+  Message<"channel_message_ack"> | Message<"agent_inbox_ack"> | Message<"agent_turn_retry"> | Message<"harness_question_closed"> |
   Message<"agent_parameter_control_result"> | Message<"agent_control_switch_applied"> |
   Message<"block_stream_open"> | Message<"block_stream_delta"> |
   Message<"block_stream_close"> | Message<"block_stream_abort">
@@ -165,6 +168,7 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
  */
 export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "block_evaluation_trace_v1", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
+  AGENT_INBOX_ACK_CAPABILITY,
   AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY, AGENT_JOIN_EDIT_CATCHUP_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY,
@@ -248,6 +252,18 @@ export interface PostgresAgentInstancePortDependencies {
   recordSignedOutTurn?(session: Readonly<AgentInstanceRuntimeSession>): Promise<unknown>;
   /** Settle a questionnaire card once in place (settleQuestionnaireInPlace). */
   settleQuestionnaire?(input: Parameters<typeof settleQuestionnaireInPlace>[1]): ReturnType<typeof settleQuestionnaireInPlace>;
+  /** Durable Agent Inbox wakes: replay pending on connect and ack consumed wakes. */
+  agentInbox?: {
+    listPending(input: {
+      spaceId: string; channelId: string; instanceId: string; requestId: string;
+    }): Promise<readonly {
+      channelId: string; inboxId: string; wakeKind: string;
+      sourceBlockId: string | null; payload: Record<string, unknown>;
+    }[]>;
+    acknowledge(input: {
+      spaceId: string; channelId: string; inboxId: string; requestId: string;
+    }): Promise<boolean>;
+  };
   /** Record a command or parameter control outcome in place on its source block (recordCommandResult). */
   recordCommandResult?(input: Parameters<typeof recordCommandResult>[1]): Promise<void>;
   /** Mirror a harness questionnaire into the unified Norn request ledger (Phase 3A). */
@@ -382,6 +398,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         requestId: crypto.randomUUID(), runId: session.principal.runId,
         actorUserId: session.principal.ownerUserId, at: new Date().toISOString() }),
       settleQuestionnaire: (settle) => settleQuestionnaireInPlace(input.env, settle),
+      agentInbox: {
+        listPending: (request) => listPendingAgentInboxWakes(input.env, request),
+        acknowledge: (request) => acknowledgeAgentInboxWake(input.env, request),
+      },
       recordCommandResult: (record) => recordCommandResult(input.env, record),
       registerHarnessQuestion: (reg) => registerHarnessQuestionInNorn(input.env, reg),
       withdrawHarnessQuestion: (wd) => withdrawHarnessQuestionInNorn(input.env, wd),
@@ -551,6 +571,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       case "block_stream_close": return this.handleBlockStreamClose(session, message);
       case "block_stream_abort": return this.handleBlockStreamAbort(session, message);
       case "channel_message_ack": return this.acknowledgeMessage(session, message);
+      case "agent_inbox_ack": return this.acknowledgeInboxWake(session, message);
       case "unregister": return this.unregister(session, message.requestId);
       case "event_publish":
         // The exact Agent host retains LLM traces. Human trace detail reads
@@ -777,10 +798,10 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }));
   }
 
-  connected(
+  async connected(
     session: Readonly<AgentInstanceRuntimeSession>,
     deliver: (message: AgentInstanceServerMessage) => Promise<void>,
-  ): void | Promise<void> {
+  ): Promise<void> {
     // Presentation is deliberately not written here. Registration is a fenced
     // critical path that reports its own failing phase, and a display-state
     // write has no business being able to fail it or to slow it by a round
@@ -788,7 +809,34 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // earlier connection of this Instance wrote: the connect reset the row.
     this.persistedPresentationDigests.delete(session.run.instanceId);
     this.cancelPendingDisconnectStreamAbort(session.run.instanceId);
-    return this.dependencies.signals.connected?.(session, deliver);
+    await this.dependencies.signals.connected?.(session, deliver);
+    if (!this.dependencies.agentInbox ||
+        !session.clientCapabilities?.includes(AGENT_INBOX_FRAME_CAPABILITY)) return;
+    try {
+      const pending = await this.dependencies.agentInbox.listPending({
+        spaceId: session.principal.spaceId,
+        channelId: session.run.channelId,
+        instanceId: session.run.instanceId,
+        requestId: `agent-inbox-replay:${session.run.instanceId}`.slice(0, 200),
+      });
+      for (const entry of pending) {
+        if (entry.channelId !== session.run.channelId) continue;
+        await deliver({
+          type: "agent_inbox_wake",
+          channelId: entry.channelId,
+          inboxId: entry.inboxId,
+          wakeKind: entry.wakeKind,
+          ...(entry.sourceBlockId ? { sourceBlockId: entry.sourceBlockId } : {}),
+          payload: entry.payload,
+        });
+      }
+    } catch (error) {
+      console.warn("Agent Inbox pending wake replay on connect failed", {
+        instanceId: session.run.instanceId,
+        channelId: session.run.channelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private async authenticationBinding(
@@ -1381,6 +1429,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ...callerMessageMetadata(message.metadata),
       ...(message.appMentions?.length ? { appMentions: message.appMentions } : {}),
     };
+    if (appMetadata.kind === HARNESS_QUESTIONNAIRE_KIND) {
+      appMetadata.xmatrixQuestionnaireInstanceId = session.run.instanceId;
+    }
     const messageId = runtimeCommandId("message", message.requestId);
     if (appMetadata.kind === HARNESS_QUESTIONNAIRE_KIND && this.dependencies.registerHarnessQuestion) {
       const requestKey = typeof appMetadata.requestKey === "string" && appMetadata.requestKey.trim()
@@ -2114,6 +2165,22 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       code: res.code,
       error: res.error,
     });
+  }
+
+  private async acknowledgeInboxWake(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"agent_inbox_ack">,
+  ): Promise<undefined> {
+    if (!this.dependencies.agentInbox) throw new Error("Agent inbox authority is unavailable");
+    const inboxId = typeof message.inboxId === "string" ? message.inboxId.trim() : "";
+    if (!inboxId || inboxId.length > 300) throw new RuntimeClientOperationError("invalid_agent_message_fields");
+    await this.dependencies.agentInbox.acknowledge({
+      spaceId: session.principal.spaceId,
+      channelId: message.channelId,
+      inboxId,
+      requestId: `agent-inbox-ack:${session.run.instanceId}:${inboxId}`.slice(0, 200),
+    });
+    return undefined;
   }
 
   private async acknowledgeMessage(

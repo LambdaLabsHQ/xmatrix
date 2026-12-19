@@ -2,7 +2,7 @@
 
 import { useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { readBundledAgentLaunches } from "./channel-open-bundle-cache";
+import { hasBundledAgentLaunches, readBundledAgentLaunches } from "./channel-open-bundle-cache";
 import { prSlipTailVisibleRowCount } from "@xmatrix/core-mbt";
 import {
   channelActivityOf,
@@ -468,6 +468,14 @@ export function resolveNextFirstItemIndex(
     return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
   }
 
+  // `firstItemIndex` is Virtuoso's virtual index for `rows[0]`. Whenever `rows[0]`
+  // is still `previous[0]` (e.g. mid-document gap fill after a distant edit seek
+  // `[1..5, 37..61] -> [1..61]` or inline mid-list insertion), zero rows were
+  // prepended above `rows[0]` and `firstItemIndex` must remain invariant.
+  if (matched[0]?.prevIndex === 0 && matched[0]?.nextIndex === 0) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
+
   // Pick the dominant positive index shift (breaking ties by earliest surviving row
   // so the reader's top-of-window anchor drives Virtuoso's prepend offset).
   const shiftStats = new Map<number, { count: number; earliestPrevIndex: number }>();
@@ -646,9 +654,14 @@ export function useChannelAgentLaunches(
   viewerIdentity?: string | null,
   fetchEnabled = true,
 ) {
+  const queryClient = useQueryClient();
+  const channelId = channel?.id;
+  const canInspectScope = fetchEnabled || hasBundledAgentLaunches(queryClient, viewerIdentity, channelId);
   const launchSourceMessages = useMemo(
-    () => (!token || !viewerIdentity || !channel?.id ? EMPTY_LAUNCH_SOURCE_MESSAGES : invocationSourceMessages(timeline, visibleMessageIds)),
-    [channel?.id, timeline, token, viewerIdentity, visibleMessageIds],
+    () => (!canInspectScope || !token || !viewerIdentity || !channelId
+      ? EMPTY_LAUNCH_SOURCE_MESSAGES
+      : invocationSourceMessages(timeline, visibleMessageIds)),
+    [canInspectScope, channelId, timeline, token, viewerIdentity, visibleMessageIds],
   );
   const shownMessageIds = useMemo(() => launchSourceMessages.map((m) => m.messageId || m.id), [launchSourceMessages]);
   const shownRevisionKey = useMemo(
@@ -656,7 +669,6 @@ export function useChannelAgentLaunches(
     [launchSourceMessages],
   );
   const askedRef = useRef<{ channelId?: string; ids: string[]; revisions: InvocationRevision[] } | null>(null);
-  const channelId = channel?.id;
   const { ids: sourceMessageIds, revisions: sourceRevisionKey } = useMemo(() => {
     const asked = askedRef.current;
     if (asked && asked.channelId === channelId && shownMessageIds.length > 0) {
@@ -666,11 +678,14 @@ export function useChannelAgentLaunches(
     return (askedRef.current = { channelId, ids: shownMessageIds, revisions: shownRevisionKey });
   }, [channelId, shownMessageIds, shownRevisionKey]);
 
-  const queryClient = useQueryClient();
-  const bundledLaunches = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
+  const bundledLaunches = canInspectScope
+    ? readBundledAgentLaunches(queryClient, viewerIdentity, channelId, sourceMessageIds)
+    : undefined;
   return useQuery<AgentInvocationQueryPage>({
-    queryKey: ["agent-launches", channel?.id, viewerIdentity, sourceMessageIds, sourceRevisionKey],
-    enabled: Boolean(fetchEnabled && token && viewerIdentity && channel?.id && shownMessageIds.length),
+    queryKey: canInspectScope
+      ? ["agent-launches", channelId, viewerIdentity, sourceMessageIds, sourceRevisionKey]
+      : ["agent-launches-deferred", channelId, viewerIdentity],
+    enabled: Boolean(fetchEnabled && token && viewerIdentity && channelId && shownMessageIds.length),
     staleTime: 30_000,
     retry: false,
     ...(bundledLaunches ? { initialData: bundledLaunches, initialDataUpdatedAt: Date.now() } : {}),

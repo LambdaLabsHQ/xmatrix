@@ -25,12 +25,25 @@ empty, and ACP URL-mode elicitations are cancelled.
 
 ## Card and answer
 
-The card is a Channel message with metadata `xmatrix.questionnaire.v1`
+The card is a Document Block with metadata `xmatrix.questionnaire.v1`
 (`harness`, `requestKey`, and per question `id`, `label`, `header`,
-`selectionMode`, `allowOther`, `options`). The Web answers with a reply whose
-metadata is `xmatrix.questionnaire_answer.v1` (`questionnaireMessageId`,
-`requestKey`, `answers` as option labels or typed text per question id). A
-card is shown answered once such a reply is in the timeline.
+`selectionMode`, `allowOther`, `options`). Its settled state lives **in place on
+the card block** via `questionnaireState` (`answered` when a person answers it,
+or `cancelled` when the asking Run withdraws it before receiving an answer) and
+is broadcast live over `channel_message_interactions_updated` alongside the
+card's Norn `commandResult` settlement (`The program no longer asks this.`).
+Withdrawing or answering a card never appends a Channel message row. Answering
+the card is an in-place edit of that card block (`questionnaireState`). The
+runtime signal for a parked harness is one durable **Agent Inbox wake**
+(`data.agent_inbox`, `wake_kind: "questionnaire-answer"`) carrying
+`xmatrix.questionnaire_answer.v1` (`questionnaireMessageId`, `requestKey`,
+`answers` as option labels or typed text per question id), delivered as a
+typed `agent_inbox_wake` frame to the targeted Instance and acknowledged with
+`agent_inbox_ack`; pending wakes replay on reconnect. The Web submits its
+answer with the same protocol-owned metadata kind, and the Hub routes it to the
+card-edit + inbox-wake primitive instead of appending a message. Only a legacy
+runtime that predates `agent_inbox_frame` still receives the retired quiet
+message envelope as a compatibility fallback.
 
 During the turn the Run takes that reply out of delivery: it answers the
 parked request, acknowledges the message, and does not interrupt the turn. A

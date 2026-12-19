@@ -11,6 +11,7 @@ const PROVIDER_NAMES = new Map<string, string>(
 );
 
 const MAX_SHOWN_LABELS = 3;
+const connectorCallsSummaryCache = new WeakMap<readonly TimelineItem[], ConnectorCallsSummary>();
 
 export interface ConnectorCallsProviderSummary {
   readonly id: string;
@@ -54,6 +55,8 @@ function formatTruncatedList(values: readonly string[]): string {
  * whether any result is private.
  */
 export function summarizeConnectorCalls(items: readonly TimelineItem[]): ConnectorCallsSummary {
+  const cached = connectorCallsSummaryCache.get(items);
+  if (cached) return cached;
   const providerCounts = new Map<string, { id: string; name: string; count: number }>();
   const actions: string[] = [];
   const seenActions = new Set<string>();
@@ -142,7 +145,7 @@ export function summarizeConnectorCalls(items: readonly TimelineItem[]): Connect
     statusLabel = completed > 0 ? `${completed}/${total} done` : `${total} settled`;
   }
 
-  return {
+  const summary: ConnectorCallsSummary = {
     total,
     providers,
     actions,
@@ -157,4 +160,6 @@ export function summarizeConnectorCalls(items: readonly TimelineItem[]): Connect
     statusLabel,
     detailLabel,
   };
+  connectorCallsSummaryCache.set(items, summary);
+  return summary;
 }

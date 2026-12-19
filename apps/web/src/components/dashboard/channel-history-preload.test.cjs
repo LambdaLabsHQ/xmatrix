@@ -98,3 +98,17 @@ test("has() reflects an active opening preload and concurrent take() joins the s
   assert.equal(preload.has("selected", 106), false);
   assert.equal(await preload.take("selected", catalog(10), 107), undefined);
 });
+
+test("takeResolved() synchronously claims an already-settled preload once without an async microtask bounce", async () => {
+  const preload = new ChannelHistoryPreload();
+  const page = { historyHeadSequence: 12, contentRevision: 4, messages: [{ sequence: 12 }] };
+  let finish;
+  preload.start("ready-key", () => new Promise((resolve) => { finish = resolve; }), 100);
+  assert.equal(preload.takeResolved("ready-key", catalog(12), 101), undefined, "in-flight preload is not yet synchronously resolved");
+  assert.equal(preload.has("ready-key", 101), true);
+  finish(page);
+  await Promise.resolve();
+  assert.deepEqual(preload.takeResolved("ready-key", catalog(12), 102), page);
+  assert.equal(preload.has("ready-key", 102), false);
+  assert.equal(preload.takeResolved("ready-key", catalog(12), 103), undefined);
+});

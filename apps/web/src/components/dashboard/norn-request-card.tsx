@@ -5,10 +5,8 @@ import { useMutation } from "@tanstack/react-query";
 import {
   inferSelectedValuesFromAnswer,
   NORN_DELEGATED_NOTE,
-  parseNornRequestCardMetadata,
   WEB_PROXY_ROUTES,
   type FaceOf,
-  type NornRequestCardMetadata,
   type NornRequestFormQuestion,
   type NornRequestOption,
   type NornRequestResolution,
@@ -31,7 +29,15 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { errorFromResponse } from "@/lib/query/api-client";
 import { actionClass } from "@/components/ui/action-tone";
 import { cn } from "@/lib/utils";
+import {
+  nornRequestMetadata,
+  nornRequestWords,
+  takesWords,
+  type NornRequestMetadata,
+} from "./norn-request-metadata";
 import { useNornRequest } from "./page-reference-chip";
+
+export { nornRequestMetadata, nornRequestWords, takesWords, type NornRequestMetadata };
 
 /**
  * A live-document Redex Block backed by a Norn request (docs/architecture/norn-host.md).
@@ -45,8 +51,6 @@ import { useNornRequest } from "./page-reference-chip";
  *   clear Human vs AI attribution, unselected alternatives (inline <=3, collapsible >3),
  *   and optional proof-term jump to the Agent's full reasoning.
  */
-export type NornRequestMetadata = NornRequestCardMetadata;
-
 export interface NornCardLiveCursor {
   readonly actorKind: "agent" | "user";
   readonly actorId: string;
@@ -57,23 +61,6 @@ export interface NornCardLiveCursor {
   readonly liveInstanceId?: string;
   readonly live: boolean;
   readonly onClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-}
-
-export function nornRequestMetadata(metadata: Record<string, unknown> | undefined): NornRequestMetadata | null {
-  return parseNornRequestCardMetadata(metadata);
-}
-
-/** An option the person completes before sending: `High(say why)` takes words of their own. */
-export const takesWords = (option: string) => option.includes("(");
-
-/**
- * What is asked, apart from the rest of what the program wrote: the first
- * paragraph is the question the card leads with, and what follows a blank
- * line (how to answer, what the answer is for) reads under it as text.
- */
-export function nornRequestWords(text: string): { asked: string; more: string } {
-  const [asked = "", ...more] = text.trim().split(/\n[ \t]*\n/u);
-  return { asked: asked.trim(), more: more.join("\n\n").trim() };
 }
 
 /** Concise lead paragraph for a settled freeform answer preview, keeping full Markdown reports readable inside the card. */

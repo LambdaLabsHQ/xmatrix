@@ -61,6 +61,7 @@ import {
   RELAY_RUNTIME_AGENT_SWITCH_CONTINUATION_PATH,
   RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH,
 } from "./product-agent-model-effort";
+import { RELAY_RUNTIME_AGENT_INBOX_WAKE_PATH } from "./agent-inbox";
 import { RELAY_RUNTIME_AGENT_PRESENCE_PATH } from "./runtime-transport/agent-presence-snapshot";
 import {
   readChannelAgentPresenceDelivery,
@@ -383,6 +384,36 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       return Response.json({ delivered: this.productAdapter?.deliverSwitchContinuation({
         channelId, instanceId, requestIds: requestIds as string[], prompt }) ?? false },
       { headers: { "cache-control": "no-store" } });
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_AGENT_INBOX_WAKE_PATH) {
+      const payload = plainObject(await request.json().catch(() => undefined));
+      const channelId = boundedId(payload?.channelId, 180);
+      const instanceId = payload?.instanceId === undefined ? undefined : boundedId(payload.instanceId, 200);
+      const wake = plainObject(payload?.wake);
+      const inboxId = wake?.type === "agent_inbox_wake" ? boundedId(wake.inboxId, 300) : undefined;
+      const wakeKind = wake ? boundedId(wake.wakeKind, 160) : undefined;
+      const sourceBlockId = wake?.sourceBlockId === undefined ? undefined : boundedId(wake.sourceBlockId, 300);
+      const wakePayload = plainObject(wake?.payload);
+      if (!channelId || (payload?.instanceId !== undefined && !instanceId) || !inboxId || !wakeKind ||
+          (wake?.sourceBlockId !== undefined && !sourceBlockId) || !wakePayload ||
+          JSON.stringify(wakePayload).length > 64 * 1024) {
+        return Response.json({ error: "Invalid Agent Inbox wake delivery" }, {
+          status: 400, headers: { "cache-control": "no-store" },
+        });
+      }
+      const delivered = this.productAdapter?.deliverAgentInboxWake({
+        channelId,
+        ...(instanceId ? { instanceId } : {}),
+        wake: {
+          type: "agent_inbox_wake",
+          channelId,
+          inboxId,
+          wakeKind,
+          ...(sourceBlockId ? { sourceBlockId } : {}),
+          payload: wakePayload,
+        },
+      }) ?? { delivered: false, unsupported: false };
+      return Response.json(delivered, { headers: { "cache-control": "no-store" } });
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_AGENT_CONTROL_SWITCH_PATH) {
       const payload = plainObject(await request.json().catch(() => undefined));

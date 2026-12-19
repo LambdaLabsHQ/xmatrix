@@ -147,6 +147,8 @@ test("inline comment roots and comment replies require an in-thread reply and op
   assert.match(rootPrompt, /⟦doc under:b10⟧/u);
   assert.match(rootPrompt, /⟦doc comment reply:c11⟧/u);
   assert.match(rootPrompt, /⟦doc comment resolve:c11⟧/u);
+  assert.match(rootPrompt, /use your own judgment on whether to resolve this comment/u);
+  assert.match(rootPrompt, /resolved comments and all their replies disappear from the document flow/u);
   assert.doesNotMatch(rootPrompt, /Do NOT blindly reply/u);
   assert.doesNotMatch(rootPrompt, /For new material here use `⟦doc after:c11⟧`/u);
 
@@ -160,6 +162,8 @@ test("inline comment roots and comment replies require an in-thread reply and op
   assert.match(replyPrompt, /⟦doc under:b10⟧/u);
   assert.match(replyPrompt, /⟦doc comment reply:c11⟧/u);
   assert.match(replyPrompt, /⟦doc comment resolve:c11⟧/u);
+  assert.match(replyPrompt, /use your own judgment on whether to resolve this comment/u);
+  assert.match(replyPrompt, /resolved comments and all their replies disappear from the document flow/u);
   assert.doesNotMatch(replyPrompt, /Do NOT blindly reply/u);
   assert.doesNotMatch(replyPrompt, /For new material here use `⟦doc after:r13⟧`/u);
 });

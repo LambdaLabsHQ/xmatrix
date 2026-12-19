@@ -250,53 +250,29 @@ export interface LiveBlockWriteLoop {
   readonly stop: () => void;
 }
 
-function armAbortableTimer(
-  parentSignal: AbortSignal,
-  delayMs: number,
-  onFire: () => void,
-): AbortController {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    if (parentSignal.aborted || controller.signal.aborted) return;
-    onFire();
-  }, delayMs);
-  const cleanup = () => clearTimeout(timer);
-  controller.signal.addEventListener("abort", cleanup, { once: true });
-  parentSignal.addEventListener("abort", cleanup, { once: true });
-  return controller;
-}
-
-/**
- * Structured `async` + `AbortSignal` serial write pipeline for `LiveBlockEditor`.
- *
- * Guarantees by construction:
- * - At most one async commit is ever in flight.
- * - Requests arriving while a commit is in flight coalesce cleanly and drain
- *   serially immediately after the active commit settles.
- * - `onIdle()` ALWAYS runs AFTER `inFlight` flips back to `false`, so keystrokes
- *   or attachments added mid-commit (including during `insert -> bind_in_place`)
- *   can never be dropped by an `inFlight` guard.
- * - `stop()` aborts every pending debounce/settle timer cleanly on dismiss/unmount.
- */
 export function createLiveBlockWriteLoop(options: {
   readonly execute: (request: LiveBlockCommitRequest) => boolean | Promise<void>;
   readonly onIdle: () => void;
   readonly onSettled?: () => void;
   readonly onQueuedShortcut?: () => void;
 }): LiveBlockWriteLoop {
-  const lifecycle = new AbortController();
+  let stopped = false;
   let inFlight = false;
   let queued: LiveBlockCommitRequest | null = null;
-  let debounceController: AbortController | null = null;
-  let settleController: AbortController | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
   const cancelDebounce = () => {
-    debounceController?.abort();
-    debounceController = null;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
   };
   const cancelSettle = () => {
-    settleController?.abort();
-    settleController = null;
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
   };
   const cancelTimers = () => {
     cancelDebounce();
@@ -307,7 +283,7 @@ export function createLiveBlockWriteLoop(options: {
     inFlight = true;
     try {
       await initialPromise;
-      while (!lifecycle.signal.aborted && queued) {
+      while (!stopped && queued) {
         const next = queued;
         queued = null;
         cancelTimers();
@@ -322,7 +298,7 @@ export function createLiveBlockWriteLoop(options: {
     } finally {
       inFlight = false;
     }
-    if (lifecycle.signal.aborted) {
+    if (stopped) {
       options.onSettled?.();
       return;
     }
@@ -332,7 +308,7 @@ export function createLiveBlockWriteLoop(options: {
   };
 
   const submit = (request: LiveBlockCommitRequest): boolean => {
-    if (lifecycle.signal.aborted) return false;
+    if (stopped) return false;
     if (inFlight) {
       queued = coalesceLiveBlockCommitRequest(queued, request);
       if (request.reason === "shortcut") {
@@ -340,25 +316,25 @@ export function createLiveBlockWriteLoop(options: {
       }
       return false;
     }
-    const prevDebounce = debounceController;
-    const prevSettle = settleController;
+    const prevDebounce = debounceTimer;
+    const prevSettle = settleTimer;
     const result = options.execute(request);
     // A no-op / held submit must never kill an armed settle timer (e.g. OS-window
     // blur firing `commitIfDirty("pause", false)` after an auto-save).
     if (result === false) {
       return false;
     }
-    if (debounceController === prevDebounce) {
+    if (debounceTimer === prevDebounce) {
       cancelDebounce();
     }
-    if (settleController === prevSettle) {
+    if (settleTimer === prevSettle) {
       cancelSettle();
     }
     if (result instanceof Promise) {
       void drainAsync(result);
       return true;
     }
-    if (result && !lifecycle.signal.aborted && !queued) {
+    if (result && !stopped && !queued) {
       options.onIdle();
     }
     return result;
@@ -375,25 +351,29 @@ export function createLiveBlockWriteLoop(options: {
     cancelTimers,
     scheduleDebounce: (delayMs, onFire) => {
       cancelTimers();
-      if (lifecycle.signal.aborted) return;
-      debounceController = armAbortableTimer(lifecycle.signal, delayMs, () => {
-        debounceController = null;
+      if (stopped) return;
+      const timer = setTimeout(() => {
+        if (stopped || debounceTimer !== timer) return;
+        debounceTimer = null;
         onFire();
-      });
+      }, delayMs);
+      debounceTimer = timer;
     },
     scheduleSettle: (delayMs, onFire) => {
       cancelSettle();
-      if (lifecycle.signal.aborted) return;
-      settleController = armAbortableTimer(lifecycle.signal, delayMs, () => {
-        settleController = null;
+      if (stopped) return;
+      const timer = setTimeout(() => {
+        if (stopped || settleTimer !== timer) return;
+        settleTimer = null;
         onFire();
-      });
+      }, delayMs);
+      settleTimer = timer;
     },
     submit,
     stop: () => {
+      stopped = true;
       queued = null;
       cancelTimers();
-      lifecycle.abort();
     },
   };
 }

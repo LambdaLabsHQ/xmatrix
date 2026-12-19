@@ -14,6 +14,7 @@ import {
   diffBirthplaceSummonDelta,
   hasBirthplaceDeclarationCandidates,
   isChannelResidentInstance,
+  isNonDocumentRuntimeRecord,
   messagePublicationEvidence,
   parseConnectorInvocation,
   parseMessageInteraction,
@@ -39,7 +40,8 @@ import {
 } from "./runtime-transport/channel-message-frame";
 export { addedSummonTexts } from "./runtime-transport/channel-message-frame";
 import { armAppResultRetention } from "./connectors/result-retention";
-import { recordCommandResult, settleQuestionnaireInPlace } from "./command-result";
+import { mirrorAgentInboxWake } from "./agent-inbox";
+import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
@@ -100,7 +102,6 @@ import {
   postgresMessageUpdateAppFact,
   postgresMessageUpdateSystemNotice,
   postgresMessageUpdateWorkActivity,
-  postgresQuestionnaireState,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
 
@@ -1382,22 +1383,6 @@ export async function channelMessageAnnotations(
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageAnnotations(env, input, scope));
 }
 
-/** A questionnaire card's settled state as `principal` may read it; undefined while open. */
-export async function questionnaireCardState(
-  env: Env,
-  input: { channelId: string; messageId: string; principal: AuthorityPrincipal },
-) {
-  return withPostgresMessageRequestScope(env, (scope) => postgresQuestionnaireState(env, input, scope));
-}
-
-/** Settle a questionnaire card once, in place, as answered or withdrawn. */
-export async function settleQuestionnaireCard(
-  env: Env,
-  input: Parameters<typeof settleQuestionnaireInPlace>[1],
-) {
-  return settleQuestionnaireInPlace(env, input);
-}
-
 export async function appendChannelMessage(
   env: Env,
   channelId: string,
@@ -1424,6 +1409,15 @@ export async function appendChannelMessage(
       committedRouting.set(committed, committedWork ? { ...liveRouting, workTarget: committedWork } : liveRouting);
     }
     if (committedWork) committedWorkTargets.set(committed, committedWork);
+    await mirrorAgentInboxWake(
+      env,
+      { spaceId, channelId, command, placement },
+      scope?.database ? { database: scope.database } : {},
+    ).catch((error: unknown) =>
+      console.warn("Agent inbox wake mirror failed", {
+        channelId,
+        error: error instanceof Error ? error.message : String(error),
+      }));
     return { committed, billingNotice, spaceId };
   });
   await postBillingNotice(env, channelId, billingNotice);
@@ -1589,14 +1583,20 @@ export async function deliverChannelMessage(
 ): Promise<{ interruptedInstances: Omit<CommandResultInterrupt, "at">[]; wokenInstanceIds: string[] }> {
   const notifications = new Map(routing.recipientNotifications.flatMap((entry) =>
     typeof entry.userId === "string" ? [[entry.userId, entry] as const] : []));
-  const audience: RuntimeAudience = {
-    humans: routing.recipientUserIds,
-    instanceOwners: routing.instanceOwnerUserIds,
-  };
   const rawMetadata = payload.metadata && typeof payload.metadata === "object" && !Array.isArray(payload.metadata)
     ? payload.metadata as Record<string, unknown>
     : undefined;
   const sanitizedMetadata = stripCallerWorkTargetMetadata(rawMetadata);
+  const nonDocumentRuntimeWake = isNonDocumentRuntimeRecord({
+    messageId: typeof payload.messageId === "string" ? payload.messageId : undefined,
+    body: typeof payload.body === "string" ? payload.body : undefined,
+    metadata: sanitizedMetadata,
+  });
+  const audience: RuntimeAudience = {
+    // Non-document runtime wakes and retired system transitions never fan out to human sockets.
+    humans: nonDocumentRuntimeWake ? [] : routing.recipientUserIds,
+    instanceOwners: routing.instanceOwnerUserIds,
+  };
   const stampedMetadata = routing.workTarget
     ? {
         ...sanitizedMetadata,
@@ -1966,7 +1966,16 @@ export async function publishChannelLiveDelivery(
   const delivered = deliverChannelMessage(env, payload, routing, self);
   // The people this message is addressed to are also reached where no client
   // of theirs is open, whether or not one of their cells could be reached.
-  const addressed = routing.recipientNotifications.flatMap((entry) => typeof entry.userId === "string" ? [entry.userId] : []);
+  const payloadMetadata = payload.metadata && typeof payload.metadata === "object" && !Array.isArray(payload.metadata)
+    ? (payload.metadata as Record<string, unknown>)
+    : undefined;
+  const addressed = isNonDocumentRuntimeRecord({
+    messageId: typeof payload.messageId === "string" ? payload.messageId : undefined,
+    body: typeof payload.body === "string" ? payload.body : undefined,
+    metadata: payloadMetadata,
+  })
+    ? []
+    : routing.recipientNotifications.flatMap((entry) => typeof entry.userId === "string" ? [entry.userId] : []);
   if (addressed.length > 0 && env.PUSH_CONFIG) waitUntil(Promise.resolve().then(async () => {
     const config = pushConfig(env.PUSH_CONFIG), devices = pushDevices(env);
     const notifications = await messagePushNotifications({ channelId, payload, userIds: addressed,

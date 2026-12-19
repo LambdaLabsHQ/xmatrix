@@ -7,7 +7,10 @@ const {
   writtenBlockCommands,
 } = require("@xmatrix/protocol");
 const { markdownToPageDoc } = require("@xmatrix/protocol/page-document");
-const { isFastPlainSingleLineRowBody } = require("./fast-resting-prose-row-eligibility.ts");
+const {
+  isFastPlainSingleLineRowBody,
+  isFastRestingMarkdownRowBody,
+} = require("./fast-resting-prose-row-eligibility.ts");
 const { PLAIN_TEXT_MESSAGE_LENGTH } = require("./workspace-shell-constants.ts");
 
 test("isFastPlainSingleLineRowBody accepts ordinary multi-script single-line prose and proves AST equivalence", () => {
@@ -73,5 +76,36 @@ test("isFastPlainSingleLineRowBody rejects Markdown syntax, mentions, commands, 
   ];
   for (const sample of rejected) {
     assert.equal(isFastPlainSingleLineRowBody(sample), false, `expected fallback for: ${JSON.stringify(sample.slice(0, 60))}`);
+  }
+});
+
+test("isFastRestingMarkdownRowBody accepts standard resting Markdown prose while rejecting interactive block syntax", () => {
+  const acceptedMarkdown = [
+    "### Batch 4 verification summary\n- Verified `POST /api/channels/open` DAG latency and Frame-0 commit isolation.\n- SQL wire bytes stayed below `1,024 KiB`.",
+    "1. First item with **bold** and *italic*\n2. Second item with [PR #3721](https://github.com/LambdaLabsHQ/xmatrix/pull/3721)",
+  ];
+  for (const sample of acceptedMarkdown) {
+    assert.equal(isFastRestingMarkdownRowBody(sample), true, `expected fast markdown path for: ${sample}`);
+    assert.equal(parseConnectorInvocation(sample), undefined);
+    assert.deepEqual(writtenBlockCommands(sample), []);
+  }
+
+  const rejectedMarkdown = [
+    "",
+    "@codex review this",
+    "/goal speed up 100x",
+    "See page:657c5bf7-ffef-5a4a-84e8-d2f3f1185c95#section",
+    "Check channel:961d0afe-14f0-0e46-50b4-1ef5e547a342",
+    "```ts\nconst x = 1;\n```",
+    "- [x] task checkbox",
+    "| a | b |\n|---|---|",
+    "> quoted block",
+    "![screenshot](https://example.com/a.png)",
+    "https://example.com/video.mp4",
+    "Inline math $x + y$",
+    "<!-- xmatrix:superseded -->",
+  ];
+  for (const sample of rejectedMarkdown) {
+    assert.equal(isFastRestingMarkdownRowBody(sample), false, `expected full row fallback for: ${sample}`);
   }
 });

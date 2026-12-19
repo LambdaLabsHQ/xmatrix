@@ -60,9 +60,13 @@ writes anything, and writes the confirmed mode with the add:
 - `xmatrix agent add` prints the grant's lines. `--access full` confirms; at a
   terminal the command asks; anywhere else it adds nothing and says what to
   show the owner.
-- The Web asks in one dialog (`agent-access.tsx`) from the New agent page, a
-  harness switch, an install that turns its harness on, and "Bring them in",
-  which asks once for every harness it is about to add.
+- On Web, the onboarding "Found" list (`found-agents-list.tsx`) and empty-Space
+  installed-harness list (`installed-harness-switch-list.tsx`) display each
+  detected harness inline with its `Full access` / `Ask first` selector and
+  expandable grant details, applying those choices directly when the owner
+  enables them or clicks "Bring them in" without a follow-up modal. Single-agent
+  add surfaces without inline access controls (New agent, Machines/Status
+  switches, and install-and-enable) ask in the shared dialog (`agent-access.tsx`).
 - An Agent Run never confirms for its owner. Its add is accepted only for a
   harness already confirmed on that machine and never writes a mode; otherwise
   the Hub refuses and names the command the owner runs.

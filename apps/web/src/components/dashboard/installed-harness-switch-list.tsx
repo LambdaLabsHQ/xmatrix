@@ -1,20 +1,47 @@
 "use client";
 
+import type { AgentAccessMode } from "@xmatrix/protocol";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
-import { harnessTooOldSentence } from "@xmatrix/protocol";
+import { ONBOARDING_COPY, type OnboardingCopy } from "@/lib/onboarding-copy";
+import { resolveInlineAccessMap } from "./agent-access";
+import { Face } from "./face";
+import {
+  effectiveInlineMode,
+  isCandidateSignedOut,
+  orderFoundCandidates,
+  type InlineCandidateAccess,
+} from "./found-agents-access";
+import {
+  CandidateInlineFooter,
+  CandidateSignedOutBadge,
+  InlineAccessModeControl,
+} from "./found-agents-list";
 import { harnessSpaceSwitch } from "./harness-space-switch";
-import { CandidateUpdateButton } from "./harness-update-button";
 import type { useInstalledHarnesses } from "./use-installed-harnesses";
 
 /** Installed candidates which have no active registration yet. Existing
  * registrations keep their activity and configuration rows in Agents. */
-export function InstalledHarnessSwitchList({ fleet, onlyNew = false }: {
-  fleet: ReturnType<typeof useInstalledHarnesses>; onlyNew?: boolean;
+export function InstalledHarnessSwitchList({
+  fleet,
+  onlyNew = false,
+  accessById,
+  chosenModes,
+  onChooseMode,
+  copy = ONBOARDING_COPY.en,
+}: {
+  fleet: ReturnType<typeof useInstalledHarnesses>;
+  onlyNew?: boolean;
+  accessById?: ReadonlyMap<string, InlineCandidateAccess>;
+  chosenModes?: ReadonlyMap<string, AgentAccessMode>;
+  onChooseMode?: (candidateId: string, mode: AgentAccessMode) => void;
+  copy?: OnboardingCopy;
 }) {
-  const candidates = fleet.candidates.filter((candidate) => !onlyNew || !candidate.registration);
-  return <div className="space-y-3" data-testid="installed-harness-switches">
-    {fleet.error && <div className="space-y-2">
+  const candidates = orderFoundCandidates(
+    fleet.candidates.filter((candidate) => !onlyNew || !candidate.registration),
+  );
+  return <div className="space-y-1" data-testid="installed-harness-switches">
+    {fleet.error && <div className="space-y-2 pb-2">
       <p role="alert" className="text-sm text-destructive">{fleet.error}</p>
       <Button size="sm" variant="outline" onClick={() => {
         void fleet.daemons.refetch(); void fleet.catalog.refetch();
@@ -24,19 +51,68 @@ export function InstalledHarnessSwitchList({ fleet, onlyNew = false }: {
       const toggle = harnessSpaceSwitch(candidate.registration);
       const pending = fleet.pending && fleet.pending.key.machineId === candidate.key.machineId &&
         fleet.pending.key.harness === candidate.key.harness ? fleet.pending : null;
-      return <div key={candidate.id} className="flex items-center justify-between gap-3 border-b border-border py-3 last:border-0">
-        <div className="min-w-0 text-sm">
-          <p className="font-semibold">{candidate.preset.displayName}</p>
-          <p className="text-xs text-muted-foreground">{candidate.tooOld ? harnessTooOldSentence(candidate.tooOld)
-            : `${candidate.machineName} · ${candidate.daemon.status === "online" ? "Installed" : "Offline · last reported installed"}`}</p>
-          {candidate.tooOld && candidate.daemon.status === "online" && (
-            <div className="mt-1"><CandidateUpdateButton fleet={fleet} candidate={candidate} tooOld={candidate.tooOld} /></div>
-          )}
+      const access = accessById?.get(candidate.id);
+      const signedOut = isCandidateSignedOut(candidate);
+      const showInlineAccess = Boolean(access && toggle?.create && !toggle.on);
+      const mode = access ? effectiveInlineMode(access, chosenModes?.get(candidate.id)) : "full";
+      const rowDisabled = Boolean(fleet.pending) || fleet.enablingAll;
+
+      async function handleSwitch(on: boolean) {
+        if (on && showInlineAccess && fleet.token && accessById && chosenModes) {
+          const confirmed = await resolveInlineAccessMap(fleet.token, [candidate], accessById, chosenModes);
+          await fleet.set(candidate.key, candidate.preset, true, confirmed);
+          return;
+        }
+        await fleet.set(candidate.key, candidate.preset, on);
+      }
+
+      return <div key={candidate.id} data-harness={candidate.preset.id} data-signed-out={signedOut ? "true" : undefined}
+        className="border-b border-border py-3 last:border-0">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5 text-sm">
+            <Face
+              of={{ kind: "agent", name: candidate.preset.displayName, harness: candidate.preset.id }}
+              size="sm"
+              className="mt-0.5 shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="font-semibold">{candidate.preset.displayName}</p>
+                  {signedOut && <CandidateSignedOutBadge copy={copy} />}
+                </div>
+                {showInlineAccess && access && onChooseMode && !signedOut && (
+                  <InlineAccessModeControl
+                    name={candidate.preset.displayName}
+                    access={access}
+                    mode={mode}
+                    disabled={rowDisabled}
+                    copy={copy}
+                    onChange={(next) => onChooseMode(candidate.id, next)}
+                  />
+                )}
+              </div>
+              {!candidate.tooOld && (
+                <p className="text-xs text-muted-foreground">
+                  {`${candidate.machineName} · ${candidate.daemon.status === "online" ? copy.installedStatus : copy.offlineInstalled}`}
+                </p>
+              )}
+              <CandidateInlineFooter
+                fleet={fleet}
+                candidate={candidate}
+                access={access}
+                mode={mode}
+                showAccessSummary={showInlineAccess && !signedOut}
+                signedOut={signedOut}
+                copy={copy}
+              />
+            </div>
+          </div>
+          {toggle ? <Switch checked={pending ? pending.on : toggle.on} disabled={rowDisabled}
+            label={`Enabled: ${candidate.preset.displayName} on ${candidate.machineName}`}
+            onChange={(on) => void handleSwitch(on)} />
+            : <span className="text-xs text-muted-foreground">Sharing request pending</span>}
         </div>
-        {toggle ? <Switch checked={pending ? pending.on : toggle.on} disabled={Boolean(fleet.pending) || fleet.enablingAll}
-          label={`Enabled: ${candidate.preset.displayName} on ${candidate.machineName}`}
-          onChange={(on) => void fleet.set(candidate.key, candidate.preset, on)} />
-          : <span className="text-xs text-muted-foreground">Sharing request pending</span>}
       </div>;
     })}
   </div>;

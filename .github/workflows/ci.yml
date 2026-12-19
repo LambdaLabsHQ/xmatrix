@@ -567,10 +567,14 @@ jobs:
   rust-cli:
     needs: changes
     if: needs.changes.outputs.cli == 'true' && !contains(needs.changes.outputs.reused, ' rust-cli ')
-    # Clippy and the tests share one job and one compile cache: the native
-    # Windows job is the longer Rust gate, so a second Linux job would only
-    # take a hosted slot. A pull request runs Clippy alone (rust-clippy).
-    name: ${{ needs.changes.outputs.tier == 'fast' && 'rust-clippy' || 'rust-cli' }}
+    # A PR needs both targets. Two Cargo processes on one four-core VM
+    # contend for CPU on workspace misses. Full CI keeps the tests and
+    # both Clippy passes together under the existing rust-cli ledger name.
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '["rust-clippy-linux","rust-clippy-windows"]' || '["rust-cli"]') }}
+    name: ${{ matrix.partition }}
     runs-on: *linux_runner
     steps:
       # Default clean checkout. Cross-job compile reuse is kache (RUSTC_WRAPPER),
@@ -595,9 +599,11 @@ jobs:
         run: node scripts/ci-ledger.mjs lookup rust-cli
       - name: Run Rust CLI checks
         if: steps.ledger.outputs.hit != 'true'
-        run: node scripts/ci.mjs ${{ needs.changes.outputs.tier == 'fast' && 'rust-clippy' || 'rust-cli' }}
+        run: node scripts/ci.mjs ${{ matrix.partition }}
+      # PR targets read the same two-target archive. Only a combined job
+      # may publish it, even on a cold lockfile.
       - name: Save hosted Linux Rust CLI kache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success()
+        if: steps.ledger.outputs.hit != 'true' && matrix.partition == 'rust-cli' && runner.environment == 'github-hosted' && success()
         uses: ./.github/actions/rust-cli-kache-save
         with:
           cache-hit: ${{ steps.kache-cache.outputs.cache-hit }}
@@ -694,10 +700,14 @@ jobs:
           KACHE_MAX_SIZE: 640MiB
         run: |
           $ErrorActionPreference = 'Stop'
+          # Stop the build daemon (100GiB cap from scripts/kache.toml) before GC so
+          # `kache gc` applies KACHE_MAX_SIZE instead of forwarding to 100GiB.
+          .github/scripts/stop-kache-daemon.ps1
           & $env:RUSTC_WRAPPER gc
           if ($LASTEXITCODE -ne 0) { throw 'kache gc failed' }
           # The daemon keeps a SQLite writer and updates coordination files
-          # after cargo exits. Its stop acknowledges before shutdown finishes.
+          # after cargo exits (and `kache gc` restarts it when stopped). Its stop
+          # acknowledges before shutdown finishes.
           .github/scripts/stop-kache-daemon.ps1
       # Persist artifacts and the closed SQLite index, not daemon state,
       # locks or logs. Archiving the live root failed with tar exit code 1

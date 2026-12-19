@@ -74,7 +74,10 @@ jobs each finish in about two minutes including setup:
   eight duration-balanced shards. From 2026-11-17 to 11-24, 53 of 65 failed trains failed on
   this suite, on changes that had merged without running it, and each held
   every change riding that train until main was fixed;
-- `rust-clippy`: Clippy on the complete Rust workspace and all targets, for Linux and, cross-checked from Linux, for `x86_64-pc-windows-msvc`, so Windows-only code fails the pull request rather than a beta's cli-build.
+- `rust-clippy-linux` and `rust-clippy-windows` check the complete workspace
+  and all targets on separate Linux runners. The second cross-checks
+  `x86_64-pc-windows-msvc`. Both must pass. CI Budget records the longer
+  execution as one `rust-clippy` sample and tracks each queue delay separately.
 
 A release train runs the full tier for what it ships. Every train runs the
 protocol, billing, PostgreSQL package and script tests and the duplicate-code
@@ -369,14 +372,17 @@ between attempts. Lockfile, authorization, checksum and process failures stop
 immediately. Subsequent Cargo metadata, compilation and tests use the fetched
 registry offline; compiler, build-script and test failures are never retried.
 
-Both hosted Linux (`rust-cli` / `rust-clippy`) and native Windows
+Both hosted Linux (`rust-cli` / `rust-clippy-*`) and native Windows
 (`rust-cli-windows`) CI use pinned `kache` v2.5.1 (which caches zero-byte
 `.rmeta` outputs from `cargo clippy --all-targets` `--test` and binary targets,
 and caches the pinned `kache` binary on GitHub-hosted runners under
 `kache-bin-<os>-<arch>-v2.5.1`). They archive only kache's persistent `store`
-directory and SQLite `index.db*` files after trimming the store to 640 MiB,
-stopping its job-local daemon, and waiting up to 45 seconds for that writer
-process to exit (via `.github/scripts/stop-kache-daemon.sh` on Unix and
+directory and SQLite `index.db*` files after stopping the build's job-local
+daemon (which inherits `scripts/kache.toml`'s 100 GiB cap), running `kache gc`
+under the step's bounded `KACHE_MAX_SIZE` (640 MiB for CI, 960 MiB for CLI
+releases) so GC does not forward via IPC to the 100 GiB daemon and skip
+eviction, and stopping the daemon again while waiting up to 45 seconds for that
+writer process to exit (via `.github/scripts/stop-kache-daemon.sh` on Unix and
 `.github/scripts/stop-kache-daemon.ps1` on Windows, shared with
 `cli-release-kache-save` and `reset-kache-store.sh`). Cargo finishing alone
 does not stop the writer: archiving its live root previously failed with tar's
@@ -386,9 +392,10 @@ excluded. Restore and save use identical payload paths.
 
 The `kache-Linux-rust-cli-v3-` and `kache-Windows-test-v3-` namespaces isolate
 `kache` v2.5.1 stores from older `v2` (`0.10.0`) archives so they start cleanly
-with a cold build. Main/beta refreshes the cache, and a PR seeds it when no cache for its
-lockfile was restored, including when it only found a different lockfile's
-fallback. Actions cache pruning (`scripts/prune-actions-caches.mjs`, triggered
+with a cold build. The beta warmer runs both Clippy targets together to
+refresh the shared Linux archive. Each PR target restores it read-only so a
+single target cannot win a cold-key race and publish a partial archive.
+Full CI retains its combined Linux cache writer. Actions cache pruning (`scripts/prune-actions-caches.mjs`, triggered
 after `CI`, `Public Snapshot CI`, `CLI Release Cache`, `Production Release
 Request`, and `CodeQL`) retains one newest entry per ref and cache family across
 lockfile changes and rolling CodeQL CLI versions for commit-keyed caches,
