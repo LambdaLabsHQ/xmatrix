@@ -14,6 +14,7 @@ import { useRealtimeChannel } from "./realtime-channels";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { MobileInlineActions } from "./mobile-inline-actions";
 import { useSystemBackDismiss } from "./use-system-back";
+import { escapeAttributeValue } from "./inline-comment-anchor-layout";
 
 import {
   ChannelPresenceAvatars,
@@ -421,10 +422,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     const firstFrame = window.requestAnimationFrame(() => {
       secondFrame = window.requestAnimationFrame(() => {
         const container = listRef.current;
-        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(selectedChannelId)
-          : selectedChannelId.replace(/["\\]/gu, "\\$&");
-        const row = container?.querySelector<HTMLElement>(`[data-channel-row-id="${escaped}"]`);
+        const row = container?.querySelector<HTMLElement>(`[data-channel-row-id="${escapeAttributeValue(selectedChannelId)}"]`);
         if (row) {
           if (container) {
             const listRect = container.getBoundingClientRect();
@@ -1215,8 +1213,7 @@ function VirtualChannelSections({ scrollRoot, scrollToChannelRef, channels, pinn
           if (handle) {
             handle.scrollIntoView({ index });
           } else {
-            const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(channelId) : channelId;
-            scrollRoot?.querySelector<HTMLElement>(`[data-direct-channel-row-id="${safeId}"]`)?.scrollIntoView({ block: "nearest" });
+            scrollRoot?.querySelector<HTMLElement>(`[data-direct-channel-row-id="${escapeAttributeValue(channelId)}"]`)?.scrollIntoView({ block: "nearest" });
           }
           return;
         }
