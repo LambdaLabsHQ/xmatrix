@@ -18,7 +18,7 @@ import { Face } from "./face";
 import { defaultInstallPlatform, type InstallPlatform } from "./connect-machine";
 import { InstalledHarnessSwitchList } from "./installed-harness-switch-list";
 import { resolveInlineAccessMap, useCandidateAccessStates } from "./agent-access";
-import { isCandidateSignedOut } from "./found-agents-access";
+import { isCandidateSignedIn } from "./found-agents-access";
 import { AgentInstallPicker } from "./supported-agents";
 import { BringAgentsIn, RemoteMachineHint } from "./bring-agents-in";
 import type { useInstalledHarnesses } from "./use-installed-harnesses";
@@ -62,7 +62,6 @@ export function SpaceAgentSetupCard({
   onRefresh,
   onRetryAgents,
   fleet,
-  onBringAll,
   onManageMachines,
   daemonStatus,
   onReportDaemonFailure,
@@ -85,7 +84,6 @@ export function SpaceAgentSetupCard({
   onRefresh: () => void;
   onRetryAgents: () => void;
   fleet?: ReturnType<typeof useInstalledHarnesses>;
-  onBringAll: () => void;
   onManageMachines: () => void;
   /** The App's background service, when this is the desktop App. */
   daemonStatus?: DesktopDaemonStatus | null;
@@ -146,14 +144,10 @@ export function SpaceAgentSetupCard({
         return next;
       });
     };
-    const readyCandidates = fleet.candidates.filter((candidate) => !isCandidateSignedOut(candidate));
-    const bulkTargets = readyCandidates.length > 0 ? readyCandidates : fleet.candidates;
+    const bulkTargets = fleet.candidates.filter(isCandidateSignedIn);
     const bringAllInline = async () => {
       if (resolvingAll || !fleet.ready || Boolean(fleet.pending) || fleet.enablingAll) return;
-      if (!fleet.token) {
-        onBringAll();
-        return;
-      }
+      if (!fleet.token || !bulkTargets.length) return;
       setResolvingAll(true);
       try {
         const confirmed = await resolveInlineAccessMap(fleet.token, bulkTargets, accessById, chosenModes);
@@ -195,10 +189,11 @@ export function SpaceAgentSetupCard({
         onChooseMode={setModeFor}
         copy={copy}
       />
-      {!query && <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
+      {!query && bulkTargets.length > 0 && <button type="button" disabled={!fleet.ready || Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
         onClick={() => void bringAllInline()} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
         {(fleet.enablingAll || resolvingAll) ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Check className="size-4" />}
-        {(fleet.enablingAll || resolvingAll) ? copy.enabling : copy.bringThemIn}
+        {(fleet.enablingAll || resolvingAll) ? copy.enabling
+          : bulkTargets.length === fleet.candidates.length ? copy.bringThemIn : copy.bringSignedIn(bulkTargets.length)}
       </button>}
       <button type="button" onClick={onManageMachines} className={actionClass({ variant: "secondary", size: "md" }, "mt-4 ml-2")}>{copy.manageMachines}</button>
     </SetupCardShell>;
@@ -312,10 +307,6 @@ export function SpaceAgentSetupCard({
                 />
               ))}
             </div>
-            {!query && connected && <button type="button" disabled={!canEnable}
-              onClick={onBringAll} className={actionClass({ variant: "primary", size: "md" }, "mt-4")}>
-              <Check className="size-4" /> {copy.bringThemIn}
-            </button>}
             <p className="mt-4 text-xs text-muted-foreground">
               {copy.detectedBy}
             </p>
@@ -460,6 +451,7 @@ function CandidateRow({
           <div className="min-w-0">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="font-black">{candidate.displayName}</span>
+              {!connectFirst && <span className="text-xs text-muted-foreground">{copy.unknownLoginBadge}</span>}
               {candidate.usedBefore && (
                 <span className="app-space-agent-used-label text-xs font-bold">
                   {copy.usedHere}

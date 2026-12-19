@@ -5,7 +5,7 @@ import { AGENT_ENVIRONMENT_QUERY, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_S
 const machine = { id: "daemon-installed", userId: "e2e-user", name: "Remote server", machineName: "Remote server",
   machineId: "machine-remote", email: "e2e@xmatrix.test", status: "online", connectedAt: E2E_NOW, lastSeenAt: E2E_NOW,
   metadata: { platform: "linux", harnesses: { schemaVersion: 1, capturedAt: E2E_NOW,
-    items: ["codex", "claude"].map((id) => ({ id, installed: true, version: "1.0.0", probeStatus: "ok", autoUpdate: "unknown" })) } } };
+    items: ["codex", "claude"].map((id) => ({ id, installed: true, login: "signed_in", version: "1.0.0", probeStatus: "ok", autoUpdate: "unknown" })) } } };
 const key = (harness: string) => ({ spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: machine.machineId, harness });
 const registration = (harness: string) => ({ key: key(harness), displayName: harness, machineName: machine.machineName,
   ownerName: "E2E", state: "enabled", version: 1, models: [], routingReady: true, canManageOwnerGrant: true,
@@ -38,6 +38,40 @@ test("finding one installed agent hides the action that would add the whole list
   await expect(bring).toHaveCount(0);
   await search.clear();
   await expect(bring).toBeVisible();
+});
+
+test("an empty Space with no confirmed sign-ins only offers individual switches", async ({ page }) => {
+  const items = machine.metadata.harnesses.items.map(item => ({
+    ...item, login: item.id === "codex" ? "unknown" : "signed_out",
+  }));
+  const metadata = { ...machine.metadata, harnesses: { ...machine.metadata.harnesses, items } };
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], machineDaemons: [{ ...machine, metadata }] });
+  await fixtureUnconfirmedAccessEach(page, ["claude", "codex"]);
+  await page.goto("/app/personal-sspaceperso/chat");
+  const rows = page.getByTestId("installed-harness-switches");
+  await expect(rows.getByRole("switch")).toHaveCount(2);
+  await expect(rows.getByText("Sign-in status unknown")).toBeVisible();
+  await expect(rows.getByText("Not signed in", { exact: true })).toBeVisible();
+  // Individual switches can still be used. The access choice must be visible before enabling either row.
+  await expect(rows.getByRole("radio", { name: "Ask first" })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /Bring them in|Add .* signed-in agent/ })).toHaveCount(0);
+});
+
+test("a mixed inventory only adds the confirmed agent in bulk", async ({ page }) => {
+  const [codex, claude] = machine.metadata.harnesses.items;
+  const items = [codex, { ...claude, login: "unknown" }, { ...claude, id: "cursor", login: "signed_out" }];
+  const metadata = { ...machine.metadata, harnesses: { ...machine.metadata.harnesses, items } };
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], machineDaemons: [{ ...machine, metadata }] });
+  await page.goto("/app/personal-sspaceperso/chat");
+  const add = page.getByRole("button", { name: "Add 1 signed-in agent", exact: true });
+  await expect(add).toBeVisible();
+  await fixtureJson(page, "enable-command", COMMANDS, { version: 1 }, { method: "POST" });
+  await fixtureJson(page, "enabled-catalog", CATALOG, catalog(["codex"]));
+  await add.click();
+  await expect(add).toHaveCount(0);
+  expect(await fixtureRequestBodies(page, "enable-command")).toEqual([
+    expect.objectContaining({ action: "create", key: key("codex") }),
+  ]);
 });
 
 function installedHarnessTests(name: string, context: typeof E2E_DESKTOP_CONTEXT | typeof E2E_MOBILE_CONTEXT) {

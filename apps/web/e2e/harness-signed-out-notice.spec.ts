@@ -137,15 +137,23 @@ test("a program set up only on its machine shows its own words, and a check afte
   await expect(notice).toContainText("Run qwen in a terminal on that computer, set it up as it asks, then check again.");
   await expect(notice.getByRole("button", { name: "Disable Qwen Code on mac-mini", exact: true })).toBeVisible();
   await expect(notice.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
-  // The machine checks only Qwen Code on demand, and now it opens a session.
-  await fixtureJson(page, "check-again", `**/api/xmatrix/machine-daemons/harness-actions/${encodeURIComponent(START)}`, {
+  // A check that cannot confirm login must not resend the message.
+  await fixtureJson(page, "check-unknown", `**/api/xmatrix/machine-daemons/harness-actions/${encodeURIComponent(START)}`, {
     controlId: START, presetId: "qwen", action: "check", status: "succeeded",
+    result: { presetId: "qwen", action: "check", status: "succeeded",
+      item: { id: "qwen", installed: true, probeStatus: "ok", version: "0.26.0", login: "unknown" } } });
+  await notice.getByRole("button", { name: "Check again" }).click();
+  await expect(notice).toContainText("Sign-in status unknown");
+  expect(await fixtureRequestBodies(page, "launch-anyway")).toEqual([]);
+  // A direct positive observation allows the original summon to continue.
+  await fixtureJson(page, "check-again", `**/api/xmatrix/machine-daemons/harness-actions/${encodeURIComponent(FINISH)}`, {
+    controlId: FINISH, presetId: "qwen", action: "check", status: "succeeded",
     result: { presetId: "qwen", action: "check", status: "succeeded",
       item: { id: "qwen", installed: true, probeStatus: "ok", version: "0.26.0", login: "signed_in" } } });
   await notice.getByRole("button", { name: "Check again" }).click();
   await expect(notice).toContainText("Your message went to it again.", { timeout: 20_000 });
   await expect.poll(() => fixtureRequestBodies(page, "sign-in-issue"))
-    .toEqual([{ machineId: MACHINE, hostId: "host-mac", presetId: "qwen", action: "check" }]);
+    .toEqual(Array(2).fill({ machineId: MACHINE, hostId: "host-mac", presetId: "qwen", action: "check" }));
   await expect.poll(() => fixtureRequestBodies(page, "launch-anyway"))
     .toEqual([{ body: "@auto fix the build", sourceMention: "@auto" }]);
   await page.screenshot({ path: test.info().outputPath("set-up-there-notice.png") });

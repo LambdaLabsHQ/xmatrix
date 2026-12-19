@@ -110,28 +110,29 @@ export function isCandidateSignedOut(candidate: { loginState?: string }): boolea
   return candidate.loginState === "signed_out";
 }
 
-/** Places ready/unknown candidates first and explicitly signed-out candidates
- * afterwards, preserving alphabetical order within each group. */
+/** Missing observations (including older daemons) are inconclusive. */
+export function isCandidateSignedIn(candidate: { loginState?: string }): boolean {
+  return candidate.loginState === "signed_in";
+}
+
+function loginOrder(candidate: { loginState?: string }): number {
+  return isCandidateSignedIn(candidate) ? 0 : isCandidateSignedOut(candidate) ? 2 : 1;
+}
+
 export function orderFoundCandidates<
   T extends { loginState?: string; preset: { displayName: string }; machineName: string },
 >(candidates: readonly T[]): T[] {
   return [...candidates].sort((left, right) => {
-    const leftOut = isCandidateSignedOut(left) ? 1 : 0;
-    const rightOut = isCandidateSignedOut(right) ? 1 : 0;
-    if (leftOut !== rightOut) return leftOut - rightOut;
-    return left.preset.displayName.localeCompare(right.preset.displayName)
+    return loginOrder(left) - loginOrder(right)
+      || left.preset.displayName.localeCompare(right.preset.displayName)
       || left.machineName.localeCompare(right.machineName);
   });
 }
 
-/** Default Found-list selection: ready/unknown candidates start checked while
- * explicitly signed-out candidates start unchecked so owners do not bring them
- * in only to see sign-in errors and disable them right away. */
+/** Only an explicit owner choice can include an unconfirmed agent. */
 export function isCandidateSelected(
   candidate: { id: string; loginState?: string },
   overrides: ReadonlyMap<string, boolean>,
 ): boolean {
-  const override = overrides.get(candidate.id);
-  if (override !== undefined) return override;
-  return !isCandidateSignedOut(candidate);
+  return overrides.get(candidate.id) ?? isCandidateSignedIn(candidate);
 }

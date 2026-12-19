@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Only preselect agents with a positive sign-in observation
+
+Found and the empty Space use the machine’s sign-in report for default selection. Missing or inconclusive results stay visible for manual selection. Checking again only retries a refused summon after a positive result. Inventory and manual checks share the same direct status commands or local configuration checks across all 34 built-in tools. They never open an ACP session to determine sign-in. Local configuration cannot guarantee a provider will accept the next request.
+
+Verify with `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime --test harness_login_check` and `pnpm --filter @xmatrix/web exec playwright test --project=web e2e/welcome-conversation.spec.ts e2e/installed-harness-switches.spec.ts e2e/desktop-setup-problem.spec.ts e2e/harness-signed-out-notice.spec.ts`.
+Ship CLI and Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Add direct, non-interactive login-state detection for Grok, Devin, Gemini, DeepSeek, Copilot, Kimi, and Auggie
 
 Added official non-interactive `login.status` recipes in `agent-presets.json` for Grok (`grok models`) and Devin (`devin auth status --process-model in-process`), and pure read-only local state/environment observers in `runtime_daemon_harness_login.rs` for Gemini (`~/.gemini/google_accounts.json`, `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`/Vertex env), DeepSeek (`$DSH_HOME/.credentials.yaml`, `$DSH_HOME/.env`, `DEEPSEEK_API_KEY`), Copilot (`~/.copilot/config.json`, `gh` `hosts.yml`, `COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`), Kimi (`~/.kimi-code`/`~/.kimi` credentials and `config.toml`, `KIMI_API_KEY`/`MOONSHOT_API_KEY`), and Auggie (`~/.augment/session.json`, `AUGMENT_SESSION_AUTH`/`AUGMENT_API_TOKEN`). All seven report deterministic `signed_in` / `signed_out` inventory status directly during daemon probing with zero ACP process spawns, zero browser popups, and zero model token usage.
