@@ -4699,12 +4699,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   <div
                     className={cn(
                       "flex min-h-0 min-w-0 flex-1",
-                      phonePageConversation && "pointer-events-none invisible absolute inset-0",
+                      phonePageConversation && "pointer-events-none invisible absolute inset-0 [content-visibility:hidden]",
                     )}
                     inert={phonePageConversation}
                     aria-hidden={phonePageConversation || undefined}
                   >
-                    {pagesViewSurface}
+                    <AnimationActivityScope active={!phonePageConversation}>{pagesViewSurface}</AnimationActivityScope>
                   </div>
                   {selectedChannel && selectedPageId && renderConversationSurface("beside-page")}
                 </div>

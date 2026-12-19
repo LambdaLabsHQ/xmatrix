@@ -281,3 +281,29 @@ test("failed warmAhead and getOrFetch prefetches never emit unhandledRejection (
   `], { cwd: __dirname, encoding: "utf8", timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
+
+test("read-ahead rechecks the power budget between pages without blocking an explicit scroll", async (t) => {
+  const original = globalThis.window;
+  const win = { __xmatrixThermalState: { thermalState: "nominal", lowPowerMode: false } };
+  globalThis.window = win;
+  t.after(() => { globalThis.window = original; });
+  const prefetcher = createOlderHistoryPrefetcher();
+  const cursor = { beforePosition: makeMsg(101).position, beforeMessageId: "m-101" };
+  let reads = 0;
+  const fetcher = async () => {
+    reads++;
+    win.__xmatrixThermalState.lowPowerMode = true;
+    return { messages: [makeMsg(101 - reads * 50)], hasMore: true, contentRevision: 3 };
+  };
+  const signal = new AbortController().signal;
+  const warm = () => prefetcher.warmAhead({ channelId: "ch-1", startCursor: cursor, contentRevision: 3, fetcher, signal });
+  await warm();
+  assert.equal(reads, 1);
+  const first = prefetcher.takeReady("ch-1", cursor, 3);
+  assert.equal(first.messages[0].sequence, 51);
+  await warm();
+  assert.equal(reads, 1);
+  const next = await prefetcher.getOrFetch("ch-1", first.nextCursor, 3, fetcher, signal);
+  assert.equal(next.messages[0].sequence, 1);
+  assert.equal(reads, 2);
+});

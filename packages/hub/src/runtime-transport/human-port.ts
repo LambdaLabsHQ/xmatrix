@@ -79,6 +79,17 @@ function isMobileHumanSession(session: HumanRuntimeSession): boolean {
   return session.platform === "ios" || session.platform === "android";
 }
 
+/** Cards, activity digests and Instance records share the same off-channel budget. */
+function unfocusedPresencePolicy(session: HumanRuntimeSession) {
+  return iosHubMobileFanoutPolicy({
+    isMobile: isMobileHumanSession(session),
+    hasFocusedChannel: session.focusedChannelId !== null,
+    sameChannel: false,
+    isEditOnlyUpdate: false,
+    isUserAttentionEvent: false,
+  });
+}
+
 /** User-level observable events that remain relevant on mobile even outside the focused channel. */
 function isMobileGlobalAttentionEvent(type: string | undefined): boolean {
   return type === "channel_mention"
@@ -360,13 +371,7 @@ export class HumanRuntimeTransport {
       } else if (card) {
         // Z3-proved mobile fanout policy: drop unfocused presence completely while
         // focused inside a channel (0 bytes, 0 radio wakeups); coalesce at 5s on Flow list.
-        const fanout = iosHubMobileFanoutPolicy({
-          isMobile: isMobileHumanSession(session),
-          hasFocusedChannel: session.focusedChannelId !== null,
-          sameChannel: false,
-          isEditOnlyUpdate: false,
-          isUserAttentionEvent: false,
-        });
+        const fanout = unfocusedPresencePolicy(session);
         if (!fanout.deliverUnfocusedPresence) continue;
         this.presenceDigests.add(socket, card.agent, fanout.digestIntervalMs);
       }
@@ -396,13 +401,7 @@ export class HumanRuntimeTransport {
       if (session.user.id !== userId || !humanSessionAcceptsFrame(session, message)) continue;
       if (message.type === "instance_activity" && session.presenceDigest) {
         const focused = message.activities.filter(activity => activity.channelId === session.focusedChannelId);
-        const fanout = iosHubMobileFanoutPolicy({
-          isMobile: isMobileHumanSession(session),
-          hasFocusedChannel: session.focusedChannelId !== null,
-          sameChannel: false,
-          isEditOnlyUpdate: false,
-          isUserAttentionEvent: false,
-        });
+        const fanout = unfocusedPresencePolicy(session);
         if (fanout.deliverUnfocusedPresence) {
           for (const activity of message.activities) {
             if (activity.channelId !== session.focusedChannelId) {
@@ -417,6 +416,19 @@ export class HumanRuntimeTransport {
           delivered = true;
         }
         continue;
+      }
+      if (message.type === "instance_records") {
+        // Z3-proved mobile fanout policy: a phone inside one Channel takes no other
+        // Channel's Instance facts (0 bytes, 0 radio wakeups); returning to the list
+        // reconciles them once over HTTP.
+        const fanout = unfocusedPresencePolicy(session);
+        if (!fanout.deliverUnfocusedPresence) {
+          const focused = message.records.filter(record => record.channelId === session.focusedChannelId);
+          if (focused.length === 0) continue;
+          this.sockets.send(socket, focused.length === message.records.length ? message : { ...message, records: focused });
+          delivered = true;
+          continue;
+        }
       }
       if (message.type === "observable_event" && message.event.channelId) {
         const fanout = iosHubMobileFanoutPolicy({

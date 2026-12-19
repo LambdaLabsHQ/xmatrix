@@ -24,6 +24,7 @@ import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { userErrorMessage } from "../../lib/user-facing-error";
+import { whilePageActive } from "@/lib/connectivity/connectivity";
 import { listenForForegroundRefresh } from "./foreground-refresh";
 
 const MAX_INCREMENTAL_CATCH_UP_PAGES = 5;
@@ -472,14 +473,32 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       windowRead = new AbortController();
       return readLatestHistory(true, true);
     });
-    const interval = window.setInterval(() => {
-      const allowPoll = resolveIosThermalPolicy({
-        wsPushLive: relaySocketLive(),
-        paneActive: !document.hidden,
-        requestedClockMs: HISTORY_REFRESH_INTERVAL_MS,
-      }).allowHttpHistoryPoll;
-      if (allowPoll && !historyRefreshInFlightRef.current) void readLatestHistory();
-    }, HISTORY_REFRESH_INTERVAL_MS);
+    // The relay publishes after updating its live socket ref. A retry while
+    // disconnected must not delay the first fallback by another 30 seconds.
+    const stopFallback = whilePageActive(() => {
+      let timer: number | undefined;
+      const poll = () => {
+        if (!relaySocketLive() && !historyRefreshInFlightRef.current) void readLatestHistory();
+      };
+      const sync = () => {
+        const allowed = resolveIosThermalPolicy({
+          wsPushLive: relaySocketLive(),
+          paneActive: true,
+          requestedClockMs: HISTORY_REFRESH_INTERVAL_MS,
+        }).allowHttpHistoryPoll;
+        if (allowed) timer ??= window.setInterval(poll, HISTORY_REFRESH_INTERVAL_MS);
+        else {
+          window.clearInterval(timer);
+          timer = undefined;
+        }
+      };
+      window.addEventListener("xmatrix:human-push", sync);
+      sync();
+      return () => {
+        window.removeEventListener("xmatrix:human-push", sync);
+        window.clearInterval(timer);
+      };
+    });
     // historyHeadSequence / readSequence intentionally omitted from deps: realtime
     // sends and WS echoes advance those fields on every message. Live watermarks are
     // read from channelsRef; the 30s interval refreshes without canceling painted
@@ -489,6 +508,6 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       stopRefreshWatch?.();
       windowRead.abort();
       stopForegroundRefresh();
-      window.clearInterval(interval);
+      stopFallback();
     };
 }
