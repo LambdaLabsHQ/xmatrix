@@ -280,12 +280,22 @@ test("connector event manifests declare typed Norn Events kinds and fields for c
   const github = nornConnectorEventSpecs("github");
   const gmail = nornConnectorEventSpecs("gmail");
   const gcp = nornConnectorEventSpecs("gcp");
+  const webhook = nornConnectorEventSpecs("webhook");
+  const cloudflare = nornConnectorEventSpecs("cloudflare");
+  const sentry = nornConnectorEventSpecs("sentry");
   const asc = nornConnectorEventSpecs("appstoreconnect");
   assert.ok(github.some(e => e.kind === "issues.opened" && e.fields.some(f => f.name === "number")));
   assert.ok(github.some(e => e.kind === "workflow_run.completed" && e.fields.some(f => f.name === "conclusion")));
   assert.ok(gmail.some(e => e.kind === "message.received" && e.fields.some(f => f.name === "messageId")));
   assert.ok(gcp.some(e => e.kind === "fired" && e.fields.some(f => f.name === "summary")));
   assert.ok(gcp.some(e => e.kind === "resolved" && e.fields.some(f => f.name === "summary")));
+  assert.ok(webhook.some(e => e.kind === "delivery" && e.fields.some(f => f.name === "summary")));
+  assert.ok(cloudflare.some(e => e.kind === "fired" && e.fields.some(f => f.name === "summary")));
+  assert.ok(cloudflare.some(e => e.kind === "resolved" && e.fields.some(f => f.name === "summary")));
+  assert.ok(sentry.some(e => e.kind === "issue.created" && e.fields.some(f => f.name === "summary")));
+  assert.ok(sentry.some(e => e.kind === "issue.regressed" && e.fields.some(f => f.name === "summary")));
+  assert.ok(sentry.some(e => e.kind === "issue.resolved" && e.fields.some(f => f.name === "summary")));
+  assert.ok(sentry.some(e => e.kind === "alert" && e.fields.some(f => f.name === "summary")));
   assert.ok(asc.some(e => e.kind === "feedback" && e.fields.some(f => f.name === "feedbackId") && e.fields.some(f => f.name === "feedbackKind")));
   assert.ok(asc.some(e => e.kind === "version" && e.fields.some(f => f.name === "next")));
   assert.ok(asc.some(e => e.kind === "build" && e.fields.some(f => f.name === "next")));
@@ -309,6 +319,59 @@ test("connector event manifests declare typed Norn Events kinds and fields for c
   const waits = gcpProg.step().write.waits;
   assert.equal(waits.filter(eventsStream("gcp", "fired", "gcp:xmatrix-hk-edge")).length, 1);
   assert.equal(waits.filter(eventsStream("gcp", "resolved", "gcp:xmatrix-hk-edge")).length, 1);
+
+  // Generic Webhook delivery compiles, matches its source, dispatches once, and deduplicates redeliveries.
+  const webhookSource = `
+    open Std
+    type delivery = { summary: string }
+    let delivered: Events.kind<delivery> = Events.kind("webhook", "delivery")
+    Events.events(delivered, ~source="webhook:channel-perf")
+      ->forEach(~each=Queue, ev =>
+        ignore(run(@auto, "triage " ++ ev.data.summary, ~by=1h)->wait))
+  `;
+  const checkedWebhook = checkNornProgram(webhookSource);
+  assert.ok(!("refusal" in checkedWebhook), "refusal" in checkedWebhook ? checkedWebhook.refusal : "");
+  const webhookProg = makeProgram(webhookSource);
+  const webhookWaits = webhookProg.step().write.waits;
+  const webhookStreams = webhookWaits.filter(eventsStream("webhook", "delivery", "webhook:channel-perf"));
+  assert.equal(webhookStreams.length, 1);
+  assert.equal(webhookWaits.filter(eventsStream("webhook", "delivery", "webhook:other")).length, 0);
+  const deliveryEvent = {
+    id: "wh-1",
+    streams: webhookStreams,
+    what: "channel-perf: regression on beta",
+    cloudEvent: {
+      app: "webhook",
+      kind: "delivery",
+      source: "webhook:channel-perf",
+      id: "perf-alert-2026-12-19",
+      data: { type: "record", fields: { summary: text("channel-perf: regression on beta") } },
+    },
+  };
+  const whFirst = webhookProg.step(undefined, deliveryEvent);
+  assert.equal(whFirst.write.requests.length, 1);
+  assert.equal(webhookProg.state.ledger.requests[whFirst.write.requests[0].requestId].text, "triage channel-perf: regression on beta");
+  const whDup = webhookProg.step(undefined, deliveryEvent);
+  assert.equal(whDup.write, null);
+
+  // Cloudflare fired/resolved alerts compile and match their alert source.
+  const cfSource = `
+    open Std
+    type alert = { summary: string }
+    let fired: Events.kind<alert> = Events.kind("cloudflare", "fired")
+    let resolved: Events.kind<alert> = Events.kind("cloudflare", "resolved")
+    Events.events(fired, ~source="cloudflare:workers_observability_real_time_issue")
+      ->or(Events.events(resolved, ~source="cloudflare:workers_observability_real_time_issue"))
+      ->forEach(~each=Latest, ev => {
+        let msg = switch ev { | First(e) => e.data.summary | Second(e) => e.data.summary }
+        ignore(run(@auto, "cf " ++ msg, ~by=1h)->wait)
+      })
+  `;
+  const checkedCf = checkNornProgram(cfSource);
+  assert.ok(!("refusal" in checkedCf), "refusal" in checkedCf ? checkedCf.refusal : "");
+  const cfWaits = makeProgram(cfSource).step().write.waits;
+  assert.equal(cfWaits.filter(eventsStream("cloudflare", "fired", "cloudflare:workers_observability_real_time_issue")).length, 1);
+  assert.equal(cfWaits.filter(eventsStream("cloudflare", "resolved", "cloudflare:workers_observability_real_time_issue")).length, 1);
 });
 
 test("AppStoreConnect built-in library drives real-time AI fixes from TestFlight crash reports and filters out screenshots", () => {
