@@ -64,6 +64,7 @@ impl AcpSession {
             stderr_tail,
             next_id: 1,
             session_id: None,
+            standby_session: None,
             loaded_goal: None,
             current_goal: None,
             goal_transcript,
@@ -638,39 +639,33 @@ impl AcpSession {
             .await
     }
 
-    /// Open and close a session nobody will use, so the agent has loaded what
-    /// a session needs before a Run asks for its own. A warm `agy acp` opens
-    /// a session in ~46ms against ~1.7s cold. When `prewarm_inference` is set
-    /// (on explicit New Flow warm-up), sends one isolated static `ready` turn
-    /// on this disposable session (never carrying user or Space text) to warm
-    /// provider connection and prefix cache. A failure only means the Run's
-    /// own session starts without that warm-up.
-    async fn warm_up_session(&mut self, cwd: Option<&str>, prewarm_inference: bool) {
-        let Ok(workspace_path) = app_server_workspace_path(cwd) else {
-            return;
-        };
+    /// A vendor without Run-specific session rules can open the real session
+    /// now. Keep it empty, even on proactive warm-up. A static prompt would
+    /// spend a turn and make the session ineligible for a fresh Run.
+    async fn warm_up_session(
+        &mut self,
+        cwd: Option<&str>,
+        prewarm_inference: bool,
+    ) -> error::Result<()> {
+        let workspace_path = app_server_workspace_path(cwd)?;
         let params = acp_session_new_params(&workspace_path, None, self.config.trusted_rules);
-        let session_result = match self.request("session/new", Some(params)).await {
-            Ok(result) => result,
-            Err(err) => {
-                eprintln!(
-                    "{} {} standby warm-up session failed: {err}",
-                    "⚠".yellow().bold(),
-                    self.config.display_name
-                );
-                return;
+        let result = self
+            .request_with_login_retry("session/new", params.clone())
+            .await?;
+        let session_id = self.opened_session_id(&result, None)?;
+        if self.config.trusted_rules.is_none() {
+            self.observe_post_open_commands(ACP_POST_OPEN_COMMANDS_WAIT).await;
+            if self.inbox_closed {
+                return Err(CliError::Launch("ACP agent exited during standby".into()));
             }
-        };
-        if !prewarm_inference {
-            return;
+            self.standby_session = Some((params, session_id));
+            return Ok(());
         }
-        let Some(session_id) = session_result
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        else {
-            return;
-        };
+        // Vendors with native rules need a fresh session after binding.
+        // Only their disposable session may receive the isolated static turn.
+        if !prewarm_inference {
+            return Ok(());
+        }
         let prompt_params = serde_json::json!({
             "sessionId": session_id,
             "prompt": [{
@@ -678,28 +673,28 @@ impl AcpSession {
                 "text": "Reply with ready only. Do not run tools or call commands."
             }],
         });
-        match tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(25),
             self.request("session/prompt", Some(prompt_params)),
         )
         .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
-                eprintln!(
-                    "{} {} standby static pre-inference skipped: {err}",
-                    "⚠".yellow().bold(),
-                    self.config.display_name
-                );
-            }
-            Err(_) => {
-                eprintln!(
-                    "{} {} standby static pre-inference timed out",
-                    "⚠".yellow().bold(),
-                    self.config.display_name
-                );
-            }
-        }
+        .map_err(|_| CliError::Launch("ACP standby prompt timed out".into()))??;
+        Ok(())
+    }
+
+    fn opened_session_id(&self, result: &Value, resumed: Option<String>) -> error::Result<String> {
+        result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or(resumed)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                CliError::Launch(format!(
+                    "{} agent session open missing sessionId",
+                    self.config.log_name()
+                ))
+            })
     }
 
     /// `initialize` and, where the vendor wants it, `authenticate`: everything
@@ -746,6 +741,18 @@ impl AcpSession {
         let rules_channel = self.config.trusted_rules;
         let new_session_params =
             || acp_session_new_params(&workspace_path, trusted_rules, rules_channel);
+        // Consume the offer on the first open, including incompatible opens.
+        // Only now is there an authorized Run whose resume key we may write.
+        if let Some((params, id)) = self.standby_session.take() {
+            if !resume_requested && trusted_rules.is_none() && params == new_session_params() {
+                save_acp_resume_session_id(&resume_namespace, resume_session_key, Some(&id))?;
+                self.session_id = Some(id);
+                self.sync_shared_goal_profile();
+                return Ok(self.presentation_snapshot(&[]));
+            }
+            // Re-read the new workspace's own model and command catalog.
+            self.presentation = AgentPresentationFacts::default();
+        }
         let result = if let Some(session_id) = resume_session_id.as_deref() {
             self.presentation.session_resumed = true;
             match self
@@ -804,17 +811,7 @@ impl AcpSession {
             self.request_with_login_retry("session/new", new_session_params())
                 .await?
         };
-        let session_id = result
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or(resume_session_id)
-            .ok_or_else(|| {
-                CliError::Launch(format!(
-                    "{} agent session open missing sessionId",
-                    self.config.log_name()
-                ))
-            })?;
+        let session_id = self.opened_session_id(&result, resume_session_id)?;
         save_acp_resume_session_id(&resume_namespace, resume_session_key, Some(&session_id))?;
         self.session_id = Some(session_id);
         self.observe_post_open_commands(ACP_POST_OPEN_COMMANDS_WAIT)

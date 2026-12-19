@@ -240,7 +240,6 @@ impl StandbySlotMeta {
 struct StandbySlot {
     shape: StandbyShape,
     meta: StandbySlotMeta,
-    prewarm_inference: bool,
     /// The xMatrix-managed directory the slot works in, and its Run will.
     cwd: PathBuf,
     child: std::process::Child,
@@ -545,11 +544,10 @@ fn claim_standby_slot(
     let mut slot = {
         let mut pool = STANDBY_POOL.lock_unpoisoned();
         prune_standby_slots(&mut pool.slots);
-        // Never queue a live first user message behind an unfinished static
-        // `ready` pre-inference turn; claim prewarmed slots only once ready.
+        // Passive refills can also fail their handshake or session/new. A
+        // launch may only bind a slot the daemon would publish as ready.
         let index = pool.slots.iter().position(|slot| {
-            &slot.shape == shape
-                && (!slot.prewarm_inference || standby_slot_is_ready(&slot.files.status_file_path))
+            &slot.shape == shape && standby_slot_is_ready(&slot.files.status_file_path)
         })?;
         pool.slots.swap_remove(index)
     };
@@ -772,7 +770,6 @@ fn start_standby_slot(
     pool.slots.push(StandbySlot {
         shape,
         meta,
-        prewarm_inference,
         cwd,
         child,
         stdin,
@@ -1015,14 +1012,9 @@ mod standby_pool_tests {
     fn push_unix_test_slot(
         dir: &Path,
         shell_cmd: &str,
-        agent_name: Option<&str>,
-        prewarm_inference: bool,
     ) -> (StandbyShape, DaemonRunFiles) {
         let mut template = std::process::Command::new("/bin/sh");
         template.args(["-c", shell_cmd]).env("XMATRIX_ACP", "1");
-        if let Some(name) = agent_name {
-            template.env("XMATRIX_AGENT_NAME", name);
-        }
         let shape = StandbyShape::of(&template).unwrap();
         let files = DaemonRunFiles {
             status_file_path: dir.join("slot.status.json"),
@@ -1038,7 +1030,6 @@ mod standby_pool_tests {
         STANDBY_POOL.lock().unwrap().slots.push(StandbySlot {
             shape: shape.clone(),
             meta: StandbySlotMeta::from_shape(&shape),
-            prewarm_inference,
             cwd: dir.join("slot-cwd"),
             child,
             stdin,
@@ -1050,16 +1041,14 @@ mod standby_pool_tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_claimed_slot_receives_its_run_on_stdin() {
+    fn standby_slot_receives_its_run_on_stdin_only_after_ready() {
         let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("xm-standby-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let received = dir.join("received");
-        let (shape, _) = push_unix_test_slot(
+        let (shape, files) = push_unix_test_slot(
             &dir,
             &format!("read line; printf '%s' \"$line\" > '{}'", received.display()),
-            None,
-            false,
         );
 
         let mut launch = std::process::Command::new("/bin/sh");
@@ -1067,6 +1056,12 @@ mod standby_pool_tests {
             .args(shape.args.clone())
             .env("XMATRIX_ACP", "1")
             .env("XMATRIX_RUN_ID", "run:claimed");
+        assert!(claim_standby_slot(&shape, &launch, None).is_none());
+        std::fs::write(
+            &files.status_file_path,
+            serde_json::json!({ "phase": STANDBY_READY_PHASE }).to_string(),
+        )
+        .unwrap();
         let mut child = claim_standby_slot(&shape, &launch, None).expect("claimed").child;
         assert!(child.wait().unwrap().success());
         let line = std::fs::read_to_string(&received).unwrap();
@@ -1107,37 +1102,6 @@ mod standby_pool_tests {
         let codex_shape = StandbyShape::of(&codex_cmd).unwrap();
         assert!(codex_shape.matches_preset(codex));
         assert!(!codex_shape.matches_preset(claude));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn prewarm_inference_slot_is_not_claimed_until_standby_ready() {
-        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("xm-standby-prewarm-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (shape, files) = push_unix_test_slot(&dir, "read line", Some("prewarm-test"), true);
-
-        let mut launch = std::process::Command::new("/bin/sh");
-        launch
-            .args(shape.args.clone())
-            .env("XMATRIX_ACP", "1")
-            .env("XMATRIX_AGENT_NAME", "prewarm-test")
-            .env("XMATRIX_RUN_ID", "run:live-1");
-        // While static pre-inference is still running (no standby_ready status),
-        // claiming must skip this slot so the user's message never blocks behind it.
-        assert!(claim_standby_slot(&shape, &launch, None).is_none());
-
-        // Once the wrapper finishes prewarm and marks standby_ready, claim succeeds.
-        std::fs::write(
-            &files.status_file_path,
-            serde_json::json!({ "phase": STANDBY_READY_PHASE }).to_string(),
-        )
-        .unwrap();
-        let mut claimed = claim_standby_slot(&shape, &launch, None)
-            .expect("ready prewarm slot must be claimable")
-            .child;
-        assert!(claimed.wait().unwrap().success());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
