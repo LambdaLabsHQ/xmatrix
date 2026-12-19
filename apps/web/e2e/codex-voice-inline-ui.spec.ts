@@ -506,8 +506,9 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(strip).toHaveAttribute("data-voice-state", "live");
     await expect(strip).toHaveAttribute("data-voice-mode", "global");
 
-    await emitSidebandVoiceEvents(page, "voice-global-delegation", 1, [
+    await emitSidebandVoiceEvents(page, "voice-global-delegation", 2, [
       { seq: 1, kind: "delegation", itemId: "del-global-1", text: "帮我新建一个全局语音测试频道" },
+      { seq: 2, kind: "user_done", text: "帮我新建一个全局语音测试频道" },
     ]);
     await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-create")).length).toBe(1);
     const createdBodies = (await fixtureRequestBodies(page, "voice-channel-create")) as Array<Record<string, unknown>>;
@@ -516,6 +517,21 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     const postedBodies = (await fixtureRequestBodies(page, "voice-channel-post")) as Array<Record<string, unknown>>;
     expect(postedBodies[0]?.launch).toBe(false);
     expect(postedBodies[1]?.launch).toBe(true);
+    expect(typeof postedBodies[1]?.clientMessageId).toBe("string");
+    expect(postedBodies[1]?.clientMessageId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+    );
+    const handoff = postedBodies[1]?.voiceHandoff as Record<string, unknown> | undefined;
+    expect(handoff).toBeTruthy();
+    expect(typeof handoff?.callId).toBe("string");
+    expect(typeof handoff?.voiceBlockId).toBe("string");
+    expect(handoff?.surface).toBeUndefined();
+    expect(String(postedBodies[1]?.body ?? "")).not.toContain("[Voice task");
+    expect(String(postedBodies[1]?.body ?? "")).not.toContain("[[end_call]]");
+    expect(String(postedBodies[1]?.body ?? "")).toContain("帮我新建一个全局语音测试频道");
+    // Follow-up user transcript patches the living transcript block in place (never opens a 3rd POST / Part 2).
+    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-channel-patch")).length).toBe(1);
+    expect((await fixtureRequestBodies(page, "voice-channel-post")).length).toBe(2);
 
     await strip.getByTestId("codex-voice-button").click();
     await expect(page.getByTestId("codex-voice-popover").getByTestId("codex-voice-channel-link"))
@@ -564,6 +580,80 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(body).toContainText("我们先看一下登录重构方案");
     await expect(body).toContainText("Voice");
     await expect(body).toContainText("好的，我先梳理一下现有逻辑。");
+  });
+
+  test("keeps greeting, handoff, and user speech in one live Voice Block with inline merged handoff details", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    const sockets: Array<(frame: Record<string, unknown>) => void> = [];
+    await installVoiceApiFixtures(page);
+    await routeHumanSocket(page, (frame, reply) => {
+      if (frame.type === "human_connect") sockets.push(reply);
+    });
+
+    const { strip } = await openLiveDesktopVoice(page);
+    await expect(strip).toHaveAttribute("data-voice-mode", "channel");
+
+    await emitSidebandVoiceEvents(page, "voice-channel-handoff-live", 4, [
+      { seq: 1, kind: "assistant_done", text: "Hi, Daniel!" },
+      { seq: 2, kind: "delegation", itemId: "del-channel-1", text: "看一下这个空间最近有什么要注意的事情" },
+      { seq: 3, kind: "user_done", text: "Hello, 你看一下这个空间最近有什么要注意的事情吗" },
+      { seq: 4, kind: "assistant_done", text: "好，我来看看。" },
+    ]);
+
+    await expect.poll(async () => (await fixtureRequestBodies(page, "anchored-channel-post")).length).toBe(2);
+    await expect.poll(async () => (await fixtureRequestBodies(page, "anchored-channel-patch")).length).toBe(2);
+
+    const postedBodies = (await fixtureRequestBodies(page, "anchored-channel-post")) as Array<Record<string, unknown>>;
+    expect(postedBodies).toHaveLength(2);
+    expect(postedBodies[0]?.launch).toBe(false);
+    expect(postedBodies[1]?.launch).toBe(true);
+    const handoff = postedBodies[1]?.voiceHandoff as Record<string, unknown> | undefined;
+    expect(handoff?.voiceBlockId).toBe("anchored-voice-msg-1");
+    expect(handoff?.surface).toBeUndefined();
+    expect(String(postedBodies[1]?.body ?? "")).not.toContain("[Voice task");
+
+    // Push the live persisted Voice Block over the human socket and verify inline live rendering + details fold.
+    const latestPatch = (await fixtureRequestBodies(page, "anchored-channel-patch")).at(-1) as { voiceTranscript?: string };
+    for (const send of sockets) {
+      send({
+        type: "channel_message_received",
+        message: {
+          messageId: "anchored-voice-msg-1",
+          channelId: E2E_CHANNEL.id,
+          sequence: 1,
+          from: E2E_USER_SENDER,
+          body: latestPatch?.voiceTranscript ?? "**Voice transcript**\n\n- **You**: Hello, 你看一下这个空间最近有什么要注意的事情吗",
+          sentAt: "2026-12-19T22:00:00.000Z",
+          metadata: {
+            voiceBlock: {
+              callId: String(handoff?.callId ?? "call-1"),
+              mode: "channel",
+              segmentIndex: 1,
+              startedAt: "2026-12-19T22:00:00.000Z",
+            },
+          },
+        },
+      });
+    }
+
+    const liveBlock = page.getByTestId("voice-transcript-block");
+    await expect(liveBlock).toBeVisible();
+    await expect(liveBlock).toHaveAttribute("data-voice-block-state", "live");
+    await expect(liveBlock).toHaveAttribute("data-voice-segment", "1");
+    await expect(liveBlock).toContainText("Hello, 你看一下这个空间最近有什么要注意的事情吗");
+    await expect(liveBlock).not.toContainText("Part 2");
+    await expect(liveBlock).not.toContainText("[Voice task");
+
+    const handoffStrip = liveBlock.getByTestId("voice-handoff-strip");
+    await expect(handoffStrip).toBeVisible();
+    await expect(handoffStrip.getByTestId("voice-handoff-status")).toHaveText("Dispatched");
+    await expect(handoffStrip.getByTestId("voice-handoff-details")).toHaveCount(0);
+
+    await handoffStrip.getByTestId("voice-handoff-details-toggle").click();
+    const details = handoffStrip.getByTestId("voice-handoff-details");
+    await expect(details).toBeVisible();
+    await expect(details).toContainText("Mac Studio");
+    await expect(details).toContainText("看一下这个空间最近有什么要注意的事情");
   });
 
   test("automatically fails over to the next candidate machine when the first machine fails voice start", async ({ page }) => {

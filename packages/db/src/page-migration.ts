@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { lowercaseHex , utf8ByteLength } from "@xmatrix/protocol";
+import { deterministicUuid, utf8ByteLength } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
@@ -101,12 +101,7 @@ export function revisedDraft(draft: PageMigrationDraft, drop: ReadonlySet<string
 
 /** A stable UUID-shaped page id for a draft page. */
 export async function migratedPageId(spaceId: string, key: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",
-    new TextEncoder().encode(`xmatrix-page-migration:${spaceId}:${key}`)));
-  digest[6] = (digest[6]! & 0x0f) | 0x50;
-  digest[8] = (digest[8]! & 0x3f) | 0x80;
-  const hex = lowercaseHex(digest.slice(0, 16));
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  return deterministicUuid(`xmatrix-page-migration:${spaceId}:${key}`);
 }
 
 function sourceIds(draft: PageMigrationDraft): string[] {

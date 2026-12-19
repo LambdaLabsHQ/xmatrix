@@ -21,7 +21,7 @@ export interface SerializedAgentMessageExecution {
   observedAt: string;
   runStatus: string;
   /** An explicit final reply from this Run/execution, still published unchanged. */
-  finalReply?: { messageId: string; committedAt: string };
+  finalReply?: { messageId: string; committedAt: string; voiceAction?: import("./voice-handoff.js").VoiceAction };
   /** Presentation hint only; the recovery endpoint rechecks current authority. */
   recoveryAvailable?: boolean;
 }

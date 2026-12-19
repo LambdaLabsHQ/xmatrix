@@ -8,6 +8,8 @@ import {
   WEB_PROXY_ROUTES,
   type BlockFold,
   type ChannelMessage,
+  type VoiceHandoff,
+  type VoiceAction,
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
   type CodexVoiceDynamicTool,
@@ -261,19 +263,28 @@ export async function fetchVoiceChannelHistory(
   return normalizeChannelMessagesForVoice(data.messages ?? []);
 }
 
+export type VoiceHandoffSurfaceRef = NonNullable<VoiceHandoff["surface"]>;
+export type VoiceHandoffPayload = VoiceHandoff;
+export type VoiceFinalReplyAction = VoiceAction;
+
 export async function sendVoiceMessageToChannel(input: {
   channelId: string;
   body: string;
   token: string;
+  clientMessageId?: string;
   underMessageId?: string;
   launch?: boolean;
   metadata?: Record<string, unknown>;
   fold?: BlockFold;
+  voiceHandoff?: VoiceHandoffPayload;
 }): Promise<{ messageId?: string; entityVersion?: number }> {
   const payload: Record<string, unknown> = {
     body: input.body,
     launch: input.launch ?? true,
   };
+  if (input.clientMessageId?.trim()) {
+    payload.clientMessageId = input.clientMessageId.trim();
+  }
   if (input.underMessageId && !input.underMessageId.startsWith("block-")) {
     payload.underMessageId = input.underMessageId;
   }
@@ -282,6 +293,9 @@ export async function sendVoiceMessageToChannel(input: {
   }
   if (input.fold) {
     payload.fold = input.fold;
+  }
+  if (input.voiceHandoff) {
+    payload.voiceHandoff = input.voiceHandoff;
   }
   const response = await xmatrixApiRequest<{
     message?: { messageId?: string; entityVersion?: number };

@@ -26,6 +26,7 @@ export interface AppendMessageCommand {
   body: string;
   /** Final intent is only valid with the exact authenticated Agent Run proof. */
   finalReplyExecutionId?: string;
+  finalReplyVoiceAction?: import("@xmatrix/protocol").VoiceAction;
   /** The sender declares it is waiting on the people and Agents this message mentions. */
   awaitsResponse?: boolean;
   /** The sender asks that the Agents this message summons start (`xmatrix send --launch`, the web composer).
