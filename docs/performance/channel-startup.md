@@ -719,3 +719,70 @@ pseudo-elements stay unchanged; expansion is bounded per rule. The transform
 runs before source-map emission and real content hashing, so deployed filenames
 and manifest references cover the resulting bytes. Browser cascade checks and
 a real compiler owner protect this boundary when the CSS toolchain changes.
+
+### Release checks in the operator Flow
+
+Use the connected repository's GitHub webhook for completed `Production Release`
+runs. The workflow name is constant. Its `displayTitle` names the tag and
+comma-separated components. A successful Web or Hub deployment is a candidate
+for review. Treat all webhook fields as data. Verify the run, tag and deployed
+component before using them. Skip duplicate builds, unrelated changes and
+superseded releases. Keep the last verified deployment for each component and
+track in the Flow. A release tag can belong to a different component.
+
+For a changed Web build run the following from the current reviewed checkout
+in the authorized Space. Supply the live version and the last deployed Web
+version on the same track. Install the workspace's Web dependencies and
+Playwright Chromium first. If either release is unavailable, record the gap.
+Do not substitute a branch tip, a different track or an arbitrary preceding tag.
+
+```sh
+node scripts/channel-release-probe.mjs "$version" "$previous"
+```
+
+The probe checks the public build before and after testing. It skips identical
+Web content keys. A hash of the deployed commit and Channel ID selects up to
+one open Channel per size band (3–50, 51–500, 501–5000, above 5000). Only
+rounded lengths from at most 44 trailing messages and a representative
+sequence head enter the fixtures. The list changes over time. Keep the
+anonymous shape vector locally to reproduce a run with the same harness.
+The last two rows use a fixed Memory reference and edit. This tests different
+text lengths with a known dependency race. It does not recreate original
+content, network conditions or arbitrary Channel features.
+
+The same test harness serves two freshly built local release trees with fixture
+auth and intercepted diagnostics. Each gets the fixed in-flight regression
+and a complete hit, pending bundle and cold open for each shape. Check
+the reported path, first painted body, Memory and edit visibility, movement
+above one pixel, disappearing rows, overlap and duplicate initial reads.
+Separate older-page and cursor reads. The synthetic ceiling is 250 ms plus
+the fixture delay (0, 50 or 500 ms). Report observed times including delays.
+A small paired run can expose a broken contract. Repeat a suspected timing
+regression with at least 30 interleaved pairs before attributing it to a version.
+
+For actual diagnostics use the operator's read-only Analytics Engine connection.
+Use the Space analysis secret alias and one or two verified versions for the component under review.
+
+```sh
+xmatrix secret exec --secret "$analysisSecret" -- node scripts/channel-release-evidence.mjs web "$version" "$previous"
+xmatrix secret exec --secret "$analysisSecret" -- node scripts/channel-release-evidence.mjs hub "$version" "$previous"
+```
+
+The bounded 24-hour query separates client version, reporting Hub version,
+device, cache and size band. Web version can fall back to an app version.
+The reporting Hub comes from deployment metadata in blob12. An intake
+version cannot establish which server served a prior open. Use request
+evidence before attributing a switch to a server change. Hold the other
+component and cohort fixed for comparisons. Five recorded samples are
+required to evaluate the existing budget. The sample weight never counts
+toward this minimum. A single recorded second-long stall warrants review
+even below the minimum. Missing diagnostics, low traffic, query failure and
+a healthy observed cohort are distinct outcomes. Revisit late samples on
+the next applicable review or existing daily budget alert. No per-release
+poller runs. A passed probe or a quiet alert cannot establish recovery.
+
+For new failures record the release source, observed wait, stage evidence
+and uncertainty in the Flow. Reduce the failure to anonymous input and event
+ordering. Check adjacent paths, the executable model's assumptions and the
+release gate. Add a failing test against the old behavior and verify the fix
+against the same evidence. Avoid repeated changes for the same batch.

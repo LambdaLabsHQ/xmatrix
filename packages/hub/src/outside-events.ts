@@ -29,6 +29,7 @@ interface GitHubOutsideEvent {
   defaultBranch: string;
   installationId: string;
   workflow?: string;
+  displayTitle?: string;
   conclusion?: string;
   merged?: boolean;
   pullRequest?: number;
@@ -109,6 +110,7 @@ export function githubOutsideEvent(event: string, payload: Record<string, unknow
       kind: failed ? "ci-failed" : "workflow-completed",
       branch,
       workflow,
+      displayTitle: text(run.display_title).slice(0, 256),
       conclusion,
       id: `github:run:${text(run.id)}:${text(run.run_attempt) || "1"}`,
       summary: failed ? `Workflow “${workflow.slice(0, 120)}” failed on ${branch}` : `Workflow “${workflow.slice(0, 120)}” completed (${conclusion}) on ${branch}`,
@@ -152,6 +154,7 @@ function githubCloudEvent(arrived: GitHubOutsideEvent): CloudEventInput {
       id: arrived.id,
       data: toNornValue({
         workflow: arrived.workflow ?? "",
+        displayTitle: arrived.displayTitle ?? "",
         conclusion: arrived.conclusion ?? (arrived.kind === "ci-failed" ? "failure" : "unknown"),
         branch: arrived.branch,
         defaultBranch: arrived.defaultBranch,

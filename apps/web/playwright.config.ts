@@ -81,6 +81,9 @@ export default defineConfig({
     hasTouch: true,
   },
   webServer: {
+    // A release comparison runs this harness against both isolated tagged builds.
+    ...(PREBUILT && process.env.XMATRIX_CHANNEL_SHAPES && process.env.XMATRIX_CHANNEL_WEB_ROOT
+      ? { cwd: process.env.XMATRIX_CHANNEL_WEB_ROOT } : {}),
     command: PREBUILT
       ? `node scripts/serve.mjs -p ${PORT}`
       : `pnpm e2e:build && node scripts/serve.mjs -p ${PORT}`,
