@@ -5,14 +5,19 @@ async function signedOut(page: import("@playwright/test").Page) {
   await page.route("**/api/auth/get-session", route => route.fulfill({ json: null }));
 }
 
-test("a complete login code signs in once without a click, and a resend waits out its cooldown", async ({ page }) => {
-  await signedOut(page);
+async function recordCodeRequests(page: import("@playwright/test").Page) {
   const sends: string[] = [];
-  const verifies: unknown[] = [];
   await page.route("**/api/xmatrix/login", route => {
     sends.push(route.request().postDataJSON().email);
     return route.fulfill({ json: { ok: true } });
   });
+  return sends;
+}
+
+test("a complete login code signs in once without a click, and a resend waits out its cooldown", async ({ page }) => {
+  await signedOut(page);
+  const sends = await recordCodeRequests(page);
+  const verifies: unknown[] = [];
   await page.route("**/api/auth/sign-in/email-otp", route => {
     verifies.push(route.request().postDataJSON());
     return route.fulfill({ status: 401, json: { code: "INVALID_OTP", message: "Invalid OTP" } });
@@ -49,6 +54,113 @@ async function hubSessionOnceSignedIn(page: import("@playwright/test").Page, sta
       headers: { "set-auth-jwt": "fixture-jwt", "access-control-expose-headers": "set-auth-jwt" } }
     : { json: null }));
 }
+
+// Returning to the signed-out page must save typing without starting a login.
+// Existing code-entry tests end before this second visit.
+test("remembering an email is opt-in and only a verified sign-in prefills it", async ({ page }) => {
+  await signedOut(page);
+  const state = { signedIn: false };
+  await hubSessionOnceSignedIn(page, state);
+  const sends = await recordCodeRequests(page);
+  await page.route("**/api/auth/sign-in/email-otp", route => {
+    if (route.request().postDataJSON().otp !== "123456") {
+      return route.fulfill({ status: 401, json: { code: "INVALID_OTP", message: "Invalid OTP" } });
+    }
+    state.signedIn = true;
+    return route.fulfill({ json: { token: "s", user: { id: "user-1" } } });
+  });
+  const input = page.getByLabel("Email address");
+  const remember = page.getByLabel("Remember email on this device");
+  const address = "reviewer@example.test";
+  async function attempt(save: boolean, code: string) {
+    await page.goto("/login");
+    await expect(input).toHaveValue("");
+    await input.fill(address);
+    await expect(remember).not.toBeChecked();
+    if (save) await remember.check();
+    await page.getByRole("button", { name: "Continue with email" }).click();
+    await page.getByLabel("Login code").fill(code);
+  }
+  await attempt(true, "000000");
+  await expect(page.getByText("That code didn't match.", { exact: false })).toBeVisible();
+  await attempt(false, "123456");
+  await page.waitForURL(/\/app/u);
+  state.signedIn = false;
+  await attempt(true, "123456");
+  await page.waitForURL(/\/app/u);
+  state.signedIn = false;
+  await page.goto("/login");
+  await expect(input).toHaveValue(address);
+  expect(sends).toHaveLength(3);
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await expect(page.getByLabel("Login code")).toBeVisible();
+  expect(sends).toEqual(Array(4).fill(address));
+});
+
+// The password form leaves its route before the second factor succeeds.
+// A pending address should only populate the picker after both factors succeed.
+test("a saved password login email waits for two factors and can be forgotten on the code page", async ({ page }) => {
+  await signedOut(page);
+  const state = { signedIn: false };
+  await hubSessionOnceSignedIn(page, state);
+  await page.route("**/api/auth/sign-in/email", route => route.fulfill({ json: { twoFactorRedirect: true } }));
+  await page.route("**/api/auth/two-factor/verify-totp", route => {
+    state.signedIn = true;
+    return route.fulfill({ json: { token: "s", user: { id: "user-1" } } });
+  });
+  await page.goto("/login/password");
+  const address = "reviewer@example.test";
+  await page.getByLabel("Email address").fill(address);
+  await page.getByLabel("Password", { exact: true }).fill("test-only");
+  await page.getByLabel("Remember email on this device").check();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const factor = page.getByLabel("Authentication code", { exact: true });
+  await expect(factor).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(address);
+  await factor.fill("123456");
+  await page.waitForURL(/\/app/u);
+  state.signedIn = false;
+  await page.goto("/login");
+  await expect(page.getByLabel("Email address")).toHaveValue(address);
+  await page.getByRole("button", { name: "Saved emails" }).click();
+  await page.getByRole("button", { name: `Forget ${address}` }).click();
+  await expect(page.getByLabel("Email address")).toHaveValue("");
+  await page.goto("/login/password");
+  await expect(page.getByLabel("Email address")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Saved emails" })).toHaveCount(0);
+});
+
+test("choosing a different saved email only changes the form and never carries over the password", async ({ page }) => {
+  await signedOut(page);
+  const sends = await recordCodeRequests(page);
+  await page.goto("/login");
+  await page.evaluate(() => localStorage.setItem("xmatrix.savedLoginEmails.v1",
+    JSON.stringify(["latest@example.test", "other@example.test"])));
+  await page.reload();
+  const input = page.getByLabel("Email address");
+  const saved = page.getByRole("button", { name: "Saved emails" });
+  const other = page.getByRole("button", { name: "other@example.test", exact: true });
+  await expect(input).toHaveValue("latest@example.test");
+  await saved.click();
+  await other.click();
+  await expect(input).toHaveValue("other@example.test");
+  expect(sends).toHaveLength(0);
+  await saved.click();
+  await page.getByRole("button", { name: "Use another email" }).click();
+  await expect(input).toHaveValue("");
+  await expect(page.getByLabel("Remember email on this device")).not.toBeChecked();
+
+  await page.goto("/login/password");
+  const password = page.getByLabel("Password", { exact: true });
+  await password.fill("test-only");
+  await saved.click();
+  await other.click();
+  await expect(input).toHaveValue("other@example.test");
+  await expect(password).toHaveValue("");
+  await page.goto("/reset-password");
+  await expect(input).toHaveValue("");
+  await expect(saved).toHaveCount(0);
+});
 
 /** A Hub whose session appears once `signedIn` is set, and whose code check answers per call. */
 async function codeCheck(page: import("@playwright/test").Page, answer: (call: number, state: { signedIn: boolean }) => "drop" | "ok" | "invalid" | "lost") {

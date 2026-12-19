@@ -316,7 +316,13 @@ unchanged notification grant while atomically advancing its credential fence.
 Optional native watch configuration remains independent. See
 [Gmail notifications](../operations/gmail-notifications.md).
 
-The login page supports GitHub, Google and email. GitHub sign-in reuses the
+The login page supports GitHub, Google and email. For code and password
+sign-ins, people can opt in to remembering an email on this device. The
+browser or app profile keeps the last three chosen addresses after sign-out.
+The list only prefills the form. Saving requires a matching confirmed session
+after all required factors. The sign-in page can forget each address.
+
+GitHub sign-in reuses the
 existing linked Human identity and GitHub App OAuth credentials, independently
 of Space connector installations. See [OAuth recovery](../operations/oauth-callback-recovery.md).
 
