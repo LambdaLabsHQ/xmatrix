@@ -61,6 +61,7 @@ export type MentionCandidate = {
   kind: "agent" | "user" | "app" | "service" | "launch";
   status: SerializedAgent["status"];
   rest?: SerializedAgentInstance["rest"];
+  offlineReason?: SerializedAgentInstance["offlineReason"];
   email?: string;
   /** Whose face the row shows (protocol faces.ts): set on every row that is a person or an Agent, none on a
    *  command, an App or a launch condition. */
@@ -1039,6 +1040,7 @@ function agentReferenceCandidates(
       kind: "agent" as const,
       status: instance.status,
       ...(instance.rest ? { rest: instance.rest } : {}),
+      ...(instance.offlineReason ? { offlineReason: instance.offlineReason } : {}),
       email: member.email,
       face: agentFace(member, instance.id),
     };

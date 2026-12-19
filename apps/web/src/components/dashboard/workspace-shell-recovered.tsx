@@ -26,6 +26,7 @@ import {
   isOlderThan,
   latestAgentWorkEvent,
   memberPresence,
+  presenceDisplayStatus,
   presenceStatusLabel,
 } from "./workspace-shell-presence";
 
@@ -1458,7 +1459,7 @@ export function buildAgentWorkItems(
       channelId: channel.id,
       connectedAt: instance.connectedAt,
       name: agentInstanceDisplayName(instance),
-      status: instance.status,
+      status: presenceDisplayStatus(instance),
       face,
       activity: presenceStatusLabel(instance),
       gitBranch: instance.gitBranch,

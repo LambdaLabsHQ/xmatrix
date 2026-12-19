@@ -207,8 +207,8 @@ reaches the closing socket rather than a resting Instance; it is caught up by
 the next wake, not the current one.
 
 A wake puts no chip on the waking message: that message did not ask for it.
-The Instance's own avatar stays greyed with a hollow grey status mark while
-it wakes.
+The Instance's avatar returns to full colour with a hollow grey status mark
+when the wake starts.
 
 ## Launch requests are not broadcast assignments
 
@@ -242,10 +242,15 @@ Instance and keep ignoring it.
 
 The Web work dock (`buildAgentWorkItems`) and the Channel list avatars
 (`channelOnlineAgentAvatarItems`) use one predicate, `isChannelResidentInstance`
-(live, or resting). Resting avatars keep their birth-order position, render
-greyed with a moon (sleeping), amber warning (interrupted) or red warning
-(wake failed) badge, and a hollow grey status mark while waking. Their tooltip
-says that any message wakes them. Stopped Instances leave both surfaces.
+(live, or resting). Resting avatars keep their birth-order position. Sleeping,
+interrupted and failed wakes have a greyed face with a moon, amber warning or
+red warning respectively. Stopped Instances leave both surfaces.
+
+For an initial launch or a wake, the Hub can report `offline` with `rest: "waking"`
+before the socket connects. Show **Starting** with a full-colour face and a
+hollow grey ring until live presence arrives. A confirmed machine outage takes
+precedence. A failed wake shows **Wake failed**. These labels leave the socket
+state and message delivery rules unchanged.
 
 ## 6. Worktree reclaim and rehydrate
 

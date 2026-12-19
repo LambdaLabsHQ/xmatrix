@@ -50,24 +50,32 @@ export function isMachineOfflineInstance(
   return instance?.status === "offline" && instance.offlineReason === "machine_offline";
 }
 
-export function presenceStatusLabel(presence: {
-  status?: string;
-  rest?: string;
-  activity?: string;
-  offlineReason?: string;
-}): string {
-  // A last reported activity is not happening: nothing reaches the machine.
-  // (Inlined: source-extraction tests load this function on its own.)
-  if (presence.status === "offline" && presence.offlineReason === "machine_offline") return "Machine offline";
-  if (presence.activity) return presence.activity;
-  if (presence.status === "busy") return "Busy";
-  if (presence.status === "waiting") return "Waiting";
-  if (presence.status === "wake_failed" || (presence.status === "offline" && presence.rest === "wake_failed")) return "Wake failed";
+type DisplayPresence = { status?: string; rest?: string; activity?: string; offlineReason?: string };
+
+/** A socket can still be offline during a launch. Use the Hub's lifecycle
+ * state for display only, never to decide whether a message can be sent. */
+export function presenceDisplayStatus(presence: DisplayPresence): string {
+  if (isMachineOfflineInstance(presence)) return MACHINE_OFFLINE_DISPLAY_STATUS;
+  if (presence.status === "offline" && presence.rest) return presence.rest;
   return presence.status || "offline";
 }
 
+export function presenceStatusLabel(presence: DisplayPresence): string {
+  const status = presenceDisplayStatus(presence);
+  // The previous Run's last activity cannot describe this start or failure.
+  if (status === MACHINE_OFFLINE_DISPLAY_STATUS) return "Machine offline";
+  if (status === "waking") return "Starting";
+  if (status === "wake_failed") return "Wake failed";
+  if (status === "sleeping") return "Sleeping";
+  if (status === "interrupted") return "Interrupted";
+  if (presence.activity) return presence.activity;
+  if (status === "busy") return "Busy";
+  if (status === "waiting") return "Waiting";
+  return status;
+}
+
 export function agentInstancePresenceLabel(
-  presence: { status?: string; rest?: string; activity?: string; offlineReason?: string },
+  presence: DisplayPresence,
   usageLimit?: { severity: "limit" | "warning"; title: string },
 ): string {
   // The status column is one word wide; the full sentence is its hover title.
@@ -209,12 +217,8 @@ export function agentInstanceDisplayStatus({
   name: string;
   activity?: string;
 }): string {
-  // Its trace may still read as working, or its rest promise the next message
-  // wakes it, but the machine running it is gone until it reconnects.
-  if (isMachineOfflineInstance(instance)) return MACHINE_OFFLINE_DISPLAY_STATUS;
-  // A resting Instance has no live trace to read; its rest is its status.
-  if (instance?.status === "offline" && instance.rest) return instance.rest;
-  if (instance?.status === "offline") return "offline";
+  // A resting or unreachable Instance has no live trace to read.
+  if (instance?.status === "offline") return presenceDisplayStatus(instance);
   // Work in hand that its runtime says waits on something outside the model
   // (docs/design/agent-status.md). Only the runtime knows; a trace never says.
   if (instance && isLiveAgentStatus(instance.status) && instance.runtimeState?.waiting) return "waiting";

@@ -120,7 +120,7 @@ as the primary deadlock defense.
 | `waiting` | The runtime reports `runtimeState.waiting` | Yellow ring, still |
 | `online` / `idle` (free) | Live, no work in hand | Green, solid |
 | `sleeping` / `interrupted` | Offline with a rest state | Moon / warning badge, face greyed (unchanged) |
-| `waking` | Rest state `waking` | Grey ring, still |
+| `waking` (Starting) | An initial launch or wake is awaiting its connection | Full-colour face, still grey ring |
 | `machine offline` | The Instance's machine is unreachable | Red, solid |
 | `offline` | Gone | No dot |
 

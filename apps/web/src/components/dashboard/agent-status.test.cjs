@@ -11,21 +11,31 @@ const { evaluateExtractedSource, extractFunctionSource } = require("./workspace-
 
 const pick = (file, names) =>
   names.map((name) => extractFunctionSource(readDashboardSource(file), name, { fileName: file })).join("\n");
-const { identityStatusDotClass, identityRestStatus, agentInstanceDisplayStatus, agentWaitingPhrase, agentWaitingSubject, agentRuntimeIssuePhrase, agentRuntimeNoticePhrase } = evaluateExtractedSource([
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { agentInstanceDisplayStatus, agentInstancePresenceLabel } = require("./workspace-shell-presence.ts");
+const { identityStatusDotClass, identityRestStatus, agentWaitingPhrase, agentWaitingSubject, agentRuntimeIssuePhrase, agentRuntimeNoticePhrase } = evaluateExtractedSource([
   pick("identity-avatar.tsx", ["identityStatusDotClass", "identityRestStatus"]),
-  pick("workspace-shell-presence.ts", ["isMachineOfflineInstance", "agentInstanceDisplayStatus"]),
   pick("agent-work-intent.tsx", ["agentWaitingPhrase", "agentWaitingSubject", "elapsedLabel"]),
   pick("agent-runtime-notice.tsx", ["agentRuntimeIssuePhrase", "agentRuntimeNoticePhrase"]),
 ].join("\n"), {
-  MACHINE_OFFLINE_DISPLAY_STATUS: "machine offline",
-  isLiveAgentStatus: (status) => ["online", "busy", "idle"].includes(status),
-  agentTraceInstanceIds: (instance) => [instance.id],
-  presenceStatusLabel: (presence) => presence.status,
   Layers: "Layers",
   SquareTerminal: "SquareTerminal",
-  latestAgentWorkEvent: () => undefined,
-  agentTraceEventPhase: () => "",
-  isTraceDeltaPhase: () => false,
+});
+
+test("the launch lifecycle takes precedence over an unconnected socket and stale activity", () => {
+  const waking = { id: "c:1", status: "offline", rest: "waking", activity: "Last turn" };
+  for (const [instance, expectedStatus, expectedLabel] of [
+    [waking, "waking", "Starting"],
+    [{ ...waking, offlineReason: "machine_offline" }, "machine offline", "Machine offline"],
+    [{ ...waking, rest: "wake_failed" }, "wake_failed", "Wake failed"],
+    [{ ...waking, rest: "interrupted" }, "interrupted", "Interrupted"],
+    [{ ...waking, rest: "sleeping" }, "sleeping", "Sleeping"],
+    [{ status: "offline" }, "offline", "offline"],
+    [{ status: "online", rest: "waking" }, "online", "online"],
+  ]) {
+    assert.equal(agentInstanceDisplayStatus({ agentId: "c:1", events: [], instance, name: "claude" }), expectedStatus);
+    assert.equal(agentInstancePresenceLabel(instance), expectedLabel);
+  }
 });
 
 test("runtime symptoms use the same status and safe wording for every harness", () => {

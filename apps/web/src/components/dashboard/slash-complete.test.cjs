@@ -182,6 +182,21 @@ test("channelSlashCommands unions non-retired passthrough commands and excludes 
   );
 });
 
+test("mention and slash targets carry the start state without becoming online", () => {
+  const { presenceStatusLabel } = require("./workspace-shell-presence.ts");
+  const { channel } = twoAgentChannel();
+  const instance = channelInstances(channel)[0];
+  Object.assign(instance, { status: "offline", rest: "waking" });
+  const slash = resolveSlashCompletion("/compact @", 10, channel);
+  const draft = "@claude-code:";
+  const mention = resolveMentionCompletion(draft, draft.length, channel);
+  for (const targets of [slash.targets, mention.candidates]) {
+    const target = targets.find((entry) => entry.mention === "claude-code:1");
+    assert.equal(target?.status, "offline");
+    assert.equal(presenceStatusLabel(target), "Starting");
+  }
+});
+
 test("channelSlashCommands ranks the instance on this machine first", () => {
   const { channel } = twoAgentChannel();
   channelInstances(channel)[1].hostName = "Devs-MacBook-Pro.local";

@@ -125,8 +125,8 @@ export const IdentityAvatar = memo(function IdentityAvatar({
           shape === "circle" ? "rounded-full" : "rounded-lg",
           sizeClasses[size],
           bareMark ? "identity-avatar-mark" : toneClasses[kind],
-          // A resting Instance is still the Channel's, greyed until a message wakes it.
-          rest && "opacity-55 grayscale"
+          // A new launch and a wake both have a Run on the way.
+          rest && rest !== "waking" && "opacity-55 grayscale"
         )}
       >
         {pending ? (
@@ -219,6 +219,7 @@ function identityKindLabel(kind: IdentityKind): string {
 
 /** A resting Instance's status says what brings it back. */
 function identityStatusLabel(status: string | undefined): string | undefined {
+  if (status === "waking") return "starting";
   if (status === "sleeping") return "sleeping, wakes on the next message";
   if (status === "interrupted") return "interrupted, resumes on the next message";
   if (status === "wake_failed") return "wake failed, Reborn resumes it";
