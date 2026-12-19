@@ -2,7 +2,7 @@
 
 ## Unreleased — Review and reset selected data in Account settings
 
-Choose agents for this Space, computers across Spaces, or owner-managed Flows, Memory and app connections. The review lists targets and requires typing RESET. Full account deletion keeps its own identity and Space closure checks. Changes apply individually and may stop partway.
+Select Agents and computers once to repeat setup while keeping work. This disables your agents in the current Space and removes your computers, stopping tasks on them across all Spaces. Owners can reset Flows and Memory together in one choice, with separate lists to review. App connections remain independently selectable. The review lists targets and requires typing RESET. Full account deletion keeps its own identity and Space closure checks. Changes apply individually and may stop partway.
 
 Verify with Web Playwright `account-reset.spec.ts` using fixtures only. Ship Web. Recover UI with a CI-validated beta revert. A revert cannot restore deleted data. No migration.
 

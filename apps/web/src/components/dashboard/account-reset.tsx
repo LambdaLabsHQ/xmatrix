@@ -6,22 +6,18 @@ import { actionClass } from "@/components/ui/action-tone";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 import { CenteredDialogShell, DialogButton, DialogPanelHeader, DialogPanelFooter } from "./centered-dialog-shell";
-import { resetGroups, resetTargets, type ResetGroup, type ResetScope, type ResetTarget } from "./reset-targets";
+import { resetGroups, resetParts, resetTargets, type ResetGroup, type ResetScope, type ResetTarget } from "./reset-targets";
 import { ToolDetailSection, ToolSettingRow } from "./tool-split";
 
 const labels = {
   en: {
-    agents: ["My Agents", "Disable your enabled agents in this Space. Their work here may stop. Choose agents again in Welcome or Agents."],
-    machines: ["My computers · all Spaces", "Remove selected computers from your account. Every agent running on them stops across all Spaces. Run xmatrix login on each computer to reconnect."],
-    flows: ["Flows", "Permanently delete the listed flows and messages for everyone. Welcome stays. Finish active work first."],
-    memory: ["Memory", "Permanently delete editable pages and their history for everyone. Their programs stop. Governance pages stay."],
+    setup: ["Agents and computers (restart setup)", "Disable your agents in this Space and remove all your computers. Tasks on these computers stop across all Spaces. Return to Welcome and run xmatrix login on each computer to reconnect."],
+    work: ["Flows and Memory", "Permanently delete the listed flows, messages, pages and version history for everyone. Page programs stop. Welcome and governance pages stay. Finish active work first."],
     apps: ["App connections", "Remove selected connections, stored credentials and subscriptions for everyone in this Space. External accounts stay."],
   },
   zh: {
-    agents: ["我的 Agent", "停用我在此 Space 开启的 Agent，可能中断这里的任务。可回欢迎对话或 Agent 页重新选择。"],
-    machines: ["我的电脑 · 所有 Space", "从账号移除所选电脑，会停止这些电脑在所有 Space 上的 Agent。重新连接需在电脑上运行 xmatrix login。"],
-    flows: ["Flow", "永久删除清单中的 Flow 和消息，影响所有成员。保留欢迎对话。请先结束运行中的任务。"],
-    memory: ["Memory", "永久删除可编辑的页面和版本历史，停止页面上的程序，影响所有成员。保留治理页。"],
+    setup: ["Agent 和电脑（重新开始引导）", "停用你在当前 Space 的 Agent，移除你账号下的所有电脑。这些电脑在所有 Space 的任务都会停止。回到欢迎对话，在电脑上运行 xmatrix login 重新连接。"],
+    work: ["Flow 和 Memory", "永久删除清单中的 Flow、消息、页面和版本历史，停止页面上的程序，影响所有成员。保留欢迎对话和治理页。请先结束运行中的任务。"],
     apps: ["应用连接器", "移除所选连接、保存的凭据和来源订阅，影响此 Space 全体成员。保留外部账号。"],
   },
 };
@@ -53,7 +49,8 @@ export function AccountReset({ space, userId, token, owner }: {
 function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
   const zh = useReaderLocale() === "zh";
   const words = zh ? labels.zh : labels.en;
-  const available = resetGroups.filter(group => scope.owner || group === "machines" || group === "agents");
+  const parts = { agents: zh ? "Agent" : "Agents", machines: zh ? "电脑" : "Computers", flows: zh ? "Flow" : "Flows", memory: "Memory" };
+  const available = resetGroups.filter(group => scope.owner || group === "setup");
   const [selected, setSelected] = useState<ResetGroup[]>([]);
   const [excluded, setExcluded] = useState<string[]>([]);
   const [confirmation, setConfirmation] = useState("");
@@ -66,14 +63,16 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
     retry: false,
     mutationFn: async () => (await Promise.all(available.filter(g => selected.includes(g)).map(g => resetTargets(scope, g)))).flat(),
   });
-  const targets = preview.data?.filter(item => !excluded.includes(item.identity)) ?? [];
+  const targets = preview.data?.filter(item => item.group !== "apps" || !excluded.includes(item.identity)) ?? [];
   const apply = useMutation({
     retry: false,
     mutationFn: async (confirmed: ResetTarget[]) => {
       const groups = new Set(confirmed.map(t => t.group));
       const latest = (await Promise.all(Array.from(groups, g => resetTargets(scope, g)))).flat();
       const byId = new Map(latest.map(item => [item.identity, item]));
-      if (confirmed.some(item => !byId.has(item.identity))) {
+      const confirmedIds = new Set(confirmed.map(item => item.identity));
+      const groupExpanded = latest.some(item => item.group !== "apps" && !confirmedIds.has(item.identity));
+      if (groupExpanded || confirmed.some(item => !byId.has(item.identity))) {
         throw new UserFacingProblem(zh ? "清单已变化，请重新核对。" : "The list changed. Review it again.");
       }
       for (const item of confirmed) {
@@ -95,6 +94,10 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
     <DialogPanelHeader labelledBy="reset-title" title={zh ? "重置所选内容" : "Reset selected data"} />
     <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4 text-sm [overflow-wrap:anywhere]">
       <p>{zh ? "当前 Space" : "Current Space"} <strong>{scope.name}</strong></p>
+      {!preview.data && <p className="text-muted-foreground">
+        {zh ? "只想停用某个 Agent 或移除某台电脑？请到对应的管理面板操作。"
+          : "To disable one agent or remove one computer, use its management panel."}
+      </p>}
       {!scope.owner && <p>{zh ? "只有所有者能在这里批量重置共享内容。" : "Only the owner can reset shared work here."}</p>}
       {!preview.data && available.map(group => <label key={group} className="flex items-start gap-3">
         <input type="checkbox" className="mt-1" disabled={busy} checked={selected.includes(group)}
@@ -106,7 +109,13 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
         return <section key={group}>
           <h3 className="font-bold">{words[group][0]} ({items.length})</h3>
           <p className="mb-1 text-muted-foreground">{words[group][1]}</p>
-          {items.map(item => group === "memory" ? <p key={item.identity} className="py-1">{item.label}</p> :
+          {group !== "apps" ? resetParts[group].map(part => {
+            const rows = items.filter(item => item.part === part);
+            return <div key={part} className="mt-2">
+              <h4 className="font-semibold">{parts[part]} ({rows.length})</h4>
+              <ul className="list-inside list-disc">{rows.map(row => <li key={row.identity}>{row.label}</li>)}</ul>
+            </div>;
+          }) : items.map(item =>
             <label key={item.identity} className="flex items-start gap-2 py-1">
             <input type="checkbox"
               className="mt-1" checked={!excluded.includes(item.identity)} disabled={busy}
@@ -125,7 +134,7 @@ function ResetDialog({ onClose, ...scope }: Props & { onClose: () => void }) {
       </label> : <p>{zh ? "没有可重置的项目。" : "Nothing selected to reset."}</p>)}
       {(apply.isPending || finished) && <p role="status">{zh ? "已完成" : "Completed"} {completed} / {targets.length}</p>}
       {apply.isError && completed > 0 && <ul className="list-inside list-disc">
-        {targets.slice(0, completed).map(item => <li key={item.identity}>{words[item.group][0]} · {item.label}</li>)}
+        {targets.slice(0, completed).map(item => <li key={item.identity}>{item.part ? parts[item.part] : words[item.group][0]} · {item.label}</li>)}
       </ul>}
       {current && !apply.isSuccess && <p>{apply.isError ? (zh ? "未确认完成" : "Unconfirmed") : (zh ? "正在处理" : "Processing")} · {current.label}</p>}
       {apply.isSuccess && <p>{zh ? "刷新后查看更新。" : "Refresh to see your changes."}</p>}

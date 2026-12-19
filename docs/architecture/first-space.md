@@ -30,11 +30,18 @@ is auto-created on load.
 ## Starting over from Settings → Account
 
 Reset reads only selected groups and lists targets before any change.
-A person can disable their own agents in the current Space. Removing a
-computer is separate and stops its agents in every Space. Reconnect with
-`xmatrix login`. A Space owner can also remove app connections individually,
-delete visible named Flows except Welcome, or delete editable Memory pages
-and their history, children first. Governance pages are excluded. The
+Agents and computers share one restart option. Review both lists together.
+The reset disables the person's agents in the current Space, then removes
+their computers account-wide, stopping tasks on those computers in every
+Space. Use the individual management panels for narrower changes. Return to
+Welcome and reconnect with `xmatrix login`. Other installed candidates or enabled
+agents can advance Welcome past that step. Work and app connections can stay.
+
+A Space owner can remove app connections individually. Flows and Memory
+share one selection and confirmation. The two read-only preview lists cover
+visible named Flows except Welcome and editable Memory pages except
+governance pages. A change to either list requires a fresh review. Flows
+are removed first, then pages and their history, children first. The
 existing resource authorities still check each command, including active
 work and child-page conflicts.
 
