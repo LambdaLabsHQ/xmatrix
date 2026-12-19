@@ -232,7 +232,8 @@ import { useFleetStatus } from "./status-view";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { searchWorkspacePages } from "./workspace-message-search";
 import { channelTitle } from "@/components/dashboard/channel-links";
-import type { SearchFilters } from "./workspace-search-model";
+import { rememberRecentSearchVisit, type SearchFilters } from "./workspace-search-model";
+import type { DesktopDeepSearchState } from "./use-shell-dialogs";
 import { useConversationPages } from "@/components/pages/conversation-page-cards";
 import { ToolPaper } from "./tool-split";
 import { ActiveToolSurfaceLoading, ActiveToolViewContext, ChannelDetailsSkeleton, ToolDetailSkeleton } from "./view-skeletons";
@@ -296,6 +297,14 @@ const FlowShareDialog = dynamic(() => import("./flow-share-dialog").then((module
   loading: () => null,
 });
 const WorkspaceSearchDialog = dynamic(() => import("./workspace-search").then((module) => module.WorkspaceSearchDialog), {
+  ssr: false,
+  loading: () => null,
+});
+const DesktopSearchSidebar = dynamic(() => import("./workspace-search").then((module) => module.DesktopSearchSidebar), {
+  ssr: false,
+  loading: () => null,
+});
+const FlowFind = dynamic(() => import("./flow-find").then((module) => module.FlowFind), {
   ssr: false,
   loading: () => null,
 });
@@ -481,7 +490,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setComposingConversation,
     workspaceSearchOpen,
     workspaceSearchHere,
+    workspaceSearchInitialText,
+    workspaceSearchOverrideFilters,
+    desktopDeepSearch,
     setWorkspaceSearchOpen,
+    setDesktopDeepSearch,
+    openDesktopDeepSearch,
+    closeDesktopDeepSearch,
     isMobileViewport,
     mobileListTransitionRef,
     renamingSpaceId,
@@ -1161,10 +1176,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (!token || !currentSpaceId) return undefined;
     return (query: string) => searchWorkspacePages({ token, spaceId: currentSpaceId, query });
   }, [currentSpaceId, token]);
-  // ⌘F searches where the reader is: inside a conversation, only that conversation.
-  const searchHereFilters = useMemo<SearchFilters>(() => workspaceSearchHere && view === "messages" && selectedChannel
-    ? { channel: { id: selectedChannel.id, label: channelTitle(selectedChannel) } }
-    : {}, [selectedChannel, view, workspaceSearchHere]);
+  // Mobile ⌘F searches where the reader is: inside a conversation, only that conversation.
+  const searchHereFilters = useMemo<SearchFilters>(() => workspaceSearchOverrideFilters
+    ?? (workspaceSearchHere && view === "messages" && selectedChannel
+      ? { channel: { id: selectedChannel.id, label: channelTitle(selectedChannel) } }
+      : {}), [selectedChannel, view, workspaceSearchHere, workspaceSearchOverrideFilters]);
+  const flowFindAnchorRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (!user?.id || !currentSpaceId) return;
+    if (view === "messages" && selectedChannelId && !composingConversation) {
+      rememberRecentSearchVisit({ userId: user.id, spaceId: currentSpaceId }, { kind: "channel", id: selectedChannelId });
+    } else if (view === "pages" && selectedPageId && !isVirtualPageId(selectedPageId)) {
+      rememberRecentSearchVisit({ userId: user.id, spaceId: currentSpaceId }, { kind: "page", id: selectedPageId });
+    }
+  }, [composingConversation, currentSpaceId, selectedChannelId, selectedPageId, user?.id, view]);
+  useEffect(() => {
+    setDesktopDeepSearch(null);
+  }, [currentSpaceId, isMobileViewport, setDesktopDeepSearch]);
   // A `page:<id>#<section>` chip or edit card hands its target directly to a mounted PagesView,
   // or queues it once for the upcoming mount without leaving replayable state behind.
   const pageSectionBridgeRef = useRef<{
@@ -1622,11 +1650,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const mobileTabRootVisible = !loading && Boolean(user) && !onPushedMobileScreen;
   const iosNativeDockVisible = mobileDockDecision.nativeDockVisible;
-  // Desktop conversations place the push-down search space at the top of the
-  // message column so the details planks stay calm and × lands over 🔍. Every
-  // other desktop view and every phone view places it at the top of .app-main.
-  const searchInMessageColumn = !isMobileViewport && !companion && !agentConfigDialog &&
-    view === "messages" && Boolean(selectedChannel) && !composingConversation;
+  // Desktop search uses a portaled centered Spotlight sheet (Stage 1) and
+  // left-sidebar results (Stage 2); only mobile renders an in-flow top drawer.
+  const searchInMessageColumn = false;
   const searchSlotRef = useRef(searchInMessageColumn);
   useEffect(() => {
     if (searchSlotRef.current !== searchInMessageColumn) {
@@ -2690,6 +2716,34 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setWorkspaceSearchOpen(false);
   });
   const cancelSearch = useStableCallback(() => setWorkspaceSearchOpen(false));
+  const handleExpandSearchToSidebar = useStableCallback((state: DesktopDeepSearchState) => {
+    openDesktopDeepSearch(state);
+    if (SPLIT_TOOL_VIEWS.includes(view)) {
+      changeAppView("messages");
+    }
+  });
+  const syncDesktopDeepSearch = useStableCallback((next: DesktopDeepSearchState) => {
+    setDesktopDeepSearch((current) => current ? next : null);
+  });
+  const selectSidebarSearchChannel = useStableCallback((channelId: string) => {
+    navigateToChannel(channelId);
+  });
+  const selectSidebarSearchMessage = useStableCallback((channelId: string, messageId: string) => {
+    navigateToChannel(channelId, messageId);
+  });
+  const selectSidebarSearchPage = useStableCallback((pageId: string, blockId?: string | null) => {
+    openPageAt(pageId, blockId);
+  });
+  const selectSidebarSearchMember = useStableCallback((userId: string, spaceId?: string) => {
+    openHumanProfile(userId, spaceId);
+    closeDesktopDeepSearch();
+  });
+  const changeSidebarSearchView = useStableCallback((nextView: Parameters<typeof changeAppView>[0]) => {
+    changeAppView(nextView);
+    if (SPLIT_TOOL_VIEWS.includes(nextView)) {
+      closeDesktopDeepSearch();
+    }
+  });
   const changeRailView = useStableCallback(changeAppView);
   const openOwnProfile = useStableCallback(() => openHumanProfile());
   const logOut = useStableCallback(() => void logoutAndClearDeviceData().catch(() => undefined));
@@ -3786,34 +3840,39 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ? () => handleInlineApprovalInSidePanel()
     : undefined;
 
+  const sharedSearchDataProps = {
+    currentChannel: searchCurrentChannel,
+    spaceId: currentSpaceId,
+    channels,
+    spaces,
+    agents,
+    realtimeAgents: model.realtimeAgents,
+    projects,
+    machineDaemons,
+    pages: pageTree.data ?? NO_PAGES,
+    searchMessages: messageSearch,
+    searchPages,
+    searchRerank,
+    catalogPaging: currentSpaceCatalog,
+    onWarmChannels: warmChannels,
+  };
+
   const workspaceSearchDrawer = (workspaceSearchOpen || searchSurfaceActive) ? (
     <WorkspaceSearchDialog
+      {...sharedSearchDataProps}
       open={workspaceSearchOpen}
+      isMobileViewport={isMobileViewport}
       keepMounted={searchSurfaceActive}
       onExited={handleSearchExited}
       initialFilters={searchHereFilters}
-      currentChannel={searchCurrentChannel}
-      spaceId={currentSpaceId}
-      // Match the channel-list surface: when live catalog is still empty the
-      // durable presentation cache is what the user can already see and type.
-      channels={channels}
-      spaces={spaces}
-      agents={agents}
-      realtimeAgents={model.realtimeAgents}
-      projects={projects}
-      machineDaemons={machineDaemons}
-      pages={pageTree.data ?? NO_PAGES}
-      searchMessages={messageSearch}
-      searchPages={searchPages}
-      searchRerank={searchRerank}
-      catalogPaging={currentSpaceCatalog}
+      initialText={workspaceSearchInitialText}
       onSelectChannel={selectSearchChannel}
       onSelectMessage={selectSearchMessage}
       onSelectPage={selectSearchPage}
       onSelectMember={selectSearchMember}
       onChangeView={changeSearchView}
       onCancel={cancelSearch}
-      onWarmChannels={warmChannels}
+      onExpandToSidebar={!isMobileViewport && !companion ? handleExpandSearchToSidebar : undefined}
     />
   ) : null;
 
@@ -3925,6 +3984,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         timeline otherwise kept the iOS compositor busy behind an opaque sheet (as the dock pager).
         When no channel is open on mobile, this hidden surface also suspends its animation/timer scope. */}
       <AnimationActivityScope active={!mobileChannelDetailsOpen && (!isMobileViewport || placement !== "main" || Boolean(selectedChannel) || isDraftSurface)}>
+      {placement === "main" && !isMobileViewport && !companion && !isDraftSurface && selectedChannel && (
+        <>
+          <span ref={flowFindAnchorRef} aria-hidden="true" className="hidden" />
+          <FlowFind
+            scope={flowFindAnchorRef}
+            channelId={selectedChannel.id}
+            enabled={view === "messages" && !workspaceSearchOpen}
+            onSearchOlder={(query) => {
+              openDesktopDeepSearch({
+                text: query,
+                filters: { channel: { id: selectedChannel.id, label: channelTitle(selectedChannel) } },
+                scope: "flow",
+              });
+            }}
+          />
+        </>
+      )}
       {placement === "main" && searchInMessageColumn && workspaceSearchDrawer}
       {companion && (
         <div
@@ -4413,7 +4489,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         className={cn(
           "xmatrix-app xmatrix-app-shell relative isolate m-0 flex w-screen max-w-[100dvw] justify-start bg-background text-foreground",
           desktopFrameClass,
-          searchSurfaceActive && "app-search-open",
+          isMobileViewport && searchSurfaceActive && "app-search-open",
           view === "pages" && selectedPageId && selectedChannel && (isMobileViewport || pageConversationDocked) && "app-page-conversation-open",
           mobileBackState(view, { channel: Boolean(!composingConversation && selectedChannel), page: Boolean(openedPage),
             composing: composingConversation, conversationOverPage: phonePageConversation }).showBack && "app-mobile-back-open",
@@ -4448,10 +4524,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           />
         )}
         {!companion && !(view === "messages" && (selectedChannel || composingConversation)) && <GlobalSearchBar
-          searching={searchSurfaceActive}
+          searching={isMobileViewport && searchSurfaceActive}
           onOpenSearch={openWorkspaceSearch}
           spaceId={currentSpaceId}
           showVoice={!isMobileViewport && !(view === "pages" && Boolean(selectedPageId) && !isVirtualPageId(selectedPageId))}
+          showSearch={SPLIT_TOOL_VIEWS.includes(view)}
         />}
         {!companion && (
           <SlidingCreateFab
@@ -4486,39 +4563,53 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               className={cn("app-sidebar hidden w-[var(--app-desktop-sidebar-width)] flex-col bg-sidebar text-sidebar-foreground md:shadow-[inset_4px_0_10px_-6px_oklch(0.24_0.05_58/0.18)]",
                 !SPLIT_TOOL_VIEWS.includes(view) && "md:flex")}
             >
-              <ChannelSidebar
-                events={events}
-                spaces={spaces}
-                currentSpaceId={currentSpaceId}
-                selectedChannelId={selectedChannelId}
-                loading={loadingWorkspace}
-                error={channelSidebarError(error)}
-                catalogPaging={currentSpaceCatalog}
-                fallbackChannels={cachedCatalogChannels}
-                view={view}
-                readCounts={channelReadCounts}
-                mentionClearedAt={channelMentionClearedAt}
-                pinState={channelPinState}
-                readCountsBaselineReady={channelReadCountsBaselineReady}
-                currentUserId={user.id}
-                renamingSpaceId={renamingSpaceId}
-                spacesError={spacesError}
-                onDismissError={dismissSidebarError}
-                onDismissSpacesError={dismissSidebarSpacesError}
-                onRenameSpace={renameSidebarSpace}
-                onManageSpaces={manageSidebarSpaces}
-                onTogglePinned={toggleSidebarPin}
-                onMarkDone={markSidebarDone}
-                onSelectSpace={selectSidebarSpace}
-                onCopyChannelLink={copySidebarChannelLink}
-                onSelect={selectSidebarChannel}
-                onDisplayedChannelsChange={warmChannels}
-                create={flowSidebarCreate}
-                onOpenSearch={openWorkspaceSearch}
-                linkedChannelIds={linkedFlowChannelIds}
-                overviewSection={desktopOverviewSection}
-                memorySection={desktopMemorySection}
-              />
+              {desktopDeepSearch ? (
+                <DesktopSearchSidebar
+                  {...sharedSearchDataProps}
+                  initialState={desktopDeepSearch}
+                  onSelectChannel={selectSidebarSearchChannel}
+                  onSelectMessage={selectSidebarSearchMessage}
+                  onSelectPage={selectSidebarSearchPage}
+                  onSelectMember={selectSidebarSearchMember}
+                  onChangeView={changeSidebarSearchView}
+                  onSyncState={syncDesktopDeepSearch}
+                  onClose={closeDesktopDeepSearch}
+                />
+              ) : (
+                <ChannelSidebar
+                  events={events}
+                  spaces={spaces}
+                  currentSpaceId={currentSpaceId}
+                  selectedChannelId={selectedChannelId}
+                  loading={loadingWorkspace}
+                  error={channelSidebarError(error)}
+                  catalogPaging={currentSpaceCatalog}
+                  fallbackChannels={cachedCatalogChannels}
+                  view={view}
+                  readCounts={channelReadCounts}
+                  mentionClearedAt={channelMentionClearedAt}
+                  pinState={channelPinState}
+                  readCountsBaselineReady={channelReadCountsBaselineReady}
+                  currentUserId={user.id}
+                  renamingSpaceId={renamingSpaceId}
+                  spacesError={spacesError}
+                  onDismissError={dismissSidebarError}
+                  onDismissSpacesError={dismissSidebarSpacesError}
+                  onRenameSpace={renameSidebarSpace}
+                  onManageSpaces={manageSidebarSpaces}
+                  onTogglePinned={toggleSidebarPin}
+                  onMarkDone={markSidebarDone}
+                  onSelectSpace={selectSidebarSpace}
+                  onCopyChannelLink={copySidebarChannelLink}
+                  onSelect={selectSidebarChannel}
+                  onDisplayedChannelsChange={warmChannels}
+                  create={flowSidebarCreate}
+                  onOpenSearch={openWorkspaceSearch}
+                  linkedChannelIds={linkedFlowChannelIds}
+                  overviewSection={desktopOverviewSection}
+                  memorySection={desktopMemorySection}
+                />
+              )}
             </aside>
 
             <ListColumnResizeHandle className={cn(!SPLIT_TOOL_VIEWS.includes(view) && "md:flex")} />

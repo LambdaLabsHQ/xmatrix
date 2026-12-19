@@ -21,6 +21,8 @@ import {
 } from "./workspace-shell-chrome";
 import { CountPill } from "./count-pill";
 import { ListCreate, newShortcutLabel, type CreateAction } from "./list-create";
+import { desktopSearchShortcutLabel } from "./workspace-search-model";
+import { SearchGlyph } from "@/components/ui/search-glyph";
 import { ListSectionHeading, RECENT_SECTION, type ListSectionMark } from "./list-section-heading";
 import {
   channelHasActiveWorkingAgent,
@@ -165,7 +167,6 @@ import {
   PinOff,
   Plus,
   RotateCw,
-  Search,
   Settings2,
   Waves,
   } from "lucide-react";
@@ -660,17 +661,19 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   );
 
   const createShortcut = create?.shortcut ? newShortcutLabel() : null;
+  const searchShortcut = desktopSearchShortcutLabel();
   const headerTrailing = unifiedDesktop ? (
     <div className="flex shrink-0 items-center gap-0.5">
       {onOpenSearch && (
         <button
           type="button"
           onClick={onOpenSearch}
+          data-search-anchor=""
           aria-label="Search"
-          title="Search"
+          title={`Search (${searchShortcut})`}
           className="flex size-7 items-center justify-center rounded-md border-0! bg-transparent! text-[var(--app-panel-ink-muted,var(--muted-foreground))] shadow-none! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-[var(--app-panel-paper)]! hover:text-[var(--app-panel-ink,var(--foreground))]!"
         >
-          <Search className="size-[14.5px]" aria-hidden="true" />
+          <SearchGlyph className="size-[14.5px]" aria-hidden="true" />
         </button>
       )}
       {create && (
