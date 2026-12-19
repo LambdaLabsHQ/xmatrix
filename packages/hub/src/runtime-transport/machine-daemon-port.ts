@@ -532,7 +532,7 @@ export class MachineDaemonRuntimeTransport {
     return result;
   }
 
-  /** Transient hint asking one online daemon to warm a standby slot (zero tokens). */
+  /** Transient hint asking one online daemon to warm a standby slot. */
   async warmStandby(
     identity: MachineDaemonRouteIdentity,
     command: MachineDaemonWarmStandbyCommand,

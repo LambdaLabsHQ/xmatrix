@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Prepare an Agent before New flow opens
+
+A visible Space can start the default Agent’s standby process before you press Ctrl+N or ⌘N. This background step creates no Flow and sends no model prompt. Opening a draft checks current availability and still lets you switch Agents.
+
+Ship Hub and Web. Verify with the standby socket test and the new conversation browser tests. Older Hubs leave preparation to the draft. No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Keep Flow comments next to the highlighted line
 
 Page changes, GitHub cards and other paragraph embeds now follow the whole paragraph and its inline comments. A comment on the last line also stays above the cards.

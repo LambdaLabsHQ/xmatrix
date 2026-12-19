@@ -561,6 +561,7 @@ export interface StandbyCollaboratorChoice {
 export function rankStandbyCollaborators(
   candidates: readonly RegistrationLaunchCandidate[],
   now = Date.now(),
+  scope: "first" | "all" = "all",
 ): StandbyCollaboratorChoice[] {
   const tags = {} as AutoLaunchTags;
   const eligible = candidates.filter(candidate =>
@@ -600,6 +601,7 @@ export function rankStandbyCollaborators(
       ...(preferred ? { preferredModel: preferred } : {}),
       ...(pair.effort ? { effort: pair.effort } : {}),
     });
+    if (scope === "first") break;
     const idx = remaining.findIndex(item =>
       item.key.ownerUserId === best.key.ownerUserId
       && item.key.machineId === best.key.machineId

@@ -29,6 +29,48 @@ const REVALIDATE_INTERVAL_MS = 120_000;
 const REVALIDATE_DEDUPE_WINDOW_MS = 500;
 const REQUEST_TIMEOUT_MS = 15_000;
 
+/**
+ * Hint only while the Space is in use. Opening a draft always makes its own
+ * live selection, without waiting for or trusting this speculative request.
+ * The daemon owns deduplication across tabs, the idle limit and refill.
+ */
+export function usePrepareSpaceStandby({ spaceId, userId, token, enabled }: {
+  spaceId: string | null;
+  userId: string | undefined;
+  token: string | null | undefined;
+  enabled: boolean;
+}): void {
+  const lastHint = useRef<{ spaceId: string; userId: string; at: number } | null>(null);
+  useEffect(() => {
+    if (!enabled || !spaceId || !userId || !token) return;
+    const controller = new AbortController();
+    const prepare = () => {
+      if (document.visibilityState !== "visible" || !navigator.onLine) return;
+      const last = lastHint.current;
+      const now = Date.now();
+      if (last?.spaceId === spaceId && last.userId === userId && now - last.at < REVALIDATE_INTERVAL_MS) return;
+      lastHint.current = { spaceId, userId, at: now };
+      void xmatrixApiRequest<void>({
+        url: WEB_PROXY_ROUTES.space_standby_prepare(spaceId),
+        method: "POST",
+        token,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+      }).catch(() => { /* Best effort. The draft can always warm on demand. */ });
+    };
+    // Yield to navigation. Later activity can refresh an expired slot without
+    // polling idle workspaces or reading any editor content.
+    const timer = window.setTimeout(prepare, 150);
+    for (const event of ["focus", "online", "pointerdown", "keydown"]) {
+      window.addEventListener(event, prepare, { signal: controller.signal });
+    }
+    document.addEventListener("visibilitychange", prepare, { signal: controller.signal });
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [spaceId, userId, token, enabled]);
+}
+
 interface ActiveStandbyRequest {
   readonly controller: AbortController;
   readonly scopeKey: string;
