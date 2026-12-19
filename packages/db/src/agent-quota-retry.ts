@@ -2,7 +2,9 @@ import {
   digestCanonicalCloneCborV1,
   preparationRejectionMessage,
   quotaRetryDecideChoice,
+  QUOTA_RECHECK_DELAYS_MS,
   type AgentQuotaRetry,
+  type AgentQuotaRetryChoice,
   type AgentQuotaRetryAdmission,
   type QuotaRetryRegistration,
 } from "@xmatrix/protocol";
@@ -198,14 +200,16 @@ export class PostgresQuotaRetryRepository {
         kind,
       ]);
       await tx.query({
-        name: "quota_retry_offer_v2",
+        name: "quota_retry_offer_v3",
         text: `INSERT INTO data.agent_quota_retries
         (space_id,channel_id,retry_id,actor_user_id,source_message_id,source_input_version,source_body_hash,source_sequence,
          source_mention,selection_index,kind,source_instance_id,source_run_id,registrations_json,expires_at,
-         refused_through,verify_until)
+         refused_through,verify_until,next_check_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,clock_timestamp()+interval '35 days',
           $15::timestamptz,CASE WHEN $11 IN ('launch','handoff') AND $16::integer>0
-            THEN clock_timestamp()+make_interval(secs=>$16::integer/1000.0) END)
+            THEN clock_timestamp()+make_interval(secs=>$16::integer/1000.0) END,
+          CASE WHEN $11 IN ('launch','handoff') AND $16::integer>$17::integer
+            THEN clock_timestamp()+make_interval(secs=>$17::integer/1000.0) END)
         ON CONFLICT (channel_id,retry_id) DO NOTHING`,
         values: [
           this.placement.spaceId,
@@ -225,6 +229,7 @@ export class PostgresQuotaRetryRepository {
           input.refusedThrough && Number.isFinite(Date.parse(input.refusedThrough))
             ? new Date(input.refusedThrough).toISOString() : null,
           Math.max(0, Math.min(Math.trunc(input.verifyForMs ?? 0), 600_000)),
+          QUOTA_RECHECK_DELAYS_MS[0],
         ],
         maxRows: 0,
       });
@@ -283,7 +288,7 @@ export class PostgresQuotaRetryRepository {
     channelId: string;
     actorUserId: string;
     id: string;
-    action: "wait" | "cancel";
+    action: AgentQuotaRetryChoice;
   }): Promise<void> {
     await this.transaction(input.channelId, input.actorUserId, "choose", async (tx) => {
       const [found] = await tx.query<QueryResultRow>({
@@ -295,7 +300,7 @@ export class PostgresQuotaRetryRepository {
       });
       const row = this.requireRetryRow(found);
       if (input.action === "wait" && ["waiting", "dispatching", "dispatched"].includes(String(row.state))) return;
-      if (input.action === "wait" && (row.current !== true || Date.parse(String(row.expires_at)) <= Date.now()))
+      if (input.action !== "cancel" && (row.current !== true || new Date(row.expires_at).getTime() <= Date.now()))
         throw new RegistrationAccessError("quota_retry_expired", 409);
       const currentState = String(row.state);
       if (currentState === "offered" || currentState === "waiting" || currentState === "dispatching"
@@ -303,19 +308,28 @@ export class PostgresQuotaRetryRepository {
         const decision = quotaRetryDecideChoice(currentState, input.action);
         if (decision.httpStatus === 409) {
           throw new RegistrationAccessError(
-            currentState === "dispatched" ? "quota_retry_already_started" : "quota_retry_cancelled",
+            (currentState === "dispatched" || currentState === "dispatching") ? "quota_retry_already_started" : "quota_retry_cancelled",
             409,
           );
         }
-      } else if (input.action === "wait") {
+      } else if (input.action !== "cancel") {
         throw new RegistrationAccessError("quota_retry_cancelled", 409);
       }
+      // A manual check requires a read after the click. Advance the wake revision
+      // too, so an earlier in-flight reconciliation cannot park the new request.
+      // Concurrent clicks share the first read within the probe's 25s lease.
       await tx.query({
-        name: "quota_retry_choice_v2",
+        name: "quota_retry_choice_v3",
         text: `UPDATE data.agent_quota_retries SET state=$4,verify_until=NULL,
-        next_check_at=CASE WHEN $4='waiting' THEN COALESCE(next_check_at,clock_timestamp()) END,updated_at=clock_timestamp()
-        WHERE channel_id=$1 AND retry_id=$2 AND actor_user_id=$3`,
-        values: [input.channelId, input.id, input.actorUserId, input.action === "wait" ? "waiting" : "cancelled"],
+        next_check_at=CASE WHEN $4='waiting' THEN clock_timestamp() END,
+        wake_revision=COALESCE(wake_revision,0)+1,
+        refused_through=CASE WHEN $5::boolean THEN GREATEST(refused_through,date_trunc('milliseconds',clock_timestamp())) ELSE refused_through END,
+        updated_at=clock_timestamp()
+        WHERE channel_id=$1 AND retry_id=$2 AND actor_user_id=$3
+          AND NOT ($5::boolean AND state='waiting' AND refused_through>=created_at
+            AND refused_through>clock_timestamp()-interval '25 seconds' AND refused_through IS NOT NULL)`,
+        values: [input.channelId, input.id, input.actorUserId, input.action === "cancel" ? "cancelled" : "waiting",
+          input.action === "check"],
         maxRows: 0,
       });
     });
@@ -393,13 +407,15 @@ export class PostgresQuotaRetryRepository {
     Promise<{ admission: AgentQuotaRetryAdmission; resumeModel?: string }> {
     return this.transaction(input.channelId, input.row.actor_user_id, "dispatch", async (tx) => {
       const [row] = await tx.query<QueryResultRow>({
-        name: "quota_retry_dispatch_v3",
+        name: "quota_retry_dispatch_v4",
         text: `UPDATE data.agent_quota_retries q
         SET resume_model=CASE WHEN q.state='dispatching' THEN q.resume_model ELSE $4 END,
           state='dispatching',updated_at=clock_timestamp() WHERE q.channel_id=$1 AND q.retry_id=$2
           AND (q.state IN ('waiting','dispatching') OR ${VERIFYING_SQL})
-          AND q.generation=$3 AND q.expires_at>clock_timestamp() AND ${CURRENT_SQL} RETURNING generation,resume_model`,
-        values: [input.channelId, input.row.retry_id, input.row.generation, input.resumeModel ?? null],
+          AND q.generation=$3 AND q.expires_at>clock_timestamp() AND ${CURRENT_SQL}
+          AND date_trunc('milliseconds',q.refused_through) IS NOT DISTINCT FROM $5::timestamptz
+          RETURNING generation,resume_model`,
+        values: [input.channelId, input.row.retry_id, input.row.generation, input.resumeModel ?? null, input.row.refused_through ?? null],
         maxRows: 1,
       });
       if (!row) throw new RegistrationAccessError("quota_retry_cancelled", 409);
@@ -429,7 +445,7 @@ export class PostgresQuotaRetryRepository {
       },
       (tx) =>
         tx.query({
-          name: "quota_retry_settle_v2",
+          name: "quota_retry_settle_v3",
           text: `UPDATE data.agent_quota_retries SET
         state=CASE WHEN $4='waiting' AND verify_until IS NOT NULL THEN 'offered' ELSE $4 END,
         generation=generation+CASE WHEN $4='waiting' AND state='dispatching' THEN 1 ELSE 0 END,
@@ -440,6 +456,7 @@ export class PostgresQuotaRetryRepository {
         refused_through=CASE WHEN $8::timestamptz IS NULL THEN refused_through
           ELSE GREATEST(COALESCE(refused_through,$8::timestamptz),$8::timestamptz) END
         WHERE channel_id=$1 AND retry_id=$2 AND generation=$3
+          AND date_trunc('milliseconds',refused_through) IS NOT DISTINCT FROM $9::timestamptz
           AND (state IN ('waiting','dispatching') OR (state='offered' AND kind IN ('launch','handoff') AND verify_until IS NOT NULL))`,
           values: [
             channelId,
@@ -450,6 +467,7 @@ export class PostgresQuotaRetryRepository {
             errorCode && /^[a-z][a-z0-9_]{1,119}$/u.test(errorCode) ? errorCode : null,
             String(row.wake_revision ?? 0),
             refusedThrough && Number.isFinite(Date.parse(refusedThrough)) ? new Date(refusedThrough).toISOString() : null,
+            row.refused_through ?? null,
           ],
           maxRows: 0,
         }),

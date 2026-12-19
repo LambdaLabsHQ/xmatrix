@@ -1,7 +1,7 @@
 import { connectionString as url, integration, postgresConnections } from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
 import { registrationQuotaSchema } from "./registration-quota.fixture.mjs";
-import { registrationQuotaProbeTargets } from "../dist/agent-registration-quota-probe.js";
+import { registrationQuotaProbeTargets, registrationQuotaRetryProbes, recordRegistrationQuotaProbeResult } from "../dist/agent-registration-quota-probe.js";
 import { observeRegistrationQuota } from "../dist/registration-quota-state.js";
 import { owedRegistrationQuotaWaitOwners, readyRegistrationQuotaWaits, reconcileOwedRegistrationQuotaPools,
   settleRegistrationQuotaWaits, waitedRegistrationsOnMachine, waitForRegistrationQuota } from "../dist/registration-quota-waiters.js";
@@ -67,6 +67,35 @@ integration("a refused summon's quota wait is made ready by the reading that cle
     await settleRegistrationQuotaWaits(database, { waits: both, requestId: "settle" });
     assert.deepEqual(await ready(), []);
     assert.equal((await sql(`SELECT count(*) FROM control.registration_quota_waiters`)).rows[0].count, "0");
+
+    // Replay the top-up gap: a fresh read fails while the old week is
+    // exhausted, then an explicit account verdict arrives without windows.
+    const fence = at(-10_000);
+    await observeRegistrationQuota(database, codex, reading(fence, 100, at(5 * 3_600_000)), "spent");
+    assert.equal(await wait("topup", fence), false);
+    const targets = await registrationQuotaProbeTargets(database, { requestId: "targets", registrations: [codex] });
+    const { targetId, configurationDigest } = targets[0];
+    const issued = { requestId: "fresh", connectionEpoch: 3, fresh: true,
+      targets: [{ targetId, configurationDigest }], quotaAccount: true, accountVerdictOnly: true };
+    await sql(`ALTER TABLE data.machine_daemon_commands ADD COLUMN status text,
+      ADD COLUMN payload_json jsonb, ADD COLUMN result_json jsonb`);
+    const insert = (epoch, reason, created) => sql(`INSERT INTO data.machine_daemon_commands VALUES
+      ($1,'owner','m1','h1','quota_probe',$2,'completed',$3::jsonb,$4::jsonb)`,
+      [crypto.randomUUID(), created, JSON.stringify({ probe: { ...issued, connectionEpoch: epoch } }),
+        JSON.stringify({ probe: { results: [{ status: "unavailable", reason }] } })]);
+    await insert(3, "provider_unavailable", at(-9_000));
+    await insert(2, "provider_unavailable", at(-8_000));
+    const recent = () => registrationQuotaRetryProbes(database, { requestId: "retry", targets, since: fence });
+    assert.deepEqual((await recent()).map(row => [row.attempts, row.transient]), [[1, true]]);
+    await insert(3, "not_granted", at(-6_000));
+    assert.equal((await recent())[0].transient, false, "never retry a grant refusal");
+    assert.deepEqual(await ready(), []);
+    const result = { requestId: "fresh", connectionEpoch: 3, results: [{ targetId, configurationDigest,
+      status: "observed", quotaSource: "provider_api", quotaObservedAt: at(-1_000), quotaAccount: { allowed: true } }] };
+    await database.transaction({}, tx => recordRegistrationQuotaProbeResult(tx, { ownerUserId: "owner",
+      machineId: "m1", hostId: "h1", issued, result, now: Date.now() }));
+    assert.deepEqual((await ready()).map(row => row.channelId), ["topup"]);
+    assert.deepEqual(await recent(), [], "a newer observation ends all short retries for the pool");
 
     // A summon's ordinary refresh reads only quota no current reading covers.
     const unread = await registrationQuotaProbeTargets(database, { requestId: "unread", onlyUnread: true,

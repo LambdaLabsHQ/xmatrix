@@ -122,11 +122,15 @@ pub struct LlmQuotaCredits {
 
 impl LlmUsage {
     /// Whether the report carries an account-quota reading: provider windows,
-    /// or the balance of an account that has no windows (prepaid billing).
+    /// a prepaid balance, or an explicit positive provider verdict.
     pub fn has_account_quota(&self) -> bool {
         [&self.quota_usages, &self.scoped_quota_usages]
             .iter()
             .any(|items| items.as_ref().is_some_and(|items| !items.is_empty()))
+            || self
+                .quota_account
+                .as_ref()
+                .is_some_and(|account| account.allowed == Some(true))
             || self
                 .quota_account
                 .as_ref()

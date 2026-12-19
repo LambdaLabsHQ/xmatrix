@@ -5,7 +5,7 @@
 ///   QR1. Terminal states (`cancelled`, `dispatched`) are strictly absorbing:
 ///        a stale device posting `wait` after `cancel` ALWAYS gets 409 conflict,
 ///        never reopens, and never schedules work.
-///   QR2. Opt-in wait gate: `offered` never schedules until explicit `wait`,
+///   QR2. Opt-in wait gate: `offered` never schedules until explicit `wait` or `check`,
 ///        and repeated `wait` is idempotent (202, stays `waiting`).
 ///   QR3. Expired hold is never provider confirmation: readiness is true IFF
 ///        a provider observation strictly newer than the refusal fence has headroom.
@@ -25,6 +25,7 @@
 /// Choice action codes:
 ///   0 = wait
 ///   1 = cancel
+///   2 = check now and wait (never disturb an active dispatch)
 ///
 /// HTTP status codes returned:
 ///   202 = accepted
@@ -42,9 +43,9 @@ pub fn quota_retry_decide_choice(
   state : Int,
   action : Int,
 ) -> QuotaRetryChoiceDecision where {
-  proof_require: state >= 0 && state <= 4 && (action == 0 || action == 1),
+  proof_require: state >= 0 && state <= 4 && action >= 0 && action <= 2,
   // QR1: Terminal states (cancelled=4, dispatched=3) are strictly absorbing and reject wait with 409.
-  proof_ensure: res => if state == 3 || state == 4 {
+  proof_ensure: res => if state == 3 || state == 4 || (state == 2 && action == 2) {
     res.next_state == state &&
     !res.schedule_check &&
     !res.reconcile_dispatch &&
@@ -55,7 +56,7 @@ pub fn quota_retry_decide_choice(
   // QR2: Explicit wait from offered/waiting enters waiting and schedules; cancel always reaches cancelled without scheduling.
   proof_ensure: res => if state <= 2 && action == 1 {
     res.next_state == 4 && !res.schedule_check && !res.reconcile_dispatch
-  } else if (state == 0 || state == 1) && action == 0 {
+  } else if (state == 0 || state == 1) && action != 1 {
     res.next_state == 1 && res.schedule_check && !res.reconcile_dispatch
   } else if state == 2 && action == 0 {
     res.next_state == 2 && !res.schedule_check && res.reconcile_dispatch
@@ -63,9 +64,9 @@ pub fn quota_retry_decide_choice(
     true
   },
 } {
-  if state == 3 {
+  if state == 3 || (state == 2 && action == 2) {
     {
-      next_state: 3,
+      next_state: state,
       http_status: 409,
       schedule_check: false,
       reconcile_dispatch: false,

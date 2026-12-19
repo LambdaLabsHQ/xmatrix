@@ -597,7 +597,7 @@ function cleanUsage(value: unknown): LlmUsage | undefined {
       ? (cleanQuotaUsages(value.scopedQuotaUsages) ?? []).filter((window) => window.scope) : undefined;
     const quotaAccount = parseLlmQuotaAccount(value.quotaAccount);
     // A prepaid account has no window: its balance alone is the reading.
-    if (quotaUsages || scopedQuotaUsages?.length || quotaAccountBalance(quotaAccount)) {
+    if (quotaUsages || scopedQuotaUsages?.length || quotaAccountBalance(quotaAccount) || quotaAccount?.allowed === true) {
       usage.quotaSource = "provider_api";
       if (quotaUsages) usage.quotaUsages = quotaUsages;
       if (scopedQuotaUsages) usage.scopedQuotaUsages = scopedQuotaUsages;

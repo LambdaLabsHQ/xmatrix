@@ -1290,6 +1290,9 @@ test "quota_retry_machine_startup_failure_and_norn_request_policy" {
   assert_eq(opted.next_state, 1)
   assert_eq(opted.http_status, 202)
   assert_eq(opted.schedule_check, true)
+  let check = @core.quota_retry_decide_choice(1, 2)
+  assert_eq(check.schedule_check, true)
+  assert_eq(@core.quota_retry_decide_choice(2, 2).http_status, 409)
   // QR3: expired hold alone never becomes ready.
   let expired_hold = @core.quota_retry_evaluate_readiness(false, false, true, true, true)
   assert_eq(expired_hold.ready, false)
