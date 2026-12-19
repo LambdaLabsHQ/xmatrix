@@ -197,6 +197,8 @@ async fn cmd_external_inner(
     // Every backend's run loop takes a switch continuation as its own frame
     // (RunLoopEvents::continuation), so the Hub need not post it to the Channel.
     runtime_capabilities.push(crate::SWITCH_CONTINUATION_FRAME.to_string());
+    // Every backend consumes durable Agent Inbox wakes as typed frames instead of messages.
+    runtime_capabilities.push(protocol::AGENT_INBOX_FRAME_CAPABILITY.to_string());
     // What a turn is doing is reported live to whoever watches its Channel
     // (runtime_live_output), as far as the backend reports it to this runtime.
     runtime_capabilities.push(protocol::AGENT_RUNTIME_LIVE_OUTPUT.to_string());
@@ -1729,12 +1731,15 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                     .await?;
                     continue;
                 }
-                if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&event)
-                    && let Ok(interrupter) = run.app.interrupter()
-                    && interrupter.answer_question(&reply).await
-                {
-                    crate::runtime_harness_questions::ack_questionnaire_reply(&relay, &reply);
-                    continue;
+                if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&event) {
+                    let answered = match run.app.interrupter() {
+                        Ok(interrupter) => interrupter.answer_question(&reply).await,
+                        Err(_) => false,
+                    };
+                    if answered || reply.inbox_id.is_some() {
+                        crate::runtime_harness_questions::ack_questionnaire_reply(&relay, &reply);
+                        continue;
+                    }
                 }
                 let reconnected = matches!(
                     &event,

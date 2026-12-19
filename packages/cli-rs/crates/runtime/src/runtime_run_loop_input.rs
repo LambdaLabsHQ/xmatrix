@@ -1151,13 +1151,14 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
         }
         return true;
     }
-    if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(event)
-        && interrupter.answer_question(&reply).await
-    {
-        if let Some(relay) = relay {
-            crate::runtime_harness_questions::ack_questionnaire_reply(relay, &reply);
+    if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(event) {
+        let answered = interrupter.answer_question(&reply).await;
+        if answered || reply.inbox_id.is_some() {
+            if let Some(relay) = relay {
+                crate::runtime_harness_questions::ack_questionnaire_reply(relay, &reply);
+            }
+            return true;
         }
-        return true;
     }
     if interrupter.supports_live_sync_nudge()
         && !interrupter.has_parked_questions()
