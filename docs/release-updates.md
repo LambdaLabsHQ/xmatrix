@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover a desktop sign-in while the background service starts
+
+Desktop setup waits up to ten seconds for the local account check when startup holds the lock. For an already rejoined computer it can wake a disabled supervisor on the same Hub after verifying the saved account and local Machine in the owner's directory. New supervisors recheck the optional `onlyIfDisabled` condition when consuming the restart. Older supervisors use the existing generation-pinned status check. Background refresh never wakes a service. Welcome retries a refused automatic handoff once, shows unconfirmed sign-in in place and continues watching for the computer.
+
+Ship CLI and Web. Verify with the [reset recovery matrix](architecture/first-space.md#verifying-recovery-after-reset). No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Recover when desktop setup stalls
 
 Welcome offers a connection check when a computer is still offline ten seconds into an account switch. A completed reset reports an unconfirmed rejoin separately and prevents a second destructive submit.
