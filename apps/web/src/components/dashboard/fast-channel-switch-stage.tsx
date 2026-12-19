@@ -173,7 +173,9 @@ export function FastConversationSwitchBoundary({
       highlightMessageId={undefined}
       timeline={activePreview.timeline}
       hasOlderMessages={activePreview.hasOlderMessages}
-      olderLoading={false}
+      // Until the shell commits, pagination callbacks still target the
+      // departing Flow. Resume the opening fill once they belong to this one.
+      olderLoading={activePreview.hasOlderMessages}
       olderLoadFailed={false}
       error={null}
       threadRootMessage={undefined}

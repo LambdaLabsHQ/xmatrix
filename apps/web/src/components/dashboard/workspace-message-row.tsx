@@ -121,6 +121,7 @@ import {
   captureReadCaretAnchor,
   clearPointerDownEditIntent,
   resolveClickEditCaretTarget,
+  resolveDomSelectionRangeInMarkdown,
   hasNonEmptyDocumentSelection,
   isAppleContextMenuCtrlClick,
   isCrossDocumentPointerIntent,
@@ -775,7 +776,6 @@ type FullMessageRowProps = {
   onNavigateAdjacentBlock?: (message: TimelineItem, direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
   hasBlockStream?: boolean;
-  cursorAssignment?: BlockCursorAssignment;
 } & MessageRowProps;
 
 function canRenderFastRestingProseRow(
@@ -1149,16 +1149,11 @@ function FastRestingProseMessageRow({
                         return;
                       }
                       const range = sel.getRangeAt(0);
-                      const probe = root.ownerDocument.createRange();
-                      probe.selectNodeContents(root);
-                      probe.setEnd(range.startContainer, range.startOffset);
-                      const start = probe.toString().length;
-                      probe.setEnd(range.endContainer, range.endOffset);
-                      const end = probe.toString().length;
-                      if (end > start) {
-                        promoteEdit({ kind: "range", start, end });
-                        return;
+                      const offsets = resolveDomSelectionRangeInMarkdown(root, displayBody, range);
+                      if (offsets && offsets.end > offsets.start) {
+                        promoteEdit({ kind: "range", ...offsets });
                       }
+                      return;
                     }
                     if (wasPressed) promoteEdit({ kind: "coords", left: event.clientX, top: event.clientY });
                   }}
@@ -1340,7 +1335,9 @@ function renderResolvedMessageRow(
   );
 }
 
-function SubscribedBlockStreamMessageRow({
+// Keep the same child mounted when a block joins or leaves the stream.
+// Remounting loses the editor's selection, cursor baseline and open menu.
+function MessageRowContent({
   props,
   promotedState,
   setPromotedState,
@@ -1349,18 +1346,15 @@ function SubscribedBlockStreamMessageRow({
   readonly promotedState: RowPromotedState | null;
   readonly setPromotedState: (next: RowPromotedState | null) => void;
 }) {
-  const blockStreamEntry = useBlockStreamEntry(props.message.messageId);
-  const cursorAssignment = props.hasBlockStream !== undefined ? props.cursorAssignment : use(RowCursorContext);
+  const blockStreamEntry = useBlockStreamEntry(props.hasBlockStream === false ? undefined : props.message.messageId);
+  const cursorAssignment = use(RowCursorContext);
   return renderResolvedMessageRow(props, blockStreamEntry, cursorAssignment, promotedState, setPromotedState);
 }
 
 export const MessageRow = memo(function MessageRow(props: FullMessageRowProps) {
   "use no memo";
   const [promotedState, setPromotedState] = useState<RowPromotedState | null>(null);
-  if (props.hasBlockStream === false) {
-    return renderResolvedMessageRow(props, undefined, props.cursorAssignment, promotedState, setPromotedState);
-  }
-  return <SubscribedBlockStreamMessageRow props={props} promotedState={promotedState} setPromotedState={setPromotedState} />;
+  return <MessageRowContent props={props} promotedState={promotedState} setPromotedState={setPromotedState} />;
 });
 
 function FullMessageRow({
@@ -2384,7 +2378,7 @@ function FullMessageRow({
     // to a different chip renderer. Its portal survives explicit editing.
     && !displayBody.includes("channel:")
     && !displayBody.includes("page:")
-    && !(message.attachments?.length && (/^>.*!\[.*\]\(attachment:/mu.test(displayBody) || !displayBody.includes("attachment:")))
+    && !(message.attachments?.length && /^>.*!\[.*\]\(attachment:/mu.test(displayBody))
     && !carriesNornBlock(displayBody),
   );
   const editorChunkReady = useLiveBlockEditorReady();

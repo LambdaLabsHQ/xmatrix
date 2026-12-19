@@ -142,6 +142,15 @@ async function setupFoldOpenSequence(
   responses: ReadonlyArray<{ status?: number; json: unknown }>,
   delayMs = 80,
 ) {
+  // Independent histories reuse the same channel ID and revision. Start
+  // each cold opening without the previous scenario's persisted window.
+  if (page.url() !== "about:blank") {
+    const origin = new URL(page.url()).origin;
+    await page.goto("about:blank");
+    const storage = await page.context().newCDPSession(page);
+    await storage.send("Storage.clearDataForOrigin", { origin, storageTypes: "indexeddb,local_storage" });
+    await storage.detach();
+  }
   await routeHumanSocket(page);
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
