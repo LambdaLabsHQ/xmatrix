@@ -65,6 +65,10 @@ export function scanLiveDocumentBoundaries(repoRoot) {
         violations.push(`${rel}: forbidden ${label}; mutate the target Document Block in place instead`);
       }
     }
+    if (rel === "packages/hub/src/questionnaire-answer-inbox.ts" &&
+        /\b(?:dispatchProductMessageAppend|appendChannelMessage|postgresMessageAppend|appendMessage)\b/u.test(code)) {
+      violations.push(`${rel}: an answer cannot append a document block, including for legacy sockets`);
+    }
     if (rel !== "packages/hub/src/agent-inbox.ts" && /\bnew\s+PostgresAgentInboxRepository\b/u.test(code)) {
       violations.push(`${rel}: only \`packages/hub/src/agent-inbox.ts\` may instantiate \`PostgresAgentInboxRepository\``);
     }
@@ -83,8 +87,8 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       reason: "Questionnaire-answer runtime envelopes must classify as `agent_inbox_wake`, never as readable Document Blocks",
     },
     {
-      file: "packages/hub/src/questionnaire-answer-inbox.ts",
-      mustContain: "enqueueAgentInboxWake",
+      file: "packages/db/src/message-control.ts",
+      mustContain: "enqueueQuestionnaireAnswer(transaction,",
       reason: "Questionnaire answers must settle the card block in place and write an Agent Inbox wake, never append a Channel message row",
     },
     {

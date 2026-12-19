@@ -32,24 +32,27 @@ the card block** via `questionnaireState` (`answered` when a person answers it,
 or `cancelled` when the asking Run withdraws it before receiving an answer) and
 is broadcast live over `channel_message_interactions_updated` alongside the
 card's Norn `commandResult` settlement (`The program no longer asks this.`).
-Withdrawing or answering a card never appends a Channel message row. Answering
-the card is an in-place edit of that card block (`questionnaireState`). The
-runtime signal for a parked harness is one durable **Agent Inbox wake**
-(`data.agent_inbox`, `wake_kind: "questionnaire-answer"`) carrying
-`xmatrix.questionnaire_answer.v1` (`questionnaireMessageId`, `requestKey`,
-`answers` as option labels or typed text per question id), delivered as a
-typed `agent_inbox_wake` frame to the targeted Instance and acknowledged with
-`agent_inbox_ack`; pending wakes replay on reconnect. The Web submits its
-answer with the same protocol-owned metadata kind, and the Hub routes it to the
-card-edit + inbox-wake primitive instead of appending a message. Only a legacy
-runtime that predates `agent_inbox_frame` still receives the retired quiet
-message envelope as a compatibility fallback.
+The Web sends only `{ answers }` to
+`POST /api/channels/:channelId/blocks/:blockId/answer` for a direct card.
+Norn cards use the request endpoint so only the current holder can answer.
+Older Web clients can still submit an answer envelope to the send endpoint.
+The Hub routes that input to the same card edit before processing prose or
+mentions. The append boundary rejects answer envelopes.
 
-During the turn the Run takes that reply out of delivery: it answers the
-parked request, acknowledges the message, and does not interrupt the turn. A
-message the person types instead interrupts as usual, and the Run first
-cancels the parked requests so the harness never waits on a card. A card
-answered after its turn ended reaches the Agent as an ordinary reply.
+The Hub locks the card and derives the request key and target Instance from
+its stored payload. The first answer commits the card edit and one
+`data.agent_inbox` wake (`questionnaire-answer`) together. A conflicting
+wake rolls back the edit. Concurrent or withdrawn direct answers return 409.
+Neither answering nor withdrawing adds a row to `data.messages`. The Norn
+ledger commits separately. It retains the original selections so a coordinator
+can retry the edit after a crash without splitting labels on punctuation.
+
+The Run receives `agent_inbox_wake`, answers its parked request and sends
+`agent_inbox_ack`. Pending answers replay to the same Instance on reconnect.
+For an older Run the socket adapter delivers the same payload in a
+sequence-less `channel_message_received` frame and maps its acknowledgement
+to the inbox. This allocates no document sequence and moves no read cursor.
+A person can still interrupt the turn by typing a new instruction.
 
 Code: `packages/cli-rs/crates/runtime/src/runtime_harness_questions.rs`
 (mapping and parking) and `apps/web/src/components/dashboard/questionnaire-card.tsx`.

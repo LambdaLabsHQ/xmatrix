@@ -88,6 +88,31 @@ function validateChannelScope(input: {
   };
 }
 
+/** Reuse the caller's transaction when a block mutation owns the wake. */
+export async function enqueueAgentInboxWakeInTransaction(
+  tx: DatabaseTransaction,
+  input: EnqueueAgentInboxInput,
+): Promise<{ inserted: boolean }> {
+  const { spaceId, channelId } = validateChannelScope(input);
+  const inboxId = boundedField(input.inboxId, "inboxId");
+  const wakeKind = boundedField(input.wakeKind, "wakeKind", 160);
+  const targetInstanceId = input.targetInstanceId ? boundedField(input.targetInstanceId, "targetInstanceId") : null;
+  const sourceBlockId = input.sourceBlockId ? boundedField(input.sourceBlockId, "sourceBlockId") : null;
+  const createdAt = input.createdAt ?? new Date().toISOString();
+  const payloadJson = JSON.stringify(input.payload ?? {});
+  const rows = await tx.query<{ inbox_id: string }>({
+    name: "agent_inbox_enqueue_v1",
+    text: `INSERT INTO data.agent_inbox
+      (space_id, channel_id, inbox_id, target_instance_id, wake_kind, source_block_id, body, payload_json, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::timestamptz)
+      ON CONFLICT (space_id, channel_id, inbox_id) DO NOTHING
+      RETURNING inbox_id`,
+    values: [spaceId, channelId, inboxId, targetInstanceId, wakeKind, sourceBlockId, input.body, payloadJson, createdAt],
+    maxRows: 1,
+  });
+  return { inserted: rows.length > 0 };
+}
+
 export class PostgresAgentInboxRepository {
   readonly #database: AuthorityDatabase;
 
@@ -114,26 +139,8 @@ export class PostgresAgentInboxRepository {
   }
 
   async enqueue(input: EnqueueAgentInboxInput): Promise<{ inserted: boolean }> {
-    const { requestId, spaceId, channelId } = validateChannelScope(input);
-    const inboxId = boundedField(input.inboxId, "inboxId");
-    const wakeKind = boundedField(input.wakeKind, "wakeKind", 160);
-    const targetInstanceId = input.targetInstanceId ? boundedField(input.targetInstanceId, "targetInstanceId") : null;
-    const sourceBlockId = input.sourceBlockId ? boundedField(input.sourceBlockId, "sourceBlockId") : null;
-    const createdAt = input.createdAt ?? new Date().toISOString();
-    const payloadJson = JSON.stringify(input.payload ?? {});
-    return this.#run(requestId, "agent_inbox.enqueue", input.placement, undefined, async (tx) => {
-      const rows = await tx.query<{ inbox_id: string }>({
-        name: "agent_inbox_enqueue_v1",
-        text: `INSERT INTO data.agent_inbox
-          (space_id, channel_id, inbox_id, target_instance_id, wake_kind, source_block_id, body, payload_json, created_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::timestamptz)
-          ON CONFLICT (space_id, channel_id, inbox_id) DO NOTHING
-          RETURNING inbox_id`,
-        values: [spaceId, channelId, inboxId, targetInstanceId, wakeKind, sourceBlockId, input.body, payloadJson, createdAt],
-        maxRows: 1,
-      });
-      return { inserted: rows.length > 0 };
-    });
+    return this.#run(boundedField(input.requestId, "requestId", 200), "agent_inbox.enqueue", input.placement, undefined,
+      (tx) => enqueueAgentInboxWakeInTransaction(tx, input));
   }
 
   async listPendingForInstance(input: {
@@ -141,6 +148,7 @@ export class PostgresAgentInboxRepository {
     readonly spaceId: string;
     readonly channelId: string;
     readonly instanceId: string;
+    readonly wakeKind: string;
     readonly limit?: number;
     readonly placement?: DatabasePlacementContext;
   }): Promise<AgentInboxEntry[]> {
@@ -149,16 +157,16 @@ export class PostgresAgentInboxRepository {
     const limit = Math.max(1, Math.min(MAX_PENDING_LIMIT, Math.trunc(input.limit ?? DEFAULT_PENDING_LIMIT)));
     return this.#run(requestId, "agent_inbox.list_pending", input.placement, "single_read", async (tx) => {
       const rows = await tx.query<StoredAgentInboxRow>({
-        name: "agent_inbox_list_pending_v1",
+        name: "agent_inbox_list_pending_v2",
         text: `SELECT space_id, channel_id, inbox_id, target_instance_id, wake_kind, source_block_id,
             body, payload_json, created_at, acknowledged_at
           FROM data.agent_inbox
           WHERE space_id = $1 AND channel_id = $2
-            AND (target_instance_id = $3 OR target_instance_id IS NULL)
+            AND target_instance_id = $3 AND wake_kind = $5
             AND acknowledged_at IS NULL
           ORDER BY created_at ASC, inbox_id ASC
           LIMIT $4`,
-        values: [spaceId, channelId, instanceId, limit],
+        values: [spaceId, channelId, instanceId, limit, boundedField(input.wakeKind, "wakeKind", 160)],
         maxRows: limit,
       });
       return rows.map(decodeAgentInboxRow);
@@ -170,6 +178,8 @@ export class PostgresAgentInboxRepository {
     readonly spaceId: string;
     readonly channelId: string;
     readonly inboxId: string;
+    readonly instanceId: string;
+    readonly wakeKind: string;
     readonly acknowledgedAt?: string;
     readonly placement?: DatabasePlacementContext;
   }): Promise<boolean> {
@@ -178,12 +188,14 @@ export class PostgresAgentInboxRepository {
     const acknowledgedAt = input.acknowledgedAt ?? new Date().toISOString();
     return this.#run(requestId, "agent_inbox.acknowledge", input.placement, undefined, async (tx) => {
       const rows = await tx.query<{ inbox_id: string }>({
-        name: "agent_inbox_acknowledge_v1",
+        name: "agent_inbox_acknowledge_v2",
         text: `UPDATE data.agent_inbox
           SET acknowledged_at = GREATEST(created_at, $4::timestamptz)
           WHERE space_id = $1 AND channel_id = $2 AND inbox_id = $3 AND acknowledged_at IS NULL
+            AND target_instance_id = $5 AND wake_kind = $6
           RETURNING inbox_id`,
-        values: [spaceId, channelId, inboxId, acknowledgedAt],
+        values: [spaceId, channelId, inboxId, acknowledgedAt,
+          boundedField(input.instanceId, "instanceId"), boundedField(input.wakeKind, "wakeKind", 160)],
         maxRows: 1,
       });
       return rows.length > 0;

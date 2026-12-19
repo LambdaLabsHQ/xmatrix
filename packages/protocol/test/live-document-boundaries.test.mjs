@@ -22,7 +22,8 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
       fs.writeFileSync(full, content);
     };
     write("packages/protocol/src/channel-activity.ts", "isQuestionnaireAnswerMetadata(metadata);");
-    write("packages/hub/src/questionnaire-answer-inbox.ts", "enqueueAgentInboxWake(x); deliverAgentInboxWake(x);");
+    write("packages/db/src/message-control.ts", "enqueueQuestionnaireAnswer(transaction, input);");
+    write("packages/hub/src/questionnaire-answer-inbox.ts", "deliverAgentInboxWake(x);");
     write("packages/hub/src/agent-inbox.ts", "export const ok = new PostgresAgentInboxRepository(db);");
     write("packages/hub/src/channel-messages.ts", "mirrorAgentInboxWake(); isNonDocumentRuntimeRecord(x);");
     write("packages/hub/src/runtime-transport/human-port.ts", "isNonDocumentRuntimeRecord(x);");
@@ -36,7 +37,9 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("packages/hub/src/leak.ts", "async function appendHubNotice() { return 'xmatrix.questionnaire.withdrawn'; } const k = 'xmatrix.questionnaire_answer.v1';");
     write("apps/web/src/components/dashboard/bad.ts", "function isSettledSystemTransitionLog(m) { return isNornAskProgramMessage(m.id); } const k = 'xmatrix.questionnaire_answer.v1';");
 
+    write("packages/hub/src/questionnaire-answer-inbox.ts", "deliverAgentInboxWake(x); dispatchProductMessageAppend(x);");
     const violations = scanLiveDocumentBoundaries(tmp);
+    assert.ok(violations.some(v => v.includes("an answer cannot append")));
     assert.equal(violations.some((v) => v.includes("appendHubNotice")), true);
     assert.equal(violations.some((v) => v.includes("xmatrix.questionnaire.withdrawn")), true);
     assert.equal(violations.some((v) => v.includes("questionnaire-answer metadata literal")), true);

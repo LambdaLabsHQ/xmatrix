@@ -373,9 +373,10 @@ test.describe("desktop app", () => {
       machineId: string;
       platform?: string;
       initialDaemonStatus?: Record<string, unknown>;
+      switching?: boolean;
     },
   ) {
-    await page.addInitScript(({ presets, machineId, platform, initialDaemonStatus }) => {
+    await page.addInitScript(({ presets, machineId, platform, initialDaemonStatus, switching }) => {
       const now = new Date().toISOString();
       const listeners = new Set<(status: Record<string, unknown>) => void>();
       let currentStatus: Record<string, unknown> = initialDaemonStatus ?? { state: "running", pid: 1, updatedAt: now };
@@ -383,16 +384,28 @@ test.describe("desktop app", () => {
         currentStatus = next;
         for (const listener of listeners) listener(next);
       };
+      let sessionHandoff: Record<string, unknown> | undefined;
+      const calls: string[] = [];
+      if (switching) Object.assign(window, { desktopCalls: calls });
       (window as unknown as Record<string, unknown>).xmatrixDesktop = {
         client: "desktop", platform,
-        getContext: async () => ({ client: "desktop", platform, version: "5.1.26", machineId, hostId: "host-laptop",
+        ...(switching ? {
+          restartDaemon: async () => { calls.push("restart"); return currentStatus; },
+          saveCliSession: async (payload: { forceReplaceOwner?: boolean }) => {
+            calls.push(payload.forceReplaceOwner ? "force" : "probe");
+            const daemon = calls.length === 1 ? "owner-busy" : "restarting";
+            sessionHandoff = { userId: "e2e-user", daemon, activeRuns: 2, updatedAt: now };
+            return { ok: daemon !== "owner-busy", ...sessionHandoff };
+          },
+        } : {}),
+        getContext: async () => ({ client: "desktop", platform, version: switching ? "5.1.29-beta.60" : "5.1.26", sessionHandoff, machineId, hostId: "host-laptop",
           hostname: "Laptop", hostName: "Laptop", isPackaged: true, startUrl: "" }),
         setBadge: async () => undefined, setTitle: async () => undefined, notify: async () => true,
-        openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true }),
+        openExternal: async () => undefined, checkCliInstalled: async () => ({ installed: true, version: "xmatrix 5.1.29-beta.60" }),
         openCliInstall: async () => undefined, checkForUpdates: async () => undefined,
         getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
         getDaemonStatus: async () => currentStatus,
-        startDaemon: async () => currentStatus,
+        startDaemon: async () => { calls.push("start"); return currentStatus; },
         onDaemonStatus: (listener: (status: Record<string, unknown>) => void) => {
           listeners.add(listener);
           return () => listeners.delete(listener);
@@ -405,6 +418,7 @@ test.describe("desktop app", () => {
       machineId: options.machineId,
       platform: options.platform ?? "darwin",
       initialDaemonStatus: options.initialDaemonStatus,
+      switching: options.switching,
     });
   }
 
@@ -439,6 +453,28 @@ test.describe("desktop app", () => {
     await releaseFixture(page, "refresh-welcome");
     await expect(page.getByText("Updated welcome", { exact: true }).first()).toBeVisible();
     await expect(enable).toBeFocused();
+  });
+
+  test("relaunch checks the other account once and Check again retries without forcing a switch", async ({ page }) => {
+    await installDesktopBridgeStub(page, { presets: [], machineId: "machine:laptop", switching: true });
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
+    await fixtureJson(page, "cli-exchange", "**/api/xmatrix/**/exchange-session", {
+      token: "fixture", refreshToken: "fixture", user: { id: "e2e-user" },
+      hubUrl: "https://hub.example.test", relayUrl: "wss://relay.example.test",
+    });
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+    const steps = page.getByTestId("desktop-setup-steps");
+    const calls = () => page.evaluate(() => (window as unknown as { desktopCalls: string[] }).desktopCalls);
+    await expect(steps).toContainText("Another account is running 2 active tasks");
+    page.once("dialog", dialog => dialog.dismiss());
+    await steps.getByRole("button", { name: "Switch and restart" }).click();
+    expect(await calls()).toEqual(["probe"]);
+    await steps.getByRole("button", { name: "Check again" }).click();
+    await expect(steps).toContainText("Switching this computer to your account");
+    expect(await calls()).toEqual(["probe", "probe"]);
+    await fixtureJson(page, "daemons-online", "**/api/xmatrix/machine-daemons", { daemons: [laptop()] });
+    await expect(steps.locator('[data-step="connect"]')).toHaveAttribute("data-state", "done");
   });
 
   test("shows detailed live setup steps inside the desktop app as the daemon starts, connects, and scans", async ({ page }) => {

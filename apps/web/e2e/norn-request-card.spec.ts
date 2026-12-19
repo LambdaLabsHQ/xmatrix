@@ -216,13 +216,16 @@ test("an Agent's answer to a request shows the request answered at once, without
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
   const block = page.getByTestId("request-reference-block");
   await expect(block).toHaveAttribute("data-request-state", "open", { timeout: 20_000 });
-  // The Hub ends the request, then posts the Agent's answer in the conversation.
+  // The Hub publishes the resolution of the existing request block.
   await fixtureJson(page, "request", "**/api/xmatrix/spaces/*/norn-requests/rabcdefgh23", { request: { ref: "rabcdefgh23",
     channelId: CHANNEL.id, holder: "@claude", text: "Fix the checkout crash", state: "answered", reply: "Fixed" } });
-  socket.send({ type: "channel_message_received", message: { messageId: "norn-answer:rabcdefgh23:1", channelId: CHANNEL.id,
-    sequence: 2, sentAt: E2E_NOW, body: "Fixed", reactions: [], annotations: [], attachments: [],
-    from: { kind: "agent", identityId: "agent:channel-general:1", agentId: "channel-general:1", userId: "e2e-user", email: "",
-      label: "claude", agentName: "claude", instanceId: "channel-general:1", channelInstanceId: "1", instanceLabel: "claude:1" } } });
+  socket.send({ type: "observable_event", event: {
+    id: "evt-request", type: "channel_message_interactions_updated", channelId: CHANNEL.id, ts: E2E_NOW,
+    metadata: { messageId: "norn:rabcdefgh23:0", annotationId: "xmatrix.command-result:norn:rabcdefgh23:0:norn-request",
+      payload: { note: { at: E2E_NOW, text: "Fixed", nornResolution: {
+        status: "answered", actorKind: "agent", actorLabel: "@claude", actorId: "channel-general:1", text: "Fixed",
+      } } } },
+  } });
   // Well inside the 30 s the request would otherwise wait to be read again.
   await expect(block).toHaveAttribute("data-request-state", "answered", { timeout: 5_000 });
 });

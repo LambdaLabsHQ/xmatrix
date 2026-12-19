@@ -1,4 +1,5 @@
 import {
+  compareClientVersions,
   parseHarnessInventory,
   type DesktopDaemonPhase,
   type DesktopDaemonStatus,
@@ -55,8 +56,19 @@ export interface DesktopSetupProgress {
   shouldPollDaemons: boolean;
   /** Whether the `"connect"` step is currently active (arms delayed-connect hint). */
   waitingForHubConnection: boolean;
+  /** Whether another account currently owns the local daemon with active tasks. */
+  ownerBusy: boolean;
   /** Active task count on the other account when `owner-busy` blocks sign-in handoff. */
   ownerBusyActiveRuns: number;
+  /** True when the local daemon is running without a matching Hub machine or handoff yet (e.g. app relaunch). */
+  shouldProbeSessionHandoff: boolean;
+}
+
+// Older clients accept saveCliSession but can replace a busy owner's sign-in.
+// Only run an unsolicited handoff on builds containing the owner preflight.
+export function supportsOwnerPreflight(version?: string): boolean {
+  const semver = version?.trim().replace(/^xmatrix\s+/iu, "");
+  return Boolean(semver && (compareClientVersions(semver, "5.1.29-beta.53") ?? -1) >= 0);
 }
 
 const FAST_POLL_MS = 2_000;
@@ -334,6 +346,15 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
   const hasTerminalProblem = steps.some((step) => step.state === "error" || step.state === "blocked");
   const shouldPollDaemons = !inventoryReady && !hasTerminalProblem;
   const waitingForHubConnection = connectStep.state === "active" && input.daemonsLoaded;
+  const shouldProbeSessionHandoff = Boolean(
+    waitingForHubConnection &&
+    supportsOwnerPreflight(input.desktopContext?.version) &&
+    !handoff &&
+    !input.sessionSync.active &&
+    !input.sessionSync.error &&
+    input.canReconnect &&
+    input.daemonStatus?.state === "running",
+  );
 
   return {
     steps,
@@ -342,6 +363,8 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
     machineName,
     shouldPollDaemons,
     waitingForHubConnection,
+    ownerBusy,
     ownerBusyActiveRuns,
+    shouldProbeSessionHandoff,
   };
 }

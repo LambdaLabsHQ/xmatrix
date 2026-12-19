@@ -289,9 +289,7 @@ test("classifyChannelRecordSurface and isDocumentBlockRecord partition Document 
   assert.equal(classifyChannelRecordSurface(questionnaireAnswer), "agent_inbox_wake");
   assert.equal(isDocumentBlockRecord(questionnaireAnswer), false);
   assert.equal(classifyFoldableHistoryRow(questionnaireAnswer), "zero");
-  assert.deepEqual(extractAgentInboxWakeSpec({
-    metadata: questionnaireAnswer.metadata,
-  }), { wakeKind: "questionnaire-answer", targetInstanceId: "ins-7", sourceBlockId: "card-1" });
+  assert.equal(extractAgentInboxWakeSpec({ metadata: questionnaireAnswer.metadata }), undefined);
 
   const retiredWithdrawn = {
     messageId: "questionnaire-withdrawn:q-1",
