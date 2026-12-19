@@ -392,6 +392,9 @@ fn quota_label(registration: &Value) -> String {
             _ => format!("{balance:.2} {currency}"),
         };
     }
+    if registration["live"]["quota"]["account"]["windowless"] == true {
+        return "Ready".to_string();
+    }
     registration["live"]["quota"]["remainingPercent"]
         .as_f64()
         .map(|percent| format!("{}%", percent.round()))

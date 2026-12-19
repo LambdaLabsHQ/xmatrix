@@ -63,12 +63,17 @@ integration("registration quota probe targets are the Space's authorized, singly
           quotaObservedAt: new Date(Date.now() - 1000).toISOString(),
           quotaUsages: [{ percent: target.targetId === "registration:claude" ? 100 : 40, resetAt, label: "5h" }] })) } }));
     assert.equal(recorded, 2);
-    const facts = await sql(`SELECT quota_pool_id,remaining,windows_json FROM control.registration_quota_observations
+    const facts = await sql(`SELECT quota_pool_id,remaining,windows_json,observed_at FROM control.registration_quota_observations
       WHERE owner_user_id='owner' ORDER BY quota_pool_id`);
     assert.deepEqual(facts.rows.map(row => [row.quota_pool_id, Number(row.remaining)]),
       [["registration:m1:grok", 60], ["shared-claude", 0]]);
     assert.deepEqual(facts.rows[0].windows_json, [{ label: "5h", usedPercent: 40, resetAt }],
       "the windows behind the reading are kept for the Agents page");
+
+    const refreshed = await read("space");
+    assert.equal(Date.parse(refreshed.find(target => target.harness === "claude").heldSince),
+      new Date(facts.rows[1].observed_at).getTime(), "only an exhausted pool needs to bypass the daemon cache");
+    assert.equal(refreshed.find(target => target.harness === "grok").heldSince, undefined);
 
     // Instance readings feed the same pool. Magnitude never chooses the winner.
     const key = { ownerUserId: "owner", machineId: "m1", harness: "claude" };

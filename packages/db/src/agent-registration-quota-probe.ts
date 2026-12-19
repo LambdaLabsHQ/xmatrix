@@ -219,8 +219,7 @@ export interface RegistrationQuotaProbeTarget {
   configurationDigest: string;
   /** `registration:<harness>` as the daemon resolves it. */
   targetId: string;
-  /** Its pool is under a usage-limit hold no window explains, recorded at
-   * this time: only a fresh complete reading newer than it can narrow it. */
+  /** An unresolved hold or exhausted account needs a newer uncached reading. */
   heldSince?: string;
 }
 
@@ -280,9 +279,11 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
   if (!registrations.length) return [];
   const rows = await directory.transaction({ requestId: input.requestId,
     operation: "registration.quota-probe.daemons", statement: "single_read" }, tx => tx.query<QueryResultRow>({
-    name: "registration_quota_probe_daemons_v9", text: `SELECT requested.owner,requested.machine,requested.harness,
+    name: "registration_quota_probe_daemons_v10", text: `SELECT requested.owner,requested.machine,requested.harness,
         e.version AS environment_version,${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id,
-        d.hostname,d.connection_epoch,CASE WHEN ${UNREAD_HOLD_SQL} THEN to_json(q.observed_at)#>>'{}' END AS held_since,
+        d.hostname,d.connection_epoch,CASE WHEN ${UNREAD_HOLD_SQL}
+          OR (q.remaining=0 AND q.expires_at>statement_timestamp())
+          THEN to_json(q.observed_at)#>>'{}' END AS held_since,
         $2::integer IS NOT NULL AND EXISTS (SELECT 1 FROM data.machine_daemon_commands probe
           WHERE probe.owner_user_id=requested.owner AND probe.machine_id=requested.machine
             AND probe.command_type='quota_probe'
