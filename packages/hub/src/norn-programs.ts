@@ -5,6 +5,7 @@ import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NO
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { markCardAnswered } from "./channel-messages";
 import { recordCommandResult, settleQuestionnaireInPlace } from "./command-result";
+import { QUESTIONNAIRE_ANSWER_KIND } from "./questionnaire-answer";
 import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
@@ -30,7 +31,6 @@ import type { Delegation, Ledger, LedgerRequest, Reply } from "./vendor/norn/run
 const NORN_ASK_PREFIX = NORN_ASK_MESSAGE_PREFIX;
 /** A Norn program backing a harness questionnaire (`AskUserQuestion`, `request_user_input`, ACP `elicitation`). */
 const NORN_HARNESS_PREFIX = "norn-harness:";
-const QUESTIONNAIRE_ANSWER_KIND = "xmatrix.questionnaire_answer.v1";
 /** What xMatrix says for a program is a reply to the program's message, where a person or an Agent wrote that message. */
 const replyTo = (program: { programId: string; onPage: boolean }): { replyTo?: string } =>
   program.onPage || program.programId.startsWith(NORN_ASK_PREFIX) || program.programId.startsWith(NORN_HARNESS_PREFIX)
@@ -816,6 +816,7 @@ async function bridgeHarnessAnswerIfNeeded(env: Env, input: {
       appMetadata: {
         kind: QUESTIONNAIRE_ANSWER_KIND,
         questionnaireMessageId: bridge.cardMessageId,
+        ...(bridge.instanceId ? { xmatrixQuestionnaireInstanceId: bridge.instanceId } : {}),
         requestKey: bridge.requestKey,
         answers,
       },
@@ -854,6 +855,7 @@ export async function registerHarnessQuestionInNorn(env: Env, input: {
     ...(input.harness ? { harness: input.harness } : {}),
     ...(input.source ? { source: input.source } : {}),
     cardMessageId: input.cardMessageId,
+    instanceId: input.instanceId,
   };
   const built = nornHarnessQuestionSource({ who, questions: input.questions, harnessBridge });
   if ("refusal" in built) return undefined;

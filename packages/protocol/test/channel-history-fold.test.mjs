@@ -5,8 +5,10 @@ import {
   CHANNEL_ACTIVITY_PROVENANCE,
   GITHUB_PULL_REQUEST_FACT_METADATA_KEY,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  QUESTIONNAIRE_ANSWER_KIND,
   classifyChannelRecordSurface,
   classifyFoldableHistoryRow,
+  extractAgentInboxWakeSpec,
   isDocumentBlockRecord,
   isNonDocumentRuntimeRecord,
   selectFoldAwareHistoryWindow,
@@ -158,6 +160,17 @@ test("classifyFoldableHistoryRow distinguishes zero-row receipts, work traces, r
     from: agentSender(),
     metadata: { xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: "ship" },
   }), "zero");
+  assert.equal(classifyFoldableHistoryRow({
+    messageId: "norn-harness-answer:rq-1",
+    body: "allow",
+    from: { kind: "user", identityId: "user:u1" },
+    metadata: {
+      kind: QUESTIONNAIRE_ANSWER_KIND,
+      questionnaireMessageId: "card-1",
+      requestKey: "rq-1",
+      answers: { q1: ["allow"] },
+    },
+  }), "zero");
 });
 
 test("selectFoldAwareHistoryWindow matches Web Pass-2 trace attachment for alternating same-author prose and read-only connector calls", () => {
@@ -261,6 +274,24 @@ test("classifyChannelRecordSurface and isDocumentBlockRecord partition Document 
   assert.equal(classifyChannelRecordSurface(inboxWake), "agent_inbox_wake");
   assert.equal(isDocumentBlockRecord(inboxWake), false);
   assert.equal(classifyFoldableHistoryRow(inboxWake), "zero");
+
+  const questionnaireAnswer = {
+    messageId: "norn-harness-answer:rq-1",
+    body: "allow",
+    metadata: {
+      kind: QUESTIONNAIRE_ANSWER_KIND,
+      questionnaireMessageId: "card-1",
+      xmatrixQuestionnaireInstanceId: "ins-7",
+      requestKey: "rq-1",
+      answers: { q1: ["allow"] },
+    },
+  };
+  assert.equal(classifyChannelRecordSurface(questionnaireAnswer), "agent_inbox_wake");
+  assert.equal(isDocumentBlockRecord(questionnaireAnswer), false);
+  assert.equal(classifyFoldableHistoryRow(questionnaireAnswer), "zero");
+  assert.deepEqual(extractAgentInboxWakeSpec({
+    metadata: questionnaireAnswer.metadata,
+  }), { wakeKind: "questionnaire-answer", targetInstanceId: "ins-7", sourceBlockId: "card-1" });
 
   const retiredWithdrawn = {
     messageId: "questionnaire-withdrawn:q-1",

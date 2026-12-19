@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { PostgresAgentInboxRepository } from "@xmatrix/db";
-import { extractAgentInboxWakeSpec, isNonDocumentRuntimeRecord } from "@xmatrix/protocol";
+import { QUESTIONNAIRE_ANSWER_KIND, extractAgentInboxWakeSpec, isNonDocumentRuntimeRecord } from "@xmatrix/protocol";
 import { mirrorAgentInboxWake } from "../src/agent-inbox.ts";
 import { isVisibleDocumentChunk, projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
 import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
@@ -46,6 +46,12 @@ test("extractAgentInboxWakeSpec and mirrorAgentInboxWake persist every runtime w
       body: "connector done",
       residual: { replyToMessageId: "cmd-1", appMetadata: { xmatrixProvenance: "system_fact", xmatrixConnectorRequesterInstanceId: "ins-4", xmatrixConnectorReceiptWake: { version: 1, commandMessageId: "cmd-1", receiptId: "r-1" } } },
       expected: { wakeKind: "connector-receipt-wake", targetInstanceId: "ins-4", sourceBlockId: "cmd-1" },
+    },
+    {
+      messageId: "norn-harness-answer:rq-1",
+      body: "allow",
+      residual: { replyToMessageId: "card-1", appMetadata: { kind: QUESTIONNAIRE_ANSWER_KIND, questionnaireMessageId: "card-1", xmatrixQuestionnaireInstanceId: "ins-5", requestKey: "rq-1", answers: { q1: ["allow"] } } },
+      expected: { wakeKind: "questionnaire-answer", targetInstanceId: "ins-5", sourceBlockId: "card-1" },
     },
   ];
   for (const item of cases) {
@@ -131,6 +137,7 @@ test("blockless document projection and HumanRuntimeTransport live delivery reje
     { messageId: "norn-end:norn-ask:1", body: "The program finished: Answered(Yes)", metadata: {} },
     { messageId: "settings-ready:c1", body: "settings in", metadata: { xmatrixSystemNotice: true, xmatrixQuiet: true, xmatrixSettingsReady: { cardMessageId: "c1" } } },
     { messageId: "collab-goal:1", body: "@codex:1 /goal ship", metadata: { xmatrixCollaboratorGoalSync: true } },
+    { messageId: "norn-harness-answer:rq-1", body: "allow", metadata: { kind: QUESTIONNAIRE_ANSWER_KIND, questionnaireMessageId: "card-1", xmatrixQuestionnaireInstanceId: "ins-5", requestKey: "rq-1", answers: { q1: ["allow"] } } },
     { messageId: "questionnaire-withdrawn:q1", body: "withdrew this question", metadata: { xmatrixSystemNotice: true, xmatrixQuestionnaireState: { messageId: "q1", state: "cancelled" } } },
   ];
   for (const record of runtimeRecords) {
