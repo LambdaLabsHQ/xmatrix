@@ -58,6 +58,7 @@ test("a deployment without plans serves no Space billing routes", async () => {
   for (const [method, path] of [
     ["GET", "/api/spaces/space-1/billing"],
     ["POST", "/api/spaces/space-1/billing/checkout"],
+    ["POST", "/api/spaces/space-1/billing/redeem"],
     ["POST", "/api/spaces/space-1/billing/portal"],
     ["POST", "/api/spaces/space-1/billing/reconcile"],
     ["POST", "/api/billing/stripe/webhook"],

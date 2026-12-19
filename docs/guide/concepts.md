@@ -11,6 +11,8 @@ xMatrix is built on six ideas: a Space holds a team's people and agents, **Flow*
 
 A Space is a team: its people, its agents, its Flows, its Memory pages, its secrets and its connected apps. Access is decided per Space, on the server. You can belong to several Spaces; nothing crosses between them unless someone grants it.
 
+If you receive a Pro code, sign in on the web with the account it was issued to. Open a Free Space you own and go to **Settings → Billing → Redeem a Pro code**. Check the Space name before confirming. Your 30 days start when you redeem the code and end without a charge.
+
 ## Flow (Conversation)
 
 A Flow (under the hood, a channel) is a live-evaluated document where work is asked for, discussed, and updated in place by people and agents. It is public to the Space or private to its members. Blocks are Markdown edited directly in place with real-time CRDT sync, inline comments, attachments, interactive Norn request cards, History/Replay, and Share controls.

@@ -9,25 +9,30 @@ export const BILLING_GRANT_DAILY_LIMIT = 20;
 export interface BillingGrant {
   grantId: string;
   userId: string;
-  spaceId: string;
+  spaceId: string | null;
   reference: string;
   reason: string;
   actor: string;
-  seatQuantity: number;
-  periodEnd: string;
+  seatQuantity: number | null;
+  periodEnd: string | null;
+  sentAt: string | null;
+  status: "issued" | "claiming" | "applied";
   createdAt: string;
 }
 
 interface GrantRow extends QueryResultRow {
-  grant_id: string; user_id: string; space_id: string; reference: string; reason: string;
-  actor: string; seat_quantity: number | string; period_end: Date | string; created_at: Date | string;
+  grant_id: string; user_id: string; space_id: string | null; reference: string; reason: string;
+  actor: string; seat_quantity: number | string | null; period_end: Date | string | null;
+  code_sent_at: Date | string | null; created_at: Date | string;
 }
 
 const iso = (value: Date | string) => new Date(value).toISOString();
 const view = (row: GrantRow): BillingGrant => ({
   grantId: row.grant_id, userId: row.user_id, spaceId: row.space_id, reference: row.reference,
-  reason: row.reason, actor: row.actor, seatQuantity: Number(row.seat_quantity),
-  periodEnd: iso(row.period_end), createdAt: iso(row.created_at),
+  reason: row.reason, actor: row.actor, seatQuantity: row.seat_quantity === null ? null : Number(row.seat_quantity),
+  status: row.seat_quantity !== null ? "applied" : row.space_id ? "claiming" : "issued",
+  sentAt: row.code_sent_at && iso(row.code_sent_at),
+  periodEnd: row.period_end && iso(row.period_end), createdAt: iso(row.created_at),
 });
 
 function field(value: unknown, name: string, max: number): string {
@@ -37,13 +42,7 @@ function field(value: unknown, name: string, max: number): string {
   return value.trim();
 }
 
-/**
- * Complimentary Pro for feedback. The global ledger holds the rules no
- * caller can talk its way around: one grant per person, one per piece of
- * feedback, a daily cap, and a fixed length. The Space's own subscription
- * row is then written on its shard; a refusal there releases the ledger row,
- * so a Space that cannot take the grant does not use up its owner's one.
- */
+/** The global ledger owns code issuance and selects exactly one Space shard. */
 export class PostgresBillingGrantRepository {
   constructor(private readonly database: AuthorityDatabase, private readonly billing: PostgresBillingRepository) {
     if (database.cacheMode !== "disabled") throw new BillingControlError("cached_authority_forbidden", 500, "Billing grants require uncached authority");
@@ -57,61 +56,103 @@ export class PostgresBillingGrantRepository {
     });
   }
 
-  async grant(input: {
-    requestId: string; userId: unknown; spaceId: unknown; reference: unknown; reason: unknown; actor: string;
-    dailyLimit?: number;
-  }): Promise<{ grant: BillingGrant; replayed: boolean; billing: Record<string, unknown> }> {
+  async issue(input: {
+    requestId: string; userId: string; reference: unknown; reason: unknown; actor: string;
+    digest: string; resend: boolean;
+  }): Promise<{ grant: BillingGrant; send: boolean }> {
     const userId = field(input.userId, "userId", 300);
-    const spaceId = field(input.spaceId, "spaceId", 300);
     const reference = field(input.reference, "reference", 500);
     const reason = field(input.reason, "reason", 1000);
     const actor = field(input.actor, "actor", 300);
-    const dailyLimit = input.dailyLimit ?? BILLING_GRANT_DAILY_LIMIT;
-    const { grant, replayed } = await this.database.transaction(
-      { requestId: input.requestId, operation: "billing.grant.reserve" }, async (tx) => {
-        // Grants take turns, so the daily cap and the one-per-person rule hold under concurrency.
-        await tx.query({ name: "billing_grant_lock_v1",
-          text: "SELECT pg_advisory_xact_lock(hashtextextended('billing-grants',0))", values: [], maxRows: 1 });
-        const existing = await tx.query<GrantRow>({ name: "billing_grant_existing_v1",
-          text: "SELECT * FROM control.billing_grants WHERE user_id=$1 OR reference=$2 LIMIT 2",
-          values: [userId, reference], maxRows: 2 });
-        const same = existing.find(row => row.user_id === userId && row.reference === reference && row.space_id === spaceId);
-        if (same) return { grant: view(same), replayed: true };
-        if (existing.some(row => row.user_id === userId)) throw new BillingControlError(
-          "billing_grant_already_used", 409, "This person has already received complimentary Pro");
-        if (existing.length) throw new BillingControlError(
-          "billing_grant_reference_used", 409, "This feedback has already earned complimentary Pro for someone else");
-        const today = await tx.query<{ count: string | number }>({ name: "billing_grant_daily_count_v1",
-          text: "SELECT COUNT(*) AS count FROM control.billing_grants WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
-          values: [], maxRows: 1 });
-        if (Number(today[0]?.count ?? 0) >= dailyLimit) throw new BillingControlError(
-          "billing_grant_daily_limit", 429, `At most ${dailyLimit} grants can be given per UTC day`, true);
-        const rows = await tx.query<GrantRow>({ name: "billing_grant_insert_v1",
-          text: `INSERT INTO control.billing_grants
-            (grant_id,user_id,space_id,reference,reason,actor,seat_quantity,period_end)
-            VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,1,now() + make_interval(days => $6)) RETURNING *`,
-          values: [userId, spaceId, reference, reason, actor, BILLING_GRANT_DAYS], maxRows: 1 });
-        return { grant: view(rows[0]!), replayed: false };
-      });
-    let applied: { seatQuantity: number; billing: Record<string, unknown> };
+    return this.database.transaction({ requestId: input.requestId, operation: "billing.grant.issue" }, async (tx) => {
+      await tx.query({ name: "billing_grant_lock_v1",
+        text: "SELECT pg_advisory_xact_lock(hashtextextended('billing-grants',0))", values: [], maxRows: 1 });
+      const existing = await tx.query<GrantRow>({ name: "billing_grant_issue_existing_v1",
+        text: "SELECT * FROM control.billing_grants WHERE user_id=$1 OR reference=$2 LIMIT 2 FOR UPDATE",
+        values: [userId, reference], maxRows: 2 });
+      const same = existing.find(row => row.user_id === userId && row.reference === reference);
+      if (same) {
+        if (!input.resend) return { grant: view(same), send: false };
+        if (same.space_id !== null) throw new BillingControlError(
+          "billing_grant_already_used", 409, "This code has already been claimed");
+        const rows = await tx.query<GrantRow>({ name: "billing_grant_resend_v1",
+          text: `UPDATE control.billing_grants SET code_digest=$2, code_issued_at=clock_timestamp(), code_sent_at=NULL
+            WHERE grant_id=$1 AND code_issued_at <= clock_timestamp() - interval '1 minute' RETURNING *`,
+          values: [same.grant_id, input.digest], maxRows: 1 });
+        if (!rows[0]) throw new BillingControlError("billing_grant_recent", 429, "Wait a minute before sending another code");
+        return { grant: view(rows[0]), send: true };
+      }
+      if (existing.some(row => row.user_id === userId)) throw new BillingControlError(
+        "billing_grant_already_used", 409, "This person has already received a reward");
+      if (existing.length) throw new BillingControlError(
+        "billing_grant_reference_used", 409, "This feedback has already earned a reward");
+      if (input.resend) throw new BillingControlError("billing_grant_missing", 404, "No code to resend");
+      const today = await tx.query<{ count: string | number }>({ name: "billing_grant_daily_count_v1",
+        text: "SELECT COUNT(*) AS count FROM control.billing_grants WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+        values: [], maxRows: 1 });
+      if (Number(today[0]!.count) >= BILLING_GRANT_DAILY_LIMIT) throw new BillingControlError(
+        "billing_grant_daily_limit", 429, `At most ${BILLING_GRANT_DAILY_LIMIT} codes can be issued per UTC day`, true);
+      const rows = await tx.query<GrantRow>({ name: "billing_grant_issue_v1",
+        text: `INSERT INTO control.billing_grants
+          (grant_id,user_id,reference,reason,actor,code_digest,code_issued_at)
+          VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,clock_timestamp()) RETURNING *`,
+        values: [userId, reference, reason, actor, input.digest], maxRows: 1 });
+      return { grant: view(rows[0]!), send: true };
+    });
+  }
+
+  async markSent(requestId: string, grantId: string, digest: string): Promise<BillingGrant> {
+    return this.database.transaction({ requestId, operation: "billing.grant.sent" }, async (tx) => {
+      const rows = await tx.query<GrantRow>({ name: "billing_grant_sent_v1",
+        text: `UPDATE control.billing_grants SET code_sent_at=clock_timestamp()
+          WHERE grant_id=$1 AND code_digest=$2 RETURNING *`, values: [grantId, digest], maxRows: 1 });
+      if (!rows[0]) throw new BillingControlError("billing_grant_replaced", 409, "A newer code was issued");
+      return view(rows[0]);
+    });
+  }
+
+  async redeem(input: { requestId: string; userId: string; spaceId: string; digest: string }) {
+    const { requestId, userId, digest } = input;
+    const spaceId = field(input.spaceId, "spaceId", 300);
+    // Pin a single destination and period before crossing the shard boundary.
+    // An uncertain commit can only resume that same command, even after a restart.
+    const claim = await this.database.transaction({ requestId, operation: "billing.grant.claim" }, async (tx) => {
+      const [row] = await tx.query<GrantRow & { busy: boolean }>({ name: "billing_grant_code_v1",
+        text: `SELECT *,period_end > clock_timestamp() + make_interval(days => $3) - interval '30 seconds' AS busy
+          FROM control.billing_grants WHERE user_id=$1 AND code_digest=$2 FOR UPDATE`,
+        values: [userId, digest, BILLING_GRANT_DAYS], maxRows: 1 });
+      if (!row) throw new BillingControlError("billing_code_invalid", 400, "Check the code and sign in with the account that received it.");
+      if (row.space_id && row.space_id !== spaceId) throw new BillingControlError(
+        "billing_code_claimed", 409, "This code has already been claimed for another Space.");
+      if (row.seat_quantity !== null) return null;
+      if (row.busy) throw new BillingControlError(
+        "billing_code_busy", 409, "Redemption in progress. Check this Space again in 30 seconds.", true);
+      const [reserved] = await tx.query<GrantRow>({ name: "billing_grant_pin_v1",
+        text: `UPDATE control.billing_grants SET space_id=$2, claim_attempt=$3,
+          period_end=COALESCE(period_end,clock_timestamp() + make_interval(days => $4))
+          WHERE grant_id=$1 RETURNING *`,
+        values: [row.grant_id, spaceId, requestId, BILLING_GRANT_DAYS], maxRows: 1 });
+      return { grantId: row.grant_id, first: row.space_id === null, periodEnd: iso(reserved!.period_end!) };
+    });
+    if (!claim) return;
+    const { grantId, first, periodEnd } = claim;
+    let applied;
     try {
-      applied = await this.billing.applyGrant({ requestId: input.requestId, grantId: grant.grantId,
-        spaceId, userId, periodEnd: grant.periodEnd });
+      applied = await this.billing.applyGrant({ requestId, grantId, spaceId, userId, periodEnd });
     } catch (error) {
-      // A Space that refuses the grant gives the person their one grant back;
-      // a failure that may be retried keeps it, and the same call finishes it.
-      if (!replayed && error instanceof BillingControlError && !error.retryable) {
-        await this.database.transaction({ requestId: input.requestId, operation: "billing.grant.release" }, (tx) =>
-          tx.query({ name: "billing_grant_release_v1", text: "DELETE FROM control.billing_grants WHERE grant_id=$1",
-            values: [grant.grantId], maxRows: 0 }));
+      // Only a definitive refusal of the sole attempt can unpin a code.
+      if (first && error instanceof BillingControlError && !error.retryable && error.status < 500) {
+        await this.database.transaction({ requestId, operation: "billing.grant.unpin" }, (tx) =>
+          tx.query({ name: "billing_grant_unpin_v1",
+            text: `UPDATE control.billing_grants SET space_id=NULL,period_end=NULL,claim_attempt=NULL
+              WHERE grant_id=$1 AND claim_attempt=$2`, values: [grantId, requestId], maxRows: 0 }));
       }
       throw error;
     }
-    if (applied.seatQuantity !== grant.seatQuantity) {
-      await this.database.transaction({ requestId: input.requestId, operation: "billing.grant.seats" }, (tx) =>
-        tx.query({ name: "billing_grant_seats_record_v1", text: "UPDATE control.billing_grants SET seat_quantity=$2 WHERE grant_id=$1",
-          values: [grant.grantId, applied.seatQuantity], maxRows: 0 }));
-    }
-    return { grant: { ...grant, seatQuantity: applied.seatQuantity }, replayed, billing: applied.billing };
+    await this.database.transaction({ requestId, operation: "billing.grant.finish" }, (tx) =>
+      tx.query({ name: "billing_grant_finish_v1",
+        text: `UPDATE control.billing_grants SET seat_quantity=$2,claim_attempt=NULL
+          WHERE grant_id=$1 AND space_id=$3 AND seat_quantity IS NULL`,
+        values: [grantId, applied.seatQuantity, spaceId], maxRows: 0 }));
   }
 }
