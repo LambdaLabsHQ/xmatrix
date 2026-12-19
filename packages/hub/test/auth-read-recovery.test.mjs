@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Client } from "pg";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { integration, isolatedPostgres } from "../../db/test/postgres-database.fixture.mjs";
+import { readDiagnosticsConsent, recordDiagnosticsChoice } from "../src/diagnostics-consent.ts";
 import { verifyAuthToken } from "../src/auth.ts";
 import { clearBetterAuthPublicKeyCache, getBetterAuthPublicKey } from "../src/auth-jwks-cache.ts";
 import { authDirectoryEmails, authUserByGitHubId, authHasGitHubAccount,
@@ -48,7 +49,10 @@ integration("Auth reads recover one lost response and keep authentication failur
       if (fault?.matches.test(text)) {
         if (fault.clients.length) assert.ok(ended.has(fault.clients.at(-1)), "close the lost session before retry");
         fault.clients.push(this);
-        if (fault.remaining-- > 0) throw fault.error;
+        if (fault.remaining-- > 0) {
+          await fault.beforeLoss?.();
+          throw fault.error;
+        }
       }
       return result;
     });
@@ -85,7 +89,9 @@ integration("Auth reads recover one lost response and keep authentication failur
     fault = undefined;
 
     const now = new Date().toISOString();
+    const consent = recordMissingRegime => readDiagnosticsConsent(env, "person", "default-ok", { recordMissingRegime });
     const reads = [
+      () => consent(false),
       () => authDirectoryEmails(env, ["person"]),
       () => authUserByGitHubId(env, "synthetic-github-id"),
       () => authHasGitHubAccount(env, "person"),
@@ -110,6 +116,28 @@ integration("Auth reads recover one lost response and keep authentication failur
       fault = undefined;
     }
     assert.ok(queries.every(({ text }) => !/^(BEGIN|COMMIT)/u.test(text)), "independent reads avoid transaction round trips");
+
+    // HUB-HY: drop real responses at each boundary, including after a durable COMMIT.
+    const lost = Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+    inject(1, lost, /UPDATE control\.auth_users SET diagnostics_regime/u);
+    assert.deepEqual(await consent(true), { accountRegime: "default-ok", requestRegime: "default-ok", choice: null });
+    assert.equal(new Set(fault.clients).size, 2, "backfill retries on a fresh connection");
+    queries.length = 0;
+    inject(1, lost, /FROM control\.auth_users/u);
+    assert.equal((await consent(true)).accountRegime, "default-ok");
+    assert.equal(fault.clients.length, 2);
+    assert.ok(queries.every(({ text }) => !/^(BEGIN|COMMIT|UPDATE)/u.test(text)), "known beta regime is read-only");
+
+    inject(1, lost, /^COMMIT$/u);
+    assert.equal(await recordDiagnosticsChoice(env, "person", "opted-out"), true);
+    assert.equal(fault.clients.length, 1, "a lost commit reply must not replay the choice");
+    assert.equal((await consent(false)).choice, "opted-out");
+
+    inject(1, lost, /^COMMIT$/u).beforeLoss = () => f.run(
+      "UPDATE control.auth_users SET diagnostics_choice = 'opted-out' WHERE id = 'person'");
+    await assert.rejects(recordDiagnosticsChoice(env, "person", "opted-in"), { code: "database_commit_unknown" });
+    assert.equal(fault.clients.length, 1);
+    assert.equal((await consent(false)).choice, "opted-out", "recovery preserves a concurrent opt-out");
   } finally {
     t.mock.restoreAll();
     await f.close();
