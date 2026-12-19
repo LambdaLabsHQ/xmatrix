@@ -452,6 +452,8 @@ pub fn load_decide_quantile_budget(Int64, Int64, Int32, Int32, Int64, Int64, Int
 
 pub fn load_stage_frame0_commit_bound(Int64, Int64, Int32, Int64, Int64, Int64, Int64, Int32) -> LoadStageBound
 
+pub fn load_stage_frame0_row_mount_bound(Int64, Int64, Int64, Int64, Int64, Bool, Bool, Int32) -> LoadStageBound
+
 pub fn load_stage_linear_bound(Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int32) -> LoadStageBound
 
 pub fn load_stage_vsync_paint_bound(Int64, Int64, Int32, Int64, Int64, Int64, Int32, Int32) -> LoadStageBound

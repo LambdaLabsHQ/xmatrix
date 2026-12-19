@@ -468,6 +468,15 @@ export function load_stage_vsync_paint_bound(pre_paint_lower_us: MoonBit.Int64,
                                              paint_viol_bps: MoonBit.Int,
                                              max_viol_bps: MoonBit.Int): any;
 
+export function load_stage_frame0_row_mount_bound(base_lower_us: MoonBit.Int64,
+                                                  base_upper_us: MoonBit.Int64,
+                                                  opening_rows: MoonBit.Int64,
+                                                  passive_live_editor_row_us: MoonBit.Int64,
+                                                  cold_markdown_row_us: MoonBit.Int64,
+                                                  defers_passive_live_editor: MoonBit.Bool,
+                                                  prewarmed_resting_ast: MoonBit.Bool,
+                                                  base_viol_bps: MoonBit.Int): any;
+
 export function load_stage_frame0_commit_bound(single_pass_lower_us: MoonBit.Int64,
                                                single_pass_upper_us: MoonBit.Int64,
                                                commit_passes: MoonBit.Int,

@@ -18,3 +18,23 @@ export function isFastPlainSingleLineRowBody(body: string): boolean {
   if (FAST_ROW_MARKDOWN_SYNTAX_RE.test(body)) return false;
   return !FAST_ROW_WWW_RE.test(body);
 }
+
+const FAST_MARKDOWN_EXCLUDED_TOKEN_RE =
+  /[@＠|$]|```|~~~|!\[|<[a-zA-Z/!]|(?:^|[\s([`])(?:channel|page|xmatrix|request|attachment|github-file):|(?:^|\s):(?:stop|reborn|handoff|interrupt)\b|\[Voice\]/iu;
+const FAST_MARKDOWN_EXCLUDED_LINE_RE =
+  /^\s*(?:\/[a-zA-Z]|>|---|\*\*\*|___|[-*+]\s+\[[ xX]\]|https?:\/\/\S+\s*$)/mu;
+
+/**
+ * True when `body` is standard resting Markdown prose (headings, paragraphs,
+ * bullet/ordered lists, bold/italic, inline code, and external links) bounded
+ * by `PLAIN_TEXT_MESSAGE_LENGTH` that contains zero interactive block syntax
+ * (mentions, connector commands, slash commands, fenced code/reduction/Norn
+ * blocks, task checkboxes, tables, attributed blockquotes, internal reference
+ * chips, or standalone media embeds) — so `<FastRestingProseMessageRow>` can
+ * render prewarmed `<RichMessageContent>` directly with 100% DOM parity.
+ */
+export function isFastRestingMarkdownRowBody(body: string): boolean {
+  if (body.length === 0 || body.length > PLAIN_TEXT_MESSAGE_LENGTH) return false;
+  if (FAST_MARKDOWN_EXCLUDED_TOKEN_RE.test(body)) return false;
+  return !FAST_MARKDOWN_EXCLUDED_LINE_RE.test(body);
+}

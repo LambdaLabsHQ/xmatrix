@@ -252,7 +252,10 @@ MESSAGE_ROW_CLASS_NAME,
 RICH_MESSAGE_CLASS_NAME,
 } from "./row-frames";
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./document-prose-typography";
-import { isFastPlainSingleLineRowBody } from "./fast-resting-prose-row-eligibility";
+import {
+  isFastPlainSingleLineRowBody,
+  isFastRestingMarkdownRowBody,
+} from "./fast-resting-prose-row-eligibility";
 import {
 SecretAccessRequestCardView,
 SecretRequestCardView,
@@ -822,10 +825,11 @@ function canRenderFastRestingProseRow(
   if (m.foldedWorkTraces?.length || m.foldedStalledNotices?.length) return false;
   if (m.connectorCalls?.length || m.connectorResults?.length) return false;
   const displayBody = normalizeMessageBodyForDisplay(m.body, m.senderKind);
-  return isFastPlainSingleLineRowBody(displayBody);
+  return isFastPlainSingleLineRowBody(displayBody) || isFastRestingMarkdownRowBody(displayBody);
 }
 
 const FAST_RESTING_SURFACE_CLASS_NAME = cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME);
+const FAST_RESTING_MARKDOWN_SURFACE_CLASS_NAME = cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS);
 const FLOW_AUTHOR_GUTTER_CLASS_NAME = cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[4px]");
 const FAST_ROW_CLASS_DEFAULT = cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME);
 const FAST_ROW_CLASS_WRITE_TARGET = cn(MESSAGE_ROW_CLASS_NAME, DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME, "bg-foreground/[0.035]");
@@ -873,63 +877,59 @@ function HydratedFastRowGutter({
   );
 }
 
-function FastRestingProseMessageRow({
+function FastRowOuterShell({
   props,
   onOpenContextMenu,
-  onPromoteToFull,
+  hasCardBody = false,
+  preloadEditorOnMenu = false,
+  wrapGutterInRelative = false,
+  children,
 }: {
   readonly props: FullMessageRowProps;
   readonly onOpenContextMenu: (point: BlockContextMenuPoint, returnFocus: InitialContextMenuReturnFocus) => void;
-  readonly onPromoteToFull: () => void;
+  readonly hasCardBody?: boolean;
+  readonly preloadEditorOnMenu?: boolean;
+  readonly wrapGutterInRelative?: boolean;
+  readonly children: ReactNode;
 }) {
   "use no memo";
   const { message } = props;
-  const messageId = message.messageId!;
-  const draftId = `edit:${props.channel?.id ?? "ch"}:${messageId}`;
-  const displayBody = normalizeMessageBodyForDisplay(message.body, message.senderKind);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const gestureRef = useRef<{
-    pressedInBlock: boolean;
-    nonPrimaryPress: boolean;
-    touchSwipeStart: { x: number; y: number; moved: boolean; canceled: boolean } | null;
-    suppressTouchClick: boolean;
-  }>({
-    pressedInBlock: false,
-    nonPrimaryPress: false,
-    touchSwipeStart: null,
-    suppressTouchClick: false,
-  });
-  const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
   const [gutterState, setGutterState] = useState<"dormant" | "hovered" | "focused">("dormant");
   const reportReadingCursor = useReportHumanWorkingCursor();
-
-  const promoteEdit = (caret: LiveBlockCaretTarget) => {
-    void preloadLiveBlockEditor();
-    if (props.onRequestLiveEdit) {
-      flushSync(() => {
-        props.onRequestLiveEdit!(messageId, caret);
-      });
-      return;
-    }
-    onPromoteToFull();
-  };
+  const excludedSelector = hasCardBody
+    ? "a, button, input, textarea, select"
+    : "a, button, img, video, audio, input, textarea, select, [data-testid='connector-calls-fold'], [data-live-block-editor='insert']";
 
   const allowRowContextMenu = (target: EventTarget | null): boolean => {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
     if (!hasHover) return false;
-    if (
-      target instanceof Element
-      && target.closest("a, button, img, video, audio, input, textarea, select, [data-testid='connector-calls-fold'], [data-live-block-editor='insert']")
-    ) {
-      return false;
-    }
+    if (target instanceof Element && target.closest(excludedSelector)) return false;
     return window.getSelection()?.isCollapsed !== false;
   };
+
+  const gutterNode = !props.compactLayout && !props.hideAuthorGutter && Boolean(message.author)
+    ? (gutterState !== "dormant" ? (
+        <HydratedFastRowGutter message={message} autoFocus={gutterState === "focused"} />
+      ) : (
+        <div
+          data-testid="block-author-gutter"
+          data-gutter-revealed="hover"
+          data-gutter-authors={message.editedBy ? "2" : "1"}
+          tabIndex={0}
+          role="group"
+          aria-label={message.author}
+          onFocus={() => setGutterState("focused")}
+          className={FAST_DORMANT_GUTTER_CLASS_NAME}
+        />
+      ))
+    : null;
 
   return (
     <div
       onMouseEnter={!props.compactLayout && !props.hideAuthorGutter && gutterState === "dormant" ? () => setGutterState("hovered") : undefined}
-      onClick={() => reportReadingCursor({ blockId: messageId, verb: "reading" })}
+      onClick={() => {
+        if (message.messageId) reportReadingCursor({ blockId: message.messageId, verb: "reading" });
+      }}
       onMouseDown={(event) => {
         if (event.button !== 2 && !(event.button === 0 && isAppleContextMenuCtrlClick(event))) return;
         if (allowRowContextMenu(event.target)) event.preventDefault();
@@ -937,7 +937,7 @@ function FastRestingProseMessageRow({
       onContextMenu={(event) => {
         if (!allowRowContextMenu(event.target)) return;
         event.preventDefault();
-        void preloadLiveBlockEditor();
+        if (preloadEditorOnMenu) void preloadLiveBlockEditor();
         const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const targetEl = event.target instanceof Element ? event.target : null;
         const onGutter =
@@ -955,6 +955,7 @@ function FastRestingProseMessageRow({
         onOpenContextMenu(point, returnFocus);
       }}
       data-continuation={message.continuation ? "true" : undefined}
+      data-has-card-body={hasCardBody ? "true" : undefined}
       className={
         props.compactLayout
           ? (props.isWriteTarget ? FAST_ROW_CLASS_COMPACT_WRITE_TARGET : FAST_ROW_CLASS_COMPACT)
@@ -962,22 +963,64 @@ function FastRestingProseMessageRow({
       }
     >
       <div data-message-row-content="true" className={FAST_ROW_CONTENT_CLASS_NAME}>
-          {!props.compactLayout && !props.hideAuthorGutter && Boolean(message.author) && (
-            gutterState !== "dormant" ? (
-              <HydratedFastRowGutter message={message} autoFocus={gutterState === "focused"} />
-            ) : (
-              <div
-                data-testid="block-author-gutter"
-                data-gutter-revealed="hover"
-                data-gutter-authors={message.editedBy ? "2" : "1"}
-                tabIndex={0}
-                role="group"
-                aria-label={message.author}
-                onFocus={() => setGutterState("focused")}
-                className={FAST_DORMANT_GUTTER_CLASS_NAME}
-              />
-            )
-          )}
+        {wrapGutterInRelative ? (
+          <div className="relative">
+            {gutterNode}
+            {children}
+          </div>
+        ) : (
+          <>
+            {gutterNode}
+            {children}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function FastRestingProseMessageRow({
+  props,
+  onOpenContextMenu,
+  onPromoteToFull,
+}: {
+  readonly props: FullMessageRowProps;
+  readonly onOpenContextMenu: (point: BlockContextMenuPoint, returnFocus: InitialContextMenuReturnFocus) => void;
+  readonly onPromoteToFull: () => void;
+}) {
+  "use no memo";
+  const { message } = props;
+  const messageId = message.messageId!;
+  const draftId = `edit:${props.channel?.id ?? "ch"}:${messageId}`;
+  const displayBody = normalizeMessageBodyForDisplay(message.body, message.senderKind);
+  const isPlainSingleLine = isFastPlainSingleLineRowBody(displayBody);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const gestureRef = useRef<{
+    pressedInBlock: boolean;
+    nonPrimaryPress: boolean;
+    touchSwipeStart: { x: number; y: number; moved: boolean; canceled: boolean } | null;
+    suppressTouchClick: boolean;
+  }>({
+    pressedInBlock: false,
+    nonPrimaryPress: false,
+    touchSwipeStart: null,
+    suppressTouchClick: false,
+  });
+  const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
+
+  const promoteEdit = (caret: LiveBlockCaretTarget) => {
+    void preloadLiveBlockEditor();
+    if (props.onRequestLiveEdit) {
+      flushSync(() => {
+        props.onRequestLiveEdit!(messageId, caret);
+      });
+      return;
+    }
+    onPromoteToFull();
+  };
+
+  return (
+    <FastRowOuterShell props={props} onOpenContextMenu={onOpenContextMenu} preloadEditorOnMenu>
           <div
             className="relative"
             data-coeditable-block="true"
@@ -1052,8 +1095,15 @@ function FastRestingProseMessageRow({
                   data-live-block-editor="edit"
                   data-live-block-id={messageId}
                   data-live-block-resting="true"
-                  className={FAST_RESTING_SURFACE_CLASS_NAME}
+                  className={isPlainSingleLine ? FAST_RESTING_SURFACE_CLASS_NAME : FAST_RESTING_MARKDOWN_SURFACE_CLASS_NAME}
                   onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
+                    if (
+                      event.target instanceof Element
+                      && event.target.closest("a, button, summary, [data-inline-edit-bypass='true']")
+                    ) {
+                      gestureRef.current.pressedInBlock = false;
+                      return;
+                    }
                     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) {
                       gestureRef.current.nonPrimaryPress = true;
                       gestureRef.current.pressedInBlock = false;
@@ -1080,6 +1130,13 @@ function FastRestingProseMessageRow({
                     }
                   }}
                   onMouseUp={(event: ReactMouseEvent<HTMLDivElement>) => {
+                    if (
+                      event.target instanceof Element
+                      && event.target.closest("a, button, summary, [data-inline-edit-bypass='true']")
+                    ) {
+                      gestureRef.current.pressedInBlock = false;
+                      return;
+                    }
                     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
                     const wasPressed = gestureRef.current.pressedInBlock;
                     gestureRef.current.pressedInBlock = false;
@@ -1106,6 +1163,13 @@ function FastRestingProseMessageRow({
                     if (wasPressed) promoteEdit({ kind: "coords", left: event.clientX, top: event.clientY });
                   }}
                   onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
+                    if (
+                      event.target instanceof Element
+                      && event.target.closest("a, button, summary, [data-inline-edit-bypass='true']")
+                    ) {
+                      gestureRef.current.pressedInBlock = false;
+                      return;
+                    }
                     const root = rootRef.current;
                     if (!root || event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
                     if (gestureRef.current.suppressTouchClick) {
@@ -1157,7 +1221,11 @@ function FastRestingProseMessageRow({
                     }
                   }}
                 >
-                  <p>{displayBody}</p>
+                  {isPlainSingleLine ? (
+                    <p>{displayBody}</p>
+                  ) : (
+                    <RichMessageContent body={displayBody} onOpenInternalAppLink={props.onOpenInternalAppLink} />
+                  )}
                 </div>
             </div>
           </div>
@@ -1167,8 +1235,54 @@ function FastRestingProseMessageRow({
               renderConnectorGroup={props.renderConnectorGroup}
             />
           ) : null}
+    </FastRowOuterShell>
+  );
+}
+
+function canRenderFastGitHubSlipRow(
+  props: FullMessageRowProps,
+  blockStreamEntry: ReturnType<typeof useBlockStreamEntry>,
+  cursorAssignment: BlockCursorAssignment | undefined,
+): boolean {
+  const m = props.message;
+  if (!m.githubSlip || !m.messageId) return false;
+  if (blockStreamEntry !== undefined) return false;
+  if (
+    cursorAssignment?.hasWorkingCursor
+    || cursorAssignment?.primaryWorkingCursor
+    || cursorAssignment?.extraActiveCursors?.length
+    || cursorAssignment?.parkedCursors?.length
+    || cursorAssignment?.readingRecord
+    || cursorAssignment?.blockPresenceRecords.length
+  ) {
+    return false;
+  }
+  if (props.inPageMargin || props.contextOnly || props.foldsDiscussionHead) return false;
+  if (props.waitsOnReader || props.isJumpHighlighted || props.openReductionAnchors?.length || props.readingFocus) {
+    return false;
+  }
+  if (props.pageEdits?.length || props.memoryEmbeds?.length || props.linkedMemory) return false;
+  if (m.recalledAt || m.writing || m.sendStatus || m.localSave || m.isEvent || m.problem || m.linkOrigin) return false;
+  if (m.threadReplyCount || m.threadReplies?.length || m.attachments?.length || m.uploads?.length || m.reactions?.length) {
+    return false;
+  }
+  return true;
+}
+
+function FastGitHubSlipMessageRow({
+  props,
+  onOpenContextMenu,
+}: {
+  readonly props: FullMessageRowProps;
+  readonly onOpenContextMenu: (point: BlockContextMenuPoint, returnFocus: InitialContextMenuReturnFocus) => void;
+}) {
+  "use no memo";
+  return (
+    <FastRowOuterShell props={props} onOpenContextMenu={onOpenContextMenu} hasCardBody wrapGutterInRelative>
+      <div className="relative">
+        <PullRequestSlip entries={props.message.githubSlip!} reviewStatesByPr={props.prReviewStates} />
       </div>
-    </div>
+    </FastRowOuterShell>
   );
 }
 
@@ -1185,25 +1299,36 @@ function renderResolvedMessageRow(
   promotedState: RowPromotedState | null,
   setPromotedState: (next: RowPromotedState | null) => void,
 ) {
-  if (
-    promotedState?.id !== props.message.id
-    && canRenderFastRestingProseRow(props, blockStreamEntry, cursorAssignment)
-  ) {
-    return (
-      <FastRestingProseMessageRow
-        props={props}
-        onOpenContextMenu={(point, returnFocus) => {
-          flushSync(() => {
-            setPromotedState({ id: props.message.id, menuPoint: point, returnFocus });
-          });
-        }}
-        onPromoteToFull={() => {
-          flushSync(() => {
-            setPromotedState({ id: props.message.id, menuPoint: null, returnFocus: null });
-          });
-        }}
-      />
-    );
+  if (promotedState?.id !== props.message.id) {
+    if (canRenderFastRestingProseRow(props, blockStreamEntry, cursorAssignment)) {
+      return (
+        <FastRestingProseMessageRow
+          props={props}
+          onOpenContextMenu={(point, returnFocus) => {
+            flushSync(() => {
+              setPromotedState({ id: props.message.id, menuPoint: point, returnFocus });
+            });
+          }}
+          onPromoteToFull={() => {
+            flushSync(() => {
+              setPromotedState({ id: props.message.id, menuPoint: null, returnFocus: null });
+            });
+          }}
+        />
+      );
+    }
+    if (canRenderFastGitHubSlipRow(props, blockStreamEntry, cursorAssignment)) {
+      return (
+        <FastGitHubSlipMessageRow
+          props={props}
+          onOpenContextMenu={(point, returnFocus) => {
+            flushSync(() => {
+              setPromotedState({ id: props.message.id, menuPoint: point, returnFocus });
+            });
+          }}
+        />
+      );
+    }
   }
   const activePromotion = promotedState?.id === props.message.id ? promotedState : null;
   return (
@@ -2258,10 +2383,14 @@ function FullMessageRow({
     // to a different chip renderer. Its portal survives explicit editing.
     && !displayBody.includes("channel:")
     && !displayBody.includes("page:")
-    && !(message.attachments?.length && /^>.*!\[.*\]\(attachment:/mu.test(displayBody))
+    && !(message.attachments?.length && (/^>.*!\[.*\]\(attachment:/mu.test(displayBody) || !displayBody.includes("attachment:")))
     && !carriesNornBlock(displayBody),
   );
   const editorChunkReady = useLiveBlockEditorReady();
+  const [fullGutterState, setFullGutterState] = useState<"dormant" | "hovered" | "focused">(() =>
+    initialContextMenuReturnFocus === "author_gutter" ? "focused" : "dormant",
+  );
+  const canUseDormantFullGutter = !inPageMargin && !proofSummary && initialContextMenuReturnFocus !== "author_gutter";
   const wasEditingRef = useRef(false);
   // Co-editable prose stays mounted except during a read-only peer preview.
   // Locally focused editors keep their session and input. Actively streaming
@@ -2275,7 +2404,7 @@ function FullMessageRow({
     && !recalled
     && !hasCardBody
     && !message.isEvent
-    && message.messageId,
+    && Boolean(message.messageId),
   );
   const editing = channelEditStreamSurfaceMode({
     editRequested,
@@ -2825,7 +2954,8 @@ function FullMessageRow({
       })
       : humanSenderUserId ? () => onOpenHumanProfile(humanSenderUserId) : undefined;
 
-  const authorTriggerNode = (
+  const needsBlockMeta = Boolean(contextMenu) || foldsDiscussionHead;
+  const authorTriggerNode = needsBlockMeta ? (
     <div
       ref={messageAvatarRef}
       className={cn(
@@ -2877,12 +3007,12 @@ function FullMessageRow({
         </div>
       )}
     </div>
-  );
+  ) : null;
 
   /* Who wrote the block, when, and the Agent's identity tags. A fine pointer opens them from the
      block's right-click menu. A page's margin thread still shows them as each comment's head.
      A tap on a phone does not open a bar of actions under the block. */
-  const blockMeta = (
+  const blockMeta = needsBlockMeta ? (
       <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
         {authorTriggerNode}
         {sourceApplication && (
@@ -2915,10 +3045,12 @@ function FullMessageRow({
           {message.senderKind === "agent" && message.senderStatusChips?.map((c) => <StatusChipBadge key={c.id} chip={c} />)}
         </span>
       </div>
-  );
+  ) : null;
 
   return (
-    <div ref={actionsRef} onClick={handleRowClick} onMouseDown={handleRowMouseDown} onContextMenu={handleRowContextMenu}
+    <div ref={actionsRef}
+      onMouseEnter={!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && canUseDormantFullGutter && fullGutterState === "dormant" ? () => setFullGutterState("hovered") : undefined}
+      onClick={handleRowClick} onMouseDown={handleRowMouseDown} onContextMenu={handleRowContextMenu}
       data-actions-open={contextMenu ? true : undefined}
       data-continuation={message.continuation ? "true" : undefined}
       data-has-card-body={hasCardBody ? "true" : undefined}
@@ -2954,15 +3086,29 @@ function FullMessageRow({
         )}
         <div className="relative">
         {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
-          <BlockAuthorGutter
-            authors={gutterAuthors}
-            timestamp={message.sentAt}
-            meta={gutterMeta}
-            proofSummary={proofSummary}
-            proofOpen={proofOpen}
-            onToggleProof={proofSummary ? toggleProof : undefined}
-            className={cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[4px]")}
-          />
+          canUseDormantFullGutter && fullGutterState === "dormant" ? (
+            <div
+              data-testid="block-author-gutter"
+              data-gutter-revealed="hover"
+              data-gutter-authors={message.editedBy ? "2" : "1"}
+              tabIndex={0}
+              role="group"
+              aria-label={message.author}
+              onFocus={() => setFullGutterState("focused")}
+              className={FAST_DORMANT_GUTTER_CLASS_NAME}
+            />
+          ) : (
+            <BlockAuthorGutter
+              authors={gutterAuthors}
+              timestamp={message.sentAt}
+              meta={gutterMeta}
+              proofSummary={proofSummary}
+              proofOpen={proofOpen}
+              onToggleProof={proofSummary ? toggleProof : undefined}
+              autoFocus={initialContextMenuReturnFocus === "author_gutter" || fullGutterState === "focused"}
+              className={cn(BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, "top-[4px]")}
+            />
+          )
         )}
         {recalled ? (
           !message.localSave && <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>

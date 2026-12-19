@@ -19,6 +19,8 @@ import { TaskPlanLiveProvider } from "../document/task-plan-card";
 import { resolveLiveTaskCursorSignal } from "../document/task-list-model";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
+import { isFastPlainSingleLineRowBody } from "./fast-resting-prose-row-eligibility";
+import { normalizeMessageBodyForDisplay } from "./message-text";
 import { collapsedMessagePreview } from "./workspace-shell-formatters";
 import { ConnectorCommandChip, MarkdownSourceBaseOffsetProvider, MentionRichText } from "./mention-read-chip";
 import { RICH_MESSAGE_CLASS_NAME, RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
@@ -569,18 +571,20 @@ const stableBlockCacheByHandler = new WeakMap<object, Map<string, CachedStableBl
 const STATIC_MESSAGE_CACHE_LIMIT = 1024;
 const MOBILE_STATIC_MESSAGE_CACHE_LIMIT = 256;
 const staticMessageCacheByHandler = new WeakMap<object, Map<string, CachedStableBlock>>();
-const PARSED_PAGE_JSON_CACHE_LIMIT = 256;
-const parsedPageJsonCacheByHandler = new WeakMap<object, Map<string, ReturnType<typeof markdownToPageJson>>>();
+interface PreparedRichMessageResult {
+  readonly content: ReactNode;
+  readonly picturedPlaces: Set<number>;
+  readonly nornRunBlockCount: number;
+}
+const preparedRestingCacheByHandler = new WeakMap<object, Map<string, PreparedRichMessageResult>>();
+const PARSED_PAGE_JSON_CACHE_LIMIT = 512;
+const parsedPageJsonCacheByKey = new WeakMap<object, Map<string, ReturnType<typeof markdownToPageJson>>>();
 
-function parsePageJsonCached(
-  source: string,
-  handler: InternalLinkHandler | undefined,
-): ReturnType<typeof markdownToPageJson> {
-  const bucketKey: object = handler ?? DEFAULT_LINK_HANDLER_KEY;
-  let cache = parsedPageJsonCacheByHandler.get(bucketKey);
+function parsePageJsonCached(source: string): ReturnType<typeof markdownToPageJson> {
+  let cache = parsedPageJsonCacheByKey.get(DEFAULT_LINK_HANDLER_KEY);
   if (!cache) {
     cache = new Map();
-    parsedPageJsonCacheByHandler.set(bucketKey, cache);
+    parsedPageJsonCacheByKey.set(DEFAULT_LINK_HANDLER_KEY, cache);
   }
   const hit = cache.get(source);
   if (hit) {
@@ -632,7 +636,7 @@ function renderCachedMarkdownEntry(params: {
 
   const blockPictures = new Set<number>();
   const blockNorn = { count: nornStartIndex };
-  const doc = parsePageJsonCached(source, renderOptions.onOpenInternalAppLink);
+  const doc = parsePageJsonCached(source);
   const tree = pageJsonToHast(doc, blockPictures, blockNorn);
   const node = renderPageHastToReact(tree, renderOptions);
 
@@ -697,6 +701,23 @@ export function prepareRichMessageContent({
   collaborativeSelections,
   visualLineBreaks,
 }: RichMessageInput) {
+  const canUsePreparedRestingCache =
+    Boolean(body)
+    && !collapsed
+    && !streaming
+    && streamFadeDurationMs === undefined
+    && streamFadeFloorOffset === undefined
+    && !connector
+    && !connectorChip
+    && !collaborativeCursor
+    && (!collaborativeSelections || collaborativeSelections.length === 0)
+    && (!visualLineBreaks || visualLineBreaks.size === 0);
+  if (canUsePreparedRestingCache) {
+    const handlerBucket: object = onOpenInternalAppLink ?? DEFAULT_LINK_HANDLER_KEY;
+    const restingCache = preparedRestingCacheByHandler.get(handlerBucket);
+    const hit = restingCache?.get(`${allowExternalMedia === false ? "0" : "1"}\0${body}`);
+    if (hit) return hit;
+  }
   const picturedPlaces = new Set<number>();
   const nornRunBlocks = { count: 0 };
   if (!body) {
@@ -787,7 +808,7 @@ export function prepareRichMessageContent({
       const allowPendingStreamingLink = Boolean(stabilized?.stabilized);
       const doc = allowPendingStreamingLink
         ? markdownToPageJson(effectiveChunk, { includeSourceSpans: true })
-        : parsePageJsonCached(effectiveChunk, onOpenInternalAppLink);
+        : parsePageJsonCached(effectiveChunk);
       const tree = pageJsonToHast(doc, picturedPlaces, nornRunBlocks, {
         allowPendingStreamingLink,
       });
@@ -927,5 +948,41 @@ export function prepareRichMessageContent({
       </CollaborativeCursorContext.Provider>
     </div>
   );
-  return { content, picturedPlaces, nornRunBlockCount: nornRunBlocks.count };
+  const result: PreparedRichMessageResult = { content, picturedPlaces, nornRunBlockCount: nornRunBlocks.count };
+  if (canUsePreparedRestingCache) {
+    const handlerBucket: object = onOpenInternalAppLink ?? DEFAULT_LINK_HANDLER_KEY;
+    let restingCache = preparedRestingCacheByHandler.get(handlerBucket);
+    if (!restingCache) {
+      restingCache = new Map();
+      preparedRestingCacheByHandler.set(handlerBucket, restingCache);
+    }
+    const limit = isCoarseMobileClient() ? MOBILE_STATIC_MESSAGE_CACHE_LIMIT : STATIC_MESSAGE_CACHE_LIMIT;
+    if (restingCache.size >= limit) {
+      const oldest = restingCache.keys().next().value;
+      if (oldest !== undefined) restingCache.delete(oldest);
+    }
+    restingCache.set(`${allowExternalMedia === false ? "0" : "1"}\0${body}`, result);
+  }
+  return result;
+}
+
+export function prewarmRichMessageBodies(
+  rows: readonly {
+    readonly body: string;
+    readonly senderKind?: "user" | "agent" | "system" | "app";
+    readonly autoFold?: unknown;
+    readonly githubSlip?: unknown;
+    readonly isEvent?: boolean;
+    readonly connectorCalls?: readonly unknown[];
+  }[],
+  onOpenInternalAppLink?: (href: string) => boolean,
+): void {
+  const start = Math.max(0, rows.length - 28);
+  for (let i = start; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (!row.body || row.autoFold || row.githubSlip || row.isEvent || row.connectorCalls?.length) continue;
+    const displayBody = normalizeMessageBodyForDisplay(row.body, row.senderKind);
+    if (!displayBody || isFastPlainSingleLineRowBody(displayBody)) continue;
+    prepareRichMessageContent({ body: displayBody, onOpenInternalAppLink });
+  }
 }

@@ -28,6 +28,9 @@ const PAGE_REVISION_LIMIT = 80;
 const LAST_CATALOG_USER_STORAGE_KEY = "xmatrix-product-tail-cache:last-catalog-user";
 const SYNC_STARTUP_CATALOG_STORAGE_PREFIX = "xmatrix-startup-catalog-mirror:v1:";
 const SYNC_STARTUP_CATALOG_MAX_CHANNELS = 32;
+const SYNC_STARTUP_TAIL_STORAGE_PREFIX = "xmatrix-startup-tail-mirror:v1:";
+const SYNC_STARTUP_TAIL_MAX_CHANNELS = 4;
+const SYNC_STARTUP_TAIL_MAX_BYTES = 128 * 1024;
 const EVICTION_CHECK_EVERY_PUTS = 25;
 const OPEN_EVICTION_DELAY_MS = 5_000;
 
@@ -123,6 +126,57 @@ function writeSyncStartupCatalogMirror(
 function clearSyncStartupCatalogMirrors(userId: string): void {
   if (!userId) return;
   const prefix = `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:`;
+  for (const key of listScopedStorageKeys(prefix)) {
+    removeScopedStorage(key);
+  }
+  clearSyncStartupTailMirrors(userId);
+}
+
+function syncStartupTailKey(userId: string, channelId: string): string {
+  return `${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:${channelId}`;
+}
+
+function writeSyncStartupTailMirror(userId: string, entry: ProductTailCacheEntry): void {
+  if (!userId || !entry.channelId || entry.userId !== userId) return;
+  if (entry.schemaVersion !== PRODUCT_TAIL_CACHE_SCHEMA_VERSION) return;
+  try {
+    const serialized = JSON.stringify(entry);
+    if (serialized.length > SYNC_STARTUP_TAIL_MAX_BYTES) return;
+    const key = syncStartupTailKey(userId, entry.channelId);
+    writeScopedStorage(key, serialized);
+    const prefix = `${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:`;
+    const keys = listScopedStorageKeys(prefix);
+    if (keys.length > SYNC_STARTUP_TAIL_MAX_CHANNELS) {
+      const candidates = keys
+        .filter((k) => k !== key)
+        .map((k) => {
+          try {
+            const parsed = JSON.parse(readScopedStorage(k) ?? "") as { lastAccessAt?: unknown; cachedAt?: unknown };
+            const ts = Number(parsed?.lastAccessAt ?? parsed?.cachedAt ?? 0);
+            return { k, ts: Number.isFinite(ts) ? ts : 0 };
+          } catch {
+            return { k, ts: 0 };
+          }
+        })
+        .sort((a, b) => a.ts - b.ts);
+      const excess = keys.length - SYNC_STARTUP_TAIL_MAX_CHANNELS;
+      for (let i = 0; i < excess && i < candidates.length; i += 1) {
+        removeScopedStorage(candidates[i]!.k);
+      }
+    }
+  } catch {
+    // Best-effort presentation mirror.
+  }
+}
+
+function deleteSyncStartupTailMirror(userId: string, channelId: string): void {
+  if (!userId || !channelId) return;
+  removeScopedStorage(syncStartupTailKey(userId, channelId));
+}
+
+function clearSyncStartupTailMirrors(userId: string): void {
+  if (!userId) return;
+  const prefix = `${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:`;
   for (const key of listScopedStorageKeys(prefix)) {
     removeScopedStorage(key);
   }
@@ -249,6 +303,39 @@ export class ProductTailCacheStore {
     return [];
   }
 
+  /**
+   * Synchronous <1ms warm-startup mirror for recently opened channels so warm
+   * reloads hydrate `historyBook` + `openBundle` on Render 1 without waiting
+   * for IndexedDB `open()`. Subject to the exact same provisional & catalog
+   * `contentRevision` admission gates as IndexedDB entries.
+   */
+  static readSyncStartupTail(userId: string, channelId: string): ProductTailCacheEntry | null {
+    if (!userId || !channelId) return null;
+    const raw = readScopedStorage(syncStartupTailKey(userId, channelId));
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as ProductTailCacheEntry;
+      if (
+        !parsed
+        || parsed.schemaVersion !== PRODUCT_TAIL_CACHE_SCHEMA_VERSION
+        || parsed.userId !== userId
+        || parsed.channelId !== channelId
+        || !Array.isArray(parsed.messages)
+      ) {
+        removeScopedStorage(syncStartupTailKey(userId, channelId));
+        return null;
+      }
+      return parsed;
+    } catch {
+      removeScopedStorage(syncStartupTailKey(userId, channelId));
+      return null;
+    }
+  }
+
+  static deleteSyncStartupTail(userId: string, channelId: string): void {
+    deleteSyncStartupTailMirror(userId, channelId);
+  }
+
   /** Fast single-key read for the active route channel so cold open never waits on an 8 MB getAll(). */
   async read(channelId: string): Promise<ProductTailCacheEntry | null> {
     if (!channelId) return null;
@@ -319,6 +406,8 @@ export class ProductTailCacheStore {
         for (const channelId of deleteIds) this.metadataByChannel.delete(channelId);
       }
       await awaitTransaction(tx);
+      for (const entry of entries) writeSyncStartupTailMirror(this.userId, entry);
+      for (const channelId of deleteIds) deleteSyncStartupTailMirror(this.userId, channelId);
       if (entries.length > 0) {
         const beforeBuckets = Math.floor(this.putCount / EVICTION_CHECK_EVERY_PUTS);
         this.putCount += entries.length;
@@ -660,6 +749,7 @@ export class ProductTailCacheStore {
   }
 
   async delete(channelId: string): Promise<void> {
+    deleteSyncStartupTailMirror(this.userId, channelId);
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).delete(channelId);
@@ -674,6 +764,7 @@ export class ProductTailCacheStore {
   /** Durably purges one channel's cached tail and removes it from persisted catalog snapshots and mirrors. */
   async deleteCatalogChannel(channelId: string, spaceId?: string | null): Promise<void> {
     if (!channelId) return;
+    deleteSyncStartupTailMirror(this.userId, channelId);
     try {
       const tx = this.db.transaction([CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE], "readwrite");
       tx.objectStore(CHANNELS_STORE).delete(channelId);
@@ -713,6 +804,7 @@ export class ProductTailCacheStore {
   }
 
   async clear(): Promise<void> {
+    clearSyncStartupTailMirrors(this.userId);
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).clear();

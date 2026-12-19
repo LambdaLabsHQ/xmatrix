@@ -1,18 +1,56 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, RouterProvider, useParams } from "@tanstack/react-router";
-import { lazy, Suspense } from "react";
+import { lazy, useCallback, useLayoutEffect, useState, type ComponentType } from "react";
 import { AppFailureScreen } from "@/components/app-failure/app-failure-screen";
 import { appDocument, type documents } from "./routes";
 import SiteFrame from "@/components/site-document";
+import { createModulePreloader } from "./dynamic";
 import { Navigation } from "./navigation";
+import { WarmRouteStartupFallback } from "./warm-startup-fallback";
+import { preloadMessageTimeline } from "@/components/dashboard/preloaded-message-timeline";
 
-const Workspace = lazyRouteComponent(() => import("@/app/(en)/workspace/layout"));
+const workspaceLayoutPreloader = createModulePreloader<ComponentType>(() =>
+  import("@/app/(en)/workspace/layout").then((mod) => mod.default),
+);
+
+function WorkspaceRoute() {
+  const [Loaded, setLoaded] = useState<ComponentType | null>(() => workspaceLayoutPreloader.current());
+  const [firstFramePainted, setFirstFramePainted] = useState(() => workspaceLayoutPreloader.current() !== null);
+  const handleFirstFramePainted = useCallback(() => {
+    setFirstFramePainted(true);
+  }, []);
+  useLayoutEffect(() => {
+    if (Loaded) {
+      document.getElementById("startup-frame")?.remove();
+      return;
+    }
+    if (!firstFramePainted) return;
+    let active = true;
+    void preloadMessageTimeline().catch(() => undefined);
+    void workspaceLayoutPreloader.preload().then(
+      (Component) => {
+        if (active) setLoaded(() => Component);
+      },
+      () => {
+        document.getElementById("startup-frame")?.remove();
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [Loaded, firstFramePainted]);
+  if (Loaded) return <Loaded />;
+  return <WarmRouteStartupFallback onFirstFramePainted={handleFirstFramePainted} />;
+}
 const Invite = lazy(() => import("@/app/(en)/spaces/invite/[token]/invite-client")
   .then(({ SpaceInviteClient }) => ({ default: SpaceInviteClient })));
 const Join = lazy(() => import("@/app/(en)/spaces/join/[spaceId]/join-client")
   .then(({ SpaceJoinClient }) => ({ default: SpaceJoinClient })));
 
 const root = createRootRoute({
-  errorComponent: ({ error, reset }) => <AppFailureScreen error={error instanceof Error ? error : new Error(String(error))} reset={reset} />,
+  errorComponent: ({ error, reset }) => {
+    if (typeof document !== "undefined") document.getElementById("startup-frame")?.remove();
+    return <AppFailureScreen error={error instanceof Error ? error : new Error(String(error))} reset={reset} />;
+  },
 });
 const screens = {
   "/login": lazyRouteComponent(() => import("@/app/(en)/login/page")),
@@ -45,7 +83,11 @@ const routeTree = root.addChildren([
   ...Object.entries(screens).map(([path, component]) => createRoute({ getParentRoute: () => root, path, component })),
   // The splat also matches bare /app. Keep one mounted workspace when the
   // browser history is updated with the selected Space and Flow.
-  ...["/app/$", "/workspace"].map(path => createRoute({ getParentRoute: () => root, path, component: Workspace })),
+  ...["/app/$", "/workspace"].map(path => createRoute({
+    getParentRoute: () => root,
+    path,
+    component: WorkspaceRoute,
+  })),
   createRoute({ getParentRoute: () => root, path: "/spaces/invite/$token", component: InviteScreen }),
   createRoute({ getParentRoute: () => root, path: "/spaces/join/$spaceId", component: JoinScreen }),
   ...(import.meta.env.DEV ? [createRoute({ getParentRoute: () => root, path: "/dev/glass-lab",
@@ -65,6 +107,10 @@ const router = createRouter({
 // the server frame outside that root until the first route (or error) commits.
 if (document.getElementById("startup-frame")) {
   const unsubscribe = router.subscribe("onRendered", () => {
+    const path = window.location.pathname;
+    if (path === "/app" || path.startsWith("/app/") || path === "/workspace" || path.startsWith("/workspace/")) {
+      return;
+    }
     document.getElementById("startup-frame")?.remove();
     unsubscribe();
   });
@@ -88,5 +134,11 @@ const navigation = {
 };
 
 export default function Application() {
-  return <Navigation value={navigation}><SiteFrame><Suspense><RouterProvider router={router} /></Suspense></SiteFrame></Navigation>;
+  return (
+    <Navigation value={navigation}>
+      <SiteFrame>
+        <RouterProvider router={router} />
+      </SiteFrame>
+    </Navigation>
+  );
 }

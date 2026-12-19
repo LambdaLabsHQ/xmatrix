@@ -15,7 +15,11 @@
     "unpooledPortalRowUs": 0,
     "syncEditorTeardownUs": 0,
     "deferredPreemptUs": 0,
-    "vsyncPeriodUs": 16667
+    "vsyncPeriodUs": 16667,
+    "defersPassiveLiveEditorOnFrame0": true,
+    "prewarmsRestingRichAst": true,
+    "passiveLiveEditorRowUs": 3200,
+    "coldMarkdownRowUs": 700
   },
   "targets": {
     "switchP50": { "targetUs": 30000, "maxViolBps": 5000 },

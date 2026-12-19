@@ -210,6 +210,77 @@ pub fn load_stage_frame0_commit_bound(
 }
 
 ///|
+/// Models Frame-0 per-row rich Markdown & passive ProseMirror `<LiveBlockEditor>`
+/// mount cost during an opening switch (CEGAR v3.3 counterexample #188-rich):
+///   - When `defers_passive_live_editor == false` (after idle `preloadLiveBlockEditor`
+///     resolves), mounting `opening_rows` co-editable Markdown rows synchronously
+///     instantiates `EditorState` + `EditorView` (`passive_live_editor_row_us * opening_rows`)
+///     on Frame 0, pushing `lower_us` past 50 ms (`INFEASIBLE` for 30/50 ms switch targets).
+///   - When `prewarmed_resting_ast == false`, uncached `markdownToPageJson` + `pageJsonToHast`
+///     + eager author-gutter rendering adds `cold_markdown_row_us * opening_rows` to `upper_us`.
+///   - When both `defers_passive_live_editor && prewarmed_resting_ast` hold, Frame-0 row
+///     mounting stays equal to the prewarmed resting single-pass bound `(base_lower_us, base_upper_us)`.
+#export_name("load_stage_frame0_row_mount_bound")
+pub fn load_stage_frame0_row_mount_bound(
+  base_lower_us : Int64,
+  base_upper_us : Int64,
+  opening_rows : Int64,
+  passive_live_editor_row_us : Int64,
+  cold_markdown_row_us : Int64,
+  defers_passive_live_editor : Bool,
+  prewarmed_resting_ast : Bool,
+  base_viol_bps : Int,
+) -> LoadStageBound where {
+  proof_require: base_lower_us >= 0L &&
+    base_upper_us >= base_lower_us &&
+    base_upper_us <= LOAD_MAX_SINGLE_PASS_US &&
+    opening_rows >= 0L &&
+    opening_rows <= LOAD_MAX_OPENING_ROWS &&
+    passive_live_editor_row_us >= 0L &&
+    passive_live_editor_row_us <= LOAD_MAX_PORTAL_ROW_US &&
+    cold_markdown_row_us >= 0L &&
+    cold_markdown_row_us <= LOAD_MAX_PORTAL_ROW_US &&
+    base_viol_bps >= 0 &&
+    base_viol_bps <= LOAD_MAX_BPS,
+  proof_ensure: res => res.lower_us >= base_lower_us &&
+    res.upper_us >= res.lower_us &&
+    res.upper_us <= LOAD_MAX_STAGE_US &&
+    res.tail_viol_bps == base_viol_bps &&
+    (if defers_passive_live_editor && prewarmed_resting_ast {
+      res.lower_us == base_lower_us && res.upper_us == base_upper_us
+    } else {
+      true
+    }) &&
+    (if !defers_passive_live_editor {
+      res.lower_us >= base_lower_us + passive_live_editor_row_us * opening_rows &&
+      res.upper_us >= base_upper_us + passive_live_editor_row_us * opening_rows
+    } else {
+      true
+    }) &&
+    (if !prewarmed_resting_ast {
+      res.upper_us >= base_upper_us + cold_markdown_row_us * opening_rows
+    } else {
+      true
+    }),
+} {
+  let editor_cost = if defers_passive_live_editor {
+    0L
+  } else {
+    passive_live_editor_row_us * opening_rows
+  }
+  let ast_cost = if prewarmed_resting_ast {
+    0L
+  } else {
+    cold_markdown_row_us * opening_rows
+  }
+  {
+    lower_us: base_lower_us + editor_cost,
+    upper_us: base_upper_us + editor_cost + ast_cost,
+    tail_viol_bps: base_viol_bps,
+  }
+}
+
+///|
 /// Quantizes synchronous pre-paint main-thread work against the display VSync clock
 /// (`vsync_period_us`, e.g. `16_667 us` at 60 Hz) followed by Blink Layout/Paint:
 ///   - At median arrival (`max_viol_bps >= 5000` = P50), remaining time to VSync #1
