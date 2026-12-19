@@ -220,8 +220,8 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   const originalEditor = await draftEditor.elementHandle();
   const draftBox = (await draftEditor.boundingBox())!;
 
-  await page.keyboard.type("first part");
-  // Wait for 1.5s pause auto-commit to fire POST /messages while keeping focus in the draft editor.
+  await page.keyboard.insertText("first part");
+  // Wait for the first save while keeping focus in the draft editor.
   await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
     .toEqual([expect.objectContaining({ body: "first part" })]);
 
@@ -263,7 +263,7 @@ test("text typed during first pause commit auto-commits and survives channel swi
   const draftEditor = composer.getByLabel("What should happen");
   await expect(draftEditor).toBeFocused();
 
-  await page.keyboard.type("明明已经");
+  await page.keyboard.insertText("明明已经");
   await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
     .toEqual([expect.objectContaining({ body: "明明已经" })]);
 
@@ -325,7 +325,9 @@ for (const { label, context, disableMoveBefore } of [
       });
     });
 
-    await page.keyboard.type("帮我排查登录偶发超时");
+    // The opening POST must match the fixture. A pause between individual
+    // keystrokes can legitimately save a prefix before the summon arrives.
+    await page.keyboard.insertText("帮我排查登录偶发超时");
     await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"), { timeout: 5_000 })
       .toEqual([expect.objectContaining({ body: "帮我排查登录偶发超时", launch: true })]);
 
