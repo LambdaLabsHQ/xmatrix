@@ -1,0 +1,8 @@
+- Open a recent Flow faster. A saved preview is read-only until xMatrix confirms access. Switching between Flows no longer waits for the entire sidebar to load.
+- Welcome shows connection progress and lets you configure agents where you find them. Only agents confirmed as signed in are preselected. When another account has tasks running, you can check again or explicitly switch and restart.
+- In Settings → Account, you can review what a reset will remove before typing `RESET`. To repeat setup and keep your work, select only agents and computers. This stops tasks on your computers across Spaces. Desktop reconnects the current computer and returns to Welcome so you can choose agents again.
+- Write inline and display equations with LaTeX. Drop images or videos at the insertion point, drag to select them, and use Backspace or Delete to remove the selection. Text selections survive scrolling through long Flows.
+- Mention collaborators in inline comments and jump to linked blocks or sections. Questionnaire answers stay on the original card. Filter chips can be removed directly from the search field.
+- Turn on Live Overview to follow selected Flows in one place. On phones, background activity pauses more often and streaming updates are grouped to reduce redraws.
+- After a Codex top-up, use the retry action to check quota again. The task resumes once the provider confirms capacity.
+- The download page now offers Linux x64 packages. Contact support at [support@xmatrix.page](mailto:support@xmatrix.page).
