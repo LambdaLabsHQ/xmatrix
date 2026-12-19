@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep voice tasks with the call
+
+The current transcript stays visible while you talk. Handing work to an Agent or correcting a request keeps the same call block. Open Details to inspect progress or retry. After the call, expand its summary to read the transcript. A new document reply or question can start a continuation below it.
+
+Ship Hub before beta Web. A typed voice handoff uses an idempotent, quiet execution source and carries no speech instructions in Channel prose. The Hub adds those instructions for the current turn and returns any end-call action on the matching final receipt. No migration. Verify a cold launch, a spoken correction, replay, a restricted view and an explicit goodbye. If recovery is needed, revert Web first and retain the Hub reader for existing records.
+
 ## Unreleased — Prepare an Agent before New flow opens
 
 A visible Space can start the default Agent’s standby process before you press Ctrl+N or ⌘N. This background step creates no Flow and sends no model prompt. Opening a draft checks current availability and still lets you switch Agents.

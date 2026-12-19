@@ -1,3 +1,5 @@
+import { voiceRequest } from "./voice-handoff";
+import { authorizeVoiceHandoff, resolveVoiceFinal } from "./voice-handoff-authority";
 import { readThroughSequenceValid, runAttributionIdentityMatches } from "@xmatrix/core-mbt";
 import type { Context, Hono } from "hono";
 import { runtimeRepository } from "./runtime";
@@ -6,6 +8,7 @@ import {
   SPACE_CONNECTOR,
   agentSendSubmissionCanonical,
   BLOCK_FOLD_METADATA_KEY,
+  voiceBlockOf, isVoiceTranscriptBlock,
   isQuestionnaireAnswerMetadata,
   plainRecord,
   callerMessageMetadata,
@@ -174,6 +177,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         "attachments",
         "body",
         "clientMessageId",
+        "fold",
+        "voiceHandoff",
         "metadata",
         "readThroughSequence",
         "replyToMessageId",
@@ -203,6 +208,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         finalReplyExecutionId?: string;
         body?: string;
         clientMessageId?: string;
+        voiceHandoff?: unknown;
         replyToMessageId?: string;
         appMentions?: ChannelAppMention[];
         metadata?: Record<string, unknown>;
@@ -216,6 +222,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         launch?: unknown;
         summonIntents?: unknown;
       };
+      // A typed handoff cannot be combined with ordinary post or attribution features.
+      const voice = body.voiceHandoff === undefined ? undefined : voiceRequest(rawBody);
+      if (body.voiceHandoff !== undefined && (!voice || authUser.agentRun || authUser.mcpApplication)) {
+        return c.json({ error: "Invalid voice handoff" }, 400);
+      }
       // Older Web clients use the send endpoint. Decode before any prose,
       // mentions, placement or launch handling, including malformed answers.
       if (isQuestionnaireAnswerMetadata(body.metadata)) {
@@ -237,7 +248,9 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       // A bare Agent name cannot identify a live Instance. Refuse before any
       // publication rather than report success for a message that cannot route;
       // No text in the body (such as the retired `launch:force`) replaces an explicit launch request.
-      const unaddressed = launch || typeof body.body !== "string" ? [] : summonMentions(body.body);
+      const transcript = !principal && !body.senderAgentId && body.launch === false && !launch &&
+        voiceBlockOf(body.metadata) && isVoiceTranscriptBlock({ body: message.body });
+      const unaddressed = transcript || launch || typeof body.body !== "string" ? [] : summonMentions(body.body);
       if (unaddressed.length) {
         const readPrincipal = principal
           ? { kind: "agent" as const, id: principal.agentId, agentSpaceId: principal.spaceId }
@@ -288,6 +301,13 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       })) {
         return c.json({ error: "Sender identity does not match the Agent run token" }, 403);
       }
+        const voiceMetadata = voice && !message.appMentions?.length
+          ? await authorizeVoiceHandoff(c.env, channelId, authUser.id, voice) : undefined;
+        if (voice && !voiceMetadata) return c.json({ error: "Voice handoff unavailable for this call or view" }, 403);
+        const voiceReply = principal && body.finalReplyExecutionId && typeof message.body === "string"
+          ? await resolveVoiceFinal(c.env, channelId, { kind: "agent", id: principal.agentId, agentSpaceId: principal.spaceId },
+            message.body, body.finalReplyExecutionId) : undefined;
+        if (voiceReply) message.body = voiceReply.goodbye;
         const messageId = body.clientMessageId?.trim() || crypto.randomUUID();
         // Room allowed a human owner to attribute a post to a live Agent Run when
         // the host session is gone (daemon run-scoped birth-channel send).
@@ -428,6 +448,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         }
         const appMetadata = {
           ...callerMessageMetadata(body.metadata),
+          ...voiceMetadata,
+          ...(transcript ? { xmatrixProvenance: "system_fact" } : {}),
           ...(normalizedAppendFold ? { [BLOCK_FOLD_METADATA_KEY]: normalizedAppendFold } : {}),
           ...(authUser.mcpApplication ? { xmatrixMcpApplication: authUser.mcpApplication } : {}),
           ...(message.appMentions?.length ? { appMentions: message.appMentions } : {}),
@@ -450,6 +472,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           ...(afterMessageId ? { afterMessageId } : {}),
           ...(underMessageId ? { underMessageId } : {}),
           ...(body.invocationSelections === undefined ? {} : { invocationSelections: body.invocationSelections }),
+          ...(voiceReply ? { finalReplyVoiceAction: voiceReply.voiceAction } : {}),
           ...(body.finalReplyExecutionId === undefined ? {} : { finalReplyExecutionId: body.finalReplyExecutionId }),
           ...(body.awaitsResponse === true ? { awaitsResponse: true } : {}),
           ...(launch ? { launch: true } : {}),
@@ -532,7 +555,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           ...(typeof committed.parentMessageId === "string" ? { parentMessageId: committed.parentMessageId } : {}),
           ...(afterMessageId ? { afterMessageId } : {}),
         };
-        scheduleChannelLiveDelivery(
+        // A repeated handoff repairs its idempotent launch below, never delivers another steer.
+        if (!voice || committed.reused !== true) scheduleChannelLiveDelivery(
           c.env,
           (task) => c.executionCtx.waitUntil(task),
           channelId,
@@ -553,7 +577,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           committedLiveRouting(committed),
         );
         let commandRefusals: string[] = [];
-        if (typeof message.body === "string") {
+        if (!transcript && typeof message.body === "string") {
           // The message payload's sentAt predates validation and the database
           // transaction. Launch latency starts after the durable append returns,
           // so do not mislabel request-start time as commit time.
@@ -573,7 +597,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             ...((principal?.runId || attributedAgent?.runId)
               ? { senderRunId: principal?.runId || attributedAgent?.runId } : {}),
             sequence: Number(committed.sequence),
-            ...(body.launch === false ? { skipFirstMessageAutoStart: true } : {}),
+            ...(body.launch === false || voice ? { skipFirstMessageAutoStart: true } : {}),
+            ...(voice ? { voiceHandoff: true } : {}),
             ...(committed.reused !== true && body.invocationSelections === undefined
               ? { hasInvocationSelections: false } : {}),
             ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
@@ -584,7 +609,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             ...(body.finalReplyExecutionId ? { isFinalReply: true } : {}),
           });
           // waitUntil is cancelled after the response and the summon then vanishes.
-          if (productMessageControlFinishesBeforeResponse(message.body)) {
+          if (voice || productMessageControlFinishesBeforeResponse(message.body)) {
             // The message is committed; a handover the coordinator refused is a
             // retryable 503, and its retry re-runs the same launch idempotently.
             // A command that did nothing answers its sender here, not only on the message.
@@ -616,7 +641,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             sentAt: committed.committedAt,
             replyToMessageId: body.replyToMessageId,
             appMentions: message.appMentions,
-            metadata: body.metadata,
+            metadata: voiceMetadata ?? body.metadata,
             ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
           },
           ...(commandRefusals.length ? { commandRefusals } : {}),

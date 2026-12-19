@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { CodexVoiceSession } = require("./codex-voice-client.ts");
+const { CodexVoiceSession, sendVoiceMessageToChannel } = require("./codex-voice-client.ts");
 
 function installGlobal(t, name, value) {
   const original = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -476,4 +476,45 @@ test("a late opening receipt still leaves three quiet seconds within the recover
   assert.deepEqual(sentDataChannelFrames, []);
   await advanceCall(t, 500);
   assert.deepEqual(sentDataChannelFrames.map(f => f.channel), ["speakable"]);
+});
+
+
+test("sendVoiceMessageToChannel sends top-level clientMessageId and voiceHandoff payload to POST /messages", async (t) => {
+  const requests = [];
+  installGlobal(t, "fetch", async (url, init = {}) => {
+    requests.push({
+      url: String(url),
+      method: init.method,
+      body: JSON.parse(String(init.body)),
+    });
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      async json() {
+        return { message: { messageId: "11111111-1111-4111-8111-111111111111", entityVersion: 1 } };
+      },
+      async text() {
+        return JSON.stringify({ message: { messageId: "11111111-1111-4111-8111-111111111111", entityVersion: 1 } });
+      },
+    };
+  });
+
+  const payload = {
+    body: "@codex\n\n查一下空间动态",
+    launch: true,
+    clientMessageId: "11111111-1111-4111-8111-111111111111",
+    voiceHandoff: {
+      callId: "call-1",
+      voiceBlockId: "vb-1",
+      previousHandoffId: "00000000-0000-4000-8000-000000000000",
+      surface: { kind: "page", id: "p-1" },
+    },
+  };
+  const result = await sendVoiceMessageToChannel({ channelId: "ch-1", token: "tok-1", ...payload });
+  assert.equal(result.messageId, payload.clientMessageId);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/xmatrix/channels/ch-1/messages");
+  assert.equal(requests[0].method, "POST");
+  assert.deepEqual(requests[0].body, payload);
 });

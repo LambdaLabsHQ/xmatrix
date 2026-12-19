@@ -866,6 +866,10 @@ integration("public pages: an owner publishes a page every member reads, and any
     const draft = (await create("Draft", { parentPageId: roadmap.pageId })).page;
     const finance = (await create("Finance", { accessMode: "restricted" })).page;
     const budget = (await create("Budget", { parentPageId: finance.pageId })).page;
+    const openToSpace = pageId => pages.isOpenToSpace({ requestId: r(), spaceId: ids.space, principal: owner, pageId });
+    assert.equal(await openToSpace(q4.pageId), true);
+    assert.equal(await openToSpace(finance.pageId), false);
+    assert.equal(await openToSpace(budget.pageId), false, "even an owner's voice task must not expose a restricted subtree");
     const publish = (principal, pageId, published = true) => pages.publish({ requestId: r(), spaceId: ids.space,
       pageId, principal, published });
     const read = (pageId) => pages.publicRead({ requestId: r(), spaceId: ids.space, pageId });
