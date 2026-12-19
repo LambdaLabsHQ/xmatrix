@@ -9,6 +9,7 @@ import {
   executeSpaceLaunchPreview,
   formatAutoSummonDeclaration,
 } from "../src/registration-launch-dispatch.ts";
+import { orchestrateProductNewConversationStart } from "../src/product-agent-mention.ts";
 import { databaseRequestContext } from "@xmatrix/db";
 
 /** A directory that places the Channel in an active Space and answers nothing else. */
@@ -165,6 +166,7 @@ test('executeChannelAutoSummon skips half-finished drafts, stays silent on conve
   });
   t.mock.method(PostgresRegistrationLaunchRepository.prototype, 'previewLaunch', async () => {
     previewCalls += 1;
+    if (previewMode instanceof Error) throw previewMode;
     if (previewMode === 'conversation') throw new RegistrationAccessError('start_intent_declined', 409);
     return {
       harness: 'claude',
@@ -192,6 +194,31 @@ test('executeChannelAutoSummon skips half-finished drafts, stays silent on conve
   // Ordinary conversation stays silent and leaves no claim tombstone.
   previewMode = 'conversation';
   assert.deepEqual(await run('记录一下今天的会议纪要'), { claimed: false });
+  assert.equal(claims.length, 0);
+
+  // XMATRIX-HUB-HZ: an unavailable preview must reach the caller (including
+  // the no-registration guide) without reporting a Hub fault or taking the claim.
+  const diagnostics = [];
+  const start = error => {
+    previewMode = error;
+    return orchestrateProductNewConversationStart({
+      ...firstMessageInput, body: 'Fix the build', authorKind: 'user',
+      port: {
+        getChannel: async id => ({ id, metadata: { autoName: true } }),
+        decideFirstMessageLaunch: ({ body }) => run(body),
+        reportDiagnostic: diagnostic => diagnostics.push(diagnostic.error),
+      },
+    });
+  };
+  for (const [code, status] of [['registration_daemon_offline', 409], ['registration_not_found', 404],
+    ['registration_quota_exhausted', 409]]) {
+    assert.deepEqual(await start(new RegistrationAccessError(code, status)), { refused: code });
+  }
+  assert.deepEqual(diagnostics, []);
+  await start(new RegistrationAccessError('registration_selection_invalid', 409));
+  await start(new RegistrationAccessError('registration_daemon_offline', 503));
+  await start(Object.assign(new Error('unexpected'), { code: 'registration_daemon_offline' }));
+  assert.deepEqual(diagnostics, ['registration_selection_invalid', 'registration_daemon_offline', 'registration_daemon_offline']);
   assert.equal(claims.length, 0);
 
   // Settled task prose claims once and emits full canonical declaration syntax.

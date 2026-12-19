@@ -12,6 +12,7 @@ export type { ProductRebornInstanceMention, ProductHandoffInstanceMention };
  * module never creates a Run or issues daemon work itself.
  */
 
+import type { FirstMessageDecision } from "./registration-launch-dispatch";
 import type { HandoffSuccessor } from "./handoff-successor";
 import {
   isAutoSummonCandidateBody,
@@ -92,7 +93,7 @@ export interface ProductAgentMentionPort {
    * the harness and optional canonical declarative summon text, or none. */
   decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean; preferFastReply?: true;
     preferredCollaborator?: ChannelStandbyCollaboratorHint }):
-    Promise<{ claimed: boolean; harness?: string; declaration?: string }>;
+    Promise<FirstMessageDecision>;
   /** Why a reborn or handoff was refused, recorded on the address that asked
    * (`key` names it) rather than posted as a message. */
   recordResult?(channelId: string, text: string, key: string, code?: string): Promise<void>;
@@ -165,9 +166,11 @@ export async function orchestrateProductNewConversationStart(input: {
   // mechanical fast-reply path for human-authored settled prose.
   const preferFastReply = input.authorKind === "user";
   try {
-    const { harness, declaration } = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
+    const decision = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
       body: input.body, window: input.authorKind === "user", ...(preferFastReply ? { preferFastReply: true } : {}),
       ...(preferredCollaborator ? { preferredCollaborator } : {}) });
+    if (!decision.claimed) return decision.refused ? { refused: decision.refused } : {};
+    const { harness, declaration } = decision;
     return harness ? { harness, ...(declaration ? { declaration } : {}) } : {};
   } catch (error) {
     const refused = registrationRefusalCode(error);
