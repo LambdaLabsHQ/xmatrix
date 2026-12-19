@@ -49,7 +49,7 @@ test("rankStandbyCollaborators orders eligible online agents and skips unavailab
 
   const offered = [slow, signedOut, noAuto, fast];
   const ranked = rankStandbyCollaborators(offered);
-  assert.deepEqual(rankStandbyCollaborators(offered, Date.now(), "first").map(item => item.candidate), [fast]);
+  assert.deepEqual(rankStandbyCollaborators(offered, Date.now(), "first").map(item => item.candidate.key), [fast.key]);
   assert.deepEqual(
     ranked.map((item) => item.candidate.key.harness),
     ["antigravity", "claude"],
