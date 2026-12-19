@@ -332,6 +332,15 @@ require a browser interaction measurement.
 
 ## When the App's background service does not start
 
+A disabled daemon can miss CLI update notices. Test the installed and bundled
+versions independently. With 5.1.29-beta.107 installed and a signed seed
+that includes desktop recovery, keep the daemon lock held and verify that
+Welcome can select an agent after the local service confirms the owner.
+The App chooses the seed before sending the setup session, only for the
+single-store 5.1.29 betas from .58 through .109. A custom CLI path wins.
+Periodic refresh still uses the installed CLI. Never replay a failed import
+through another binary.
+
 A fresh desktop App has no installed CLI. It signs in through the CLI seed it
 ships (`Resources/cli`), which also creates the Machine, but nothing on PATH
 can run the daemon. Once signed in, the App installs that seed

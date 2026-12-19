@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Resume setup with an older CLI still installed
+
+A computer removed during reset can stop receiving CLI update notices. During setup, the packaged desktop app uses its signed CLI for session import when the installed CLI is a single-store beta missing recovery support (5.1.29-beta.58 through .109). It leaves explicit CLI overrides, periodic refresh and the installed files alone.
+
+Ship Desktop with its matching CLI. Verify with the [recovery matrix](architecture/first-space.md#verifying-recovery-after-reset). No migration. Recover with a CI-validated Desktop and CLI beta revert.
+
 ## Unreleased — Recover a desktop sign-in while the background service starts
 
 Desktop setup waits up to ten seconds for the local account check when startup holds the lock. For an already rejoined computer it can wake a disabled supervisor on the same Hub after verifying the saved account and local Machine in the owner's directory. New supervisors recheck the optional `onlyIfDisabled` condition when consuming the restart. Older supervisors use the existing generation-pinned status check. Background refresh never wakes a service. Welcome retries a refused automatic handoff once, shows unconfirmed sign-in in place and continues watching for the computer.
