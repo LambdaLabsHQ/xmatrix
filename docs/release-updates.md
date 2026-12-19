@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Preserve sign-in when the local daemon cannot confirm its owner
+
+Desktop session import now keeps the saved account when a running service does not answer the owner check. A first sign-in or offline change can still proceed while holding the daemon lock. Only a confirmed foreground switch can override a busy owner.
+
+Verify with `cargo test --manifest-path packages/cli-rs/Cargo.toml -p xmatrix-cli-runtime --lib runtime_session_commands`.
+Ship CLI. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Probe desktop session handoff on relaunch and re-check owner-busy in `DesktopSetupSteps`
 
 On relaunch, Electron has no cached session handoff. Automatic reconnect requires both Desktop and CLI to report a version with the owner check (5.1.29-beta.53 or later). `useDesktopSetupProgress` now runs one safe non-forced `saveCliSession` probe when the local daemon is running with no matching Hub machine or handoff yet so `owner-busy` (with exact active task count and `Switch and restart`) surfaces immediately or an idle daemon switches automatically. Clicking `Check again` while blocked on `owner-busy` also re-probes `saveCliSession` instead of reading a stale cached handoff, and `use-workspace-shell-actions.ts` skips `startDaemon()` on `owner-busy`/`restarting` outcomes.
