@@ -558,25 +558,6 @@ export const WEB_PROXY_ROUTES = {
   agent_instance: (spaceId: string, channelId: string, instanceId: string) =>
     `/api/xmatrix/agent-instances/${encodeURIComponent(instanceId)}?spaceId=${encodeURIComponent(spaceId)}&channelId=${encodeURIComponent(channelId)}`,
 } as const;
-export type AgentLifetime = "short" | "long";
-
-export interface AuthUser {
-  id: string;
-  email: string;
-  name?: string;
-  avatarUrl?: string;
-}
-
-export type AuthProvider = "supabase" | "better-auth" | "mock";
-
-export interface AuthResponse {
-  token: string;
-  refreshToken?: string;
-  authProvider?: AuthProvider;
-  user: AuthUser;
-  hubUrl: string;
-  relayUrl: string;
-}
 
 export function normalizeHubUrl(input?: string | null): string {
   const value = trimEnd((input || DEFAULT_HUB_URL).trim(), "/");
