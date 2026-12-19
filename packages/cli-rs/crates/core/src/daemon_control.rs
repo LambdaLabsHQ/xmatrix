@@ -115,8 +115,14 @@ pub async fn daemon_status(config_dir: &Path) -> Result<DaemonControlOutcome<Dae
     let Some(state) = load_control_state(config_dir)? else {
         return Ok(DaemonControlOutcome::Unavailable);
     };
+    status_with_state(&state).await
+}
+
+async fn status_with_state(
+    state: &DaemonControlState,
+) -> Result<DaemonControlOutcome<DaemonStatus>> {
     let Some((status, response_body)) =
-        send_control_request(&state, DAEMON_STATUS_PATH, "GET", &[]).await?
+        send_control_request(state, DAEMON_STATUS_PATH, "GET", &[]).await?
     else {
         return Ok(DaemonControlOutcome::Unavailable);
     };
@@ -139,8 +145,14 @@ pub async fn request_daemon_restart(
     let Some(state) = load_control_state(config_dir)? else {
         return Ok(DaemonControlOutcome::Unavailable);
     };
+    restart_with_state(&state).await
+}
+
+async fn restart_with_state(
+    state: &DaemonControlState,
+) -> Result<DaemonControlOutcome<DaemonControlResponse>> {
     let Some((status, response_body)) =
-        send_control_request(&state, DAEMON_RESTART_PATH, "POST", b"{}").await?
+        send_control_request(state, DAEMON_RESTART_PATH, "POST", b"{}").await?
     else {
         return Ok(DaemonControlOutcome::Unavailable);
     };
@@ -155,6 +167,27 @@ pub async fn request_daemon_restart(
     let response = serde_json::from_slice(&response_body)
         .map_err(|err| CliError::Auth(format!("Malformed daemon restart response: {err}")))?;
     Ok(DaemonControlOutcome::Available(response))
+}
+
+/// A removed Machine may still have a supervisor but no session broker.
+/// Pin both requests to the same supervisor even if the state file changes.
+pub async fn wake_disabled_after_rejoin(config_dir: &Path, hub_url: &str) -> Result<bool> {
+    let Some(state) = load_control_state(config_dir)? else {
+        return Ok(false);
+    };
+    let DaemonControlOutcome::Available(status) = status_with_state(&state).await? else {
+        return Ok(false);
+    };
+    if status.lifecycle != "disabled"
+        || status.generation != state.generation
+        || config::normalized_hub_origin(&status.hub_url) != config::normalized_hub_origin(hub_url)
+    {
+        return Ok(false);
+    }
+    Ok(matches!(
+        restart_with_state(&state).await?,
+        DaemonControlOutcome::Available(_)
+    ))
 }
 
 fn load_control_state(config_dir: &Path) -> Result<Option<DaemonControlState>> {
@@ -310,6 +343,64 @@ mod tests {
         ] {
             assert_eq!(normalize_loopback_control_url(invalid), None, "{invalid}");
         }
+    }
+
+    #[tokio::test]
+    async fn rejoin_wakes_only_the_disabled_supervisor_for_this_hub_and_generation() {
+        let root = xmatrix_test_support::TempDir::new("rejoin");
+        let hub = "https://hub.example.com";
+        assert!(!wake_disabled_after_rejoin(&root, hub).await.unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let generation = "00000000-0000-0000-0000-000000000003";
+        persist_control_state(
+            &root,
+            &DaemonControlState {
+                schema_version: DAEMON_CONTROL_SCHEMA_VERSION,
+                generation: generation.into(),
+                pid: std::process::id(),
+                url: format!("http://{}", listener.local_addr().unwrap()),
+                capability: "c".repeat(32),
+                updated_at: "1".into(),
+            },
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            for (state, origin, epoch) in [
+                ("ready", hub, generation),
+                ("disabled", "https://other.example.com", generation),
+                ("disabled", hub, "replaced"),
+                ("disabled", hub, generation),
+                ("starting", hub, generation),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut first_line = String::new();
+                tokio::io::AsyncBufReadExt::read_line(
+                    &mut tokio::io::BufReader::new(&mut stream),
+                    &mut first_line,
+                )
+                .await
+                .unwrap();
+                let body = if state == "starting" {
+                    assert_eq!(first_line, "POST /daemon/restart HTTP/1.1\r\n");
+                    serde_json::json!({"lifecycle":state})
+                } else {
+                    assert_eq!(first_line, "GET /daemon/status HTTP/1.1\r\n");
+                    serde_json::json!({"schemaVersion":1, "lifecycle":state, "generation":epoch, "hubUrl":origin, "updatedAt":"1"})
+                }.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        for expected in [false, false, false, true] {
+            assert_eq!(
+                wake_disabled_after_rejoin(&root, hub).await.unwrap(),
+                expected
+            );
+        }
+        server.await.unwrap();
     }
 
     #[tokio::test]

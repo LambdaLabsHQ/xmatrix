@@ -188,6 +188,11 @@ command is `retire-machine` on the owner's user authority.
   and Machine only. Desktop verifies the local identity again before
   restarting the service with its existing sign-in. Automatic session
   checks and credential refreshes never rejoin a removed computer.
+- After a successful rejoin, CLI login can encounter a disabled supervisor
+  that still holds the process lock while the session broker is absent.
+  Login wakes that supervisor through its control endpoint after matching
+  its generation and Hub origin, then waits for the broker to confirm the
+  session. It skips a second start or restart on this path.
 
 ## Delivery order
 
