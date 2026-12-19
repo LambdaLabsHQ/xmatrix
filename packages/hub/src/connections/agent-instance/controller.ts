@@ -18,6 +18,7 @@ const AGENT_INSTANCE_MESSAGE_TYPES = new Set([
   "channel_message",
   "channel_activity",
   "channel_message_ack",
+  "agent_inbox_ack",
   "get_channel_history",
   "presence_update",
   "agent_model_switch_result",

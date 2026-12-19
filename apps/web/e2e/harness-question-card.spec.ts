@@ -54,7 +54,11 @@ async function openChannel(page: import("@playwright/test").Page, messages: unkn
   });
   await fixtureJson(page, "history", "**/api/xmatrix/channels/channel-general/history**", { messages, hasMore: false });
   await fixtureJson(page, "answer", "**/api/xmatrix/channels/channel-general/messages",
-    { message: { id: "answer-id" } }, { method: "POST" });
+    {
+      ok: true,
+      cardMessageId: "message-question",
+      questionnaireState: { state: "answered", answers: { branch: ["release"] } },
+    }, { method: "POST" });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
 }
 
