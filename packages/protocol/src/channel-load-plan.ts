@@ -234,7 +234,13 @@ export function evaluateChannelLoadPlanDag(
       if (workload.preload?.state === "ready") return lookup;
       // Unknown work has no certified tail. It may still finish immediately.
       const remaining = workload.preload?.state === "pending" ? workload.preload.remaining : undefined;
-      return loadComposeSerial(lookup, remaining ?? { lowerUs: 0, upperUs: 0, tailViolBps: 10_000 });
+      // Reject malformed evidence before the numeric adapter can clamp it to zero.
+      if (remaining && Number.isSafeInteger(remaining.lowerUs) && remaining.lowerUs >= 0
+        && Number.isSafeInteger(remaining.upperUs) && remaining.upperUs >= remaining.lowerUs
+        && Number.isSafeInteger(remaining.tailViolBps) && remaining.tailViolBps >= 0 && remaining.tailViolBps <= 10_000) {
+        return loadComposeSerial(lookup, remaining);
+      }
+      return loadComposeSerial(lookup, { lowerUs: 0, upperUs: 0, tailViolBps: 10_000 });
     }
     const right = evalNode(node.right, seenRefs);
     if (node.left.op === "preload_completion" && workload.preload?.state === "invalid") return right;

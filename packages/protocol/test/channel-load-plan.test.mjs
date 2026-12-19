@@ -266,3 +266,17 @@ test("joining the sole outstanding bundle cannot borrow an imaginary second netw
     assert.equal(join(preload).verdict, "unverified_gap");
   }
 });
+
+test("unusable remaining-work evidence cannot be rounded into a free preload", () => {
+  for (const remaining of [
+    { lowerUs: 0, upperUs: NaN, tailViolBps: 0 },
+    { lowerUs: 300, upperUs: 0, tailViolBps: 0 },
+    { lowerUs: 0, upperUs: 100, tailViolBps: -1 },
+    { lowerUs: 0, upperUs: 100 },
+  ]) {
+    const result = verifyChannelLoadPlanBudget("switch_join_preload", "switchP95", {
+      workload: { openingRows: 18, preload: { state: "pending", remaining } },
+    });
+    assert.equal(result.verdict, "unverified_gap");
+  }
+});
