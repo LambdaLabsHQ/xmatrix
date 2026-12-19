@@ -14,6 +14,8 @@ import type { FaceOf } from "@xmatrix/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
+import { whilePageActive } from "@/lib/connectivity/connectivity";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { readActiveGlideOffset } from "./use-working-cursor";
 import {
   buildMobileRailAnchorPoint,
@@ -90,7 +92,8 @@ function caretPositionsEqual(
   if (a.size !== b.size) return false;
   for (const [key, va] of a) {
     const vb = b.get(key);
-    if (!vb || vb.direction !== va.direction || Boolean(vb.inlined) !== Boolean(va.inlined) || Math.abs(vb.targetY - va.targetY) > 1) {
+    if (!vb || vb.direction !== va.direction || Boolean(vb.inlined) !== Boolean(va.inlined)
+      || (va.direction === "in" && !va.inlined && Math.abs(vb.targetY - va.targetY) > 1)) {
       return false;
     }
   }
@@ -102,10 +105,11 @@ export function useMobileCaretPositions(
   enabled: boolean,
   depsSignature?: string,
 ): ReadonlyMap<string, MeasuredMobileCaretPosition> {
+  const paneActive = useAnimationActivity();
   const [positions, setPositions] = useState<ReadonlyMap<string, MeasuredMobileCaretPosition>>(() => new Map());
 
   useLayoutEffect(() => {
-    if (!enabled || !scrollRoot) {
+    if (!paneActive || !enabled || !scrollRoot) {
       setPositions((prev) => (prev.size === 0 ? prev : new Map()));
       return;
     }
@@ -113,12 +117,17 @@ export function useMobileCaretPositions(
     let frame = 0;
     const measure = () => {
       frame = 0;
+      const carets = scrollRoot.querySelectorAll<HTMLElement>("[data-working-cursor-caret][data-cursor-actor-key]");
+      if (!carets.length) {
+        setPositions((prev) => (prev.size === 0 ? prev : new Map()));
+        return;
+      }
       const rootRect = scrollRoot.getBoundingClientRect();
       if (rootRect.height <= 0) return;
       const layoutHeight = scrollRoot.clientHeight || rootRect.height;
       const scaleY = layoutHeight > 0 ? rootRect.height / layoutHeight : 1;
       const next = new Map<string, MeasuredMobileCaretPosition>();
-      for (const el of scrollRoot.querySelectorAll<HTMLElement>("[data-working-cursor-caret][data-cursor-actor-key]")) {
+      for (const el of carets) {
         const key = el.dataset.cursorActorKey;
         if (!key) continue;
         const rect = el.getBoundingClientRect();
@@ -138,25 +147,28 @@ export function useMobileCaretPositions(
       if (!frame) frame = requestAnimationFrame(measure);
     };
 
-    measure();
-    scrollRoot.addEventListener("scroll", schedule, { passive: true });
-    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
-    resize?.observe(scrollRoot);
-    const mutations = new MutationObserver(schedule);
-    mutations.observe(scrollRoot, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-cursor-actor-key", "data-cursor-state", "data-mobile-rail-fallback"],
-    });
+    return whilePageActive(() => {
+      measure();
+      scrollRoot.addEventListener("scroll", schedule, { passive: true });
+      const resize = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+      resize?.observe(scrollRoot);
+      const mutations = new MutationObserver(schedule);
+      mutations.observe(scrollRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-cursor-actor-key", "data-cursor-state", "data-mobile-rail-fallback"],
+      });
 
-    return () => {
-      if (frame) cancelAnimationFrame(frame);
-      scrollRoot.removeEventListener("scroll", schedule);
-      resize?.disconnect();
-      mutations.disconnect();
-    };
-  }, [enabled, scrollRoot, depsSignature]);
+      return () => {
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        scrollRoot.removeEventListener("scroll", schedule);
+        resize?.disconnect();
+        mutations.disconnect();
+      };
+    });
+  }, [enabled, paneActive, scrollRoot, depsSignature]);
 
   return positions;
 }

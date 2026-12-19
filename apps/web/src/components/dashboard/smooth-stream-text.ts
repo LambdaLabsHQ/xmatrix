@@ -1,4 +1,6 @@
+import { whilePageActive } from "@/lib/connectivity/connectivity";
 import { useEffect, useRef, useState } from "react";
+import { resolveStreamRevealIntervalMs } from "./mobile-dock-policy";
 import {
   STREAM_DEFAULT_VELOCITY_CHARS_PER_MS,
   STREAM_MIN_VELOCITY_CHARS_PER_MS,
@@ -155,10 +157,11 @@ export function advanceStreamRevealWithVelocity(
   elapsedMs: number,
   velocityCharsPerMs: number | undefined,
   carry = 0,
+  longestFrameMs = STREAM_LONGEST_FRAME_MS,
 ): VelocityAdvanceResult {
   const backlog = reveal.target.length - reveal.shown;
   if (backlog <= 0) return { reveal, carry: 0 };
-  const elapsed = Math.min(Math.max(elapsedMs, 0), STREAM_LONGEST_FRAME_MS);
+  const elapsed = Math.min(Math.max(elapsedMs, 0), longestFrameMs);
   const baseVelocity = Math.max(
     STREAM_MIN_VELOCITY_CHARS_PER_MS,
     velocityCharsPerMs ?? STREAM_DEFAULT_VELOCITY_CHARS_PER_MS,
@@ -235,6 +238,20 @@ export function reconcileSmoothStreamTarget(
 }
 
 /**
+ * Runs `step` once, either on the next display frame (`intervalMs` 0) or after
+ * `intervalMs` on mobile shells, so a phone streaming a reply wakes at the
+ * policy's 10 Hz instead of at 60-120 Hz. Returns how to call it off.
+ */
+export function scheduleRevealStep(intervalMs: number, step: (now: number) => void): () => void {
+  if (intervalMs > 0 || typeof requestAnimationFrame !== "function") {
+    const timer = setTimeout(() => step(performance.now()), Math.max(intervalMs, 16));
+    return () => clearTimeout(timer);
+  }
+  const frame = requestAnimationFrame(step);
+  return () => cancelAnimationFrame(frame);
+}
+
+/**
  * Smoothly paces live-streaming text locked to the model's real incoming token
  * velocity and drains monotonically through the `streaming -> persisted` boundary
  * so prose emerges with a liquid opacity frontier and never jumps or replays.
@@ -276,30 +293,38 @@ export function useSmoothStreamState(text: string | undefined, active = true): S
   const behind = reveal ? reveal.target.length - reveal.shown : 0;
 
   useEffect(() => {
-    if (reduced || behind <= 0 || typeof requestAnimationFrame !== "function") return;
+    if (reduced || behind <= 0) return;
     setTypingGrace(true);
-    let last = performance.now();
-    let frame = requestAnimationFrame(function step(now) {
-      const current = revealRef.current;
-      if (!current) return;
-      const { reveal: advanced, carry } = advanceStreamRevealWithVelocity(
-        current,
-        now - last,
-        velocityRef.current?.velocity,
-        carryRef.current,
-      );
-      last = now;
-      carryRef.current = carry;
-      revealRef.current = advanced;
-      if (advanced.shown !== current.shown) {
-        setFrame((count) => count + 1);
-      }
-      if (advanced.shown < advanced.target.length) {
-        frame = requestAnimationFrame(step);
-      }
+    const intervalMs = resolveStreamRevealIntervalMs();
+    // A 100 ms mobile step must count as 100 ms, or the reveal would lag the stream.
+    const longestFrameMs = Math.max(STREAM_LONGEST_FRAME_MS, intervalMs * 2);
+    // New packets replace the target in the ref. Restarting the timer on
+    // each packet starves the reveal when packets arrive faster than 100 ms.
+    return whilePageActive(() => {
+      let last = performance.now();
+      let cancel = scheduleRevealStep(intervalMs, function step(now) {
+        const current = revealRef.current;
+        if (!current || current.shown >= current.target.length) return;
+        const { reveal: advanced, carry } = advanceStreamRevealWithVelocity(
+          current,
+          now - last,
+          velocityRef.current?.velocity,
+          carryRef.current,
+          longestFrameMs,
+        );
+        last = now;
+        carryRef.current = carry;
+        revealRef.current = advanced;
+        if (advanced.shown !== current.shown) {
+          setFrame((count) => count + 1);
+        }
+        // Cleanup cancels the next tick after a drained render. If a new
+        // packet joins that same render the clock must remain scheduled.
+        cancel = scheduleRevealStep(intervalMs, step);
+      });
+      return () => cancel();
     });
-    return () => cancelAnimationFrame(frame);
-  }, [reduced, behind > 0, reveal?.target]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reduced, behind > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Release solid-caret typing grace shortly after the buffer drains so a real
   // pause lets the caret breathe calmly again.

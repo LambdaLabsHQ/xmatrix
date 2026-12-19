@@ -473,8 +473,10 @@ function pathnameOnly(path: string): string {
 }
 
 function writeHistoryEntry(mode: "push" | "replace", data: unknown, path: string): void {
-  const stayInAppShell =
-    isAppShellPath(window.location.pathname) && isAppShellPath(pathnameOnly(path));
+  // The phone Back entry tracks the latest URL in its History wrappers.
+  // Calling the prototype directly would restore the list when closing details.
+  const stayInAppShell = !window.__xmatrixBackEntryActive
+    && isAppShellPath(window.location.pathname) && isAppShellPath(pathnameOnly(path));
   if (mode === "push") {
     if (stayInAppShell && nativeHistoryPushState) {
       nativeHistoryPushState.call(window.history, data, "", path);

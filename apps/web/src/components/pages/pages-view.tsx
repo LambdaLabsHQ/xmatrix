@@ -975,7 +975,7 @@ function PagesView({
     });
   }, []);
   const jumpToCollaboratorRef = useRef<(key: string) => void>(() => {});
-  const mobilePageRailEnabled = phone && mode === "page" && drawn;
+  const mobilePageRailEnabled = paneActive && phone && mode === "page" && drawn;
   const inspectedMobilePageActorKey = mobilePageRailEnabled && inspectedCursor
     ? (inspectedCursor.mobileAnchor?.actorKey ?? `agent:${inspectedCursor.details.instanceId}`)
     : null;

@@ -5,6 +5,7 @@ import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
+import { mobilePlatform } from "@/lib/mobile-power";
 import { agentProblemOf, attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isDocumentBlockRecord, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
@@ -1393,7 +1394,7 @@ export function browserDevicePresence(
   const userAgentData = (navigator as Navigator & {
     userAgentData?: { platform?: string };
   }).userAgentData;
-  const platform = normalizeClientPlatform(userAgentData?.platform || navigator.platform);
+  const platform = mobilePlatform() ?? normalizeClientPlatform(userAgentData?.platform || navigator.platform);
   return {
     client: "web",
     label: "web",

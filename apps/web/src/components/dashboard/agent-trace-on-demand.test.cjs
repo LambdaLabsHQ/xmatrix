@@ -565,10 +565,10 @@ test("one instance holding its read open does not delay another instance", async
   releaseSlow();
 });
 
-test("a failing live read backs off and a hidden tab asks rarely", () => {
+test("a failing live read backs off and a successful read resets the delay", () => {
   const failures = new Map();
   const next = (failed, extra = {}) => liveSyncDelayMs({
-    held: false, failed, refreshIntervalMs: 1_000, failures, instanceId: "i", hidden: false, ...extra,
+    held: false, failed, refreshIntervalMs: 1_000, failures, instanceId: "i", ...extra,
   });
   assert.equal(next(false), 1_000);
   assert.deepEqual([next(true), next(true), next(true)], [2_000, 4_000, 8_000]);
@@ -576,7 +576,6 @@ test("a failing live read backs off and a hidden tab asks rarely", () => {
   assert.equal(next(true), 30_000);
   assert.equal(next(false), 1_000, "a success resets the backoff");
   assert.equal(next(false, { held: true }), 0);
-  assert.equal(next(false, { hidden: true }), 15_000);
 });
 
 test("a host that cannot serve its trace is asked again with backoff, not every interval", async (t) => {
@@ -636,4 +635,51 @@ test("live trace reads keep the newest host position while filling a multi-page 
   assert.equal(reads[1].since, position(2));
   assert.equal(reads[2].before, position(4));
   assert.equal(reads[3].since, position(5));
+});
+
+test("hiding a trace aborts the long poll and resumes once from the same cursor", async (t) => {
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const win = new EventTarget();
+  const oldDocument = globalThis.document;
+  const oldWindow = globalThis.window;
+  globalThis.document = doc;
+  globalThis.window = win;
+  t.after(() => { globalThis.document = oldDocument; globalThis.window = oldWindow; });
+  const requests = [];
+  const sync = await startTimedSync(t, {
+    waitMs: 25_000,
+    fetchHistory: async (id, options) => {
+      requests.push(options);
+      if (!options.since) return Response.json(history(id));
+      return new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }));
+    },
+  });
+  assert.equal(requests.length, 2);
+  assert.ok(requests[1].since);
+  win.dispatchEvent(new Event("xmatrix:native-suspend"));
+  assert.equal(requests[1].signal.aborted, true);
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  win.dispatchEvent(new Event("xmatrix:native-resume"));
+  for (let i = 0; i < 20; i++) {
+    t.mock.timers.tick(60_000);
+    await flushImmediate();
+  }
+  assert.equal(requests.length, 2, "no background reads, even if native resume precedes visibility");
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  doc.dispatchEvent(new Event("visibilitychange"));
+  t.mock.timers.tick(0);
+  await flushImmediate();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].since, requests[1].since);
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(requests[2].signal.aborted, true);
+  sync.cancel();
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  t.mock.timers.tick(60_000);
+  await flushImmediate();
+  assert.equal(requests.length, 3, "closing the trace prevents a later restart");
 });

@@ -12,6 +12,12 @@ export const SUSPENSION_GAP_MS = 20_000;
 /** The iOS app dispatches this on every page when it returns to the foreground. */
 export const NATIVE_RESUME_EVENT = "xmatrix:native-resume";
 
+/**
+ * The iOS and Android apps dispatch this when they go to the background (unless a
+ * voice call keeps the page running). Timers and heartbeats stop until resume.
+ */
+export const NATIVE_SUSPEND_EVENT = "xmatrix:native-suspend";
+
 export interface ResumeSignal {
   /** The page may have been frozen: its sockets can be OPEN and dead. */
   suspended: boolean;
@@ -96,5 +102,60 @@ export function subscribeResume(listener: Listener): () => void {
       detach?.();
       detach = undefined;
     }
+  };
+}
+
+function watchPageActivity(doc: Document, win: Window) {
+  const activities = new Set<() => void>();
+  let suspended = false;
+  const update = (event: Event) => {
+    if (event.type === NATIVE_SUSPEND_EVENT) suspended = true;
+    else if (event.type === NATIVE_RESUME_EVENT || !doc.hidden) suspended = false;
+    for (const refresh of activities) refresh();
+  };
+  doc.addEventListener("visibilitychange", update);
+  win.addEventListener(NATIVE_SUSPEND_EVENT, update);
+  win.addEventListener(NATIVE_RESUME_EVENT, update);
+  return {
+    activities,
+    suspended: () => suspended,
+    dispose() {
+      doc.removeEventListener("visibilitychange", update);
+      win.removeEventListener(NATIVE_SUSPEND_EVENT, update);
+      win.removeEventListener(NATIVE_RESUME_EVENT, update);
+    },
+  };
+}
+
+const pageActivity = new WeakMap<Document, ReturnType<typeof watchPageActivity>>();
+
+export function pageActive(): boolean {
+  return typeof document === "undefined" || (!document.hidden && !pageActivity.get(document)?.suspended());
+}
+
+/** Own passive work for each visible interval. Multiple native and DOM events
+ * for the same transition must not start a second clock or live read. */
+export function whilePageActive(start: () => () => void): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return start();
+  const doc = document;
+  const watch = pageActivity.get(doc) ?? watchPageActivity(doc, window);
+  pageActivity.set(doc, watch);
+  let stop: (() => void) | undefined;
+  const refresh = () => {
+    if (!doc.hidden && !watch.suspended()) stop ??= start();
+    else {
+      stop?.();
+      stop = undefined;
+    }
+  };
+  watch.activities.add(refresh);
+  refresh();
+  return () => {
+    if (!watch.activities.delete(refresh)) return;
+    if (!watch.activities.size) {
+      watch.dispose();
+      pageActivity.delete(doc);
+    }
+    stop?.();
   };
 }

@@ -5,6 +5,7 @@ import { Layers, SquareTerminal, type LucideIcon } from "lucide-react";
 import type { AgentRuntimeWaiting } from "@xmatrix/protocol";
 
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
+import { whilePageActive } from "@/lib/connectivity/connectivity";
 import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import type { AgentWorkItem } from "./workspace-shell-message-model";
 
@@ -40,9 +41,8 @@ export function useIntentSince(items: readonly Pick<AgentWorkItem, "key" | "inte
 
 interface SharedClockBucket {
   now: number;
-  timer: number | null;
   listeners: Set<() => void>;
-  onVisibilityChange: () => void;
+  unsubscribe: () => void;
 }
 
 const sharedClocksByWindow = new WeakMap<Window, Map<number, SharedClockBucket>>();
@@ -73,11 +73,13 @@ function subscribeSharedClock(intervalMs: number, listener: () => void): () => v
     };
     const nextBucket: SharedClockBucket = {
       now: Date.now(),
-      timer: win.setInterval(tick, period),
       listeners: new Set(),
-      onVisibilityChange: tick,
+      unsubscribe: whilePageActive(() => {
+        tick();
+        const timer = win.setInterval(tick, period);
+        return () => win.clearInterval(timer);
+      }),
     };
-    document.addEventListener("visibilitychange", nextBucket.onVisibilityChange);
     buckets.set(period, nextBucket);
     bucket = nextBucket;
   }
@@ -87,8 +89,7 @@ function subscribeSharedClock(intervalMs: number, listener: () => void): () => v
     if (!current) return;
     current.listeners.delete(listener);
     if (current.listeners.size === 0) {
-      if (current.timer !== null) win.clearInterval(current.timer);
-      document.removeEventListener("visibilitychange", current.onVisibilityChange);
+      current.unsubscribe();
       buckets.delete(period);
     }
   };

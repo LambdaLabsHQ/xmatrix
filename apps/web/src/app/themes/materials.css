@@ -68,8 +68,8 @@ html[data-app-theme] .xmatrix-app.bg-popover {
   border-radius: 14px !important;
   padding: 5px !important;
   box-shadow: var(--m-pop-shadow) !important;
-  -webkit-backdrop-filter: blur(10px) saturate(1.1) !important;
-  backdrop-filter: blur(10px) saturate(1.1) !important;
+  -webkit-backdrop-filter: var(--app-mobile-glass-off, blur(10px) saturate(1.1)) !important;
+  backdrop-filter: var(--app-mobile-glass-off, blur(10px) saturate(1.1)) !important;
 }
 
 html[data-app-theme] .xmatrix-app .bg-popover :is([role="option"], [role="menuitem"], [role="menuitemradio"]):hover,
@@ -407,7 +407,7 @@ html[data-app-theme] .xmatrix-app.app-dialog-overlay {
    right (Daniel 2026-12-01). Small controls blur 2px and never showed it. */
 html[data-app-theme="wood"] .xmatrix-app .app-dialog-panel.app-liquid-glass-fill {
   --app-liquid-surface-bg: oklch(1 0.012 92 / 0.8);
-  --app-liquid-backdrop-filter: var(--app-liquid-lens,) blur(22px) saturate(1.6) brightness(1.04);
+  --app-liquid-backdrop-filter: var(--app-mobile-glass-off, var(--app-liquid-lens,) blur(22px) saturate(1.6) brightness(1.04));
   --muted-foreground: oklch(0.38 0.04 60);
   --border: oklch(0.4 0.07 60 / 0.16);
   color: oklch(0.16 0.02 55) !important;
@@ -646,25 +646,27 @@ html[data-app-theme] .xmatrix-app .app-space-setup-card .app-runtime-choice.app-
 }
 
 /* ============================================================
-   iOS WKWebView thermal & ProMotion guardrails
+   Mobile shell and browser thermal guardrails
    The iOS native shell already renders real hardware Liquid Glass via UIKit's
    UITabBar. Inside WKWebView, CSS backdrop-filter over 120Hz scrolling/streaming
    content allocates full-Retina offscreen IOSurface blur passes every frame, and
    infinite decorative CSS animations pin ProMotion at 120Hz instead of LTPO idle.
    ============================================================ */
-html[data-desktop-platform="ios"] {
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) {
   --app-liquid-material: none;
   --app-liquid-vibrancy: ;
   --app-glass-filter: none;
   --app-glass-filter-soft: none;
   --app-liquid-backdrop-filter: none;
   --app-glass-backdrop: none;
+  /* Portaled popovers and dialogs sit outside the app shell; their own blur reads this. */
+  --app-mobile-glass-off: none;
   --app-liquid-surface-bg: oklch(0.99 0.008 90 / 0.94);
   --m-pop-bg: oklch(0.99 0.008 90 / 0.96);
   --m-trough-bg: oklch(0.972 0.008 88 / 0.94);
 }
 
-html[data-desktop-platform="ios"] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell :is(
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell :is(
   .app-liquid-glass-surface,
   .app-composer-box,
   .app-dialog-panel,
@@ -691,7 +693,7 @@ html[data-desktop-platform="ios"] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-a
   backdrop-filter: none !important;
 }
 
-html[data-desktop-platform="ios"] .xmatrix-app :is(
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) .xmatrix-app :is(
   .app-live-doing,
   .app-content-skeleton-line,
   .app-skeleton-bar,
@@ -701,9 +703,13 @@ html[data-desktop-platform="ios"] .xmatrix-app :is(
   .app-space-switcher-name-pending,
   .animate-pulse,
   .animate-ping,
+  .animate-app-caret-breathe,
   .page-writer-dots i,
-  .page-pen-doing.is-thinking,
-  .page-program-working
-) {
+  .page-pen-doing.is-thinking
+),
+html:is([data-desktop-platform="ios"], [data-desktop-platform="android"], [data-mobile-power]) .xmatrix-app :is(
+  .ProseMirror-yjs-cursor[data-working-cursor-caret],
+  .program-flow-note
+)::before {
   animation: none !important;
 }

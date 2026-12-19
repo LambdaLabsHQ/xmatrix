@@ -261,7 +261,7 @@ test("HumanRuntimeTransport drops unfocused presence, activity, non-attention ev
 
   port.accept(mobileWs);
   port.accept(desktopWs);
-  const capabilities = ["presence_digest", "presence_coverage", "instance_records"];
+  const capabilities = ["presence_digest", "presence_coverage", "instance_records_v1"];
   await port.handleFrame(mobileWs, JSON.stringify({
     type: "human_connect",
     token: "t",
@@ -325,6 +325,16 @@ test("HumanRuntimeTransport drops unfocused presence, activity, non-attention ev
     body: "focused channel update",
   }));
   assert.equal(mobileSent.filter((f) => f.type === "channel_message_updated" && f.channelId === "ch-focused").length, 1);
+
+  // 6. Instance facts: a focused phone takes only its own Channel's records; desktop takes all.
+  mobileSent.length = 0;
+  desktopSent.length = 0;
+  const fact = (channelId) => ({ id: `${channelId}:1`, channelId, channelInstanceId: "1", status: "busy" });
+  port.deliverToUser("user-1", { type: "instance_records", records: [fact("ch-other")] });
+  assert.equal(mobileSent.length, 0, "another Channel's Instance record costs a focused phone 0 frames");
+  port.deliverToUser("user-1", { type: "instance_records", records: [fact("ch-other"), fact("ch-focused")] });
+  assert.deepEqual(mobileSent.map((f) => f.records.map((r) => r.channelId)), [["ch-focused"]]);
+  assert.deepEqual(desktopSent.map((f) => f.records.length), [1, 2], "desktop keeps every record");
 
   await port.handleClose(mobileWs);
   await port.handleClose(desktopWs);
