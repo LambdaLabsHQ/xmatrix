@@ -35,7 +35,7 @@ const OPERATION_FAMILIES = new Set([
   "billing-checkout", "channel", "channel-catalog", "channel-purge", "content", "cross-space-read", "decision",
   "governance", "human-profile", "launch", "machine",
   "machine-control", "machine-lifecycle", "machine-request",
-  "membership", "message", "page", "postgres", "preference-canary",
+  "membership", "message", "norn", "page", "postgres", "preference-canary",
   "projection-recovery", "reborn", "registration", "reply-recovery", "role", "runtime", "scheduler",
   "secret-broker", "secret-value", "shared-memory", "slack-oauth", "space", "space-invite", "space-secret",
   "space-join", "space-join-request", "space-placement", "trace-access", "transfer",

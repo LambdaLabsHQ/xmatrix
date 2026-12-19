@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover Norn work after brief database disconnects
+
+The Hub retries a lost Norn work-list read once. A ledger transaction interrupted before commit takes a fresh program lock and reads the current ledger again. An uncertain commit never triggers an automatic replay. Database metrics now identify Norn operations.
+
+Ship Hub. Verify with Norn recovery, Norn PostgreSQL integration and database telemetry tests. No migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Recover Sentry webhook admission after brief database contention
 
 The Hub can retry an early lock timeout or disconnect once when recording a signed Sentry event. If the commit response is lost, it checks the exact receipt before acknowledging delivery.
