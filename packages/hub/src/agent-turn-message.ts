@@ -225,7 +225,7 @@ function formatInlineCommentPlacement(
     "Never leave an inline comment unanswered or dump its answer into an unrelated passage or the Channel tail (`⟦doc append⟧`):\n" +
     `- Comment reply (required): \`⟦doc comment reply:${comment.commentId}⟧\` — answer directly, or briefly state what changed when you edited the body. If you changed the body, include a link to the changed location such as \`[label](#doc:${comment.targetMessageId})\` (or \`#doc:<newBlockId>\` for a newly inserted block, \`#section:<slug>\`, or \`page:<id>#<section>\`); omit the link when only answering inside the comment.\n` +
     `- Main body (only when the comment asks to revise, fix, expand, or add examples): update only the relevant anchored location (\`⟦doc patch:${comment.targetMessageId}⟧\` / \`⟦doc edit:${comment.targetMessageId}⟧\`, or insert right next to it with \`⟦doc ${mainAnchor}:${mainAnchorTarget}⟧\`).\n` +
-    `- Crystallize/resolve: if your update (and any relevant Memory Page update) fulfills this comment, mark it resolved (\`⟦doc comment resolve:${comment.commentId}⟧\`) after replying in-thread; leave it open if discussion is still ongoing.${historyHint}`;
+    `- Crystallize/resolve: mark it resolved (\`⟦doc comment resolve:${comment.commentId}⟧\`) ONLY after writing the outcome into the main body (or relevant Memory Page); a pure in-thread answer must stay open for the human (resolved comments are hidden from the document — never resolve just for replying).${historyHint}`;
 }
 
 function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): string {
