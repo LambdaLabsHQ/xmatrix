@@ -83,9 +83,12 @@ test("a harness question card answers its request with the picked option", async
   await expect(page.locator('[data-questionnaire-card="answered"]')).toBeVisible();
 });
 
-test("an answered card stays closed and shows its answer", async ({ page }) => {
-  await openChannel(page, [questionCard, {
-    messageId: "message-answer",
+test("an answered card stays closed, shows its answer in place, and its runtime wake never renders as prose", async ({ page }) => {
+  await openChannel(page, [{
+    ...questionCard,
+    questionnaireState: { state: "answered", answers: { branch: ["staging"] } },
+  }, {
+    messageId: "norn-harness-answer:rq-1",
     channelId: "channel-general",
     sequence: 2,
     body: "staging",
@@ -100,8 +103,9 @@ test("an answered card stays closed and shows its answer", async ({ page }) => {
     },
   }]);
   const card = page.locator('[data-questionnaire-card="answered"]');
-  // The typed answer shows as the chosen line; the options stay, unpicked.
+  // The typed answer shows once, as the chosen line on the card; the runtime wake is not a Document Block.
   await expect(card.getByText("staging", { exact: true })).toBeVisible();
+  await expect(page.getByText("staging", { exact: true })).toHaveCount(1);
   await expect(card.getByRole("radio", { name: /release/ })).not.toBeChecked();
   await expect(card.getByRole("button", { name: "Send answer" })).toHaveCount(0);
   await expect(card.getByRole("textbox")).toHaveCount(0);

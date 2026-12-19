@@ -8,6 +8,9 @@
  *      in-place transition kinds (`xmatrix.questionnaire.withdrawn`,
  *      `xmatrix.system.parameter-control`, `xmatrix.system.turn-retry`,
  *      `xmatrix.system.settings-ready`) anywhere in `packages/hub/src/`.
+ *      Questionnaire-answer runtime wakes must use the protocol-owned
+ *      `QUESTIONNAIRE_ANSWER_KIND` constant (never a drifted local literal) and
+ *      must classify as `agent_inbox_wake`, never as a readable Document Block.
  *   2. Single Agent Inbox write boundary & human live/document isolation:
  *      - Only `packages/hub/src/agent-inbox.ts` may instantiate `PostgresAgentInboxRepository`.
  *      - `packages/hub/src/channel-messages.ts` must invoke `mirrorAgentInboxWake(`
@@ -52,6 +55,7 @@ export function scanLiveDocumentBoundaries(repoRoot) {
     { re: /["'`]xmatrix\.system\.parameter-control["'`]/u, label: "retired `xmatrix.system.parameter-control` standalone message write" },
     { re: /["'`]xmatrix\.system\.turn-retry["'`]/u, label: "retired `xmatrix.system.turn-retry` standalone message write" },
     { re: /["'`]xmatrix\.system\.settings-ready["'`]/u, label: "retired `xmatrix.system.settings-ready` standalone message write" },
+    { re: /["'`]xmatrix\.questionnaire_answer\.v1["'`]/u, label: "local questionnaire-answer metadata literal (import `QUESTIONNAIRE_ANSWER_KIND` from `@xmatrix/protocol`)" },
   ];
   for (const full of tsFiles(path.join(repoRoot, "packages/hub/src"))) {
     const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
@@ -72,6 +76,11 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       file: "packages/hub/src/agent-inbox.ts",
       mustContain: "new PostgresAgentInboxRepository(",
       reason: "Hub Agent inbox boundary must persist runtime wakes into `data.agent_inbox`",
+    },
+    {
+      file: "packages/protocol/src/channel-activity.ts",
+      mustContain: "isQuestionnaireAnswerMetadata(metadata)",
+      reason: "Questionnaire-answer runtime envelopes must classify as `agent_inbox_wake`, never as readable Document Blocks",
     },
     {
       file: "packages/hub/src/channel-messages.ts",
@@ -134,6 +143,10 @@ export function scanLiveDocumentBoundaries(repoRoot) {
     {
       re: /["'`]xmatrix\.questionnaire\.withdrawn["'`]/u,
       label: "drifted `xmatrix.questionnaire.withdrawn` metadata check in Web",
+    },
+    {
+      re: /["'`]xmatrix\.questionnaire_answer\.v1["'`]/u,
+      label: "local questionnaire-answer metadata literal in Web (import `QUESTIONNAIRE_ANSWER_KIND` from `@xmatrix/protocol`)",
     },
   ];
   for (const full of tsFiles(path.join(repoRoot, "apps/web/src"))) {

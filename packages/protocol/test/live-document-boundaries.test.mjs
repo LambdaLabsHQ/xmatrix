@@ -21,6 +21,7 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, content);
     };
+    write("packages/protocol/src/channel-activity.ts", "isQuestionnaireAnswerMetadata(metadata);");
     write("packages/hub/src/agent-inbox.ts", "export const ok = new PostgresAgentInboxRepository(db);");
     write("packages/hub/src/channel-messages.ts", "mirrorAgentInboxWake(); isNonDocumentRuntimeRecord(x);");
     write("packages/hub/src/runtime-transport/human-port.ts", "isNonDocumentRuntimeRecord(x);");
@@ -31,12 +32,13 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("packages/db/scripts/space-shard-move.mjs", "const t = [\"agent_inbox\"];");
     assert.deepEqual(scanLiveDocumentBoundaries(tmp), []);
 
-    write("packages/hub/src/leak.ts", "async function appendHubNotice() { return 'xmatrix.questionnaire.withdrawn'; }");
-    write("apps/web/src/components/dashboard/bad.ts", "function isSettledSystemTransitionLog(m) { return isNornAskProgramMessage(m.id); }");
+    write("packages/hub/src/leak.ts", "async function appendHubNotice() { return 'xmatrix.questionnaire.withdrawn'; } const k = 'xmatrix.questionnaire_answer.v1';");
+    write("apps/web/src/components/dashboard/bad.ts", "function isSettledSystemTransitionLog(m) { return isNornAskProgramMessage(m.id); } const k = 'xmatrix.questionnaire_answer.v1';");
 
     const violations = scanLiveDocumentBoundaries(tmp);
     assert.equal(violations.some((v) => v.includes("appendHubNotice")), true);
     assert.equal(violations.some((v) => v.includes("xmatrix.questionnaire.withdrawn")), true);
+    assert.equal(violations.some((v) => v.includes("questionnaire-answer metadata literal")), true);
     assert.equal(violations.some((v) => v.includes("isSettledSystemTransition")), true);
     assert.equal(violations.some((v) => v.includes("isNornAskProgramMessage")), true);
   } finally {

@@ -46,6 +46,8 @@ export interface NornRequestHarnessBridge {
   harness?: string;
   source?: string;
   cardMessageId?: string;
+  /** The Agent Instance whose parked harness waits on the card answer. */
+  instanceId?: string;
 }
 
 export interface NornRequestCardPresentation {
@@ -256,11 +258,13 @@ function normalizeHarnessBridge(raw: unknown): NornRequestHarnessBridge | undefi
   const harness = trimBounded(rec.harness, 80);
   const source = trimBounded(rec.source, 80);
   const cardMessageId = trimBounded(rec.cardMessageId, 240);
+  const instanceId = trimBounded(rec.instanceId, 300);
   return {
     requestKey,
     ...(harness ? { harness } : {}),
     ...(source ? { source } : {}),
     ...(cardMessageId ? { cardMessageId } : {}),
+    ...(instanceId ? { instanceId } : {}),
   };
 }
 

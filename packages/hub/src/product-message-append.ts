@@ -1,4 +1,4 @@
-import { messagePublicationEvidence } from "@xmatrix/protocol";
+import { isNonDocumentRuntimeRecord, messagePublicationEvidence } from "@xmatrix/protocol";
 import { appendChannelMessage, channelMessageResult, committedLiveRouting, publishChannelLiveDelivery, upsertChannelAppFact } from "./channel-messages";
 import type { ChannelAboutTriggerEvent } from "./channel-about-policy";
 import { scheduleChannelAbout } from "./channel-about-schedule";
@@ -29,10 +29,15 @@ export function productMessageAppendAboutEvent(
   if (messageKind && messageKind !== "xmatrix.message.text") return undefined;
   const appMetadata = record(record(command.residual)?.appMetadata);
   if (appMetadata?.xmatrixSystemNotice === true) return undefined;
+  const messageId = typeof command.messageId === "string" ? command.messageId : "";
+  if (isNonDocumentRuntimeRecord({
+    messageId: messageId || undefined,
+    body: typeof command.body === "string" ? command.body : undefined,
+    metadata: appMetadata,
+  })) return undefined;
   const sequence = Number(committed.sequence);
   if (!Number.isSafeInteger(sequence) || sequence < 1) return undefined;
   if (sequence === 1) return { kind: "first_message" };
-  const messageId = typeof command.messageId === "string" ? command.messageId : "";
   if (messageId.startsWith("norn-answer:")) return { kind: "final_turn" };
   return { kind: "new_message" };
 }

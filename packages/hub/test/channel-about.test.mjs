@@ -247,6 +247,18 @@ test("productMessageAppendAboutEvent schedules About for Norn answers, connector
     undefined,
     "system notices must not schedule About",
   );
+  assert.equal(
+    productMessageAppendAboutEvent(
+      {
+        messageId: "norn-harness-answer:rq-1",
+        body: "allow",
+        residual: { appMetadata: { kind: "xmatrix.questionnaire_answer.v1", questionnaireMessageId: "card-1", requestKey: "rq-1", answers: { q1: ["allow"] } } },
+      },
+      { sequence: 42 },
+    ),
+    undefined,
+    "questionnaire-answer runtime wakes must not schedule About",
+  );
   assert.equal(productMessageAppendAboutEvent({ messageId: "m1" }, { sequence: 0 }), undefined);
   assert.equal(productMessageAppendAboutEvent({ messageId: "m1" }, {}), undefined);
 });
