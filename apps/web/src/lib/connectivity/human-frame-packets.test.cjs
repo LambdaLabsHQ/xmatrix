@@ -148,3 +148,14 @@ test("a visible open uses just one immediate packet, and the same block can stre
   push({ ...base, liveRev: 4, body: "again" });
   assert.equal(received.length, 3);
 });
+
+test("Android phones batch deferred state at the same 100ms mobile window as iOS", (t) => {
+  const { IOS_HUMAN_PACKET_MS, HUMAN_PACKET_MS, resolveHumanPacketMs } = require("./human-frame-packets.ts");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); });
+  const as = (userAgent) => Object.defineProperty(globalThis, "navigator", { value: { userAgent }, configurable: true });
+  as("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36");
+  assert.equal(resolveHumanPacketMs(), IOS_HUMAN_PACKET_MS);
+  as("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  assert.equal(resolveHumanPacketMs(), HUMAN_PACKET_MS, "desktop keeps its 16ms window");
+});

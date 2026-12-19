@@ -380,7 +380,9 @@ export async function startInProcessPgHubWorker({ vars = {}, database }) {
       return testEntrypoint.fetch(request, env, executionCtx);
     },
     async stop() {
-      if (pendingWaitUntil.size > 0) {
+      // A post-commit task can register more waitUntil work (e.g. page
+      // attachment) after its first await. Drain it before dropping the DB.
+      while (pendingWaitUntil.size > 0) {
         await Promise.allSettled(pendingWaitUntil);
       }
       await database.drop();
