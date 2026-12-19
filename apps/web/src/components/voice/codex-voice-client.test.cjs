@@ -385,7 +385,7 @@ async function openQuietCall(t) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_000 });
   const call = await startVoiceSession(t, { mic: 0 });
   const opening = call.session.speakProactively("Hello", undefined, "opening_greeting_sent");
-  await advanceCall(t, 600);
+  await advanceCall(t, 1_100);
   assert.equal(typeof await opening, "number");
   const emit = (data) => call.createdDataChannel.onmessage({ data: JSON.stringify(data) });
   return { ...call, emit };
@@ -450,4 +450,30 @@ test("handoffs stay silent and a long Chinese result triggers one spoken turn, e
   } finally {
     await session.stop({ notifyRemote: false });
   }
+});
+
+test("a live ICE connection waits briefly for session.started, then greets on the direct channel once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_000 });
+  const { session, actions, createdDataChannel, sentDataChannelFrames } = await startVoiceSession(t, { mic: 0 });
+  const opening = session.speakProactively("Hi Lina", undefined, "opening_greeting_sent");
+  await advanceCall(t, 500);
+  createdDataChannel.onmessage({ data: JSON.stringify({ type: "session.started" }) });
+  await advanceCall(t, 100);
+  assert.deepEqual(sentDataChannelFrames.map(f => [f.channel, f.content[0].text]), [["speakable", "Hi Lina"]]);
+  assert.equal(typeof await opening, "number");
+  assert.equal(actions.some(a => a.action === "append_speech"), false);
+  assert.equal(session.appendSilentContext("Bob wrote a new block"), true);
+  createdDataChannel.onmessage({ data: JSON.stringify({ type: "session.context.appended" }) });
+  await advanceCall(t, 7_000);
+  assert.deepEqual(sentDataChannelFrames.map(f => f.channel), ["speakable", "commentary"]);
+});
+
+test("a late opening receipt still leaves three quiet seconds within the recovery window", async (t) => {
+  const { emit, sentDataChannelFrames } = await openQuietCall(t);
+  await advanceCall(t, 2_000);
+  emit({ type: "session.context.appended" });
+  await advanceCall(t, 2_900);
+  assert.deepEqual(sentDataChannelFrames, []);
+  await advanceCall(t, 500);
+  assert.deepEqual(sentDataChannelFrames.map(f => f.channel), ["speakable"]);
 });

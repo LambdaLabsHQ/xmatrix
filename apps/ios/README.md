@@ -22,6 +22,21 @@ xcodebuild -project apps/ios/xMatrix.xcodeproj -scheme xMatrix XMATRIX_WEB_URL=h
 
 When running on a physical device, use the Mac LAN IP instead of `localhost`.
 
+## Voice call sounds
+
+The trusted main frame can request a bundled cue through the optional
+`setVoiceCallCue` bridge. Only an active voice session can start playback.
+The native player replaces the previous cue on ringback, pickup or hangup.
+The microphone stops with WebRTC. Only the local ending sound may delay
+audio session release, for its 480 ms duration plus 120 ms of headroom.
+Redial, navigation and WebContent termination cancel previous playback.
+Older app builds use the Web audio elements.
+
+After changing the Web synthesizer, run `node scripts/generate-ios-voice-cues.mjs`
+from the repository root and commit the updated asset catalog. On a physical
+device, check ringback, pickup, manual and remote hangup, immediate redial,
+silent teardown, speaker and Bluetooth output.
+
 ## App Store continuous delivery
 
 Production Release Intent with `release_components=ios` runs the existing immutable

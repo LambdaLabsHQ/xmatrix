@@ -2,6 +2,10 @@ import UIKit
 import UserNotifications
 import WebKit
 
+enum VoiceCallCue: String, Sendable {
+    case ringback, connected, ended, stop
+}
+
 struct VoiceSessionState: Equatable, Sendable {
     var active: Bool = false
     var muted: Bool = false
@@ -18,6 +22,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     private var signInFlow: AppSignIn?
     private var lastBadgeCount: Int?
     var onMobileTabStateChanged: ((MobileTabState) -> Void)?
+    var onVoiceCallCue: ((VoiceCallCue) -> Void)?
     var onVoiceSessionStateChanged: ((VoiceSessionState) -> Void)?
     var onOpenURL: ((URL) -> Void)?
     nonisolated private static let notificationURLKey = "xmatrix.url"
@@ -125,6 +130,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         checkCliInstalled: () => invoke("checkCliInstalled"),
         openCliInstall: () => invoke("openCliInstall"),
         setMobileTabState: (state) => post("setMobileTabState", state),
+        setVoiceCallCue: (cue) => post("setVoiceCallCue", { cue }),
         setVoiceSessionState: (state) => post("setVoiceSessionState", state),
         onMobileTabChange: (listener) => {
           mobileTabListeners.add(listener);
@@ -167,7 +173,16 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         let id = body["id"] as? String
         let payloadBox = MainActorPayloadBox(value: body["payload"] as? [String: Any])
         if id == nil {
-            guard method == "setMobileTabState" || method == "setBadge" || method == "setTitle" || method == "setVoiceSessionState" else {
+            // Keep one-way session and cue messages ordered on the main actor.
+            if method == "setVoiceSessionState" {
+                updateVoiceSessionState(from: payloadBox.value)
+                return
+            }
+            if method == "setVoiceCallCue" {
+                updateVoiceCallCue(from: payloadBox.value)
+                return
+            }
+            guard method == "setMobileTabState" || method == "setBadge" || method == "setTitle" else {
                 return
             }
             Task { @MainActor in
@@ -328,6 +343,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         let statusLive = boolValue(payload?["statusLive"])
         let state = MobileTabState(visible: visible, activeView: activeView, statusLive: statusLive)
         onMobileTabStateChanged?(state)
+    }
+
+    func updateVoiceCallCue(from payload: [String: Any]?) {
+        guard let raw = payload?["cue"] as? String, let cue = VoiceCallCue(rawValue: raw) else { return }
+        onVoiceCallCue?(cue)
     }
 
     @MainActor

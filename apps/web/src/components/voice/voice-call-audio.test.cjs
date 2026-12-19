@@ -209,3 +209,26 @@ test("VoiceCallAudioController loops ringback without AudioContext, transitions 
   assert.equal(createdElements[2].removed, true);
   assert.deepEqual(revokedUrls, createdUrls);
 });
+
+test("a native player receives only cue names and stops on silent teardown or redial", (t) => {
+  const cues = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    xmatrixDesktop: { setVoiceCallCue: async (cue) => { cues.push(cue); } },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else delete globalThis.window;
+  });
+  const audio = createVoiceCallAudioController();
+  audio.startRinging();
+  audio.startRinging();
+  audio.playConnected();
+  audio.playEnded();
+  audio.startRinging();
+  audio.stop();
+  audio.startRinging();
+  audio.dispose();
+  audio.playEnded();
+  assert.deepEqual(cues, ["ringback", "connected", "ended", "ringback", "stop", "ringback", "stop"]);
+});
