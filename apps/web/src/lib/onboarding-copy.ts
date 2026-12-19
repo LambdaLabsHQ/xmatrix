@@ -102,6 +102,9 @@ const en = {
   installedStatus: "Installed",
   offlineInstalled: "Offline · last reported installed",
   notSignedInBadge: "Not signed in",
+  unknownLoginBadge: "Sign-in status unknown",
+  chooseAgents: "Select an agent",
+  bringSignedIn: (count: number) => count === 1 ? "Add 1 signed-in agent" : `Add ${count} signed-in agents`,
   notSignedInGroupTitle: (machine: string, count: number) =>
     count === 1 ? `Not signed in on ${machine}` : `${count} agents on ${machine} aren't signed in yet`,
   turnOffShort: "Disable",
@@ -351,6 +354,9 @@ const zh: OnboardingCopy = {
   installedStatus: "已安装",
   offlineInstalled: "离线 · 上次上报已安装",
   notSignedInBadge: "未登录",
+  unknownLoginBadge: "登录状态未知",
+  chooseAgents: "请选择 Agent",
+  bringSignedIn: (count) => `带入已登录的 ${count} 个`,
   notSignedInGroupTitle: (machine, count) => `${machine} 上有 ${count} 个 Agent 尚未登录`,
   turnOffShort: "禁用",
   tooOld: (tooOld) => `${tooOld.machineName ? `${tooOld.machineName} 上的 ` : ""}${tooOld.program} 是 ` +

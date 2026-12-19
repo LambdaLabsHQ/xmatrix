@@ -41,10 +41,7 @@ export function useInstalledHarnesses(spaceId?: string | null, token?: string | 
       setEnablingAll(false);
     }
   }
-  async function enableAll(preconfirmed?: ReadonlyMap<string, AgentAccessMode>) {
-    return enableCandidates(candidates, preconfirmed);
-  }
-  return { ...control, token, candidates, enablingAll, enableAll, enableCandidates, daemons,
+  return { ...control, token, candidates, enablingAll, enableCandidates, daemons,
     ready: control.ready && daemons.isSuccess,
     error: control.error ?? (daemons.isError ? "Your machines could not be read. Try refreshing." : null) };
 }

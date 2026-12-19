@@ -194,9 +194,9 @@ test.describe("found agents inline configuration", () => {
 
   test("lists found agents right after Found and applies inline selection and access without a modal", async ({ page }) => {
     const daemon = laptopDaemonWith([
-      { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302" },
-      { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0" },
-      { id: "deepseek", installed: true, probeStatus: "ok", version: "1.0.0" },
+      { id: "claude", installed: true, probeStatus: "ok", login: "signed_in", version: "2.1.302" },
+      { id: "codex", installed: true, probeStatus: "ok", login: "signed_in", version: "0.145.0" },
+      { id: "deepseek", installed: true, probeStatus: "ok", login: "signed_in", version: "1.0.0" },
     ]);
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [daemon] });
     await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
@@ -525,7 +525,13 @@ test.describe("desktop app", () => {
     });
     const welcome = page.getByTestId("connect-machine");
     await expect(welcome).toContainText("Found Claude Code.", { timeout: 10_000 });
-    await expect(welcome.getByRole("button", { name: "Bring them in" })).toBeVisible();
+    // An older daemon can report an installation before it knows the login state.
+    await expect(welcome.getByText("Sign-in status unknown")).toBeVisible();
+    const choice = welcome.getByRole("checkbox", { name: "Claude Code" });
+    await expect(choice).not.toBeChecked();
+    await expect(welcome.getByRole("button", { name: "Select an agent" })).toBeDisabled();
+    await choice.check();
+    await expect(welcome.getByRole("button", { name: "Bring them in" })).toBeEnabled();
   });
 });
 

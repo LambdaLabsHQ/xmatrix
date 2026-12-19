@@ -50,7 +50,18 @@ is how to connect one.
     progress; harness sign-in remains actionable separately, even after all
     setup rows are complete. An enabled owned agent reported signed out is
     named with its program and machine and offered the existing harness
-    sign-in here, before any agent can answer;
+    sign-in here, before any agent can answer.
+    Found preselects only `signed_in` rows. The empty Space bulk action
+    uses the same rule and disappears when there are no matching rows.
+    A machine that reports only the executable, an older daemon that omits
+    sign-in, or an inconclusive check leaves the row available for manual
+    selection with an unknown status. Explicitly signed-out rows retain
+    sign-in or setup instructions. Rechecking a refused summon requires
+    a positive result before sending it again.
+    The daemon uses a status command (`login.status` or the independent
+    `inventoryStatus`) or reads local configuration during both inventory
+    and manual checks. Neither check opens an ACP session. A local
+    observation cannot establish whether the next model call will succeed.
   - `agents-in`, once the Space has an enabled agent that can answer; the Web
     asks again when it sees one, and the Hub checks the fact before writing.
     An agent of the person's own whose machine reports its program signed out

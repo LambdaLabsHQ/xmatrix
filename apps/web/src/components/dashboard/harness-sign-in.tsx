@@ -410,10 +410,11 @@ async function checkHarnessAgain(
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     const status = await readHarnessAction(token, controlId);
     if (!SETTLED(status.status)) continue;
+    if (status.status !== "succeeded") return "unknown";
     const item = status.result?.item ?? status.result?.inventory?.items.find((entry) => entry.id === harness);
-    return item?.login === "signed_in";
+    return item?.login ?? "unknown";
   }
-  return false;
+  return "unknown";
 }
 
 /** What an owner reads about an agent whose program cannot take work on its
@@ -437,9 +438,9 @@ export function HarnessSignedOutBody({ registration, token, userId, copy, progra
   const view = harnessSignInView({ registration, userId, daemons: useOwnerDaemons(token, userId).data });
   const check = useMutation({
     mutationFn: () => checkHarnessAgain(token, view.daemon ?? {}, registration.key.harness),
-    onSuccess: (ready) => {
+    onSuccess: (login) => {
       void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "machine-daemons", []) });
-      if (ready) signedIn();
+      if (login === "signed_in") signedIn();
     },
   });
   if (agent && turn.off) return <AgentTurnedOff agent={agent} copy={copy} program={program} machine={machine} />;
@@ -464,7 +465,9 @@ export function HarnessSignedOutBody({ registration, token, userId, copy, progra
         {check.isPending ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : null}{copy.checkAgain}
       </Button>
       {turnOff}
-      {check.data === false && <p role="status" className="text-[13px] text-muted-foreground">{copy.stillCannot}</p>}
+      {check.data && check.data !== "signed_in" && <p role="status" className="text-[13px] text-muted-foreground">
+        {check.data === "signed_out" ? copy.stillCannot : copy.unknownLoginBadge}
+      </p>}
       {check.isError && <p role="status" className="text-[13px] text-destructive">
         {userErrorMessage(check.error, "Couldn't send that to the machine")}</p>}
     </div>
