@@ -12,11 +12,10 @@ import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
 import { sameValue } from "@/lib/same-value";
 import { actionClass } from "@/components/ui/action-tone";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
-import type { QuestionnaireState } from "@xmatrix/protocol";
+import { QUESTIONNAIRE_ANSWER_KIND, type QuestionnaireState } from "@xmatrix/protocol";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 const QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
-const QUESTIONNAIRE_ANSWER_KIND = "xmatrix.questionnaire_answer.v1";
 
 type QuestionnaireOption = {
   id: string;

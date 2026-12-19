@@ -452,9 +452,11 @@ const NOT_FOR_READING_KINDS = [CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESS
 const NOT_FOR_PREVIEW_KINDS = [CHANNEL_QUIET_MESSAGE_KIND, ...AGENT_INSTRUCTION_MESSAGE_KINDS,
   ...RETIRED_TRANSITION_NOTICE_KINDS].map((kind) => `'${kind}'`).join(",");
 /* A question an Agent asked with a command is read on its card: its program and its end are the asker's
-   alone (isNornAskProgramMessage), so they neither preview nor need reading. */
+   alone (isNornAskProgramMessage), so they neither preview nor need reading. Likewise the historical
+   `norn-harness-answer:` runtime envelope settled a card in place and only wakes the parked harness. */
 const notNornAskSql = (alias: string): string => `${alias}.message_id NOT LIKE '${NORN_ASK_MESSAGE_PREFIX}%'
-        AND ${alias}.message_id NOT LIKE 'norn-end:${NORN_ASK_MESSAGE_PREFIX}%'`;
+        AND ${alias}.message_id NOT LIKE 'norn-end:${NORN_ASK_MESSAGE_PREFIX}%'
+        AND ${alias}.message_id NOT LIKE 'norn-harness-answer:%'`;
 
 /* The newest message rides every catalog row so chat lists render its preview
    from the same read that ranks the row; a list that only learns previews from
