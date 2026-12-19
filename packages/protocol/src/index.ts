@@ -10,7 +10,7 @@ export {
   normalizeHubUrl,
   withRoute,
 } from "./authority-routes.js";
-export type { AgentLifetime, AuthProvider, AuthResponse, AuthUser } from "./authority-routes.js";
+export type { AgentLifetime, AuthProvider, AuthResponse, AuthUser } from "./authority-identity.js";
 export {
   ACTIVE_RUN_STATUS_SQL, ACTIVE_RUN_STATUSES, ADDRESSABLE_AGENT_INSTANCE_RESTS, AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA, AGENT_INSTANCE_OFFLINE_REASONS, AGENT_INSTANCE_RESTS, AGENT_PRESETS, REFUSED_AGENT_HARNESSES, AGENT_RUNTIME_ISSUE_KINDS, AGENT_RUNTIME_NOTICE_SEVERITIES, AGENT_RUNTIME_WAITING_KINDS, AGENT_STATUSES, AGENT_TURN_FAILURE_LIFECYCLE_LAYER, AGENT_TURN_FAILURE_LIFECYCLE_REASON, AGENT_TURN_FAILURE_LIFECYCLE_STATUS, AGENT_USAGE_LIMIT_LIFECYCLE_REASON, AGENT_SIGNED_OUT_LIFECYCLE_REASON, agentAvatarUrlFromMetadata, agentAccessGrant, agentAccessModes, REGISTRATION_ACCESS_ASK_CAPABILITY, REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY, registrationAccessAskCapability, agentHarnessSpec, agentLaunchExecutable, agentPresetById, agentPresetForLauncher, refusedAgentHarness, refusedAgentHarnessMessage, agentTurnFailureNoticeBody, agentUsageLimitFromError, isAccountBillingRefusalError, isHarnessCredentialRefusalError, isScopedBillingRefusalError, boundAgentTurnFailureDetail, isActiveRunStatus, isAddressableAgentInstance, isAgentInstanceOfflineReason, isAgentInstanceRest, isAgentRuntimeIssueKind, isAgentRuntimeNoticeSeverity, isAgentRuntimeWaitingKind, isAgentStatus, isAgentTurnFailureLifecycle, isAgentUsageLimitLifecycle, isChannelResidentInstance, isLiveAgentStatus, isRunStatus, isSpaceSecretAccess, isTerminalRunStatus, LIVE_AGENT_STATUS_SQL, LIVE_AGENT_STATUSES, localLlmUsage, MENTION_COMMAND_COMPLETION_SCHEMA, normalizeAgentPresetRuntime, formatQuotaBalance, parseLlmQuotaAccount, parseQuotaObservedAt, quotaAccountBalance, parseSecretAccessRequestCard, parseSecretRequestCard, RUN_STATUSES, SECRET_ENV_NAME_PATTERN, SECRET_ACCESS_REQUEST_MAX, SECRET_ACCESS_REQUEST_MESSAGE_KIND, SECRET_REQUEST_MESSAGE_KIND, SPACE_SECRET_ACCESS, TERMINAL_RUN_STATUS_SQL, TERMINAL_RUN_STATUSES, withMachineSpawnHarness, withRegistrationQuota,
 } from "./authority.js";
@@ -63,9 +63,11 @@ export {
 } from "./channel-activity-constants.js";
 export type { QuestionnaireState } from "./channel-activity-constants.js";
 export * from "./channel-activity.js";
+export type * from "./command-result.js";
 export * from "./block-stream.js";
 export * from "./block-evaluation-trace.js";
 export * from "./norn-request-card.js";
+export type * from "./norn-request-resolution.js";
 export * from "./github-pull-request-fact.js";
 export * from "./github-workflow-run-fact.js";
 export * from "./channel-summary.js";

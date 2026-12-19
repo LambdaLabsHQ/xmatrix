@@ -6,7 +6,7 @@ import type {
   AgentSkill,
   LlmUsage,
 } from "./authority-runtime.js";
-import type { AgentLifetime } from "./authority-routes.js";
+import type { AgentLifetime } from "./authority-identity.js";
 
 import { AGENT_PRESETS, agentPresetForLauncher } from "./agent-presets.js";
 import type { AutoLaunchTags } from "./agent-auto-mention.js";
@@ -84,7 +84,7 @@ export type {
   AuthProvider,
   AuthResponse,
   AuthUser,
-} from "./authority-routes.js";
+} from "./authority-identity.js";
 
 /**
  * The statuses an Agent Instance holds while its transport is live.
