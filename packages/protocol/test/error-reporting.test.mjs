@@ -141,3 +141,27 @@ test("a stackless platform error retains a labeled, source-mappable capture boun
   assert.equal(caller?.lineno, 1);
   assert.equal(error.stack, undefined, "reporting must not mutate the originating error");
 });
+
+test("a one-second switch warns without an exception, including identical consecutive measurements", async () => {
+  const { reportChannelSwitchStall } = await import("../dist/error-reporting.js");
+  sent.length = 0;
+  const report = { device: "desktop_app", cache: "preload", scale: "small",
+    appVersion: "5.1.29-beta.6", visibleMs: 1_000, messagesMs: 0 };
+  reportChannelSwitchStall({ ...report, visibleMs: 999 });
+  for (let i = 0; i < 2; i++) reportChannelSwitchStall({ ...report, channelId: "never-export" });
+  reportChannelSwitchStall({ device: "phone", cache: "miss", visibleMs: 9_803 });
+  await sendErrorReports();
+  const warnings = events();
+  assert.equal(warnings.length, 3);
+  assert.equal(new Set(warnings.map(w => w.event_id)).size, 3);
+  assert.deepEqual(warnings[0].extra, report);
+  assert.equal(warnings[2].extra.messagesMs, undefined);
+  for (const warning of warnings) {
+    assert.equal(warning.message, "ChannelSwitchStall");
+    assert.equal(warning.level, "warning");
+    assert.equal(warning.tags.operation, "channel_switch_timing");
+    assert.deepEqual(warning.fingerprint, ["channel-switch-stall"]);
+    assert.equal(warning.exception, undefined);
+    assert.equal(warning.user, undefined);
+  }
+});

@@ -624,3 +624,16 @@ test("read_issue surfaces allowlisted browser diagnostic extras and redacts app-
   }
 });
 
+
+test("channel stall metadata keeps a zero message wait and rejects untyped fields", async () => {
+  const context = { visibleMs: 2552, messagesMs: 0, device: "desktop_app", scale: "small", cache: "preload",
+    appVersion: "5.1.29-beta.6", channelId: "private-channel", body: "private-body" };
+  const tags = [{ key: "operation", value: "channel_switch_timing" }];
+  const readTiming = async (context, tags) => (await run([{ body: issue }, { body: { ...event, context, tags } }],
+    undefined, "123")).result.summary;
+  const result = await readTiming(context, tags);
+  assert.match(result, /visibleMs=2552 messagesMs=0 cache=preload device=desktop_app scale=small appVersion=5.1.29-beta.6/u);
+  assert.doesNotMatch(result, /private-/u);
+  assert.doesNotMatch(await readTiming({ ...context, cache: "private-cache" }, tags), /private-|visibleMs/u);
+  assert.doesNotMatch(await readTiming(context, []), /visibleMs/u);
+});
