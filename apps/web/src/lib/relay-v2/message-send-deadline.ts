@@ -36,7 +36,11 @@ export class MessageSendDeadlineError extends Error {
 }
 
 export function isMessageSendDeadlineError(error: unknown): boolean {
-  return error instanceof MessageSendDeadlineError;
+  // The class check covers this bundle; the name check keeps a deadline error
+  // thrown from another chunk (or another realm) recognizable instead of
+  // letting it fall through to the generic defect path.
+  return error instanceof MessageSendDeadlineError ||
+    (error instanceof Error && error.name === "MessageSendDeadlineError");
 }
 
 export interface BoundedAppendInput {

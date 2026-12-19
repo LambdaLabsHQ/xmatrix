@@ -203,3 +203,22 @@ test("XMATRIX-WEB-1Q: TanStack Query CancelledError from removeQueries is treate
     client.clear();
   }
 });
+
+test("XMATRIX-WEB-1S: a message send past its deadline is unconfirmed, not a browser defect", async (t) => {
+  const { MessageSendDeadlineError, isMessageSendDeadlineError } = require("./relay-v2/message-send-deadline.ts");
+  const errorLog = t.mock.method(console, "error", () => {});
+  const sent = capturedDiagnosticPosts(t);
+  const deadline = new MessageSendDeadlineError();
+  assert.deepEqual(describeError(deadline, "Couldn't send the message"), {
+    message: "Couldn't confirm the message was sent. It may or may not have been written; sending it again is safe.",
+    retryable: true,
+  });
+  // A deadline error from another chunk or realm keeps its name but not its
+  // constructor identity; it must not fall through to the defect path either.
+  const foreign = Object.assign(new Error("Message send exceeded its deadline"), { name: "MessageSendDeadlineError" });
+  assert.equal(isMessageSendDeadlineError(foreign), true);
+  assert.equal(describeError(foreign, "Couldn't send the message").retryable, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(errorLog.mock.callCount(), 0);
+  assert.equal(sent.length, 0, "an unconfirmed send must not report a browser defect");
+});
