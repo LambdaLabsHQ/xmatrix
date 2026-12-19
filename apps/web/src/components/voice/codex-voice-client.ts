@@ -39,6 +39,7 @@ const ICE_GATHER_TIMEOUT_MS = 1_500;
 const ICE_GATHER_SRFLX_GRACE_MS = 200;
 const TRANSPORT_READY_TIMEOUT_MS = 12_000;
 const PICKUP_LISTEN_MS = 300;
+const OPENING_READY_TIMEOUT_MS = 900;
 const OPENING_SPEECH_GRACE_MS = 2_000;
 const OPENING_REMINDER_DELAY_MS = 4_500;
 const OPENING_REMINDER_EXPIRY_MS = 6_000;
@@ -444,6 +445,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
   private audioResumeCleanup: (() => void) | null = null;
   private playbackBlockedNotified = false;
   private sawDataChannelServerEvent = false;
+  private openingReady?: () => void;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private speechAvailableAt = 0;
   private conversationStarted = false;
@@ -817,6 +819,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     const event = parseVoiceServerEvent(raw);
     if (event.kind !== "ignore") {
       this.sawDataChannelServerEvent = true;
+      this.openingReady?.();
       if (startsConversation(event.kind)) this.conversationStarted = true;
       if (event.kind === "context_appended") this.lastContextAckAt = Date.now();
     }
@@ -1020,7 +1023,10 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     if (!trimmed) return false;
     const chunks = chunkVoiceContextUtf8(trimmed, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return false;
-    return this.trySendDataChannelContext("commentary", chunks);
+    if (!this.trySendDataChannelContext("commentary", chunks)) return false;
+    // A document receipt cannot be distinguished from a greeting receipt.
+    clearTimeout(this.openingReminder);
+    return true;
   }
 
   async appendContext(role: CodexVoiceRole, text: string): Promise<void> {
@@ -1055,20 +1061,53 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     }
   }
 
+  // ICE can connect before the server opens its event stream. Give the
+  // direct path a bounded head start, then fall back for sideband-only peers.
+  private async listenAtPickup(signal: AbortSignal): Promise<void> {
+    const pickup = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, PICKUP_LISTEN_MS));
+    if (signal.aborted || this.conversationStarted) return;
+    const hotMic = this.speechAvailableAt > Date.now();
+    if (!hotMic && !this.sawDataChannelServerEvent && this.dc) {
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.openingReady = undefined;
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, OPENING_READY_TIMEOUT_MS - PICKUP_LISTEN_MS);
+        this.openingReady = finish;
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    }
+    if (!signal.aborted && !this.conversationStarted && (hotMic || this.speechAvailableAt > Date.now())) {
+      // A hot mic gets extra time for speech recognition, but room noise
+      // cannot renew the deadline.
+      await new Promise((resolve) => setTimeout(resolve, pickup + OPENING_SPEECH_GRACE_MS - Date.now()));
+    }
+  }
+
   // Realtime can acknowledge the opening context without taking a turn.
   // Only nudge a still-silent call over its live DataChannel. Never queue a
   // late greeting on the daemon or schedule another nudge from its receipt.
   private scheduleOpeningReminder(sentAt: number, signal: AbortSignal): void {
-    this.openingReminder = setTimeout(() => {
+    const remind = () => {
       const now = Date.now();
       if (signal.aborted || this.closed || this.disconnectTimer || this.conversationStarted) return;
       if (this.lastContextAckAt === null || this.lastContextAckAt < sentAt) return;
-      if (now - this.lastContextAckAt < 3_000 || now - sentAt > OPENING_REMINDER_EXPIRY_MS) return;
+      const readyAt = this.lastContextAckAt + 3_000;
+      if (Math.max(readyAt, now) > sentAt + OPENING_REMINDER_EXPIRY_MS) return;
+      if (readyAt > now) {
+        this.openingReminder = setTimeout(remind, readyAt - now);
+        return;
+      }
       if (this.speechAvailableAt > now) return;
       if (this.trySendDataChannelContext("speakable", [VOICE_OPENING_REMINDER])) {
         this.diagnostics.recordEvent("opening_greeting_reminder_sent", { tag: "datachannel" });
       }
-    }, OPENING_REMINDER_DELAY_MS);
+    };
+    this.openingReminder = setTimeout(remind, OPENING_REMINDER_DELAY_MS);
   }
 
   /** One speech request per result. Long text is silent context, never a
@@ -1085,12 +1124,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     const signal = task ? AbortSignal.any([task, this.abortController.signal]) : this.abortController.signal;
     await this.flushPendingContext();
     if (kind === "opening_greeting_sent") {
-      // Listen through the pickup chime. A hot mic gets extra time for the
-      // first speech event to arrive, but room noise cannot renew this wait.
-      await new Promise((resolve) => setTimeout(resolve, PICKUP_LISTEN_MS));
-      if (!signal.aborted && !this.conversationStarted && this.speechAvailableAt > Date.now()) {
-        await new Promise((resolve) => setTimeout(resolve, OPENING_SPEECH_GRACE_MS - PICKUP_LISTEN_MS));
-      }
+      await this.listenAtPickup(signal);
       if (this.conversationStarted) {
         this.diagnostics.recordEvent("opening_greeting_skipped");
         return null;

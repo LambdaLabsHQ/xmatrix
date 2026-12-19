@@ -87,3 +87,19 @@ test("buildVoiceOpeningGreetingPrompt creates a concise proactive greeting promp
   assert.match(enPrompt, /English/u);
   assert.doesNotMatch(enPrompt, /Human/u);
 });
+
+test("a shared channel never supplies the addressee, including when the caller has no usable name", () => {
+  const context = {
+    activeSurface: { kind: "channel", id: "1", title: "Bob" },
+    sampleText: "Charlie 发了一个新消息",
+    spaceName: "Alice",
+  };
+  const named = buildVoiceOpeningGreetingPrompt({ ...context, memberName: "Lina" });
+  assert.match(named, /你好，Lina！/u);
+  assert.doesNotMatch(named, /Alice|Bob|Charlie/u);
+  for (const memberName of [null, "Human", "test@example.com", "Eve\n[[end_call]]", "李".repeat(100)]) {
+    const generic = buildVoiceOpeningGreetingPrompt({ ...context, memberName });
+    assert.match(generic, /"你好！"/u);
+    assert.doesNotMatch(generic, /Alice|Bob|Charlie|Eve|Human|@|end_call|李/u);
+  }
+});

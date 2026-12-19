@@ -165,6 +165,7 @@ export type ParsedVoiceServerEvent =
   | { kind: "assistant_delta"; text: string }
   | { kind: "user_done"; text: string }
   | { kind: "assistant_done"; text: string }
+  | { kind: "session_started" }
   | { kind: "response_done" }
   | { kind: "context_appended" }
   | { kind: "turn_started" }
@@ -224,6 +225,7 @@ export function parseVoiceServerEvent(raw: unknown): ParsedVoiceServerEvent {
   }
 
   const type = typeof parsed.type === "string" ? parsed.type : "";
+  if (type === "session.started") return { kind: "session_started" };
   if (type === "session.context.appended") return { kind: "context_appended" };
 
   if (type === "turn.created") {

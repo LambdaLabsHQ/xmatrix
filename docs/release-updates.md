@@ -6,6 +6,18 @@ The desktop sidebar keeps the workspace name and switcher together. Use the plus
 
 Ship Web. Verify desktop creation, workspace switching and search with Playwright. No migration. Recover with a CI-validated Web beta revert.
 
+## Unreleased — Greet the caller and play call sounds on iOS
+
+Global and Channel calls use the signed-in caller’s name or a neutral greeting.
+The Web waits briefly for Realtime readiness, yields to speech and sends the
+opening directly when possible. A silent, acknowledged opening still gets at
+most one reminder. New iOS shells play bundled call sounds through the native
+audio session. Earlier shells keep Web playback.
+
+Ship Web and iOS. Verify with the voice unit suite, inline UI browser tests,
+iOS simulator tests and a TestFlight call on speaker and headphones. No
+migration. Recover with a CI-validated beta revert.
+
 ## Unreleased — Keep a new Flow’s collaborator visible through the first save
 
 The Web keeps the selected Agent visible until a launch or live Instance takes over. The CLI only binds ready slots. Compatible fresh ACP Runs use the empty session that was opened during warm-up, skipping an extra session open and keeping the first prompt for the person.

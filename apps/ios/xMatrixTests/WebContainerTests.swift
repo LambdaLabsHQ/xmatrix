@@ -1280,6 +1280,49 @@ final class WebContainerTests: XCTestCase {
         XCTAssertTrue(localResult.1)
     }
 
+    func testVoiceCueBridgeOnlyAcceptsBundledSoundsAndStop() throws {
+        let bridge = NativeBridge()
+        var cues: [VoiceCallCue] = []
+        bridge.onVoiceCallCue = { cues.append($0) }
+        for name in ["ringback", "https://example.com/tone.wav", "../ended", "connected", "ended", "stop"] {
+            bridge.updateVoiceCallCue(from: ["cue": name])
+        }
+        bridge.updateVoiceCallCue(from: ["cue": false])
+        XCTAssertEqual(cues, [.ringback, .connected, .ended, .stop])
+        let ring = try XCTUnwrap(VoiceCallCue.ringback.makePlayer())
+        XCTAssertEqual(ring.numberOfLoops, -1)
+        XCTAssertEqual(ring.duration, 2.6, accuracy: 0.01)
+        let pickup = try XCTUnwrap(VoiceCallCue.connected.makePlayer())
+        XCTAssertEqual(pickup.numberOfLoops, 0)
+        XCTAssertEqual(pickup.duration, 0.22, accuracy: 0.01)
+        let ended = try XCTUnwrap(VoiceCallCue.ended.makePlayer())
+        XCTAssertEqual(ended.numberOfLoops, 0)
+        XCTAssertEqual(ended.duration, 0.48, accuracy: 0.01)
+        XCTAssertNil(VoiceCallCue.stop.makePlayer())
+    }
+
+    func testEndingToneKeepsOnlyPlaybackAndCannotDeactivateARedial() async throws {
+        var transitions: [Bool] = []
+        let coordinator = WebContainerView.Coordinator(configureVoiceAudioSession: { transitions.append($0) })
+        let active = VoiceSessionState(active: true)
+        coordinator.updateVoiceSessionState(active)
+        coordinator.updateVoiceCallCue(.ended)
+        coordinator.updateVoiceSessionState(VoiceSessionState())
+        XCTAssertFalse(coordinator.voiceSessionState.active)
+        XCTAssertEqual(transitions, [true])
+
+        coordinator.updateVoiceSessionState(active)
+        coordinator.updateVoiceCallCue(.ringback)
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertFalse(transitions.contains(false))
+        coordinator.updateVoiceCallCue(.connected)
+        coordinator.updateVoiceCallCue(.ended)
+        coordinator.updateVoiceSessionState(VoiceSessionState())
+        XCTAssertEqual(transitions.last, true)
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertEqual(transitions.last, false)
+    }
+
     func testVoiceSessionStateConfiguresAudioSessionSkipsSuspendAndResetsOnTermination() throws {
         XCTAssertTrue(NativeBridge.injectionScript.contains("setVoiceSessionState: (state) => post(\"setVoiceSessionState\", state)"))
 

@@ -205,6 +205,8 @@ export type DesktopBridge = {
   }) => Promise<void>;
   /** Notify native mobile shells whether a live voice call is active so lock-screen/background audio and mic stay alive. */
   setVoiceSessionState?: (state: { active: boolean; muted: boolean }) => Promise<void>;
+  /** One-way replacement of the current bundled call tone on capable shells. */
+  setVoiceCallCue?: (cue: "ringback" | "connected" | "ended" | "stop") => void;
   /** A tab the user picked; `spaceId` when that tab must follow the Space the user is in. */
   onMobileTabChange?: (listener: (event: { view: string; spaceId?: string }) => void) => () => void;
   /** Android asks the Web shell to consume system Back before WebView history or Activity exit. */
