@@ -117,13 +117,21 @@ there reads the code's text without the program's name.
 `login_start_account`, `login_finish` and `login_cancel` (see [Remote sign-in](#remote-sign-in)). `harnessActionAvailable` says whether a preset has an official
 recipe or control for one; anything else is refused when issued.
 
-`check` asks one preset's program, now, whether it is installed and signed in,
-and answers with what it says: its status command, or for an ACP harness with
-none, a start the way a launch starts it. It changes nothing and needs a daemon
-with `machine_harness_check_v1`. Whether a program is signed in is its own to
-say and nothing announces a change, so a page that shows it asks when it is
-looked at; `refresh` re-probes every preset and reads every registry, which
-takes many seconds and is not for that.
+A Machine with `machine_harness_check_v1` can check one preset on demand.
+Current daemons use the same read-only sign-in observation for that check,
+scheduled inventory, and the inventory update after logout. They use the
+tool's `management.login.status` recipe, a separate `management.inventoryStatus`
+command, or supported local configuration and environment variables. An
+inventory-only command does not enable remote login. These checks never open
+an ACP session or start interactive sign-in. Older daemons can still open
+a session during a manual check until upgraded.
+
+A status report is a snapshot. Credentials can expire and a provider can
+reject a later request. Inconclusive results can remain `unknown`. Found
+preselects only `signed_in` rows and the empty Space bulk action uses the same
+rule. The owner can still choose an individual row. Checking a refused summon
+again retries it only after a successful check reports `signed_in`.
+`refresh` checks all presets and reads every registry.
 
 - **Who.** Only the Machine's owner, signed in as a Human, issues an action:
   `POST /api/machine-daemons/harness-actions { machineId, hostId?, presetId,
@@ -310,7 +318,7 @@ Sign-in section with the harness's state on that Machine and a Sign in button.
   the owner can paste again; otherwise the status check decides `signed_in` or
   `failed`. `login_cancel` ends the process tree. `logout` cancels any waiting
   sign-in for that preset, runs `login.logout` with a 60-second deadline and
-  closed stdin, refreshes readiness, and re-probes the preset. When `login_finish`
+  closed stdin, then re-probes the preset. When `login_finish`
   confirms `signed_in` or `logout` succeeds, the daemon drops pre-started standby
   slots and cached quota for that preset, and the Hub clears prior quota
   observations for that harness on that Machine; on a confirmed `signed_in`, the
@@ -323,7 +331,7 @@ Sign-in section with the harness's state on that Machine and a Sign in button.
   same signed-out card in the Agent's Channel; its owner signs in there for any
   harness on any of their Machines, without an Agent for it in that Space. A
   harness with no remote sign-in gets the card's set-up text and Check again.
-- **State.** Installed presets with a status command report `login`
+- **State.** Installed built-in presets report `login`
   (`signed_in`, `signed_out`, `unknown`) on their inventory item; each sign-in
   action re-probes the preset. When signed in, presets whose official status
   command (`login.status.accountRegex`), official RPC (`codex app-server`
