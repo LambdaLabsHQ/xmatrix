@@ -40,7 +40,7 @@ import { commandFields } from "./command-fields.js";
 import { lostBeforeCommit } from "./client.js";
 import { DatabaseCircuitOpenError } from "./connectivity-breaker.js";
 import { singleReadStatements } from "./single-read-statements.js";
-import { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import { retryBeforeCommit, retryTransactionBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
 import {
   commitRuntime,
   expireInstanceTraceAccess,
@@ -798,39 +798,50 @@ export class PostgresRuntimeRepository {
     const presentation = reported === null ? null : rest;
     const placement = await this.spaces.resolve(requestId, "runtime.instance.presentation", spaceId);
     // HUB-FD: 55P03 aborts this database-only write before COMMIT and releases
-    // the Instance row lock, so one fresh session may run it again.
-    const written = await retryBeforeCommit(() => this.spaces.transaction(requestId, "runtime.instance.presentation", placement, async (tx) => {
-      const rows = await tx.query<QueryResultRow>({
-        name: "runtime_instance_presentation_v6",
-        // Hibernation omits the runtime catalogs from live presentation.
-        // Omission is not a withdrawal; only an explicit catalog field replaces
-        // the durable observation, including an empty list that clears it.
-        text: `UPDATE data.instances SET presentation_json=${RETAINED_INSTANCE_CATALOGS.map(([key, observedAt]) =>
-            `CASE WHEN NOT (COALESCE($2::jsonb,'{}'::jsonb) ? '${key}')
-              THEN jsonb_strip_nulls(jsonb_build_object('${key}',presentation_json->'${key}'${observedAt
-                ? `,'${observedAt}',presentation_json->'${observedAt}'` : ""})) ELSE '{}'::jsonb END || `).join("")}COALESCE($2::jsonb,'{}'::jsonb) ||
-            CASE WHEN $6::bigint IS NULL THEN '{}'::jsonb
-              ELSE jsonb_build_object('presenceVersion',$6::bigint,'presenceSequence',$8::bigint) END,updated_at=$3,
-            status=CASE WHEN $4::text IS NOT NULL AND status IN (${LIVE_AGENT_STATUS_SQL}) THEN $4::text ELSE status END
-          WHERE instance_id=$1 AND EXISTS (SELECT 1 FROM data.runs r
-            WHERE r.run_id=data.instances.run_id AND r.owner_user_id=$5)
-            AND CASE WHEN $6::bigint IS NULL
-              THEN presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb(version)
-              ELSE version=$6::bigint AND run_id=$7::text
-                AND (presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb($6::bigint)
-                  OR COALESCE((presentation_json->>'presenceSequence')::bigint,0)<$8::bigint) END
-          RETURNING instance_id,run_id,channel_id`,
-        values: [instanceId, presentation === null ? null : JSON.stringify({ ...presentation, usage: localLlmUsage(presentation.usage as import("@xmatrix/protocol").LlmUsage | undefined) }), at, input.status ?? null, text(input.actorUserId, "actorUserId", 300),
-          ordered?.version ?? null, ordered?.runId ?? null, ordered?.sequence ?? null],
-        maxRows: 1,
-      });
-      // What this report made the Instance, read back by the one projection
-      // every read uses: whoever relays it shows exactly what a read would.
-      const record = rows[0] && ordered
-        ? (await loadAgentInstanceRecordsById(tx, spaceId, [String(rows[0].channel_id)], [instanceId])).records[0]
-        : undefined;
-      return { rows, record };
-    }), { lockTimeout: true });
+    // the Instance row lock, so one fresh session may run it again. HUB-HW:
+    // if COMMIT's reply is lost, prove this exact update with a lock-free read
+    // (xmin is the updating transaction) instead of rerunning the write.
+    const written = await writeWithCommitCheck(
+      this.database,
+      { requestId, operation: "runtime.instance.presentation", placement },
+      async (tx, confirmWith) => {
+        const rows = await tx.query<QueryResultRow>({
+          name: "runtime_instance_presentation_v6",
+          // Hibernation omits the runtime catalogs from live presentation.
+          // Omission is not a withdrawal; only an explicit catalog field replaces
+          // the durable observation, including an empty list that clears it.
+          text: `UPDATE data.instances SET presentation_json=${RETAINED_INSTANCE_CATALOGS.map(([key, observedAt]) =>
+              `CASE WHEN NOT (COALESCE($2::jsonb,'{}'::jsonb) ? '${key}')
+                THEN jsonb_strip_nulls(jsonb_build_object('${key}',presentation_json->'${key}'${observedAt
+                  ? `,'${observedAt}',presentation_json->'${observedAt}'` : ""})) ELSE '{}'::jsonb END || `).join("")}COALESCE($2::jsonb,'{}'::jsonb) ||
+              CASE WHEN $6::bigint IS NULL THEN '{}'::jsonb
+                ELSE jsonb_build_object('presenceVersion',$6::bigint,'presenceSequence',$8::bigint) END,updated_at=$3,
+              status=CASE WHEN $4::text IS NOT NULL AND status IN (${LIVE_AGENT_STATUS_SQL}) THEN $4::text ELSE status END
+            WHERE instance_id=$1 AND EXISTS (SELECT 1 FROM data.runs r
+              WHERE r.run_id=data.instances.run_id AND r.owner_user_id=$5)
+              AND CASE WHEN $6::bigint IS NULL
+                THEN presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb(version)
+                ELSE version=$6::bigint AND run_id=$7::text
+                  AND (presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb($6::bigint)
+                    OR COALESCE((presentation_json->>'presenceSequence')::bigint,0)<$8::bigint) END
+            RETURNING instance_id,run_id,channel_id,xmin::text AS written_version`,
+          values: [instanceId, presentation === null ? null : JSON.stringify({ ...presentation, usage: localLlmUsage(presentation.usage as import("@xmatrix/protocol").LlmUsage | undefined) }), at, input.status ?? null, text(input.actorUserId, "actorUserId", 300),
+            ordered?.version ?? null, ordered?.runId ?? null, ordered?.sequence ?? null],
+          maxRows: 1,
+        });
+        if (rows[0]) confirmWith({
+          name: "runtime_instance_presentation_confirm_v1",
+          text: `SELECT TRUE AS confirmed FROM data.instances WHERE instance_id=$1 AND xmin::text=$2`,
+          values: [instanceId, String(rows[0].written_version)], maxRows: 1,
+        });
+        // What this report made the Instance, read back by the one projection
+        // every read uses: whoever relays it shows exactly what a read would.
+        const record = rows[0] && ordered
+          ? (await loadAgentInstanceRecordsById(tx, spaceId, [String(rows[0].channel_id)], [instanceId])).records[0]
+          : undefined;
+        return { rows, record };
+      },
+    );
     const { rows, record } = written;
     // Lock-free: this read must not wait on the Instance row the write just released.
     let binding: readonly QueryResultRow[] = [];

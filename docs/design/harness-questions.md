@@ -32,16 +32,18 @@ the card block** via `questionnaireState` (`answered` when a person answers it,
 or `cancelled` when the asking Run withdraws it before receiving an answer) and
 is broadcast live over `channel_message_interactions_updated` alongside the
 card's Norn `commandResult` settlement (`The program no longer asks this.`).
-Withdrawing or answering a card never appends a readable prose block to the
-document. The Web submits an answer with the protocol-owned metadata kind
+Withdrawing or answering a card never appends a Channel message row. Answering
+the card is an in-place edit of that card block (`questionnaireState`). The
+runtime signal for a parked harness is one durable **Agent Inbox wake**
+(`data.agent_inbox`, `wake_kind: "questionnaire-answer"`) carrying
 `xmatrix.questionnaire_answer.v1` (`questionnaireMessageId`, `requestKey`,
-`answers` as option labels or typed text per question id). That record is an
-**Agent Inbox wake** (`agent_inbox_wake`, mirrored to `data.agent_inbox` as
-`wake_kind: "questionnaire-answer"`), not a Document Block: the Hub derives its
-timeline kind as `xmatrix.quiet`, so the answer is shown only by the settled
-card itself and is excluded from human timelines, live pushes, previews,
-unread counts, and blockless document projection. The parked harness still
-receives the envelope and resolves its native request from it.
+`answers` as option labels or typed text per question id), delivered as a
+typed `agent_inbox_wake` frame to the targeted Instance and acknowledged with
+`agent_inbox_ack`; pending wakes replay on reconnect. The Web submits its
+answer with the same protocol-owned metadata kind, and the Hub routes it to the
+card-edit + inbox-wake primitive instead of appending a message. Only a legacy
+runtime that predates `agent_inbox_frame` still receives the retired quiet
+message envelope as a compatibility fallback.
 
 During the turn the Run takes that reply out of delivery: it answers the
 parked request, acknowledges the message, and does not interrupt the turn. A

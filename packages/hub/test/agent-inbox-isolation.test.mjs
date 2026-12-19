@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { PostgresAgentInboxRepository } from "@xmatrix/db";
 import { QUESTIONNAIRE_ANSWER_KIND, extractAgentInboxWakeSpec, isNonDocumentRuntimeRecord } from "@xmatrix/protocol";
-import { mirrorAgentInboxWake } from "../src/agent-inbox.ts";
+import { deliverAgentInboxWake, mirrorAgentInboxWake } from "../src/agent-inbox.ts";
 import { isVisibleDocumentChunk, projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
 import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
 
@@ -211,4 +211,48 @@ test("blockless document projection and HumanRuntimeTransport live delivery reje
   assert.equal(sent.length, 1);
   assert.equal(sent[0].type, "channel_message_received");
   await port.handleClose(ws);
+});
+
+test("deliverAgentInboxWake posts one typed wake frame to Runtime cells without touching data.messages", async () => {
+  const calls = [];
+  const wake = {
+    type: "agent_inbox_wake",
+    channelId: "ch-1",
+    inboxId: "questionnaire-answer:card-1",
+    wakeKind: "questionnaire-answer",
+    sourceBlockId: "card-1",
+    payload: {
+      kind: QUESTIONNAIRE_ANSWER_KIND,
+      questionnaireMessageId: "card-1",
+      requestKey: "rq-1",
+      answers: { q1: ["allow"] },
+    },
+  };
+  const delivered = await deliverAgentInboxWake({}, {
+    channelId: "ch-1",
+    instanceId: "ins-1",
+    wake,
+  }, {
+    cells: [{
+      async fetch(request) {
+        calls.push({ url: request.url, body: await request.json() });
+        return Response.json({ delivered: true, unsupported: false });
+      },
+    }],
+  });
+  assert.deepEqual(delivered, { delivered: true, unsupported: false });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://relay-runtime.internal/internal/product-agent/agent-inbox-wake");
+  assert.deepEqual(calls[0].body, { channelId: "ch-1", instanceId: "ins-1", wake });
+
+  const unsupported = await deliverAgentInboxWake({}, {
+    channelId: "ch-1",
+    instanceId: "ins-1",
+    wake,
+  }, {
+    cells: [{
+      async fetch() { return Response.json({ delivered: false, unsupported: true }); },
+    }],
+  });
+  assert.deepEqual(unsupported, { delivered: false, unsupported: true });
 });

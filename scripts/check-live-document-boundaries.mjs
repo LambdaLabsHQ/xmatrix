@@ -83,6 +83,16 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       reason: "Questionnaire-answer runtime envelopes must classify as `agent_inbox_wake`, never as readable Document Blocks",
     },
     {
+      file: "packages/hub/src/questionnaire-answer-inbox.ts",
+      mustContain: "enqueueAgentInboxWake",
+      reason: "Questionnaire answers must settle the card block in place and write an Agent Inbox wake, never append a Channel message row",
+    },
+    {
+      file: "packages/hub/src/questionnaire-answer-inbox.ts",
+      mustContain: "deliverAgentInboxWake",
+      reason: "Questionnaire-answer wakes must be delivered as typed runtime frames to the parked Instance",
+    },
+    {
       file: "packages/hub/src/channel-messages.ts",
       mustContain: "mirrorAgentInboxWake(",
       reason: "Single Hub append boundary must mirror Agent runtime wakes into `data.agent_inbox`",

@@ -29,22 +29,6 @@ function lockTimeout() {
 }
 
 const commands = {
-  mutationCandidate: {
-    matchSql: /channel_capability|data\.channels/u,
-    matchWrite: /FROM data\.messages m/u,
-    run: (database) => new PostgresMessageRepository(database).mutationCandidate({
-      requestId: "candidate-1",
-      spaceId: "space-1",
-      channelId: "channel-1",
-      messageId: "message-1",
-      principal: { kind: "user", id: "author-1" },
-      family: "github-fact-update",
-    }),
-    assertValue: (value) => {
-      assert.equal(value.messageId, "message-1");
-      assert.equal(value.entityVersion, 1);
-    },
-  },
   acknowledge: {
     matchSql: /channel_capability|data\.channels/u,
     matchWrite: /INSERT INTO data\.delivery_cursors/u,
@@ -172,23 +156,112 @@ for (const [name, spec] of Object.entries(commands)) {
   });
 }
 
-test("message.acknowledge and message.mutationCandidate acquire fresh sessions even when given a request session (HUB-EZ)", async () => {
-  for (const name of ["acknowledge", "mutationCandidate"]) {
-    const spec = commands[name];
-    const { database, pools } = messageFixture(spec, "sql", [originLost()]);
-    const scoped = {
-      cacheMode: "disabled",
-      health: (context) => database.health(context),
-      openSession: () => database.openSession(),
-      close: async () => {},
-      transaction: (context, callback) => {
-        if (context.statement === "single_read") return database.transaction(context, callback);
-        throw new Error(`request session transaction must not be reused for retried ${name}`);
-      },
-    };
-    const value = await spec.run(scoped);
-    spec.assertValue(value);
-    assert.equal(pools.length, 2, name);
-    assert.ok(pools.every((pool) => pool.ended), name);
-  }
+test("message.acknowledge acquires a fresh session even when given a request session (HUB-EZ)", async () => {
+  const spec = commands.acknowledge;
+  const { database, pools } = messageFixture(spec, "sql", [originLost()]);
+  const scoped = {
+    cacheMode: "disabled",
+    health: (context) => database.health(context),
+    openSession: () => database.openSession(),
+    close: async () => {},
+    transaction: (context, callback) => {
+      if (context.statement === "single_read") return database.transaction(context, callback);
+      throw new Error("request session transaction must not be reused for retried acknowledge");
+    },
+  };
+  spec.assertValue(await spec.run(scoped));
+  assert.equal(pools.length, 2);
+  assert.ok(pools.every((pool) => pool.ended));
+});
+
+const candidateInput = {
+  requestId: "candidate-1",
+  spaceId: "space-1",
+  channelId: "channel-1",
+  messageId: "message-1",
+  principal: { kind: "user", id: "author-1" },
+  family: "github-fact-update",
+};
+
+function candidateWire(failures) {
+  return wireRecoveryDatabase("sql", failures, {
+    shardId: "shard-0",
+    phaseForQuery: (text) =>
+      /FROM data\.channels c|FROM data\.messages m/u.test(text) ? "sql" : "other",
+    rowsForQuery: (text) => {
+      if (/__xmatrix_fence_shard_id/u.test(text)) {
+        const fence = {
+          __xmatrix_fence_shard_id: "shard-0",
+          __xmatrix_fence_placement_epoch: 1,
+          __xmatrix_fence_state: "active",
+          __xmatrix_fence_target_shard_id: null,
+          __xmatrix_read_row: true,
+        };
+        if (/FROM data\.messages m/u.test(text)) {
+          return [{ ...fence, ...storedMessageRow(NOW), space_id: "space-1", channel_mode: "open" }];
+        }
+        if (/FROM data\.channels c/u.test(text)) return [{ ...fence, ...CHANNEL_ROW }];
+        return [];
+      }
+      if (/FROM control\.space_placement/u.test(text)) return [activePlacementRow()];
+      return [];
+    },
+  });
+}
+
+// XMATRIX-HUB-HX: mutationCandidate only reads. It must run each statement as
+// lock-free single_read on one request-local session, never BEGIN/COMMIT, so
+// a lost origin reply retries once instead of surfacing DatabaseCommitUnknownError.
+test("message.mutationCandidate reads through single_read statements on a request-local session (HUB-HX)", async () => {
+  const calls = [];
+  let opened = 0, closed = 0;
+  const session = {
+    cacheMode: "disabled",
+    openSession() { opened += 1; return session; },
+    async close() { closed += 1; },
+    async transaction(context, callback) {
+      calls.push({ context });
+      return callback({ async query(query) {
+        calls.push({ query });
+        if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+        if (query.name?.startsWith("channel_capability_message_")) return [{
+          channel_id: "channel-1", space_id: "space-1", mode: "open",
+          metadata_json: {}, version: 1, archived_at: null,
+        }];
+        if (query.name === "message_mutation_candidate_read_v1") {
+          return [{ ...storedMessageRow(NOW), space_id: "space-1", channel_mode: "open" }];
+        }
+        return [];
+      } });
+    },
+  };
+  const candidate = await new PostgresMessageRepository(session).mutationCandidate(candidateInput);
+  assert.equal(candidate.messageId, "message-1");
+  assert.equal(candidate.entityVersion, 1);
+  assert.equal(opened, 1);
+  assert.equal(closed, 1);
+  const contexts = calls.filter((entry) => entry.context).map((entry) => entry.context);
+  assert.ok(contexts.length >= 3, "placement, Channel capability and message read each run");
+  assert.ok(contexts.every((context) => context.statement === "single_read"),
+    "no explicit transaction is opened or committed");
+  assert.ok(calls.some((entry) => entry.query?.name === "message_mutation_candidate_read_v1"));
+});
+
+test("message.mutationCandidate retries one lost read on a fresh checkout without any COMMIT (HUB-HX)", async () => {
+  const { database, pools } = candidateWire([undefined, originLost()]);
+  const candidate = await new PostgresMessageRepository(database).mutationCandidate(candidateInput);
+  assert.equal(candidate.messageId, "message-1");
+  assert.equal(pools.length, 2, "one placement read and one request-local read session");
+  const queries = pools.flatMap((pool) => pool.queries);
+  assert.ok(queries.every((text) => !/^(BEGIN|COMMIT)/u.test(text)), "lock-free read never opens or commits a transaction");
+  assert.equal(pools[1].releases[0], true, "the lost checkout is destroyed");
+  assert.ok(pools.every((pool) => pool.ended));
+
+  const second = originLost();
+  const twice = candidateWire([undefined, originLost(), second]);
+  await assert.rejects(
+    () => new PostgresMessageRepository(twice.database).mutationCandidate(candidateInput),
+    (error) => error === second && !(error instanceof DatabaseCommitUnknownError),
+  );
+  assert.ok(twice.pools.flatMap((pool) => pool.queries).every((text) => !/^(BEGIN|COMMIT)/u.test(text)));
 });
