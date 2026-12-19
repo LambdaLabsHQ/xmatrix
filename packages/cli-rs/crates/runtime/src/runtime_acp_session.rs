@@ -3307,9 +3307,6 @@ fn acp_retry_auth_method(advertised: &[String]) -> String {
     }
 }
 
-/// How long a readiness check may take, from spawn to an open session.
-const ACP_READINESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// How long the credential retry waits for `authenticate`. Credentials the
 /// agent already holds answer in seconds; a method still waiting after this is
 /// waiting for a person to sign in.
@@ -3318,58 +3315,3 @@ const ACP_AUTH_RETRY_TIMEOUT: std::time::Duration = if cfg!(test) {
 } else {
     std::time::Duration::from_secs(20)
 };
-
-/// Whether an ACP harness can take work on this machine, asked the way a
-/// launch asks it: the same spawn, `initialize`, credential retry and
-/// `session/new`, then closed before any prompt, so no model is called. A
-/// vendor's status command can be missing or wrong (an expired sign-in still
-/// reads signed in); this cannot. `Some(Err(reason))` is the harness's own
-/// account of why it cannot (refused credentials, or it quit before a session
-/// opened); `None` is no answer (no start, or a timeout).
-pub(crate) async fn acp_harness_readiness(
-    preset: &xmatrix_cli_agent::AgentPreset,
-    launcher: &std::path::Path,
-) -> Option<Result<(), String>> {
-    let mut config = match preset.backend.as_str() {
-        "grok-acp" => AcpVendorConfig::grok(),
-        "acp" => AcpVendorConfig::generic(&preset.runtime),
-        _ => return None,
-    };
-    // Background readiness checks must never invoke ACP `authenticate` on
-    // `-32000`: per ACP, `authenticate` may launch a browser login tab.
-    config.retries_auth_on_required = false;
-    // A scratch project, so the session it opens never lands in the owner's
-    // own project history.
-    let cwd = dirs::config_dir()?.join("xmatrix").join("harness-check");
-    std::fs::create_dir_all(&cwd).ok()?;
-    let cwd = cwd.to_str()?.to_string();
-    let program = launcher.to_str()?.to_string();
-    let mut app = AcpSession::spawn(&program, &preset.default_args, Some(&cwd), config)
-        .await
-        .ok()?;
-    let opened = tokio::time::timeout(
-        ACP_READINESS_TIMEOUT,
-        app.initialize(Some(&cwd), None, false, None),
-    )
-    .await;
-    app.shutdown().await;
-    readiness_verdict(opened.ok()?)
-}
-
-/// A harness that quits or errors before a session opens fails every launch
-/// the same way (a WorkBuddy-bundled CodeBuddy exits right after loading its
-/// mods), so routing must skip it as surely as one that refused credentials.
-///
-/// One that could not reach its vendor said nothing about whether it can take
-/// work once the network is back, so that is no answer.
-fn readiness_verdict<T>(opened: error::Result<T>) -> Option<Result<(), String>> {
-    match opened {
-        Ok(_) => Some(Ok(())),
-        Err(err) => {
-            let detail = err.to_string();
-            (!crate::harness_network_failure(&detail)
-                || crate::harness_signed_out_error(&detail))
-            .then_some(Err(detail))
-        }
-    }
-}

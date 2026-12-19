@@ -45,9 +45,6 @@ pub(crate) struct InventoryItem {
     /// The signed-in account label (e.g. email), visible only to this machine's owner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) login_account: Option<String>,
-    /// The harness's own words for why it cannot take work, when it said so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) login_detail: Option<String>,
     /// For a harness with no official quota interface at its installed
     /// release (Cursor, OpenCode before 2.2.0): whether its owner allowed
     /// reading its sign-in on this machine to show its quota (`granted`,
@@ -338,97 +335,8 @@ pub(crate) async fn probe(preset: &AgentPreset, policy: &HarnessPolicy) -> Inven
             crate::runtime_daemon_harness_login::inventory_login(preset).await;
         item.login = login;
         item.login_account = login_account;
-        if item.login.is_none()
-            && let Some((state, detail)) = readiness(&preset.id)
-        {
-            item.login = Some(state);
-            item.login_detail = detail;
-            if state == "signed_out" {
-                item.login_account = None;
-            }
-        }
     }
     item
-}
-
-/// What each status-less ACP harness answered when last started the way a
-/// launch starts it (`acp_harness_readiness`): "signed_in", or "signed_out"
-/// with the harness's own words.
-type Readiness = (&'static str, Option<String>);
-static READINESS: Mutex<BTreeMap<String, Readiness>> = Mutex::new(BTreeMap::new());
-
-fn readiness(preset_id: &str) -> Option<Readiness> {
-    READINESS.lock().ok()?.get(preset_id).cloned()
-}
-
-/// The part of a refusal the harness wrote itself: the longest of the
-/// `provider_error_detail` parts once the launch's own "... failed: " lead is cut.
-/// Normalized to one single-line string bounded by 300 UTF-16 code units so
-/// `parseHarnessInventory` never drops the machine's inventory on multiline stderr.
-fn harness_own_words(detail: &str) -> Option<String> {
-    let own = detail
-        .split(" | ")
-        .map(|part| part.rsplit_once("failed: ").map_or(part, |(_, rest)| rest))
-        .max_by_key(|part| part.chars().count())
-        .unwrap_or(detail);
-    let sanitized = xmatrix_cli_core::failure_detail::sanitize(own.trim(), 600);
-    let collapsed = sanitized
-        .split(|ch: char| ch.is_control() || ch.is_whitespace())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if collapsed.is_empty() {
-        return None;
-    }
-    let mut utf16_len = 0usize;
-    let mut bounded = String::new();
-    for ch in collapsed.chars() {
-        let next = utf16_len + ch.len_utf16();
-        if next > 300 {
-            break;
-        }
-        bounded.push(ch);
-        utf16_len = next;
-    }
-    (!bounded.is_empty()).then_some(bounded)
-}
-
-/// On-demand readiness check for a single status-less ACP harness (triggered by
-/// explicit `HarnessAction::Check` or `HarnessAction::Logout`). Harnesses with
-/// a vendor status command are checked by that command during normal probing;
-/// background inventory reports never spawn ACP servers eagerly.
-/// True when its answer changed.
-pub(crate) async fn refresh_readiness_of(preset: &AgentPreset) -> bool {
-    let has_status = preset
-        .management
-        .as_ref()
-        .and_then(|management| management.login.as_ref())
-        .is_some_and(|login| login.status.is_some());
-    if has_status
-        || crate::runtime_daemon_harness_login::has_local_login_observer(&preset.id)
-        || !matches!(preset.backend.as_str(), "acp" | "grok-acp")
-    {
-        return false;
-    }
-    let state = match resolve_launcher(preset) {
-        None => None,
-        Some(launcher) => match crate::acp_harness_readiness(preset, &launcher).await {
-            Some(Ok(())) => Some(("signed_in", None)),
-            Some(Err(reason)) => {
-                eprintln!("{} cannot take work: {reason}", preset.display_name);
-                Some(("signed_out", harness_own_words(&reason)))
-            }
-            None => None,
-        },
-    };
-    let Ok(mut answers) = READINESS.lock() else {
-        return false;
-    };
-    let previous = match state.clone() {
-        Some(state) => answers.insert(preset.id.clone(), state),
-        None => answers.remove(&preset.id),
-    };
-    previous != state
 }
 
 pub(crate) async fn probe_launcher(preset: &AgentPreset) -> InventoryItem {
@@ -463,7 +371,6 @@ async fn probe_launcher_release(preset: &AgentPreset) -> InventoryItem {
         auto_update: None,
         login: None,
         login_account: None,
-        login_detail: None,
         quota_access: None,
         quota_sign_in: None,
         probe_status: if path.is_some() {
@@ -824,33 +731,6 @@ pub(crate) fn spawn_inventory_report(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_refusal_keeps_the_harness_words_without_the_launch_lead() {
-        let detail = "Qwen Code authentication required: Launch failed: qwen code agent authenticate failed: \
-            Internal error | code=-32603 | Missing API key for openai auth. Set OPENAI_API_KEY.";
-        assert_eq!(
-            harness_own_words(detail).as_deref(),
-            Some("Missing API key for openai auth. Set OPENAI_API_KEY.")
-        );
-        assert_eq!(
-            harness_own_words(
-                "Cursor authentication required: cursor agent authenticate failed: Not logged in"
-            )
-            .as_deref(),
-            Some("Not logged in")
-        );
-        assert_eq!(
-            harness_own_words("Gemini failed: Please sign in\n\tRun `gemini` to authenticate.\r\n")
-                .as_deref(),
-            Some("Please sign in Run `gemini` to authenticate.")
-        );
-        assert_eq!(harness_own_words(" \n\t "), None);
-        let emoji_heavy = "⚠️ ".repeat(200);
-        let bounded = harness_own_words(&emoji_heavy).expect("non-empty bounded detail");
-        assert!(bounded.encode_utf16().count() <= 300);
-        assert!(!bounded.chars().any(char::is_control));
-    }
 
     #[test]
     fn legacy_cursor_alias_probes_the_resolved_binary_while_adapters_probe_the_cli() {

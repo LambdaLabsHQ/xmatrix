@@ -1836,16 +1836,10 @@ fn a_machine_that_cannot_reach_its_vendor_is_not_signed_out() {
     assert!(crate::harness_signed_out_error(
         "Failed to authenticate. API Error: 401 Unauthorized (after ECONNRESET retry)"
     ));
-    // A readiness check that could not reach the vendor is no answer, not a
-    // harness that cannot take work.
-    assert_eq!(
-        crate::readiness_verdict::<()>(Err(crate::CliError::Launch(unreachable))),
-        None
-    );
-    let refused = crate::readiness_verdict::<()>(Err(crate::CliError::Launch(
-        "Antigravity authentication required: Not logged in".to_string(),
-    )));
-    assert!(matches!(refused, Some(Err(_))));
+    assert!(crate::harness_network_failure(&unreachable));
+    assert!(crate::harness_signed_out_error(
+        "Antigravity authentication required: Not logged in"
+    ));
 }
 
 #[test]

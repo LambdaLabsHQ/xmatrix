@@ -28,6 +28,7 @@ sha2 = { workspace = true }
 strsim = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml_edit = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 urlencoding = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

@@ -1062,13 +1062,11 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         return release(preset_id, true).await;
     }
     if action == HarnessAction::Check {
-        // Its owner is looking at this harness now: ask its program, not a
-        // probe from hours ago. A status-less ACP harness is started the way a
-        // launch starts it; any other is asked by its status command.
+        // Manual checks and scheduled reports use the same read-only probe.
+        // Opening an ACP session may start interactive sign-in on its own.
         let Some(preset) = preset else {
             return result(preset_id, action, HarnessActionStatus::Unsupported);
         };
-        crate::runtime_daemon_harness_inventory::refresh_readiness_of(preset).await;
         let mut checked = result(preset_id, action, HarnessActionStatus::Succeeded);
         checked.item = probed_item(preset).await;
         return checked;
@@ -1087,9 +1085,6 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
         for preset in agent_presets() {
             read_latest_version(preset).await;
         }
-        // Global refresh stays lightweight: it probes binary paths, versions,
-        // and explicit status commands without eagerly spawning status-less
-        // ACP servers (use `HarnessAction::Check` to probe one on demand).
         let inventory = inventory().await;
         let mut result = result(preset_id, action, HarnessActionStatus::Succeeded);
         result.item = preset.and_then(|preset| {

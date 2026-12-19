@@ -214,6 +214,9 @@ pub struct HarnessManagement {
     pub auto_update: AutoUpdate,
     #[serde(default)]
     pub latest: Option<LatestSource>,
+    /// A read-only status command for a CLI without a remote login recipe.
+    #[serde(default)]
+    pub inventory_status: Option<HarnessCommand>,
     /// Absent means no official sign-in the daemon can drive remotely.
     #[serde(default)]
     pub login: Option<HarnessLogin>,

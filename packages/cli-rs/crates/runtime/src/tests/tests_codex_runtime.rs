@@ -3295,8 +3295,7 @@ async fn generic_acp_cursor_signed_out_blocks_browser_login_and_skips_session_ne
     );
 }
 
-/// A harness that quits before its session opens fails every launch alike, so
-/// the readiness check reports it as unable to take work, in its own stderr.
+/// A real launch must preserve a refusal printed before the session opens.
 #[tokio::test]
 async fn generic_acp_quitting_before_a_session_cannot_take_work() {
     let opened = open_generic_acp_fixture_result(
@@ -3305,9 +3304,10 @@ async fn generic_acp_quitting_before_a_session_cannot_take_work() {
         "quitting ACP fixture should not hang",
     )
     .await;
-    let reason = crate::readiness_verdict(opened)
-        .expect("a quit is an answer")
-        .expect_err("a quit cannot take work");
+    let Err(error) = opened else {
+        panic!("a quit cannot take work")
+    };
+    let reason = error.to_string();
     assert!(reason.contains("subscription-gate"), "{reason}");
 }
 

@@ -210,11 +210,6 @@ async fn run_install_or_update(preset: &'static AgentPreset, action: &str) -> Ac
 }
 
 async fn run_check(preset: &'static AgentPreset) -> ActionReport {
-    let has_status_cmd = preset
-        .management
-        .as_ref()
-        .and_then(|m| m.login.as_ref())
-        .is_some_and(|l| l.status.is_some());
     run_verified_action(preset, "check", |res, succeeded, installed| {
         if !succeeded {
             return Some(format!(
@@ -225,10 +220,8 @@ async fn run_check(preset: &'static AgentPreset) -> ActionReport {
         if !installed {
             return Some("not installed during check".into());
         }
-        // Only presets with an explicit `login.status` command check account
-        // credentials; status-less ACP harnesses probe session open readiness
-        // and may open an unauthenticated session cleanly.
-        if has_status_cmd && str_field(res, "/item/login") == Some("signed_in") {
+        // A fresh sandbox must never infer authentication from installation.
+        if str_field(res, "/item/login") == Some("signed_in") {
             return Some("unexpected signed_in in clean unauthenticated sandbox".into());
         }
         None
