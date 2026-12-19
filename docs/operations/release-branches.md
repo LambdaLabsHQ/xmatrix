@@ -7,10 +7,15 @@ The [release train](../release-updates.md) checks production evidence, scope, an
 notes and immutable release tags. Only a successful Production Release establishes
 delivery. A branch name or a passing local check cannot authorize deployment.
 
-A new stable intent records both the exact beta commit and the latest stable tag
-in its ref, including a `+wave.N` suffix when present. The suffix is
-`/base-<stable-tag>` after any `/manual` marker, or `/base-none` before the first
-stable. Tags reserve their numbers even when deployment fails. Newer beta tags
+A stable intent points to the exact beta commit. After any `/manual` marker,
+its ref records `/base-<stable-tag>/checked-<sha>`. The baseline includes the
+wave number when present. Use `base-none` before the first stable.
+The SHA identifies the protected branch revision that checked the request,
+including the release notes. A train frozen before that revision leaves the
+request open for a train that contains it. The later train repeats the full
+validation and still builds the original candidate.
+
+Tags reserve their numbers even when deployment fails. Newer beta tags
 alone do not invalidate this baseline. The serialized train checks it again
 before claiming a version. If a hotfix or another wave intervened, the train
 discards the stale intent. Review the candidate against the new baseline and
