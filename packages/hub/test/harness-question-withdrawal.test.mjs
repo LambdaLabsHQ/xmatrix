@@ -75,6 +75,16 @@ test("an answer names its card, and a settled card refuses it with the reason", 
   assert.equal(settledQuestionnaireRefusal({ state: "answered" }).code, "questionnaire_answered");
 });
 
+const answerInput = (targetInstanceId) => ({
+  channelId: "channel",
+  messageId: "card-1",
+  answers: { q1: ["allow"] },
+  answerText: "allow",
+  requestKey: "rq-1",
+  targetInstanceId,
+  principal: { kind: "user", id: "u1" },
+});
+
 test("answerQuestionnaireCard edits the card in place and wakes the runtime from Agent Inbox without a message row", async () => {
   const calls = [];
   const deps = {
@@ -96,15 +106,7 @@ test("answerQuestionnaireCard edits the card in place and wakes the runtime from
       return Response.json({});
     },
   };
-  const result = await answerQuestionnaireCard({}, {
-    channelId: "channel",
-    messageId: "card-1",
-    answers: { q1: ["allow"] },
-    answerText: "allow",
-    requestKey: "rq-1",
-    targetInstanceId: "ins-1",
-    principal: { kind: "user", id: "u1" },
-  }, deps);
+  const result = await answerQuestionnaireCard({}, answerInput("ins-1"), deps);
   assert.deepEqual(result, {
     state: { state: "answered", answers: { q1: ["allow"] } },
     changed: true,
@@ -136,15 +138,7 @@ test("answerQuestionnaireCard edits the card in place and wakes the runtime from
 
 test("answerQuestionnaireCard keeps the legacy quiet envelope only for an unsupported runtime", async () => {
   const appended = [];
-  const result = await answerQuestionnaireCard({}, {
-    channelId: "channel",
-    messageId: "card-1",
-    answers: { q1: ["allow"] },
-    answerText: "allow",
-    requestKey: "rq-1",
-    targetInstanceId: "ins-old",
-    principal: { kind: "user", id: "u1" },
-  }, {
+  const result = await answerQuestionnaireCard({}, answerInput("ins-old"), {
     settle: async (_env, input) => ({ state: input.settlement, changed: true }),
     route: async () => ({ spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 }),
     enqueue: async () => ({ inserted: true }),
