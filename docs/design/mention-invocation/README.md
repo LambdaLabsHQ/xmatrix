@@ -21,11 +21,14 @@ compact scale (`0.82em`, weight `500`; active/failed stage `650`, pending
 `Starting` `600`) so it reads clearly beside the address.
 
 In both the document and the live editor, the avatar and address share a
-solid blue paper highlight. Each written option sits on warm gray paper
-with a quieter key and darker value. Automatically filled options use pale
-violet. Leave the page visible between highlights, with no enclosing fill,
-divider or separator dot. The status uses colored ink directly on the page.
-In `@machine:Laptop` the gap after `@` is visual only. The entire invocation
+solid blue paper highlight. When a condition immediately follows `@`, that
+whole condition belongs to the address, including quoted spaces such as
+`@machine:"My Laptop"`. Keep the avatar, `@` and key together even when a long
+value wraps. In `@codex machine:Laptop`, only `@codex` is the address.
+Subsequent written options sit on warm gray paper with a quieter key and
+darker value. Automatically filled options use pale violet. Leave the page
+visible between highlights, with no enclosing fill, divider or separator
+dot. The status uses colored ink directly on the page. The entire invocation
 remains one target, and its options wrap as units when they fit on a line.
 
 When a Flow author lands a new summon and keeps typing, the chip stays mounted
