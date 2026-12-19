@@ -78,6 +78,10 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
   const [platform, setPlatform] = useState<InstallPlatform>(() =>
     typeof navigator === "undefined" ? "unix" : defaultInstallPlatform(navigator.userAgent));
   const enabled = (fleet.catalog.data?.registrations ?? []).filter((registration) => registration.state === "enabled");
+  const signedOut = signedOutRegistrations(enabled, userId, fleet.daemons.data);
+  // In Welcome, once any enabled agent is ready the follow-up `agents-in`
+  // message owns the signed-out list so it is never rendered twice.
+  const showSignedOutHere = !another && (surface !== "welcome" || (enabled.length > 0 && signedOut.length === enabled.length));
   const found = fleet.ready && fleet.candidates.length > 0;
   const app = os === "macOS"
     ? macDownloads(copy)[intelMac ? "x64" : "arm64"]
@@ -230,8 +234,8 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
         </SetupRow>}
       </ol>
 
-      {!another && <SignedOutAgents registrations={signedOutRegistrations(enabled, userId, fleet.daemons.data)}
-        token={token} userId={userId} copy={copy} />}
+      {showSignedOutHere && <SignedOutAgents registrations={signedOut}
+        token={token} userId={userId} copy={copy} compact={enabled.length > signedOut.length} />}
 
       {(intent.error || intent.expired) && <p role="alert" className="mt-2 text-[13px] leading-5 text-destructive">
         {intent.error ?? copy.commandExpired}{" "}
