@@ -141,6 +141,7 @@ function summaryStaleness(
 
 export const ChannelDetails = memo(function ChannelDetails({
   channel: catalogChannel,
+  openingStandby,
   appliedRev,
   space,
   workspaces,
@@ -718,6 +719,8 @@ export const ChannelDetails = memo(function ChannelDetails({
           )}
 
           <ChannelDetailsAgents
+            openingStandby={openingStandby}
+            channelCreating={channelCreating}
             channel={channel}
             space={space}
             workspaces={workspaces}

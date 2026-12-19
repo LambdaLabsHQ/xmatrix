@@ -57,7 +57,7 @@ import { LIVE_DOING, workElapsed } from "./live-work-mark";
 const HarnessQuotaReset = dynamic(() => import("./harness-quota-reset").then((m) => m.HarnessQuotaReset));
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { buildRailAgentQuietMeta, type QuietMetaKind } from "./rail-agent-quiet-meta";
-import { useChannelAgentLaunches } from "./timeline-view-model";
+import { OpeningStandbyRow, useCollaboratorLaunches, type OpeningStandby } from "./opening-standby";
 import { useInstanceLiveProgress } from "./use-channel-live";
 import { useInvocationInspector } from "./invocation-inspector-context";
 import { buildLaunchInspectorEntry } from "./mention-invocation-chip";
@@ -94,6 +94,7 @@ const RAIL_CONTROL_BUTTON_CLASS =
   "inline-flex h-9 md:h-6 items-center gap-1 rounded-[6px] bg-foreground/[0.05] px-2.5 md:px-2 text-xs md:text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[armed]:bg-destructive/12 data-[armed]:text-destructive";
 
 export type ChannelDetailsAgentControlsProps = {
+  openingStandby?: OpeningStandby;
   currentUserId?: string;
   timeline?: TimelineItem[];
   events?: ObservabilityEvent[];
@@ -124,6 +125,9 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   space,
   workspaces,
   registrations,
+  openingStandby,
+  canEditCollaborators,
+  channelCreating,
   token,
   currentUserId,
   timeline = NO_TIMELINE,
@@ -142,6 +146,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   onInspectInstance,
 }: ChannelDetailsAgentControlsProps & {
   channel: LiveChannel;
+  channelCreating?: boolean;
   space: SerializedSpace | null;
   workspaces: SerializedWorkspace[];
   registrations: MachineRegistrations;
@@ -160,7 +165,9 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   const [localInspectedId, setLocalInspectedId] = useState<string | null>(null);
   const activeInspectedId = onInspectInstance ? (inspectedInstanceId ?? null) : localInspectedId;
   const setInspectedId = onInspectInstance ?? setLocalInspectedId;
-  const launches = useChannelAgentLaunches(channel, token ?? null, timeline).data?.launches ?? NO_LAUNCHES;
+  const { launches = NO_LAUNCHES, standby } = useCollaboratorLaunches(
+    channel, token, timeline, currentUserId, openingStandby, Boolean(canEditCollaborators && !channelCreating),
+  );
   const inspector = useInvocationInspector();
   const launchByInstanceId = useMemo(() => {
     const map = new Map<string, SerializedAgentLaunch>();
@@ -220,7 +227,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   if (
     humanCollaborators.length === 0
     && agentItems.length === 0
-    && pendingLaunches.length === 0
+    && pendingLaunches.length === 0 && !standby
   ) return null;
 
   const builtAgents: Array<{
@@ -391,6 +398,9 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
             onJumpToMessage={onJumpToMessage}
           />
         ))}
+        {standby && builtAgents.length === 0 && pendingLaunches.length === 0 && (
+          <OpeningStandbyRow opening={standby} launch={launches[0]} />
+        )}
         {builtAgents.map((entry) => (
           <RailAgentRow key={entry.key} {...entry.props} />
         ))}

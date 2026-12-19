@@ -122,6 +122,7 @@ import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
 import { OpeningHostPoolProvider } from "./opening-host-pool";
 import { FastConversationSwitchBoundary } from "./fast-channel-switch-stage";
+import { isChannelResidentInstance, parseAutoLaunchMentions, type SpaceStandbyCollaborator } from "@xmatrix/protocol";
 import { automaticConversationName, browserPageMetadata, channelPresenceInstances, channelVisibilityScope, discussionHead, parseNaturalInstanceId, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import type { HandoffActionResult } from "./handoff-candidates";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
@@ -204,6 +205,8 @@ import {
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
 import { ZeroSpaceStartScreen } from "./zero-space-start-screen";
+import { OpeningStandbyBar } from "./opening-standby";
+import { useRealtimeChannelValue } from "./realtime-channels";
 import { DraftStandbyCollaboratorBar } from "./draft-standby-collaborator";
 import { summarizeSpaceAgentRegistrations } from "./draft-standby-state";
 import { useSpaceStandbyCollaborator } from "./use-standby-collaborator";
@@ -1510,6 +1513,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     attachments: readonly ChannelAttachment[];
   } | null>(null);
   const [draftChannelSession, setDraftChannelSession] = useState<DraftChannelSessionState | null>(null);
+  const [openingSelection, setOpeningSelection] = useState<{
+    channelId: string;
+    spaceId: string;
+    userId: string;
+    draftKey: string;
+    collaborator: SpaceStandbyCollaborator;
+  } | null>(null);
   const [pendingDraftFiles, setPendingDraftFiles] = useState<readonly File[]>([]);
   const draftSessionSeedRef = useRef(0);
   const resetDraftChannelSession = useStableCallback((initialBody = "") => {
@@ -1517,6 +1527,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setNewConversationTitleBody(initialBody);
     setNewConversationCustomName("");
     setNewConversationLocked(false);
+    setOpeningSelection(null);
     setPendingDraftFiles([]);
     newConversationCreateRef.current = null;
     newConversationCreatedChannelRef.current = null;
@@ -1554,11 +1565,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mode: "open" | "closed",
     customName?: string,
   ) => {
+    const { collaborator, collaboratorHint } = standby;
     const channel = await createNewConversation(body, mode, (error) => {
+      setOpeningSelection(null);
       setNewConversationDraft(body);
       setNewConversationError(userErrorMessage(error, "Couldn't start the conversation"));
       openNewConversation();
-    }, customName, standbyCollaboratorHintRef.current);
+    }, customName, collaboratorHint);
+    if (collaborator && user && draftChannelSession && !parseAutoLaunchMentions(body).length) {
+      setOpeningSelection({ channelId: channel.id, spaceId: channel.spaceId, userId: user.id,
+        draftKey: draftChannelSession.key, collaborator });
+    }
     if (companion) {
       // Remember this tab once, independently of the editor's first save and any retries.
       const page = embedBrowserPage();
@@ -2139,15 +2156,32 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const standby = useSpaceStandbyCollaborator({
     spaceId: currentSpaceId,
     token,
-    enabled: Boolean(isMainDraftChannel && !companion && currentSpaceId && token),
+    enabled: Boolean(isMainDraftChannel && !companion && currentSpaceId && token && !openingSelection),
     sessionKey: draftChannelSession?.key ?? "draft-new-flow",
     refreshKey: standbyCatalogRefreshKey,
   });
-  const standbyCollaboratorHintRef = useRef(standby.collaboratorHint);
-  standbyCollaboratorHintRef.current = standby.collaboratorHint;
+  // The first save may bind in place or explicitly close the draft editor.
+  // Neither route changes which selection was sent with this create.
+  const sameOpening = openingSelection && token && user?.id === openingSelection.userId
+    && currentSpaceId === openingSelection.spaceId && view === "messages"
+    && (isMainDraftChannel
+      ? openingSelection.draftKey === draftChannelSession?.key
+      : openingSelection.channelId === selectedChannel?.id && (canUseSelectedChannel || selectedChannelCreating));
+  const openingChannel = sameOpening && !isMainDraftChannel ? selectedChannel : null;
+  const hasResident = useRealtimeChannelValue(openingChannel, (live) =>
+    channelPresenceInstances(live?.presence).some(isChannelResidentInstance));
+  const finishOpening = useCallback(() => {
+    setOpeningSelection((current) => current === openingSelection ? null : current);
+  }, [openingSelection]);
+  useEffect(() => {
+    if (openingSelection && (!sameOpening || hasResident)) finishOpening();
+  }, [openingSelection, sameOpening, hasResident, finishOpening]);
+  const openingStandby = openingChannel && openingSelection && !hasResident
+    ? { collaborator: openingSelection.collaborator, locale: welcomeLocale, onFinish: finishOpening }
+    : undefined;
   const draftStandbyProps = {
     locale: welcomeLocale,
-    collaborator: standby.collaborator,
+    collaborator: sameOpening ? openingSelection.collaborator : standby.collaborator,
     candidates: standby.candidates,
     loading: standby.loading,
     switching: standby.switching,
@@ -2155,7 +2189,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     switchError: standby.switchError,
     loaded: standby.loaded,
     catalog: standbyCatalog,
-    onSelectCollaborator: standby.selectCollaborator,
+    onSelectCollaborator: newConversationLocked ? undefined : standby.selectCollaborator,
     onRetry: () => {
       standby.retry();
       if (spaceAgentsUnreachable) void registrationCatalog.refetch();
@@ -3888,6 +3922,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             {(deferredDetailsChannel, deferredDetailsTimeline, deferredDetailsRenderableHistory) => (
               <ChannelDetails
                 channel={deferredDetailsChannel}
+                openingStandby={deferredDetailsChannel.id === openingChannel?.id ? openingStandby : undefined}
                 appliedRev={historyBook.get(deferredDetailsChannel?.id)?.contentRevision}
                 space={currentSpace}
                 workspaces={projects}
@@ -3976,11 +4011,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onOpenSearch={openWorkspaceSearch}
         />
       )}
-      {!companion && isDraftSurface && !canDockDesktopDetails && (
-        <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] pt-2 pb-1")}>
-          <DraftStandbyCollaboratorBar {...draftStandbyProps} />
-        </div>
-      )}
       {showingChannelHistory && selectedChannel && token ? (
         <FlowHistoryView
           channelId={selectedChannel.id}
@@ -4031,6 +4061,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             </>
           ) : undefined}
         />
+      )}
+      {!companion && placement === "main" && !canDockDesktopDetails && (isDraftSurface || openingStandby) && (
+        <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] pt-2 pb-1")}>
+          {isDraftSurface ? <DraftStandbyCollaboratorBar {...draftStandbyProps} /> : openingStandby && openingChannel && (
+            <OpeningStandbyBar opening={openingStandby} channel={openingChannel} timeline={timeline}
+              currentUserId={user.id} token={token} enabled={canUseSelectedChannel && !selectedChannelCreating} />
+          )}
+        </div>
       )}
       {!companion && !isDraftSurface && selectedChannel && dreamActionError && isSpaceDreamChannel(selectedChannel) && (
         <ErrorSlip

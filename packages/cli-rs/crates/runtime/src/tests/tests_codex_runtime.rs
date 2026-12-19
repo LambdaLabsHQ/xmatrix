@@ -2339,6 +2339,59 @@ async fn spawn_generic_acp_fixture(mode: &str, tool: &str) -> AcpSession {
     .expect("spawn generic ACP fixture")
 }
 
+#[tokio::test]
+async fn acp_standby_claim_uses_the_empty_session_exactly_once() {
+    require_node_fixture_runtime();
+    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    let mut app = spawn_generic_acp_fixture("acp-standby", "dsh").await;
+    app.handshake().await.unwrap();
+    app.warm_up_session(cwd, true).await.unwrap();
+    app.open_session(cwd, None, false, None).await.unwrap();
+    let agent = test_serialized_agent("deepseek-fixture");
+    let turn = submit_acp_text_turn(&mut app, "first question", None, &agent).await;
+    assert_eq!(turn.local_output, "session-1 prompt 1");
+    app.open_session(cwd, None, false, None).await.unwrap();
+    assert_eq!(app.session_id.as_deref(), Some("session-2"));
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_standby_rejects_failed_warmup_and_never_reuses_a_different_workspace() {
+    require_node_fixture_runtime();
+    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    let mut failed = spawn_generic_acp_fixture("acp-quits", "dsh").await;
+    failed.handshake().await.unwrap();
+    assert!(failed.warm_up_session(cwd, false).await.is_err());
+    failed.shutdown().await;
+
+    let mut app = spawn_generic_acp_fixture("acp-standby", "dsh").await;
+    app.handshake().await.unwrap();
+    app.warm_up_session(cwd, false).await.unwrap();
+    let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
+    app.open_session(other.to_str(), None, false, None)
+        .await
+        .unwrap();
+    assert_eq!(app.session_id.as_deref(), Some("session-2"));
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_standby_does_not_replace_a_resume_or_native_session_rules() {
+    require_node_fixture_runtime();
+    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    for (tool, resume, rules) in [
+        ("dsh", true, None),
+        ("antigravity", false, Some("Run-specific system rules")),
+    ] {
+        let mut app = spawn_generic_acp_fixture("acp-standby", tool).await;
+        app.handshake().await.unwrap();
+        app.warm_up_session(cwd, true).await.unwrap();
+        app.open_session(cwd, None, resume, rules).await.unwrap();
+        assert_eq!(app.session_id.as_deref(), Some("session-2"));
+        app.shutdown().await;
+    }
+}
+
 async fn run_generic_acp_fixture<F, Fut>(mode: &str, tool: &str, timeout_msg: &str, f: F)
 where
     F: FnOnce(AcpSession, super::AgentPresentationSnapshot) -> Fut,

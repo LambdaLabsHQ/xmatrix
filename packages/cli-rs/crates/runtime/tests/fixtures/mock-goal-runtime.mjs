@@ -496,7 +496,7 @@ function completeAcpPrompt(message, text) {
   send({
     jsonrpc: "2.0",
     method: "session/update",
-    params: { sessionId: "acp-fixture-session", update: {
+    params: { sessionId: message.params.sessionId, update: {
       sessionUpdate: "agent_message_chunk", content: { type: "text", text },
     } },
   });
@@ -629,6 +629,11 @@ function handleAcp(message) {
       response(message, {});
       break;
     case "session/new":
+      if (provider === "acp-standby") {
+        acpState.opens = (acpState.opens ?? 0) + 1;
+        response(message, { sessionId: `session-${acpState.opens}` });
+        break;
+      }
       // A WorkBuddy-bundled CodeBuddy prints one line about its mods and quits.
       if (provider === "acp-quits") {
         process.stderr.write('mods: loaded mod "subscription-gate" from .codebuddy-plugin (tier user, hooks: prompt.submit)\n');
@@ -709,6 +714,11 @@ function handleAcp(message) {
       response(message, { sessionId: "acp-fixture-session" });
       break;
     case "session/prompt": {
+      if (provider === "acp-standby") {
+        acpState.prompts = (acpState.prompts ?? 0) + 1;
+        completeAcpPrompt(message, `${message.params.sessionId} prompt ${acpState.prompts}`);
+        break;
+      }
       if (provider === "acp-live-canary") {
         completeLiveCanaryPrompt(message);
         break;
@@ -918,6 +928,7 @@ const handlers = {
   "acp-cursor-signed-out": handleAcp,
   "acp-missing-key": handleAcp,
   "acp-quits": handleAcp,
+  "acp-standby": handleAcp,
   "acp-browser-login": handleAcp,
   "acp-live-canary": handleAcp,
   "acp-steer": handleAcp,
