@@ -43,6 +43,7 @@ import {
 } from "@/lib/desktop/bridge";
 import { requestCliSessionExchange } from "@/lib/desktop/session-exchange";
 import { AppSignInRefused, authorizeAppWithApple, signInAppWithExistingSession, signInAppWithProvider } from "@/lib/app-sign-in";
+import { LoginEmailField, useLoginEmail } from "@/components/auth/login-email";
 import { NEW_ACCOUNT_FLAG } from "@/components/auth/new-account-step";
 import { Input } from "@/components/ui/input";
 import { APP_SIGN_IN_FINISH_PATH, WEB_PROXY_ROUTES, type AuthResponse } from "@xmatrix/protocol";
@@ -164,7 +165,8 @@ function LoginContent() {
     loading: authLoading,
   } = useAuth();
 
-  const [email, setEmail] = useState("");
+  const loginEmail = useLoginEmail();
+  const { email, remember } = loginEmail;
   const [otp, setOtp] = useState("");
   /* A password or social sign-in that waits on the authenticator code arrives with `two_factor`. */
   const [step, setStep] = useState<"email" | "otp" | "two_factor" | "complete">(
@@ -900,8 +902,9 @@ function LoginContent() {
     setCodeUnanswered(false);
     await runStep(async () => {
       try {
+        const result = await verifyOtp(email.trim(), otp.trim(), remember);
         rememberSignInMethod("email");
-        if (await verifyOtp(email.trim(), otp.trim()) === "two_factor") setStep("two_factor");
+        if (result === "two_factor") setStep("two_factor");
       } catch (nextError) {
         const unanswered = isTransientAuthSessionError(nextError);
         setCodeUnanswered(unanswered);
@@ -1193,24 +1196,8 @@ function LoginContent() {
           ) : null}
           <div className={AUTH_STACK_CLASS}>
             <form onSubmit={handleSendEmail} className={AUTH_STACK_CLASS}>
-              {/* The field's placeholder already says what goes in it. */}
-              <label htmlFor="login-email" className="sr-only">
-                Email address
-              </label>
-              <Input
-                id="login-email"
-                type="email"
-                autoComplete={passkeysOffered ? "email webauthn" : "email"}
-                placeholder="you@company.com"
-                required
-                autoFocus
-                value={email}
-                onChange={(event) => {
-                  setEmail(event.target.value);
-                  setError("");
-                }}
-                className={AUTH_INPUT_CLASS}
-              />
+              <LoginEmailField field={loginEmail} passkeys={passkeysOffered}
+                disabled={loading || socialLoading !== null} onChange={() => setError("")} />
               <AuthError>{formError}</AuthError>
               <AuthPrimaryButton type="submit" disabled={loading || socialLoading !== null}>
                 {loading ? <Spinner /> : null}

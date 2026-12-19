@@ -170,7 +170,7 @@ test("privacy policy discloses local quota probes, opt-in client diagnostics, an
   assert.match(privacySource, /DO_NOT_TRACK=1/);
   assert.match(privacySource, /Sentry/);
   assert.match(cookiesSource, /off by default/);
-  assert.match(cookiesPageSource, /version="2026-11-24"/);
+  assert.match(cookiesPageSource, /version="2026-12-19"/);
   assert.match(subprocessorsPageSource, /version="2026-11-24"/);
   assert.match(subprocessorsSource, /Apple Push Notification service/);
   assert.match(subprocessorsSource, /Firebase Cloud Messaging/);

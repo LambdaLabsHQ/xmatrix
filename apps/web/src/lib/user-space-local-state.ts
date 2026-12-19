@@ -47,13 +47,14 @@ export function writeScopedStorage(key: string | null, value: string): void {
   tryWriteScopedStorage(key, value);
 }
 
-export function removeScopedStorage(key: string | null): void {
-  if (!key || typeof window === "undefined") return;
+export function removeScopedStorage(key: string | null): boolean {
+  if (!key || typeof window === "undefined") return false;
   try {
     const storage = window.localStorage;
     storage.removeItem(key);
+    return true;
   } catch {
-    // Ignore storage cleanup errors.
+    return false;
   }
 }
 
