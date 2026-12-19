@@ -1,4 +1,5 @@
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { hasExplicitSignupSource, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { currentSignupSource } from "@/lib/signup-source";
 
@@ -12,7 +13,8 @@ const NEW_ACCOUNT_WINDOW_MS = 24 * 60 * 60 * 1000;
  * account is new comes from its own creation time, so it holds for every way
  * in: a Google or GitHub return, an email code or a passkey. The Hub keeps it
  * only for an account still new and without one, so a later visit changes
- * nothing.
+ * nothing. Native shells (Desktop / iOS / Android) carry no browser referrer
+ * and leave the source unknown (NULL) rather than falsely recording `direct`.
  */
 export function sendSignupSource(token: string, options: { accountCreatedAt?: string; newAccount: boolean }): void {
   if (sent) return;
@@ -21,6 +23,7 @@ export function sendSignupSource(token: string, options: { accountCreatedAt?: st
   if (!isNew) return;
   const source = currentSignupSource();
   if (!source) return;
+  if (getDesktopBridge() && !hasExplicitSignupSource(source)) return;
   sent = true;
   void xmatrixApiRequest({ url: WEB_PROXY_ROUTES.me_signup_source, token, method: "POST", body: source })
     .catch(() => { /* Knowing the source is never worth an error in front of a new person. */ });
