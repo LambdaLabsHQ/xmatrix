@@ -8,10 +8,11 @@ import {
   sameSubjectReplacementJwt,
 } from "@/lib/auth-events";
 import { withCurrentSignupSource } from "@/lib/signup-source";
+import { sendSignupSource } from "@/lib/signup-source-send";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "@/web/navigation";
-import { HUB_ROUTES, WEB_PROXY_ROUTES, isPlaceholderHumanName, type AuthResponse, type AuthUser } from "@xmatrix/protocol";
+import { canCarrySignupSourceOnReturn, HUB_ROUTES, WEB_PROXY_ROUTES, isPlaceholderHumanName, type AuthResponse, type AuthUser } from "@xmatrix/protocol";
 import {
   loadBetterAuthSession,
   takeResolvedPrestartedBrowserSession,
@@ -193,10 +194,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
 
   // In a phone app, register push on sign-in and quietly check native store review eligibility after settling.
+  // For new browser accounts landing on any signed-in page (/app, /billing, /console, /spaces/*), record signup source.
   const signedInUserId = state.user?.id;
   useEffect(() => {
     const accessToken = stateRef.current.session?.access_token;
     if (mockAuthState || !signedInUserId || !accessToken) return;
+    sendSignupSource(accessToken, {
+      accountCreatedAt: stateRef.current.session?.user.created_at,
+      newAccount: new URLSearchParams(window.location.search).has("new_account"),
+    });
     void registerPhonePush(accessToken).catch(() => undefined);
     const reviewTimer = window.setTimeout(() => {
       void getDesktopBridge()?.requestStoreReview?.().catch(() => undefined);
@@ -819,7 +825,7 @@ function normalizeOAuthReturnPath(returnTo?: string): string {
  */
 function withSignupSourceIntoApp(callbackURL: string): string {
   const url = new URL(callbackURL);
-  if (url.pathname !== "/app" && !url.pathname.startsWith("/app/")) return callbackURL;
+  if (!canCarrySignupSourceOnReturn(url.pathname)) return callbackURL;
   return withCurrentSignupSource(callbackURL);
 }
 

@@ -43,6 +43,7 @@ import {
 } from "@/lib/desktop/bridge";
 import { requestCliSessionExchange } from "@/lib/desktop/session-exchange";
 import { AppSignInRefused, authorizeAppWithApple, signInAppWithExistingSession, signInAppWithProvider } from "@/lib/app-sign-in";
+import { withCurrentSignupSourcePath } from "@/lib/signup-source";
 import { LoginEmailField, useLoginEmail } from "@/components/auth/login-email";
 import { NEW_ACCOUNT_FLAG } from "@/components/auth/new-account-step";
 import { Input } from "@/components/ui/input";
@@ -697,7 +698,7 @@ function LoginContent() {
     if (user) {
       // An app's sign-in that stopped for the second factor goes back to the Hub, which hands the app its code.
       if (continueAfterSecondFactor) window.location.replace(continueAfterSecondFactor);
-      else router.replace(signedInPath ?? (nextPath || "/app"));
+      else router.replace(withCurrentSignupSourcePath(signedInPath ?? (nextPath || "/app")));
     }
   }, [
     runStep,
