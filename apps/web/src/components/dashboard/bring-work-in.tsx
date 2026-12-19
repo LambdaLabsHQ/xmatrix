@@ -1,10 +1,10 @@
 "use client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { WEB_PROXY_ROUTES, type LaunchTargetRepo } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { welcomeAction } from "./welcome-row";
+import { welcomeRow, welcomeStepButton } from "./welcome-row";
 import type { OnboardingCopy } from "@/lib/onboarding-copy";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { keepGitHubReturnPath } from "@/lib/github-connect-return";
@@ -29,20 +29,18 @@ export function BringWorkIn({ spaceId, token, copy }: { spaceId: string; token: 
   });
   if (repositories.data?.repoStatus !== "not-connected") return null;
   return (
-    <div data-testid="bring-work-in">
-      <button type="button" disabled={connect.isPending} onClick={() => connect.mutate()}
-        className={welcomeAction} aria-label={copy.connectGitHub} aria-busy={connect.isPending}>
-        <img src="/app-connectors/github.svg" alt="" className="size-4" />
-        <span className="flex items-center justify-between gap-2">
+    <div className={welcomeRow} data-testid="bring-work-in">
+      <img src="/app-connectors/github.svg" alt="" className="mt-0.5 size-4" />
+      <div className="text-sm leading-5">
+        <p>{copy.bringWorkConnect}</p>
+        <button type="button" disabled={connect.isPending} aria-busy={connect.isPending}
+          onClick={() => connect.mutate()} className={welcomeStepButton}>
+          {connect.isPending && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
           {copy.connectGitHub}
-          {connect.isPending
-            ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />
-            : <ArrowUpRight className="size-4 text-muted-foreground" aria-hidden="true" />}
-        </span>
-        <span className="col-start-2 text-[13px] font-normal leading-5 text-muted-foreground">{copy.bringWorkConnect}</span>
-      </button>
-      {connect.error && <p role="alert" className="pl-8 text-[13px] leading-5 text-destructive">
-        {userErrorMessage(connect.error, "Couldn't connect the app")}</p>}
+        </button>
+        {connect.error && <p role="alert" className="mt-2 text-[13px] leading-5 text-destructive">
+          {userErrorMessage(connect.error, "Couldn't connect the app")}</p>}
+      </div>
     </div>
   );
 }

@@ -97,7 +97,13 @@ for (const [name, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E_M
         repositories: { repos: [], repoStatus: "not-connected" },
       });
       const start = guide.getByTestId("onboarding-start-first-flow");
+      const connect = guide.getByRole("button", { name: "Connect GitHub", exact: true });
       await expect(start).toBeVisible();
+      await expect(connect).toBeVisible();
+      const firstButton = (await start.boundingBox())!;
+      const githubButton = (await connect.boundingBox())!;
+      expect(githubButton.x).toBeCloseTo(firstButton.x, 0);
+      expect(githubButton.height).toBeCloseTo(firstButton.height, 0);
       await fixtureChannelCatalog(page, "with-own-flow", [WELCOME, peer, { ...E2E_CHANNEL, mode: "closed" }]);
       await page.evaluate(spaceId => window.dispatchEvent(new CustomEvent(
         "xmatrix:channel-catalog-change", { detail: { spaceId, kind: "structure" } },
@@ -106,7 +112,7 @@ for (const [name, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E_M
       await expect(guide.getByTestId("welcome-examples")).toBeVisible();
       await page.reload();
       await expect(guide.getByTestId("welcome-examples")).toBeVisible();
-      await expect(guide.getByRole("button", { name: "Connect GitHub" })).toBeVisible();
+      await expect(connect).toBeVisible();
       await expect(start).toHaveCount(0);
       const setup = page.getByTestId("connect-machine");
       await expect(setup).toBeVisible();
@@ -231,8 +237,17 @@ test.describe("desktop", () => {
 
   test("a Space without GitHub is offered the connect, for agents to work across its repositories", async ({ page }) => {
     const agentsIn = await welcomeWithAgentIn(page, { repositories: { repos: [], repoStatus: "not-connected" } });
-    await expect(agentsIn.getByTestId("bring-work-in")).toContainText("Let agents work in several repositories in parallel.", { timeout: 20_000 });
-    await expect(agentsIn.getByRole("button", { name: "Connect GitHub", exact: true })).toBeVisible();
+    const card = agentsIn.getByTestId("bring-work-in");
+    const connect = card.getByRole("button", { name: "Connect GitHub", exact: true });
+    await expect(connect).toHaveText("Connect GitHub");
+    await expect(card.getByText("Connect GitHub so agents can work in several repositories in parallel.", { exact: true })).toBeVisible();
+    await fixtureRule(page, { id: "github-install", pattern: `**/api/xmatrix/apps/github/install?spaceId=${E2E_SPACE.id}`,
+      method: "GET", responder: { kind: "deferred", json: {} } });
+    await connect.click();
+    await expect(connect).toBeDisabled();
+    await releaseFixture(page, "github-install");
+    await expect(connect).toBeEnabled();
+    expect(await fixtureRequests(page, "github-install")).toHaveLength(1);
   });
 
   test("once GitHub is connected, the welcome says nothing more about it", async ({ page }) => {

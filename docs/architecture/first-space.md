@@ -170,11 +170,12 @@ is how to connect one.
   only when the personal Space catalog is complete and the viewer has no
   other Flow of their own. The welcome, agent-created and Memory Dream Flows
   do not count. The stored step and recovered guide share this live check.
-  Connecting GitHub and opening examples are secondary actions. The examples
+  The GitHub explanation and its dedicated “Connect GitHub” button appear
+  only while disconnected, independently of the first Flow. Setup, Flow and
+  GitHub actions share the same primary button style and text column. The examples
   use a ready agent's handle. Copying a prompt sends nothing. The
   project wiki tutorial and document import help the user start a page tree.
-  The guide can be kept or the welcome Flow deleted. GitHub connection is
-  offered only while disconnected.
+  The guide can be kept or the welcome Flow deleted.
 - On a phone (the shell's phone width) the first step shows no command, and no
   setup command is prepared: a command is no use there. It says to open
   xmatrix.sh on the computer and sign in with the same email, where the

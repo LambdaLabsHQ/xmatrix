@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Start a Flow from its section
+
+The desktop sidebar keeps the workspace name and switcher together. Use the plus beside Flow to start a draft, or press Ctrl+N or ⌘N. Search stays in the main header.
+
+Ship Web. Verify desktop creation, workspace switching and search with Playwright. No migration. Recover with a CI-validated Web beta revert.
+
 ## Unreleased — Greet the caller and play call sounds on iOS
 
 Global and Channel calls use the signed-in caller’s name or a neutral greeting.
