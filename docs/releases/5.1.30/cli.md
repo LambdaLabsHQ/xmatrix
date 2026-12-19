@@ -1,0 +1,3 @@
+- DeepSeek and other compatible ACP agents now show **Ready** only after opening a session successfully. If setup fails or the agent exits during warm-up, the background service leaves that slot out of the ready pool.
+- A new task with matching settings can reuse the empty session opened during warm-up. Your message is the first prompt. Resumed tasks and tasks that need a different workspace or their own session rules keep their separate setup.
+- Piping Page output to a command that stops early, such as `xmatrix page tree | head`, now exits cleanly.
