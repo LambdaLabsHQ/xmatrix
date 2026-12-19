@@ -1,6 +1,6 @@
 import {
   isVoiceHandoffId, parseMessageInteraction, parseVoiceAction, parseVoiceHandoff, plainRecord,
-  VOICE_HANDOFF_KEY, VOICE_TRANSCRIPT_HEADER, voiceBlockOf, voiceHandoffOf,
+  VOICE_HANDOFF_KEY, isVoiceTranscriptBlock, voiceBlockOf, voiceHandoffOf,
   type ChannelMessage, type VoiceHandoff,
 } from "@xmatrix/protocol";
 
@@ -35,7 +35,7 @@ export async function voiceHandoffMetadata(
   const source = await read(task.voiceBlockId);
   const block = voiceBlockOf(source.metadata);
   if (!block || block.callId !== task.callId || source.authorId !== userId ||
-      !source.body.startsWith(VOICE_TRANSCRIPT_HEADER + "\n") ||
+      !isVoiceTranscriptBlock({ body: source.body }) ||
       (source.mode !== "open" && source.mode !== "closed") ||
       (block.mode === "global" && source.mode !== "open")) return;
   if (task.previousHandoffId) {
@@ -76,6 +76,6 @@ export function voiceFinal(body: string, executionId: unknown) {
   if (!parsed || Object.keys(parsed).length !== 2 || typeof parsed.goodbye !== "string") return;
   const voiceAction = parseVoiceAction(parsed.voiceAction);
   const goodbye = parsed.goodbye.trim();
-  if (!voiceAction || !goodbye || goodbye.length > 80 || /[\p{C}@＠\[\]⟦⟧]/u.test(goodbye)) return;
+  if (!voiceAction || !goodbye || goodbye.length > 80 || /[\p{C}@＠[\]⟦⟧]/u.test(goodbye)) return;
   return { voiceAction, goodbye };
 }

@@ -170,7 +170,7 @@ export interface VoiceSessionChannelBridgeConfig {
     metadata?: Record<string, unknown>;
     fold?: BlockFold;
     voiceHandoff?: VoiceHandoffPayload;
-  }) => Promise<{ messageId?: string; entityVersion?: number }>;
+  }) => Promise<{ messageId?: string; entityVersion?: number; sequence?: number }>;
   patchMessage: (input: {
     channelId: string;
     messageId: string;
@@ -476,6 +476,7 @@ export class VoiceSessionChannelBridge {
   private ensureChannelPromise: Promise<VoiceSessionChannelInfo | null> | null = null;
   private readonly createRequestKey: string;
   private transcriptMessageId: string | null = null;
+  private transcriptSequence?: number;
   private transcriptEntityVersion: number | null = null;
   private lastPostedTranscriptBody: string | null = null;
   private transcriptSegmentIndex = 0;
@@ -782,6 +783,7 @@ export class VoiceSessionChannelBridge {
       this.transcriptLastTurnAt = options.startedAtMs;
       this.transcriptAnchorMessageId = options.underMessageId ?? null;
       this.externalWriteSinceActiveBlock = false;
+      this.transcriptSequence = posted.sequence;
       this.setActiveVoiceBlockId(posted.messageId);
       this.transcriptEntityVersion =
         typeof posted.entityVersion === "number" && posted.entityVersion >= 1
@@ -1391,6 +1393,9 @@ export class VoiceSessionChannelBridge {
     if (this.disposed || !this.channel) return;
     if (this.ownMessageIds.has(message.id)) return;
     if (message.isActivity) return;
+    // A replayed history tail can include messages from before the call.
+    if (this.transcriptMessageId && this.transcriptSequence !== undefined &&
+        message.sequence !== undefined && message.sequence <= this.transcriptSequence) return;
 
     const body = message.body.trim();
     if (!body) return;

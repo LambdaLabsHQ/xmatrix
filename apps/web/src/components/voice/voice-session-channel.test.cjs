@@ -67,7 +67,7 @@ function createBridgeHarness(overrides = {}, beforePost = () => {}) {
       beforePost(input);
       const messageId = input.clientMessageId || `msg-${nextMsgSeq++}`;
       posted.push({ ...input, messageId });
-      return { messageId };
+      return { messageId, sequence: 10 + posted.length };
     },
     patchMessage: async (input) => {
       patched.push(input);
@@ -774,7 +774,7 @@ test("user transcript -> handoff -> mid-run steer -> repeat identical phrase as 
     handoffReceipts.set(h2.handoffId, {
       executionState: "completed",
       agentName: "codex",
-      hostName: "srv2006562",
+      hostName: "test-voice-host",
       finalReplyMessageId: "reply-h2",
     });
     bridge.handleLiveEvent(invocationsChanged());
@@ -858,4 +858,22 @@ test("handoff-only Voice Block seals using the handoff intent as its summary whe
   } finally {
     bridge.dispose();
   }
+});
+
+test("history replay cannot move the call below older prose, but new replies do start a segment", async () => {
+  const history = [{ id: "earlier", sequence: 8, kind: "agent", body: "Earlier message" }];
+  const { bridge, patched, posted } = createBridgeHarness({ fetchHistory: async () => history });
+  try {
+    await bridge.delegateTask("看一下发布记录");
+    assert.equal(posted[0].body, "**Voice transcript**");
+    await bridge.runSafetyPollTick();
+    await bridge.recordTranscript("user", "看一下发布记录");
+    assert.equal(posted.length, 2);
+    assert.equal(patched[0].messageId, posted[0].messageId);
+    history.push({ id: "later", sequence: 15, kind: "agent", body: "Later message" });
+    await bridge.runSafetyPollTick();
+    await bridge.recordTranscript("user", "再看一项");
+    assert.equal(posted.length, 3);
+    assert.equal(posted[2].metadata.voiceBlock.segmentIndex, 2);
+  } finally { bridge.dispose(); }
 });

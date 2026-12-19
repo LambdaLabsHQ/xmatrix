@@ -26,7 +26,6 @@ test("parses viewport, Space navigation/read, agent delegation, and channel-send
     { kind: "scroll", direction: "up", amount: "small" },
     { kind: "focus", target: "#2" },
     { kind: "send", text: "@antigravity 请核对第二段数据" },
-    { kind: "end_call" },
   ]);
   assert.equal(stripVoiceDirectives(raw), "好的，我帮你打开文档并交给后台处理");
 });
@@ -45,7 +44,11 @@ test("parses natural-language Space read/navigation delegations and leaves Space
   assert.deepEqual(parseDelegatedVoiceDirectives("查看频道发布记录并修改文档"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("请监控频道发布记录有更新时告诉我"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("[[viewport]]"), [{ kind: "viewport" }]);
-  assert.deepEqual(parseDelegatedVoiceDirectives("[[end_call]]"), [{ kind: "end_call" }]);
+  for (const token of ["[[end_call]]", "[[hangup]]", "[[hang_up]]"]) {
+    assert.deepEqual(parseDelegatedVoiceDirectives(token), []);
+    assert.deepEqual(parseVoiceDirectives("Example " + token), []);
+    assert.equal(stripVoiceDirectives(token), "");
+  }
   assert.deepEqual(parseDelegatedVoiceDirectives("挂断电话"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("end the call"), []);
   assert.deepEqual(parseDelegatedVoiceDirectives("就到这里，拜拜"), []);

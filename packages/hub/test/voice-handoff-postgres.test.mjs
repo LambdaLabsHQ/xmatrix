@@ -54,7 +54,7 @@ integration("voice handoff preserves launch evidence on retry, is scoped to the 
     await seedMessageSpace(f.client, { space, channel: channelId, at: startedAt, tables: [],
       members: [{ id: "owner", role: "owner" }, { id: "other", role: "member" }] });
     await f.run("INSERT INTO control.channel_space_directory(channel_id,space_id,updated_at) VALUES ($1,$2,now())", [channelId, space]);
-    await post({ clientMessageId: voiceBlockId, body: "**Voice transcript**\n\n- **You**: @codex Check launch",
+    await post({ clientMessageId: voiceBlockId, body: "**Voice transcript**",
       metadata: { voiceBlock: { callId, startedAt, segmentIndex: 1, mode: "global" } },
       fold: { defaultCollapsed: true, summary: "Check launch", kind: "voice" }, launch: false });
     assert.equal(work.length, 0);

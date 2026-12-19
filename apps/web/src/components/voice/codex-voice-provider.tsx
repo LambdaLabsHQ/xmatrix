@@ -495,9 +495,6 @@ export function CodexVoiceProvider({
         const res = await bridge.delegateTask(task, liveRef.current.activeSurface);
         return { dispatched: res.dispatched, summary: res.summary };
       },
-      onEndCall: () => {
-        autoHangupRef.current?.arm();
-      },
       onRestrictedContextRead: () => {
         restrictedContextTouchedRef.current = true;
       },
@@ -860,6 +857,7 @@ export function CodexVoiceProvider({
             if (!slot.isCurrentSession(session)) return;
             const directives = parseDelegatedVoiceDirectives(text);
             if (directives.length === 0) {
+              if (!stripVoiceDirectives(text).trim()) return;
               const bridge = voiceChannelBridgeRef.current;
               if (bridge) {
                 void bridge.delegateTask(text, liveRef.current.activeSurface, { itemId }).then((res) => {
@@ -884,8 +882,7 @@ export function CodexVoiceProvider({
                 d.kind === "list_space" ||
                 d.kind === "watch" ||
                 d.kind === "unwatch" ||
-                d.kind === "send" ||
-                d.kind === "end_call",
+                d.kind === "send",
             );
             const shouldRun =
               hasSpaceAction || Date.now() - lastViewportActionAtRef.current > 1_500;

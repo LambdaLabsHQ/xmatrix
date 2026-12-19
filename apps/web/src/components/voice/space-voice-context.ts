@@ -1,4 +1,4 @@
-import { isChannelActivity, type ChannelMessage } from "@xmatrix/protocol";
+import { isChannelActivity, voiceHandoffOf, type ChannelMessage } from "@xmatrix/protocol";
 
 /**
  * Pure Space-level context builder, live diff engine, and target resolver for
@@ -93,7 +93,7 @@ export function normalizeChannelMessagesForVoice(
 ): VoiceChannelMessageEntry[] {
   const entries: VoiceChannelMessageEntry[] = [];
   for (const msg of messages) {
-    if (msg.recalledAt) continue;
+    if (msg.recalledAt || msg.deletedAt || voiceHandoffOf(msg.metadata)) continue;
     const body = (msg.body ?? "").trim();
     if (!body) continue;
     const author = (msg.from?.label || msg.from?.agentName || msg.from?.kind || "member").trim();

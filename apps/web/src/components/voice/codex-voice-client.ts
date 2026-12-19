@@ -277,7 +277,7 @@ export async function sendVoiceMessageToChannel(input: {
   metadata?: Record<string, unknown>;
   fold?: BlockFold;
   voiceHandoff?: VoiceHandoffPayload;
-}): Promise<{ messageId?: string; entityVersion?: number }> {
+}): Promise<{ messageId?: string; entityVersion?: number; sequence?: number }> {
   const payload: Record<string, unknown> = {
     body: input.body,
     launch: input.launch ?? true,
@@ -298,7 +298,7 @@ export async function sendVoiceMessageToChannel(input: {
     payload.voiceHandoff = input.voiceHandoff;
   }
   const response = await xmatrixApiRequest<{
-    message?: { messageId?: string; entityVersion?: number };
+    message?: { messageId?: string; entityVersion?: number; sequence?: number };
     messageId?: string;
     entityVersion?: number;
   }>({
@@ -308,12 +308,14 @@ export async function sendVoiceMessageToChannel(input: {
     body: payload,
   });
   const messageId = response?.message?.messageId ?? response?.messageId;
+  const sequence = response?.message?.sequence;
   const rawVersion = response?.message?.entityVersion ?? response?.entityVersion;
   const entityVersion = typeof rawVersion === "number" && Number.isInteger(rawVersion) && rawVersion >= 1
     ? rawVersion
     : undefined;
   return {
     ...(messageId ? { messageId } : {}),
+    ...(typeof sequence === "number" && Number.isSafeInteger(sequence) ? { sequence } : {}),
     ...(entityVersion !== undefined ? { entityVersion } : {}),
   };
 }

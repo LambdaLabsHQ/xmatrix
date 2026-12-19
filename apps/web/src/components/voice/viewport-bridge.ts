@@ -44,8 +44,7 @@ export type VoiceDirective =
   | { kind: "watch"; target: string }
   | { kind: "unwatch"; target: string }
   | { kind: "open_voice_channel" }
-  | { kind: "agent"; task: string }
-  | { kind: "end_call" };
+  | { kind: "agent"; task: string };
 
 const VOICE_FOCUS_ATTR = "data-voice-focus";
 const MAX_EXCERPT_CHARS = 160;
@@ -274,6 +273,7 @@ export function buildVoiceSystemInstructions(options?: {
   ].join("\n");
 }
 
+// Legacy hangup tokens are stripped from subtitles but never parsed as actions.
 const DIRECTIVE_PATTERN = /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|viewport|send:[^\]]+|open_page:[^\]]+|read_page:[^\]]+|open_channel:[^\]]+|read_channel:[^\]]+|open_voice_channel|agent:[^\]]+|list_space|watch:[^\]]+|unwatch(?::[^\]]+)?|end_call|hang_up|hangup)\]\]/giu;
 
 export function parseVoiceDirectives(text: string): VoiceDirective[] {
@@ -329,8 +329,6 @@ export function parseVoiceDirectives(text: string): VoiceDirective[] {
       directives.push({ kind: "unwatch", target });
     } else if (lower === "open_voice_channel") {
       directives.push({ kind: "open_voice_channel" });
-    } else if (lower === "end_call" || lower === "hang_up" || lower === "hangup") {
-      directives.push({ kind: "end_call" });
     } else if (lower.startsWith("agent:")) {
       const task = raw.slice("agent:".length).trim();
       if (task) directives.push({ kind: "agent", task });

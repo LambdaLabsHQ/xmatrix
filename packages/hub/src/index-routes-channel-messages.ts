@@ -8,7 +8,7 @@ import {
   SPACE_CONNECTOR,
   agentSendSubmissionCanonical,
   BLOCK_FOLD_METADATA_KEY,
-  voiceBlockOf, VOICE_TRANSCRIPT_HEADER,
+  voiceBlockOf, isVoiceTranscriptBlock,
   isQuestionnaireAnswerMetadata,
   plainRecord,
   callerMessageMetadata,
@@ -249,7 +249,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       // publication rather than report success for a message that cannot route;
       // No text in the body (such as the retired `launch:force`) replaces an explicit launch request.
       const transcript = !principal && !body.senderAgentId && body.launch === false && !launch &&
-        voiceBlockOf(body.metadata) && message.body?.startsWith(VOICE_TRANSCRIPT_HEADER + "\n");
+        voiceBlockOf(body.metadata) && isVoiceTranscriptBlock({ body: message.body });
       const unaddressed = transcript || launch || typeof body.body !== "string" ? [] : summonMentions(body.body);
       if (unaddressed.length) {
         const readPrincipal = principal

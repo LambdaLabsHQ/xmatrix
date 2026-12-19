@@ -740,52 +740,38 @@ test.describe("In-place Codex Voice UI — desktop", () => {
   test("lets the voice assistant hang up cleanly after its farewell finishes draining", async ({ page }) => {
     await installFakeVoiceWebRtc(page);
     await installVoiceApiFixtures(page);
-    await fixtureJson(
-      page,
-      "voice-hangup-action-post",
-      /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions$/u,
-      { controlId: "ctrl-hangup-1" },
-      { method: "POST" },
-    );
-    await fixtureRule(page, {
-      id: "voice-hangup-action-get",
-      pattern: /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/actions\/[^/]+$/u,
-      method: "GET",
-      responder: {
-        kind: "sequence",
-        delayMs: 40,
-        responses: [
-          {
-            json: {
-              controlId: "ctrl-hangup-1",
-              status: "ready",
-              sdpAnswer: "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
-            },
-          },
-          {
-            json: {
-              controlId: "ctrl-hangup-1",
-              status: "events",
-              nextSeq: 2,
-              events: [
-                { seq: 1, kind: "delegation", itemId: "del-hangup-1", text: "[[end_call]]" },
-                { seq: 2, kind: "assistant_done", text: "好的，拜拜！" },
-              ],
-            },
-          },
-          {
-            json: {
-              controlId: "ctrl-hangup-1",
-              status: "events",
-              nextSeq: 2,
-              events: [],
-            },
-          },
-        ],
-      },
-    });
-
     const { header, strip } = await openLiveDesktopVoice(page);
+    await emitSidebandVoiceEvents(page, "voice-ignore-prose", 1, [
+      { seq: 1, kind: "assistant_done", text: "Explaining the old [[end_call]] marker." },
+    ]);
+    await expect(strip).not.toContainText("Ending call…");
+    await fixtureRule(page, {
+      id: "voice-goodbye-post",
+      pattern: new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/messages$`, "u"),
+      method: "POST",
+      responder: { kind: "sequence", responses: [
+        { json: { message: { messageId: "transcript", entityVersion: 1, sequence: 1 } } },
+        { json: { message: { entityVersion: 1, sequence: 2 } } },
+      ] },
+    });
+    await emitSidebandVoiceEvents(page, "voice-ask-goodbye", 2, [
+      { seq: 2, kind: "delegation", itemId: "del-hangup-1", text: "好了，拜拜！" },
+    ]);
+    await expect.poll(async () => (await fixtureRequestBodies(page, "voice-goodbye-post")).length).toBe(2);
+    const [, request] = await fixtureRequestBodies(page, "voice-goodbye-post");
+    const handoffId = request!.clientMessageId;
+    const { callId } = request!.voiceHandoff as { callId: string };
+    await fixtureJson(page, "voice-goodbye-receipt", /\/channels\/[^/]+\/agent-launches\/query$/u, {
+      launches: [],
+      executions: [{
+        id: "execution-1", channelId: E2E_CHANNEL.id, sourceMessageId: handoffId, state: "completed",
+        finalReply: { messageId: "goodbye", voiceAction: { kind: "end_call", callId, handoffId } },
+      }],
+    }, { method: "POST" });
+    await fixtureJson(page, "voice-goodbye-body", /\/channels\/[^/]+\/history(?:\?.*)?$/u, {
+      messages: [{ messageId: "goodbye", from: { kind: "agent", label: "Agent" }, body: "拜拜！" }],
+    });
+    await expect(strip).toContainText("Ending call…", { timeout: 12_000 });
 
     // Hold output audio open while the assistant says goodbye; status must show Ending call… without cutting off.
     await page.evaluate(() => {
@@ -804,7 +790,7 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(header.getByTestId("codex-voice-button")).toHaveAttribute("data-voice-state", "idle");
     await expect(page.locator("audio[data-codex-voice-cue='ended']")).toHaveCount(1);
 
-    const actions = (await fixtureRequestBodies(page, "voice-hangup-action-post")) as Array<{ action?: string }>;
+    const actions = (await fixtureRequestBodies(page, "voice-action-post")) as Array<{ action?: string }>;
     expect(actions.some((entry) => entry.action === "stop")).toBe(true);
   });
 });

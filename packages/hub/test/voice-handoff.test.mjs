@@ -26,6 +26,9 @@ const recipient = { agentName: "codex", instanceId: "c:1" };
 
 test("handoff is a runtime task at cold start and steer, never a second document block or a prompt in history", async () => {
   const metadata = await voiceHandoffMetadata(voiceRequest(post), "u", read, open);
+  // The realtime handoff can arrive before the first transcript line.
+  const empty = async () => ({ ...transcript, body: "**Voice transcript**" });
+  assert.deepEqual(await voiceHandoffMetadata(input, "u", empty, open), metadata);
   const task = { ...message, messageId: handoffId, sequence: 2, entityVersion: 1, body: post.body, metadata };
   assert.equal(isDocumentBlockRecord(message), true);
   assert.equal(isVisibleDocumentChunk(task), false);
