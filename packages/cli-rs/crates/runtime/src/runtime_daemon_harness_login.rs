@@ -763,10 +763,348 @@ fn antigravity_account_from_json(raw: &str) -> Option<String> {
 
 fn read_bounded_json_file(path: &std::path::Path) -> Option<String> {
     let metadata = std::fs::metadata(path).ok()?;
-    if metadata.len() > 256 * 1024 {
+    if !metadata.is_file() || metadata.len() > 256 * 1024 {
         return None;
     }
     std::fs::read_to_string(path).ok()
+}
+
+/// Presets whose login state is read directly from documented local state files
+/// and environment variables without spawning an ACP session or browser flow.
+pub(crate) fn has_local_login_observer(preset_id: &str) -> bool {
+    matches!(preset_id, "gemini" | "deepseek" | "copilot" | "kimi" | "auggie")
+}
+
+fn non_empty_env(env: &dyn Fn(&str) -> Option<String>, name: &str) -> bool {
+    env(name).is_some_and(|value| !value.trim().is_empty())
+}
+
+fn expand_tilde_path(raw: &str, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return home.map(|base| base.join(rest));
+    }
+    if trimmed == "~" {
+        return home.map(std::path::Path::to_path_buf);
+    }
+    Some(std::path::PathBuf::from(trimmed))
+}
+
+fn json_has_non_empty_string_key(raw: &str, keys: &[&str]) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    keys.iter().any(|key| {
+        object
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    })
+}
+
+fn unquoted_line_value(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let value = match trimmed.chars().next()? {
+        quote @ ('"' | '\'') => trimmed[1..].split(quote).next()?,
+        _ => trimmed.split(" #").next()?.trim(),
+    };
+    (!value.is_empty()).then_some(value)
+}
+
+fn gemini_local_login(
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (&'static str, Option<String>) {
+    let vertex_enabled = env("GOOGLE_GENAI_USE_VERTEXAI").is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+    }) && non_empty_env(env, "GOOGLE_CLOUD_PROJECT");
+    if non_empty_env(env, "GEMINI_API_KEY")
+        || non_empty_env(env, "GOOGLE_API_KEY")
+        || non_empty_env(env, "GOOGLE_APPLICATION_CREDENTIALS")
+        || vertex_enabled
+    {
+        return ("signed_in", None);
+    }
+    if let Some(dir) = home.map(|base| base.join(".gemini")) {
+        if let Some(raw) = read_bounded_json_file(&dir.join("google_accounts.json"))
+            && let Some(account) = gemini_account_from_json(&raw)
+        {
+            return ("signed_in", Some(account));
+        }
+        if let Some(raw) = read_bounded_json_file(&dir.join("oauth_creds.json"))
+            && json_has_non_empty_string_key(&raw, &["access_token", "refresh_token", "id_token"])
+        {
+            return ("signed_in", None);
+        }
+    }
+    ("signed_out", None)
+}
+
+fn visit_yaml_section_entries(
+    raw: &str,
+    mut on_entry: impl FnMut(&str, &str, &str) -> bool,
+) {
+    let mut section = "";
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with([' ', '\t']) {
+            section = trimmed.strip_suffix(':').unwrap_or("");
+            continue;
+        }
+        if !section.is_empty()
+            && let Some((key, value)) = trimmed.split_once(':')
+            && let Some(val) = unquoted_line_value(value)
+            && on_entry(section, key.trim(), val)
+        {
+            break;
+        }
+    }
+}
+
+fn dsh_credentials_yaml_has_secret(raw: &str) -> bool {
+    let mut found = false;
+    visit_yaml_section_entries(raw, |section, key, _value| {
+        if matches!(section, "refs" | "records") && unquoted_line_value(key).is_some() {
+            found = true;
+            return true;
+        }
+        false
+    });
+    found
+}
+
+fn dotenv_has_non_empty_key(raw: &str, name: &str) -> bool {
+    raw.lines().any(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        key.trim() == name && unquoted_line_value(value).is_some()
+    })
+}
+
+fn deepseek_local_login(
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (&'static str, Option<String>) {
+    if non_empty_env(env, "DEEPSEEK_API_KEY") {
+        return ("signed_in", None);
+    }
+    let dsh_home = env("DSH_HOME")
+        .and_then(|value| expand_tilde_path(&value, home))
+        .or_else(|| home.map(|base| base.join(".dsh")));
+    if let Some(dir) = dsh_home {
+        if let Some(raw) = read_bounded_json_file(&dir.join(".credentials.yaml"))
+            && dsh_credentials_yaml_has_secret(&raw)
+        {
+            return ("signed_in", None);
+        }
+        if let Some(raw) = read_bounded_json_file(&dir.join(".env"))
+            && dotenv_has_non_empty_key(&raw, "DEEPSEEK_API_KEY")
+        {
+            return ("signed_in", None);
+        }
+    }
+    ("signed_out", None)
+}
+
+fn copilot_config_account(raw: &str) -> Option<Option<String>> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let root = value.as_object()?;
+    if let Some(login) = root
+        .get("last_logged_in_user")
+        .and_then(|user| user.get("login"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(sanitize_login_account)
+    {
+        return Some(Some(login));
+    }
+    if let Some(users) = root
+        .get("logged_in_users")
+        .and_then(serde_json::Value::as_array)
+        && !users.is_empty()
+    {
+        let first = users.iter().find_map(|entry| {
+            entry
+                .get("login")
+                .and_then(serde_json::Value::as_str)
+                .and_then(sanitize_login_account)
+        });
+        return Some(first);
+    }
+    None
+}
+
+fn gh_hosts_github_account(raw: &str) -> Option<Option<String>> {
+    let mut found_auth = false;
+    let mut user: Option<String> = None;
+    visit_yaml_section_entries(raw, |section, key, val| {
+        if section != "github.com" {
+            return false;
+        }
+        match key {
+            "user" => {
+                found_auth = true;
+                if user.is_none() {
+                    user = sanitize_login_account(val);
+                }
+            }
+            "oauth_token" => found_auth = true,
+            _ => {}
+        }
+        false
+    });
+    found_auth.then_some(user)
+}
+
+fn copilot_local_login(
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (&'static str, Option<String>) {
+    if non_empty_env(env, "COPILOT_GITHUB_TOKEN")
+        || non_empty_env(env, "GH_TOKEN")
+        || non_empty_env(env, "GITHUB_TOKEN")
+    {
+        return ("signed_in", None);
+    }
+    let mut config_paths = Vec::new();
+    if let Some(xdg) = env("XDG_CONFIG_HOME").and_then(|v| expand_tilde_path(&v, home)) {
+        config_paths.push(xdg.join("copilot").join("config.json"));
+    }
+    if let Some(base) = home {
+        config_paths.push(base.join(".copilot").join("config.json"));
+    }
+    for path in config_paths {
+        if let Some(raw) = read_bounded_json_file(&path)
+            && let Some(account) = copilot_config_account(&raw)
+        {
+            return ("signed_in", account);
+        }
+    }
+    let gh_hosts = env("GH_CONFIG_DIR")
+        .and_then(|v| expand_tilde_path(&v, home))
+        .or_else(|| {
+            env("XDG_CONFIG_HOME")
+                .and_then(|v| expand_tilde_path(&v, home))
+                .map(|dir| dir.join("gh"))
+        })
+        .or_else(|| home.map(|base| base.join(".config").join("gh")))
+        .map(|dir| dir.join("hosts.yml"));
+    if let Some(path) = gh_hosts
+        && let Some(raw) = read_bounded_json_file(&path)
+        && let Some(account) = gh_hosts_github_account(&raw)
+    {
+        return ("signed_in", account);
+    }
+    ("signed_out", None)
+}
+
+fn kimi_config_toml_has_credential(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return false;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            return false;
+        };
+        matches!(key.trim(), "api_key" | "access_token" | "refresh_token")
+            && unquoted_line_value(value).is_some()
+    })
+}
+
+fn kimi_local_login(
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (&'static str, Option<String>) {
+    if non_empty_env(env, "KIMI_API_KEY") || non_empty_env(env, "MOONSHOT_API_KEY") {
+        return ("signed_in", None);
+    }
+    let mut roots = Vec::new();
+    if let Some(custom) = env("KIMI_CODE_HOME").and_then(|v| expand_tilde_path(&v, home)) {
+        roots.push(custom);
+    }
+    if let Some(base) = home {
+        roots.push(base.join(".kimi-code"));
+        roots.push(base.join(".kimi"));
+    }
+    for root in roots {
+        let creds_dir = root.join("credentials");
+        if let Ok(entries) = std::fs::read_dir(&creds_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                    && let Some(raw) = read_bounded_json_file(&path)
+                    && json_has_non_empty_string_key(
+                        &raw,
+                        &["access_token", "refresh_token", "token"],
+                    )
+                {
+                    return ("signed_in", None);
+                }
+            }
+        }
+        if let Some(raw) = read_bounded_json_file(&root.join("config.toml"))
+            && kimi_config_toml_has_credential(&raw)
+        {
+            return ("signed_in", None);
+        }
+    }
+    ("signed_out", None)
+}
+
+fn auggie_local_login(
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (&'static str, Option<String>) {
+    if non_empty_env(env, "AUGMENT_SESSION_AUTH") || non_empty_env(env, "AUGMENT_API_TOKEN") {
+        return ("signed_in", None);
+    }
+    if let Some(path) = home.map(|base| base.join(".augment").join("session.json"))
+        && let Some(raw) = read_bounded_json_file(&path)
+        && json_has_non_empty_string_key(&raw, &["accessToken", "access_token", "token"])
+    {
+        return ("signed_in", None);
+    }
+    ("signed_out", None)
+}
+
+fn local_login_observation_with(
+    preset_id: &str,
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<(&'static str, Option<String>)> {
+    match preset_id {
+        "gemini" => Some(gemini_local_login(home, env)),
+        "deepseek" => Some(deepseek_local_login(home, env)),
+        "copilot" => Some(copilot_local_login(home, env)),
+        "kimi" => Some(kimi_local_login(home, env)),
+        "auggie" => Some(auggie_local_login(home, env)),
+        _ => None,
+    }
+}
+
+fn local_login_observation(preset: &AgentPreset) -> Option<(&'static str, Option<String>)> {
+    if !has_local_login_observer(&preset.id) {
+        return None;
+    }
+    let home = dirs::home_dir();
+    local_login_observation_with(&preset.id, home.as_deref(), &|name| {
+        std::env::var(name).ok()
+    })
 }
 
 /// Account identifier read through an official CLI RPC or local account
@@ -927,6 +1265,16 @@ pub(crate) async fn inventory_login(
             Some((false, _)) => (Some("signed_out"), None),
             None => (Some("unknown"), fallback_login_account(preset).await),
         }
+    } else if let Some((state, account)) = local_login_observation(preset) {
+        let account = if state == "signed_in" {
+            match account {
+                Some(account) => Some(account),
+                None => fallback_login_account(preset).await,
+            }
+        } else {
+            None
+        };
+        (Some(state), account)
     } else {
         (None, fallback_login_account(preset).await)
     }
@@ -1542,5 +1890,133 @@ mod tests {
         );
         assert!(!login_finish_succeeded(Some(Some(1)), None));
         assert!(!login_finish_succeeded(Some(None), Some(true)));
+    }
+
+    #[test]
+    fn grok_and_devin_status_recipes_classify_signed_in_and_signed_out() {
+        let grok_status = login("grok").status.as_ref().expect("grok status");
+        assert_eq!(
+            classify_status_output(true, grok_status, "You are logged in with grok.com.\n\nDefault model: grok-4.7\n"),
+            Some((true, None)),
+        );
+        assert_eq!(
+            classify_status_output(true, grok_status, "You are using XAI_API_KEY.\n\nDefault model: grok-4.6\n"),
+            Some((true, None)),
+        );
+        assert_eq!(
+            classify_status_output(true, grok_status, "You are not authenticated.\n\nDefault model: grok-4.6\n"),
+            Some((false, None)),
+        );
+
+        let devin_status = login("devin").status.as_ref().expect("devin status");
+        assert_eq!(
+            classify_status_output(true, devin_status, "Logged in as dev@example.com\n"),
+            Some((true, Some("dev@example.com".to_string()))),
+        );
+        assert_eq!(
+            classify_status_output(true, devin_status, "Not logged in.\nRun `devin auth login` to authenticate.\n"),
+            Some((false, None)),
+        );
+    }
+
+    #[test]
+    fn local_login_observers_detect_signed_in_and_signed_out_without_spawning() {
+        let no_env = |_: &str| None;
+        let home = std::env::temp_dir().join(format!(
+            "xmatrix-local-login-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+
+        // Empty home + empty env -> all five observers report signed_out cleanly.
+        for id in ["gemini", "deepseek", "copilot", "kimi", "auggie"] {
+            assert_eq!(
+                local_login_observation_with(id, Some(&home), &no_env),
+                Some(("signed_out", None)),
+                "{id} should report signed_out in an empty home"
+            );
+        }
+
+        // Gemini: google_accounts.json active account
+        std::fs::create_dir_all(home.join(".gemini")).unwrap();
+        std::fs::write(
+            home.join(".gemini/google_accounts.json"),
+            r#"{"active": "alice@example.com", "old": []}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            local_login_observation_with("gemini", Some(&home), &no_env),
+            Some(("signed_in", Some("alice@example.com".to_string()))),
+        );
+
+        // DeepSeek: ~/.dsh/.credentials.yaml refs
+        std::fs::create_dir_all(home.join(".dsh")).unwrap();
+        std::fs::write(
+            home.join(".dsh/.credentials.yaml"),
+            "version: 1\nrefs:\n  DEEPSEEK_API_KEY: \"sk-test\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            local_login_observation_with("deepseek", Some(&home), &no_env),
+            Some(("signed_in", None)),
+        );
+
+        // Copilot: ~/.copilot/config.json last_logged_in_user
+        std::fs::create_dir_all(home.join(".copilot")).unwrap();
+        std::fs::write(
+            home.join(".copilot/config.json"),
+            r#"{"last_logged_in_user":{"host":"https://github.com","login":"octocat"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            local_login_observation_with("copilot", Some(&home), &no_env),
+            Some(("signed_in", Some("octocat".to_string()))),
+        );
+
+        // Kimi: ~/.kimi-code/credentials/kimi-code.json
+        std::fs::create_dir_all(home.join(".kimi-code/credentials")).unwrap();
+        std::fs::write(
+            home.join(".kimi-code/credentials/kimi-code.json"),
+            r#"{"access_token": "tok-123"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            local_login_observation_with("kimi", Some(&home), &no_env),
+            Some(("signed_in", None)),
+        );
+
+        // Auggie: ~/.augment/session.json
+        std::fs::create_dir_all(home.join(".augment")).unwrap();
+        std::fs::write(
+            home.join(".augment/session.json"),
+            r#"{"accessToken": "aug-123"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            local_login_observation_with("auggie", Some(&home), &no_env),
+            Some(("signed_in", None)),
+        );
+
+        // Env-based auth works even with an empty home
+        let empty = std::env::temp_dir().join(format!(
+            "xmatrix-local-login-empty-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&empty).unwrap();
+        let with_env = |name: &str| match name {
+            "GEMINI_API_KEY" | "DEEPSEEK_API_KEY" | "COPILOT_GITHUB_TOKEN" | "KIMI_API_KEY" | "AUGMENT_SESSION_AUTH" => {
+                Some("present".to_string())
+            }
+            _ => None,
+        };
+        for id in ["gemini", "deepseek", "copilot", "kimi", "auggie"] {
+            assert_eq!(
+                local_login_observation_with(id, Some(&empty), &with_env),
+                Some(("signed_in", None)),
+                "{id} should recognize env auth"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&empty);
     }
 }

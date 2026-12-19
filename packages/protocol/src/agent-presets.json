@@ -226,6 +226,11 @@
         },
         "urlRegex": "open this URL in your browser:\\s+(https://\\S+)",
         "codeRegex": "(?:Confirm this code in your browser:|Then enter this code:)\\s+([A-Z0-9-]+)",
+        "status": {
+          "command": "grok",
+          "args": ["models"],
+          "signedInRegex": "(?i)You are (?:logged in|using )"
+        },
         "logout": {
           "command": "grok",
           "args": ["logout"]
@@ -1693,6 +1698,12 @@
           "args": ["auth", "login", "--force-manual-token-flow"]
         },
         "urlRegex": "Visit (https://app\\.devin\\.ai/auth/cli/\\S+)",
+        "status": {
+          "command": "devin",
+          "args": ["auth", "status", "--process-model", "in-process"],
+          "signedInRegex": "(?im)^\\s*logged in",
+          "accountRegex": "Logged in as\\s+(.+)"
+        },
         "logout": {
           "command": "devin",
           "args": ["auth", "logout"]
