@@ -12,6 +12,12 @@ export const SUSPENSION_GAP_MS = 20_000;
 /** The iOS app dispatches this on every page when it returns to the foreground. */
 export const NATIVE_RESUME_EVENT = "xmatrix:native-resume";
 
+/**
+ * The iOS and Android apps dispatch this when they go to the background (unless a
+ * voice call keeps the page running). Timers and heartbeats stop until resume.
+ */
+export const NATIVE_SUSPEND_EVENT = "xmatrix:native-suspend";
+
 export interface ResumeSignal {
   /** The page may have been frozen: its sockets can be OPEN and dead. */
   suspended: boolean;
@@ -95,6 +101,50 @@ export function subscribeResume(listener: Listener): () => void {
     if (listeners.size === 0) {
       detach?.();
       detach = undefined;
+    }
+  };
+}
+
+const activities = new Set<() => void>();
+let nativeSuspended = false;
+
+export function pageActive(): boolean {
+  return !nativeSuspended && (typeof document === "undefined" || !document.hidden);
+}
+
+function updateActivity(event: Event) {
+  if (event.type === NATIVE_SUSPEND_EVENT) nativeSuspended = true;
+  else if (event.type === NATIVE_RESUME_EVENT || !document.hidden) nativeSuspended = false;
+  for (const refresh of activities) refresh();
+}
+
+/** Own passive work for each visible interval. Multiple native and DOM events
+ * for the same transition must not start a second clock or live read. */
+export function whilePageActive(start: () => () => void): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return start();
+  let stop: (() => void) | undefined;
+  const refresh = () => {
+    if (pageActive()) stop ??= start();
+    else {
+      stop?.();
+      stop = undefined;
+    }
+  };
+  if (!activities.size) {
+    document.addEventListener("visibilitychange", updateActivity);
+    window.addEventListener(NATIVE_SUSPEND_EVENT, updateActivity);
+    window.addEventListener(NATIVE_RESUME_EVENT, updateActivity);
+  }
+  activities.add(refresh);
+  refresh();
+  return () => {
+    activities.delete(refresh);
+    stop?.();
+    if (!activities.size) {
+      document.removeEventListener("visibilitychange", updateActivity);
+      window.removeEventListener(NATIVE_SUSPEND_EVENT, updateActivity);
+      window.removeEventListener(NATIVE_RESUME_EVENT, updateActivity);
+      nativeSuspended = false;
     }
   };
 }

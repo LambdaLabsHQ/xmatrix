@@ -143,3 +143,46 @@ test("reconcileSmoothStreamTarget drains monotonically across streaming -> persi
   // Reduced motion always yields immediately to authoritative text.
   assert.equal(reconcileSmoothStreamTarget(midDrain, "Hello world, done.", true, true), null);
 });
+
+test("a phone streaming a reply advances the reveal at most 10 times a second", (t) => {
+  const { scheduleRevealStep } = require("./smooth-stream-text.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let steps = 0;
+  const step = () => {
+    steps += 1;
+    scheduleRevealStep(100, step);
+  };
+  const cancel = scheduleRevealStep(100, step);
+  for (let ms = 0; ms < 1_000; ms += 100) t.mock.timers.tick(100);
+  assert.equal(steps, 10, "one step per 100ms policy window instead of one per 120Hz frame");
+  cancel();
+});
+
+test("a 100ms mobile step counts as 100ms, so the reveal keeps pace with the stream", () => {
+  const target = "x".repeat(400);
+  const reveal = { target, shown: 0 };
+  const capped = advanceStreamRevealWithVelocity(reveal, 100, 0.5, 0);
+  const counted = advanceStreamRevealWithVelocity(reveal, 100, 0.5, 0, 200);
+  assert.ok(counted.reveal.shown > capped.reveal.shown, `${counted.reveal.shown} > ${capped.reveal.shown}`);
+  assert.ok(counted.reveal.shown >= 50, "a 100ms step at 0.5 chars/ms reveals at least 50 chars");
+});
+
+test("mobile browsers use the native streaming and warmup budgets without claiming a native dock", (t) => {
+  const { resolveStreamRevealIntervalMs, resolveChannelWarmupBudget, resolveMobileDockShellKind } = require("./mobile-dock-policy.ts");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else delete globalThis.navigator;
+  });
+  const limits = { maxChannels: 64, batchSize: 32, limit: 40 };
+  for (const device of [{ userAgent: "iPhone" }, { userAgent: "Linux; Android 15" },
+    { userAgent: "Macintosh", platform: "MacIntel", maxTouchPoints: 5 }]) {
+    Object.defineProperty(globalThis, "navigator", { value: device, configurable: true });
+    assert.equal(resolveStreamRevealIntervalMs(), 100);
+    assert.deepEqual(resolveChannelWarmupBudget(limits), { maxChannels: 16, batchSize: 16, limit: 20 });
+    assert.equal(resolveMobileDockShellKind(null), "browser");
+  }
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Macintosh", platform: "MacIntel" }, configurable: true });
+  assert.equal(resolveStreamRevealIntervalMs(), 0);
+  assert.deepEqual(resolveChannelWarmupBudget(limits), { ...limits, batchSize: 8 });
+});
