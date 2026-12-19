@@ -14,6 +14,7 @@ import { ChevronLeft } from "lucide-react";
 
 import { AdminTable, type AdminColumn } from "./admin-table";
 import { AdminUserConnectors } from "./platform-admin-user-connectors";
+import { AdminProCode } from "./pro-codes";
 import { AdminUserDeleteSection } from "./platform-admin-user-delete";
 import { AdminPaperAction } from "./admin-paper";
 import { openAdminSpace, useAdminParam, useAdminUserDetail, usePlatformOverview } from "./platform-admin-data";
@@ -227,6 +228,10 @@ function UserDetailBody({
             <ToolFact label="Last access">{age(user.lastSessionAt, "Never")}</ToolFact>
           </ToolFacts>
         </div>
+      </ToolDetailSection>
+
+      <ToolDetailSection title="Complimentary Pro">
+        <AdminProCode key={user.userId} token={token} userId={user.userId} email={user.email} />
       </ToolDetailSection>
 
       <ToolDetailSection title="Usage">

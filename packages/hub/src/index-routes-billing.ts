@@ -1,3 +1,5 @@
+import { grantCodeDigest } from "./billing-grant-code";
+import { grantRecipient, grantRepositories } from "./index-routes-billing-grants";
 import { spaceBilling } from "@xmatrix/billing";
 import { platformAdminSpaceId } from "./admin-platform-access";
 import { Hono, type Context } from "hono";
@@ -144,6 +146,25 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
       return c.json(agentSpaceStatus(billing), 200, { "cache-control": "private, no-store" });
     }
     return c.json(billing);
+  }));
+
+  app.post("/api/spaces/:spaceId/billing/redeem", (c) => jsonErrors(c, async () => {
+    try {
+      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+      const digest = await grantCodeDigest((await readBillingJson(c.req.raw)).code);
+      await grantRecipient(c.env, user.id);
+      const spaceId = c.req.param("spaceId");
+      const requestId = crypto.randomUUID();
+      const { grants, billing } = grantRepositories(c.env);
+      await grants.redeem({ requestId, userId: user.id, spaceId, digest });
+      // Always read current billing, including on a retry after a lost response.
+      const current = await billing.readSpaceBilling({ requestId, spaceId, actorUserId: user.id,
+        itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) } });
+      return c.json(current, 200, { "cache-control": "private, no-store" });
+    } catch (error) {
+      if (error instanceof ControlError) return postgresControlErrorResponse(error);
+      return billingRouteError(c, error);
+    }
   }));
 
   app.post("/api/spaces/:spaceId/billing/checkout", async (c) => {

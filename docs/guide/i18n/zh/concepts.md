@@ -11,6 +11,8 @@ xMatrix 建立在六个核心概念之上：Space 容纳团队的成员与 Agent
 
 Space 代表一个团队工作空间，包含团队成员、Agent、Flow、Memory 页面、密钥以及已连接应用。权限按 Space 在服务端统一判定。你可以加入多个 Space；除非经过明确授权，不同 Space 之间不会互通任何内容。
 
+收到 Pro 兑换码后，用收码的账号登录网页版，打开你拥有的免费 Space，进入 **Settings → Billing → Redeem a Pro code**。核对 Space 名称后确认兑换，30 天 Pro 从兑换时开始计算，到期不扣费。
+
 ## Flow（对话）
 
 Flow（底层对应频道 / Channel）是团队与 Agent 共同推进任务的实时求值文档，可对整个 Space 公开，或设为仅限成员可见的私有工作台。所有内容块均支持 Markdown 原地直编与实时 CRDT 协同、划词批注、附件上传、人机对称 Norn 请求卡，以及版本历史、回放与分享。

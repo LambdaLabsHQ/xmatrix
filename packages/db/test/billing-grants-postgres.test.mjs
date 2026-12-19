@@ -23,40 +23,80 @@ integration("complimentary Pro is one month per person, never over a live subscr
     await space("grant-a", "alice", [["bob", "member"], ["viewer-1", "viewer"]]);
     await space("grant-b", "bob");
     await space("grant-paid", "carol");
-    const give = (userId, spaceId, reference, extra = {}) => grants.grant({ requestId: randomUUID(), userId, spaceId,
-      reference, reason: "Reproducible onboarding report", actor: "test-operator", ...extra });
+    const issue = (userId, digest, reference = "feedback:" + userId, resend = false) =>
+      grants.issue({ requestId: randomUUID(), userId, digest, reference, resend,
+        reason: "Onboarding report", actor: "test-operator" });
+    const redeem = (userId, spaceId, digest) => grants.redeem({ requestId: randomUUID(), userId, spaceId, digest });
     const read = (spaceId, actorUserId) => billing.readSpaceBilling({ requestId: randomUUID(), spaceId, actorUserId });
-
-    const first = await give("alice", "grant-a", "https://github.com/o/r/issues/1");
-    assert.equal(first.replayed, false);
-    assert.equal(first.grant.seatQuantity, 2, "seats cover owner and member, not viewers");
-    const days = (Date.parse(first.grant.periodEnd) - Date.now()) / 86_400_000;
-    assert.ok(days > 29.9 && days <= 30, "a grant lasts thirty days");
+    const alice = "a".repeat(64), bob = "b".repeat(64), carol = "c".repeat(64);
+    const issued = await issue("alice", alice);
+    assert.equal(issued.send, true);
+    assert.equal(issued.grant.status, "issued");
+    assert.equal(issued.grant.periodEnd, null);
+    assert.equal(issued.grant.spaceId, null);
+    assert.equal(JSON.stringify(issued).includes(alice), false);
+    const sent = await grants.markSent(randomUUID(), issued.grant.grantId, alice);
+    assert.ok(sent.sentAt);
+    assert.equal((await issue("alice", bob)).send, false, "a retry cannot replace a code or send more mail");
+    assert.equal((await read("grant-a", "alice")).billing.plan, "free");
+    await assert.rejects(redeem("bob", "grant-b", alice), { code: "billing_code_invalid" });
+    await assert.rejects(redeem("alice", "grant-a", bob), { code: "billing_code_invalid" });
+    await f.run("UPDATE control.billing_grants SET created_at=now()-interval '8 days' WHERE user_id='alice'");
+    await redeem("alice", "grant-a", alice);
+    const first = await grants.read(randomUUID(), "alice");
+    assert.equal(first.status, "applied");
+    assert.equal(first.seatQuantity, 2, "seats cover owner and member, not viewers");
+    const days = (Date.parse(first.periodEnd) - Date.now()) / 86_400_000;
+    assert.ok(days > 29.9 && days <= 30.001, "the 30 days begin at redemption");
     const granted = (await read("grant-a", "alice")).billing;
     assert.equal(granted.plan, "pro");
     assert.equal(granted.subscription.billingProvider, "grant");
     assert.equal(granted.subscription.cancelAtPeriodEnd, true);
     assert.deepEqual(granted.seats, { used: 2, limit: 2 });
 
-    const again = await give("alice", "grant-a", "https://github.com/o/r/issues/1");
-    assert.equal(again.replayed, true);
-    assert.equal(again.grant.grantId, first.grant.grantId);
-    await assert.rejects(give("alice", "grant-a", "https://github.com/o/r/issues/2"), { code: "billing_grant_already_used" });
-    await assert.rejects(give("bob", "grant-b", "https://github.com/o/r/issues/1"), { code: "billing_grant_reference_used" });
+    await redeem("alice", "grant-a", alice);
+    assert.equal((await grants.read(randomUUID(), "alice")).periodEnd, first.periodEnd);
+    await assert.rejects(issue("alice", bob, "other"), { code: "billing_grant_already_used" });
+    await assert.rejects(issue("bob", bob, "feedback:alice"), { code: "billing_grant_reference_used" });
+    await assert.rejects(issue("alice", bob, "feedback:alice", true), { code: "billing_grant_already_used" });
 
-    // Only an owner can receive one, and a refusal gives the person their grant back.
-    await assert.rejects(give("bob", "grant-a", "https://github.com/o/r/issues/3"), { code: "billing_owner_required" });
+    const old = await issue("bob", carol);
+    await assert.rejects(issue("bob", bob, "feedback:bob", true), { code: "billing_grant_recent" });
+    await f.run("UPDATE control.billing_grants SET code_issued_at=now()-interval '2 minutes' WHERE user_id='bob'");
+    await issue("bob", bob, "feedback:bob", true);
+    await assert.rejects(grants.markSent(randomUUID(), old.grant.grantId, carol), { code: "billing_grant_replaced" });
+    await assert.rejects(redeem("bob", "grant-b", carol), { code: "billing_code_invalid" });
+    await assert.rejects(redeem("bob", "grant-a", bob), { code: "billing_owner_required" });
+    await redeem("bob", "grant-b", bob);
     // A Space someone already pays for is never given one.
     await f.run(`INSERT INTO data.space_billing_subscriptions
       (space_id,billing_owner_user_id,provider_customer_id,provider_subscription_id,provider_price_id,plan,status,
        seat_quantity,current_period_end,cancel_at_period_end,provider_event_created_at,version,created_at,updated_at,billing_provider)
       VALUES ('grant-paid','carol','cus_1','sub_1','price_1','pro','active',1,now()+interval '20 days',false,now(),1,now(),now(),'stripe')`);
-    await assert.rejects(give("carol", "grant-paid", "mail:carol"), { code: "billing_subscription_active" });
-    assert.equal(await grants.read(randomUUID(), "carol"), null, "the refused grant was released");
-    const bobs = await give("bob", "grant-b", "https://github.com/o/r/issues/3");
-    assert.equal(bobs.grant.userId, "bob");
+    await issue("carol", carol);
+    await assert.rejects(redeem("carol", "grant-paid", carol), { code: "billing_subscription_active" });
+    assert.equal((await grants.read(randomUUID(), "carol")).status, "issued");
+    await space("large", "carol", Array.from({ length: 10 }, (_, i) => ["person-" + i, "member"]));
+    await assert.rejects(redeem("carol", "large", carol), { code: "billing_grant_too_many_seats" });
+    await space("left", "carol");
+    await space("right", "carol");
+    const race = await Promise.allSettled(["left", "right"].map(id => redeem("carol", id, carol)));
+    assert.equal(race.filter(r => r.status === "fulfilled").length, 1);
+    assert.equal(race.find(r => r.status === "rejected").reason.code, "billing_code_claimed");
+    assert.deepEqual((await Promise.all(["left", "right"].map(id => read(id, "carol"))))
+      .map(r => r.billing.plan).sort(), ["free", "pro"]);
 
-    await assert.rejects(give("dave", "grant-b", "mail:dave", { dailyLimit: 2 }), { code: "billing_grant_daily_limit" });
+    // Legacy grants still occupy both unique keys. Only one concurrent issuer can take slot 20.
+    await f.run(`INSERT INTO control.billing_grants
+        (grant_id,user_id,space_id,reference,reason,actor,seat_quantity,period_end)
+      SELECT gen_random_uuid(),'legacy-'||i,'other','old-'||i,'report','admin',1,now()
+      FROM generate_series(1,17) AS i`);
+    assert.equal((await grants.read(randomUUID(), "legacy-1")).status, "applied");
+    await assert.rejects(issue("legacy-1", bob), { code: "billing_grant_already_used" });
+    await assert.rejects(issue("dave", bob, "old-1"), { code: "billing_grant_reference_used" });
+    const cap = await Promise.allSettled([issue("dave", bob), issue("erin", carol)]);
+    assert.equal(cap.filter(r => r.status === "fulfilled").length, 1);
+    assert.equal(cap.find(r => r.status === "rejected").reason.code, "billing_grant_daily_limit");
 
     await assert.rejects(billing.portalReference({ requestId: randomUUID(), spaceId: "grant-a", actorUserId: "alice" }),
       { code: "complimentary_subscription" });
@@ -70,6 +110,9 @@ integration("complimentary Pro is one month per person, never over a live subscr
         spaceId: "grant-a", billingOwnerUserId: "alice" } });
     assert.equal(bought.plan, "pro");
     assert.equal(bought.subscription.billingProvider, "stripe");
+
+    await redeem("alice", "grant-a", alice);
+    assert.equal((await read("grant-a", "alice")).billing.subscription.billingProvider, "stripe");
 
     // The grant ends on its own, and then the owner can buy Pro.
     await f.run("UPDATE data.space_billing_subscriptions SET current_period_end=now()-interval '1 second' WHERE space_id='grant-b'");
