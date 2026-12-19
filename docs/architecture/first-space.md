@@ -27,6 +27,27 @@ is auto-created on load.
   policy refuses a new Space (`402 free_space_limit`) while the account owns
   two Free Spaces besides these; paid and deleted Spaces do not count.
 
+## Starting over from Settings → Account
+
+Reset reads only selected groups and lists targets before any change.
+A person can disable their own agents in the current Space. Removing a
+computer is separate and stops its agents in every Space. Reconnect with
+`xmatrix login`. A Space owner can also remove app connections individually,
+delete visible named Flows except Welcome, or delete editable Memory pages
+and their history, children first. Governance pages are excluded. The
+existing resource authorities still check each command, including active
+work and child-page conflicts.
+
+After the person types `RESET` and confirms, the Web checks the selected
+identities again. New targets are never added automatically. Commands run
+sequentially and stop at the first failure. The dialog reports acknowledged
+items and any unconfirmed item. There is no automatic retry or transaction
+across resources. Refresh to read current state before trying again.
+
+Full deletion has a separate entry to `/account/delete`. Its identity,
+Space closure, membership and active work requirements still apply.
+Other people's Spaces keep shared work. Billing must be cancelled separately.
+
 ## The welcome conversation
 
 The personal Space opens with a conversation in which xMatrix, not the owner,

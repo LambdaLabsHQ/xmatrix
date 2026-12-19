@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Review and reset selected data in Account settings
+
+Choose agents for this Space, computers across Spaces, or owner-managed Flows, Memory and app connections. The review lists targets and requires typing RESET. Full account deletion keeps its own identity and Space closure checks. Changes apply individually and may stop partway.
+
+Verify with Web Playwright `account-reset.spec.ts` using fixtures only. Ship Web. Recover UI with a CI-validated beta revert. A revert cannot restore deleted data. No migration.
+
 ## Unreleased — Keep welcome steps readable on narrow screens
 
 The welcome checklist shows the enabled count and leaves agent names in the next block. Long computer names wrap below the step title.
