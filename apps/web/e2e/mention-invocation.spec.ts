@@ -1,7 +1,7 @@
 import { test, expect } from "./fixtures";
 import { devices, type Page } from "@playwright/test";
 import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
-  fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs, releaseFixture, routeInvocationPush } from "./workspace-fixtures";
+  conversationOpened, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs, releaseFixture, routeInvocationPush } from "./workspace-fixtures";
 
 const messageId = "message-invocations";
 const source = "@codex repo:LambdaLabsHQ/xmatrix review this; @claude repo:LambdaLabsHQ/xmatrix check tests. @auto model:reviewer check coverage.";
@@ -736,8 +736,11 @@ test("wrapped summon highlights keep line separation and never orphan the leadin
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const chip = page.locator(".rich-message .app-mention-invocation").first();
   await expect(chip).toBeVisible();
-  await page.evaluate(() => document.fonts.ready);
+  // During handover the opening host can be detached between resolving
+  // the locator and measuring its children, returning all-zero rectangles.
+  await conversationOpened(page);
   await expect(chip.locator(".app-summon-condition")).toHaveCount(4);
+  await page.evaluate(() => document.fonts.ready);
   const geometry = await chip.evaluate((el) => {
     const rects = Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition"),
       (node) => node.getBoundingClientRect());
