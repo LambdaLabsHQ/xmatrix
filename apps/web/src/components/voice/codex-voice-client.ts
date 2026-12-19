@@ -261,19 +261,42 @@ export async function fetchVoiceChannelHistory(
   return normalizeChannelMessagesForVoice(data.messages ?? []);
 }
 
+export interface VoiceHandoffSurfaceRef {
+  readonly kind: "channel" | "page";
+  readonly id: string;
+}
+
+export interface VoiceHandoffPayload {
+  readonly callId: string;
+  readonly voiceBlockId: string;
+  readonly previousHandoffId?: string;
+  readonly surface?: VoiceHandoffSurfaceRef;
+}
+
+export interface VoiceFinalReplyAction {
+  readonly kind: "end_call";
+  readonly callId: string;
+  readonly handoffId: string;
+}
+
 export async function sendVoiceMessageToChannel(input: {
   channelId: string;
   body: string;
   token: string;
+  clientMessageId?: string;
   underMessageId?: string;
   launch?: boolean;
   metadata?: Record<string, unknown>;
   fold?: BlockFold;
+  voiceHandoff?: VoiceHandoffPayload;
 }): Promise<{ messageId?: string; entityVersion?: number }> {
   const payload: Record<string, unknown> = {
     body: input.body,
     launch: input.launch ?? true,
   };
+  if (input.clientMessageId?.trim()) {
+    payload.clientMessageId = input.clientMessageId.trim();
+  }
   if (input.underMessageId && !input.underMessageId.startsWith("block-")) {
     payload.underMessageId = input.underMessageId;
   }
@@ -282,6 +305,9 @@ export async function sendVoiceMessageToChannel(input: {
   }
   if (input.fold) {
     payload.fold = input.fold;
+  }
+  if (input.voiceHandoff) {
+    payload.voiceHandoff = input.voiceHandoff;
   }
   const response = await xmatrixApiRequest<{
     message?: { messageId?: string; entityVersion?: number };
