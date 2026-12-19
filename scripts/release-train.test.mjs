@@ -204,6 +204,13 @@ test("queued promotions and recovery refs preserve the reviewed stable wave, inc
   assert.equal(parseIntentRef(open.replace(stable.baseline, candidate), MAIN), null);
   assert.equal(parseIntentRef("refs/release-intents/81/ios/base-none", MAIN), null);
   assert.throws(() => intentRef("81", ["ios"], { ...stable, baseline: candidate }), /baseline/u);
+  const checked = { ...stable, checkedSha: MAIN };
+  assert.deepEqual(parseIntentRef(intentRef("81", ["ios"], checked), BETA_COMMIT).stable, checked);
+  assert.deepEqual(parseIntentRef(inflightRef("xmatrix-v5.1.14+wave.3", "81", ["ios"], checked), BETA_COMMIT).stable, checked);
+  assert.throws(() => intentRef("81", ["ios"], { ...stable, checkedSha: "bad" }), /revision/u);
+  assert.equal(parseIntentRef(open + "/checked-bad", MAIN), null);
+  assert.equal(parseIntentRef(open.split("/base-")[0] + "/checked-" + MAIN, MAIN), null);
+  assert.equal(parseIntentRef("refs/release-intents/81/web/checked-" + MAIN, MAIN), null);
 });
 
 test("a train ships the union of every open beta its revision contains, never a stable with them", () => {
@@ -503,6 +510,35 @@ test("a planned train ships fast server surfaces ahead of slow clients and wakes
     const refs = repo.remoteIntents().trim().split("\n").map((line) => line.split("\t")[1]).toSorted();
     assert.deepEqual(refs, scenario.expectedRefs(tag).toSorted());
   });
+});
+
+test("a train frozen before the stable notes leaves the checked request for a later train", (t) => {
+  const repo = releaseRepository();
+  t.after(() => rmSync(repo.directory, { recursive: true, force: true }));
+  const source = repo.commitMain("candidate");
+  const candidate = "xmatrix-v1.0.1-beta.1";
+  const beta = repo.release(source, "1.0.1-beta.1", { scope: "web", source, channel: "beta" });
+  mkdirSync(path.join(repo.root, "docs/releases/1.0.1"), { recursive: true });
+  writeFileSync(path.join(repo.root, "docs/releases/1.0.1/web.md"), "- Updated Web.\n");
+  const checked = repo.commitMain("release notes");
+  repo.push();
+  const evidence = `globalThis.fetch = async () => Response.json({ workflow_runs: [{
+    id: 20, status: "completed", conclusion: "success", event: "workflow_dispatch", head_branch: "${candidate}"
+  }] });`;
+  const request = repo.plan(checked, evidence, ["intent", "77", "stable", "web", candidate, "patch"]);
+  assert.equal(request.status, 0, request.stderr);
+  const ref = /^ref=(.+)$/mu.exec(request.stdout)[1];
+  repo.pushRefs(`${beta}:${ref}`);
+  const older = repo.plan(source, evidence);
+  assert.equal(older.status, 0, older.stderr);
+  assert.equal(repo.remoteIntents(), `${beta}\t${ref}`, older.stdout);
+  const next = repo.commitMain("later unrelated change");
+  repo.push();
+  const newer = repo.plan(next, evidence);
+  assert.equal(newer.status, 0, newer.stderr);
+  assert.match(newer.stdout, /tag=xmatrix-v1\.0\.1$/mu);
+  assert.ok(newer.stdout.includes("source_sha=" + source));
+  assert.ok(repo.remoteIntents().startsWith(`${beta}\trefs/release-inflight/xmatrix-v1.0.1/77/web/`));
 });
 
 test("the train distinguishes unavailable production evidence from a failed candidate", async (t) => {

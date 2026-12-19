@@ -8917,7 +8917,9 @@ All releases form one ascending SemVer line:
   that the candidate is an immutable beta tag whose Production Release
   succeeded and shipped every component asked for, and that its source contains
   the last stable's source, so no stable moves back. New stable intents also
-  pin the highest stable tag including its wave. If that tag changes before
+  pin the revision that checked their notes and the highest stable tag
+  including its wave. An earlier train leaves the intent open until a train
+  contains that revision. If the stable tag changes before
   planning, the train refuses the stale request. Review the new baseline and
   submit a fresh intent. See the [branch migration checks](operations/release-branches.md)
   for compatibility, recovery and offline rehearsal. The train then rebuilds

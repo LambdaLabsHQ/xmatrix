@@ -34,7 +34,7 @@
 //                         main content and never moves a stable source back.
 //
 //   open beta:   refs/release-intents/<intent-run>/<scope>                         -> main SHA
-//   open stable: refs/release-intents/<intent-run>/<scope>/<bump>/<beta tag>[/manual]/base-<stable tag or none> -> beta commit
+//   open stable: refs/release-intents/<intent-run>/<scope>/<bump>/<beta tag>[/manual]/base-<stable tag or none>/checked-<revision> -> beta commit
 //   in flight:   refs/release-inflight/<tag>/<intent-run>/<scope>[/<bump>/<beta tag>] -> intent SHA
 //
 // An in-flight ref keeps its intent's stable suffix, so a train knows a stable
@@ -179,7 +179,9 @@ function validBaseline(value) {
   return value === "none" || (RELEASE_TAG_PATTERN.test(value) && parseReleaseTag(value).channel === "stable");
 }
 
-/** New stable intents pin the reviewed stable wave. Old refs must still round-trip for recovery. */
+const CHECKED_REVISION = /^[0-9a-f]{40}$/u;
+
+/** Pin the reviewed stable wave and the development revision that validated the notes. */
 export function intentRef(runId, scope, stable = null) {
   if (!RUN_ID.test(String(runId))) throw new Error(`Invalid intent run id ${runId}`);
   const canonicalScope = normalizeScope(scope.join(","), stable ? "stable" : "beta");
@@ -191,9 +193,12 @@ export function intentRef(runId, scope, stable = null) {
   }
   const iosReleaseType = normalizeIosReleaseType(stable.iosReleaseType, canonicalScope);
   const reviewed = `${ref}/${stable.bump}/${stable.candidate}${iosReleaseType === "MANUAL" ? "/manual" : ""}`;
-  if (stable.baseline === undefined) return reviewed;
+  if (stable.baseline === undefined && stable.checkedSha === undefined) return reviewed;
   if (!validBaseline(stable.baseline)) throw new Error("Invalid stable baseline");
-  return `${reviewed}/base-${stable.baseline}`;
+  const pinned = `${reviewed}/base-${stable.baseline}`;
+  if (stable.checkedSha === undefined) return pinned;
+  if (!CHECKED_REVISION.test(stable.checkedSha)) throw new Error("Invalid checked revision");
+  return `${pinned}/checked-${stable.checkedSha}`;
 }
 
 export function inflightRef(tag, runId, scope, stable = null) {
@@ -210,7 +215,9 @@ export function parseIntentRef(ref, sha) {
   if (!inflight && !ref.startsWith(OPEN_PREFIX)) return null;
   const parts = ref.slice(inflight ? INFLIGHT_PREFIX.length : OPEN_PREFIX.length).split("/");
   const tag = inflight ? parts.shift() : undefined;
+  const checkedSha = parts.at(-1)?.startsWith("checked-") ? parts.pop().slice("checked-".length) : undefined;
   const baseline = parts.length >= 5 && parts.at(-1).startsWith("base-") ? parts.pop().slice(5) : undefined;
+  if (checkedSha !== undefined && (baseline === undefined || !CHECKED_REVISION.test(checkedSha))) return null;
   if (baseline !== undefined && !validBaseline(baseline)) return null;
   if (parts.length !== 2 && parts.length !== 4 && parts.length !== 5) return null;
   const [id, scopeText, bump, candidate, mode] = parts;
@@ -229,6 +236,7 @@ export function parseIntentRef(ref, sha) {
   const stable = candidate === undefined ? undefined : {
     bump, candidate,
     ...(baseline === undefined ? {} : { baseline }),
+    ...(checkedSha === undefined ? {} : { checkedSha }),
     ...(mode === "manual" ? { iosReleaseType: "MANUAL" } : {}),
   };
   return {
@@ -294,7 +302,10 @@ export function planTrain({ refs, trainSha, isAncestor, tagExists, productionSta
     else open.push(intent);
   }
 
-  const stable = open.filter((intent) => intent.stable).sort(byId);
+  // The ref points to the verified candidate. Its release notes can land later.
+  // A train already queued before those notes must leave the request open.
+  const stable = open.filter(({ stable }) => stable &&
+    (stable.checkedSha === undefined || isAncestor(stable.checkedSha, trainSha))).sort(byId);
   const eligible = open.filter((intent) => !intent.stable && isAncestor(intent.sha, trainSha)).sort(byId);
   const selected = new Set(eligible.flatMap((intent) => intent.scope));
   return { updates, pending, stable, eligible, scope: COMPONENTS.filter((item) => selected.has(item)) };
@@ -839,7 +850,7 @@ async function intent(root, { runId, channel, components, candidate, bump, iosRe
   const resolvedIosReleaseType = normalizeIosReleaseType(iosReleaseType, scope);
   const tagNames = lsRemote(root, ["refs/tags/*"]).map(({ ref: name }) => name.slice("refs/tags/".length));
   const ref = intentRef(runId, scope, {
-    bump, candidate, iosReleaseType: resolvedIosReleaseType, baseline: stableBaseline(tagNames),
+    bump, candidate, iosReleaseType: resolvedIosReleaseType, baseline: stableBaseline(tagNames), checkedSha: mainSha,
   });
   const stable = await checkStable(root, { candidate, bump, scope, iosReleaseType: resolvedIosReleaseType }, {
     tagNames, mainSha, requestRef: process.env.GITHUB_REF, productionState: (tag) => productionStateOf(tag, process.env.GITHUB_TOKEN, root),
