@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased — Keep welcome setup usable after guide messages are cleared
+
+System setup blocks are read-only for people. Existing cleared welcome flows show missing controls using live setup progress. Once an agent is ready, the welcome offers examples, a project wiki tutorial, document import and a reminder that the flow can be deleted.
+
+Verify with the message reaction participants database tests, document flow continuity tests and Web Playwright `welcome-conversation.spec.ts` on desktop and phone.
+Ship Hub and Web. Recovery is a CI-validated beta revert. No migration is required.
+
 ## Unreleased — Recover provider quota after a top-up
 
 Exhausted registration refreshes now bypass the Daemon cache. Codex can report positive account availability while its plan windows are absent. A refused summon rechecks temporary provider failures after 30, 60 and 120 seconds. Task authors can check immediately on the failure card and wait for confirmed recovery.

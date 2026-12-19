@@ -1,5 +1,5 @@
 import { harnessDisplayVersion, harnessTooOldSentence, type HarnessTooOld, type OnboardingLocale } from "@xmatrix/protocol";
-import { publicSiteUrl } from "./site-url";
+import { publicSiteUrl, siteHref } from "./site-url";
 
 const SITE_HOST = publicSiteUrl.host;
 
@@ -139,6 +139,20 @@ const en = {
   agentsIn: (names: string, one: boolean) =>
     `${names} ${one ? "is" : "are"} in. Mention ${one ? "it" : "one"} here to give ${one ? "it" : "them"} work.`,
   startFirstFlow: "Start your first flow",
+  guide: {
+    title: "Try these examples",
+    instructions: "Copy an example into a flow, add your project details, then send it.",
+    examples: [
+      { title: "Organize a project", prompt: "Use the notes below to propose a page tree for my project. Include an overview, decisions and next steps. Wait for my approval before creating pages." },
+      { title: "Plan a change", prompt: "From the change I describe below, identify the affected files and suggest a test plan. Ask about missing context before editing anything." },
+      { title: "Hand off work", prompt: "Summarize this flow for a teammate. Link the decisions, flag open questions and name the next action. Leave unknowns blank." },
+    ],
+    wiki: "Project wiki tutorial",
+    wikiHref: siteHref("/docs/project-wiki"),
+    import: "Import existing documents",
+    copyFailed: "Select the example and copy it manually.",
+    done: "Setup is complete. Keep this guide for reference or delete this welcome flow. Your agents will stay connected.",
+  },
   /* Live co-writing on a page: its first-line placeholder and the co-writer's state beside its face. */
   coWrite: { firstLine: (agent: string) => `Write the first line here. @${agent} writes the next.`,
     /** Beside a co-writing Agent's face: how long it has been thinking, and that it went quiet. */
@@ -382,6 +396,20 @@ const zh: OnboardingCopy = {
   agentsIn: (names, one) =>
     `${names} 已接入。在这里 @ ${one ? "它" : "其中一个"}就能派活。`,
   startFirstFlow: "开始第一个 Flow",
+  guide: {
+    title: "试试这些用法",
+    instructions: "把示例复制到 Flow，补上项目资料后再发送。",
+    examples: [
+      { title: "整理项目", prompt: "根据下面的笔记，帮我拟一棵项目页面树，包含项目概览、已定事项和下一步。等我确认后再建页。" },
+      { title: "规划改动", prompt: "根据我下面描述的需求，列出可能要改的文件和测试方案。缺少信息先问我，暂时不要改文件。" },
+      { title: "交接工作", prompt: "给接手的同事写一份这个 Flow 的摘要，附上已定事项的链接，列出待确认的问题和下一步。没有依据的地方留空。" },
+    ],
+    wiki: "项目 Wiki 教程",
+    wikiHref: siteHref("/zh/docs/project-wiki"),
+    import: "导入已有文档",
+    copyFailed: "请选中示例手动复制。",
+    done: "接入完成。你可以保留这份指南，也可以删除这个欢迎 Flow。已接入的 Agent 不受影响。",
+  },
   coWrite: { firstLine: (agent) => `在这里写下第一句，@${agent} 会接着写。`,
     thinkingFor: (seconds) => seconds < 60 ? `想了 ${seconds} 秒` : `想了 ${Math.floor(seconds / 60)} 分钟`,
     quiet: "没有动静了",

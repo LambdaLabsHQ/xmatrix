@@ -11,6 +11,7 @@ import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { BringAgentsIn } from "./bring-agents-in";
 import { BringWorkIn } from "./bring-work-in";
 import { signedOutRegistrations } from "./harness-sign-in";
+import { WelcomeExamples } from "./welcome-examples";
 import { SignedOutAgents } from "./signed-out-agents";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
 
@@ -36,6 +37,19 @@ export function OnboardingMessage({ stage, spaceId, token, userId, onStartFlow }
     : <AgentsInMessage spaceId={spaceId} token={token} userId={userId} onStartFlow={onStartFlow} />;
 }
 
+type WelcomeProps = {
+  spaceId: string | null; token: string | null; userId: string; onStartFlow?: () => void;
+};
+
+// Project missing controls outside the editable document. Never replay a
+// deleted body or append a replacement message to recover the UI.
+export function WelcomeRecovery({ setup, guide, ...props }: WelcomeProps & { setup: boolean; guide: boolean }) {
+  return <div className="space-y-3 px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)] empty:hidden">
+    {setup && <BringAgentsIn {...props} surface="welcome" />}
+    {guide && <AgentsInMessage {...props} readyOnly />}
+  </div>;
+}
+
 /* Once an agent is in and can answer, xMatrix says so in the next message.
    One whose program is signed out answers nothing, so it does not count. The
    Hub checks the fact and writes that message once, so asking again only
@@ -56,15 +70,14 @@ function BringAgentsMessage({ spaceId, token, userId }: { spaceId: string | null
   return <BringAgentsIn spaceId={spaceId} token={token} userId={userId} surface="welcome" />;
 }
 
-function AgentsInMessage({ spaceId, token, userId, onStartFlow }: {
-  spaceId: string | null; token: string | null; userId: string; onStartFlow?: () => void;
-}) {
+function AgentsInMessage({ spaceId, token, userId, onStartFlow, readyOnly }: WelcomeProps & { readyOnly?: boolean }) {
   const fleet = useInstalledHarnesses(spaceId, token, userId);
   const copy = useOnboardingCopy(spaceId, token, userId);
   const enabled = (fleet.catalog.data?.registrations ?? []).filter((registration) => registration.state === "enabled");
   const signedOut = signedOutRegistrations(enabled, userId, fleet.daemons.data);
   const handles = [...new Set(enabled.filter((registration) => !signedOut.includes(registration))
     .map((registration) => `@${registration.displayName}`))];
+  if (readyOnly && (!fleet.daemons.isSuccess || !handles.length)) return null;
   if (handles.length === 0 && signedOut.length === 0) return null;
   // One line plus a direct jump into a fresh Flow where the agent is already standing by.
   // Ready agents and primary actions lead; any signed-out agents follow as a compact secondary list.
@@ -88,6 +101,7 @@ function AgentsInMessage({ spaceId, token, userId, onStartFlow }: {
       {spaceId && token && <BringWorkIn spaceId={spaceId} token={token} copy={copy} />}
       </>}
       <SignedOutAgents registrations={signedOut} token={token} userId={userId} copy={copy} compact={handles.length > 0} />
+      {handles[0] && <WelcomeExamples key={handles[0]} handle={handles[0]} copy={copy} />}
     </div>
   );
 }

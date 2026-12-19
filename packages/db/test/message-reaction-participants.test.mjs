@@ -135,3 +135,22 @@ test("block-content mutations (attachments and block-undo) match edit-message co
     namespace: "notes", payload: { text: "nope" },
   }), (error) => error instanceof MessageAuthorityError && error.code === "forbidden");
 });
+
+test("a system guide stays human read-only even under its owner's identity or admin override", async () => {
+  const principal = { kind: "user", id: "owner" };
+  const db = database(q => q.name === "message_mutation_admin_v1" ? [{ user_id: "admin" }] : [],
+    { author_id: principal.id, author_kind: "user", message_kind: "xmatrix.onboarding.v1" });
+  const repo = new PostgresMessageRepository(db);
+  const base = reaction(principal);
+  const readOnly = { code: "message_not_editable", status: 409 };
+  for (const family of ["edit-message", "message-attachment", "block-undo", "recall-message", "delete-message"]) {
+    await assert.rejects(repo.mutationCandidate({ ...base, family }), readOnly);
+  }
+  for (const kind of ["recall", "delete"]) {
+    await assert.rejects(repo.tombstone({ ...base, kind, redactedContentHash: "a".repeat(64) }), readOnly);
+  }
+  await assert.rejects(repo.mutationCandidate({ ...base, principal: { kind: "user", id: "admin" },
+    family: "delete-message" }), readOnly);
+  await repo.mutationCandidate({ ...base, family: "message-reaction" });
+  await repo.mutationCandidate({ ...base, family: "document-comment-annotation" });
+});

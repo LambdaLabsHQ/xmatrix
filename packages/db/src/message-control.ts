@@ -22,6 +22,7 @@ import {
   repoSummonReference,
   channelVisibilityScope,
   isReservedAnnotationNamespace,
+  isHumanReadOnlyBlockKind,
   QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
   questionnaireStateOf,
   sha256Hex,
@@ -820,6 +821,9 @@ async function mutableMessage(
   if (!stored) throw new MessageAuthorityError("message_not_found", 404, "Message not found");
   const message = { ...stored, channel_mode: channel.mode };
   if (access === "participant") return message;
+  if (input.principal.kind === "user" && isHumanReadOnlyBlockKind(message.message_kind)) {
+    throw new MessageAuthorityError("message_not_editable", 409, "This system guide is read-only");
+  }
   if (message.author_kind === input.principal.kind && message.author_id === input.principal.id) {
     return message;
   }

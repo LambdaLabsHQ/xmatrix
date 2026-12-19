@@ -6,7 +6,7 @@ import {
   releaseFixture,
 } from "./workspace-fixtures";
 
-const WELCOME = { ...E2E_CHANNEL, id: "channel-welcome", name: "Welcome to xMatrix", mode: "closed",
+const WELCOME = { ...E2E_CHANNEL, id: "channel-welcome", metadata: { welcome: true }, name: "Welcome to xMatrix", mode: "closed",
   messageCount: 1, lastMessageSequence: 1, updatedAt: E2E_NOW };
 const XMATRIX = { identityId: "user:e2e-user", kind: "user", userId: "e2e-user", email: "e2e@xmatrix.test",
   label: "xMatrix", name: "xMatrix", avatarUrl: "/brand/xmatrix-management-icon.png" };
@@ -71,6 +71,18 @@ for (const [name, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E_M
   test.describe(`${name} first welcome`, () => {
     test.use(context);
 
+    test("a cleared welcome keeps setup outside editable blocks", async ({ page }) => {
+      await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], registrations: [], machineDaemons: [],
+        channels: [{ ...WELCOME, name: "My setup" }] });
+      await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [], hasMore: false });
+      await page.goto("/app/personal-sspaceperso/channels/my-setup-cchannelwel");
+      const welcome = page.getByTestId("connect-machine");
+      await expect(welcome).toBeVisible({ timeout: 20_000 });
+      await expect(welcome).toContainText("Bring your agents into xMatrix");
+      await expect(welcome.locator("xpath=ancestor::*[@contenteditable='true']")).toHaveCount(0);
+      await expect(page.getByTestId("welcome-examples")).toHaveCount(0);
+    });
+
     test("an enabled agent can be signed in before any agent can take work", async ({ page }) => {
       await welcomeWithAgentIn(page, { harness: "claude", login: "signed_out", firstStepOnly: true });
       const welcome = page.getByTestId("connect-machine");
@@ -103,10 +115,57 @@ test.describe("desktop", () => {
     await expect(page.getByText("Welcome to xMatrix").first()).toBeVisible();
   });
 
+  test("missing completion step offers one guide and copies an example without sending it", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await welcomeWithAgentIn(page, { harness: "claude", firstStepOnly: true });
+    await expect(page.getByTestId("connect-machine")).toHaveCount(1);
+    await expect(page.getByTestId("onboarding-start-first-flow")).toBeVisible();
+    const guide = page.getByTestId("welcome-examples");
+    await expect(guide).toContainText("delete this welcome flow");
+    const copy = guide.getByRole("button", { name: "Copy Organize a project" });
+    await expect(copy).toBeHidden();
+    await guide.locator("summary").click();
+    await copy.click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^@claude Use the notes/u);
+    await expect(guide.getByRole("link", { name: "Import existing documents" })).toHaveAttribute("href", "/import");
+    await expect(guide.getByRole("link", { name: "Project wiki tutorial" })).toHaveAttribute("href", /\/docs\/project-wiki$/u);
+    expect(await fixtureRequests(page, "send")).toHaveLength(0);
+  });
+
+  test("a same-named ordinary flow has no guide", async ({ page }) => {
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [{ ...WELCOME, metadata: {} }] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`,
+      { messages: [{ ...BRING, messageId: "note", from: E2E_USER_SENDER, metadata: {}, body: "My own text" }], hasMore: false });
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+    await expect(page.getByText("My own text", { exact: true }).first()).toBeVisible();
+    await expect(page.getByTestId("connect-machine")).toHaveCount(0);
+    await expect(page.getByTestId("welcome-examples")).toHaveCount(0);
+  });
+
+  test("guide actions work while the owner's edit and recall actions are absent", async ({ page }) => {
+    const agentsIn = await welcomeWithAgentIn(page);
+    await agentsIn.getByText(/@codex is in/u).click({ button: "right" });
+    const menu = page.getByTestId("block-context-menu");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: /^(Edit|Recall)$/u })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("document-tail-trigger").click();
+    const tail = page.getByTestId("document-tail-slot").locator('[contenteditable="true"]').first();
+    await tail.click();
+    await page.keyboard.press("Backspace");
+    await expect(agentsIn).toBeVisible();
+    await expect(page.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await agentsIn.getByText("Try these examples").click();
+    await expect(agentsIn.getByText("Organize a project", { exact: true })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("welcome-guide.png") });
+  });
+
   test("once an agent is in, xMatrix says so in one line, and the composer below says how to give it work", async ({ page }) => {
     const agentsIn = await welcomeWithAgentIn(page);
     await expect(agentsIn).toHaveText(/^@codex is in\. Mention it here to give it work\./u, { timeout: 20_000 });
-    // No menu of starters: typing @ in the composer is the way in.
+    await expect(page.getByTestId("welcome-examples")).toHaveCount(1);
+    await expect(page.getByTestId("connect-machine")).toHaveCount(1);
+    // Examples stay collapsed until requested.
     await expect(agentsIn.locator("li")).toHaveCount(0);
     await expect(agentsIn.getByRole("button", { name: /new conversation|together|Write something|another computer/u })).toHaveCount(0);
   });
@@ -566,6 +625,8 @@ test.describe("a Linux browser in Chinese", () => {
 
   test("is told in Chinese that its agent is in", async ({ page }) => {
     const agentsIn = await welcomeWithAgentIn(page);
+    await agentsIn.getByText("试试这些用法").click();
+    await expect(agentsIn.getByRole("link", { name: "项目 Wiki 教程" })).toHaveAttribute("href", /\/zh\/docs\/project-wiki$/u);
     await expect(agentsIn).toHaveText(/^@codex 已接入。在这里 @ 它就能派活。/u, { timeout: 20_000 });
   });
 });
