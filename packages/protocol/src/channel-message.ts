@@ -97,7 +97,7 @@ export interface ChannelMessage {
    * by the Instance that asked. Derived from the Hub's own annotation; absent
    * while the card is open.
    */
-  questionnaireState?: import("./channel-activity.js").QuestionnaireState;
+  questionnaireState?: import("./channel-activity-constants.js").QuestionnaireState;
   /**
    * What the command this message wrote came to (a switch, a stop, a refused
    * reborn or handoff). Derived from the Hub's own annotations; absent until

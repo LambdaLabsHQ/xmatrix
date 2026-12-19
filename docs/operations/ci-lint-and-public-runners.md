@@ -374,9 +374,12 @@ Both hosted Linux (`rust-cli` / `rust-clippy`) and native Windows
 `.rmeta` outputs from `cargo clippy --all-targets` `--test` and binary targets,
 and caches the pinned `kache` binary on GitHub-hosted runners under
 `kache-bin-<os>-<arch>-v2.5.1`). They archive only kache's persistent `store`
-directory and SQLite `index.db*` files after trimming the store to 640 MiB,
-stopping its job-local daemon, and waiting up to 45 seconds for that writer
-process to exit (via `.github/scripts/stop-kache-daemon.sh` on Unix and
+directory and SQLite `index.db*` files after stopping the build's job-local
+daemon (which inherits `scripts/kache.toml`'s 100 GiB cap), running `kache gc`
+under the step's bounded `KACHE_MAX_SIZE` (640 MiB for CI, 960 MiB for CLI
+releases) so GC does not forward via IPC to the 100 GiB daemon and skip
+eviction, and stopping the daemon again while waiting up to 45 seconds for that
+writer process to exit (via `.github/scripts/stop-kache-daemon.sh` on Unix and
 `.github/scripts/stop-kache-daemon.ps1` on Windows, shared with
 `cli-release-kache-save` and `reset-kache-store.sh`). Cargo finishing alone
 does not stop the writer: archiving its live root previously failed with tar's

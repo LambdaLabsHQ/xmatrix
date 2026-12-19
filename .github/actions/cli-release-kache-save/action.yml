@@ -20,6 +20,10 @@ runs:
         KACHE_MAX_SIZE: ${{ inputs.max-size }}
       run: |
         $ErrorActionPreference = 'Stop'
+        # Stop the build daemon (100GiB cap from scripts/kache.toml) before GC so
+        # `kache gc` applies KACHE_MAX_SIZE instead of forwarding to 100GiB, then
+        # stop the GC daemon before archiving the store.
+        & "${{ github.action_path }}\..\..\scripts\stop-kache-daemon.ps1"
         & $env:RUSTC_WRAPPER gc
         if ($LASTEXITCODE -ne 0) { throw 'kache gc failed' }
         & "${{ github.action_path }}\..\..\scripts\stop-kache-daemon.ps1"
@@ -32,6 +36,7 @@ runs:
       run: |
         set -euo pipefail
         if [ -z "${RUSTC_WRAPPER:-}" ]; then exit 0; fi
+        bash "${{ github.action_path }}/../../scripts/stop-kache-daemon.sh"
         "$RUSTC_WRAPPER" gc
         bash "${{ github.action_path }}/../../scripts/stop-kache-daemon.sh"
 

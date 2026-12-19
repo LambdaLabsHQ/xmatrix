@@ -694,10 +694,14 @@ jobs:
           KACHE_MAX_SIZE: 640MiB
         run: |
           $ErrorActionPreference = 'Stop'
+          # Stop the build daemon (100GiB cap from scripts/kache.toml) before GC so
+          # `kache gc` applies KACHE_MAX_SIZE instead of forwarding to 100GiB.
+          .github/scripts/stop-kache-daemon.ps1
           & $env:RUSTC_WRAPPER gc
           if ($LASTEXITCODE -ne 0) { throw 'kache gc failed' }
           # The daemon keeps a SQLite writer and updates coordination files
-          # after cargo exits. Its stop acknowledges before shutdown finishes.
+          # after cargo exits (and `kache gc` restarts it when stopped). Its stop
+          # acknowledges before shutdown finishes.
           .github/scripts/stop-kache-daemon.ps1
       # Persist artifacts and the closed SQLite index, not daemon state,
       # locks or logs. Archiving the live root failed with tar exit code 1

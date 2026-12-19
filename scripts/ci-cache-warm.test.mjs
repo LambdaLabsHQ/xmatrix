@@ -81,6 +81,19 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     hubPackages: true,
     hubFiles: true,
   });
+  for (const supportFile of [
+    "packages/hub/test/support/platform-preload.mjs",
+    "packages/hub/test/support/platform-preload-hooks.mjs",
+    "packages/hub/test/support/prebundle-worker.mjs",
+  ]) {
+    assert.deepEqual(cacheWarmTargets([supportFile]), {
+      node: false,
+      web: false,
+      rust: false,
+      hubPackages: true,
+      hubFiles: true,
+    }, supportFile);
+  }
   assert.deepEqual(cacheWarmTargets(["scripts/test-content-cache.mjs"]), {
     node: true,
     web: true,
@@ -352,6 +365,39 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
     /steps\.turbo-dirty\.outputs\.dirty == 'true'/u,
   );
   assert.match(stepByName(rustSave, "Save the kache store").if, /inputs\.cache-hit != 'true'/u);
+  const cliReleaseSave = parse(readRepoFile(".github/actions/cli-release-kache-save/action.yml")).runs.steps;
+  const assertStopsDaemonAroundGc = (runScript, stopScript, label) => {
+    const executable = runScript
+      .split(/\r?\n/u)
+      .filter((line) => !line.trim().startsWith("#"))
+      .join("\n");
+    const firstStop = executable.indexOf(stopScript);
+    const gcCall = executable.search(/\bgc\b/u);
+    const lastStop = executable.lastIndexOf(stopScript);
+    assert.ok(firstStop >= 0 && gcCall >= 0 && lastStop >= 0, `${label}: missing stop or gc call`);
+    assert.ok(firstStop < gcCall, `${label}: stop kache daemon before gc so KACHE_MAX_SIZE applies instead of 100GiB`);
+    assert.ok(gcCall < lastStop, `${label}: stop kache daemon again after gc before archiving store`);
+  };
+  assertStopsDaemonAroundGc(
+    stepByName(rustSave, "Trim and stop the kache cache writer").run,
+    "stop-kache-daemon.sh",
+    "rust-cli-kache-save",
+  );
+  assertStopsDaemonAroundGc(
+    stepByName(cliReleaseSave, "Trim and stop the kache cache writer (Unix)").run,
+    "stop-kache-daemon.sh",
+    "cli-release-kache-save (Unix)",
+  );
+  assertStopsDaemonAroundGc(
+    stepByName(cliReleaseSave, "Trim and stop the kache cache writer (Windows)").run,
+    "stop-kache-daemon.ps1",
+    "cli-release-kache-save (Windows)",
+  );
+  assertStopsDaemonAroundGc(
+    stepByName(ci.jobs["rust-cli-windows"].steps, "Trim and stop the kache cache writer").run,
+    "stop-kache-daemon.ps1",
+    "ci.yml rust-cli-windows",
+  );
   const saveWebTurbo = stepByName(ci.jobs.web.steps, "Save the Turbo cache");
   assert.equal(saveWebTurbo.uses, "./.github/actions/scoped-turbo-cache-save");
   assert.match(saveWebTurbo.if, /steps\.turbo-cache\.outputs\.cache-hit != 'true'/u);
