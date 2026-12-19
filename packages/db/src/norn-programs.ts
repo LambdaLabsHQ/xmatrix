@@ -4,6 +4,7 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
 import { ControlError } from "./control-error.js";
 import { readInActiveSpace } from "./active-space.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { NORN_AUTHORITY_LEFT_SPACE, NORN_REMOVED_FROM_PAGE } from "./norn-program-constants.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 
@@ -54,6 +55,7 @@ export interface NornProgramWrite {
  * occurrence can be recorded before evaluation, without changing the request index.
  */
 export interface NornProgramRetry { retryAtMs: number; ledger?: unknown }
+/** Evaluate only the supplied state. A pre-commit retry may invoke the step again with a fresh ledger. */
 export type NornStep<T> = (state: NornProgramState) => { write: NornProgramWrite | NornProgramRetry | null; result: T };
 
 /** Open person-held Norn request metadata returned alongside a single-tx advance. */
@@ -326,8 +328,19 @@ export class PostgresNornProgramRepository {
   /** The Space whose programs this reads and writes. */
   get spaceId(): string { return this.placement.spaceId; }
 
+  /** Each lock-free SELECT keeps READ COMMITTED's statement snapshot and checks the routed placement. */
+  private read<T>(requestId: string, operation: string, body: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    return readInActiveSpace(this.database, {
+      requestId: requestId.slice(0, 200), operation: `norn.${operation}`,
+      spaceId: this.placement.spaceId, resolvedPlacement: this.placement,
+    }, NornSpaceError, body);
+  }
+
+  /** Only ledger evaluation and database work run here. The host handles external effects after commit. */
   private transaction<T>(requestId: string, operation: string, body: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
-    return this.database.transaction({ requestId: requestId.slice(0, 200), operation: `norn.${operation}`, placement: this.placement }, body);
+    return retryTransactionBeforeCommit(this.database, {
+      requestId: requestId.slice(0, 200), operation: `norn.${operation}`, placement: this.placement,
+    }, body);
   }
 
   private async pass<T>(tx: DatabaseTransaction, program: QueryResultRow, step: NornStep<T>): Promise<T> {
@@ -494,7 +507,7 @@ export class PostgresNornProgramRepository {
 
   /** Resolves a member's canonical `@handle` or display name in this Space for addressing a Norn request. */
   async personMention(input: { requestId: string; userId: string }): Promise<string | undefined> {
-    return this.transaction(input.requestId, "person-mention", async tx => {
+    return this.read(input.requestId, "person-mention", async tx => {
       const [row] = await tx.query<QueryResultRow>({ name: "norn_person_mention_v1", text: `SELECT
           COALESCE(NULLIF(h.handle,''),NULLIF(h.name,''),NULLIF(m.display_name,'')) AS label
         FROM data.space_members m LEFT JOIN control.auth_users h ON h.id=m.user_id
@@ -511,7 +524,7 @@ export class PostgresNornProgramRepository {
    * delivery card message, prior reply, program source, and asking Agent mention.
    */
   async settledRequestForReopen(input: { requestId: string; channelId: string; requestRef: string; userId: string }) {
-    return this.transaction(input.requestId, "settled-request-reopen", async tx => {
+    return this.read(input.requestId, "settled-request-reopen", async tx => {
       const [row] = await tx.query<QueryResultRow>({ name: "norn_request_settled_reopen_v1", text: `SELECT r.program_id,r.request_id,
           r.holder,r.holder_user_id,r.delivery_message_id,p.source,p.authority_user_id,
           p.ledger_json->'requests'->r.request_id->'reply' AS reply_json,
@@ -743,7 +756,7 @@ export class PostgresNornProgramRepository {
       deliveryMessageId: typeof row.delivery_message_id === "string" ? row.delivery_message_id : null,
       source: typeof row.source === "string" ? row.source : null,
       reply: row.reply_json as unknown });
-    return this.transaction(input.requestId, "channel-work", async tx => {
+    return this.read(input.requestId, "channel-work", async tx => {
       const values = [input.channelId];
       const passes = await tx.query<QueryResultRow>({ name: "norn_channel_passes_v4", text: `SELECT p.program_id,p.channel_id,
           p.page_id,p.page_name,p.authority_user_id
@@ -931,7 +944,7 @@ export class PostgresNornProgramRepository {
    * ended or is no such request.
    */
   async appRequest(input: { requestId: string; requestRef: string }) {
-    return this.transaction(input.requestId, "app-request", async tx => {
+    return this.read(input.requestId, "app-request", async tx => {
       const [row] = await tx.query<QueryResultRow>({ name: "norn_request_app_v2", text: `SELECT r.channel_id,r.program_id,r.request_id,r.epoch,
           p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
@@ -944,7 +957,7 @@ export class PostgresNornProgramRepository {
 
   /** The reference a ledger request of this program is known by. */
   async requestRef(input: Scope & { ledgerRequestId: string }): Promise<string | undefined> {
-    return this.transaction(input.requestId, "request-ref", async tx => {
+    return this.read(input.requestId, "request-ref", async tx => {
       const [row] = await tx.query<QueryResultRow>({ name: "norn_request_ref_v1", text: `SELECT r.request_ref FROM data.norn_requests r
         WHERE r.space_id=$1 AND r.program_id=$2 AND r.request_id=$3 LIMIT 1`,
         values: [this.placement.spaceId, input.programId, input.ledgerRequestId], maxRows: 1 });
@@ -958,7 +971,7 @@ export class PostgresNornProgramRepository {
    * when that is exactly one person.
    */
   async people(input: { requestId: string; channelId: string; matches: (name: string) => boolean }): Promise<string[]> {
-    return this.transaction(input.requestId, "people", async tx => {
+    return this.read(input.requestId, "people", async tx => {
       const rows = await tx.query<QueryResultRow>({ name: "norn_channel_people_v1", text: `SELECT m.user_id,
           COALESCE(NULLIF(h.name,''),m.display_name,'') AS name,h.handle
         FROM data.channels c JOIN data.space_members m ON m.space_id=c.space_id LEFT JOIN control.auth_users h ON h.id=m.user_id
@@ -976,7 +989,7 @@ export class PostgresNornProgramRepository {
    * undefined when there is none, or when that access has been withdrawn.
    */
   async personRequest(input: { requestId: string; requestRef: string; userId: string }) {
-    return this.transaction(input.requestId, "person-request", async tx => {
+    return this.read(input.requestId, "person-request", async tx => {
       const [row] = await tx.query<QueryResultRow>({ name: "norn_request_person_v4", text: `SELECT r.channel_id,r.program_id,
           r.request_id,r.epoch,r.delivery_message_id,r.holder,p.source,p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id
         FROM data.norn_requests r
@@ -998,7 +1011,7 @@ export class PostgresNornProgramRepository {
    * person who holds it for them, which is then closed.
    */
   async delegatedRequest(input: { requestId: string; requestRef: string; userId: string }) {
-    return this.transaction(input.requestId, "delegated-request", async tx => {
+    return this.read(input.requestId, "delegated-request", async tx => {
       const [row] = await tx.query<QueryResultRow>({ name: "norn_request_delegated_v2", text: `SELECT r.channel_id,r.program_id,
           r.request_id,r.holder_user_id,r.delivery_message_id,r.delivered_at,
           p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id
@@ -1022,7 +1035,7 @@ export class PostgresNornProgramRepository {
    * program's authority's or the delegator's own, and which takes messages.
    */
   async instanceAt(input: Scope & { address: string; delegatorUserId: string }): Promise<boolean> {
-    return this.transaction(input.requestId, "instance-at", async tx => (await tx.query<QueryResultRow>({
+    return this.read(input.requestId, "instance-at", async tx => (await tx.query<QueryResultRow>({
       name: "norn_instance_at_v2", text: `SELECT addressed.instance_id FROM data.norn_programs p
           CROSS JOIN LATERAL (SELECT $4::text AS holder,$2::text AS channel_id) asked
           CROSS JOIN LATERAL ${ADDRESSED_INSTANCE_SQL("asked", "p.authority_user_id,$5::text")} addressed
@@ -1066,7 +1079,7 @@ export class PostgresNornProgramRepository {
    * request was handed to the Run's Instance.
    */
   async heldRequest(input: { requestId: string; channelId: string; requestRef: string; runId: string; instanceId: string }) {
-    return this.transaction(input.requestId, "held-request", async tx => {
+    return this.read(input.requestId, "held-request", async tx => {
       const [row] = await tx.query<QueryResultRow>({ name: "norn_request_held_v5", text: `SELECT r.program_id,r.request_id,r.epoch,
           r.holder,r.delivery_message_id,r.settled_at,p.source,p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id,
           (r.instance_id=$5 OR EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$4
@@ -1090,7 +1103,7 @@ export class PostgresNornProgramRepository {
 
   /** The open requests this Run holds, and those of the programs its Instance started. */
   async openRequests(input: { requestId: string; channelId: string; runId: string; instanceId: string }) {
-    return this.transaction(input.requestId, "open-requests", async tx => (await tx.query<QueryResultRow>({
+    return this.read(input.requestId, "open-requests", async tx => (await tx.query<QueryResultRow>({
       name: "norn_requests_open_v2", text: `SELECT r.request_ref,r.holder,r.program_id,
           p.ledger_json->'requests'->r.request_id->>'text' AS text,
           p.ledger_json->'requests'->r.request_id->>'by' AS by_millis,
@@ -1119,7 +1132,7 @@ export class PostgresNornProgramRepository {
     channelId: string;
     holderUserId: string;
   }): Promise<Record<string, { requestRef: string; text: string }[]>> {
-    const rows = await this.transaction(input.requestId, "open-question-cards-by-asker", async tx =>
+    const rows = await this.read(input.requestId, "open-question-cards-by-asker", async tx =>
       tx.query<QueryResultRow>({
         name: "norn_open_question_cards_by_asker_v1",
         text: `SELECT r.request_ref, p.author_id AS asker_instance_id,

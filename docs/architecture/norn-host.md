@@ -169,6 +169,13 @@ program's row while a caller-supplied step runs; `nornStep`
 (`packages/hub/src/norn-host.ts`) is that step. A step reads the row and the
 database clock and returns the new ledger; it does no I/O.
 
+The repository can replay a failed transaction once before it sends
+`COMMIT`. It reacquires the program lock and evaluates the current ledger
+on a fresh connection. A lost commit response leaves the outcome unknown
+and never triggers a second pass in the repository. Lock-free work-list
+queries share a session, check the Space placement on each statement and
+retry only the interrupted statement.
+
 ## One pass
 
 In order:

@@ -1,5 +1,5 @@
 import { nornMultiBlockPartition } from "@xmatrix/core-mbt";
-import { ControlError, PostgresNornProgramRepository, retryBeforeCommit, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
+import { ControlError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { canonicalMentionToken, harnessProgramId, NORN_HARNESS_PREFIX, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NORN_END_WAKE_MESSAGE_KIND, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
@@ -676,10 +676,10 @@ export async function answerNornRequestAsPerson(env: Env, input: { channelId: st
   const requestId = `norn-answer:${input.requestRef}:${crypto.randomUUID()}`;
   const replyInput = input.outcome === "answered" ? { typed: input.text } : { tag: "Refused" as const, reason: input.text };
   const runAdvance = (programs: PostgresNornProgramRepository) =>
-    retryBeforeCommit(() => programs.advancePersonRequest(
+    programs.advancePersonRequest(
       { requestId, channelId: input.channelId, requestRef: input.requestRef, userId: input.userId },
       (held) => nornStep({ requestId: held.ledgerRequestId, epoch: held.epoch, reply: replyInput, formAnswers: input.answers }),
-    ), { lockTimeout: true });
+    );
   let { programs, fromCache } = await cachedRepository(env, input.channelId, requestId);
   let advanced: Awaited<ReturnType<typeof runAdvance>>;
   try {
