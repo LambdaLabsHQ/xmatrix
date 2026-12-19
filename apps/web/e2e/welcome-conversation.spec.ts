@@ -2,7 +2,7 @@ import type { DesktopAgentPresetDiscovery } from "../src/lib/desktop/bridge";
 import { expect, test } from "./fixtures";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureChannelCatalog, fixtureJson,
-  fixtureRequestBodies, fixtureRequests, fixtureRule, harnessRegistrations, installWorkspaceStubs, openWorkspaceWithStubs,
+  fixtureRequestBodies, fixtureRequests, fixtureRule, fixtureUnconfirmedAccessEach, harnessRegistrations, installWorkspaceStubs, openWorkspaceWithStubs,
   releaseFixture,
 } from "./workspace-fixtures";
 
@@ -165,6 +165,84 @@ test.describe("an agent too old for xMatrix", () => {
     await welcome.getByRole("button", { name: "Update Cursor CLI" }).click();
     await expect.poll(() => fixtureRequestBodies(page, "update")).toEqual([
       { machineId: "machine:laptop", hostId: "host-laptop", presetId: "cursor", action: "update" },
+    ]);
+  });
+});
+
+test.describe("found agents inline configuration", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+
+  test("lists found agents right after Found and applies inline selection and access without a modal", async ({ page }) => {
+    const daemon = {
+      ...laptop(),
+      metadata: {
+        platform: "macos",
+        harnesses: {
+          schemaVersion: 1,
+          capturedAt: E2E_NOW,
+          items: [
+            { id: "claude", installed: true, probeStatus: "ok", version: "2.1.302" },
+            { id: "codex", installed: true, probeStatus: "ok", version: "0.145.0" },
+            { id: "deepseek", installed: true, probeStatus: "ok", version: "1.0.0" },
+          ],
+        },
+      },
+    };
+    await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [WELCOME], machineDaemons: [daemon] });
+    await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`, { messages: [BRING], hasMore: false });
+    await fixtureUnconfirmedAccessEach(page, ["claude", "codex", "deepseek"]);
+    await page.goto("/app/personal-sspaceperso/channels/welcome-to-xmatrix-cchannelwel");
+
+    const list = page.getByTestId("found-agents-list");
+    await expect(list).toBeVisible({ timeout: 20_000 });
+    await expect(list.getByTestId("found-agent-row")).toHaveCount(3);
+
+    // Inline details reveal exact launch parameters before bringing agents in.
+    const codexRow = list.locator('[data-testid="found-agent-row"][data-harness="codex"]');
+    await codexRow.getByRole("button", { name: "Details" }).click();
+    await expect(codexRow.getByTestId("agent-access-lines")).toContainText("Starts each session with sandbox=danger-full-access");
+
+    // Configure Codex as Ask first directly in the list, and exclude DeepSeek.
+    await codexRow.getByRole("radio", { name: "Ask first" }).click();
+    await list.locator('[data-testid="found-agent-row"][data-harness="deepseek"]').getByRole("checkbox").uncheck();
+    const submit = page.getByRole("button", { name: "Bring 2 in", exact: true });
+    await expect(submit).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("found-agents-inline-mobile.png") });
+
+    await fixtureJson(page, "enable-command", "**/api/xmatrix/spaces/*/agent-registrations/commands", { version: 1 }, { method: "POST" });
+    const owned = (harnesses: string[]) => harnessRegistrations(harnesses).map((r) => ({
+      ...r,
+      key: { ...r.key, ownerUserId: "e2e-user", machineId: "machine:laptop" },
+      machineName: "Laptop",
+      canManageOwnerGrant: true,
+      canConfigureSpace: true,
+      canRemoveFromSpace: true,
+    }));
+    await fixtureRule(page, {
+      id: "enabled-catalog",
+      pattern: /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?[^#]*)?$/u,
+      responder: {
+        kind: "sequence",
+        responses: [
+          { json: { registrations: owned(["claude"]), capabilities: [] } },
+          { json: { registrations: owned(["claude", "codex"]), capabilities: [] } },
+        ],
+      },
+    });
+    await submit.click();
+    // No modal dialog pops up after clicking Bring in.
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => fixtureRequestBodies(page, "enable-command")).toEqual([
+      expect.objectContaining({
+        action: "create",
+        key: expect.objectContaining({ machineId: "machine:laptop", harness: "claude" }),
+        environment: expect.objectContaining({ launch: expect.objectContaining({ access: "full" }) }),
+      }),
+      expect.objectContaining({
+        action: "create",
+        key: expect.objectContaining({ machineId: "machine:laptop", harness: "codex" }),
+        environment: expect.objectContaining({ launch: expect.objectContaining({ access: "ask" }) }),
+      }),
     ]);
   });
 });
