@@ -670,27 +670,33 @@ test("startup sees errors and empty vs non-empty readiness, independent of backg
   const { catalogStatusReader } = evalTypeScriptModule(source + "\nexports.catalogStatusReader = catalogStatusReader;", {
     bindings: { CONVERSATION_QUERY: { view: "flat", filter: "all" } },
   });
-  let page = { loaded: false, loading: true, error: null, rows: [] };
+  let page = { loaded: false, loading: true, error: null, rows: [], nextCursor: null };
   const read = catalogStatusReader({ page: () => page });
-  assert.deepEqual(read(), { loaded: false, error: null, hasRows: false });
+  assert.deepEqual(read(), { loaded: false, error: null, hasRows: false, complete: false });
   page = { ...page, loading: false, error: "unavailable" };
   assert.equal(read().error, "unavailable");
   page = { ...page, loaded: true, error: null };
   const empty = read();
-  assert.deepEqual(empty, { loaded: true, error: null, hasRows: false });
+  assert.deepEqual(empty, { loaded: true, error: null, hasRows: false, complete: true });
   page = { ...page, loading: true };
   assert.equal(read(), empty);
   page = { ...page, loading: false, rows: [catalogRow("a", 1)] };
   const ready = read();
   assert.equal(ready.hasRows, true);
+  page = { ...page, nextCursor: "more" };
+  assert.equal(read().complete, false, "a first page cannot rule out an existing Flow");
+  page = { ...page, nextCursor: null };
+  const complete = read();
+  assert.equal(complete.complete, true);
   page = { ...page, rows: [catalogRow("a", 1), catalogRow("b", 2)] };
-  assert.equal(read(), ready, "resolving additional background rows must not invalidate root shell readiness");
+  assert.equal(read(), complete, "resolving additional background rows must not invalidate root shell readiness");
   page = { ...page, rows: [...page.rows].reverse() };
-  assert.equal(read(), ready);
+  assert.equal(read(), complete);
   page = { ...page, loading: true };
-  assert.equal(read(), ready);
+  assert.equal(read(), complete);
   page = { ...page, loading: false, error: "unavailable" };
   assert.equal(read().error, "unavailable");
+  assert.equal(read().complete, false);
 });
 
 test("a page is loaded once the catalog has answered, even when it is empty", () => {

@@ -40,9 +40,9 @@ async function welcomeOnFirstOpen(page: import("@playwright/test").Page, machine
    (with the message `sent`, when given, as the Hub stores it), and the
    conversation open. Returns the agents-in step. */
 async function welcomeWithAgentIn(page: import("@playwright/test").Page,
-  { harness = "codex", channel = {}, funnel = false, sent, login, repositories, machineName = "Workstation", firstStepOnly = false }:
+  { harness = "codex", channel = {}, funnel = false, sent, login, repositories, machineName = "Workstation", firstStepOnly = false, otherChannels = [] }:
   { harness?: string | string[]; channel?: object; funnel?: boolean; sent?: string; login?: string; repositories?: object; machineName?: string;
-    firstStepOnly?: boolean } = {}) {
+    firstStepOnly?: boolean; otherChannels?: object[] } = {}) {
   const harnesses = Array.isArray(harness) ? harness : [harness];
   // With `login`, the agent is the person's own and its machine reports that sign-in state.
   const registrations = harnessRegistrations(harnesses).map(registration => ({
@@ -55,7 +55,7 @@ async function welcomeWithAgentIn(page: import("@playwright/test").Page,
       harnesses: { schemaVersion: 1, capturedAt: E2E_NOW, items:
         harnesses.map((id) => ({ id, installed: true, probeStatus: "ok", version: "2.1.170", login })) } } }] : undefined;
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], registrations, machineDaemons,
-    channels: [{ ...WELCOME, messageCount: firstStepOnly ? 1 : 2, lastMessageSequence: firstStepOnly ? 1 : 2, ...channel }] });
+    channels: [{ ...WELCOME, messageCount: firstStepOnly ? 1 : 2, lastMessageSequence: firstStepOnly ? 1 : 2, ...channel }, ...otherChannels] });
   await fixtureJson(page, "history", `**/api/xmatrix/channels/${WELCOME.id}/history**`,
     { messages: firstStepOnly ? [BRING] : [BRING, IN], hasMore: false });
   await fixtureJson(page, "send", `**/api/xmatrix/channels/${WELCOME.id}/messages`, { message: sent === undefined ? { id: "sent" }
@@ -81,12 +81,37 @@ for (const [name, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E_M
       await expect(setup).toContainText(machineName);
       await page.screenshot({ path: test.info().outputPath("welcome-many.png") });
       const row = setup.getByRole("listitem").last();
-      const title = row.getByText("Turn on the agents it finds", { exact: true });
+      const title = row.getByText("Agents", { exact: true });
       await expect(title).toBeVisible();
       expect(await title.evaluate(el => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThanOrEqual(2);
       expect(await setup.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
       await expect(row).toContainText("11 enabled");
       await expect(row).not.toContainText("antigravity");
+    });
+
+    test("the first Flow action retires when the viewer creates a Flow", async ({ page }) => {
+      const peer = { ...E2E_CHANNEL, id: "peer-flow", createdBy: "another-user" };
+      // Exercise both the stored step and the recovered guide.
+      const guide = await welcomeWithAgentIn(page, {
+        firstStepOnly: name === "phone", otherChannels: [peer],
+        repositories: { repos: [], repoStatus: "not-connected" },
+      });
+      const start = guide.getByTestId("onboarding-start-first-flow");
+      await expect(start).toBeVisible();
+      await fixtureChannelCatalog(page, "with-own-flow", [WELCOME, peer, { ...E2E_CHANNEL, mode: "closed" }]);
+      await page.evaluate(spaceId => window.dispatchEvent(new CustomEvent(
+        "xmatrix:channel-catalog-change", { detail: { spaceId, kind: "structure" } },
+      )), E2E_SPACE.id);
+      await expect(start).toHaveCount(0);
+      await expect(guide.getByTestId("welcome-examples")).toBeVisible();
+      await page.reload();
+      await expect(guide.getByTestId("welcome-examples")).toBeVisible();
+      await expect(guide.getByRole("button", { name: "Connect GitHub" })).toBeVisible();
+      await expect(start).toHaveCount(0);
+      const setup = page.getByTestId("connect-machine");
+      await expect(setup).toBeVisible();
+      expect((await setup.boundingBox())!.y).toBeLessThan((await guide.boundingBox())!.y);
+      await page.screenshot({ path: test.info().outputPath("welcome-after-first-flow.png"), scale: "css" });
     });
 
     test("a cleared welcome keeps setup outside editable blocks", async ({ page }) => {
@@ -206,7 +231,7 @@ test.describe("desktop", () => {
 
   test("a Space without GitHub is offered the connect, for agents to work across its repositories", async ({ page }) => {
     const agentsIn = await welcomeWithAgentIn(page, { repositories: { repos: [], repoStatus: "not-connected" } });
-    await expect(agentsIn.getByTestId("bring-work-in")).toContainText("Connect GitHub so agents can work in several repositories in parallel.", { timeout: 20_000 });
+    await expect(agentsIn.getByTestId("bring-work-in")).toContainText("Let agents work in several repositories in parallel.", { timeout: 20_000 });
     await expect(agentsIn.getByRole("button", { name: "Connect GitHub", exact: true })).toBeVisible();
   });
 
@@ -683,6 +708,7 @@ test.describe("a Linux browser in Chinese", () => {
 
   test("is told in Chinese that its agent is in", async ({ page }) => {
     const agentsIn = await welcomeWithAgentIn(page);
+    await expect(page.getByTestId("connect-machine").getByText("电脑", { exact: true })).toBeVisible();
     await agentsIn.getByText("试试这些用法").click();
     await expect(agentsIn.getByRole("link", { name: "项目 Wiki 教程" })).toHaveAttribute("href", /\/zh\/docs\/project-wiki$/u);
     await expect(agentsIn).toHaveText(/^@codex 已接入。在这里 @ 它就能派活。/u, { timeout: 20_000 });

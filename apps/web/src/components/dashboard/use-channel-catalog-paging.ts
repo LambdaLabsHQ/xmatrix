@@ -268,12 +268,13 @@ export function useCatalogPage(catalog: SpaceChannelCatalog, query: ChannelCatal
 // The first answered page (even an empty one) settles startup. Background
 // fetches and pagination belong to the list and must not unmount onboarding.
 function catalogStatusReader(catalog: SpaceChannelCatalog) {
-  let held: { loaded: boolean; error: string | null; hasRows: boolean } | undefined;
+  let held: { loaded: boolean; error: string | null; hasRows: boolean; complete: boolean } | undefined;
   return () => {
-    const { loaded, error, rows } = catalog.page(CONVERSATION_QUERY);
+    const { loaded, error, rows, nextCursor } = catalog.page(CONVERSATION_QUERY);
     const hasRows = rows.length > 0;
-    if (held && held.loaded === loaded && held.error === error && held.hasRows === hasRows) return held;
-    held = { loaded, error, hasRows };
+    const complete = loaded && !error && nextCursor === null;
+    if (held && held.loaded === loaded && held.error === error && held.hasRows === hasRows && held.complete === complete) return held;
+    held = { loaded, error, hasRows, complete };
     return held;
   };
 }
