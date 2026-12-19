@@ -224,9 +224,17 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   const mobileLiveCaret = liveRow.locator(
     `[data-working-cursor-caret="true"][data-cursor-actor-key="agent:${inst0.id}"]`,
   );
+  const mobileRailActor = page
+    .getByTestId("mobile-cursor-rail")
+    .locator(`[data-mobile-cursor-rail-actor="agent:${inst0.id}"]`);
   if (viewport.isMobile) {
     await expect(mobileLiveCaret).toBeVisible();
-    await expect(liveRow.locator('[data-working-cursor-flag="true"]')).toBeVisible();
+    // Both agents share this crowded line. The writer's name moves to the rail.
+    const writerFlag = mobileLiveCaret.locator('[data-working-cursor-flag="true"]');
+    await expect(writerFlag).toHaveAttribute("data-mobile-rail-fallback", "");
+    await expect(writerFlag).toBeHidden();
+    await expect(mobileRailActor).toBeVisible();
+    await expect(mobileRailActor).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
   } else {
     await expect(liveRow.getByRole("status", { name: "Writing" })).toBeVisible();
   }
