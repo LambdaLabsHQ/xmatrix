@@ -1,0 +1,3 @@
+- When you start a Flow, the selected agent stays visible as your first character is saved. The same row shows when the agent starts and connects, and you can keep typing without clicking back into the editor.
+- If the computer selected for a new request is offline, xMatrix checks for a reconnection for up to 30 seconds. If no agent starts, the Flow explains what happened. Once the computer is back online, type `@` in the original block to choose an agent and try again.
+- Welcome hides the prompt to start your first Flow once you’ve created one in your personal Space. The computer, agent and GitHub setup steps now share the same layout on phones and desktops.
