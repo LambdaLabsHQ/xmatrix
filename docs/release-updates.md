@@ -56,6 +56,15 @@ The CLI now exits cleanly when a reader such as `head` closes its pipe early dur
 
 Ship CLI. Verify with `cargo test -p xmatrix-cli-memory` and `xmatrix page linked | head -n 1` in a Run with several linked pages and shell pipefail enabled. No migration. Recover with a CI-validated beta revert.
 
+## Unreleased — Remember email addresses on this device
+
+Code and password sign-in can prefill the last of up to three addresses saved
+by choice on this device. Switch or forget an address from the email field.
+Selecting one sends no code and leaves all authentication steps in place.
+
+Ship Web. Verify with the saved login email tests and the login browser suite.
+No migration. A CI-validated Web revert ignores the local list.
+
 ## Unreleased — Recover desktop sign-in with the Windows daemon lock held
 
 When the Windows background service holds its lock during startup or after a computer rejoins, Desktop can wait for the account check and resume setup. An unconfirmed account still leaves the existing sign-in unchanged.

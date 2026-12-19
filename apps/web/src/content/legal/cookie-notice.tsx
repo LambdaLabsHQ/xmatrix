@@ -102,6 +102,12 @@ export function CookieNoticeContent() {
 
       <LegalSection id="choices" title="6. Your choices">
         <p>
+          If you choose “Remember email on this device”, xMatrix keeps up to three email addresses
+          in local storage after successful sign-in. Anyone using the same browser or app profile can
+          see them after you sign out. To forget an address, open the arrow in the email field and
+          select the × next to it. This list contains no passwords, verification codes or session tokens.
+        </p>
+        <p>
           Browser or device settings can block or delete storage. Blocking required storage may prevent
           sign-in, offline search, media, synchronization, or other requested features. To ask what
           storage applies to your client, contact{" "}
