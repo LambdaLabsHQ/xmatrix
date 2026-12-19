@@ -218,7 +218,7 @@ const rustClippy = {
 // changes the name and the check fails until this matches it again.
 // The Windows lane can start before Cargo's Linux lane creates `target`.
 // Prepare their common parent before either compiler creates temporary files.
-if (selected.includes("rust-clippy") || selected.includes("rust-cli")) {
+if (selected.some((name) => name === "rust-cli" || name.startsWith("rust-clippy"))) {
   mkdirSync(path.join(rootDir, "packages/cli-rs/target"), { recursive: true });
 }
 const windowsTarget = "x86_64-pc-windows-msvc";
@@ -671,8 +671,10 @@ const partitions = {
     { ...rustClippyWindows, parallelGroup: "rust-cli", parallelLane: "clippy" },
     rustCliTestBesideClippy,
   ],
-  // Pull request CI compiles and lints every Rust target, for Linux and for
-  // Windows side by side; tests run after merge.
+  // PRs give each target a runner. The cache warmer still runs both in
+  // one workspace so the shared archive contains both sets of artifacts.
+  "rust-clippy-linux": [rustClippy],
+  "rust-clippy-windows": [rustClippyWindows],
   "rust-clippy": [
     { ...rustClippy, parallelGroup: "rust-clippy", parallelLane: "linux" },
     { ...rustClippyWindows, parallelGroup: "rust-clippy", parallelLane: "windows" },

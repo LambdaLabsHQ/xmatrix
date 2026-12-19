@@ -90,6 +90,22 @@ test("isLedgerSkippedJob identifies fast ledger stubs without misclassifying exe
   );
 });
 
+test("split Clippy keeps one critical-path budget sample and both queue delays regardless of job order", () => {
+  const run = { id: 42002, event: "pull_request", conclusion: "success" };
+  const targets = [
+    makeJob("validate / rust-clippy-windows", 24, 78),
+    makeJob("rust-clippy-linux", 41, 55),
+  ];
+  for (const jobs of [targets, targets.toReversed()]) {
+    const sample = summarizeRunMetrics(run, jobs);
+    assert.equal(sample.jobs["rust-clippy"], 78);
+    assert.equal(sample.activeCriticalSec, 78);
+    assert.equal(sample.criticalJob, "rust-clippy-windows");
+    assert.equal(sample.queueMaxSec, 21);
+    assert.equal(sample.queueMedianSec, 4);
+  }
+});
+
 test("summarizeRunMetrics separates queue delay from active execution, computes Hub shard skew, and ignores ledger stubs", () => {
   const base = Date.parse("2026-12-04T20:00:00Z");
   const run = {
