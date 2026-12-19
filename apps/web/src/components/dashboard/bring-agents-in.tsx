@@ -24,11 +24,12 @@ import { AgentInstallPicker, AgentsLine } from "./supported-agents";
 import { DesktopSetupSteps, useDesktopSetupProgress } from "./desktop-setup-steps";
 import { FoundAgentsList } from "./found-agents-list";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
+import { welcomeRow } from "./welcome-row";
 import { useSetupIntent } from "./use-setup-intent";
 
 /* Bringing agents in, wherever xMatrix asks for it: in the welcome
    conversation, on an empty Space, in Agents. One left edge, two type sizes,
-   and three ruled rows (number, title, status) where only the step in
+   and rows (number, title, status) where only the step in
    progress opens. The command is run on the computer the agents use; the
    terminal it starts is approved here, which may be a phone in the person's
    hand. Every line is read from the facts, so a finished flow stays finished.
@@ -126,8 +127,9 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
         : connectStage(step);
   const state = (n: number): StepState => stage > n ? "done" : stage === n ? "active" : "pending";
   const spinner = <AnimatedIcon icon={Loader2} className="size-3.5 shrink-0 animate-spin" />;
+  const enabledMachines = [...new Set(enabled.map(item => item.machineName))];
   const machines = listNames([...new Set([
-    ...enabled.map((item) => item.machineName),
+    ...enabledMachines,
     ...fleet.candidates.map((item) => item.machineName),
     ...(desktopSetup.progress?.machineName ? [desktopSetup.progress.machineName] : []),
   ])]);
@@ -136,8 +138,21 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
   useEffect(() => { if (stage === 1 && command && !appFirst) count("command_shown"); }, [stage, command, count, appFirst]);
   useEffect(() => { if (step?.kind === "approval") count("terminal_seen"); }, [step?.kind, count]);
 
+  const signedOutList = showSignedOutHere && <SignedOutAgents registrations={signedOut}
+    token={token} userId={userId} copy={copy} compact={enabled.length > signedOut.length} />;
+  const cardClass = "app-paper-card max-w-[34rem] text-[15px] leading-6";
+  if (surface === "welcome" && stage === 4) return (
+    <div className={cardClass} data-testid="connect-machine">
+      <ol className="m-0 list-none p-0">
+        <SetupRow n={1} state="done" title={copy.setupComputers(enabledMachines.length)} aside={listNames(enabledMachines)} />
+        <SetupRow n={2} state="done" title={copy.setupAgents} aside={copy.enabledCount(enabled.length)} />
+      </ol>
+      {signedOutList}
+    </div>
+  );
+
   return (
-    <div className="app-paper-card max-w-[34rem] text-[15px] leading-6" data-testid={another ? "add-machine" : "connect-machine"}>
+    <div className={cardClass} data-testid={another ? "add-machine" : "connect-machine"}>
       {another ? (!phone && <p>{copy.addMachineIntro}</p>) : <>
         <p>{copy.bringAgents}</p>
         <AgentsLine className="mt-2" copy={copy} />
@@ -216,7 +231,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
           {stage === 3 && <p role="status">{copy.addMachineJoined}</p>}
         </SetupRow>}
         {!another && <SetupRow n={phone || appFirst ? 2 : 3} state={state(3)} title={copy.turnOnFound}
-          aside={stage === 4 ? (surface === "welcome" ? copy.enabledCount(enabled.length) : listNames(enabled.map((registration) => registration.displayName)))
+          aside={stage === 4 ? listNames(enabled.map((registration) => registration.displayName))
             : stage === 3 && step?.kind === "looking" ? <span className="flex items-center gap-1.5">{spinner} {copy.looking}</span> : null}>
           {stage === 3 && found && (
             <FoundAgentsList fleet={fleet} copy={copy} />
@@ -234,8 +249,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
         </SetupRow>}
       </ol>
 
-      {showSignedOutHere && <SignedOutAgents registrations={signedOut}
-        token={token} userId={userId} copy={copy} compact={enabled.length > signedOut.length} />}
+      {signedOutList}
 
       {(intent.error || intent.expired) && <p role="alert" className="mt-2 text-[13px] leading-5 text-destructive">
         {intent.error ?? copy.commandExpired}{" "}
@@ -263,10 +277,10 @@ function SetupRow({ n, state, title, aside, children }: {
 }) {
   const open = Boolean(children) && state === "active";
   return (
-    <li className="m-0 grid grid-cols-[1.25rem_minmax(0,1fr)] items-baseline gap-x-3 px-0 py-2"
+    <li className={cn(welcomeRow, "m-0 items-baseline px-0")}
       data-state={state}>
       <span aria-hidden="true" className="text-[13px] font-semibold tabular-nums text-muted-foreground">
-        {state === "done" ? <Check className="inline size-3.5 align-[-2px] text-foreground" strokeWidth={3} /> : n}
+        {state === "done" ? <Check className="inline size-4 align-[-2px] text-foreground" strokeWidth={3} /> : n}
       </span>
       <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 [overflow-wrap:anywhere]">
         <p className={cn("min-w-0 font-semibold", state === "pending" && "text-muted-foreground")}>{title}</p>

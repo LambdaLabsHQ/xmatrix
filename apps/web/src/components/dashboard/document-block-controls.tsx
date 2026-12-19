@@ -352,6 +352,7 @@ export type DocumentComposeActionsContextValue = Readonly<{
   commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<string | null | void>;
   uploadInlineImage?: (file: File, options?: DocumentAttachmentUploadOptions) => Promise<ChannelAttachment | null>;
   onStartFlow?: () => void;
+  recoverWelcomeGuide?: boolean;
 }>;
 
 export type DocumentComposeContextValue = Readonly<{
