@@ -877,3 +877,25 @@ test("history replay cannot move the call below older prose, but new replies do 
     assert.equal(posted[2].metadata.voiceBlock.segmentIndex, 2);
   } finally { bridge.dispose(); }
 });
+
+test("a lost acknowledgement retries the same body, view and source after navigation", async () => {
+  const attempts = [];
+  let surface = { kind: "space", id: "sp-1" };
+  const { bridge, posted } = createBridgeHarness({ getActiveSurface: () => surface }, input => {
+    if (!input.voiceHandoff) return;
+    attempts.push(input);
+    if (attempts.length === 1) throw new Error("lost acknowledgement");
+  });
+  try {
+    await bridge.recordTranscript("user", "查一下今天的变更");
+    const failed = await bridge.delegateTask("查一下今天的变更", undefined, { itemId: "item-nav" });
+    assert.equal(failed.dispatched, false);
+    surface = { kind: "page", id: "p-2" };
+    bridge.handleLiveEvent(channelMessageEvent({ id: "other", kind: "user", body: "Hello" }));
+    await bridge.recordTranscript("user", "稍等");
+    assert.notEqual(posted[0].messageId, posted[1].messageId);
+    const retried = await bridge.retryHandoff(failed.handoffId);
+    assert.equal(retried.dispatched, true);
+    assert.deepEqual(attempts[1], attempts[0]);
+  } finally { bridge.dispose(); }
+});

@@ -241,9 +241,8 @@ function VoiceLiveBlockHeader({
   const status = deriveVoiceControlStatus({
     uiState,
     detail: voice.detail,
-    lastAction: hasInlineHandoffStatus && voice.lastAction && /^thinking\b/iu.test(voice.lastAction.trim())
-      ? null
-      : voice.lastAction,
+    lastAction: voice.lastAction,
+    hasInlineHandoffStatus,
     activeWatchCount: voice.activeWatches.length,
     hasPendingSend: voice.pendingSend !== null,
   });

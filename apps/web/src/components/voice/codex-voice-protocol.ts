@@ -28,6 +28,7 @@ export function deriveVoiceControlStatus(input: {
   uiState: VoiceUiState;
   detail?: string | null;
   lastAction: string | null;
+  hasInlineHandoffStatus?: boolean;
   activeWatchCount: number;
   hasPendingSend: boolean;
 }): VoiceControlStatus {
@@ -52,7 +53,7 @@ export function deriveVoiceControlStatus(input: {
   if (input.lastAction && /^ending call\b/iu.test(input.lastAction.trim())) {
     return { label: "Ending call…", tone: "secondary" };
   }
-  if (input.lastAction && /^thinking\b/iu.test(input.lastAction.trim())) {
+  if (!input.hasInlineHandoffStatus && input.lastAction && /^thinking\b/iu.test(input.lastAction.trim())) {
     return { label: "Thinking…", tone: "attention" };
   }
   if (input.activeWatchCount > 0) {

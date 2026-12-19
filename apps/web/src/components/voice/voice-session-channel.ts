@@ -108,8 +108,6 @@ export interface VoiceHandoffReceipt {
 export interface VoiceDelegateTaskOptions {
   readonly itemId?: string;
   readonly retryHandoffId?: string;
-  readonly surfaceOverride?: VoiceHandoffSurfaceRef;
-  readonly previousHandoffIdOverride?: string;
 }
 
 export interface VoiceAgentReplyPayload {
@@ -217,24 +215,6 @@ export interface VoiceSessionChannelBridgeConfig {
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_MAX_BUSY_POLL_MS = 180_000;
 const MAX_TRANSCRIPT_BLOCK_CHARS = 12_000;
-
-function createCanonicalUuid(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 /** Validates structured `execution.finalReply.voiceAction` from Hub receipts. */
 export function parseVoiceFinalReplyAction(raw: unknown): VoiceFinalReplyAction | null {
@@ -515,12 +495,12 @@ export class VoiceSessionChannelBridge {
     this.config = config;
     this.mode = config.mode === "channel" && config.anchoredChannel ? "channel" : "global";
     this.now = config.now ?? (() => Date.now());
-    this.callId = config.callId || createCanonicalUuid();
+    this.callId = config.callId || crypto.randomUUID();
     this.voiceMachineId = config.voiceMachineId ?? null;
     this.voiceMachineName = config.voiceMachineName ?? null;
     this.pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.maxBusyPollMs = config.maxBusyPollMs ?? DEFAULT_MAX_BUSY_POLL_MS;
-    this.createRequestKey = createCanonicalUuid();
+    this.createRequestKey = crypto.randomUUID();
     if (this.mode === "channel" && config.anchoredChannel) {
       this.channel = {
         id: config.anchoredChannel.id,
@@ -1015,11 +995,11 @@ export class VoiceSessionChannelBridge {
       if (existingId) {
         handoffId = existingId;
       } else {
-        handoffId = createCanonicalUuid();
+        handoffId = crypto.randomUUID();
         this.itemIdToHandoffId.set(itemId, handoffId);
       }
     } else {
-      handoffId = createCanonicalUuid();
+      handoffId = crypto.randomUUID();
     }
 
     if (itemId) {
@@ -1080,8 +1060,11 @@ export class VoiceSessionChannelBridge {
           };
         }
 
-        const voiceBlockId = this.transcriptMessageId;
-        const summon =
+        // Idempotent retries bind the entire original request, including an absent surface.
+        // A new transcript segment or a navigation between attempts must not change its digest.
+        const priorRecord = this.handoffs.find((item) => item.handoffId === handoffId);
+        const voiceBlockId = priorRecord?.voiceBlockId ?? this.transcriptMessageId;
+        const summon = priorRecord ? priorRecord.summon ?? null :
           this.mode === "channel"
             ? !this.agentLaunched
               ? selectChannelVoiceAgentSummon({
@@ -1102,21 +1085,18 @@ export class VoiceSessionChannelBridge {
                 })
               : null;
 
-        const body = formatVoiceChannelTaskBody({ summon, task });
-        const previousHandoffId =
-          options?.previousHandoffIdOverride !== undefined
-            ? options.previousHandoffIdOverride || undefined
-            : this.lastDispatchedHandoffId && this.lastDispatchedHandoffId !== handoffId
-              ? this.lastDispatchedHandoffId
-              : undefined;
-        const handoffSurface =
-          options?.surfaceOverride !== undefined
-            ? options.surfaceOverride
-            : buildVoiceHandoffSurface({
-                mode: this.mode,
-                activeSurface: surface,
-                anchoredChannel: this.mode === "channel" ? channel : null,
-              });
+        const intent = priorRecord?.intent ?? task;
+        const body = formatVoiceChannelTaskBody({ summon, task: intent });
+        const previousHandoffId = priorRecord
+          ? priorRecord.previousHandoffId
+          : this.lastDispatchedHandoffId ?? undefined;
+        const handoffSurface = priorRecord
+          ? priorRecord.surface
+          : buildVoiceHandoffSurface({
+              mode: this.mode,
+              activeSurface: surface,
+              anchoredChannel: this.mode === "channel" ? channel : null,
+            });
         const voiceHandoff: VoiceHandoffPayload = {
           callId: this.callId,
           voiceBlockId,
@@ -1126,7 +1106,6 @@ export class VoiceSessionChannelBridge {
 
         const summonLabels = parseSummonLabels(summon);
         const now = this.now();
-        const priorRecord = this.handoffs.find((item) => item.handoffId === handoffId);
         const lastKnownAgent =
           summonLabels.agentLabel
           ?? priorRecord?.agentLabel
@@ -1143,7 +1122,7 @@ export class VoiceSessionChannelBridge {
           callId: this.callId,
           voiceBlockId,
           ...(previousHandoffId ? { previousHandoffId } : {}),
-          intent: task,
+          intent,
           ...(summon ? { summon } : {}),
           ...(handoffSurface ? { surface: handoffSurface } : {}),
           status: "dispatched",
@@ -1227,8 +1206,6 @@ export class VoiceSessionChannelBridge {
     }
     return this.delegateTask(existing.intent, undefined, {
       retryHandoffId: existing.handoffId,
-      surfaceOverride: existing.surface,
-      previousHandoffIdOverride: existing.previousHandoffId ?? "",
     });
   }
 

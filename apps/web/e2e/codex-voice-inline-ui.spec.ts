@@ -646,6 +646,8 @@ test.describe("In-place Codex Voice UI — desktop", () => {
 
     const handoffStrip = liveBlock.getByTestId("voice-handoff-strip");
     await expect(handoffStrip).toBeVisible();
+    await expect(strip).not.toContainText("Thinking…");
+    await expect(liveBlock).not.toContainText("Thinking…");
     await expect(handoffStrip.getByTestId("voice-handoff-status")).toHaveText("Dispatched");
     await expect(handoffStrip.getByTestId("voice-handoff-details")).toHaveCount(0);
 
