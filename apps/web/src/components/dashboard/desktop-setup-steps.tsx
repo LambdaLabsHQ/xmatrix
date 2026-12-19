@@ -8,6 +8,7 @@ import { actionClass } from "@/components/ui/action-tone";
 import { localSetupMachine, rejoinDesktopMachine } from "@/lib/desktop/rejoin-machine";
 import { getDesktopBridge, type DesktopContext, type DesktopDaemonStatus } from "@/lib/desktop/bridge";
 import {
+  desktopOwnerUnconfirmed,
   exchangeDesktopCliSession,
   subscribeDesktopSessionSync,
   trackDesktopSessionSync,
@@ -176,8 +177,11 @@ export function useDesktopSetupProgress(options: {
     };
   }, [shouldPollDaemons, missingMachineId, bridge]);
 
-  const account = useRef({ token, userId });
-  account.current = { token, userId };
+  const account = useRef({ token, userId, active });
+  useEffect(() => {
+    account.current = { token, userId, active };
+    return () => { account.current.active = false; };
+  }, [token, userId, active]);
   const runAction = useCallback(async (action: DesktopSetupAction, automatic = false) => {
     const currentBridge = getDesktopBridge();
     if (!currentBridge || actionBusy) return;
@@ -219,7 +223,7 @@ export function useDesktopSetupProgress(options: {
       const saved = await trackDesktopSessionSync(async () => {
         const session = await exchangeDesktopCliSession(token);
         const current = () => Boolean(userId && session.user.id === userId &&
-          account.current.userId === userId && account.current.token === token);
+          account.current.active && account.current.userId === userId && account.current.token === token);
         if (!current()) throw new Error("Your account changed.");
         if (!automatic && action === "reconnect" && currentBridge.restartDaemon) {
           const id = localSetupMachine(await currentBridge.getContext(), session.user.id);
@@ -227,7 +231,19 @@ export function useDesktopSetupProgress(options: {
         }
         if (!current()) throw new Error("Your account changed.");
         const payload = action === "switch_and_restart" ? { ...session, forceReplaceOwner: true } : session;
-        return currentBridge.saveCliSession!(payload);
+        try {
+          return await currentBridge.saveCliSession!(payload);
+        } catch (error) {
+          // An older CLI can see the process lock before the session broker
+          // starts. Retry only the automatic, non-forced import, never rejoin.
+          if (!automatic || !desktopOwnerUnconfirmed(error)) throw error;
+          await new Promise(resolve => window.setTimeout(resolve, 2000));
+          if (!current()) throw error;
+          const context = await currentBridge.getContext();
+          if (!current() || context.sessionHandoff || !context.machineId ||
+              context.machineId !== desktopContext?.machineId) throw error;
+          return currentBridge.saveCliSession!(session);
+        }
       }, (err) => userErrorMessage(err, "Couldn't refresh the local daemon session") ?? "Couldn't refresh the local daemon session");
 
       const ctx = await currentBridge.getContext?.().catch(() => null);
@@ -242,11 +258,13 @@ export function useDesktopSetupProgress(options: {
       }
       await refetchRef.current();
     } catch (error) {
-      setActionError(userErrorMessage(error, "Couldn't refresh the local daemon session"));
+      if (!desktopOwnerUnconfirmed(error)) {
+        setActionError(userErrorMessage(error, "Couldn't refresh the local daemon session"));
+      }
     } finally {
       setActionBusy(null);
     }
-  }, [actionBusy, copy, progress?.ownerBusy, progress?.ownerBusyActiveRuns, token, userId]);
+  }, [actionBusy, copy, desktopContext?.machineId, progress?.ownerBusy, progress?.ownerBusyActiveRuns, token, userId]);
 
   // After a desktop upgrade/relaunch, Electron's in-memory sessionHandoff is empty
   // even if the daemon is running for a different account. Run one non-forced

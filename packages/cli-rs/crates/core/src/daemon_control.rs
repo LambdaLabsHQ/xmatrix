@@ -145,14 +145,20 @@ pub async fn request_daemon_restart(
     let Some(state) = load_control_state(config_dir)? else {
         return Ok(DaemonControlOutcome::Unavailable);
     };
-    restart_with_state(&state).await
+    restart_with_state(&state, false).await
 }
 
 async fn restart_with_state(
     state: &DaemonControlState,
+    only_if_disabled: bool,
 ) -> Result<DaemonControlOutcome<DaemonControlResponse>> {
+    let body: &[u8] = if only_if_disabled {
+        br#"{"onlyIfDisabled":true}"#
+    } else {
+        b"{}"
+    };
     let Some((status, response_body)) =
-        send_control_request(state, DAEMON_RESTART_PATH, "POST", b"{}").await?
+        send_control_request(state, DAEMON_RESTART_PATH, "POST", body).await?
     else {
         return Ok(DaemonControlOutcome::Unavailable);
     };
@@ -185,7 +191,7 @@ pub async fn wake_disabled_after_rejoin(config_dir: &Path, hub_url: &str) -> Res
         return Ok(false);
     }
     Ok(matches!(
-        restart_with_state(&state).await?,
+        restart_with_state(&state, true).await?,
         DaemonControlOutcome::Available(_)
     ))
 }

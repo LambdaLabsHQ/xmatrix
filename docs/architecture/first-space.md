@@ -93,7 +93,16 @@ run and only compiles the Rust tests with Clippy.
 - `cargo test -p xmatrix --test rejoin_after_reset` runs the CLI with a
   temporary home. The loopback fixture exposes no session broker until
   it receives a restart after rejoin. The command must successfully reload
-  the session without a second launch.
+  the session without a second launch. Run the Desktop command too
+  (`session import --stdin --json` with `setupMachine`). Hold the real
+  singleton lock, start with no broker, and test an already rejoined
+  computer whose supervisor is disabled. A startup in progress only waits.
+  A different Machine, background refresh or changed owner must leave
+  saved credentials intact. A directory match permits a conditional wake,
+  never a credential write. The local broker must confirm the owner.
+- In Welcome, simulate Electron reporting a pre-write owner refusal on
+  relaunch. Verify one bounded retry with no forced replacement or rejoin,
+  one blocked sign-in step and automatic progress on a later online report.
 - The browser simulates Electron. The CLI test simulates the Hub and service
   supervisor. For an installed-client check use an isolated test account on
   the target OS with two computers. Confirm the local picker is usable after
