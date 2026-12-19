@@ -35,30 +35,34 @@ export const SUMMON_AVATAR_CLASS =
   "[&_.app-mention-chip-avatar]:size-[1.16em] [&_.app-mention-chip-avatar]:align-[-0.2em]";
 const SUMMON_PAPER_CLASS =
   `${SUMMON_TEXT_CLASS} py-[0.16em] px-[0.42em] rounded-[5px]`;
+const SUMMON_OPTION_LAYOUT = "inline-block max-w-full align-baseline leading-[1.18] [overflow-wrap:anywhere]";
 export const SUMMON_ADDRESS_CLASS =
-  `${SUMMON_PAPER_CLASS} ${SUMMON_AVATAR_CLASS} app-summon-address inline box-decoration-clone font-semibold bg-[#e1ebf2] text-[#1d425c] [&_.app-mention-chip-avatar-face]:bg-[#52728a] [&_.app-mention-chip-avatar-face]:shadow-none group-hover/mention:bg-[#d5e4ee] group-data-[popup-open]/mention:bg-[#c8deec] group-data-[inspector-open=true]/mention:text-[#163e5a]`;
+  `${SUMMON_PAPER_CLASS} ${SUMMON_AVATAR_CLASS} app-summon-address box-decoration-clone font-semibold bg-[#e1ebf2] text-[#1d425c] [&_.app-mention-chip-avatar-face]:bg-[#52728a] [&_.app-mention-chip-avatar-face]:shadow-none group-hover/mention:bg-[#d5e4ee] group-data-[popup-open]/mention:bg-[#c8deec] group-data-[inspector-open=true]/mention:text-[#163e5a]`;
 export const SUMMON_CONDITION_CLASS =
-  `${SUMMON_PAPER_CLASS} app-summon-condition inline-block max-w-full align-baseline leading-[1.18] font-semibold bg-[#edeae4] text-[#2d2b26] [overflow-wrap:anywhere] data-[jev=true]:bg-[#ece9f4] data-[routing=true]:bg-[#ece9f4] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none`;
+  `${SUMMON_PAPER_CLASS} ${SUMMON_OPTION_LAYOUT} app-summon-condition font-semibold bg-[#edeae4] text-[#2d2b26] data-[jev=true]:bg-[#ece9f4] data-[routing=true]:bg-[#ece9f4] data-[jev-arriving=true]:animate-[jev-fill-arrive_680ms_cubic-bezier(.2,.8,.2,1)_both] motion-reduce:data-[jev-arriving=true]:animate-none`;
 export const SUMMON_CONDITION_KEY_CLASS = "app-summon-condition-key font-medium text-[#6c665e]";
 
 export type WrittenSummonText = { text: string; start?: number; conditions: readonly AutoLaunchCondition[] };
 
-/** Keep the exact source spacing. In `@machine:Laptop` the first condition
- * touches the address, so only the painted address adds a visual gap. */
+/** A condition touching @ is the address. Its parsed end includes quoted spaces. */
 export function WrittenSummon({ mention, avatar }: { mention: WrittenSummonText; avatar?: ReactNode }) {
   const { text, start = 0, conditions } = mention;
-  const prefix = text.slice(0, conditions[0] ? conditions[0].start - start : text.length);
-  const head = prefix.match(/^\S+/u)?.[0] ?? "";
-  const attached = conditions[0]?.start === start + head.length;
+  const leading = conditions[0]?.start === start + 1 ? conditions[0] : undefined;
+  const head = leading ? text.slice(0, leading.end - start) : text.match(/^\S+/u)?.[0] ?? "";
   const parts: ReactNode[] = [
-    avatar ? (
-      <span key="address" className={attached ? `${SUMMON_ADDRESS_CLASS} me-[0.28em]` : SUMMON_ADDRESS_CLASS}>
+    !avatar ? head : leading ? (
+      <span key="address" className={`${SUMMON_ADDRESS_CLASS} ${SUMMON_OPTION_LAYOUT}`}>
+        <span className="whitespace-nowrap">{avatar}{head[0]}<span className="font-medium">{head.slice(1, leading.valueStart - start)}</span></span>
+        {head.slice(leading.valueStart - start)}
+      </span>
+    ) : (
+      <span key="address" className={SUMMON_ADDRESS_CLASS}>
         <span className="whitespace-nowrap">{avatar}{head}</span>
       </span>
-    ) : head,
+    ),
   ];
   let cursor = start + head.length;
-  for (const { start: from, valueStart, end } of conditions) {
+  for (const { start: from, valueStart, end } of leading ? conditions.slice(1) : conditions) {
     parts.push(<Fragment key={from}>
       {text.slice(cursor - start, from - start)}
       <span className={SUMMON_CONDITION_CLASS}>

@@ -363,8 +363,9 @@ test("a handoff that took over keeps the successor its author wrote and what xMa
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const successor = page.locator(".app-mention-handoff .app-mention-invocation").nth(1);
   await expect(successor).toContainText("Took over");
-  // The author's own condition stays where it was written; the picks follow it.
-  await expect(successor.locator(".app-summon-condition:not([data-jev]):not([data-routing])")).toHaveText("model:claude-fable-5-2");
+  // The written model is the successor address. The picks follow it.
+  await expect(successor.locator(".app-summon-address")).toHaveText("@model:claude-fable-5-2");
+  await expect(successor.locator(".app-summon-condition:not([data-jev]):not([data-routing])")).toHaveCount(0);
   await expect(successor.locator('[data-jev="true"]')).toHaveText(["harness:claude", "effort:high", "repo:LambdaLabsHQ/xmatrix"]);
 });
 
@@ -630,7 +631,7 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
   for (const measured of offsets) expect(measured).toMatchObject({ offset: 0 });
 });
 
-test("a condition-first summon separates the address, options and status with whitespace", async ({ page }) => {
+test("a condition-first summon keeps the first option with @ and spaces only later options and status", async ({ page }) => {
   await page.clock.install({ time: new Date(Date.parse(E2E_NOW) + 2_000) });
   const sourceMention = "@machine:Laptop model:gpt-6.3-astra";
   await installInvocationFixture(page, [], sourceMention);
@@ -639,6 +640,8 @@ test("a condition-first summon separates the address, options and status with wh
   const status = chip.getByRole("status");
   await expect(status).toContainText("Starting");
   await expect(chip.locator(".app-mention-chip-label")).toHaveText(sourceMention);
+  await expect(chip.locator(".app-summon-address")).toHaveText("@machine:Laptop");
+  await expect(chip.locator(".app-summon-condition")).toHaveText(["model:gpt-6.3-astra"]);
   await page.evaluate(() => document.fonts.ready);
   const spacing = await chip.evaluate((el) => {
     const pieces = Array.from(el.querySelectorAll(".app-summon-address, .app-summon-condition"));
@@ -653,7 +656,7 @@ test("a condition-first summon separates the address, options and status with wh
     };
   });
   expect(spacing.background).toBe("rgba(0, 0, 0, 0)");
-  expect(spacing.fills).toHaveLength(3);
+  expect(spacing.fills).toHaveLength(2);
   for (const fill of spacing.fills) {
     expect(fill.backgroundColor).toMatch(/^rgb\(/);
     expect(fill.backgroundImage).toBe("none");
@@ -662,6 +665,24 @@ test("a condition-first summon separates the address, options and status with wh
   expect(spacing.fills[0]).not.toEqual(spacing.fills[1]);
   for (const gap of spacing.gaps) expect(gap).toBeGreaterThanOrEqual(3);
   await expect(status).toHaveText("Starting");
+});
+
+test("a quoted condition stays with the avatar on mobile and keeps automatic picks separate", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const sourceMention = '＠machine:"My Laptop"';
+  const picked = { ...handoffPick(sourceMention, "grok"), targetHarness: "grok", firstReplyAt: E2E_NOW };
+  await installInvocationFixture(page, [picked], `请在这台机器上检查 ${sourceMention}`);
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const chip = page.locator(".rich-message .app-mention-invocation");
+  await expect(chip.locator("[data-jev]").first()).toHaveText("harness:grok");
+  const address = chip.locator(".app-summon-address");
+  await expect(address).toHaveText(sourceMention);
+  await expect(address.locator(".app-mention-chip-avatar")).toBeVisible();
+  await expect(chip.locator('[data-routing="true"]')).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  const box = await address.boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+  expect(box!.height).toBeLessThan(30);
 });
 
 test("invocations render monospace highlight typography alongside prose-family status", async ({ page }) => {
