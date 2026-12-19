@@ -2,7 +2,7 @@
 
 ## Unreleased — Probe desktop session handoff on relaunch and re-check owner-busy in `DesktopSetupSteps`
 
-When the desktop app relaunches already signed into a different account while the local daemon is running for another owner, Electron's in-memory `sessionHandoff` starts empty. `useDesktopSetupProgress` now runs one safe non-forced `saveCliSession` probe when the local daemon is running with no matching Hub machine or handoff yet so `owner-busy` (with exact active task count and `Switch and restart`) surfaces immediately or an idle daemon switches automatically. Clicking `Check again` while blocked on `owner-busy` also re-probes `saveCliSession` instead of reading a stale cached handoff, and `use-workspace-shell-actions.ts` skips `startDaemon()` on `owner-busy`/`restarting` outcomes.
+On relaunch, Electron has no cached session handoff. Automatic reconnect requires both Desktop and CLI to report a version with the owner check (5.1.29-beta.53 or later). `useDesktopSetupProgress` now runs one safe non-forced `saveCliSession` probe when the local daemon is running with no matching Hub machine or handoff yet so `owner-busy` (with exact active task count and `Switch and restart`) surfaces immediately or an idle daemon switches automatically. Clicking `Check again` while blocked on `owner-busy` also re-probes `saveCliSession` instead of reading a stale cached handoff, and `use-workspace-shell-actions.ts` skips `startDaemon()` on `owner-busy`/`restarting` outcomes.
 
 Verify with `pnpm --filter @xmatrix/web test -- src/components/dashboard/desktop-setup-progress.test.cjs`, `pnpm --filter @xmatrix/web exec tsc --noEmit`, and `pnpm --filter @xmatrix/web lint`.
 Ship Web. Recovery is a CI-validated beta revert. No migration is required.

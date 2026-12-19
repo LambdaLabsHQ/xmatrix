@@ -1,4 +1,5 @@
 import {
+  compareClientVersions,
   parseHarnessInventory,
   type DesktopDaemonPhase,
   type DesktopDaemonStatus,
@@ -61,6 +62,13 @@ export interface DesktopSetupProgress {
   ownerBusyActiveRuns: number;
   /** True when the local daemon is running without a matching Hub machine or handoff yet (e.g. app relaunch). */
   shouldProbeSessionHandoff: boolean;
+}
+
+// Older clients accept saveCliSession but can replace a busy owner's sign-in.
+// Only run an unsolicited handoff on builds containing the owner preflight.
+export function supportsOwnerPreflight(version?: string): boolean {
+  const semver = version?.trim().replace(/^xmatrix\s+/iu, "");
+  return Boolean(semver && (compareClientVersions(semver, "5.1.29-beta.53") ?? -1) >= 0);
 }
 
 const FAST_POLL_MS = 2_000;
@@ -340,6 +348,7 @@ export function deriveDesktopSetupProgress(input: DesktopSetupProgressInput): De
   const waitingForHubConnection = connectStep.state === "active" && input.daemonsLoaded;
   const shouldProbeSessionHandoff = Boolean(
     waitingForHubConnection &&
+    supportsOwnerPreflight(input.desktopContext?.version) &&
     !handoff &&
     !input.sessionSync.active &&
     !input.sessionSync.error &&

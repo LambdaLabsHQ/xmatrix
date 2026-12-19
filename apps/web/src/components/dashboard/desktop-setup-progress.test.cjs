@@ -6,6 +6,7 @@ const {
   deriveDesktopSetupProgress,
   desktopSetupPollIntervalMs,
   inferDesktopDaemonPhase,
+  supportsOwnerPreflight,
 } = require("./desktop-setup-progress.ts");
 const { ONBOARDING_COPY } = require("../../lib/onboarding-copy.ts");
 
@@ -203,13 +204,19 @@ test("owner-busy blocks sign_in and pauses polling with switch_and_restart and c
 });
 
 test("running daemon without a matching Hub machine or handoff requests one safe session handoff probe", () => {
-  const afterRelaunch = deriveDesktopSetupProgress(baseInput({
-    daemonStatus: { state: "running", pid: 42, updatedAt: NOW },
-  }));
+  const running = baseInput({ daemonStatus: { state: "running", pid: 42, updatedAt: NOW } });
+  assert.equal(deriveDesktopSetupProgress(running).shouldProbeSessionHandoff, false);
+  assert.equal(deriveDesktopSetupProgress({ ...running, desktopContext: null }).shouldProbeSessionHandoff, false);
+  assert.equal(supportsOwnerPreflight("xmatrix 5.1.29-beta.52"), false);
+  assert.equal(supportsOwnerPreflight("unknown"), false);
+  assert.equal(supportsOwnerPreflight("xmatrix 5.1.29-beta.60"), true);
+  const desktopContext = { ...running.desktopContext, version: "5.1.29-beta.60" };
+  const afterRelaunch = deriveDesktopSetupProgress({ ...running, desktopContext });
   assert.equal(afterRelaunch.ownerBusy, false);
   assert.equal(afterRelaunch.shouldProbeSessionHandoff, true);
 
   const alreadyOnline = deriveDesktopSetupProgress(baseInput({
+    desktopContext,
     daemonStatus: { state: "running", pid: 42, updatedAt: NOW },
     daemons: [onlineDaemon()],
   }));

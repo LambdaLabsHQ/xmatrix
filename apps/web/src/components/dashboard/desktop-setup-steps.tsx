@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import {
   deriveDesktopSetupProgress,
   desktopSetupPollIntervalMs,
+  supportsOwnerPreflight,
   type DesktopSetupAction,
   type DesktopSetupProgress,
   type DesktopSetupStep,
@@ -242,12 +243,17 @@ export function useDesktopSetupProgress(options: {
   const probedAccountKeyRef = useRef<string | null>(null);
   const shouldProbeSessionHandoff = Boolean(active && progress?.shouldProbeSessionHandoff);
   useEffect(() => {
-    if (!shouldProbeSessionHandoff || !userId || !token || actionBusy) return;
+    if (!shouldProbeSessionHandoff || !userId || !token || actionBusy || !bridge?.checkCliInstalled) return;
     const key = `${userId}:${token}`;
     if (probedAccountKeyRef.current === key) return;
-    probedAccountKeyRef.current = key;
-    void runAction("reconnect");
-  }, [shouldProbeSessionHandoff, userId, token, actionBusy, runAction]);
+    let cancelled = false;
+    void bridge.checkCliInstalled().then((cli) => {
+      if (cancelled || !cli.installed || !supportsOwnerPreflight(cli.version)) return;
+      probedAccountKeyRef.current = key;
+      void runAction("reconnect");
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [shouldProbeSessionHandoff, userId, token, actionBusy, bridge, runAction]);
 
   return { progress, actionBusy, actionError, runAction };
 }
