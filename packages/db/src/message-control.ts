@@ -1,4 +1,5 @@
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import { singleReadStatements } from "./single-read-statements.js";
 import { recordMessageAskAtAppend } from "./message-asks.js";
 import { authorizeDingTalkEffect, finishDingTalkEffect, type DingTalkEffectAuthority } from "./dingtalk-effect-authority.js";
 import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAccess } from "./agent-channel-access.js";
@@ -2763,13 +2764,25 @@ export class PostgresMessageRepository {
     const access = input.family !== undefined
       ? MESSAGE_MUTATION_ACCESS[input.family]
       : (input.access ?? "author");
-    return this.inSpace(requestId, "message.mutation-candidate", spaceId, async (transaction) => {
+    // XMATRIX-HUB-HX: lock-free candidate reads must not end in a COMMIT whose
+    // lost reply would surface as DatabaseCommitUnknownError. Each statement
+    // runs as its own single_read on one request-local session; callers still
+    // recheck the row lock and expected version in their writing transaction.
+    const placement = await this.placement(requestId, "message.mutation-candidate", spaceId);
+    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    try {
+      const read = singleReadStatements(session ?? this.database, {
+        requestId, operation: "message.mutation-candidate",
+        placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+      });
       const row = await mutableMessage(
-        transaction, { spaceId, channelId, messageId, principal }, false, access, input.includeDeleted,
+        read, { spaceId, channelId, messageId, principal }, false, access, input.includeDeleted,
       );
-      await hydrateTombstoneSenders(transaction, spaceId, [row]);
+      await hydrateTombstoneSenders(read, spaceId, [row]);
       return serializeMessage(row);
-    });
+    } finally {
+      await session?.close();
+    }
   }
 
   async senderRepairCandidate(input: {
