@@ -8,7 +8,7 @@ import {
 } from "@xmatrix/core-mbt";
 
 const STATES = ["offered", "waiting", "dispatching", "dispatched", "cancelled"];
-const ACTIONS = ["wait", "cancel"];
+const ACTIONS = ["wait", "cancel", "check"];
 
 describe("quota retry formal contract (Z3-proved algebra)", () => {
   test("QR1-QR2: exhaustive state × action matrix enforces terminal absorption and opt-in scheduling", () => {
@@ -29,6 +29,10 @@ describe("quota retry formal contract (Z3-proved algebra)", () => {
         } else if (action === "cancel") {
           assert.equal(decision.nextState, "cancelled");
           assert.equal(decision.httpStatus, 202);
+          assert.equal(decision.scheduleCheck, false);
+        } else if (state === "dispatching" && action === "check") {
+          assert.equal(decision.httpStatus, 409);
+          assert.equal(decision.nextState, "dispatching");
           assert.equal(decision.scheduleCheck, false);
         } else if (state === "dispatching") {
           assert.equal(decision.nextState, "dispatching");

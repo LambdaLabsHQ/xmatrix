@@ -2,8 +2,8 @@
 
 Provider usage exhaustion still holds its registration quota pool and requests
 the ordinary `handoff:@auto`. A successful handoff owns the task. If no eligible
-successor can take it, the Channel offers **Retry when quota recovers** and
-**Not now**. A pre-launch invocation refused specifically for provider quota
+successor can take it, the Channel offers **Check quota & retry now**, **Retry when quota recovers**
+and **Not now**. A pre-launch invocation refused specifically for provider quota
 uses the same offer. An offer is not permission to retry: rendering it, reading
 it on another device, reconnecting a machine or expiring the routing hold does
 not select waiting.
@@ -24,7 +24,9 @@ under the same Channel lock as cancellation and final admission.
 `data.agent_quota_retries` is the sole owner of this choice, its state, fixed
 35-day deadline, next reevaluation and attempt generation. It stores publication
 references and authorized registration keys, not another copy of private message
-text. Offered rows have no due work. Waiting rows survive browser closure and
+text. A stopped Instance always needs its owner's choice. A refused original
+summon or handoff can still clear its initial verification for five minutes.
+Waiting rows survive browser closure and
 coordinator hibernation. The existing Channel coordinator owns its indexed,
 bounded due lane; alarm times are projections, not authorization. Channel/Space
 deletion removes the rows and a Channel move discards the old Space's offers.
@@ -41,6 +43,20 @@ the one-hour default routing hold is not a provider reset timestamp and its
 expiry never authorizes work. Unavailable probes or an offline machine do not
 create a successful quota observation. The fixed deadline is not extended by
 HTTP replay, quota probes or reconnects.
+
+**Check quota & retry now** sends only `action: "check"` to the existing
+endpoint. It selects waiting and brings even a distant check forward. Only a
+reading newer than the click can resume the same model. Concurrent clicks
+within the 25-second probe lease share a single request. A previous check
+cannot settle or dispatch across a changed fence. Cancellation and expiry
+continue to apply, and the choice leaves the original 35-day deadline intact.
+
+The Channel coordinator rechecks transient `provider_unavailable` results
+after 30, 60 and 120 seconds within five minutes. It matches the current
+machine connection and configuration against the directory command ledger.
+A definitive reading, a missing grant or a superseded connection stops those
+rechecks. If the provider confirms exhaustion, a waiting task keeps its
+ordinary reset check and can still be checked manually.
 
 An invocation that never launched retries only its original selection index
 and publication, retaining repository, directory, machine and model constraints

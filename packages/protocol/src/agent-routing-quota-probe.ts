@@ -38,6 +38,8 @@ export interface RoutingQuotaProbeRequest {
    * its balance and currency alone. Only with `quotaAccount`. A daemon that
    * predates it ignores the field and reports such a harness unsupported. */
   accountBalance?: true;
+  /** A Codex plan transition can return an explicit positive verdict before its windows. */
+  accountVerdictOnly?: true;
   /** Asks for the windows that constrain only some models (`scopedQuotaUsages`,
    * each with its `scope`), which may then be a result's only windows. A
    * daemon that predates it ignores the field and answers account windows. */
@@ -114,17 +116,22 @@ export interface RoutingQuotaRecord {
 
 /** A reading (an Instance's usage, a probe result) as it is stored, or none
  * when it is not a provider read or nothing of it counts at `now`. */
-export function routingQuotaRecord(usage: unknown, now: number): RoutingQuotaRecord | undefined {
+export function routingQuotaRecord(usage: unknown, now: number, harness?: string): RoutingQuotaRecord | undefined {
   if (!usage || typeof usage !== "object" || Array.isArray(usage)) return undefined;
   const row = usage as Record<string, unknown>;
   const observed = clampRoutingQuotaObservedTime(
     typeof row.quotaObservedAt === "string" ? Date.parse(row.quotaObservedAt) : NaN, now);
   if (row.quotaSource !== "provider_api" || observed === undefined) return undefined;
-  const account = routingQuotaObservation(usage, now);
+  const parsed = parseLlmQuotaAccount(row.quotaAccount);
+  // Mark the verdict only at a server-bound Codex read. A window disappearing
+  // later at its reset must never turn an old account flag into a new reading.
+  const verdictOnly = harness === "codex" && parsed?.allowed === true
+    && (row.quotaUsages === undefined || (Array.isArray(row.quotaUsages) && !row.quotaUsages.length));
+  const quotaAccount = verdictOnly ? { ...parsed, windowless: true as const } : parsed;
+  const account = routingQuotaObservation(verdictOnly ? { ...row, quotaAccount } : usage, now);
   const complete = Array.isArray(row.scopedQuotaUsages);
   const scopedExpiresAt = complete ? routingScopedQuotaExpiry(usage, now) : undefined;
   if (!account && !scopedExpiresAt) return undefined;
-  const quotaAccount = parseLlmQuotaAccount(row.quotaAccount);
   return { observedAt: new Date(observed).toISOString(), ...(account ? { account } : {}),
     windows: currentRoutingQuotaWindows(usageWindows(row.quotaUsages, false), now),
     ...(quotaAccount ? { quotaAccount } : {}),
@@ -182,7 +189,7 @@ export function routingQuotaProbeObservations(value: unknown, expected: RoutingQ
   return response.results.flatMap(result => {
     if (result.status !== "observed") return [];
     const harness = result.targetId.startsWith("registration:") ? result.targetId.slice("registration:".length) : "";
-    const record = routingQuotaRecord(fromPreScopeCursorWire(result, harness), now);
+    const record = routingQuotaRecord(fromPreScopeCursorWire(result, harness), now, harness);
     return record ? [{ targetId: result.targetId, configurationDigest: result.configurationDigest, record }] : [];
   });
 }
@@ -400,7 +407,10 @@ function target(row: Record<string, unknown>): RoutingQuotaProbeTarget {
 
 export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbeRequest {
   const row = record(value, ["requestId", "connectionEpoch", "targets", "windowLabels", "quotaAccount", "fresh",
-    "accountBalance", "scopedQuotaUsages", "accessGrants", "resetCredits"], "issued_request");
+    "accountBalance", "accountVerdictOnly", "scopedQuotaUsages", "accessGrants", "resetCredits"], "issued_request");
+  if (row.accountVerdictOnly !== undefined && (row.accountVerdictOnly !== true || row.quotaAccount !== true)) {
+    throw new Error("Invalid quota probe verdict request");
+  }
   if (row.accountBalance !== undefined && (row.accountBalance !== true || row.quotaAccount !== true)) {
     throw new Error("Invalid quota probe balance request");
   }
@@ -428,6 +438,7 @@ export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbe
     ...(row.quotaAccount === true ? { quotaAccount: true as const } : {}),
     ...(row.fresh === true ? { fresh: true as const } : {}),
     ...(row.accountBalance === true ? { accountBalance: true as const } : {}),
+    ...(row.accountVerdictOnly === true ? { accountVerdictOnly: true as const } : {}),
     ...(row.scopedQuotaUsages === true ? { scopedQuotaUsages: true as const } : {}),
     ...(row.accessGrants === true ? { accessGrants: true as const } : {}),
     ...(row.resetCredits === true ? { resetCredits: true as const } : {}) };
@@ -509,10 +520,11 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
       : probeWindows(result.quotaUsages, request.windowLabels === true, false);
     const scopedQuotaUsages = result.scopedQuotaUsages === undefined ? undefined
       : probeWindows(result.scopedQuotaUsages, true, true);
-    // A reading without account windows is scoped windows alone, or a prepaid
-    // balance; each only when asked for.
+    // Credit units and reset credits alone cannot clear a refusal.
+    const verdictOnly = request.accountVerdictOnly && identity.targetId === "registration:codex"
+      && quotaAccount?.allowed === true;
     if (result.quotaUsages !== undefined ? !quotaUsages.length
-      : !scopedQuotaUsages?.length && !quotaAccountBalance(quotaAccount)) {
+      : !scopedQuotaUsages?.length && !quotaAccountBalance(quotaAccount) && !verdictOnly) {
       throw new QuotaProbeValidationError("window_count", "Invalid quota probe window count");
     }
     // Preserve original observation time, including cached/expired readings.

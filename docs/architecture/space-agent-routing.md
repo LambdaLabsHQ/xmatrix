@@ -752,13 +752,19 @@ refused when that reading is out of date (a provider reset, a top-up, a plan
 change). Quota waits (`packages/hub/src/quota-waits.ts`) carry it:
 
 - The refusal names the reading it rested on (`refused_through`). Its quota
-  retry stays an offer, still verifying for a minute, and a wait on each
+  retry stays an offer, still verifying for five minutes, and a wait on each
   refused pool is recorded in the directory with that fence.
 - It asks each refused registration's Daemon for one `fresh` read (one probe
   per target, the fence kept beside the probe and never sent). Machine control
   joins a fresh read of the same target already under way on the same live
   connection and issued after the fence, in the issuing transaction, so many
   refusals of one pool cause one provider request.
+- The Channel coordinator checks the indexed fresh command history at 30
+  seconds. Only `provider_unavailable` permits another provider read, with
+  successive delays of 30, 60 and 120 seconds. The command ledger determines
+  timing only. The original task author can also choose **Check quota & retry
+  now**, which advances the observation fence and wakes the retry immediately.
+  The same task then waits if the provider still has no headroom.
 - The transaction that records any reading newer than the fence with headroom
   (that probe, an Instance's own report, any other read) marks the wait ready
   with a new token, so the event cannot be lost; recording the wait re-checks
@@ -1358,7 +1364,10 @@ The chosen agent's Usage section shows each window as a meter with its reset cou
 it reads the catalog every 15 seconds with `?quota=refresh`; after answering, the Hub issues the
 `agent-registration-refresh-quota` command to the Space's registration authority, which checks that the reader is a
 Space member and probes the Space's registrations like a routing refresh, except that a daemon asked for its quota in the
-last minute is skipped. Readers watching the page therefore share one provider read per daemon per minute. Probes the
+last minute is skipped. Exhausted pools request a fresh read to bypass the Daemon cache.
+Probes with `accountVerdictOnly` accept a positive Codex verdict during a plan transition when both windows
+are absent. The routing floor is internal. The updated CLI and Web show availability without a percentage.
+Older Daemons ignore the flag and older Hubs receive an unavailable result for such a read. Probes the
 Hub issues set `windowLabels: true`; a daemon then names each window, and the Hub accepts a window `label` (at most 24
 bytes) only on a probe that asked for it. Older daemons ignore the flag and answer unnamed windows. Probes also set
 `scopedQuotaUsages: true`: a daemon then answers the windows that constrain only some models, each with its `scope`

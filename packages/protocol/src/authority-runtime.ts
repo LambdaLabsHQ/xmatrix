@@ -819,6 +819,8 @@ export interface LlmQuotaResetCredits {
 
 export interface LlmQuotaAccount {
   allowed?: boolean;
+  /** A positive Codex account read with no metered plan window. */
+  windowless?: true;
   /** `currency` (ISO 4217) says `balance` is money: a prepaid account, which
    * has no window. Without it the balance counts the provider's credit units. */
   credits?: { balance?: number; currency?: string; unlimited?: boolean };
@@ -845,7 +847,7 @@ export function formatQuotaBalance(balance: { amount: number; currency: string }
 /** Whether a usage carries a provider's account reading: windows, or a prepaid balance. */
 export function hasProviderQuotaReading(usage: LlmUsage | undefined): boolean {
   return usage?.quotaSource === "provider_api" && (Boolean(usage.quotaUsages?.length) ||
-    Boolean(usage.scopedQuotaUsages?.length) || quotaAccountBalance(usage.quotaAccount) !== undefined);
+    Boolean(usage.scopedQuotaUsages?.length) || usage.quotaAccount?.allowed === true || quotaAccountBalance(usage.quotaAccount) !== undefined);
 }
 
 /** The account state a provider read carried, or none. Unknown keys are dropped. */
@@ -869,6 +871,7 @@ export function parseLlmQuotaAccount(value: unknown): LlmQuotaAccount | undefine
     ? { availableCount, ...(nextExpiresAt ? { nextExpiresAt } : {}) } : undefined;
   const account: LlmQuotaAccount = {
     ...(typeof row.allowed === "boolean" ? { allowed: row.allowed } : {}),
+    ...(row.windowless === true && row.allowed === true ? { windowless: true as const } : {}),
     ...(credits ? { credits: { ...(balance !== undefined ? { balance } : {}),
       ...(currency ? { currency } : {}),
       ...(credits.unlimited === true ? { unlimited: true } : {}) } } : {}),

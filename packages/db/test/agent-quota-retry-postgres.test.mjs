@@ -79,6 +79,31 @@ integration("quota recovery is explicit, source-bound, replayable and fenced wit
       assert.equal(await repository.wake("verify-lapsed"), 0, "after the window an offer needs its author's choice");
       assert.equal((await read("verify-lapsed", lapsed)).state, "offered");
     });
+    await t.test("check now wakes a far-future wait once and makes stale dispatch and settlement harmless", async () => {
+      const channelId = "check-now";
+      const id = await source(channelId, { verifyForMs: 300_000, refusedThrough: new Date(Date.now() - 60_000).toISOString() });
+      const offer = await read(channelId, id);
+      assert.ok(Date.parse(offer.nextCheckAt) - Date.now() > 20_000, "an original refusal arranges a follow-up");
+      await assert.rejects(choose(channelId, id, "check", "other"), error => error.code === "quota_retry_not_found");
+      await choose(channelId, id);
+      const [old] = await repository.due(channelId);
+      await repository.settle(channelId, old, "waiting", Date.now() + 4 * 86_400_000);
+      const before = Date.now();
+      await Promise.all([choose(channelId, id, "check"), choose(channelId, id, "check")]);
+      await repository.settle(channelId, old, "waiting", Date.now() + 86_400_000);
+      await assert.rejects(repository.dispatch({ channelId, row: old }), error => error.code === "quota_retry_cancelled");
+      const rows = await repository.due(channelId);
+      assert.equal(rows.length, 1);
+      assert.ok(new Date(rows[0].refused_through).getTime() >= before, "old cached headroom cannot satisfy a new check");
+      assert.equal(Number(rows[0].wake_revision), Number(old.wake_revision) + 1);
+      assert.equal((await read(channelId, id)).expiresAt, offer.expiresAt);
+      await repository.dispatch({ channelId, row: rows[0] });
+      await repository.settle(channelId, old, "cancelled");
+      assert.equal((await read(channelId, id)).state, "dispatching");
+      await assert.rejects(choose(channelId, id, "check"), error => error.code === "quota_retry_already_started");
+      await choose(channelId, id, "cancel");
+      await assert.rejects(choose(channelId, id, "check"), error => error.code === "quota_retry_cancelled");
+    });
     await t.test("a stopped Instance's recovery never starts without its author's choice", async () => {
       await source("continuation");
       const id = await repository.offer({ channelId: "continuation", actorUserId: "owner", sourceMessageId: "continuation",

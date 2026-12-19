@@ -386,14 +386,14 @@ const QUOTA_RECOVERY_ROUTES = ["resume_alt_model", "handoff_successor", "offer_w
 
 export function quotaRetryDecideChoice(
   state: QuotaRetryStateName,
-  action: "wait" | "cancel",
+  action: "wait" | "cancel" | "check",
 ): {
   readonly nextState: QuotaRetryStateName;
   readonly httpStatus: 202 | 409;
   readonly scheduleCheck: boolean;
   readonly reconcileDispatch: boolean;
 } {
-  const raw = mbt.quota_retry_decide_choice(QUOTA_RETRY_STATE_CODES[state], action === "cancel" ? 1 : 0) as {
+  const raw = mbt.quota_retry_decide_choice(QUOTA_RETRY_STATE_CODES[state], action === "cancel" ? 1 : action === "check" ? 2 : 0) as {
     next_state: number; http_status: number; schedule_check: boolean; reconcile_dispatch: boolean;
   };
   return {

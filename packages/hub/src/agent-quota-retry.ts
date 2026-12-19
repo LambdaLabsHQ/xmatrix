@@ -20,7 +20,7 @@ import {
 } from "@xmatrix/db";
 import { updateAgentProblem } from "./agent-problem-notice";
 import { runtimeRepository, jevEvaluator } from "./runtime";
-import { quotaRetryRepository, waitAfterQuotaRefusal } from "./quota-waits";
+import { quotaRetryRepository, recheckQuotaAfterRefusal, waitAfterQuotaRefusal } from "./quota-waits";
 import {
   createProductAgentMentionAuthorityPort,
   dispatchProductAgentSystemNotice,
@@ -374,13 +374,18 @@ export async function reconcileQuotaRetries(env: Env, database: AuthorityDatabas
         // to start may have spent it) and ask for one fresh read of its own
         // pools, newer than what refused it. That reading wakes it. While its
         // model alone stays used up, its reset wakes it instead.
-        if ("fence" in readiness && readiness.doorbell) {
-          await waitAfterQuotaRefusal(env, { channelId, registrations: row.registrations_json,
-            refusedThrough: readiness.fence, verify: true })
-            .catch((error: unknown) => console.warn("Quota retry verification failed", {
-              error: error instanceof Error ? error.message : String(error) }));
+        let nextCheck = row.state === "waiting" ? readiness.nextCheckAt : null;
+        if ("fence" in readiness) {
+          if (readiness.doorbell) await waitAfterQuotaRefusal(env, { channelId, registrations: row.registrations_json,
+            refusedThrough: readiness.fence, verify: false });
+          const started = Math.max(new Date(row.created_at).getTime(), Date.parse(readiness.fence));
+          if (readiness.doorbell || started === Date.parse(readiness.fence)) {
+            const retryAt = await recheckQuotaAfterRefusal(env, directory, { registrations: row.registrations_json,
+              readAfter: readiness.fence, started, waiting: row.state === "waiting" });
+            if (retryAt !== null) nextCheck = Math.min(nextCheck ?? Infinity, retryAt);
+          }
         }
-        await repository.settle(channelId, row, "waiting", readiness.nextCheckAt);
+        await repository.settle(channelId, row, "waiting", nextCheck);
         continue;
       }
       const { admission, resumeModel: switchTo } = await repository.dispatch({ channelId, row,

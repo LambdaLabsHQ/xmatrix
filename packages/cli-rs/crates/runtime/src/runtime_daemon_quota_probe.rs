@@ -376,7 +376,12 @@ where
     let usage = match read_with_budget(target_deadline, || read(account)).await {
         Ok(Ok(usage)) => usage,
         Ok(Err(NotGranted)) => return unavailable(target, NOT_GRANTED),
-        Err(ReadOutcome::Timeout) => return unavailable(target, "timeout"),
+        Err(ReadOutcome::Timeout) => {
+            if target.target_id == "registration:codex" {
+                eprintln!("Codex account/rateLimits/read: probe timeout");
+            }
+            return unavailable(target, "timeout");
+        }
     };
     // Re-resolve after the read: a target whose configuration changed mid-read
     // must not report a reading taken under a different configuration.
@@ -421,10 +426,9 @@ fn observed_result(
         quota_account: usage.quota_account.clone(),
         reason: None,
     };
-    // A prepaid account has no window: its reading is the balance alone.
-    let balance_only =
-        usage.quota_usages.as_deref().unwrap_or_default().is_empty() && has_balance(&result);
-    if (!has_window(&result) && !balance_only)
+    let account_only = usage.quota_usages.as_deref().unwrap_or_default().is_empty()
+        && (has_balance(&result) || codex_verdict(&result));
+    if (!has_window(&result) && !account_only)
         || usage.quota_source.as_deref() != Some("provider_api")
         || usage.quota_observed_at.is_none()
     {
@@ -460,12 +464,20 @@ fn has_window(result: &MachineQuotaProbeTargetResult) -> bool {
             .is_some_and(|windows| !windows.is_empty())
 }
 
+fn codex_verdict(result: &MachineQuotaProbeTargetResult) -> bool {
+    result.target_id == "registration:codex"
+        && result
+            .quota_account
+            .as_ref()
+            .is_some_and(|account| account.allowed == Some(true))
+}
+
 fn has_balance(result: &MachineQuotaProbeTargetResult) -> bool {
     result
         .quota_account
         .as_ref()
         .and_then(|account| account.credits.as_ref())
-        .is_some_and(|credits| credits.balance.is_some())
+        .is_some_and(|credits| credits.balance.is_some() && credits.currency.is_some())
 }
 
 /// The Hub rejects the whole response for one field it did not ask for, so
@@ -498,8 +510,9 @@ fn accept_only_what_the_hub_asked(
         }
         // Scoped windows alone stand only for a Hub that asked for them, and
         // a balance alone only for a Hub that asked for it.
-        let balance_only = probe.account_balance && has_balance(result);
-        if result.status == "observed" && !has_window(result) && !balance_only {
+        let account_only = (probe.account_balance && has_balance(result))
+            || (probe.account_verdict_only && codex_verdict(result));
+        if result.status == "observed" && !has_window(result) && !account_only {
             *result = unavailable(
                 &MachineQuotaProbeTarget {
                     target_id: std::mem::take(&mut result.target_id),
@@ -562,6 +575,7 @@ mod tests {
             quota_account: false,
             fresh: false,
             account_balance: false,
+            account_verdict_only: false,
             scoped_quota_usages: false,
             access_grants: false,
             reset_credits: false,
@@ -630,6 +644,33 @@ mod tests {
             Some("1790423712")
         );
         assert_eq!(result.quota_usages[0].label.as_deref(), Some("1w"));
+    }
+
+    #[test]
+    fn windowless_verdict_requires_negotiation_even_with_credit_units() {
+        let usage =
+            xmatrix_harness::quota::codex::codex_account_usage_from_response(&serde_json::json!({
+                "rateLimits": { "credits": { "hasCredits": true, "balance": "35" } }
+            }))
+            .unwrap();
+        let result = observed_result(&target("registration:codex", "d"), usage);
+        for negotiated in [false, true] {
+            let mut results = [result.clone()];
+            let mut probe =
+                asking(serde_json::json!({ "quotaAccount": true, "accountBalance": true }));
+            probe.account_verdict_only = negotiated;
+            accept_only_what_the_hub_asked(&mut results, &probe);
+            let wire = serde_json::to_value(&results[0]).unwrap();
+            assert!(wire.get("quotaUsages").is_none());
+            assert_eq!(
+                wire["status"],
+                if negotiated {
+                    "observed"
+                } else {
+                    "unavailable"
+                }
+            );
+        }
     }
 
     #[test]
