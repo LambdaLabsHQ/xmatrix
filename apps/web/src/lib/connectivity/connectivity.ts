@@ -105,46 +105,57 @@ export function subscribeResume(listener: Listener): () => void {
   };
 }
 
-const activities = new Set<() => void>();
-let nativeSuspended = false;
-
-export function pageActive(): boolean {
-  return !nativeSuspended && (typeof document === "undefined" || !document.hidden);
+function watchPageActivity(doc: Document, win: Window) {
+  const activities = new Set<() => void>();
+  let suspended = false;
+  const update = (event: Event) => {
+    if (event.type === NATIVE_SUSPEND_EVENT) suspended = true;
+    else if (event.type === NATIVE_RESUME_EVENT || !doc.hidden) suspended = false;
+    for (const refresh of activities) refresh();
+  };
+  doc.addEventListener("visibilitychange", update);
+  win.addEventListener(NATIVE_SUSPEND_EVENT, update);
+  win.addEventListener(NATIVE_RESUME_EVENT, update);
+  return {
+    activities,
+    suspended: () => suspended,
+    dispose() {
+      doc.removeEventListener("visibilitychange", update);
+      win.removeEventListener(NATIVE_SUSPEND_EVENT, update);
+      win.removeEventListener(NATIVE_RESUME_EVENT, update);
+    },
+  };
 }
 
-function updateActivity(event: Event) {
-  if (event.type === NATIVE_SUSPEND_EVENT) nativeSuspended = true;
-  else if (event.type === NATIVE_RESUME_EVENT || !document.hidden) nativeSuspended = false;
-  for (const refresh of activities) refresh();
+const pageActivity = new WeakMap<Document, ReturnType<typeof watchPageActivity>>();
+
+export function pageActive(): boolean {
+  return typeof document === "undefined" || (!document.hidden && !pageActivity.get(document)?.suspended());
 }
 
 /** Own passive work for each visible interval. Multiple native and DOM events
  * for the same transition must not start a second clock or live read. */
 export function whilePageActive(start: () => () => void): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") return start();
+  const doc = document;
+  const watch = pageActivity.get(doc) ?? watchPageActivity(doc, window);
+  pageActivity.set(doc, watch);
   let stop: (() => void) | undefined;
   const refresh = () => {
-    if (pageActive()) stop ??= start();
+    if (!doc.hidden && !watch.suspended()) stop ??= start();
     else {
       stop?.();
       stop = undefined;
     }
   };
-  if (!activities.size) {
-    document.addEventListener("visibilitychange", updateActivity);
-    window.addEventListener(NATIVE_SUSPEND_EVENT, updateActivity);
-    window.addEventListener(NATIVE_RESUME_EVENT, updateActivity);
-  }
-  activities.add(refresh);
+  watch.activities.add(refresh);
   refresh();
   return () => {
-    activities.delete(refresh);
-    stop?.();
-    if (!activities.size) {
-      document.removeEventListener("visibilitychange", updateActivity);
-      window.removeEventListener(NATIVE_SUSPEND_EVENT, updateActivity);
-      window.removeEventListener(NATIVE_RESUME_EVENT, updateActivity);
-      nativeSuspended = false;
+    if (!watch.activities.delete(refresh)) return;
+    if (!watch.activities.size) {
+      watch.dispose();
+      pageActivity.delete(doc);
     }
+    stop?.();
   };
 }
