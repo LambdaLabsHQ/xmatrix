@@ -518,3 +518,131 @@ test("sendVoiceMessageToChannel sends top-level clientMessageId and voiceHandoff
   assert.equal(requests[0].method, "POST");
   assert.deepEqual(requests[0].body, payload);
 });
+
+test("notifies remote stop and closes local media if setRemoteDescription fails after ready", async (t) => {
+  const actions = [];
+  const states = [];
+  let trackStopped = false;
+  let pcClosed = false;
+
+  installGlobal(t, "document", {
+    createElement() {
+      return {
+        autoplay: false,
+        muted: true,
+        volume: 0,
+        dataset: {},
+        style: {},
+        srcObject: null,
+        setAttribute() {},
+        addEventListener() {},
+        removeEventListener() {},
+        play: async () => {},
+        pause() {},
+        remove() {},
+      };
+    },
+    body: { appendChild() {} },
+  });
+  installGlobal(t, "navigator", {
+    mediaDevices: {
+      async getUserMedia() {
+        const track = {
+          id: "mic-1",
+          enabled: true,
+          readyState: "live",
+          stop() {
+            trackStopped = true;
+            this.readyState = "ended";
+          },
+        };
+        return { getAudioTracks: () => [track], getTracks: () => [track] };
+      },
+    },
+  });
+  installGlobal(t, "RTCPeerConnection", class FailingAnswerPeerConnection {
+    constructor() {
+      this.iceGatheringState = "complete";
+      this.connectionState = "new";
+      this.iceConnectionState = "new";
+      this.localDescription = null;
+    }
+    addTrack() {}
+    createDataChannel() {
+      return { readyState: "connecting", addEventListener() {}, removeEventListener() {}, close() {} };
+    }
+    async createOffer() {
+      return { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+    }
+    async setRemoteDescription() {
+      throw new Error("Invalid SDP answer");
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    async getStats() {
+      return new Map();
+    }
+    close() {
+      pcClosed = true;
+    }
+  });
+  const actionResults = new Map();
+  let seq = 0;
+  installGlobal(t, "fetch", async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    const urlStr = String(url);
+    if (method === "POST" && urlStr.endsWith("/voice/codex/actions")) {
+      const body = JSON.parse(init.body);
+      actions.push(body);
+      seq += 1;
+      const controlId = `ctrl-${seq}`;
+      actionResults.set(
+        controlId,
+        body.action === "start"
+          ? { status: "ready", sdpAnswer: "v=0\r\n" }
+          : { status: "ok" },
+      );
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        async json() { return { controlId }; },
+        async text() { return JSON.stringify({ controlId }); },
+      };
+    }
+    const controlId = urlStr.split("/").pop();
+    const result = actionResults.get(controlId) ?? { status: "ok" };
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      async json() { return result; },
+      async text() { return JSON.stringify(result); },
+    };
+  });
+
+  const session = new CodexVoiceSession({
+    spaceId: "space-1",
+    machineId: "machine-1",
+    token: "tok-1",
+    callbacks: {
+      onStateChange(state, detail) {
+        states.push({ state, detail });
+      },
+      onMicrophoneLevel() {},
+      onTranscript() {},
+      onAssistantText() {},
+      onDelegation() {},
+    },
+  });
+
+  await session.start({});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(trackStopped, true);
+  assert.equal(pcClosed, true);
+  assert.equal(states.some((entry) => entry.state === "error" && Boolean(entry.detail)), true);
+  assert.equal(actions.some((entry) => entry.action === "stop"), true);
+});

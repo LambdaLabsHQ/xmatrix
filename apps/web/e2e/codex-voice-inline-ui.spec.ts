@@ -795,6 +795,22 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     const actions = (await fixtureRequestBodies(page, "voice-action-post")) as Array<{ action?: string }>;
     expect(actions.some((entry) => entry.action === "stop")).toBe(true);
   });
+
+  test("clears the desktop voice error strip when clicking Dismiss call error after a disconnect", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await installVoiceApiFixtures(page);
+    const { header, strip } = await openLiveDesktopVoice(page);
+
+    await page.evaluate(() => {
+      const change = (window as unknown as { __voiceTransportChange: (s: string) => void }).__voiceTransportChange;
+      change("failed");
+    });
+    await expect(strip).toHaveAttribute("data-voice-state", "error");
+
+    await strip.getByRole("button", { name: "Dismiss call error" }).click();
+    await expect(page.getByTestId("codex-voice-control")).toHaveCount(0);
+    await expect(header.getByTestId("codex-voice-button")).toHaveAttribute("data-voice-state", "idle");
+  });
 });
 
 async function openLiveDesktopVoice(page: import("@playwright/test").Page) {
@@ -856,5 +872,55 @@ test.describe("In-place Codex Voice UI — mobile", () => {
     expect(await page.evaluate(() => (window as unknown as { __voiceCalls: string[] }).__voiceCalls))
       .toEqual(["active", "ringback", "connected", "ended", "inactive"]);
     await expect(page.locator("audio[data-codex-voice-cue]")).toHaveCount(0);
+  });
+
+  test("dismissing Voice connection ended clears the mobile red alert icon and does not replay end cue", async ({ page }) => {
+    await installFakeVoiceWebRtc(page);
+    await installVoiceApiFixtures(page);
+
+    await page.addInitScript(() => {
+      const calls: string[] = [];
+      const shell = { client: "ios", platform: "ios", version: "5.1.35" };
+      const noop = async () => undefined;
+      Object.assign(window, {
+        __voiceCalls: calls,
+        xmatrixDesktop: {
+          ...shell, getContext: async () => shell,
+          setBadge: noop, setTitle: noop, setMobileTabState: noop, openExternal: noop,
+          notify: async () => true, checkCliInstalled: async () => ({ installed: false }),
+          getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
+          setVoiceSessionState: async ({ active }: { active: boolean }) => { calls.push(active ? "active" : "inactive"); },
+          setVoiceCallCue: async (cue: string) => { calls.push(cue); },
+        },
+      });
+    });
+
+    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+    const voiceBtn = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
+    await voiceBtn.tap();
+    await expect(voiceBtn).toHaveAttribute("data-voice-state", "live");
+
+    await emitSidebandVoiceEvents(page, "voice-mobile-disconnect-transcript", 2, [
+      { seq: 1, kind: "user_done", text: "你好" },
+      { seq: 2, kind: "assistant_done", text: "在的" },
+    ]);
+    await voiceBtn.tap();
+    const popover = page.getByTestId("codex-voice-popover");
+    await expect(popover).toContainText("Transcript (2)");
+
+    await page.evaluate(() => {
+      const change = (window as unknown as { __voiceTransportChange: (s: string) => void }).__voiceTransportChange;
+      change("failed");
+    });
+    await expect(voiceBtn).toHaveAttribute("data-voice-state", "error");
+    await expect(popover).toContainText("Voice connection ended");
+    await expect(popover).toContainText("Transcript (2)");
+
+    await popover.getByRole("button", { name: "Dismiss" }).tap();
+    await expect(popover).toHaveCount(0);
+    await expect(voiceBtn).toHaveAttribute("data-voice-state", "idle");
+
+    const nativeCalls = await page.evaluate(() => (window as unknown as { __voiceCalls: string[] }).__voiceCalls);
+    expect(nativeCalls).toEqual(["active", "ringback", "connected", "stop", "inactive", "stop"]);
   });
 });
