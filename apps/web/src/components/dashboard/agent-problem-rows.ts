@@ -82,3 +82,32 @@ export function agentProblemRows(timeline: readonly TimelineItem[]): readonly Ti
   }
   return timeline.flatMap(item => projections.has(item) ? projections.get(item) ?? [] : item);
 }
+
+function uniqueIds(values: Iterable<string | undefined>): readonly string[] {
+  const seen = new Set<string>();
+  for (const value of values) if (value) seen.add(value);
+  return [...seen];
+}
+
+/**
+ * Underlying committed message IDs represented by a visible problem row
+ * (including folded repeat notices, paired quota-retry offers, and folded
+ * stalled-turn notices). Deleting all of them removes the whole card cleanly
+ * so earlier occurrences do not resurface.
+ */
+export function collectDismissibleProblemMessageIds(message: TimelineItem): readonly string[] {
+  return uniqueIds([
+    ...(message.problem && message.folded?.length ? message.folded.map((entry) => entry.messageId) : []),
+    ...(message.foldedStalledNotices?.length ? message.foldedStalledNotices.map((entry) => entry.messageId) : []),
+    message.messageId,
+  ]);
+}
+
+/**
+ * Quota retry offer IDs attached to a problem row or any of its folded entries,
+ * so dismissal can best-effort cancel active offers before removing the card.
+ */
+export function collectDismissibleQuotaRetryIds(message: TimelineItem): readonly string[] {
+  const entries = [message, message.problem?.latest, message.problem?.retry, ...(message.folded ?? [])];
+  return uniqueIds(entries.flatMap((entry) => (entry ? [entry.problemUpdate?.retryId, quotaRetryOfferId(entry.metadata)] : [])));
+}

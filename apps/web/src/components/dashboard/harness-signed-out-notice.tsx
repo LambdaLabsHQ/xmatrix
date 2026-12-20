@@ -1,10 +1,12 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
 import type { HarnessSignedOut } from "@xmatrix/protocol";
 import { useOnboardingCopy } from "@/lib/onboarding-locale";
 import { HandleInSidePanelButton } from "./ask-card";
 import { HarnessSignedOutBody, type HarnessSignInTarget } from "./harness-sign-in";
+import { ProblemDismissContext } from "./problem-card";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
 
 /* A notice whose program needs signing in on its machine: a summon refused
@@ -27,6 +29,7 @@ export function HarnessSignedOutNotice({ signedOut, requestedBy, spaceId, token,
 }) {
   const fleet = useInstalledHarnesses(spaceId, token, userId);
   const copy = useOnboardingCopy(spaceId, token, userId);
+  const dismiss = useContext(ProblemDismissContext);
   const [resent, setResent] = useState<"sent" | "failed" | "again" | "told" | null>(null);
   const agent = fleet.catalog.data?.registrations.find((candidate) =>
     candidate.key.ownerUserId === userId && candidate.key.machineId === signedOut.machineId &&
@@ -44,7 +47,23 @@ export function HarnessSignedOutNotice({ signedOut, requestedBy, spaceId, token,
     );
   }
   return (
-    <div className="app-paper-card max-w-[34rem] text-[15px] leading-6" data-testid="harness-signed-out-notice">
+    <div className="app-paper-card relative max-w-[34rem] text-[15px] leading-6" data-testid="harness-signed-out-notice">
+      {dismiss && !requestedBy ? (
+        <button
+          type="button"
+          data-testid="problem-card-dismiss"
+          className="absolute right-2 top-2 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-45"
+          aria-label={dismiss.label}
+          title={dismiss.label}
+          disabled={dismiss.pending}
+          onClick={(event) => {
+            event.stopPropagation();
+            dismiss.onDismiss();
+          }}
+        >
+          <X className="size-3.5" aria-hidden="true" />
+        </button>
+      ) : null}
       {requestedBy && notice}
       <HarnessSignedOutBody registration={target} token={token} userId={userId} copy={copy}
         program={signedOut.program} machine={signedOut.machineName ?? target.machineName}
