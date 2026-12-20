@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { Hono } from "hono";
+import * as protocol from "@xmatrix/protocol";
+import * as shared from "../src/index-shared.ts";
+import * as messages from "../src/channel-messages.ts";
+import * as adapter from "../src/channel-document-adapter.ts";
+import * as windows from "../src/channel-document-window.ts";
+import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { PostgresPageRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
-import { readDocumentCommentEnds, readSelectionHistory, projectHistoryPayloadWindow } from "../src/channel-document-window.ts";
-import { channelMessageCommand } from "../src/channel-messages.ts";
-import { projectChannelDocumentComments, projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
 import {
   DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
@@ -14,10 +18,39 @@ import {
 } from "../src/document-transactions.ts";
 import {
   postgresMessageAppend,
+  postgresMessageErrorResponse,
   postgresMessageHistory,
   postgresMessageOutline,
 } from "../src/postgres-message-authority.ts";
 import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
+
+const { readDocumentCommentEnds, readSelectionHistory, projectHistoryPayloadWindow } = windows;
+const { channelMessageCommand } = messages;
+const { projectChannelDocumentComments, projectChannelDocumentWindow } = adapter;
+
+// Exercise the real route, command IDs and database checks with a fixture user.
+async function commentClient(env, channelId, user) {
+  const modules = {
+    "@xmatrix/protocol": protocol,
+    "./index-shared": { ...shared, requireAuth: async () => user },
+    "./agent-run-channel-delegation": { messageMutationActor },
+    "./channel-messages": messages,
+    "./channel-document-window": windows,
+    "./channel-document-adapter": adapter,
+    "./postgres-message-authority": { postgresMessageErrorResponse },
+  };
+  const routes = await loadCommonJsSourceModule(new URL("../src/index-routes-channel-document.ts", import.meta.url),
+    name => modules[name] ?? {});
+  const app = new Hono();
+  routes.registerChannelDocumentRoutes(app);
+  return async (id, payload, expected = 200) => {
+    const response = await app.request(`/api/channels/${channelId}/document/comments/${id}`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }, env);
+    const result = await response.json();
+    assert.equal(response.status, expected, result.error);
+    return result.comment;
+  };
+}
 
 function makeAuthUser(id, name = id) {
   return {
@@ -459,6 +492,17 @@ integration(
       const earlier = projectChannelDocumentComments(await readBetween(...ends)).find(c => c.id === historicId);
       assert.deepEqual([earlier.docStart, earlier.docEnd], [from, historicEnd]);
       assert.deepEqual(earlier.replies, [reply]);
+
+      const update = await commentClient(env, channelId, ownerAuth);
+      await update(randomUUID(), { action: "resolve" }, 404);
+      await update(historicId, { action: "reply", body: "Second" });
+      const third = await update(historicId, { action: "reply", body: "Third" });
+      assert.deepEqual(third.replies.map(r => r.body), ["A reply", "Second", "Third"]);
+      for (const [action, status] of [["resolve", "resolved"], ["reopen", "open"], ["resolve", "resolved"]]) {
+        const updated = await update(historicId, { action });
+        assert.equal(updated.status, status);
+        assert.equal(updated.replies.length, 3);
+      }
 
       // 7. Cross-row Markdown code-fence state in postgresMessageOutline ignores headings inside split fences.
       const fenceChannel = "ch-fence";

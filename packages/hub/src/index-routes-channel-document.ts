@@ -225,7 +225,9 @@ async function persistDocumentComment(
   const authorLabel = documentActorLabel(input.actor);
   const res = await channelMessageResult(() =>
     channelMessageCommand(c.env, input.channelId, "document-comment-annotation", {
-      commandId: productCommandId(c.req.raw, input.commandPrefix, input.commentId),
+      // A thread can receive many replies and pass through the same status
+      // repeatedly. Only a request identifies a single operation.
+      commandId: productCommandId(c.req.raw, input.commandPrefix),
       channelId: input.channelId,
       messageId: input.chunkId,
       annotationId: input.commentId,
