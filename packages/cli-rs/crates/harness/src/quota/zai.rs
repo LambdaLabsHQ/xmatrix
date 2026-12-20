@@ -6,10 +6,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::cache::ProviderUsageCache;
-use super::windows::{append_quota_usages, normalized_quota_percent};
+use super::windows::normalized_quota_percent;
 use crate::fields::{first_f64, first_reset_at, first_string};
 use crate::host::provider_client;
-use crate::usage::{LlmQuotaUsage, LlmUsage, has_llm_usage};
+use crate::usage::{LlmQuotaUsage, LlmUsage};
 
 const ZAI_QUOTA_LIMIT_URL: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 
@@ -66,15 +66,7 @@ pub async fn read_zai_coding_plan_quota_usage(force: bool) -> Option<LlmUsage> {
 }
 
 pub(crate) fn zai_coding_plan_usage_from_value(value: &Value) -> Option<LlmUsage> {
-    let mut usage = LlmUsage::default();
-    append_quota_usages(
-        &mut usage.quota_usages,
-        zai_monitor_quota_usages(value.as_object()?),
-    );
-    if usage.quota_usages.is_some() {
-        usage.quota_source = Some("provider_api".to_string());
-    }
-    has_llm_usage(&usage).then_some(usage)
+    super::observed_provider_quotas(zai_monitor_quota_usages(value.as_object()?))
 }
 
 /// Z.ai / BigModel Coding Plan monitor payload:
@@ -208,6 +200,7 @@ mod tests {
 
         let usage = zai_coding_plan_usage_from_value(&payload).unwrap();
         assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
+        assert!(usage.quota_observed_at.is_some());
         let quotas = usage.quota_usages.unwrap();
         assert!(
             quotas

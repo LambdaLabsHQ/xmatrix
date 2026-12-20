@@ -377,9 +377,7 @@ where
         Ok(Ok(usage)) => usage,
         Ok(Err(NotGranted)) => return unavailable(target, NOT_GRANTED),
         Err(ReadOutcome::Timeout) => {
-            if target.target_id == "registration:codex" {
-                eprintln!("Codex account/rateLimits/read: probe timeout");
-            }
+            eprintln!("Quota probe timeout for {}", target.target_id);
             return unavailable(target, "timeout");
         }
     };
@@ -427,7 +425,7 @@ fn observed_result(
         reason: None,
     };
     let account_only = usage.quota_usages.as_deref().unwrap_or_default().is_empty()
-        && (has_balance(&result) || codex_verdict(&result));
+        && (has_balance(&result) || positive_verdict(&result));
     if (!has_window(&result) && !account_only)
         || usage.quota_source.as_deref() != Some("provider_api")
         || usage.quota_observed_at.is_none()
@@ -464,8 +462,8 @@ fn has_window(result: &MachineQuotaProbeTargetResult) -> bool {
             .is_some_and(|windows| !windows.is_empty())
 }
 
-fn codex_verdict(result: &MachineQuotaProbeTargetResult) -> bool {
-    result.target_id == "registration:codex"
+fn positive_verdict(result: &MachineQuotaProbeTargetResult) -> bool {
+    !has_balance(result)
         && result
             .quota_account
             .as_ref()
@@ -510,8 +508,11 @@ fn accept_only_what_the_hub_asked(
         }
         // Scoped windows alone stand only for a Hub that asked for them, and
         // a balance alone only for a Hub that asked for it.
-        let account_only = (probe.account_balance && has_balance(result))
-            || (probe.account_verdict_only && codex_verdict(result));
+        let account_only = if has_balance(result) {
+            probe.account_balance
+        } else {
+            probe.account_verdict_only && positive_verdict(result)
+        };
         if result.status == "observed" && !has_window(result) && !account_only {
             *result = unavailable(
                 &MachineQuotaProbeTarget {
@@ -653,7 +654,7 @@ mod tests {
                 "rateLimits": { "credits": { "hasCredits": true, "balance": "35" } }
             }))
             .unwrap();
-        let result = observed_result(&target("registration:codex", "d"), usage);
+        let result = observed_result(&target("registration:other", "d"), usage);
         for negotiated in [false, true] {
             let mut results = [result.clone()];
             let mut probe =
