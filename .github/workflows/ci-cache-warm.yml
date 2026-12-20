@@ -241,6 +241,7 @@ jobs:
         uses: ./.github/actions/scoped-turbo-cache-save
         with:
           scope: ${{ matrix.scope }}
+          max-mb: ${{ (matrix.scope == 'web-check' || matrix.scope == 'web-unit') && '24' || '160' }}
 
   warm-rust:
     needs: detect

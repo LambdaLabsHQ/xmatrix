@@ -12,6 +12,7 @@ import {
   collectIfcWebSourceHashes,
   computeIfcBaseFingerprint,
   computeIfcInputFingerprint,
+  computeWatchedProtocolDts,
   computeWebCheckConfigFingerprint,
   evaluateIfcPassCache,
   fingerprintWebCheckCache,
@@ -628,4 +629,32 @@ test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol wit
   assert.equal(res.ok, true, res.formatted);
   assert.equal(res.stats.mode, "full");
   assert.equal(res.stats.fullReason, "abi-global:src/bridge.ts");
+});
+
+test("computeWatchedProtocolDts resolves @xmatrix/core-mbt re-exports in protocol index.d.ts without collapsing to wildcard", async (t) => {
+  const { root, webDir } = makeFixtureRepo(t);
+  const { default: ts } = await import("typescript");
+  const coreDist = path.join(root, "packages", "core-mbt", "dist");
+  const protoDist = path.join(root, "packages", "protocol", "dist");
+  const srcDir = path.join(webDir, "src", "components", "dashboard");
+  fs.mkdirSync(coreDist, { recursive: true });
+  fs.mkdirSync(protoDist, { recursive: true });
+  fs.mkdirSync(srcDir, { recursive: true });
+
+  fs.writeFileSync(path.join(coreDist, "index.d.ts"), "export declare function coreHelper(): number;\n");
+  fs.writeFileSync(path.join(protoDist, "used.d.ts"), "export type UsedPayload = { id: string };\n");
+  fs.writeFileSync(path.join(protoDist, "unused.d.ts"), "export type UnusedPayload = { count: number };\n");
+  fs.writeFileSync(
+    path.join(protoDist, "index.d.ts"),
+    'export * from "./used.js";\nexport * from "./unused.js";\nexport { coreHelper } from "@xmatrix/core-mbt";\n',
+  );
+  const watchedRel = "apps/web/src/components/dashboard/consumer.ts";
+  fs.writeFileSync(
+    path.join(root, watchedRel),
+    'import { coreHelper, type UsedPayload } from "@xmatrix/protocol";\nexport const x: UsedPayload = { id: String(coreHelper()) };\n',
+  );
+
+  const watchedProto = computeWatchedProtocolDts(ts, root, [watchedRel]);
+  assert.notEqual(watchedProto, "*", "@xmatrix/core-mbt re-export must not collapse watchedProtocolDts to wildcard");
+  assert.deepEqual(watchedProto.files, ["packages/protocol/dist/used.d.ts"]);
 });

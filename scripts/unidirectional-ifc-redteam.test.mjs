@@ -3109,47 +3109,14 @@ test("Structural AST gates reject DO transient tombstone rollback, unguarded ope
   assert.deepEqual(good, [], `expected clean boundaries to pass with 0 violations, got ${JSON.stringify(good, null, 2)}`);
 });
 
-test("large-program demand-driven IFC isolates export-level propagation, ignores non-TS assets, and excludes leaf consumers from importRoots", () => {
+function runLargeProgramIfc(extraFiles) {
   const files = new Map();
   for (let i = 0; i < 22; i += 1) {
     files.set(`filler-${i}.ts`, `export const filler${i} = ${i};\n`);
   }
-  files.set("seed.ts", `
-    export interface ReadOnlyProjection { readonly __ifcLevel: "L1"; readonly text: string; }
-    export declare function getProj(): ReadOnlyProjection;
-    export function cleanHelper(): string { return "ok"; }
-  `);
-  files.set("clean-importer.ts", `
-    import { cleanHelper } from "./seed";
-    export function formatLabel(): string { return cleanHelper(); }
-  `);
-  files.set("leaf-consumer.ts", `
-    import { getProj } from "./seed";
-    export function renderPreview(): void {
-      const p = getProj();
-      void p.text.length;
-    }
-    export function benignUtil(): number { return 42; }
-  `);
-  files.set("tainted-return.ts", `
-    import { getProj } from "./seed";
-    export function previewLength(): number {
-      const p = getProj();
-      return p.text.length;
-    }
-    export function unrelatedHelper(): number { return 7; }
-  `);
-  files.set("asset-importer.ts", `
-    import "./styles.css";
-    import guide from "./guide.md?raw";
-    export const text = guide;
-  `);
-  files.set("bad-consumer.ts", `
-    import { getProj } from "./seed";
-    declare function writeBody(s: string): void;
-    export function leak() { writeBody(getProj().text); }
-  `);
-
+  for (const [name, content] of Object.entries(extraFiles)) {
+    files.set(name, content);
+  }
   const depsCollector = new Set();
   const importRootsCollector = new Set();
   const importRootExportsCollector = new Map();
@@ -3159,14 +3126,57 @@ test("large-program demand-driven IFC isolates export-level propagation, ignores
     importRootsCollector,
     importRootExportsCollector,
   });
+  return {
+    ifcViolations,
+    rootBasenames: new Set([...importRootsCollector].map((f) => path.basename(f))),
+    watchedBasenames: new Set([...depsCollector].map((f) => path.basename(f))),
+    exportsOf: (name) => importRootExportsCollector.get(path.resolve("/virtual", name)),
+  };
+}
+
+test("large-program demand-driven IFC isolates export-level propagation, ignores non-TS assets, and excludes leaf consumers from importRoots", () => {
+  const { ifcViolations, rootBasenames, watchedBasenames, exportsOf } = runLargeProgramIfc({
+    "seed.ts": `
+      export interface ReadOnlyProjection { readonly __ifcLevel: "L1"; readonly text: string; }
+      export declare function getProj(): ReadOnlyProjection;
+      export function cleanHelper(): string { return "ok"; }
+    `,
+    "clean-importer.ts": `
+      import { cleanHelper } from "./seed";
+      export function formatLabel(): string { return cleanHelper(); }
+    `,
+    "leaf-consumer.ts": `
+      import { getProj } from "./seed";
+      export function renderPreview(): void {
+        const p = getProj();
+        void p.text.length;
+      }
+      export function benignUtil(): number { return 42; }
+    `,
+    "tainted-return.ts": `
+      import { getProj } from "./seed";
+      export function previewLength(): number {
+        const p = getProj();
+        return p.text.length;
+      }
+      export function unrelatedHelper(): number { return 7; }
+    `,
+    "asset-importer.ts": `
+      import "./styles.css";
+      import guide from "./guide.md?raw";
+      export const text = guide;
+    `,
+    "bad-consumer.ts": `
+      import { getProj } from "./seed";
+      declare function writeBody(s: string): void;
+      export function leak() { writeBody(getProj().text); }
+    `,
+  });
 
   assert.ok(
     ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "bad-consumer.ts"),
     `expected violation in bad-consumer.ts, got ${JSON.stringify(ifcViolations)}`,
   );
-
-  const rootBasenames = new Set([...importRootsCollector].map((f) => path.basename(f)));
-  const watchedBasenames = new Set([...depsCollector].map((f) => path.basename(f)));
   assert.ok(rootBasenames.has("seed.ts"), "seed.ts exports downstream types and must be in importRoots");
   assert.equal(rootBasenames.has("leaf-consumer.ts"), false, "non-propagating leaf consumer must not pollute importRoots");
   assert.ok(rootBasenames.has("tainted-return.ts"), "tainted-return export must be recorded in importRoots");
@@ -3174,12 +3184,73 @@ test("large-program demand-driven IFC isolates export-level propagation, ignores
   assert.equal(watchedBasenames.has("clean-importer.ts"), false, "importer of clean export only must not be activated");
   assert.equal(rootBasenames.has("asset-importer.ts"), false, "non-TS asset imports must not seed importRoots");
   assert.equal(watchedBasenames.has("asset-importer.ts"), false, "non-TS asset imports must not seed watchedFiles");
-  const seedExports = importRootExportsCollector.get(path.resolve("/virtual", "seed.ts"));
+  const seedExports = exportsOf("seed.ts");
   assert.ok(seedExports instanceof Set && seedExports.has("getProj") && !seedExports.has("cleanHelper"));
-  const taintedReturnExports = importRootExportsCollector.get(path.resolve("/virtual", "tainted-return.ts"));
+  const taintedReturnExports = exportsOf("tainted-return.ts");
   assert.ok(
     taintedReturnExports instanceof Set
     && taintedReturnExports.has("previewLength")
     && !taintedReturnExports.has("unrelatedHelper"),
   );
+});
+
+test("large-program IFC scopes nested tainted arrows to their enclosing export and still catches narrowed unknown taint", () => {
+  const { ifcViolations, watchedBasenames, exportsOf } = runLargeProgramIfc({
+    "seed.ts": `
+      export interface ReadOnlyProjection { readonly __ifcLevel: "L1"; readonly text: string; }
+      export declare function getProj(): ReadOnlyProjection;
+      export declare function isProj(v: unknown): v is ReadOnlyProjection;
+    `,
+    "host.ts": `
+      import { getProj } from "./seed";
+      export function taintedHost(): string {
+        const inner = () => getProj().text;
+        return inner();
+      }
+      function internalAliased(): string {
+        const inner = () => getProj().text;
+        return inner();
+      }
+      export { internalAliased as aliasedTainted };
+      export function cleanHostUtil(): string {
+        return "safe";
+      }
+    `,
+    "unrelated-importer.ts": `
+      import { cleanHostUtil } from "./host";
+      export const label = cleanHostUtil();
+    `,
+    "bad-aliased-consumer.ts": `
+      import { aliasedTainted } from "./host";
+      declare function writeBody(s: string): void;
+      export function leakViaAlias() { writeBody(aliasedTainted()); }
+    `,
+    "bad-narrowed-unknown.ts": `
+      import { isProj } from "./seed";
+      declare function writeBody(s: string): void;
+      export function leakViaNarrowing(value: unknown) {
+        if (isProj(value)) {
+          writeBody(value.text);
+        }
+      }
+    `,
+  });
+
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "bad-aliased-consumer.ts"),
+    `expected aliased tainted export leak, got ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "bad-narrowed-unknown.ts"),
+    `expected narrowed unknown leak, got ${JSON.stringify(ifcViolations)}`,
+  );
+  const hostExports = exportsOf("host.ts");
+  assert.ok(
+    hostExports instanceof Set
+    && hostExports.has("taintedHost")
+    && hostExports.has("aliasedTainted")
+    && !hostExports.has("cleanHostUtil"),
+    `nested arrows inside exported functions must scope to enclosing exports, got ${JSON.stringify(hostExports ? [...hostExports] : hostExports)}`,
+  );
+  assert.equal(watchedBasenames.has("unrelated-importer.ts"), false, "importer of cleanHostUtil must not be activated");
 });

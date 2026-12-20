@@ -401,7 +401,9 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   const saveWebTurbo = stepByName(ci.jobs.web.steps, "Save the Turbo cache");
   assert.equal(saveWebTurbo.uses, "./.github/actions/scoped-turbo-cache-save");
   assert.match(saveWebTurbo.if, /steps\.turbo-cache\.outputs\.cache-hit != 'true'/u);
+  assert.match(saveWebTurbo.if, /matrix\.scope != 'web-check' && matrix\.scope != 'web-unit'/u);
   assert.equal(saveWebTurbo.with["before-fingerprint"], "${{ steps.turbo-prepare.outputs.fingerprint }}");
+  assert.match(saveWebTurbo.with["max-mb"], /'24'/u);
 
   // Hub cache actions & key parity: `ci.yml` and `ci-cache-warm.yml` share
   // `hub-caches-restore` and `hub-caches-save`, which delegate Turbo cache
