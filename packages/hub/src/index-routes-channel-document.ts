@@ -8,7 +8,6 @@ import {
   parseDocumentTransactionUndoRequest,
   type ChannelDocumentCommentPayload,
   type ChannelDocumentPatchResponse,
-  type DocumentTransactionFlowBlockUpdate,
 } from "@xmatrix/protocol";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import {
@@ -26,7 +25,6 @@ import {
 } from "./channel-document-history";
 import {
   appendChannelMessage,
-  applyChannelDocumentPatchBatch,
   channelBlockHistory,
   channelEvaluationTraces,
   channelMessageCommand,
@@ -47,6 +45,7 @@ import { scheduleChannelAbout } from "./channel-about-schedule";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import {
   documentActorSnapshot,
+  executeUnifiedDocumentPatch,
   executeUnifiedDocumentTransaction,
   statusForAnchorError,
   undoUnifiedDocumentTransaction,
@@ -56,7 +55,7 @@ import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
 import { postgresReadChannelBlockText } from "./postgres-message-authority";
-import { channelAboutEventForMessage, dispatchProductMessageTombstonePostCommit, scheduleBestEffortPostCommit } from "./product-message-post-commit";
+import { channelAboutEventForMessage } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
@@ -381,222 +380,92 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       request => request.mode === "append" ? undefined : documentEnds(request));
     if (!ctx.ok) return ctx.response;
     const { channelId, actor, input: patchRequest, rawMessages, hasOlder, window } = ctx;
+    if (patchRequest.mode !== "append") {
+      const receipt = await executeUnifiedDocumentPatch(c.env, {
+        hostChannelId: channelId, actor, authUser: ctx.authUser,
+        opId: patchRequest.opId ?? productCommandId(c.req.raw, "doc-patch"),
+        patch: { request: patchRequest, snapshot: { rawMessages, hasOlder, window } },
+      });
+      if (actor.run && receipt.focusBlockId) {
+        scheduleAgentRunAttention(c, actor.run, {
+          channelId, blockId: receipt.focusBlockId, charOffset: receipt.focusCharOffset,
+          charEnd: receipt.focusCharOffset, verb: "editing", source: "explicit_write",
+        });
+      }
+      return c.json(receipt, 200, NO_STORE);
+    }
+
     const plan = planChannelDocumentPatch(window, patchRequest);
     if (!plan.ok) {
       return c.json({ error: plan.error, code: plan.code, matchCount: plan.matchCount }, statusForAnchorError(plan.code));
     }
 
     const snapshot = documentActorSnapshot(actor);
-    let appendedBlockId: string | undefined;
-    let appendedLength = 0;
-    let nextContentRevision = window.view.contentRevision;
-    let updatedBlocks: DocumentTransactionFlowBlockUpdate[] | undefined;
-    let removedBlockIds: string[] | undefined;
-    let evictBlockIds: string[] | undefined;
-    let nextWindow = window;
-    const transactionGroupId = crypto.randomUUID();
-    const clearProofPrefix = `tx-clear:${transactionGroupId}`;
-
-    const appendOp = plan.operations.length === 1 && plan.operations[0]!.kind === "append"
-      ? plan.operations[0]!
-      : undefined;
-    if (appendOp) {
-      const messageId = crypto.randomUUID();
-      const appendCommand = {
-        commandId: patchRequest.opId
-          ? `doc-patch:${patchRequest.opId}`
-          : productCommandId(c.req.raw, "doc-patch-append", messageId),
-        messageId,
-        channelId,
-        body: appendOp.body,
-        sender: snapshot,
-        principal: actor.principal,
-      };
-      const res = await channelMessageResult(() =>
-        appendChannelMessage(c.env, channelId, appendCommand),
-      );
-      if (!res.ok) return res.response;
-      appendedBlockId = messageId;
-      appendedLength = appendOp.body.length;
-      if (typeof res.payload.contentRevision === "number") {
-        nextContentRevision = res.payload.contentRevision;
-      }
-      const scheduleTask = (task: Promise<unknown>) => {
-        try {
-          if (typeof c.executionCtx?.waitUntil === "function") {
-            c.executionCtx.waitUntil(task);
-            return;
-          }
-        } catch {
-          /* Hono throws when executionCtx is unavailable in unit tests */
+    const messageId = crypto.randomUUID();
+    const appendCommand = {
+      commandId: patchRequest.opId
+        ? `doc-patch:${patchRequest.opId}`
+        : productCommandId(c.req.raw, "doc-patch-append", messageId),
+      messageId,
+      channelId,
+      body: patchRequest.text,
+      sender: snapshot,
+      principal: actor.principal,
+    };
+    const res = await channelMessageResult(() =>
+      appendChannelMessage(c.env, channelId, appendCommand),
+    );
+    if (!res.ok) return res.response;
+    const scheduleTask = (task: Promise<unknown>) => {
+      try {
+        if (typeof c.executionCtx?.waitUntil === "function") {
+          c.executionCtx.waitUntil(task);
+          return;
         }
-        void task;
-      };
+      } catch {
+        /* Hono throws when executionCtx is unavailable in unit tests */
+      }
+      void task;
+    };
+    const confirmedId = typeof res.payload.messageId === "string" ? res.payload.messageId : messageId;
+    if (res.payload.reused !== true) {
       scheduleChannelLiveDelivery(c.env, scheduleTask, channelId, {
-        messageId,
+        messageId: confirmedId,
         channelId,
         sequence: res.payload.sequence,
-        body: appendOp.body,
+        body: patchRequest.text,
         sentAt: res.payload.committedAt,
         from: actor.from,
       });
-      if (res.payload.reused !== true) {
-        const aboutEvent = channelAboutEventForMessage(Number(res.payload.sequence));
-        if (aboutEvent) {
-          scheduleTask(
-            scheduleChannelAbout(c.env, { channelId, event: aboutEvent }).catch(() => undefined),
-          );
-        }
-      }
-    } else if (plan.operations.length > 0) {
-      const batchOps = plan.operations.filter(
-        (op): op is Exclude<typeof op, { readonly kind: "append" }> => op.kind !== "append",
-      );
-      const batchCommandId = patchRequest.opId
-        ? `doc-patch:${patchRequest.opId}`
-        : productCommandId(
-            c.req.raw,
-            `doc-patch-${plan.mode}`,
-            batchOps.map((op) => `${op.kind}:${op.chunkId}`).join(",").slice(0, 120),
-          );
-      const settledClearProofOpIds =
-        plan.clearsEntireWindow && plan.clearedAnchorBlockId
-          ? [`${clearProofPrefix}:${plan.clearedAnchorBlockId}`]
-          : undefined;
-      const res = await channelMessageResult(() =>
-        applyChannelDocumentPatchBatch(c.env, channelId, {
-          commandId: batchCommandId,
-          channelId,
-          operations: batchOps,
-          actorSnapshot: snapshot,
-          principal: actor.principal,
-          expectedContentRevision: patchRequest.expectedRevision ?? window.view.contentRevision,
-          ...(settledClearProofOpIds ? { settledClearProofOpIds } : {}),
-          forceRecordBlockRevision: plan.clearsEntireWindow === true,
-        }),
-      );
-      if (!res.ok) return res.response;
-      if (typeof res.payload.contentRevision === "number") {
-        nextContentRevision = res.payload.contentRevision;
-      }
-      const deletedChunkIds = batchOps.filter((op) => op.kind === "recall").map((op) => op.chunkId);
-      removedBlockIds = deletedChunkIds;
-      const editedEntries = Array.isArray(res.payload.editedMessages)
-        ? (res.payload.editedMessages as { message: Record<string, unknown>; previousBody: string }[])
-        : [];
-      const editedById = new Map<string, Record<string, unknown>>();
-      updatedBlocks = [];
-      for (const { message } of editedEntries) {
-        const blockId = String(message.messageId ?? "");
-        if (!blockId) continue;
-        editedById.set(blockId, message);
-        updatedBlocks.push({
-          blockId,
-          entityVersion: Number(message.entityVersion ?? 1),
-          body: typeof message.body === "string" ? message.body : "",
-          ...(typeof message.sequence === "number" ? { sequence: message.sequence } : {}),
-          ...(typeof message.position === "string" ? { position: message.position } : {}),
-          editedAt: typeof message.editedAt === "string" ? message.editedAt : new Date().toISOString(),
-          message,
-        });
-      }
-      evictBlockIds = [...new Set([...updatedBlocks.map((b) => b.blockId), ...deletedChunkIds])];
-      const removedSet = new Set(deletedChunkIds);
-      const nextRaw: StorageChunkInput[] = rawMessages.map((msg) => {
-        if (removedSet.has(msg.messageId)) {
-          return { ...msg, body: "", recalledAt: String(res.payload.committedAt ?? new Date().toISOString()) };
-        }
-        const upd = editedById.get(msg.messageId);
-        if (upd) {
-          return {
-            ...msg,
-            recalledAt: null,
-            body: typeof upd.body === "string" ? upd.body : msg.body,
-            entityVersion: Number(upd.entityVersion ?? msg.entityVersion ?? 1),
-          };
-        }
-        return msg;
-      });
-      nextWindow = projectChannelDocumentWindow(channelId, nextRaw, hasOlder, {
-        ...(window.view.historyHeadSequence !== undefined
-          ? { historyHeadSequence: window.view.historyHeadSequence }
-          : {}),
-        ...(nextContentRevision !== undefined ? { contentRevision: nextContentRevision } : {}),
-      });
-
-      if (actor.principal.kind === "user" && deletedChunkIds.length > 0) {
-        const committedAt = typeof res.payload.committedAt === "string" ? res.payload.committedAt : undefined;
-        await scheduleBestEffortPostCommit(
-          c,
-          Promise.all(
-            deletedChunkIds.map((chunkId) =>
-              dispatchProductMessageTombstonePostCommit({
-                env: c.env,
-                channelId,
-                messageId: chunkId,
-                actorUserId: actor.principal.id,
-                ...(committedAt ? { committedAt } : {}),
-              }),
-            ),
-          ),
+      const aboutEvent = channelAboutEventForMessage(Number(res.payload.sequence));
+      if (aboutEvent) {
+        scheduleTask(
+          scheduleChannelAbout(c.env, { channelId, event: aboutEvent }).catch(() => undefined),
         );
       }
     }
-
+    const nextRevision = typeof res.payload.contentRevision === "number" ? res.payload.contentRevision : undefined;
+    // An append may race a later insert. Avoid synthesizing a token across a
+    // gap in the revision sequence, or attaching a pre-append window to a write.
+    const nextWindow = !res.payload.reused && nextRevision === (window.view.contentRevision ?? 0) + 1
+      ? projectChannelDocumentWindow(channelId, [...rawMessages, {
+          messageId: confirmedId, sequence: Number(res.payload.sequence), body: patchRequest.text,
+          authorKind: actor.principal.kind, entityVersion: 1,
+        }], hasOlder, { contentRevision: nextRevision })
+      : null;
     if (actor.run) {
-      const anchorBlockId = plan.cursorAnchor?.chunkId ?? appendedBlockId;
-      const anchorStart = plan.cursorAnchor?.charOffset ?? appendedLength;
-      const anchorEnd = plan.cursorAnchor?.charEnd ?? appendedLength;
-      if (anchorBlockId) {
-        scheduleAgentRunAttention(c, actor.run, {
-          channelId,
-          blockId: anchorBlockId,
-          charOffset: anchorStart,
-          charEnd: anchorEnd,
-          verb: patchRequest.mode === "append" ? "writing" : "editing",
-          source: "explicit_write",
-        });
-      }
+      scheduleAgentRunAttention(c, actor.run, {
+        channelId, blockId: confirmedId, charOffset: patchRequest.text.length, charEnd: patchRequest.text.length,
+        verb: "writing", source: "explicit_write",
+      });
     }
-
-    const undoToken =
-      plan.inverseEdits && plan.inverseEdits.length > 0 && nextContentRevision !== undefined
-        ? {
-            transactionGroupId,
-            inverseSpans: plan.inverseEdits.map((inv) => ({
-              source: { kind: "flow" as const, channelId },
-              expectedRevision: nextContentRevision!,
-              ...(plan.clearsEntireWindow && plan.clearedAnchorBlockId
-                ? { startBlockId: plan.clearedAnchorBlockId, startCharOffset: 0 } : {}),
-              from: inv.from,
-              to: inv.to,
-              ...(nextWindow.view.windowToken ? { windowToken: nextWindow.view.windowToken } : {}),
-              expectedText: inv.expectedText,
-              restoreText: inv.restoreText,
-            })),
-          }
-        : undefined;
-
     const responseBody: ChannelDocumentPatchResponse = {
-      ok: true,
-      mode: plan.mode,
-      appliedStart: plan.appliedStart,
-      appliedEnd: plan.appliedEnd,
-      totalChars: plan.totalChars,
-      mutatedChunks: plan.operations.length,
-      ...(nextContentRevision !== undefined ? { contentRevision: nextContentRevision } : {}),
-      ...(nextWindow.view.windowToken ? { windowToken: nextWindow.view.windowToken } : {}),
-      ...(nextWindow.view.blocks ? { blocks: nextWindow.view.blocks } : {}),
-      ...(updatedBlocks ? { updatedBlocks } : {}),
-      ...(removedBlockIds ? { removedBlockIds } : {}),
-      ...(evictBlockIds ? { evictBlockIds } : {}),
-      ...(plan.cursorAnchor
-        ? {
-            focusBlockId: plan.cursorAnchor.startChunkId,
-            focusCharOffset: plan.cursorAnchor.startCharOffset,
-          }
-        : {}),
-      ...(undoToken ? { undo: undoToken } : {}),
+      ok: true, mode: "append", appliedStart: plan.appliedStart, appliedEnd: plan.appliedEnd,
+      totalChars: plan.totalChars, mutatedChunks: 1,
+      ...(nextRevision !== undefined ? { contentRevision: nextRevision } : {}),
+      ...(nextWindow ? {
+        windowToken: nextWindow.view.windowToken, blocks: nextWindow.view.blocks,
+      } : {}),
     };
     return c.json(responseBody, 200, NO_STORE);
   }));

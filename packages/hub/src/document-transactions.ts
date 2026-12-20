@@ -12,6 +12,8 @@ import {
 import {
   reassemblePageMarkdownFromBlocks,
   sha256Hex,
+  type ChannelDocumentPatchRequest,
+  type ChannelDocumentPatchResponse,
   type DocumentInverseSpan,
   type DocumentTransactionFlowBlockUpdate,
   type DocumentTransactionRequest,
@@ -26,6 +28,7 @@ import type { messageMutationActor } from "./agent-run-channel-delegation";
 import {
   alignDocumentWindowToToken,
   locateDocumentAnchor,
+  planChannelDocumentPatch,
   planChannelDocumentRangeEdits,
   projectChannelDocumentWindow,
   type ChannelDocumentWindow,
@@ -47,6 +50,7 @@ import { runningPageNornPrograms } from "./norn-page-programs";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import {
   postgresCachedMessageRoute,
+  reanchorTargetInlineComments,
   postgresPrepareAndCommitDocumentPatchInTx,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
@@ -246,12 +250,16 @@ export function documentActorSnapshot(actor: DocumentWriteActor): Record<string,
   return {
     kind: actor.principal.kind,
     id: actor.principal.id,
-    name: actor.from.name,
+    name: actor.from.name ?? actor.from.label ?? actor.principal.id,
     ...(actor.run?.instanceId ? { instanceId: actor.run.instanceId } : {}),
   };
 }
 
-export interface UnifiedTransactionExecutionInput {
+interface UnifiedTransactionExecutionInput {
+  readonly patch?: {
+    readonly request: Exclude<ChannelDocumentPatchRequest, { mode: "append" }>;
+    readonly snapshot: LoadedFlowSnapshot;
+  };
   readonly hostChannelId: string;
   readonly authUser: AuthUser;
   readonly actor: DocumentWriteActor;
@@ -290,6 +298,10 @@ async function runUnifiedTransactionCore(
     }
   }
 
+  if (input.patch) {
+    const source = { kind: "flow", channelId: hostChannelId } as const;
+    groupsByKey.set(sourceKeyOf(source), { source, edits: [] });
+  }
   const orderedSourceKeys = [...groupsByKey.keys()].sort();
   const hasMultipleSources = orderedSourceKeys.length > 1;
   const actorSnapshot = documentActorSnapshot(actor);
@@ -300,7 +312,11 @@ async function runUnifiedTransactionCore(
       opId,
       hostChannelId,
       principal: { kind: actor.principal.kind, id: actor.principal.id },
-      spans: spans.map(({ span, insertText }) => ({ ...span, insertText })),
+      // Digest the original request. A replay must not resolve its old quote
+      // a second time against a document that the first call already changed.
+      ...(input.patch ? { patch: input.patch.request } : {
+        spans: spans.map(({ span, insertText }) => ({ ...span, insertText })),
+      }),
       ...(input.incomingClearProofPrefix ? { undo: input.incomingClearProofPrefix } : {}),
     }),
   );
@@ -329,7 +345,8 @@ async function runUnifiedTransactionCore(
       for (const key of orderedSourceKeys) {
         const group = groupsByKey.get(key)!;
         if (group.source.kind === "flow") {
-          loadedFlow = await loadFlowSnapshot(env, group.source.channelId, actor.principal, group.edits[0]!.span);
+          loadedFlow = input.patch?.snapshot ??
+            await loadFlowSnapshot(env, group.source.channelId, actor.principal, group.edits[0]!.span);
         } else {
           // An unavailable program registry cannot establish that editing is safe.
           const running = await runningPageNornPrograms(env, {
@@ -432,19 +449,41 @@ async function runUnifiedTransactionCore(
                 .slice()
                 .sort((a, b) => a.from - b.from || a.to - b.to || a.spanIndex - b.spanIndex);
 
-              const plan = planChannelDocumentRangeEdits(flowWindow, sortedFlowEdits, {
-                transactionClearProofPrefix: input.incomingClearProofPrefix,
-              });
+              const plan = input.patch
+                ? planChannelDocumentPatch(flowWindow, input.patch.request)
+                : planChannelDocumentRangeEdits(flowWindow, sortedFlowEdits, {
+                    transactionClearProofPrefix: input.incomingClearProofPrefix,
+                  });
               if (!plan.ok) {
-                throw new DocumentTransactionHttpError(plan.code, statusForAnchorError(plan.code), plan.error);
+                throw new DocumentTransactionHttpError(plan.code, statusForAnchorError(plan.code), plan.error, {
+                  matchCount: plan.matchCount,
+                });
               }
 
-              const expectedRevision = group.edits[0]!.span.expectedRevision;
+              const expectedRevision = flowWindow.view.windowToken!.contentRevision;
+              const captureInverse = (revision: number, token?: DocumentTransactionSourceReceipt["windowToken"]) => {
+                plan.inverseEdits?.forEach((inv, idx) => {
+                  const index = input.patch ? idx : sortedFlowEdits[idx]!.spanIndex;
+                  inverseBySpanIndex.set(index, {
+                    source: group.source, expectedRevision: revision,
+                    ...(token ? { windowToken: token } : {}),
+                    ...(plan.clearsEntireWindow && plan.clearedAnchorBlockId
+                      ? { startBlockId: plan.clearedAnchorBlockId, startCharOffset: 0 } : {}),
+                    ...inv,
+                  });
+                });
+              };
               const appendOnly = plan.operations.length === 1 && plan.operations[0]!.kind === "append"
                 ? plan.operations[0]!
                 : undefined;
 
               if (appendOnly) {
+                // Creating the first paragraph goes through append authority,
+                // which cannot participate in this transaction. No Page can
+                // be committed before an independent append or a missing undo.
+                if (hasMultipleSources || input.incomingClearProofPrefix) {
+                  throw new DocumentTransactionHttpError("window_mismatch", 409, "Cannot restore or join an empty Flow without its original anchor.");
+                }
                 pendingEmptyFlowAppend = {
                   channelId: group.source.channelId,
                   body: appendOnly.body,
@@ -456,21 +495,10 @@ async function runUnifiedTransactionCore(
                   source: group.source,
                   newRevision: nextRev,
                   appliedFrom: plan.appliedStart,
-                  appliedEnd: plan.appliedEnd,
                   appliedTo: plan.appliedEnd,
                   totalChars: plan.totalChars,
-                } as unknown as DocumentTransactionSourceReceipt);
-                sortedFlowEdits.forEach((edit, idx) => {
-                  const inv = plan.inverseEdits![idx]!;
-                  inverseBySpanIndex.set(edit.spanIndex, {
-                    source: group.source,
-                    expectedRevision: nextRev,
-                    from: inv.from,
-                    to: inv.to,
-                    expectedText: inv.expectedText,
-                    restoreText: inv.restoreText,
-                  });
                 });
+                captureInverse(nextRev);
                 continue;
               }
 
@@ -493,18 +521,7 @@ async function runUnifiedTransactionCore(
                   removedBlockIds: [],
                   evictBlockIds: [],
                 });
-                sortedFlowEdits.forEach((edit, idx) => {
-                  const inv = plan.inverseEdits![idx]!;
-                  inverseBySpanIndex.set(edit.spanIndex, {
-                    source: group.source,
-                    expectedRevision,
-                    from: inv.from,
-                    to: inv.to,
-                    windowToken: currentWindowToken,
-                    expectedText: inv.expectedText,
-                    restoreText: inv.restoreText,
-                  });
-                });
+                captureInverse(expectedRevision, currentWindowToken);
                 continue;
               }
 
@@ -629,20 +646,7 @@ async function runUnifiedTransactionCore(
                   : {}),
               });
 
-              sortedFlowEdits.forEach((edit, idx) => {
-                const inv = plan.inverseEdits![idx]!;
-                inverseBySpanIndex.set(edit.spanIndex, {
-                  source: group.source,
-                  expectedRevision: newRevision,
-                  from: inv.from,
-                  to: inv.to,
-                  windowToken: nextWindowToken,
-                  ...(plan.clearsEntireWindow && plan.clearedAnchorBlockId
-                    ? { startBlockId: plan.clearedAnchorBlockId, startCharOffset: 0 } : {}),
-                  expectedText: inv.expectedText,
-                  restoreText: inv.restoreText,
-                });
-              });
+              captureInverse(newRevision, nextWindowToken);
             } else {
               // Page source inside the exact same PostgreSQL transaction!
               const pageSource = group.source;
@@ -788,19 +792,9 @@ async function runUnifiedTransactionCore(
           }
 
           // Preserve caller's original source appearance order for `results` and `undo.inverseSpans`.
-          const seenResultKeys = new Set<string>();
-          const orderedResults: DocumentTransactionSourceReceipt[] = [];
-          for (const entry of spans) {
-            const key = sourceKeyOf(entry.span.source);
-            if (!seenResultKeys.has(key)) {
-              seenResultKeys.add(key);
-              const receipt = receiptByKey.get(key);
-              if (receipt) orderedResults.push(receipt);
-            }
-          }
-          const orderedInverseSpans: DocumentInverseSpan[] = spans.map(
-            (entry) => inverseBySpanIndex.get(entry.spanIndex)!,
-          );
+          const orderedResults = Array.from(groupsByKey.keys(), key => receiptByKey.get(key)!);
+          const orderedInverseSpans = Array.from({ length: input.patch ? 1 : spans.length },
+            (_, index) => inverseBySpanIndex.get(index)!);
 
           const response: DocumentTransactionResponse = {
             ok: true,
@@ -922,11 +916,21 @@ async function runUnifiedTransactionCore(
       // Post-commit live Yjs DO sync & WebSocket delivery for all mutated Flow blocks and Pages!
       const sideEffects: Promise<unknown>[] = [];
       if (effects.flowCommitResult && effects.flowChannelId) {
+        const edits = effects.flowCommitResult.editedMessages;
+        const reanchoredCommentMessages: Record<string, unknown>[] = [];
+        for (const { message, previousBody } of Array.isArray(edits) ? edits : []) {
+          if (typeof message.body !== "string" || previousBody === message.body) continue;
+          reanchoredCommentMessages.push(...await reanchorTargetInlineComments(db, {
+            requestId, spaceId, channelId: effects.flowChannelId,
+            targetMessageId: message.messageId, targetParentMessageId: message.parentMessageId,
+            previousBody, nextBody: message.body, editedAt: message.editedAt,
+          }));
+        }
         sideEffects.push(
           deliverDocumentPatchBatchSideEffects(
             env,
             effects.flowChannelId,
-            effects.flowCommitResult,
+            { ...effects.flowCommitResult, reanchoredCommentMessages },
             actor.principal,
             scope,
           ),
@@ -969,6 +973,23 @@ async function runUnifiedTransactionCore(
   } catch (error) {
     throw normalizeTransactionError(error);
   }
+}
+
+/** Translate the CLI patch response at the edge. Planning, authorization,
+ * replay, persistence, undo and delivery are shared with Web selections. */
+export async function executeUnifiedDocumentPatch(
+  env: Env,
+  input: Pick<UnifiedTransactionExecutionInput, "hostChannelId" | "actor" | "authUser" | "opId"> & {
+    readonly patch: NonNullable<UnifiedTransactionExecutionInput["patch"]>;
+  },
+): Promise<ChannelDocumentPatchResponse> {
+  const tx = await runUnifiedTransactionCore(env, { ...input, spans: [] });
+  const { source: _source, appliedFrom, appliedTo, newRevision, ...fields } = tx.results[0]!;
+  return {
+    ok: true, mode: input.patch.request.mode, ...fields, appliedStart: appliedFrom, appliedEnd: appliedTo,
+    mutatedChunks: fields.evictBlockIds?.length ?? 0,
+    contentRevision: newRevision, undo: tx.undo,
+  };
 }
 
 export async function executeUnifiedDocumentTransaction(
