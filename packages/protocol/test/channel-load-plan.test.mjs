@@ -103,7 +103,9 @@ test("CEGAR #188: warm startup list <= 50 ms and visible <= 100 ms verify, while
   assert.equal(warmList.verdict, "verified", `startup_warm_list must verify: ${JSON.stringify(warmList)}`);
   assert.ok(warmList.upperUs <= 50_000);
 
-  const warmVisible = verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95");
+  const warmVisible = verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95", {
+    workload: { startupSnapshot: "complete" },
+  });
   assert.equal(warmVisible.verdict, "verified", `startup_warm_visible must verify: ${JSON.stringify(warmVisible)}`);
   assert.ok(warmVisible.upperUs <= 100_000);
 
@@ -278,5 +280,15 @@ test("unusable remaining-work evidence cannot be rounded into a free preload", (
       workload: { openingRows: 18, preload: { state: "pending", remaining } },
     });
     assert.equal(result.verdict, "unverified_gap");
+  }
+});
+
+test("a warm list alone cannot certify the local startup frame, even with a fast IDB lookup", () => {
+  for (const startupSnapshot of [undefined, "catalog_only", "stale"]) {
+    const result = verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95", {
+      workload: { startupSnapshot },
+      stageOverrides: { network_edge_rtt: { minFixedUs: 500_000 } },
+    });
+    assert.notEqual(result.verdict, "verified");
   }
 });

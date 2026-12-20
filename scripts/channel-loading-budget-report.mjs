@@ -35,6 +35,7 @@ export const LOADING_PERFORMANCE_BUDGETS = {
   /** Apply the same user-visible target to each cache outcome, including network time. */
   switchVisibleP50Ms: 30,
   switchVisibleP95Ms: 50,
+  switchStallMs: 1_000,
   /** Hot channel-loading PostgreSQL operations: max avg ms & max share of sessions >= 1 s. */
   operations: {
     "message.batch-tails": { maxAvgMs: 500, maxOver1sShare: 0.10 },
@@ -140,6 +141,8 @@ export function loadingBudgetQueries(hours, options = {}) {
       quantileExactWeighted(0.95)(double4, if(double4 >= 0, _sample_interval, 0)) AS messages_p95,
       quantileExactWeighted(0.5)(double3 - double4, if(${paired}, _sample_interval, 0)) AS after_messages_p50,
       quantileExactWeighted(0.95)(double3 - double4, if(${paired}, _sample_interval, 0)) AS after_messages_p95,
+      sum(if(double3 >= ${LOADING_PERFORMANCE_BUDGETS.switchStallMs}, 1, 0)) AS stalls,
+      max(double3) AS worst_ms,
       sum(if(${paired}, 1, 0)) AS paired,
       sum(if(${late}, 1, 0)) AS late_after_messages,
       sum(_sample_interval) AS switch_weight,
@@ -271,6 +274,11 @@ export function assessLoadingReport(
     const row = switches.find(entry => entry.cache === cache);
     if (row && Number(row.paired) !== Number(row.samples)) {
       modelGaps.push(`${cache} has ${row.paired ?? 0}/${row.samples} valid messages-to-visible pairs`);
+    }
+    // Individual observed stalls have no percentile or weighting requirement.
+    // Keep reporting insufficient coverage independently of the spike alert.
+    if (Number(row?.stalls) > 0) {
+      failures.push(`channel switch (${cache}) ${row.stalls} stall(s) >= ${budgets.switchStallMs} ms, worst ${row.worst_ms} ms`);
     }
     if (!enough(`channel_switch_timing(${cache})`, row?.samples)) continue;
     const label = `channel switch (${cache}) visible`;

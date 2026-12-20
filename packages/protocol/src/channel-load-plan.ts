@@ -33,6 +33,8 @@ export type ChannelLoadTargetName =
   | "startupVisibleP95";
 
 export interface ChannelLoadWorkload {
+  /** Only an admitted, revision-matched tail with all layout dependencies can paint locally. */
+  readonly startupSnapshot?: "complete" | "catalog_only" | "stale";
   /** Evidence at press time, independent of how many messages are cached. */
   readonly preload?:
     | { readonly state: "ready" }
@@ -59,6 +61,7 @@ export interface ChannelLoadStageOverride {
 }
 
 export type ChannelLoadDagNode =
+  | { readonly op: "startup_snapshot" }
   | { readonly op: "preload_completion" }
   | { readonly op: "stage"; readonly stage: string }
   | { readonly op: "frame0_commit"; readonly stage: string }
@@ -229,6 +232,9 @@ export function evaluateChannelLoadPlanDag(
         maxViolBps,
       });
     }
+    if (node.op === "startup_snapshot") {
+      return evalNode({ op: "stage", stage: "startup_idb_tail_hydrate" }, seenRefs);
+    }
     if (node.op === "preload_completion") {
       const lookup = evalNode({ op: "stage", stage: "client_cache_lookup" }, seenRefs);
       if (workload.preload?.state === "ready") return lookup;
@@ -243,6 +249,9 @@ export function evaluateChannelLoadPlanDag(
       return loadComposeSerial(lookup, { lowerUs: 0, upperUs: 0, tailViolBps: 10_000 });
     }
     const right = evalNode(node.right, seenRefs);
+    // A catalog hit says nothing about the presence or usability of the
+    // local document. Only the network branch can then supply the frame.
+    if (node.left.op === "startup_snapshot" && workload.startupSnapshot !== "complete") return right;
     if (node.left.op === "preload_completion" && workload.preload?.state === "invalid") return right;
     return loadComposeParallelRace(evalNode(node.left, seenRefs), right, maxViolBps);
   };

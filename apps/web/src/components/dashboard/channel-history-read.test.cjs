@@ -49,7 +49,7 @@ function installWindowStubs() {
   };
 }
 
-function makeReadHarness({ fetchChannelHistoryQuery, relaySocketLive = () => false, catalogHead, disk, initialRevision, initialMessages = [row("ch-1", 1, "v1")], queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }) }) {
+function makeReadHarness({ fetchChannelHistoryQuery, relaySocketLive = () => false, catalogHead, disk, preload = disk?.preload, initialRevision, initialMessages = [row("ch-1", 1, "v1")], queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }) }) {
   const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
   if (initialMessages.length > 0) {
     rebuild(historyBook, "ch-1", initialMessages, false, { contentRevision: initialRevision });
@@ -80,7 +80,8 @@ function makeReadHarness({ fetchChannelHistoryQuery, relaySocketLive = () => fal
     historyBook,
     historyChannelIdRef: { current: "ch-1" },
     historyPreloadKey: (_token, cid) => cid,
-    historyPreloadRef: { current: { has: () => Boolean(disk?.preload) } },
+    historyPreloadRef: { current: { has: () => Boolean(preload) } },
+    selectedSpaceId: "s",
     historyRefreshInFlightRef: { current: false },
     tailContiguity,
     historyTailContiguous: () => true,
@@ -232,6 +233,35 @@ test("entering a catalog-stale window rebuilds its prefix despite a confirmed in
     assert.deepEqual(harness.historyBook.messages("ch-1"), full);
   } finally {
     harness.cleanup?.();
+    restore();
+  }
+});
+
+test("a trail alone cannot send an opening read down the delta path while its full bundle is in flight", async () => {
+  const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
+  const restore = installWindowStubs();
+  const client = new QueryClient();
+  const key = (name, ids) => xmatrixQueryKeys.domain({ userId: "u1" }, name, ids);
+  const requests = [];
+  try {
+    client.setQueryData(key("conversation-memory-cursor-trail", ["ch-1"]), { spaceId: "s", entries: [] });
+    for (const context of ["trail", "missing edits", "complete"]) {
+      if (context !== "trail") client.setQueryData(key("conversation-page-links", ["s", "ch-1"]), []);
+      const from = { kind: context === "missing edits" ? "agent" : "user" };
+      const harness = makeReadHarness({
+        catalogHead: 1, preload: true, queryClient: client, initialRevision: 1,
+        initialMessages: [{ ...row("ch-1", 1), from }],
+        fetchChannelHistoryQuery: async (_token, _cid, options) => {
+          requests.push(options.afterSequence);
+          return { messages: [], hasMore: false, contentRevision: 1 };
+        },
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      harness.cleanup();
+    }
+    assert.deepEqual(requests, [undefined, undefined, 1]);
+  } finally {
+    client.clear();
     restore();
   }
 });
