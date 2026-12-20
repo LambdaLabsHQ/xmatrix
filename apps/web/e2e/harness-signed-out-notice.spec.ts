@@ -84,7 +84,9 @@ test("its owner turns the Agent off from the notice instead, on its machine, and
   // Agents, opened on this Agent, is where its switch turns it on again.
   await expect(notice.getByRole("link", { name: "Agents", exact: true })).toHaveAttribute("href", `/app/${E2E_SPACE.id}/agents?${
     new URLSearchParams({ agent: JSON.stringify([E2E_SPACE.id, key.ownerUserId, key.machineId, key.harness]) })}`);
-  await expect(notice.getByRole("button")).toHaveCount(0);
+  // The notice can still be dismissed, but no sign-in or retry action remains.
+  await expect(notice.getByRole("button")).toHaveCount(1);
+  await expect(notice.getByRole("button")).toHaveAccessibleName("Dismiss");
   // The machine's own switch, written against the version just read. The refused summon stays refused.
   expect(await fixtureRequestBodies(page, "turn-off")).toEqual([{ key, commandId: expect.stringMatching(/^registration-ui:/u),
     expectedVersion: 3, environment: { ...environment, enabled: false } }]);
