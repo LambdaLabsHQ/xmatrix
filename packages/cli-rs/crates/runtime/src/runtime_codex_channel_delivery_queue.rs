@@ -495,13 +495,15 @@ fn drain_pending_inbound_channel_messages(
         }
         match inbound_channel_message_from_event(event.clone()) {
             Ok(message)
-                if message.channel_id == channel_id && messages.len() < batch_max_messages =>
+                if message.channel_id == channel_id
+                    && (messages.len() < batch_max_messages
+                        || can_coalesce_into_batch(messages, &message)) =>
             {
                 if starts_new_delivery(messages, &message, passthrough_agent) {
                     delivery_boundary = true;
                     restored.push_back(event);
                 } else {
-                    messages.push(message);
+                    push_or_coalesce_same_block_edit(messages, message);
                 }
             }
             Ok(_) => restored.push_back(event),
@@ -541,17 +543,22 @@ fn drain_ready_inbound_channel_messages(
         return;
     }
 
-    while messages.len() < batch_max_messages {
-        let Ok(event) = event_rx.try_recv() else {
-            break;
-        };
+    while let Ok(event) = event_rx.try_recv() {
         match inbound_channel_message_from_event(event.clone()) {
-            Ok(message) if message.channel_id == channel_id => {
+            Ok(message)
+                if message.channel_id == channel_id
+                    && (messages.len() < batch_max_messages
+                        || can_coalesce_into_batch(messages, &message)) =>
+            {
                 if starts_new_delivery(messages, &message, passthrough_agent) {
                     pending_events.push_back(event);
                     break;
                 }
-                messages.push(message);
+                push_or_coalesce_same_block_edit(messages, message);
+            }
+            Ok(_) if messages.len() >= batch_max_messages => {
+                pending_events.push_back(event);
+                break;
             }
             Ok(_) => pending_events.push_back(event),
             Err(other) => {
@@ -563,6 +570,36 @@ fn drain_ready_inbound_channel_messages(
     coalesce_same_block_edits(messages);
 }
 
+fn can_coalesce_into_batch(
+    messages: &[InboundChannelMessage],
+    candidate: &InboundChannelMessage,
+) -> bool {
+    !candidate.message_id.is_empty()
+        && messages
+            .iter()
+            .any(|item| !item.message_id.is_empty() && item.message_id == candidate.message_id)
+}
+
+fn push_or_coalesce_same_block_edit(
+    messages: &mut Vec<InboundChannelMessage>,
+    incoming: InboundChannelMessage,
+) {
+    if !incoming.message_id.is_empty()
+        && let Some(existing) = messages
+            .iter_mut()
+            .find(|item| !item.message_id.is_empty() && item.message_id == incoming.message_id)
+    {
+        let baseline = existing
+            .previous_body
+            .take()
+            .unwrap_or_else(|| existing.body.clone());
+        *existing = incoming;
+        existing.previous_body = Some(baseline);
+        return;
+    }
+    messages.push(incoming);
+}
+
 /// Coalesces multiple queued deliveries for the same `message_id` inside one
 /// turn batch so rapid edits merge into a single combined diff (earliest
 /// baseline -> latest body/version) instead of replaying stale intermediates.
@@ -572,19 +609,7 @@ fn coalesce_same_block_edits(messages: &mut Vec<InboundChannelMessage>) {
     }
     let mut merged: Vec<InboundChannelMessage> = Vec::with_capacity(messages.len());
     for incoming in messages.drain(..) {
-        if let Some(existing) = merged
-            .iter_mut()
-            .find(|item| !item.message_id.is_empty() && item.message_id == incoming.message_id)
-        {
-            let baseline = existing
-                .previous_body
-                .take()
-                .unwrap_or_else(|| existing.body.clone());
-            *existing = incoming;
-            existing.previous_body = Some(baseline);
-        } else {
-            merged.push(incoming);
-        }
+        push_or_coalesce_same_block_edit(&mut merged, incoming);
     }
     *messages = merged;
 }

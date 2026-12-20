@@ -934,3 +934,177 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
         }
     }
 }
+
+#[tokio::test]
+async fn handle_active_turn_event_queues_steer_allowed_edits_for_queueing_backends_without_interrupt() {
+    use std::sync::{Arc, Mutex};
+    use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent;
+    use xmatrix_cli_core::protocol::AgentInstanceServerMessage;
+
+    struct QueueingInterrupter {
+        queue_until_turn_end: bool,
+        steered: Arc<Mutex<Vec<String>>>,
+        interrupted: Arc<Mutex<bool>>,
+        questions_cancelled: Arc<Mutex<bool>>,
+    }
+
+    impl crate::ActiveTurnInterrupter for QueueingInterrupter {
+        fn queues_edit_steer_until_turn_end(&self) -> bool {
+            self.queue_until_turn_end
+        }
+        async fn answer_question(
+            &self,
+            _reply: &crate::runtime_harness_questions::QuestionnaireReply,
+        ) -> bool {
+            false
+        }
+        async fn cancel_questions_with_reason(&self, _reason: Option<&str>) {
+            *self.questions_cancelled.lock().unwrap() = true;
+        }
+        async fn steer_active_turn_blocks(
+            &self,
+            blocks: Vec<serde_json::Value>,
+        ) -> crate::error::Result<bool> {
+            let text = blocks
+                .first()
+                .and_then(|value| value["text"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            self.steered.lock().unwrap().push(text);
+            Ok(true)
+        }
+        async fn interrupt_active_turn(&self) -> crate::error::Result<()> {
+            *self.interrupted.lock().unwrap() = true;
+            Ok(())
+        }
+    }
+
+    let make_edit = |version: u64, body: &str, steer_allowed: bool| {
+        let sender = channel_fixtures::sender(
+            Some("user:u1"),
+            "user",
+            "Daniel",
+            "u1",
+            "d@example.com",
+        );
+        let mut message = channel_fixtures::message(
+            "block-51",
+            "channel",
+            Some(51),
+            sender,
+            body,
+            "2026-12-20T19:18:00Z",
+        );
+        message.entity_version = Some(version);
+        message.body_hash = Some("a".repeat(64));
+        message.previous_body = Some("prev".into());
+        message.edited_at = Some("2026-12-20T19:20:00Z".into());
+        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
+            message,
+            client_message_id: None,
+            ack_required: Some(true),
+            interrupt_requested: Some(true),
+            steer_allowed: Some(steer_allowed),
+            delivery_intent: Some("work".into()),
+            prompt: Some(format!("Block block-51 changed v{version}: {body}")),
+            wake_entity_version: None,
+        })
+    };
+
+    let agent = test_serialized_agent("grok");
+    let runtime_state = crate::AgentRuntimeStateTracker::new("test");
+    let mut pending = std::collections::VecDeque::new();
+    let mut images = Vec::new();
+
+    // 1. Queueing-only backend (e.g. Grok): steer_allowed edit is NOT written mid-turn and
+    //    does NOT interrupt the running turn, so the caller queues it for coalescing at turn end.
+    let steered = Arc::new(Mutex::new(Vec::new()));
+    let interrupted = Arc::new(Mutex::new(false));
+    let questions_cancelled = Arc::new(Mutex::new(false));
+    let consumed = crate::handle_active_turn_event(
+        &make_edit(14, "half draft", true),
+        &QueueingInterrupter {
+            queue_until_turn_end: true,
+            steered: steered.clone(),
+            interrupted: interrupted.clone(),
+            questions_cancelled: questions_cancelled.clone(),
+        },
+        None,
+        Some("channel"),
+        &agent,
+        &runtime_state,
+        &None,
+        false,
+        "grok ACP",
+        None,
+        None,
+        &mut pending,
+        &mut images,
+        |text, _, _| vec![serde_json::json!({ "type": "text", "text": text })],
+    )
+    .await;
+    assert!(!consumed, "queueing backend must leave steer_allowed edits in pending for coalescing");
+    assert!(steered.lock().unwrap().is_empty(), "must not flood ACP stdin with queued prompt");
+    assert!(!*interrupted.lock().unwrap(), "must not cancel running turn on steer_allowed edit");
+    assert!(*questions_cancelled.lock().unwrap(), "parked questions still cancel on human edit");
+
+    // 2. Explicit @mention (steer_allowed: false) still interrupts immediately.
+    let steered = Arc::new(Mutex::new(Vec::new()));
+    let interrupted = Arc::new(Mutex::new(false));
+    let questions_cancelled = Arc::new(Mutex::new(false));
+    let consumed = crate::handle_active_turn_event(
+        &make_edit(15, "@grok:3 stop and check this", false),
+        &QueueingInterrupter {
+            queue_until_turn_end: true,
+            steered: steered.clone(),
+            interrupted: interrupted.clone(),
+            questions_cancelled: questions_cancelled.clone(),
+        },
+        None,
+        Some("channel"),
+        &agent,
+        &runtime_state,
+        &None,
+        false,
+        "grok ACP",
+        None,
+        None,
+        &mut pending,
+        &mut images,
+        |text, _, _| vec![serde_json::json!({ "type": "text", "text": text })],
+    )
+    .await;
+    assert!(!consumed);
+    assert!(steered.lock().unwrap().is_empty());
+    assert!(*interrupted.lock().unwrap(), "explicit @mention must interrupt running turn");
+
+    // 3. Injecting backend (e.g. Antigravity) still steers mid-turn immediately.
+    let steered = Arc::new(Mutex::new(Vec::new()));
+    let interrupted = Arc::new(Mutex::new(false));
+    let questions_cancelled = Arc::new(Mutex::new(false));
+    let consumed = crate::handle_active_turn_event(
+        &make_edit(16, "updated draft", true),
+        &QueueingInterrupter {
+            queue_until_turn_end: false,
+            steered: steered.clone(),
+            interrupted: interrupted.clone(),
+            questions_cancelled: questions_cancelled.clone(),
+        },
+        None,
+        Some("channel"),
+        &agent,
+        &runtime_state,
+        &None,
+        false,
+        "agy ACP",
+        None,
+        None,
+        &mut pending,
+        &mut images,
+        |text, _, _| vec![serde_json::json!({ "type": "text", "text": text })],
+    )
+    .await;
+    assert!(consumed);
+    assert_eq!(steered.lock().unwrap().len(), 1);
+    assert!(!*interrupted.lock().unwrap());
+}

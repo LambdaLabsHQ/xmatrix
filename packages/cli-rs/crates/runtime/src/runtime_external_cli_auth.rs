@@ -3314,6 +3314,10 @@ impl ActiveTurnInterrupter for AcpInterrupter {
         self.injects_mid_turn_steer && self.can_steer()
     }
 
+    fn queues_edit_steer_until_turn_end(&self) -> bool {
+        self.supports_mid_turn_steer && !self.injects_mid_turn_steer
+    }
+
     async fn steer_live_sync_nudge(&self, text: &str) -> error::Result<bool> {
         self.steer_with_fallback(vec![acp_text_block(text)], None, None, None)
             .await
