@@ -686,7 +686,7 @@ export function SharePublicRows({
               target="_blank"
               rel="noreferrer"
               data-testid="share-post-on-x"
-              className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full bg-foreground px-2.5 text-[12px] font-semibold text-background transition-opacity hover:opacity-90"
+              className={actionClass({ variant: "primary", size: "sm" }, "flex-1 rounded-full")}
             >
               <XBrandIcon className="size-3" />
               <span>Share on X</span>
@@ -700,7 +700,7 @@ export function SharePublicRows({
                   window.setTimeout(() => setCopiedXLink(false), 1500);
                 }).catch(() => {});
               }}
-              className="inline-flex h-7 items-center gap-1 rounded-full bg-foreground/[0.06] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.11]"
+              className={actionClass({ variant: "secondary", size: "sm" }, "rounded-full")}
             >
               {copiedXLink ? <Check className="size-3" /> : <Link2 className="size-3" />}
               <span>{copiedXLink ? "Copied" : "X link"}</span>

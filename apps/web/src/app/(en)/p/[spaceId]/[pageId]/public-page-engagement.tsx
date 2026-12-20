@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Check, Link2, Sparkles } from "lucide-react";
 import { pageHeadingSlug, type PublicShareKind } from "@xmatrix/protocol";
+import { actionClass } from "@/components/ui/action-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
 import {
   buildAttributedShareUrl,
   buildPublicSignupPath,
@@ -301,8 +303,8 @@ export function PublicPageFooterCta({
       data-testid="public-page-footer-cta"
       className="mt-14 rounded-2xl border border-foreground/10 bg-foreground/[0.025] p-6 max-md:mt-10 max-md:p-5"
     >
-      <div className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-muted-foreground">
-        <span className="inline-block size-2 rounded-full bg-emerald-600" aria-hidden="true" />
+      <div className={statusInkClass("attention", "flex items-center gap-2 text-[12px] font-semibold tracking-wide")}>
+        <span className="inline-block size-2 rounded-full bg-current" aria-hidden="true" />
         <span>{kind === "channel" ? words.flowBadge : words.liveBadge}</span>
       </div>
       <h2 className="mt-2 text-[20px] leading-snug font-bold tracking-[-0.01em] text-foreground">
@@ -315,7 +317,7 @@ export function PublicPageFooterCta({
         {openToJoin && (
           <a
             href={joinHref}
-            className="public-page-join inline-flex h-9 items-center gap-1.5 rounded-full bg-foreground px-4 text-[13.5px] font-semibold text-background transition-opacity hover:opacity-90"
+            className={actionClass({ variant: "primary", size: "md" }, "public-page-join rounded-full")}
           >
             <Sparkles className="size-3.5" aria-hidden="true" />
             <span>{words.joinAction}</span>
@@ -324,9 +326,7 @@ export function PublicPageFooterCta({
         <a
           href={signupHref}
           data-testid="public-page-try-xmatrix"
-          className={openToJoin
-            ? "inline-flex h-9 items-center gap-1.5 rounded-full border border-foreground/15 bg-background/60 px-4 text-[13.5px] font-semibold text-foreground transition-colors hover:bg-foreground/6"
-            : "inline-flex h-9 items-center gap-1.5 rounded-full bg-foreground px-4 text-[13.5px] font-semibold text-background transition-opacity hover:opacity-90"}
+          className={actionClass({ variant: openToJoin ? "secondary" : "primary", size: "md" }, "rounded-full")}
         >
           <span>{words.ctaAction}</span>
         </a>
@@ -334,7 +334,7 @@ export function PublicPageFooterCta({
           href={xIntent}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-foreground/12 px-3.5 text-[13px] font-medium text-foreground transition-colors hover:bg-foreground/5"
+          className={actionClass({ variant: "secondary", size: "md" }, "rounded-full")}
         >
           <XBrandIcon className="size-3.5" />
           <span>{words.shareOnX}</span>
@@ -348,7 +348,7 @@ export function PublicPageFooterCta({
               window.setTimeout(() => setCopied(false), 1500);
             });
           }}
-          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-foreground/12 px-3.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+          className={actionClass({ variant: "quiet", size: "md" }, "rounded-full")}
         >
           {copied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />}
           <span>{copied ? words.copied : words.copyLink}</span>
