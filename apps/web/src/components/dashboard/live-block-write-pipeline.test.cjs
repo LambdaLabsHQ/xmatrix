@@ -1,3 +1,5 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
@@ -6,6 +8,7 @@ const {
   coalesceLiveBlockCommitRequest,
   createLiveBlockWriteLoop,
   planLiveBlockCommit,
+  resolveLiveBlockCrdtSyncedAction,
 } = require("./live-block-write-pipeline.ts");
 
 function basePlanInput(overrides = {}) {
@@ -446,4 +449,49 @@ test("mid-typing keepup writes in a zero-agent channel keep deferring until paus
     assert.equal(keepup.deferAutoSummon, true);
     assert.equal(keepup.nextPendingAutoSummonSettle, true);
   }
+});
+
+test("resolveLiveBlockCrdtSyncedAction re-arms auto-commit after reconnect when already CRDT-attached with dirty edits", () => {
+  assert.equal(
+    resolveLiveBlockCrdtSyncedAction({
+      crdtAttached: false,
+      hasUserDocChange: false,
+      currentMarkdown: "hello",
+      lastConfirmedServerBody: "hello",
+    }),
+    "attach",
+  );
+  assert.equal(
+    resolveLiveBlockCrdtSyncedAction({
+      crdtAttached: true,
+      hasUserDocChange: true,
+      currentMarkdown: "hello world",
+      lastConfirmedServerBody: "hello",
+    }),
+    "recommit",
+  );
+  assert.equal(
+    resolveLiveBlockCrdtSyncedAction({
+      crdtAttached: true,
+      hasUserDocChange: false,
+      currentMarkdown: "hello world",
+      lastConfirmedServerBody: "hello",
+    }),
+    "recommit",
+  );
+  assert.equal(
+    resolveLiveBlockCrdtSyncedAction({
+      crdtAttached: true,
+      hasUserDocChange: false,
+      currentMarkdown: "hello",
+      lastConfirmedServerBody: "hello",
+    }),
+    "noop",
+  );
+
+  const viewSrc = fs.readFileSync(path.join(__dirname, "live-block-view.ts"), "utf8");
+  assert.ok(
+    viewSrc.includes("resolveLiveBlockCrdtSyncedAction("),
+    "live-block-view must route CRDT synced events through resolveLiveBlockCrdtSyncedAction",
+  );
 });

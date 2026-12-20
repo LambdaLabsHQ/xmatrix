@@ -104,6 +104,10 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
 
 async function textPoint(page: Page, rowId: string, needle: string, atEnd: boolean) {
   const block = page.locator(`[data-live-block-id="${rowId}"]`);
+  return textPointIn(block, needle, atEnd);
+}
+
+async function textPointIn(block: ReturnType<Page["locator"]>, needle: string, atEnd: boolean) {
   await expect(block).toBeInViewport();
   return block.evaluate((root, { needle, atEnd }) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -119,6 +123,71 @@ async function textPoint(page: Page, rowId: string, needle: string, atEnd: boole
     }
     throw new Error(`Missing text ${needle}`);
   }, { needle, atEnd });
+}
+
+async function openTwoSources(page: Page, embedded: boolean) {
+  const bodies = ["Keep Alpha", embedded ? `Review \`page:${PAGE_ID}#notes\`` : "Bravo end"];
+  await openFlow(page, bodies.map((body, i) => ({
+    channelId: E2E_CHANNEL.id, messageId: "range-" + i, sequence: i + 1, entityVersion: 1, body,
+    sentAt: new Date(Date.parse(E2E_NOW) + i * 1000).toISOString(),
+    from: i === 0 ? E2E_USER_SENDER : { kind: "user", userId: "other", label: "Other", email: "other@xmatrix.test" },
+  })), embedded ? { pageBody: "# Live Note\n\n## Notes\n\nBravo end" } : { patchBody: "Keep pasted end" });
+}
+
+async function dragAcross(page: Page, start: { x: number; y: number }, end: { x: number; y: number }, steps = 12) {
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps });
+  await page.mouse.up();
+}
+
+for (const mode of ["compact", "expanded", "reverse", "direct"] as const) {
+  test(`document range across an embedded Memory reads visible text and never splices the reference (${mode})`, async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openTwoSources(page, true);
+    const embedded = page.getByTestId("memory-live-window-body");
+    await expect(embedded).toContainText("Bravo end");
+    if (mode !== "compact") {
+      await embedded.click();
+      await expect(embedded.locator('[contenteditable="true"]')).toBeFocused();
+    }
+    const outer = await textPoint(page, "range-0", "Alpha", false);
+    const inner = await textPointIn(embedded, "Bravo", true);
+    if (mode === "reverse") await dragAcross(page, inner, outer);
+    else await dragAcross(page, outer, inner, mode === "direct" ? 1 : 24);
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Alpha\n\nReview\n\nBravo");
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+    await page.keyboard.press("Delete");
+    await expect(page.locator('[data-live-block-id="range-0"]')).toHaveText("Keep Alpha");
+    await expect(embedded).toContainText("Bravo end");
+    for (const action of ["patch-range-0", "patch-range-1", "delete-range-1", "memory-page-edit"]) {
+      expect(await fixtureRequests(page, action)).toEqual([]);
+    }
+  });
+}
+
+for (const input of ["paste", "IME", "insertText"] as const) {
+test(`${input} replaces a document range across authors once`, async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openTwoSources(page, false);
+  await page.evaluate(() => navigator.clipboard.writeText("pasted"));
+  await dragAcross(page, await textPoint(page, "range-0", "Alpha", false), await textPoint(page, "range-1", "Bravo", true));
+  await expect(page.getByLabel("Replace selected text")).toBeFocused();
+  if (input === "paste") await page.keyboard.press("ControlOrMeta+v");
+  else {
+    if (input === "IME") {
+      const session = await context.newCDPSession(page);
+      await session.send("Input.imeSetComposition", { text: "拼音", selectionStart: 2, selectionEnd: 2 });
+      expect(await fixtureRequests(page, "patch-range-0")).toEqual([]);
+    }
+    await page.keyboard.insertText("pasted");
+  }
+  await expect(page.locator('[data-live-block-id="range-0"]')).toHaveText("Keep pasted end");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "patch-range-0")).map(patch => patch.body))
+    .toEqual(["Keep pasted end"]);
+});
 }
 
 async function expectMediaCutRefused(page: Page, id: string) {

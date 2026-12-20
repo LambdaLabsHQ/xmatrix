@@ -3,7 +3,7 @@ import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAcces
 import type { QueryResultRow } from "pg";
 import { declaredWaitStandsSql } from "./message-attention-wait.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
-import { ONBOARDING_MESSAGE_KIND, type AgentRegistrationKey } from "@xmatrix/protocol";
+import { ONBOARDING_MESSAGE_KIND, isDismissibleProblemMessageKind, type AgentRegistrationKey } from "@xmatrix/protocol";
 import { ACTIVE_RUN_STATUS_SQL, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isHumanReadOnlyBlockKind, type ChannelFreshInkReadState } from "@xmatrix/protocol";
 import type { ResolvedMessageWorkTarget } from "./message-work-target.js";
 
@@ -799,8 +799,8 @@ export async function mutableMessage(
     throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
   }
   if (access === "coedit_or_admin" &&
-      (input.principal.kind === "user" || input.principal.kind === "agent") &&
-      isCollaborativeProse) {
+      (((input.principal.kind === "user" || input.principal.kind === "agent") && isCollaborativeProse) ||
+        (input.principal.kind === "user" && isDismissibleProblemMessageKind(message.message_kind)))) {
     return message;
   }
   if (input.principal.kind === "user") {

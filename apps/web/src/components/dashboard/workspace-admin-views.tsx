@@ -935,12 +935,23 @@ export async function recallChannelMessage(
   token: string,
   channelId: string,
   messageId: string,
-  options?: { readonly commandId?: string; readonly expectedEntityVersion?: number; readonly current?: () => boolean },
+  options?: {
+    readonly commandId?: string;
+    readonly expectedEntityVersion?: number;
+    readonly permanent?: boolean;
+    readonly current?: () => boolean;
+  },
 ): Promise<ChannelMessage> {
   const basePath = WEB_PROXY_ROUTES.channel_message(channelId, messageId);
-  const url = options?.expectedEntityVersion !== undefined
-    ? `${basePath}?expectedEntityVersion=${encodeURIComponent(String(options.expectedEntityVersion))}`
-    : basePath;
+  const params = new URLSearchParams();
+  if (options?.expectedEntityVersion !== undefined) {
+    params.set("expectedEntityVersion", String(options.expectedEntityVersion));
+  }
+  if (options?.permanent) {
+    params.set("permanent", "true");
+  }
+  const query = params.toString();
+  const url = query ? `${basePath}?${query}` : basePath;
   const commandId = options?.commandId ?? crypto.randomUUID();
   const res = await runIdempotentMutationFetchWithRetry(() => {
     if (options?.current && !options.current()) throw new DOMException("Superseded removal", "AbortError");
