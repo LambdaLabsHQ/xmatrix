@@ -12,6 +12,7 @@ const {
   findLastCoEditableRow,
   isCoEditableFlowRow,
   isFullBlockSelected,
+  readWholeFlowForCopy,
   serializeFlowBlocksForCopy,
 } = require("./document-flow-continuity.ts");
 
@@ -52,6 +53,7 @@ test("isFullBlockSelected distinguishes partial vs full block selection for esca
 });
 
 test("serializeFlowBlocksForCopy joins non-empty non-recalled blocks cleanly", () => {
+  assert.equal(serializeFlowBlocksForCopy([{ body: "    code  " }, { body: "  next" }]), "    code  \n\n  next");
   const text = serializeFlowBlocksForCopy([
     { body: "First block" },
     { body: "Recalled block", recalledAt: "2026-12-09T00:00:00Z" },
@@ -88,4 +90,43 @@ test("human selection and Backspace skip guide blocks even when attributed to th
   assert.equal(canOpenFlowBlockEditor({ ...row, metadata: {} }, true, () => false), true);
   assert.equal(findLastCoEditableRow([row]), undefined);
   assert.equal(isCoEditableFlowRow({ ...row, provenance: undefined }), true);
+});
+
+const source = (id, text, before = false) => ({
+  text, totalChars: text.length, historyHeadSequence: 7, contentRevision: 4, channelId: "demo",
+  windowToken: { contentRevision: 4, totalChars: text.length, firstBlockId: id, lastBlockId: id },
+  blocks: [{ blockId: id, start: 0, end: text.length, editable: true }],
+  ...(before && { hasOlder: true, beforePosition: "V", beforeMessageId: id }),
+});
+
+test("whole-document copy keeps both equal passages in position order across a hidden page", async () => {
+  const last = source("tail", "host page:notes", true);
+  const hidden = source("receipt", "internal", true);
+  hidden.blocks[0].editable = false;
+  const pages = [last, source("b", "Alpha", true), hidden, source("a", "Alpha")];
+  const cursors = [];
+  const text = await readWholeFlowForCopy(async before => {
+    cursors.push(before?.beforeMessageId);
+    return pages.shift();
+  }, [{ id: "row", messageId: "tail", senderKind: "user", body: last.text }], new Map([["row", "host\n\nBravo"]]));
+  assert.equal(text, "Alpha\n\nAlpha\n\nhost\n\nBravo");
+  assert.deepEqual(cursors, [undefined, "tail", "b", "receipt"]);
+});
+
+test("whole-document copy refuses stale or incomplete reads without returning partial text", async () => {
+  const tail = source("b", "tail", true);
+  for (const mismatch of [
+    { contentRevision: 5 }, { historyHeadSequence: 8 }, { channelId: "other" },
+    { hasOlder: true }, { windowToken: undefined }, { totalChars: 5 }, { blocks: [] },
+    { hasOlder: true, beforePosition: "V", beforeMessageId: "b" },
+    source("b", "tail"),
+  ]) {
+    const pages = [tail, { ...source("a", "head"), ...mismatch }];
+    await assert.rejects(readWholeFlowForCopy(async () => pages.shift(), [], new Map()), /complete revision/);
+  }
+  for (const messageId of ["b", "missing"]) {
+    await assert.rejects(readWholeFlowForCopy(async () => source("b", "tail"), [
+      { messageId, senderKind: "user", body: "local draft" },
+    ], new Map()), /complete revision/);
+  }
 });

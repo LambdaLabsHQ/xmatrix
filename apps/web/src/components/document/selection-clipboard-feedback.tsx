@@ -7,8 +7,8 @@ import { useReaderLocale } from "@/lib/onboarding-locale";
 import { CLIPBOARD_FEEDBACK_EVENT, type ClipboardFeedback } from "./selection-clipboard";
 
 const labels = {
-  en: { copied: "Copied", cut: "Cut", failed: "Clipboard unavailable", unsupported: "Select text only" },
-  zh: { copied: "已复制", cut: "已剪切", failed: "剪贴板不可用", unsupported: "请只选择文字" },
+  en: { copied: "Copied", cut: "Cut", failed: "Clipboard unavailable", unsupported: "Select text only", incomplete: "Couldn’t copy the entire document" },
+  zh: { copied: "已复制", cut: "已剪切", failed: "剪贴板不可用", unsupported: "请只选择文字", incomplete: "无法复制完整文档" },
 };
 
 // One non-interactive confirmation survives the editor being removed by a cut.

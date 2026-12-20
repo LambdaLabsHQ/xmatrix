@@ -27,8 +27,9 @@ interface TransactionContext {
 
 export async function readDocumentWindow(
   channelId: string, token: string, anchorBlockId?: string, focusBlockId?: string, signal?: AbortSignal,
+  before?: { beforePosition: string; beforeMessageId: string },
 ) {
-  const query = new URLSearchParams({ limit: "200" });
+  const query = new URLSearchParams({ limit: "200", ...before });
   if (anchorBlockId && focusBlockId) {
     query.set("anchorBlockId", anchorBlockId);
     query.set("focusBlockId", focusBlockId);
