@@ -327,6 +327,13 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
   await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
+  await fixtureJson(page, "thread-reply", docUrl + "/comments/comment-range", { ok: true }, { method: "POST" });
+  const reply = page.getByTestId("inline-comment-thread").locator("textarea");
+  await reply.fill("Follow the passage");
+  await reply.press("Enter");
+  await expect.poll(() => fixtureRequestBodies(page, "thread-reply")).toEqual([
+    { action: "reply", body: "Follow the passage" },
+  ]);
 });
 
 test("a single transaction replaces host and page text and reverses both sources", async ({ page }) => {
