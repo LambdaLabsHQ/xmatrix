@@ -19,12 +19,11 @@ export async function tryHandlePublicEngagementRoute(request, url, env = {}, opt
   if (action && method !== "POST") {
     return new Response(null, { status: 405, headers: { allow: "POST" } });
   }
-  const hubOrigin = typeof env?.XMATRIX_HUB_ORIGIN === "string" && env.XMATRIX_HUB_ORIGIN.trim()
-    ? env.XMATRIX_HUB_ORIGIN.trim().replace(/\/+$/u, "")
-    : "";
-  if (!hubOrigin) {
+  const rawHub = typeof env?.XMATRIX_HUB_ORIGIN === "string" ? env.XMATRIX_HUB_ORIGIN.trim() : "";
+  if (!rawHub) {
     return Response.json({ error: "Hub origin unavailable" }, { status: 503, headers: { "cache-control": "private, no-store" } });
   }
+  const targetUrl = new URL(url.pathname, rawHub).href;
 
   let body;
   if (method === "POST") {
@@ -45,7 +44,7 @@ export async function tryHandlePublicEngagementRoute(request, url, env = {}, opt
   try {
     const hop = await fetchEdgeHub(
       env,
-      `${hubOrigin}${url.pathname}`,
+      targetUrl,
       { method, headers, ...(body !== undefined ? { body } : {}) },
       { fetch: options.fetch ?? fetch },
     );

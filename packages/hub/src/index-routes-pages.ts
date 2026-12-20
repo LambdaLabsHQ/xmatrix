@@ -75,7 +75,7 @@ import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { r2ObjectResponse, readR2Object } from "./r2-range-response";
 import { parsePageAssistantOutput, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-assistant-output";
-import { etagMatchesHeader, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
+import { etagMatchesHeader, notifyPublicShareIndexNow, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
 import { messageMutationActor } from "./agent-run-channel-delegation";
@@ -826,7 +826,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     if (published === undefined && publicSlug === undefined && publicHistoryEnabled === undefined) {
       throw new PageControlError("invalid_request", 400, "published, publicSlug, or publicHistoryEnabled is required");
     }
-    return repository(c.env).publish({
+    const result = await repository(c.env).publish({
       requestId: crypto.randomUUID(),
       spaceId: c.req.param("spaceId"),
       pageId: c.req.param("pageId"),
@@ -835,6 +835,24 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(publicSlug !== undefined ? { publicSlug } : {}),
       ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
     });
+    if (result.page.publishedAt && result.page.publicId) {
+      const canonicalPath = unifiedSharePath("page", {
+        publicId: result.page.publicId,
+        publicSlug: result.page.publicSlug ?? null,
+        title: result.page.title,
+        published: true,
+      });
+      const ping = notifyPublicShareIndexNow({
+        siteOrigin: shareSiteOrigin(c.env),
+        canonicalPath,
+      });
+      try {
+        c.executionCtx?.waitUntil?.(ping);
+      } catch {
+        void ping;
+      }
+    }
+    return result;
   }));
 
   // Who reads a page (pages-and-conversations.md §5.5): its Share panel, a Space owner's or admin's.
@@ -1185,6 +1203,22 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     handleShortIdPublicPageHead,
   );
   servePublicPage("/api/public/pages/:publicId/media/:file", (c) => loadShortIdPublicPage(c, false), publicPageMedia);
+
+  app.get("/api/public/sitemap", async (c) => {
+    try {
+      const entries = await repository(c.env).listPublicSitemap({
+        requestId: crypto.randomUUID(),
+        limit: 1000,
+      });
+      return c.json(
+        { entries },
+        200,
+        { "cache-control": "public, max-age=300, stale-while-revalidate=600" },
+      );
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
 
   const publicHistoryHeaders = { "cache-control": "private, no-store", "x-robots-tag": "noindex, nofollow" };
   const servePublicPageHistory = (

@@ -1,3 +1,4 @@
+import { fetchEdgeHub } from "../edge-hub-proxy.mjs";
 import { isBetaWebEnvironment } from "./security-headers.mjs";
 import {
   ALTERNATIVE_BASE_PATHS,
@@ -39,7 +40,7 @@ export function resolveSitemapLastmod(env = {}) {
   return `${ALTERNATIVE_VERIFIED_DATE_ISO}T00:00:00.000Z`;
 }
 
-function escapeXml(value) {
+export function escapeXml(value) {
   return String(value).replace(/[&"'<>]/gu, (ch) => ({
     "&": "&amp;",
     "\"": "&quot;",
@@ -86,6 +87,7 @@ export function renderRobotsTxt(env = {}, requestUrl = null) {
   }
   const siteOrigin = resolveSiteOrigin(env, requestUrl);
   const sitemapHref = new URL("/sitemap.xml", siteOrigin).href;
+  const publicSitemapHref = new URL("/public-sitemap.xml", siteOrigin).href;
   const modelsSitemapHref = new URL("/models/sitemap.xml", siteOrigin).href;
   const lines = [];
   for (const agent of BLOCKED_SCRAPER_AGENTS) {
@@ -100,6 +102,7 @@ export function renderRobotsTxt(env = {}, requestUrl = null) {
   }
   lines.push("");
   lines.push(`Sitemap: ${sitemapHref}`);
+  lines.push(`Sitemap: ${publicSitemapHref}`);
   lines.push(`Sitemap: ${modelsSitemapHref}`);
   lines.push("");
   return lines.join("\n");
@@ -146,6 +149,75 @@ export function renderSitemapXml(env = {}, requestUrl = null) {
 
   chunks.push("</urlset>");
   return chunks.join("\n");
+}
+
+/**
+ * Renders `/public-sitemap.xml` for published public Pages (`/p/<seg>`) and Flows (`/f/<seg>`).
+ */
+export function renderPublicSitemapXml(entries, env = {}, requestUrl = null) {
+  const siteOrigin = resolveSiteOrigin(env, requestUrl);
+  const chunks = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  ];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || typeof entry.canonicalSegment !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(entry.canonicalSegment)) {
+      continue;
+    }
+    const prefix = entry.kind === "channel" ? "f" : "p";
+    const loc = new URL(`/${prefix}/${entry.canonicalSegment}`, siteOrigin).href;
+    const lastmod = normalizeLastmod(entry.updatedAt) ?? normalizeLastmod(entry.publishedAt);
+    chunks.push(
+      lastmod
+        ? `<url><loc>${escapeXml(loc)}</loc><lastmod>${lastmod}</lastmod></url>`
+        : `<url><loc>${escapeXml(loc)}</loc></url>`,
+    );
+  }
+  chunks.push("</urlset>");
+  return chunks.join("\n");
+}
+
+/**
+ * Native Cloudflare Worker handler for `/public-sitemap.xml`.
+ * Proxies the bounded control-plane sitemap list from Hub and caches for 5 minutes.
+ */
+export async function tryServePublicSitemap(request, url, env = {}, _ctx = {}, options = {}) {
+  if (url.pathname !== "/public-sitemap.xml") return null;
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+  }
+  if (isBetaWebEnvironment(env)) {
+    return new Response(null, { status: 404, headers: { "cache-control": "private, no-store" } });
+  }
+  const hubOrigin = typeof env?.XMATRIX_HUB_ORIGIN === "string" && env.XMATRIX_HUB_ORIGIN.trim()
+    ? env.XMATRIX_HUB_ORIGIN.trim().replace(/\/+$/u, "")
+    : "";
+  let entries = [];
+  if (hubOrigin) {
+    try {
+      const hop = await fetchEdgeHub(
+        env,
+        `${hubOrigin}/api/public/sitemap`,
+        { method: "GET", headers: { accept: "application/json" } },
+        { fetch: options.fetchImpl ?? fetch },
+      );
+      if (hop.response.ok) {
+        const data = await hop.response.json();
+        if (Array.isArray(data?.entries)) entries = data.entries;
+      }
+    } catch {
+      entries = [];
+    }
+  }
+  const xml = renderPublicSitemapXml(entries, env, url);
+  return new Response(method === "HEAD" ? null : xml, {
+    status: 200,
+    headers: {
+      "content-type": "application/xml; charset=utf-8",
+      "cache-control": "public, max-age=300, stale-while-revalidate=600",
+    },
+  });
 }
 
 /**

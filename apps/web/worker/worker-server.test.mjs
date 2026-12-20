@@ -30,7 +30,7 @@ import {
   queueWorkerSetCookie,
   runWithWorkerRequestContext,
 } from "./request-context.mjs";
-import { renderRobotsTxt, renderSitemapXml, tryServeRobotsOrSitemap } from "./robots-sitemap.mjs";
+import { renderPublicSitemapXml, renderRobotsTxt, renderSitemapXml, tryServePublicSitemap, tryServeRobotsOrSitemap } from "./robots-sitemap.mjs";
 import { applySecurityHeaders, buildContentSecurityPolicy } from "./security-headers.mjs";
 import {
   ALTERNATIVE_BASE_PATHS,
@@ -148,11 +148,30 @@ test("robots.txt and sitemap.xml match canonical site policy and stay in parity 
   assert.match(stableRobots, /User-Agent: Bytespider/u);
   assert.match(stableRobots, /User-Agent: TikTokSpider/u);
   assert.match(stableRobots, /Sitemap: https:\/\/xmatrix\.page\/sitemap\.xml/u);
+  assert.match(stableRobots, /Sitemap: https:\/\/xmatrix\.page\/public-sitemap\.xml/u);
   assert.match(stableRobots, /Sitemap: https:\/\/xmatrix\.page\/models\/sitemap\.xml/u);
   assert.doesNotMatch(stableRobots, /GPTBot|ClaudeBot/u);
 
   const betaRobots = renderRobotsTxt({ XMATRIX_WEB_CHANNEL: "beta" });
   assert.equal(betaRobots, "User-Agent: *\nDisallow: /\n");
+
+  const publicXml = renderPublicSitemapXml(
+    [
+      { kind: "page", publicId: "k8x4m2n9q7p2", canonicalSegment: "delaware-llc-k8x4m2n9q7p2", publishedAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-20T09:00:00.000Z" },
+      { kind: "channel", publicId: "a1b2c3d4e5f6", canonicalSegment: "a1b2c3d4e5f6", publishedAt: "2026-12-18T00:00:00.000Z", updatedAt: "2026-12-19T12:00:00.000Z" },
+    ],
+    { XMATRIX_SITE_ORIGIN: "https://xmatrix.page" },
+  );
+  assert.match(publicXml, /<loc>https:\/\/xmatrix\.page\/p\/delaware-llc-k8x4m2n9q7p2<\/loc>/u);
+  assert.match(publicXml, /<loc>https:\/\/xmatrix\.page\/f\/a1b2c3d4e5f6<\/loc>/u);
+  assert.equal(
+    (await tryServePublicSitemap(
+      new Request("https://beta.xmatrix.page/public-sitemap.xml"),
+      new URL("https://beta.xmatrix.page/public-sitemap.xml"),
+      { XMATRIX_WEB_CHANNEL: "beta" },
+    ))?.status,
+    404,
+  );
 
   const xml = renderSitemapXml({ XMATRIX_SITE_ORIGIN: "https://xmatrix.page", XMATRIX_SITEMAP_LASTMOD: "2026-12-20" });
   assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>/u);

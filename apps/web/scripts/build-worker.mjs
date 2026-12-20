@@ -88,7 +88,18 @@ const options = {
   platform: "browser",
   target: "es2022",
   conditions: ["workerd", "worker"],
-  external: ["node:*"],
+  external: ["node:*", "./resvg.wasm"],
+  plugins: [
+    {
+      name: "resvg-wasm-external",
+      setup(pluginBuild) {
+        pluginBuild.onResolve({ filter: /^@resvg\/resvg-wasm\/index_bg\.wasm$/ }, () => ({
+          path: "./resvg.wasm",
+          external: true,
+        }));
+      },
+    },
+  ],
   alias: {
     "@/components/document/mermaid-library-loader": root + "mermaid-server-stub.mjs",
     "@/components/document/katex-library-loader": root + "katex-server-stub.mjs",
@@ -136,4 +147,5 @@ await build({
     __SITEMAP_LASTMOD__: JSON.stringify(sitemapLastmod),
   },
 });
+await cp(root + "node_modules/@resvg/resvg-wasm/index_bg.wasm", output + "/resvg.wasm");
 await writeFile(output + "/BUILD_ID", digest + "\n");
