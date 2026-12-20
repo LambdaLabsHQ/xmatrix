@@ -68,6 +68,7 @@ export interface ChannelDocumentBlockSyncInput {
 }
 
 export interface StoredChannelDocumentBlockRow {
+  readonly annotations?: readonly Record<string, unknown>[];
   readonly blockId: string;
   readonly position: string;
   readonly legacySequence: number | null;
@@ -91,6 +92,7 @@ function mapDocumentBlockRow(row: QueryResultRow): StoredChannelDocumentBlockRow
       ? Number(row.legacy_sequence)
       : null,
     blockKind: String(row.block_kind),
+    ...(Array.isArray(row.annotations) ? { annotations: row.annotations } : {}),
     body: String(row.body),
     entityVersion: Number(row.entity_version),
     authorKind: String(row.author_kind) as "user" | "agent" | "app" | "system",
@@ -507,7 +509,15 @@ export async function readChannelDocumentFromBlocksInTx(
 
   const rows = await tx.query<QueryResultRow>({
     name: queryName,
-    text,
+    text: `SELECT b.*, (
+        SELECT jsonb_agg(jsonb_build_object('id', a.annotation_id, 'version', a.version,
+          'namespace', a.namespace, 'payload', a.payload_json) ORDER BY a.created_at, a.annotation_id)
+        FROM data.message_annotations a
+        WHERE a.space_id = b.space_id AND a.channel_id = b.channel_id
+          AND a.message_id = b.block_id AND a.namespace = 'xmatrix.doc_comment.v1'
+      ) AS annotations FROM (${text}) b
+      ORDER BY ${input.beforeSequence !== undefined ? "b.legacy_sequence" : 'b.position COLLATE "C"'} ${forward ? "ASC" : "DESC"},
+        b.block_id COLLATE "C" ${forward ? "ASC" : "DESC"}`,
     values,
     maxRows: fetchLimit,
   });

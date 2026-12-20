@@ -865,7 +865,7 @@ integration(
           principal: { kind: "user", id: ownerId },
         }, deps);
       await appendMediaBlock("med-1", "Alpha ![a](attachment:1) cut", [attImg]);
-      await appendMediaBlock("med-2", "Bravo ![c](attachment:2) end", [attVid, attKeep]);
+      await appendMediaBlock("med-2", "Bravo ![c](attachment:1) end", [attKeep, attVid]);
       const mediaWin = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
       const mediaActor = await messageMutationActor(env, ownerAuth, mediaChannel);
       const mFrom = mediaWin.view.text.indexOf("cut");
@@ -900,8 +900,17 @@ integration(
         refsAfterMerge.map((r) => `${r.message_id}:${r.attachment_id}`),
         ["med-1:att-img", "med-1:att-keep"],
       );
-      // Grouped undo restores both text and the deleted video attachment!
-      await undoUnifiedDocumentTransaction(env, {
+      const mediaText = async () => (await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId })).view.text;
+      const mergedText = await mediaText();
+      assert.equal(mergedText, "Alpha ![a](attachment:1)  ![c](attachment:2) end");
+      const forged = structuredClone(mediaCommit.undo);
+      forged.inverseSpans[0].restoreAttachments[0].objectKey = "objects/unrelated";
+      await assert.rejects(undoUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel, authUser: ownerAuth, actor: mediaActor,
+        request: { opId: randomUUID(), undo: forged },
+      }), (err) => err.code === "invalid_undo");
+      assert.equal(await mediaText(), mergedText);
+      const restoredMedia = await undoUnifiedDocumentTransaction(env, {
         hostChannelId: mediaChannel,
         authUser: ownerAuth,
         actor: mediaActor,
@@ -913,6 +922,17 @@ integration(
         [spaceId, mediaChannel],
       );
       assert.deepEqual(refsAfterUndo.map((r) => r.attachment_id), ["att-img", "att-keep", "att-vid"]);
+
+      assert.equal(await mediaText(), "Alpha ![a](attachment:1) cut\n\nBravo ![c](attachment:2) end");
+      await undoUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel, authUser: ownerAuth, actor: mediaActor,
+        request: { opId: randomUUID(), undo: restoredMedia.undo },
+      });
+      assert.equal(await mediaText(), mergedText);
+      assert.equal((await f.run(
+        "SELECT attachment_id FROM data.message_attachment_refs WHERE space_id = $1 AND channel_id = $2",
+        [spaceId, mediaChannel],
+      )).length, 2);
 
       // 4) Pure tail append (`appendAtTail: true`) succeeds when tail is a read-only system block without touching it.
       const tailWin = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
@@ -1260,7 +1280,7 @@ integration(
         limit: 200,
         documentEndpoints: ["bulk-230", "bulk-010"],
       });
-      const endpointsFromMessages = await readSelectionHistory(env, {
+      const endpointsFromMessages = await windows.readLegacySelectionHistory(env, {
         channelId,
         principal,
         order: "position",

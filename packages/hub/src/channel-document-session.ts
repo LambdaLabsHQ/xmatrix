@@ -155,9 +155,14 @@ export class ChannelDocumentSession {
   private editableByBlockId = new Map<string, boolean>();
   private crdtEpoch = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
+  private preview: Y.Doc | null = null;
 
   constructor(ports: ChannelDocumentSessionPorts) {
     this.ports = ports;
+  }
+
+  hasClient(id: string): boolean {
+    return this.clients.has(id);
   }
 
   get clientCount(): number {
@@ -179,6 +184,7 @@ export class ChannelDocumentSession {
     const doc = new Y.Doc();
     const awareness = new awarenessProtocol.Awareness(doc);
     doc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (this.preview && !this.clients.has(String(origin))) Y.applyUpdate(this.preview, update);
       if (origin === ORIGIN_HYDRATE) return;
       const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
       this.ports.broadcast(
@@ -290,6 +296,16 @@ export class ChannelDocumentSession {
     client: ChannelDocumentSessionClient,
     prefetchedHead?: ChannelDocumentLoadedHead,
   ): Promise<void> {
+    if (this.head && prefetchedHead) {
+      const ids = this.head.sections.map(s => s.blockId);
+      if (ids.length !== prefetchedHead.sections.length || prefetchedHead.sections.some((s, i) => ids[i] !== s.blockId)) {
+        this.clients.set(client.id, client);
+        this.ports.close(client.id, 4009, "lineage_reset");
+        this.clients.delete(client.id);
+        return;
+      }
+      await this.applyExternalSync({ head: prefetchedHead, authorLabel: client.principal.label });
+    }
     if (!this.head) {
       const loaded = prefetchedHead ?? (await this.ports.loadHead(client.principal));
       this.hydrateFromHead(loaded);
@@ -344,6 +360,52 @@ export class ChannelDocumentSession {
     }
   }
 
+  // Keep a validation replica so a rejected update never reaches the live
+  // document or its other readers, even briefly. A new replica is needed
+  // only on the first write or after a rejected frame.
+  private allowsUpdate(client: ChannelDocumentSessionClient, update: Uint8Array): boolean {
+    if (!this.doc || !this.head) return false;
+    if (!this.preview) {
+      this.preview = new Y.Doc();
+      this.preview.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
+      Y.applyUpdate(this.preview, Y.encodeStateAsUpdate(this.doc));
+    }
+    const preview = this.preview;
+    const root = preview.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
+    const sections = this.head.sections;
+    let allowed = true;
+    const check = (transaction: Y.Transaction) => {
+      for (const [target, keys] of transaction.changed) {
+        let parent = target;
+        while (parent.parent && parent.parent !== root) parent = parent.parent;
+        if (parent.parent !== root || parent === target || !(parent instanceof Y.XmlElement)) {
+          allowed = false;
+          break;
+        }
+        const id = parent.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR);
+        if (id === CHANNEL_DOC_YJS_TAIL_BLOCK_ID ? !client.canAppend : !client.canEdit || !id || !this.editableByBlockId.get(id)) {
+          allowed = false;
+          break;
+        }
+        if (Object.is(parent.get(0), target) && [...keys].some(k => k !== null)) allowed = false;
+      }
+    };
+    preview.on("afterTransaction", check);
+    try {
+      Y.applyUpdate(preview, update);
+      allowed &&= root.length === sections.length + 1 && !preview.store.pendingStructs && !preview.store.pendingDs;
+    } catch {
+      allowed = false;
+    } finally {
+      preview.off("afterTransaction", check);
+    }
+    if (!allowed) {
+      preview.destroy();
+      this.preview = null;
+    }
+    return allowed;
+  }
+
   async receive(connectionId: string, payload: Uint8Array): Promise<void> {
     const client = this.clients.get(connectionId);
     if (!client || !this.doc || !this.awareness) return;
@@ -352,11 +414,13 @@ export class ChannelDocumentSession {
 
     if (kind === CHANNEL_DOC_YJS_MSG_SYNC) {
       const subKind = decoding.peekVarUint(dec);
-      if (
-        (subKind === syncProtocol.messageYjsSyncStep2 || subKind === syncProtocol.messageYjsUpdate)
-        && !client.canEdit
-        && !client.canAppend
-      ) {
+      if (subKind === syncProtocol.messageYjsSyncStep2 || subKind === syncProtocol.messageYjsUpdate) {
+        decoding.readVarUint(dec);
+        const update = decoding.readVarUint8Array(dec);
+        if (this.allowsUpdate(client, update)) {
+          Y.applyUpdate(this.doc, update, connectionId);
+          return;
+        }
         this.ports.send(
           connectionId,
           encodeNoticeFrame({
@@ -585,7 +649,6 @@ export class ChannelDocumentSession {
     readonly authorLabel: string;
   }): Promise<{ readonly applied: boolean; readonly reset?: boolean; readonly hadConflict?: boolean }> {
     if (!this.head || !this.doc) return { applied: false };
-    if (input.head.contentRevision <= this.head.contentRevision) return { applied: false };
 
     const incomingHash = await computeChannelDocumentWindowScopeHash(
       input.head.sections.map((s) => s.blockId),
@@ -600,6 +663,7 @@ export class ChannelDocumentSession {
       return { applied: true, reset: true };
     }
 
+    if (input.head.contentRevision <= this.head.contentRevision) return { applied: false };
     let hadConflict = false;
     for (const incomingSec of input.head.sections) {
       const baseBody = this.committedBodies.get(incomingSec.blockId) ?? "";
@@ -634,6 +698,8 @@ export class ChannelDocumentSession {
   }
 
   destroy(): void {
+    this.preview?.destroy();
+    this.preview = null;
     this.awareness?.destroy();
     this.doc?.destroy();
     this.awareness = null;

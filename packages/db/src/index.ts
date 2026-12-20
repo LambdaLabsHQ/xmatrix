@@ -52,6 +52,7 @@ export { PostgresBillingGrantRepository, BILLING_GRANT_DAILY_LIMIT, type Billing
 export {
   ContentControlError,
   PostgresContentRepository,
+  copySelectedDocumentMediaInTx,
   type ContentPrincipal,
 } from "./content-control.js";
 export type {

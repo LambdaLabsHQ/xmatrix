@@ -41,7 +41,6 @@ import {
 import { computeChannelDocumentWindowScopeHash } from "./channel-document-session";
 import {
   cutoverChannelToDocumentStorage,
-  readChannelDocumentWindowFromBlocks,
   resolveChannelDocumentLegacyLink,
 } from "./channel-document-storage-cutover";
 import {
@@ -81,7 +80,7 @@ import {
 import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
-import { postgresCachedMessageRoute, postgresMessageErrorResponse, postgresReadChannelBlockText } from "./postgres-message-authority";
+import { channelDocumentSessionAccess, postgresCachedMessageRoute, postgresMessageErrorResponse, postgresReadChannelBlockText } from "./postgres-message-authority";
 import { channelAboutEventForMessage } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
@@ -110,25 +109,6 @@ async function readOrderedWindow(
 ) {
   const limit = Math.max(1, Math.min(MAX_DOCUMENT_WINDOW_CHUNKS, Math.trunc(options.limit ?? DEFAULT_DOCUMENT_WINDOW_CHUNKS)));
   const useLegacySequenceCursor = options.beforePosition === undefined && options.beforeCursor !== undefined;
-  if (!useLegacySequenceCursor && !options.documentEndpoints && typeof readChannelDocumentWindowFromBlocks === "function") {
-    const cutoverResult = await channelMessageResponse(async () => {
-      const res = await readChannelDocumentWindowFromBlocks(env, {
-        channelId,
-        principal,
-        limit,
-        ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
-        ...(options.beforePosition !== undefined && options.beforeMessageId !== undefined
-          ? { beforeMessageId: options.beforeMessageId }
-          : {}),
-      });
-      return res.cutover ? (res.payload as unknown as Record<string, unknown>) : { __hybridFallback: true };
-    });
-    if (!cutoverResult.ok) return cutoverResult;
-    const probe = await cutoverResult.clone().json().catch(() => null) as { __hybridFallback?: boolean } | null;
-    if (!probe?.__hybridFallback) {
-      return cutoverResult;
-    }
-  }
   return channelMessageResponse(() =>
     readSelectionHistory(env, {
       channelId,
@@ -452,7 +432,9 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     if (!loaded.ok) return loaded.response;
 
     const actor = await messageMutationActor(c.env, authUser, channelId);
-    const canWrite = !(actor instanceof Response);
+    const canWrite = !(actor instanceof Response)
+      && (await channelDocumentSessionAccess(c.env, channelId, authUser.id)).canWrite === true;
+    const canAppend = canWrite && !req.anchorBlockId && req.beforePosition === undefined;
     const window = loaded.window;
     const windowScopeHash = await computeChannelDocumentWindowScopeHash(
       window.chunks.map((ch) => ch.chunkId),
@@ -488,7 +470,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
           channelId,
           windowScopeHash,
           canEdit: canWrite,
-          canAppend: canWrite,
+          canAppend,
           head,
           principal: {
             id: authUser.id,
@@ -510,7 +492,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       socketPath: channelDocumentSessionSocketPath(channelId, windowScopeHash),
       windowScopeHash,
       canEdit: canWrite,
-      canAppend: canWrite,
+      canAppend,
       contentRevision: head.contentRevision,
       hasOlder: head.hasOlder,
       windowToken: head.windowToken,

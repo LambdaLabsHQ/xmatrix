@@ -277,6 +277,7 @@ export interface DocumentTransactionSpanBase extends DocumentBlockEndpointPair {
 }
 
 export interface DocumentAttachmentRestoreEntry {
+  readonly slot?: number;
   readonly blockId: string;
   readonly id: string;
   readonly objectKey: string;
@@ -312,6 +313,7 @@ export interface DocumentTransactionRequest {
 }
 
 export interface DocumentInverseSpan extends DocumentTransactionSpanBase {
+  readonly removeAttachmentIds?: readonly string[];
   readonly restoreText: string;
   /** Legacy attachment descriptors removed during the forward transaction, restored atomically on undo. */
   readonly restoreAttachments?: readonly DocumentAttachmentRestoreEntry[];
@@ -696,7 +698,9 @@ function parseAttachmentRestoreEntry(raw: unknown): DocumentAttachmentRestoreEnt
   const mimeType = parseBoundedText(raw.mimeType, 300)?.trim();
   const name = parseBoundedText(raw.name, 1_000)?.trim();
   if (!blockId || !id || !objectKey || !contentHash || size === undefined || !mimeType || !name) return undefined;
-  return { blockId, id, objectKey, contentHash, size, mimeType, name };
+  const slot = parseNonNegInt(raw.slot);
+  if (raw.slot !== undefined && !slot) return undefined;
+  return { blockId, id, objectKey, contentHash, size, mimeType, name, ...(slot ? { slot } : {}) };
 }
 
 function parseCommentAuthorKind(raw: unknown): "user" | "agent" {

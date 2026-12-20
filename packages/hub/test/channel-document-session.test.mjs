@@ -172,7 +172,9 @@ test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuse
     capturedUpdate = u;
   });
   writeShardFragment(roDoc, "HackedCard", "local");
+  const beforeRejected = broadcasts.length;
   await session.receive("c1", encodeYjsUpdate(capturedUpdate));
+  assert.equal(broadcasts.length, beforeRejected, "read-only updates never reach another client");
   await session.receive("c1", encodeFlush({ reason: "pause", opId: "op-ro" }));
   assert.equal(commits.length, 0);
   const roErr = sent.map((m) => decodeNotice(m.data)).filter((n) => n?.type === "error").at(-1);

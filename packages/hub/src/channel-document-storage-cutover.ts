@@ -35,6 +35,7 @@ function isRetryableSerializationOrDeadlock(error: unknown): boolean {
 }
 
 function blockRowToHistoryMessage(channelId: string, row: StoredChannelDocumentBlockRow): StorageChunkInput & {
+  readonly annotations?: readonly Record<string, unknown>[];
   readonly messageId: string;
   readonly sequence?: number;
   readonly position: string;
@@ -53,6 +54,7 @@ function blockRowToHistoryMessage(channelId: string, row: StoredChannelDocumentB
   }));
   return {
     messageId: row.blockId,
+    annotations: row.annotations,
     ...(row.legacySequence !== null ? { sequence: row.legacySequence } : {}),
     position: row.position,
     entityVersion: row.entityVersion,

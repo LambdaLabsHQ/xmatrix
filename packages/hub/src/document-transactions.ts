@@ -4,6 +4,7 @@ import {
   PageControlError,
   PostgresMessageRepository,
   PostgresPageRepository,
+  copySelectedDocumentMediaInTx,
   moveDocumentCommentsInTx,
   readSpaceCommandReplay,
   storeSpaceCommandReplay,
@@ -11,6 +12,7 @@ import {
   type PagePrincipal,
 } from "@xmatrix/db";
 import {
+  channelMediaReferences, channelFileReferences, pageMediaReferences, pageFileReferences,
   reassemblePageMarkdownFromBlocks,
   sha256Hex,
   type ChannelDocumentPatchRequest,
@@ -47,7 +49,7 @@ import {
   deliverDocumentPatchBatchSideEffects,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
-import { documentEnds, MAX_DOCUMENT_WINDOW_CHUNKS, projectHistoryPayloadWindow, readSelectionHistory } from "./channel-document-window";
+import { documentEnds, MAX_DOCUMENT_WINDOW_CHUNKS, projectHistoryPayloadWindow, readLegacySelectionHistory, readSelectionHistory } from "./channel-document-window";
 import { sessionCall, sessionPrincipal } from "./index-routes-pages";
 import { guardRunningNornBlocks, nornBlocks } from "./norn-host";
 import { runningPageNornPrograms } from "./norn-page-programs";
@@ -151,7 +153,7 @@ async function loadFlowSnapshot(
   span: Pick<DocumentTransactionSpan, "windowToken" | "startBlockId" | "endBlockId">,
 ): Promise<LoadedFlowSnapshot> {
   const restore = span.windowToken?.firstBlockId === null && span.startBlockId;
-  const history = await readSelectionHistory(env, {
+  const history = await (restore ? readLegacySelectionHistory : readSelectionHistory)(env, {
     channelId, principal, order: "position", documentEndpoints: documentEnds(span),
     limit: restore ? 1 : MAX_DOCUMENT_WINDOW_CHUNKS,
   });
@@ -310,6 +312,31 @@ async function runUnifiedTransactionCore(
   }
   const orderedSourceKeys = [...groupsByKey.keys()].sort();
   const hasMultipleSources = orderedSourceKeys.length > 1;
+  const transfers: { pageId: string; hash: string; toPage: boolean }[] = [];
+  if (hasMultipleSources) {
+    for (const group of groupsByKey.values()) {
+      const dest = group.source;
+      const toPage = dest.kind === "page";
+      for (const [index, entry] of group.edits.entries()) {
+        let text = entry.insertText;
+        if (!text) continue;
+        for (const [kind, files] of [
+          ["media", toPage ? channelMediaReferences(text) : pageMediaReferences(text)],
+          ["file", toPage ? channelFileReferences(text) : pageFileReferences(text)],
+        ] as const) {
+          for (const file of files) {
+            const ref = `xmatrix:${toPage ? "channel" : "page"}-${kind}/${file}`;
+            const src = spans.find(e => e.span.source.kind !== dest.kind && e.span.expectedText?.includes(ref))?.span.source;
+            const page = toPage ? dest : src;
+            if (!src || page?.kind !== "page") continue;
+            transfers.push({ pageId: page.pageId, hash: file.slice(0, 64), toPage });
+            text = text.replaceAll(ref, `xmatrix:${toPage ? "page" : "channel"}-${kind}/${file}`);
+          }
+        }
+        if (text !== entry.insertText) group.edits[index] = { ...entry, insertText: text };
+      }
+    }
+  }
   const actorSnapshot = documentActorSnapshot(actor);
   const pagePrincipal: PagePrincipal = runPrincipalOf(authUser);
 
@@ -321,7 +348,7 @@ async function runUnifiedTransactionCore(
       // Digest the original request. A replay must not resolve its old quote
       // a second time against a document that the first call already changed.
       ...(input.patch ? { patch: input.patch.request } : {
-        spans: spans.map(({ span, insertText }) => ({ ...span, insertText })),
+        spans: spans.map(({ span, insertText, restoreAttachments }) => ({ ...span, insertText, ...(restoreAttachments ? { restoreAttachments } : {}) })),
       }),
       ...(input.session ? { session: input.session } : {}),
       ...(input.incomingClearProofPrefix ? { undo: input.incomingClearProofPrefix } : {}),
@@ -409,6 +436,20 @@ async function runUnifiedTransactionCore(
               ...(replay as unknown as DocumentTransactionResponse),
               reused: true,
             };
+          }
+
+          // An inverse is supplied by the client. Only restore blobs named in
+          // an actual receipt for this principal, channel and target revision.
+          const proofKey = async (prefix: string, media: unknown) => ({
+            commandId: `doc-media:${prefix}`, commandKind: "document-media-undo", spaceId,
+            requestDigest: await sha256Hex(canonicalJson({ hostChannelId, principal: actor.principal, media })),
+          });
+          const incoming = spans.filter(e => e.restoreAttachments?.length)
+            .map(e => [e.span.source, e.span.expectedRevision, e.restoreAttachments]);
+          if (incoming.length) {
+            const denied = () => new DocumentTransactionHttpError("invalid_undo", 409, "Attachment undo receipt is invalid or expired.");
+            if (!input.incomingClearProofPrefix || !await readSpaceCommandReplay(tx, "document_media_undo_read_v1",
+              await proofKey(input.incomingClearProofPrefix, incoming), denied)) throw denied();
           }
 
           // Selection reads may prefetch older rows. A Yjs receipt must describe
@@ -827,10 +868,25 @@ async function runUnifiedTransactionCore(
             }
           }
 
+          for (const transfer of transfers) {
+            if (!await copySelectedDocumentMediaInTx(tx, { ...transfer, spaceId, channelId: hostChannelId })) {
+              throw new DocumentTransactionHttpError("target_not_found", 404, "Selected media is no longer available.");
+            }
+          }
+
           // Preserve caller's original source appearance order for `results` and `undo.inverseSpans`.
           const orderedResults = Array.from(groupsByKey.keys(), key => receiptByKey.get(key)!);
           const orderedInverseSpans = Array.from({ length: input.patch ? 1 : spans.length },
             (_, index) => inverseBySpanIndex.get(index)!);
+
+          const outgoing = orderedInverseSpans.filter(s => s?.restoreAttachments?.length)
+            .map(s => [s.source, s.expectedRevision, s.restoreAttachments]);
+          if (outgoing.length) {
+            await storeSpaceCommandReplay(tx, "document_media_undo_write_v1", {
+              ...await proofKey(outgoingClearProofPrefix, outgoing), result: { approved: true },
+              commitSequence: null, at: new Date().toISOString(), ttlMs: TRANSACTION_REPLAY_TTL_MS,
+            });
+          }
 
           const response: DocumentTransactionResponse = {
             ok: true,
@@ -1003,6 +1059,7 @@ export async function undoUnifiedDocumentTransaction(
         ? { endBlockId: inv.endBlockId, endCharOffset: inv.endCharOffset ?? 0 }
         : {}),
       expectedText: inv.expectedText,
+      ...(inv.removeAttachmentIds?.length ? { removeAttachmentIds: inv.removeAttachmentIds } : {}),
     },
     insertText: inv.restoreText,
     ...(inv.restoreAttachments ? { restoreAttachments: inv.restoreAttachments } : {}),

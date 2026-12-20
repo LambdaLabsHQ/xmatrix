@@ -11,6 +11,7 @@ import {
   readSelectionHistory,
 } from "./channel-document-window";
 import { executeDocumentSessionChanges, type DocumentWriteActor } from "./document-transactions";
+import { channelDocumentSessionAccess } from "./postgres-message-authority";
 import { channelDocumentSessionId } from "./page-session-id";
 import type { Env } from "./types";
 
@@ -72,6 +73,15 @@ export class ChannelDocumentDoHost {
     private readonly ctx: DurableObjectState,
     private readonly env: Env,
   ) {}
+
+  private async authorized(att: ChannelDocumentSocketAttachment | ChannelDocumentTicket): Promise<boolean> {
+    try {
+      const access = await channelDocumentSessionAccess(this.env, att.channelId, att.principal.id);
+      return access.canWrite === true || (!att.canEdit && !att.canAppend);
+    } catch {
+      return false;
+    }
+  }
 
   private bind(channelId: string, windowScopeHash: string): ChannelDocumentSession {
     if (
@@ -210,7 +220,7 @@ export class ChannelDocumentDoHost {
     action: (socket: WebSocket) => void,
   ): void {
     this.forEachSocket((socket, att) => {
-      if (match(att)) action(socket);
+      if (this.session?.hasClient(att.connectionId) && match(att)) action(socket);
     });
   }
 
@@ -267,6 +277,7 @@ export class ChannelDocumentDoHost {
       if (!ticket || ticket.expiresAt < Date.now()) {
         return new Response("Invalid or expired channel document ticket", { status: 401 });
       }
+      if (!await this.authorized(ticket)) return new Response("Channel access changed", { status: 403 });
       const session = this.bind(ticket.channelId, ticket.windowScopeHash);
       const pair = new WebSocketPair();
       const client = pair[0];
@@ -305,8 +316,17 @@ export class ChannelDocumentDoHost {
 
   async onSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = socket.deserializeAttachment() as ChannelDocumentSocketAttachment | null;
-    if (!att || att.kind !== "channel-doc" || typeof message === "string") return;
-    const session = this.bind(att.channelId, att.windowScopeHash);
+    if (!att || att.kind !== "channel-doc") return;
+    const session = this.session;
+    if (!session?.hasClient(att.connectionId)) {
+      socket.close(4009, "lineage_reset");
+      return;
+    }
+    if (typeof message === "string") {
+      if (!await this.authorized(att)) socket.close(4003, "forbidden");
+      else if (message === "ping") socket.send("pong");
+      return;
+    }
     try {
       await session.receive(att.connectionId, new Uint8Array(message));
     } catch {

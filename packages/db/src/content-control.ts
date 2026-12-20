@@ -6,7 +6,7 @@ import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-ch
 import { initialMessageSource } from "./runtime-initial-input.js";
 import {
   CHANNEL_MEDIA_OWNER_KIND, channelMediaRefId, channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, lowercaseHex,
-  immutableContentObjectKey, PAGE_MEDIA_OWNER_KIND, parseRestrictedChannelContentScope, restrictedChannelContentScope,
+  immutableContentObjectKey, pageMediaRefId, PAGE_MEDIA_OWNER_KIND, parseRestrictedChannelContentScope, restrictedChannelContentScope,
   uploadScopeCoversRefScope } from "@xmatrix/protocol";
 import { commandDigest as digest, commandJson as stable } from "./command-digest.js";
 import type { QueryResultRow } from "pg";
@@ -1681,4 +1681,31 @@ export class PostgresContentRepository {
       return results;
     });
   }
+}
+
+// Called inside the owning document transaction, after both selected ranges
+// have passed authorization and revision checks. Never acquire from a bare hash.
+export async function copySelectedDocumentMediaInTx(tx: DatabaseTransaction, input: {
+  spaceId: string; pageId: string; channelId: string; hash: string; toPage: boolean;
+}): Promise<boolean> {
+  const { spaceId, pageId, channelId, hash, toPage } = input;
+  const page = [PAGE_MEDIA_OWNER_KIND, pageId, pageMediaRefId(pageId, hash)];
+  const flow = [CHANNEL_MEDIA_OWNER_KIND, channelId, channelMediaRefId(channelId, hash)];
+  const rows = await tx.query<QueryResultRow>({
+    name: "content_document_media_copy_v1",
+    text: `WITH held AS (
+      SELECT * FROM data.content_refs WHERE space_id=$1 AND root_set_id=$2 AND generation=0
+        AND child_object_id=$3 AND owner_kind=$4 AND owner_id=$5 AND ref_id=$6 FOR SHARE
+    ), acquired AS (
+      INSERT INTO data.content_refs (space_id,root_set_id,generation,ref_id,owner_kind,owner_id,
+        child_object_id,child_checksum,child_bytes,logical_bytes,created_at)
+      SELECT space_id,root_set_id,0,$9,$7,$8,child_object_id,child_checksum,child_bytes,logical_bytes,now()
+      FROM held ON CONFLICT DO NOTHING RETURNING ref_id
+    ) SELECT ref_id FROM acquired UNION ALL
+      SELECT ref_id FROM data.content_refs WHERE space_id=$1 AND root_set_id=$2 AND generation=0
+        AND child_object_id=$3 AND owner_kind=$7 AND owner_id=$8 AND ref_id=$9 AND EXISTS (SELECT 1 FROM held)`,
+    values: [spaceId, `space:${spaceId}`, `sha256:${hash}`, ...toPage ? flow : page, ...toPage ? page : flow],
+    maxRows: 1,
+  });
+  return rows.length === 1;
 }

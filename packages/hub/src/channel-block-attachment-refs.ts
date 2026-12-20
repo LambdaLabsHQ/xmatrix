@@ -278,19 +278,22 @@ export function canonicalizeAttachmentRefsByList(
 export function remapAttachmentSlotRefs(
   body: string,
   slotMap: ReadonlyMap<number, number>,
+  start = 0,
+  end = body.length,
 ): string {
-  if (!body.includes("](attachment:") || slotMap.size === 0) return body;
+  const slice = body.slice(start, end);
+  if (!slice.includes("](attachment:") || slotMap.size === 0) return slice;
   const replacements: Array<{ start: number; end: number; text: string }> = [];
   for (const match of findAttachmentRefMatches(body)) {
-    if (!match.isCanonical) continue;
+    if (!match.isCanonical || match.start < start || match.end > end) continue;
     const oldSlot = Number(match.ref);
     const newSlot = slotMap.get(oldSlot);
     if (newSlot === undefined || newSlot === oldSlot) continue;
     replacements.push({
-      start: match.start,
-      end: match.end,
+      start: match.start - start,
+      end: match.end - start,
       text: `![${match.alt}](attachment:${newSlot})`,
     });
   }
-  return applyReplacements(body, replacements);
+  return applyReplacements(slice, replacements);
 }

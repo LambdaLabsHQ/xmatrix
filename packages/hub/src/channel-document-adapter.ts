@@ -131,6 +131,7 @@ export type DocumentAnchorErrorCode =
   | "document_readonly";
 
 export interface PlannedRangeInverseEdit {
+  readonly removeAttachmentIds?: readonly string[];
   readonly from: number;
   readonly to: number;
   readonly expectedText: string;
@@ -888,6 +889,7 @@ export function planChannelDocumentRangeEdits(
           to: only.insertText.length,
           expectedText: only.insertText,
           restoreText: "",
+          ...(restoredAtts.length ? { removeAttachmentIds: restoredAtts.map(a => a.id) } : {}),
         },
       ],
     };
@@ -971,67 +973,59 @@ export function planChannelDocumentRangeEdits(
     }
   }
 
-  const removeAttachmentSet = new Set<string>();
-  const restoreAttachmentsAll: DocumentAttachmentRestoreEntry[] = [];
-  for (const edit of sorted) {
-    for (const attId of edit.removeAttachmentIds ?? []) removeAttachmentSet.add(attId);
-    for (const att of edit.restoreAttachments ?? []) restoreAttachmentsAll.push(att);
-  }
-  const removedAttachmentsForUndo: DocumentAttachmentRestoreEntry[] = [];
+  // Legacy slots restart at 1 in each source. Map each slice independently,
+  // including text saved for undo, before joining it with another paragraph.
+  const readSlice = (from: number, to: number, maps?: Map<number, Map<number, number>>) => {
+    if (!maps?.size) return docText.slice(from, to);
+    let out = "";
+    let cursor = from;
+    for (const [idx, map] of maps) {
+      const chunk = chunks[idx]!;
+      const start = Math.max(from, chunk.start);
+      const end = Math.min(to, chunk.end);
+      if (start >= end) continue;
+      out += docText.slice(cursor, start);
+      out += remapAttachmentSlotRefs(chunk.body, map, start - chunk.start, end - chunk.start);
+      cursor = end;
+    }
+    return out + docText.slice(cursor, to);
+  };
 
-  const computeGroupAttachments = (firstIdx: number, lastIdx: number) => {
+  const computeGroupAttachments = (first: number, last: number, edits: readonly RangeEditInput[]) => {
+    const remove = new Set(edits.flatMap(e => e.removeAttachmentIds ?? []));
+    const restored = edits.flatMap(e => e.restoreAttachments ?? []).sort((a, b) => (a.slot ?? Infinity) - (b.slot ?? Infinity));
+    const removed: DocumentAttachmentRestoreEntry[] = [];
     const kept: DocumentBlockAttachmentReplacement[] = [];
-    const perChunkSlotMaps = new Map<number, Map<number, number>>();
-    let anyTouched = false;
-    for (let c = firstIdx; c <= lastIdx; c += 1) {
-      const ch = chunks[c]!;
-      const list = ch.attachments ?? [];
-      if (list.length === 0) continue;
-      const slotMap = new Map<number, number>();
-      for (let idx = 0; idx < list.length; idx += 1) {
-        const att = list[idx]!;
-        const oldSlot = idx + 1;
-        if (removeAttachmentSet.has(att.id)) {
-          anyTouched = true;
-          removedAttachmentsForUndo.push({
-            blockId: ch.chunkId,
-            id: att.id,
-            objectKey: att.objectKey,
-            contentHash: att.contentHash,
-            size: att.size,
-            mimeType: att.mimeType,
-            name: att.name,
-          });
-          continue;
-        }
-        const newSlot = kept.length + 1;
-        kept.push(att);
-        if (newSlot !== oldSlot || c > firstIdx) {
-          slotMap.set(oldSlot, newSlot);
-          anyTouched = true;
-        }
-      }
-      if (slotMap.size > 0) perChunkSlotMaps.set(c, slotMap);
+    const before = new Map<number, Map<number, number>>();
+    const after = new Map<number, Map<number, number>>();
+    let slot = 0;
+    for (let i = first; i <= last; i++) {
+      const ch = chunks[i]!;
+      if (!ch.attachments?.length) continue;
+      const original = new Map<number, number>();
+      before.set(i, original);
+      ch.attachments.forEach((att, j) => {
+        original.set(j + 1, ++slot);
+        if (remove.delete(att.id)) removed.push({ ...att, blockId: ch.chunkId, slot });
+        else kept.push(att);
+      });
     }
-    if (restoreAttachmentsAll.length > 0) {
-      const groupChunkIds = new Set(chunks.slice(firstIdx, lastIdx + 1).map((ch) => ch.chunkId));
-      const existingIds = new Set(kept.map((a) => a.id));
-      for (const restored of restoreAttachmentsAll) {
-        if ((groupChunkIds.has(restored.blockId) || firstIdx === 0) && !existingIds.has(restored.id)) {
-          kept.push({
-            id: restored.id,
-            objectKey: restored.objectKey,
-            contentHash: restored.contentHash,
-            size: restored.size,
-            mimeType: restored.mimeType,
-            name: restored.name,
-          });
-          existingIds.add(restored.id);
-          anyTouched = true;
-        }
-      }
+    if (remove.size) return null;
+    for (const { blockId: _block, slot: pos, ...att } of restored) {
+      if (kept.some(a => a.id === att.id) || (pos && pos > kept.length + 1)) return null;
+      kept.splice(pos ? pos - 1 : kept.length, 0, att);
     }
-    return { kept, perChunkSlotMaps, anyTouched };
+    const slots = new Map(kept.map((a, i) => [a.id, i + 1]));
+    for (const i of before.keys()) {
+      const map = new Map<number, number>();
+      chunks[i]!.attachments!.forEach((att, j) => {
+        const target = slots.get(att.id);
+        if (target && target !== j + 1) map.set(j + 1, target);
+      });
+      if (map.size) after.set(i, map);
+    }
+    return { kept, removed, restored, before, after,
+      anyTouched: Boolean(removed.length || restored.length || after.size) };
   };
 
   // Compute merged body for each group and handle empty-group separator conservation
@@ -1043,8 +1037,8 @@ export function planChannelDocumentRangeEdits(
     firstEditOffsetInMerged: number;
   }
 
-  const computeGroupBody = (firstIdx: number, lastIdx: number, edits: readonly RangeEditInput[]) => {
-    if (firstIdx === lastIdx && edits.length === 1) {
+  const computeGroupBody = (firstIdx: number, lastIdx: number, edits: readonly RangeEditInput[], maps?: Map<number, Map<number, number>>) => {
+    if (!maps?.size && firstIdx === lastIdx && edits.length === 1) {
       const chunk = chunks[firstIdx]!;
       const only = edits[0]!;
       const slice = channelDocPatchChunkSlice(chunk.start, chunk.body.length, only.from, only.to);
@@ -1061,14 +1055,14 @@ export function planChannelDocumentRangeEdits(
     let out = "";
     let firstEditCaret = 0;
     edits.forEach((edit, idx) => {
-      out += docText.slice(cursor, edit.from);
+      out += readSlice(cursor, edit.from, maps);
       out += edit.insertText;
       if (idx === 0) {
         firstEditCaret = out.length;
       }
       cursor = edit.to;
     });
-    out += docText.slice(cursor, spanEnd);
+    out += readSlice(cursor, spanEnd, maps);
     return { mergedBody: out, firstEditOffsetInMerged: firstEditCaret };
   };
 
@@ -1085,10 +1079,7 @@ export function planChannelDocumentRangeEdits(
     changed = false;
     for (let gi = 0; gi < resolvedGroups.length; gi += 1) {
       const g = resolvedGroups[gi]!;
-      const survivingAtts = chunks
-        .slice(g.firstIdx, g.lastIdx + 1)
-        .flatMap((ch) => ch.attachments ?? [])
-        .filter((att) => !removeAttachmentSet.has(att.id));
+      const survivingAtts = computeGroupAttachments(g.firstIdx, g.lastIdx, groups[gi]!.edits)?.kept ?? [];
       const hasOpaqueAttachment = chunks
         .slice(g.firstIdx, g.lastIdx + 1)
         .some((ch) => ch.hasAttachments === true && (ch.attachments?.length ?? 0) === 0);
@@ -1162,29 +1153,39 @@ export function planChannelDocumentRangeEdits(
   let cursorAnchor: ResolvedDocumentAnchor | undefined;
   let clearsEntireWindow = false;
   let clearedAnchorBlockId: string | undefined;
+  let slotDelta = 0;
 
   for (let gi = 0; gi < resolvedGroups.length; gi += 1) {
     const g = resolvedGroups[gi]!;
     // Prefer keeping the right surviving chunk's identity when expanding right from index 0
     // and the leading chunks were completely emptied without surviving attachments.
     const firstChunk = chunks[g.firstIdx]!;
-    const attPlan = computeGroupAttachments(g.firstIdx, g.lastIdx);
+    const edits = groups[gi]!.edits;
+    const attPlan = computeGroupAttachments(g.firstIdx, g.lastIdx, edits);
+    if (!attPlan) return { ok: false, code: "revision_conflict", error: "Selected attachments changed.", matchCount: 0 };
+    let cursor = firstChunk.start;
+    for (const [j, edit] of edits.entries()) {
+      const index = sorted.findIndex(e => e === edit);
+      const inv = inverseEdits[index]!;
+      slotDelta += readSlice(cursor, edit.from, attPlan.after).length - (edit.from - cursor);
+      inverseEdits[index] = {
+        ...inv, from: inv.from + slotDelta, to: inv.to + slotDelta,
+        restoreText: readSlice(edit.from, edit.to, attPlan.before),
+        ...(j === 0 && attPlan.removed.length ? { restoreAttachments: attPlan.removed } : {}),
+        ...(j === 0 && attPlan.restored.length ? { removeAttachmentIds: attPlan.restored.map(a => a.id) } : {}),
+      };
+      cursor = edit.to;
+    }
+    const spanEnd = chunks[g.lastIdx]!.end;
+    slotDelta += readSlice(cursor, spanEnd, attPlan.after).length - (spanEnd - cursor);
     const hasOpaqueGroupAttachment = chunks
       .slice(g.firstIdx, g.lastIdx + 1)
       .some((ch) => ch.hasAttachments === true && (ch.attachments?.length ?? 0) === 0);
     const groupRetainsAttachments = attPlan.kept.length > 0 || hasOpaqueGroupAttachment;
 
-    // Remap surviving `attachment:<oldSlot>` references when chunks merge or earlier slots are removed.
-    let finalMergedBody = g.mergedBody;
-    if (attPlan.perChunkSlotMaps.size > 0 && finalMergedBody.includes("](attachment:")) {
-      const combinedSlotMap = new Map<number, number>();
-      for (const slotMap of attPlan.perChunkSlotMaps.values()) {
-        for (const [oldSlot, newSlot] of slotMap) {
-          if (!combinedSlotMap.has(oldSlot)) combinedSlotMap.set(oldSlot, newSlot);
-        }
-      }
-      finalMergedBody = remapAttachmentSlotRefs(finalMergedBody, combinedSlotMap);
-    }
+    const { mergedBody: finalMergedBody, firstEditOffsetInMerged } = attPlan.after.size
+      ? computeGroupBody(g.firstIdx, g.lastIdx, edits, attPlan.after)
+      : g;
 
     if (finalMergedBody.length === 0 && !groupRetainsAttachments) {
       // Every chunk in `[g.firstIdx .. g.lastIdx]` was deleted (e.g. entire window cleared).
@@ -1218,8 +1219,8 @@ export function planChannelDocumentRangeEdits(
     if (gi === 0 && finalMergedBody.length > 0) {
       const clampedCaret = channelDocClampCharSpan(
         finalMergedBody.length,
-        g.firstEditOffsetInMerged,
-        g.firstEditOffsetInMerged,
+        firstEditOffsetInMerged,
+        firstEditOffsetInMerged,
       );
       const firstInv = inverseEdits[0]!;
       cursorAnchor = {
@@ -1265,14 +1266,7 @@ export function planChannelDocumentRangeEdits(
     }
   }
 
-  if (removedAttachmentsForUndo.length > 0 && inverseEdits.length > 0) {
-    inverseEdits[0] = {
-      ...inverseEdits[0]!,
-      restoreAttachments: removedAttachmentsForUndo,
-    };
-  }
-
-  let totalDelta = 0;
+  let totalDelta = slotDelta;
   for (const edit of sorted) {
     totalDelta += edit.insertText.length - (edit.to - edit.from);
   }

@@ -1650,6 +1650,14 @@ export interface CollaborativeChannelBlockSnapshot {
   hasAttachments?: boolean;
 }
 
+export async function channelDocumentSessionAccess(env: Env, channelId: string, id: string) {
+  const { actor, requestId, authorityDatabase, spaceId } = await postgresMessageQueryContextFromDependencies(
+    env, { channelId, principal: { kind: "user", id } }, "document.session.access", {},
+  );
+  const spaces = new PostgresSpaceControlRepository(authorityDatabase, configuredShardId(env));
+  return spaces.getChannel({ requestId, spaceId, channelId, principal: actor });
+}
+
 /**
  * Authorizes a Human caller against `channel_get_v5` (`can_write`) and loads a
  * collaboratively editable Channel prose block for per-block Y.Doc CRDT hydration.
