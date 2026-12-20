@@ -1366,6 +1366,46 @@ export function pageMediaRefId(pageId: string, contentHash: string): string {
   return `page-media:${pageId}:${contentHash}`;
 }
 
+/** Content-addressed inline media and file attachment schemes for Channel/Flow documents. */
+export const CHANNEL_MEDIA_SCHEME = "xmatrix:channel-media/";
+export const CHANNEL_FILE_SCHEME = "xmatrix:channel-file/";
+export const CHANNEL_MEDIA_OWNER_KIND = "channel_media";
+
+const CHANNEL_MEDIA_REFERENCE = /xmatrix:channel-media\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
+const CHANNEL_FILE_REFERENCE = /xmatrix:channel-file\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
+
+export function channelMediaRefId(channelId: string, contentHash: string): string {
+  return `channel-media:${channelId}:${contentHash}`;
+}
+
+export function parseChannelMedia(src: string): PageMedia | null {
+  return src.startsWith(CHANNEL_MEDIA_SCHEME) ? pageMediaFile(src.slice(CHANNEL_MEDIA_SCHEME.length)) : null;
+}
+
+export function channelMediaReference(contentHash: string, mimeType: string): string | null {
+  const pageRef = pageMediaReference(contentHash, mimeType);
+  return pageRef ? `${CHANNEL_MEDIA_SCHEME}${pageRef.slice(PAGE_MEDIA_SCHEME.length)}` : null;
+}
+
+export function channelMediaReferences(markdown: string): string[] {
+  return [...new Set([...markdown.matchAll(CHANNEL_MEDIA_REFERENCE)].map((match) => match[1]!))]
+    .filter((file) => pageMediaFile(file) !== null);
+}
+
+export function parseChannelFile(src: string): PageFileAttachment | null {
+  return src.startsWith(CHANNEL_FILE_SCHEME) ? pageFileEntry(src.slice(CHANNEL_FILE_SCHEME.length)) : null;
+}
+
+export function channelFileReference(contentHash: string, mimeType: string, filename = ""): string | null {
+  const pageRef = pageFileReference(contentHash, mimeType, filename);
+  return pageRef ? `${CHANNEL_FILE_SCHEME}${pageRef.slice(PAGE_FILE_SCHEME.length)}` : null;
+}
+
+export function channelFileReferences(markdown: string): string[] {
+  return [...new Set([...markdown.matchAll(CHANNEL_FILE_REFERENCE)].map((match) => match[1]!))]
+    .filter((file) => pageFileEntry(file) !== null);
+}
+
 const DUPLICATED_PAGE_MIN_BASE_CHARS = 2_048;
 const DUPLICATED_PAGE_MIN_LINE_CHARS = 20;
 const DUPLICATED_PAGE_MIN_UNIQUE_LINES = 8;

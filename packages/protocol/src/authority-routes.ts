@@ -313,6 +313,12 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/collaborators/reconcile`,
     channel_document: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/document`,
+    channel_document_session: (channelId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/document/session`,
+    channel_document_media: (channelId: string, file: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/document/media/${encodeURIComponent(file)}`,
+    channel_document_file: (channelId: string, file: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/document/files/${encodeURIComponent(file)}`,
     channel_document_comments: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/document/comments`,
     channel_document_comment: (channelId: string, commentId: string) =>

@@ -2,8 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  CHANNEL_FILE_SCHEME,
+  CHANNEL_MEDIA_OWNER_KIND,
+  CHANNEL_MEDIA_SCHEME,
   HUB_ROUTES,
   WEB_PROXY_ROUTES,
+  channelDocumentSessionSocketPath,
+  channelFileReference,
+  channelFileReferences,
+  channelMediaRefId,
+  channelMediaReference,
+  channelMediaReferences,
   createAgentAttentionStream,
   extractChannelDocumentOutline,
   isOutlineEligibleChannelBody,
@@ -12,6 +21,11 @@ import {
   parseChannelDocumentCommentUpdateRequest,
   parseChannelDocumentCursorRequest,
   parseChannelDocumentPatchRequest,
+  parseChannelDocumentYjsFlushPayload,
+  parseChannelDocumentYjsTicketRequest,
+  parseChannelFile,
+  parseChannelMedia,
+  parseCrossSourceCommentSpan,
   parseDirectedDocumentRange,
   parseDocumentTransactionRequest,
   parseDocumentTransactionUndoRequest,
@@ -281,4 +295,109 @@ test("unified document routes, window tokens, directed ranges, cross-chunk comme
     }
   }
   assert.deepEqual(rowHeadings, ["outside"]);
+
+  // Phase 2 unified session, content-addressed channel media, media-bearing transactions, and cross-source comments.
+  assert.equal(HUB_ROUTES.channel_document_session("ch/1"), "/api/channels/ch%2F1/document/session");
+  assert.equal(WEB_PROXY_ROUTES.channel_document_session("ch/1"), "/api/xmatrix/channels/ch%2F1/document/session");
+  assert.equal(channelDocumentSessionSocketPath("ch/1"), "/ws/channels/ch%2F1/document/session");
+  assert.equal(HUB_ROUTES.channel_document_media("ch/1", "a".repeat(64) + ".png"), `/api/channels/ch%2F1/document/media/${"a".repeat(64)}.png`);
+  assert.equal(HUB_ROUTES.channel_document_file("ch/1", "b".repeat(64) + ".pdf"), `/api/channels/ch%2F1/document/files/${"b".repeat(64)}.pdf`);
+
+  const hashA = "a".repeat(64);
+  const hashB = "b".repeat(64);
+  assert.equal(CHANNEL_MEDIA_OWNER_KIND, "channel_media");
+  assert.equal(channelMediaRefId("ch-1", hashA), `channel-media:ch-1:${hashA}`);
+  const imgRef = channelMediaReference(hashA, "image/png");
+  assert.equal(imgRef, `${CHANNEL_MEDIA_SCHEME}${hashA}.png`);
+  assert.equal(parseChannelMedia(imgRef)?.mimeType, "image/png");
+  assert.deepEqual(channelMediaReferences(`![pic](${imgRef})`), [`${hashA}.png`]);
+  const pdfRef = channelFileReference(hashB, "application/pdf", "spec.pdf");
+  assert.equal(pdfRef, `${CHANNEL_FILE_SCHEME}${hashB}.pdf`);
+  assert.equal(parseChannelFile(pdfRef)?.mimeType, "application/pdf");
+  assert.deepEqual(channelFileReferences(`[spec](${pdfRef})`), [`${hashB}.pdf`]);
+
+  assert.deepEqual(
+    parseChannelDocumentYjsTicketRequest({ anchorBlockId: "b1", focusBlockId: "b9", limit: 100 }),
+    { anchorBlockId: "b1", focusBlockId: "b9", limit: 100 },
+  );
+  assert.equal(parseChannelDocumentYjsTicketRequest({ anchorBlockId: "b1" }), undefined);
+  assert.equal(parseChannelDocumentYjsTicketRequest({ anchorBlockId: "b1", focusBlockId: "b2", beforePosition: "0001" }), undefined);
+  assert.deepEqual(
+    parseChannelDocumentYjsFlushPayload({ reason: "submit", mode: "append", opId: "op-9", expectedContentRevision: 4, launch: true }),
+    { reason: "submit", mode: "append", opId: "op-9", expectedContentRevision: 4, launch: true },
+  );
+
+  const mediaTx = parseDocumentTransactionRequest({
+    opId: "media-op-1",
+    insertText: "Replaced",
+    spans: [
+      {
+        source: { kind: "flow", channelId: "ch-1" },
+        expectedRevision: 5,
+        from: 0,
+        to: 10,
+        expectedText: "Alpha",
+        removeAttachmentIds: ["att-1", "att-1", "att-2"],
+        appendAtTail: true,
+      },
+    ],
+  });
+  assert.deepEqual(mediaTx?.spans[0]?.removeAttachmentIds, ["att-1", "att-2"]);
+  assert.equal(mediaTx?.spans[0]?.appendAtTail, true);
+
+  const mediaUndo = parseDocumentTransactionUndoRequest({
+    opId: "media-undo-1",
+    undo: {
+      transactionGroupId: "txg-m1",
+      inverseSpans: [
+        {
+          source: { kind: "flow", channelId: "ch-1" },
+          expectedRevision: 6,
+          from: 0,
+          to: 8,
+          expectedText: "Replaced",
+          restoreText: "Alpha",
+          restoreAttachments: [
+            {
+              blockId: "m2",
+              id: "att-1",
+              objectKey: `objects/${hashA}`,
+              contentHash: hashA,
+              size: 1024,
+              mimeType: "video/mp4",
+              name: "clip.mp4",
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(mediaUndo?.undo.inverseSpans[0]?.restoreAttachments?.length, 1);
+
+  const crossSpan = parseCrossSourceCommentSpan({
+    source: { kind: "page", spaceId: "sp-1", pageId: "pg-1" },
+    expectedRevision: 9,
+    startCharOffset: 0,
+    endCharOffset: 5,
+    quote: "Bravo",
+    placement: { blockId: "m2", tokenStart: 0 },
+  });
+  assert.equal(crossSpan?.placement?.blockId, "m2");
+  const crossCommentCreate = parseChannelDocumentCommentCreateRequest({
+    body: "Mismatch",
+    windowToken: token,
+    sourceSpans: [
+      {
+        source: { kind: "flow", channelId: "ch-1" },
+        expectedRevision: 12,
+        startBlockId: "m1",
+        startCharOffset: 0,
+        endBlockId: "m1",
+        endCharOffset: 5,
+        quote: "Alpha",
+      },
+      crossSpan,
+    ],
+  });
+  assert.equal(crossCommentCreate?.sourceSpans?.length, 2);
 });
