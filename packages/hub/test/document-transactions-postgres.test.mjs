@@ -5,6 +5,7 @@ import * as protocol from "@xmatrix/protocol";
 import * as shared from "../src/index-shared.ts";
 import * as messages from "../src/channel-messages.ts";
 import * as adapter from "../src/channel-document-adapter.ts";
+import * as commentsStore from "../src/channel-document-comments-store.ts";
 import * as windows from "../src/channel-document-window.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { PostgresPageRepository } from "@xmatrix/db";
@@ -17,6 +18,7 @@ import {
   undoUnifiedDocumentTransaction,
 } from "../src/document-transactions.ts";
 import {
+  postgresCachedMessageRoute,
   postgresMessageAppend,
   postgresMessageErrorResponse,
   postgresMessageHistory,
@@ -37,7 +39,8 @@ async function commentClient(env, channelId, user) {
     "./channel-messages": messages,
     "./channel-document-window": windows,
     "./channel-document-adapter": adapter,
-    "./postgres-message-authority": { postgresMessageErrorResponse },
+    "./channel-document-comments-store": commentsStore,
+    "./postgres-message-authority": { postgresCachedMessageRoute, postgresMessageErrorResponse },
   };
   const routes = await loadCommonJsSourceModule(new URL("../src/index-routes-channel-document.ts", import.meta.url),
     name => modules[name] ?? {});
@@ -644,6 +647,230 @@ integration(
       assert.equal(projectChannelDocumentComments(await readComments()).length, 0);
       await undoUnifiedDocumentTransaction(env, { ...channel, request: { opId: randomUUID(), undo: cleared.undo } });
       checkThreads(await readComments(), "new words");
+
+      // Phase 2 real-PG checks:
+      // 1) Unified document storage mirrors live blocks & content revision into data.channel_documents + data.channel_document_blocks.
+      const docHeadRows = await f.run(
+        `SELECT content_revision FROM data.channel_documents WHERE space_id = $1 AND channel_id = $2`,
+        [spaceId, fenceChannel],
+      );
+      assert.equal(docHeadRows.length, 1);
+      assert.ok(Number(docHeadRows[0].content_revision) >= 1);
+      const docBlockRows = await f.run(
+        `SELECT block_id, body, archived_at FROM data.channel_document_blocks
+         WHERE space_id = $1 AND channel_id = $2 ORDER BY block_id`,
+        [spaceId, fenceChannel],
+      );
+      assert.ok(docBlockRows.some((row) => row.archived_at === null && row.body.includes("new words")));
+
+      // 2) Cross-source (Flow <-> Restricted Memory Page) comments enforce dual-reader permissions
+      //    and never leak restricted Page text into data.messages.annotations_json.
+      const secretPage = await pageRepo.create({
+        requestId: randomUUID(),
+        spaceId,
+        principal: { kind: "user", id: ownerId, label: "Owner" },
+        title: "Secret Design",
+        body: "# Secret Design\n\nConfidentialBravo",
+        accessMode: "restricted",
+      });
+      const seedTestChannel = async (cid, name) => {
+        await f.run(
+          `INSERT INTO data.channels (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
+           VALUES ($1, $2, $3, $1, 'open', $1, 1, '{}', now(), now())`,
+          [cid, spaceId, name],
+        );
+        await f.run(
+          `INSERT INTO control.channel_space_directory (channel_id, space_id, updated_at)
+           VALUES ($1, $2, now())`,
+          [cid, spaceId],
+        );
+      };
+      const crossChannel = `cross-${randomUUID().slice(0, 8)}`;
+      const outsiderAuth = viewerAuth;
+      await seedTestChannel(crossChannel, "Cross Comment");
+      const c1Body = `FlowAlpha page:${secretPage.page.pageId}`;
+      await postgresMessageAppend(env, crossChannel, {
+        commandId: `cmd-${randomUUID()}`,
+        messageId: "xc-1",
+        channelId: crossChannel,
+        body: c1Body,
+        sender: { kind: "user", id: ownerId, name: "Owner" },
+        principal: { kind: "user", id: ownerId },
+      }, deps);
+      const crossWin = await readProjectedFlow(env, crossChannel, { kind: "user", id: ownerId });
+      const ownerCrossActor = await messageMutationActor(env, ownerAuth, crossChannel);
+      const outsiderCrossActor = await messageMutationActor(env, outsiderAuth, crossChannel);
+      const tokenStart = c1Body.indexOf(`page:${secretPage.page.pageId}`);
+      const createdCross = await commentsStore.createCrossSourceDocumentComment(env, {
+        channelId: crossChannel,
+        authUser: ownerAuth,
+        actor: ownerCrossActor,
+        authorLabel: "Owner",
+        window: crossWin,
+        request: {
+          body: "Review secret alignment",
+          windowToken: crossWin.view.windowToken,
+          sourceSpans: [
+            {
+              source: { kind: "flow", channelId: crossChannel },
+              expectedRevision: crossWin.view.contentRevision,
+              startBlockId: "xc-1",
+              startCharOffset: 0,
+              endBlockId: "xc-1",
+              endCharOffset: 9,
+              quote: "FlowAlpha",
+            },
+            {
+              source: { kind: "page", spaceId, pageId: secretPage.page.pageId },
+              expectedRevision: secretPage.page.headRevision,
+              startCharOffset: 17,
+              endCharOffset: 34,
+              quote: "ConfidentialBravo",
+              placement: { blockId: "xc-1", tokenStart },
+            },
+          ],
+        },
+      });
+      assert.equal(createdCross.crossSource, true);
+      assert.equal(createdCross.sourceSpans?.length, 2);
+
+      // Owner sees the cross-source comment and can reply; outsider (Channel reader without Page access) sees 0 comments & gets 404!
+      const ownerVisible = await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
+        channelId: crossChannel,
+        authUser: ownerAuth,
+        window: crossWin,
+      });
+      assert.equal(ownerVisible.length, 1);
+      const outsiderVisible = await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
+        channelId: crossChannel,
+        authUser: outsiderAuth,
+        window: crossWin,
+      });
+      assert.equal(outsiderVisible.length, 0);
+      await assert.rejects(
+        commentsStore.updateCrossSourceDocumentComment(env, {
+          channelId: crossChannel,
+          commentId: createdCross.id,
+          authUser: outsiderAuth,
+          actor: outsiderCrossActor,
+          authorLabel: "Outsider",
+          window: crossWin,
+          update: { action: "reply", body: "Snooping" },
+        }),
+        (err) => err instanceof DocumentTransactionHttpError && err.status === 404,
+      );
+      const ownerReplied = await commentsStore.updateCrossSourceDocumentComment(env, {
+        channelId: crossChannel,
+        commentId: createdCross.id,
+        authUser: ownerAuth,
+        actor: ownerCrossActor,
+        authorLabel: "Owner",
+        window: crossWin,
+        update: { action: "reply", body: "Aligned" },
+      });
+      assert.equal(ownerReplied?.replies.length, 1);
+      // Confirm zero restricted Page text leaked into legacy data.messages.annotations_json!
+      const legacyAnnotRows = await f.run(
+        `SELECT annotations_json::text AS raw FROM data.messages WHERE space_id = $1 AND channel_id = $2`,
+        [spaceId, crossChannel],
+      );
+      assert.equal(legacyAnnotRows.some((r) => String(r.raw).includes("ConfidentialBravo")), false);
+
+      // 3) Media-bearing cross-block merge deletes ONLY removeAttachmentIds, migrates surviving attachments
+      //    atomically, and restores deleted attachments on grouped undo.
+      const mediaChannel = `media-${randomUUID().slice(0, 8)}`;
+      await seedTestChannel(mediaChannel, "Media Tx");
+      const h1 = "1".repeat(64);
+      const h2 = "2".repeat(64);
+      const h3 = "3".repeat(64);
+      const attImg = { id: "att-img", objectKey: `objects/${h1}`, contentHash: h1, size: 1024, mimeType: "image/png", name: "a.png" };
+      const attVid = { id: "att-vid", objectKey: `objects/${h2}`, contentHash: h2, size: 4096, mimeType: "video/mp4", name: "b.mp4" };
+      const attKeep = { id: "att-keep", objectKey: `objects/${h3}`, contentHash: h3, size: 512, mimeType: "image/jpeg", name: "c.jpg" };
+      const appendMediaBlock = (messageId, body, sealedAttachments) =>
+        postgresMessageAppend(env, mediaChannel, {
+          commandId: `cmd-${randomUUID()}`,
+          messageId,
+          channelId: mediaChannel,
+          body,
+          sealedAttachments,
+          authorityRootUserId: ownerId,
+          sender: { kind: "user", id: ownerId, name: "Owner" },
+          principal: { kind: "user", id: ownerId },
+        }, deps);
+      await appendMediaBlock("med-1", "Alpha ![a](attachment:1) cut", [attImg]);
+      await appendMediaBlock("med-2", "Bravo ![c](attachment:2) end", [attVid, attKeep]);
+      const mediaWin = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
+      const mediaActor = await messageMutationActor(env, ownerAuth, mediaChannel);
+      const mFrom = mediaWin.view.text.indexOf("cut");
+      const mTo = mediaWin.view.text.indexOf("![c]");
+      const mediaCommit = await executeUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel,
+        authUser: ownerAuth,
+        actor: mediaActor,
+        request: {
+          opId: `media-merge-${randomUUID()}`,
+          insertText: " ",
+          spans: [
+            {
+              source: { kind: "flow", channelId: mediaChannel },
+              expectedRevision: mediaWin.view.contentRevision,
+              windowToken: mediaWin.view.windowToken,
+              from: mFrom,
+              to: mTo,
+              expectedText: mediaWin.view.text.slice(mFrom, mTo),
+              removeAttachmentIds: ["att-vid"],
+            },
+          ],
+        },
+      });
+      assert.deepEqual(mediaCommit.results[0].removedBlockIds, ["med-2"]);
+      const refsAfterMerge = await f.run(
+        `SELECT message_id, attachment_id FROM data.message_attachment_refs
+         WHERE space_id = $1 AND channel_id = $2 ORDER BY message_id, attachment_id`,
+        [spaceId, mediaChannel],
+      );
+      assert.deepEqual(
+        refsAfterMerge.map((r) => `${r.message_id}:${r.attachment_id}`),
+        ["med-1:att-img", "med-1:att-keep"],
+      );
+      // Grouped undo restores both text and the deleted video attachment!
+      await undoUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel,
+        authUser: ownerAuth,
+        actor: mediaActor,
+        request: { opId: `media-undo-${randomUUID()}`, undo: mediaCommit.undo },
+      });
+      const refsAfterUndo = await f.run(
+        `SELECT attachment_id FROM data.message_attachment_refs
+         WHERE space_id = $1 AND channel_id = $2 ORDER BY attachment_id`,
+        [spaceId, mediaChannel],
+      );
+      assert.deepEqual(refsAfterUndo.map((r) => r.attachment_id), ["att-img", "att-keep", "att-vid"]);
+
+      // 4) Pure tail append (`appendAtTail: true`) succeeds when tail is a read-only system block without touching it.
+      const tailWin = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
+      const appendedTail = await executeUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel,
+        authUser: ownerAuth,
+        actor: mediaActor,
+        request: {
+          opId: `tail-append-${randomUUID()}`,
+          insertText: "\n\nAppended tail block",
+          spans: [
+            {
+              source: { kind: "flow", channelId: mediaChannel },
+              expectedRevision: tailWin.view.contentRevision,
+              windowToken: tailWin.view.windowToken,
+              from: tailWin.view.totalChars,
+              to: tailWin.view.totalChars,
+              expectedText: "",
+              appendAtTail: true,
+            },
+          ],
+        },
+      });
+      assert.equal(appendedTail.results[0].updatedBlocks?.length, 1);
+      assert.equal(appendedTail.results[0].updatedBlocks?.[0]?.body, "Appended tail block");
     } finally {
       await f.close();
     }

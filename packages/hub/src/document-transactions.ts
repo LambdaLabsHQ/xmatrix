@@ -15,6 +15,7 @@ import {
   sha256Hex,
   type ChannelDocumentPatchRequest,
   type ChannelDocumentPatchResponse,
+  type DocumentAttachmentRestoreEntry,
   type DocumentInverseSpan,
   type DocumentTransactionFlowBlockUpdate,
   type DocumentTransactionRequest,
@@ -133,6 +134,7 @@ interface NormalizedSourceEdit {
   readonly spanIndex: number;
   readonly span: DocumentTransactionSpan;
   readonly insertText: string;
+  readonly restoreAttachments?: readonly DocumentAttachmentRestoreEntry[];
 }
 
 interface LoadedFlowSnapshot {
@@ -364,11 +366,12 @@ async function runUnifiedTransactionCore(
       const host = placements[0];
       if (!loadedFlow && host) loadedFlow = await loadFlowSnapshot(env, hostChannelId, actor.principal, host);
 
-      // Special single-Flow append into empty window when no recalled carrier exists:
-      let pendingEmptyFlowAppend: {
+      // Single-Flow tail append (empty channel or explicit `appendAtTail` without mutating prior tail block):
+      let pendingTailFlowAppend: {
         readonly channelId: string;
         readonly body: string;
         readonly expectedRevision: number;
+        readonly snapshot: LoadedFlowSnapshot;
       } | undefined;
 
       const messagesRepo = new PostgresMessageRepository(db);
@@ -444,6 +447,9 @@ async function runUnifiedTransactionCore(
                   to,
                   insertText: entry.insertText,
                   expectedText: entry.span.expectedText,
+                  ...(entry.span.removeAttachmentIds ? { removeAttachmentIds: entry.span.removeAttachmentIds } : {}),
+                  ...(entry.span.appendAtTail ? { appendAtTail: true } : {}),
+                  ...(entry.restoreAttachments ? { restoreAttachments: entry.restoreAttachments } : {}),
                 };
               });
 
@@ -480,18 +486,18 @@ async function runUnifiedTransactionCore(
                 : undefined;
 
               if (appendOnly) {
-                // Creating the first paragraph goes through append authority,
-                // which cannot participate in this transaction. No Page can
-                // be committed before an independent append or a missing undo.
+                // Creating a new trailing paragraph goes through append authority,
+                // which cannot participate in a multi-source transaction or empty-clear undo.
                 if (hasMultipleSources || input.incomingClearProofPrefix) {
                   throw new DocumentTransactionHttpError("window_mismatch", 409, "Cannot restore or join an empty Flow without its original anchor.");
                 }
-                pendingEmptyFlowAppend = {
+                pendingTailFlowAppend = {
                   channelId: group.source.channelId,
                   body: appendOnly.body,
                   expectedRevision,
+                  snapshot,
                 };
-                // Placeholder receipt finalized right after append if single-Flow empty restore
+                // Placeholder receipt finalized right after append
                 const nextRev = expectedRevision + 1;
                 receiptByKey.set(key, {
                   source: group.source,
@@ -599,15 +605,23 @@ async function runUnifiedTransactionCore(
               const removedSet = new Set(removedBlockIds);
               const nextRawMessages: StorageChunkInput[] = snapshot.rawMessages.map((msg) => {
                 if (removedSet.has(msg.messageId)) {
-                  return { ...msg, body: "", recalledAt: String(flowCommit.committedAt ?? new Date().toISOString()) };
+                  return {
+                    ...msg,
+                    body: "",
+                    attachments: [],
+                    hasAttachments: false,
+                    recalledAt: String(flowCommit.committedAt ?? new Date().toISOString()),
+                  };
                 }
                 const updated = editedById.get(msg.messageId);
                 if (updated) {
+                  const nextAtts = Array.isArray(updated.attachments) ? updated.attachments : msg.attachments;
                   return {
                     ...msg,
                     recalledAt: null,
                     body: typeof updated.body === "string" ? updated.body : msg.body,
                     entityVersion: Number(updated.entityVersion ?? msg.entityVersion ?? 1),
+                    ...(nextAtts !== undefined ? { attachments: nextAtts, hasAttachments: nextAtts !== null && nextAtts.length > 0 } : {}),
                   };
                 }
                 return msg;
@@ -821,7 +835,7 @@ async function runUnifiedTransactionCore(
             },
           };
 
-          if (!pendingEmptyFlowAppend) {
+          if (!pendingTailFlowAppend) {
             await storeSpaceCommandReplay(tx, "document_transaction_replay_write_v1", {
               spaceId,
               commandId: `doc-tx:${opId}`,
@@ -842,14 +856,14 @@ async function runUnifiedTransactionCore(
         return txResponse;
       }
 
-      // Fallback append when restoring into an empty Flow with zero recalled carrier rows.
-      if (pendingEmptyFlowAppend) {
+      // Tail append when creating a new trailing paragraph without mutating the previous tail block.
+      if (pendingTailFlowAppend) {
         const messageId = crypto.randomUUID();
-        const appended = await appendChannelMessage(env, pendingEmptyFlowAppend.channelId, {
+        const appended = await appendChannelMessage(env, pendingTailFlowAppend.channelId, {
           commandId: `doc-tx-append:${opId}`,
           messageId,
-          channelId: pendingEmptyFlowAppend.channelId,
-          body: pendingEmptyFlowAppend.body,
+          channelId: pendingTailFlowAppend.channelId,
+          body: pendingTailFlowAppend.body,
           sender: actorSnapshot,
           principal: actor.principal,
         });
@@ -857,69 +871,73 @@ async function runUnifiedTransactionCore(
         const newRevision =
           typeof appended.contentRevision === "number"
             ? appended.contentRevision
-            : pendingEmptyFlowAppend.expectedRevision + 1;
-        scheduleChannelLiveDelivery(env, (t) => void t, pendingEmptyFlowAppend.channelId, {
+            : pendingTailFlowAppend.expectedRevision + 1;
+        scheduleChannelLiveDelivery(env, (t) => void t, pendingTailFlowAppend.channelId, {
           messageId,
-          channelId: pendingEmptyFlowAppend.channelId,
+          channelId: pendingTailFlowAppend.channelId,
           sequence: appended.sequence,
-          body: pendingEmptyFlowAppend.body,
+          body: pendingTailFlowAppend.body,
           sentAt: committedAt,
           from: actor.from,
         });
         const aboutEvent = channelAboutEventForMessage(Number(appended.sequence));
         if (aboutEvent) {
-          void scheduleChannelAbout(env, { channelId: pendingEmptyFlowAppend.channelId, event: aboutEvent }).catch(
+          void scheduleChannelAbout(env, { channelId: pendingTailFlowAppend.channelId, event: aboutEvent }).catch(
             () => undefined,
           );
         }
-        const newWindowToken = {
-          contentRevision: newRevision,
-          firstBlockId: messageId,
-          lastBlockId: messageId,
-          totalChars: pendingEmptyFlowAppend.body.length,
+        const appendedRaw: StorageChunkInput = {
+          messageId,
+          ...(typeof appended.sequence === "number" ? { sequence: appended.sequence } : {}),
+          ...(typeof appended.position === "string" ? { position: appended.position } : {}),
+          body: pendingTailFlowAppend.body,
+          authorKind: actor.principal.kind,
+          entityVersion: 1,
         };
+        const nextFlowWindow = projectChannelDocumentWindow(
+          pendingTailFlowAppend.channelId,
+          [...pendingTailFlowAppend.snapshot.rawMessages, appendedRaw],
+          pendingTailFlowAppend.snapshot.hasOlder,
+          { contentRevision: newRevision },
+        );
+        const newWindowToken = nextFlowWindow.view.windowToken!;
+        const priorReceipt = txResponse.results.find(
+          (r) => r.source.kind === "flow" && r.source.channelId === pendingTailFlowAppend!.channelId,
+        );
         const updatedFlowReceipt: DocumentTransactionSourceReceipt = {
-          source: { kind: "flow", channelId: pendingEmptyFlowAppend.channelId },
+          source: { kind: "flow", channelId: pendingTailFlowAppend.channelId },
           newRevision,
-          appliedFrom: 0,
-          appliedTo: pendingEmptyFlowAppend.body.length,
-          totalChars: pendingEmptyFlowAppend.body.length,
+          appliedFrom: priorReceipt?.appliedFrom ?? 0,
+          appliedTo: priorReceipt?.appliedTo ?? pendingTailFlowAppend.body.length,
+          totalChars: nextFlowWindow.view.totalChars,
           windowToken: newWindowToken,
-          blocks: [
-            {
-              blockId: messageId,
-              start: 0,
-              end: pendingEmptyFlowAppend.body.length,
-              entityVersion: 1,
-              editable: true,
-              hasAttachments: false,
-            },
-          ],
+          blocks: nextFlowWindow.view.blocks ?? [],
           updatedBlocks: [
             {
               blockId: messageId,
               entityVersion: 1,
-              body: pendingEmptyFlowAppend.body,
+              body: pendingTailFlowAppend.body,
               ...(typeof appended.sequence === "number" ? { sequence: appended.sequence } : {}),
+              ...(typeof appended.position === "string" ? { position: appended.position } : {}),
               editedAt: committedAt,
             },
           ],
           removedBlockIds: [],
           evictBlockIds: [messageId],
           focusBlockId: messageId,
-          focusCharOffset: pendingEmptyFlowAppend.body.length,
+          focusCharOffset: pendingTailFlowAppend.body.length,
         };
         return {
           ...txResponse,
           results: txResponse.results.map((r) =>
-            r.source.kind === "flow" && r.source.channelId === pendingEmptyFlowAppend!.channelId
+            r.source.kind === "flow" && r.source.channelId === pendingTailFlowAppend!.channelId
               ? updatedFlowReceipt
               : r,
           ),
           undo: {
             ...txResponse.undo,
             inverseSpans: txResponse.undo.inverseSpans.map((inv) =>
-              inv.source.kind === "flow" && inv.source.channelId === pendingEmptyFlowAppend!.channelId
+              inv.source.kind === "flow" && inv.source.channelId === pendingTailFlowAppend!.channelId
                 ? { ...inv, expectedRevision: newRevision, windowToken: newWindowToken }
                 : inv,
             ),
@@ -1059,6 +1077,7 @@ export async function undoUnifiedDocumentTransaction(
       expectedText: inv.expectedText,
     },
     insertText: inv.restoreText,
+    ...(inv.restoreAttachments ? { restoreAttachments: inv.restoreAttachments } : {}),
   }));
   return runUnifiedTransactionCore(env, {
     hostChannelId: input.hostChannelId,

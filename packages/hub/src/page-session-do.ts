@@ -30,6 +30,7 @@ import { syncPageFacts } from "./norn-facts";
 import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, syncPagePrograms } from "./norn-page-programs";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { ChannelBlockDoHost, isChannelBlockSocket } from "./channel-block-do-host";
+import { ChannelDocumentDoHost, isChannelDocumentSocket } from "./channel-document-do-host";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { notifyWorkspaceResource } from "./workspace-resource-notification";
 
@@ -276,6 +277,7 @@ const SUMMARY_EXECUTION_MS = 6 * 60 * 1_000;
 export class RelayPageSession extends DurableObject<Env> {
   private readonly session: PageSession;
   private channelBlockHost: ChannelBlockDoHost | null = null;
+  private channelDocumentHost: ChannelDocumentDoHost | null = null;
   private readonly tickets = new Map<string, Ticket>();
   private spaceId: string | null = null;
   private pageId: string | null = null;
@@ -299,6 +301,11 @@ export class RelayPageSession extends DurableObject<Env> {
   private getChannelBlockHost(): ChannelBlockDoHost {
     this.channelBlockHost ??= new ChannelBlockDoHost(this.ctx, this.env);
     return this.channelBlockHost;
+  }
+
+  private getChannelDocumentHost(): ChannelDocumentDoHost {
+    this.channelDocumentHost ??= new ChannelDocumentDoHost(this.ctx, this.env);
+    return this.channelDocumentHost;
   }
 
   private newSession(): PageSession {
@@ -546,6 +553,9 @@ export class RelayPageSession extends DurableObject<Env> {
     try {
       if (url.pathname.startsWith("/internal/channel-block/") || url.pathname === "/ws-channel-block") {
         return await this.getChannelBlockHost().onRequest(request);
+      }
+      if (url.pathname.startsWith("/internal/channel-doc/") || url.pathname === "/ws-channel-doc") {
+        return await this.getChannelDocumentHost().onRequest(request);
       }
       if (request.method === "POST" && url.pathname === "/internal/block-view-frame") {
         // Read-only cross-container block view update (`block_updated` / `block_placement_changed`).
@@ -798,6 +808,10 @@ export class RelayPageSession extends DurableObject<Env> {
       await this.getChannelBlockHost().onSocketMessage(socket, message);
       return;
     }
+    if (isChannelDocumentSocket(socket)) {
+      await this.getChannelDocumentHost().onSocketMessage(socket, message);
+      return;
+    }
     const attachment = socket.deserializeAttachment() as Attachment | null;
     if (!attachment || typeof message === "string") return;
     await this.ready();
@@ -821,6 +835,10 @@ export class RelayPageSession extends DurableObject<Env> {
   private async onSocketClose(socket: WebSocket): Promise<void> {
     if (isChannelBlockSocket(socket)) {
       await this.getChannelBlockHost().onSocketClose(socket);
+      return;
+    }
+    if (isChannelDocumentSocket(socket)) {
+      await this.getChannelDocumentHost().onSocketClose(socket);
       return;
     }
     const attachment = socket.deserializeAttachment() as Attachment | null;

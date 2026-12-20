@@ -3,7 +3,12 @@ import { writeWithCommitCheck } from "./transaction-recovery.js";
 import type { QueryResultRow } from "pg";
 import { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, type ChannelMemberPresence } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
-import { isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
+import { defaultMessagePosition, isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
+import {
+  syncBlockAttachmentsInTx,
+  syncChannelDocumentBlockInTx,
+  syncChannelDocumentHeadInTx,
+} from "./document-comment-control.js";
 import {
   serializeFreshInkCursorRow,
   upsertDeliveryCursorWithFreshInk,
@@ -270,9 +275,31 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
             bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared,
           });
         }
+        if (op.nextAttachments !== undefined) {
+          await syncBlockAttachmentsInTx(transaction, {
+            spaceId,
+            channelId,
+            messageId: op.messageId,
+            attachments: op.nextAttachments,
+            ownerUserId: principal.kind === "user" ? principal.id : null,
+            now,
+          });
+        }
         nextBody = op.nextBody ?? null;
         nextPayloadBundleBase64 = op.prepared.payloadBundleBase64;
         nextContentHash = bodyHash;
+        await syncChannelDocumentBlockInTx(transaction, {
+          spaceId,
+          channelId,
+          blockId: op.messageId,
+          position: candidate.position ? String(candidate.position) : defaultMessagePosition(Number(candidate.timeline_sequence)),
+          body: nextBody ?? "",
+          entityVersion,
+          authorKind: candidate.author_kind as "user" | "agent" | "app" | "system",
+          authorId: String(candidate.author_id),
+          archivedAt: null,
+          now,
+        });
         mutationPayload = op.kind === "edit"
           ? editMutationPayload(recordDigest, bodyHash, op)
           : { restored: true, recordDigest, bodyHash };
@@ -287,12 +314,35 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           bodyHash,
           senderSnapshotDigest,
           recordDigest,
+          ...(op.nextAttachments !== undefined ? { attachments: op.nextAttachments } : {}),
         };
       } else {
         const redactedContentHash = digest(op.redactedContentHash, "redactedContentHash");
         await applyMessageTombstoneRowUpdate(transaction, {
           spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
           kind: "recall", now, redactedContentHash,
+        });
+        if (op.clearAttachments === true) {
+          await syncBlockAttachmentsInTx(transaction, {
+            spaceId,
+            channelId,
+            messageId: op.messageId,
+            attachments: [],
+            ownerUserId: null,
+            now,
+          });
+        }
+        await syncChannelDocumentBlockInTx(transaction, {
+          spaceId,
+          channelId,
+          blockId: op.messageId,
+          position: candidate.position ? String(candidate.position) : defaultMessagePosition(Number(candidate.timeline_sequence)),
+          body: "",
+          entityVersion,
+          authorKind: candidate.author_kind as "user" | "agent" | "app" | "system",
+          authorId: String(candidate.author_id),
+          archivedAt: now,
+          now,
         });
         nextContentHash = redactedContentHash;
         mutationPayload = { redacted: true };
@@ -339,6 +389,14 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       delta: 1,
       now: batchCommittedAt,
     });
+    if (contentRevision !== undefined) {
+      await syncChannelDocumentHeadInTx(transaction, {
+        spaceId,
+        channelId,
+        contentRevision,
+        now: batchCommittedAt,
+      });
+    }
     if (input.settledClearProofOpIds && input.settledClearProofOpIds.length > 0) {
       const normalizedProofIds = normalizeDocumentRecoveryOpIds(input.settledClearProofOpIds);
       await settleDocumentRecoveryOpsInTx(transaction, {

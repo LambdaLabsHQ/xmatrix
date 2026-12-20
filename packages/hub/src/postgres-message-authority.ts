@@ -2600,6 +2600,7 @@ async function prepareDocumentPatchOperations(
         recordBlockRevision: forceRecordBlockRevision === true || preparedEdit.recordBlockRevision,
         previousBody: preparedEdit.bundle.body,
         nextBody: preparedEdit.body,
+        ...(op.nextAttachments !== undefined ? { nextAttachments: op.nextAttachments } : {}),
         wakeMentionScope: preparedEdit.body === preparedEdit.bundle.body ? null : canonicalEditWakeMentionScope(
           effectiveEditMentionScope({ body: preparedEdit.body, from: { kind: candidate.senderKind } }, preparedEdit.bundle.body),
         ),
@@ -2639,6 +2640,7 @@ async function prepareDocumentPatchOperations(
         recordBlockRevision: forceRecordBlockRevision === true || isBlockRevisionsEnabled(env, spaceId),
         previousBody: null,
         nextBody: op.nextBody,
+        ...(op.nextAttachments !== undefined ? { nextAttachments: op.nextAttachments } : {}),
       });
       candidateByMessageId.set(messageId, {
         candidate,
@@ -2662,6 +2664,7 @@ async function prepareDocumentPatchOperations(
         expectedEntityVersion,
         ...(preparedRecall.escalatedAuthorOnly ? { escalatedAuthorOnly: true } : {}),
         redactedContentHash: REDACTED_CONTENT_HASH,
+        ...(op.clearAttachments === true ? { clearAttachments: true } : {}),
         recordBlockRevision: recordRev,
         ...(recordRev && recallPreviousBody !== undefined ? { previousBody: recallPreviousBody } : {}),
       });
@@ -2736,6 +2739,7 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
           editedAt: opResult.editedAt,
         }),
         entityVersion: opResult.entityVersion,
+        ...(Array.isArray(opResult.attachments) ? { attachments: opResult.attachments } : {}),
       };
       editedMessages.push({ message: editedMessage, previousBody: entry.previousBody ?? "" });
     } else if (opResult.kind === "recall") {

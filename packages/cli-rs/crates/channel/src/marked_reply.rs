@@ -115,8 +115,11 @@ pub struct EditMessageOptions<'a> {
     pub base_body: Option<&'a str>,
 }
 
-/// Edit a Channel message with an optional merge base. The Hub routes committed
-/// changes to peers and returns the committed body and sequence.
+/// Edit a Channel block with an optional merge base. Prefers the unified
+/// `/document/patch` (`replace_range`) transaction pipeline when `base_body` is
+/// supplied so Agent edits share the exact same atomic storage sync, comment
+/// re-anchoring, and idempotent receipt ledger as Web & CLI, falling back to
+/// legacy `PATCH /messages/:id` only for older Hubs or non-prose targets.
 pub async fn edit_marked_reply_with_options(
     hub_url: &str,
     token: &str,
@@ -131,6 +134,55 @@ pub async fn edit_marked_reply_with_options(
     let message_id =
         message_receipt::validated_message_id(message_id.trim()).map_err(|err| err.to_string())?;
     xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
+    if let Some(base_body) = options.base_body
+        && !base_body.is_empty()
+        && let Ok(resolved_channel_id) =
+            resolve_channel_reference(hub_url, token, channel_id).await
+    {
+        let base_utf16_len = base_body.encode_utf16().count();
+        let payload = serde_json::json!({
+            "mode": "replace_range",
+            "text": body,
+            "range": {
+                "anchor": { "blockId": message_id, "charOffset": 0 },
+                "focus": { "blockId": message_id, "charOffset": base_utf16_len },
+                "quote": base_body,
+            },
+        });
+        let url = xmatrix_cli_core::protocol::with_route(
+            hub_url,
+            &format!(
+                "/api/channels/{}/document/patch",
+                urlencoding::encode(&resolved_channel_id)
+            ),
+        );
+        if let Ok(res) = xmatrix_cli_core::http::request_json::<serde_json::Value>(
+            &url,
+            "POST",
+            Some(token),
+            Some(payload),
+        )
+        .await
+        {
+            let updated = res
+                .get("updatedBlocks")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.iter().find(|b| b.get("blockId").and_then(|id| id.as_str()) == Some(message_id)));
+            let committed_body = updated
+                .and_then(|b| b.get("body"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| body.to_string());
+            let sequence = updated
+                .and_then(|b| b.get("sequence"))
+                .and_then(|v| v.as_u64())
+                .filter(|seq| *seq > 0);
+            return Ok(EditMessageOutcome {
+                body: Some(committed_body),
+                sequence,
+            });
+        }
+    }
     edit_channel_message(hub_url, token, channel_id, message_id, body, options)
         .await
         .map_err(|error| error.to_string())
@@ -327,13 +379,16 @@ mod tests {
         let (hub_url, server) =
             crate::http_fixture::spawn_barrier_server(1, "application/json", |headers, body| {
                 assert!(
-                    headers.starts_with("PATCH /api/channels/ch-1/messages/m-9 HTTP/1.1\r\n"),
+                    headers.starts_with("POST /api/channels/ch-1/document/patch HTTP/1.1\r\n"),
                     "{headers}"
                 );
                 let parsed: serde_json::Value = serde_json::from_slice(body).unwrap();
-                assert_eq!(parsed["baseBody"], "v1");
-                assert_eq!(parsed["body"], "v2-local");
-                br#"{"ok":true,"message":{"messageId":"m-9","channelId":"ch-1","sequence":9,"body":"v2-merged"}}"#
+                assert_eq!(parsed["mode"], "replace_range");
+                assert_eq!(parsed["text"], "v2-local");
+                assert_eq!(parsed["range"]["anchor"]["blockId"], "m-9");
+                assert_eq!(parsed["range"]["focus"]["charOffset"], 2);
+                assert_eq!(parsed["range"]["quote"], "v1");
+                br#"{"ok":true,"mode":"replace_range","appliedStart":0,"appliedEnd":9,"totalChars":9,"mutatedChunks":1,"updatedBlocks":[{"blockId":"m-9","entityVersion":2,"body":"v2-merged","sequence":9,"editedAt":"2026-12-20T22:00:00Z"}]}"#
                     .to_vec()
             });
         let outcome = edit_marked_reply_with_options(

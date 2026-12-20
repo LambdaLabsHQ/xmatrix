@@ -1,5 +1,9 @@
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { singleReadStatements } from "./single-read-statements.js";
+import {
+  syncChannelDocumentBlockInTx,
+  syncChannelDocumentHeadInTx,
+} from "./document-comment-control.js";
 import { recordMessageAskAtAppend } from "./message-asks.js";
 import { authorizeDingTalkEffect, finishDingTalkEffect, type DingTalkEffectAuthority } from "./dingtalk-effect-authority.js";
 import { agentRunForbiddenReason, lockAgentRunChannels } from "./agent-channel-access.js";
@@ -1011,6 +1015,26 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           typeof input.attentionBody === "string" && agentInvocationTargetsJson === null && !hasUserAttention &&
           (Boolean(input.attentionBody.trim()) || attachmentViews.length > 0)) {
         await recordMessageAskAtAppend(transaction, { spaceId, channelId, messageId, actorUserId: senderId, body: input.attentionBody });
+      }
+      if (messageKind === "xmatrix.message.text") {
+        await syncChannelDocumentBlockInTx(transaction, {
+          spaceId,
+          channelId,
+          blockId: messageId,
+          position: storedPosition ?? defaultMessagePosition(sequence),
+          body: typeof input.attentionBody === "string" ? input.attentionBody : "",
+          entityVersion: 1,
+          authorKind: senderKind as "user" | "agent" | "app" | "system",
+          authorId: senderId,
+          archivedAt: null,
+          now: sentAt,
+        });
+        await syncChannelDocumentHeadInTx(transaction, {
+          spaceId,
+          channelId,
+          contentRevision: Number(committedFacts.content_revision),
+          now: sentAt,
+        });
       }
       const result = {
         messageId, channelId, spaceId, sequence,

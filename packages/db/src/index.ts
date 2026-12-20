@@ -73,6 +73,16 @@ export {
 } from "./context.js";
 export type { MessagePreview } from "./message-preview.js";
 export {
+  listChannelDocumentCommentsInTx,
+  readChannelDocumentCommentInTx,
+  syncBlockAttachmentsInTx,
+  syncChannelDocumentBlockInTx,
+  syncChannelDocumentHeadInTx,
+  upsertDocumentCommentInTx,
+  type DocumentBlockAttachmentReplacement,
+  type StoredDocumentCommentRow,
+} from "./document-comment-control.js";
+export {
   listTargetInlineCommentCandidates,
   moveDocumentCommentsInTx,
   type DocumentCommentMove,

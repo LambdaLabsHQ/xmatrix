@@ -5,7 +5,7 @@ import { storedIso } from "./stored-values.js";
 import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-channel-access.js";
 import { initialMessageSource } from "./runtime-initial-input.js";
 import {
-  channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, lowercaseHex,
+  CHANNEL_MEDIA_OWNER_KIND, channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, lowercaseHex,
   immutableContentObjectKey, PAGE_MEDIA_OWNER_KIND, parseRestrictedChannelContentScope, restrictedChannelContentScope,
   uploadScopeCoversRefScope } from "@xmatrix/protocol";
 import { commandDigest as digest, commandJson as stable } from "./command-digest.js";
@@ -918,6 +918,30 @@ export class PostgresContentRepository {
         values: [spaceId, `sha256:${input.contentHash}`, pageId, PAGE_MEDIA_OWNER_KIND], maxRows: 1,
       });
       return { held: rows[0]?.held === true, heldForPage: rows[0]?.held_for_page === true };
+    });
+  }
+
+  /** Checks whether a Space holds a content-addressed file as channel or page media (cross-source safe within the same Space). */
+  async channelMediaHolding(input: {
+    requestId: string; spaceId: string; channelId: string; contentHash: string;
+  }): Promise<{ held: boolean; heldForChannel: boolean }> {
+    const { requestId, spaceId } = spaceRequest(input);
+    const channelId = text(input.channelId, "channelId");
+    if (!/^[0-9a-f]{64}$/u.test(input.contentHash)) {
+      throw new ContentControlError("invalid_command", 400, "contentHash is invalid");
+    }
+    return this.spaces.read(requestId, "content.channel-media.read", spaceId, async (tx) => {
+      const rows = await tx.query<QueryResultRow>({
+        name: "content_channel_media_holding_v1",
+        text: `SELECT
+            EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2
+              AND owner_kind IN ($4, $5) AND generation=0) AS held,
+            EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2
+              AND owner_kind=$4 AND owner_id=$3 AND generation=0) AS held_for_channel`,
+        values: [spaceId, `sha256:${input.contentHash}`, channelId, CHANNEL_MEDIA_OWNER_KIND, PAGE_MEDIA_OWNER_KIND],
+        maxRows: 1,
+      });
+      return { held: rows[0]?.held === true, heldForChannel: rows[0]?.held_for_channel === true };
     });
   }
 

@@ -35,6 +35,7 @@ const channelScopedMessageAuthorities = [
   "agent-registration-launch.ts",
   "channel-catalog.ts",
   "channel-stop-fence.ts",
+  "document-comment-control.ts",
   "first-message-launch-choice.ts",
   "message-asks.ts",
   "message-attention-wait.ts",

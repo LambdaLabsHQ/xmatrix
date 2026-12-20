@@ -16,6 +16,11 @@ import type {
  */
 
 export const CHANNEL_DOC_YJS_FRAGMENT = PAGE_DOCUMENT_FRAGMENT;
+export const CHANNEL_DOC_YJS_SECTION_NODE = "section";
+export const CHANNEL_DOC_YJS_SECTION_DOC_NODE = "doc";
+export const CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR = "blockId";
+export const CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR = "editable";
+export const CHANNEL_DOC_YJS_TAIL_BLOCK_ID = "";
 export const CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX = "xmatrix-channel-doc-yjs-v1.";
 export const CHANNEL_DOC_YJS_HEARTBEAT_PING = "ping";
 
@@ -63,6 +68,7 @@ export interface ChannelDocumentYjsFlushPayload {
 export interface ChannelDocumentYjsTicketResponse {
   readonly protocol: string;
   readonly socketPath: string;
+  readonly windowScopeHash: string;
   readonly canEdit: boolean;
   readonly canAppend: boolean;
   readonly contentRevision: number;
@@ -77,6 +83,7 @@ export type ChannelDocumentYjsNotice =
   | {
       readonly type: "session";
       readonly channelId: string;
+      readonly windowScopeHash: string;
       readonly canEdit: boolean;
       readonly canAppend: boolean;
       readonly contentRevision: number;
@@ -120,8 +127,12 @@ export type ChannelDocumentYjsNotice =
       readonly windowToken?: DocumentWindowToken;
     };
 
-export function channelDocumentSessionSocketPath(channelId: string): string {
-  return `/ws/channels/${encodeURIComponent(channelId)}/document/session`;
+export function channelDocumentSessionSocketPath(
+  channelId: string,
+  windowScopeHash?: string,
+): string {
+  const base = `/ws/channels/${encodeURIComponent(channelId)}/document/session`;
+  return windowScopeHash ? `${base}?scope=${encodeURIComponent(windowScopeHash)}` : base;
 }
 
 function parseOptionalBoundedId(raw: unknown): string | undefined | null {

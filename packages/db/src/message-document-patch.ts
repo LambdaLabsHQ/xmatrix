@@ -1,3 +1,4 @@
+import type { DocumentBlockAttachmentReplacement } from "./document-comment-control.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import type {
   MessageLiveRouting,
@@ -16,6 +17,7 @@ export type PostgresDocumentPatchOperation =
       sourceExecutionId?: string | null;
       previousBody?: string | null;
       nextBody?: string | null;
+      nextAttachments?: readonly DocumentBlockAttachmentReplacement[];
       wakeMentionScope?: string | null;
     }
   | {
@@ -24,6 +26,7 @@ export type PostgresDocumentPatchOperation =
       expectedEntityVersion: number;
       escalatedAuthorOnly?: boolean;
       redactedContentHash: string;
+      clearAttachments?: boolean;
       recordBlockRevision?: boolean;
       sourceExecutionId?: string | null;
       previousBody?: string | null;
@@ -40,6 +43,7 @@ export type PostgresDocumentPatchOperation =
       sourceExecutionId?: string | null;
       previousBody?: string | null;
       nextBody?: string | null;
+      nextAttachments?: readonly DocumentBlockAttachmentReplacement[];
     };
 
 export interface PostgresDocumentPatchBatchInput {
