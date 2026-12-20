@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Pipe CLI list commands cleanly and keep isolated updates off host daemons
+
+List commands (`connector list`, `agent list`, `channels`, `list`, `spaces`, `secret list`, `workspace list`) now exit cleanly when piped into a short reader such as `head`, while still failing on other write errors. On Linux and macOS, `xmatrix update` also verifies that the loaded user daemon service (`systemd` `ExecStart` or `launchd` `program`) points at the binary being updated before stopping or restarting it, so updating an isolated CLI copy never stops an unrelated host daemon.
+
+Ship CLI. Verify list commands piped into `head` under `pipefail` plus `/dev/full`, and verify `xmatrix update --force` in an isolated `HOME` leaves the host `xmatrix-daemon.service` running. No migration. Recover with a CI-validated CLI beta revert.
+
 ## Unreleased — Keep voice tasks with the call
 
 The current transcript stays visible while you talk. Handing work to an Agent or correcting a request keeps the same call block. Open Details to inspect progress or retry. After the call, expand its summary to read the transcript. A new document reply or question can start a continuation below it.
