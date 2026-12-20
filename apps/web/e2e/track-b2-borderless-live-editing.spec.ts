@@ -1,3 +1,4 @@
+import { documentWindow, transaction } from "./document-range-fixture";
 import { expect, test } from "./fixtures";
 import { draftValue, setDraftSelection } from "./composer-draft";
 import { fixtureJson, fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
@@ -360,8 +361,12 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(String(firstPatch.body)).toContain("首块不僵尸");
     expect(firstPatch).not.toHaveProperty("notifyAgents");
 
-    // 3. Last block boundary ArrowDown must NOT zombie; start-of-block Backspace on own block merges cleanly into first block,
-    //    recalls second block, and keeps merged text live in first block's editor (no stale prev.body overwrite).
+    // A join edits the separator once, leaving the resulting caret ready for more typing.
+    const first = { ...rawHistory[0]!, entityVersion: 2, body: String(firstPatch.body) };
+    await documentWindow(page, [first, rawHistory[1]!]);
+    await transaction(page, {
+      messages: [{ ...first, body: first.body + "\n" + rawHistory[1]!.body }], removed: [secondId],
+    });
     await secondRow.locator(".rich-message").click({ position: { x: 12, y: 12 } });
     const secondEditor = secondRow.locator('[data-live-block-editor="edit"]');
     await expect(secondEditor).toBeVisible();
@@ -373,18 +378,11 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await setDraftSelection(secondEditor, 0);
     await page.keyboard.press("Backspace");
 
-    await expect.poll(async () => (await fixtureRequestRecords(page, "track-b2-recall-second")).length, {
-      timeout: 5_000,
-    }).toBe(1);
-    await expect.poll(async () => {
-      const patches = await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>;
-      return patches.some((p) => String(p.body).includes("第二段可合并正文"));
-    }, {
-      timeout: 5_000,
-    }).toBe(true);
-    const mergedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first") as Array<Record<string, unknown>>)
-      .find((p) => String(p.body).includes("第二段可合并正文"))!;
-    expect(mergedPatch.body).toBe(`${firstPatch.body}\n${rawHistory[1]!.body}`);
+    await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+      insertText: "\n", spans: [expect.objectContaining({ expectedText: "\n\n", startBlockId: firstId, endBlockId: secondId })],
+    })]);
+    expect(await fixtureRequestRecords(page, "track-b2-recall-second")).toEqual([]);
+    expect(await fixtureRequestBodies(page, "track-b2-patch-first")).toHaveLength(1);
 
     // Newly focused first block editor must already hold the merged text (not stale pre-merge body) and keep saving edits!
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
@@ -399,7 +397,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     await expect.poll(async () => {
       const patches = await fixtureRequestBodies(page, "track-b2-patch-first");
-      return patches.length >= 3 && String(patches[patches.length - 1]?.body ?? "").includes("第二段可合并正文 继续写");
+      return patches.length >= 2 && String(patches[patches.length - 1]?.body ?? "").includes("第二段可合并正文 继续写");
     }, {
       timeout: 5_000,
     }).toBe(true);

@@ -24,6 +24,7 @@ import { expect, type Page } from "@playwright/test";
 
 export type FixtureResponder =
   | { kind: "channelRead"; attention?: unknown }
+  | { kind: "documentTransaction"; status?: number; held?: boolean; response: Record<string, unknown> }
   /** A successful message edit acknowledges the submitted text, including subsequent edits. */
   | { kind: "messageEdit"; message: Record<string, unknown> }
   | { kind: "static"; status?: number; json: unknown; forChannelId?: string; forOpenCursor?: { beforeMessageId: string } | { afterSequence: number }; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
@@ -560,6 +561,11 @@ function installInterceptor({
           persistLog();
 
           if (rule.responder.kind === "pagedHistory") return pagedHistory(rule, url);
+          if (rule.responder.kind === "documentTransaction") {
+            if (rule.responder.held) await store.gateFor(rule.id).promise;
+            const { opId } = JSON.parse(body || "{}");
+            return jsonResponse({ ...rule.responder.response as Record<string, unknown>, opId }, Number(rule.responder.status ?? 200));
+          }
           if (rule.responder.kind === "messageEdit") {
             const patch = JSON.parse(body || "{}");
             if (method !== "PATCH" || typeof patch.body !== "string") {

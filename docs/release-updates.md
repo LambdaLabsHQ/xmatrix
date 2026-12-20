@@ -6,6 +6,12 @@ Check quota & retry now can resume work after an upgrade even when the provider 
 
 Ship Hub and CLI daemon. Verify same-cycle recovery, older readings, billing holds and waiters with the routing and PostgreSQL quota suites. No migration. Recover by reverting in a CI-validated beta.
 
+## Unreleased — Select and edit across paragraphs
+
+Drag in either direction or use Shift with the left and right arrow keys to extend a selection into the next visible paragraph. You can comment across authors in one Flow. Copying across an expanded Memory excerpt includes the visible prose. For editable text with an exact source range, one replacement can update both the Flow and the excerpt. Press ⌘Z or Ctrl+Z immediately to undo the group. If the text changed or a source is read-only, select it again after checking the latest version.
+
+Ship Hub before Web. Check mixed-source replacement, rejected edits, undo and comment persistence in the document tests. For recovery, revert Web first and keep Hub transaction support available for existing clients.
+
 ## Unreleased — Cut and copy selected text
 
 Use ⌘C or ⌘X in Flow and Memory, or Ctrl+C and Ctrl+X on Windows and Linux. A brief confirmation appears beside the selection. A failed clipboard write leaves the text intact. Cross-block highlights in Flow follow the selected words at both ends, even when you drag as the Flow opens.

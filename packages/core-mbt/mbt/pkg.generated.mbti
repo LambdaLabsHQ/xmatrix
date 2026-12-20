@@ -126,9 +126,15 @@ pub fn channel_block_reveal_policy(Bool, Bool, Bool, Bool, Int32, Int32, Int32, 
 
 pub fn channel_doc_clamp_char_span(Int32, Int32, Int32) -> ChannelDocCharSpan
 
+pub fn channel_doc_directed_range(Int32, Int32, Int32) -> ChannelDocDirectedRange
+
 pub fn channel_doc_local_offset(Int32, Int32, Int32) -> Int32
 
+pub fn channel_doc_merge_span_bounds(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool) -> ChannelDocMergePlan
+
 pub fn channel_doc_patch_chunk_slice(Int32, Int32, Int32, Int32) -> ChannelDocChunkPatchSlice
+
+pub fn channel_doc_window_token_matches(Int32, Int32, Int32, Int32, Bool, Bool) -> Int32
 
 pub fn channel_edit_code_block_collapsed(Int32, Int32, Bool, Bool, Bool) -> Bool
 
@@ -786,6 +792,23 @@ pub(all) struct ChannelDocChunkPatchSlice {
   role : Int32
   local_start : Int32
   local_end : Int32
+}
+
+pub(all) struct ChannelDocDirectedRange {
+  clamped_anchor : Int32
+  clamped_focus : Int32
+  range_start : Int32
+  range_end : Int32
+  is_backwards : Bool
+}
+
+pub(all) struct ChannelDocMergePlan {
+  merged_len : Int32
+  expand_left : Bool
+  expand_right : Bool
+  applied_start : Int32
+  applied_end : Int32
+  next_total_chars : Int32
 }
 
 pub(all) struct ClampedObservedTime {

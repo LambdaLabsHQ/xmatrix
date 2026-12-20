@@ -10,6 +10,14 @@ A Channel in xMatrix is a **Live Document**, never a chat-room message stream. E
    - Structurally excluded from human live WebSocket fanout, push notifications, blockless `/api/channels/:id/doc` projection, fold-aware pagination, sidebar previews, unread counts, and Web/Voice timelines via `@xmatrix/protocol`'s `isDocumentBlockRecord` / `isNonDocumentRuntimeRecord`.
 3. **Block Execution Activity (`"execution_activity"`)** — Work and pull-request execution traces (`xmatrix.activity` / `data.block_evaluation_traces`) attached to their owning work block rather than standing as chat prose.
 
+## Text selection and editing
+
+The reader selects an ordered range of document text. Direction belongs to the two endpoints. The same selection can pass through multiple authors, storage boundaries and displayed excerpts. A Page placement contributes the visible text of its excerpt. Its controls and the Markdown token in the host have no character positions in that excerpt. An unchanged selection may survive list recycling, but changing a selected source invalidates a pending cut.
+
+For a cross-paragraph text edit, Web binds the selected Flow text to the revision and bounds of one Hub document window. A Page fragment uses its own head revision, placement and offsets within the whole Page. Offsets count UTF-16 code units and exclude the end. Web checks the original text and sends the ordered fragments together in one document transaction. The Hub owns authorization and commit. Only the first fragment receives replacement text. A failed clipboard write or a missing, ambiguous, protected or stale source must never cause a sequence of partial edits. Acknowledged edits use the returned inverse group for undo. The history reader still owns admission of a refreshed Flow window.
+
+A cross-paragraph comment uses two endpoints within the same Flow. Before posting, Web verifies the quotation between those exact endpoints in a fresh window. History reads carry annotations independently of the body version. Refreshing or reopening the document must pick up new comments and replies even when every word of the original text is unchanged. A host comment must never publish an excerpt from another document with a different audience. Editing wholly inside one embedded document stays local to that editor. Selections containing attachments still use the media-specific planner until their placement metadata can round-trip through the transaction API.
+
 ## Structural CI Guard
 
 `scripts/check-live-document-boundaries.mjs` (`pnpm check:live-doc`, part of `pnpm check`) enforces these boundaries across `packages/hub`, `packages/db`, and `apps/web`:

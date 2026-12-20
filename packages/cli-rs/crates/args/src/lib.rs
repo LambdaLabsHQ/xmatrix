@@ -1654,13 +1654,13 @@ pub enum ChannelDocCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Patch a channel document by exact text quote (single-chunk or cross-chunk atomic merge)
+    /// Patch a channel document by exact text quote or window-bound character range
     Patch {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
-        /// Exact text snippet to replace
+        /// Exact text snippet to replace (omit when using --range-start and --range-end)
         #[arg(long = "old")]
-        old_text: String,
+        old_text: Option<String>,
         /// Replacement text
         #[arg(long = "new")]
         new_text: String,
@@ -1670,20 +1670,44 @@ pub enum ChannelDocCommand {
         /// Optional disambiguating text immediately after `--old`
         #[arg(long = "after")]
         after_context: Option<String>,
+        /// Continuous document UTF-16 start offset for `replace_range`
+        #[arg(long)]
+        range_start: Option<u64>,
+        /// Continuous document UTF-16 end offset for `replace_range`
+        #[arg(long)]
+        range_end: Option<u64>,
+        /// Optional expected Flow `contentRevision` guard
+        #[arg(long)]
+        expected_revision: Option<u64>,
         /// Print the JSON patch receipt
         #[arg(long)]
         json: bool,
     },
-    /// Place a character-level working cursor in the channel document
+    /// Place a character-level working cursor or two-endpoint selection in the channel document
     Cursor {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
         /// Exact text quote to anchor the cursor on
         #[arg(long)]
         quote: Option<String>,
-        /// Continuous document character offset (UTF-16 code units)
+        /// Continuous document character start offset (UTF-16 code units)
         #[arg(long)]
         offset: Option<u64>,
+        /// Optional continuous document character end offset (UTF-16 code units)
+        #[arg(long)]
+        end: Option<u64>,
+        /// Optional anchor block ID for block-anchored two-endpoint selection
+        #[arg(long)]
+        start_block: Option<String>,
+        /// UTF-16 offset within `--start-block`
+        #[arg(long)]
+        start_char: Option<u64>,
+        /// Optional focus block ID for block-anchored two-endpoint selection
+        #[arg(long)]
+        end_block: Option<String>,
+        /// UTF-16 offset within `--end-block`
+        #[arg(long)]
+        end_char: Option<u64>,
         /// Cursor verb: reading | editing | writing
         #[arg(long, alias = "state")]
         verb: Option<String>,
@@ -1691,6 +1715,20 @@ pub enum ChannelDocCommand {
         #[arg(long, alias = "label")]
         object: Option<String>,
         /// Print the JSON cursor acknowledgement
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo (or redo) a unified document transaction using its returned `undo` token JSON
+    Undo {
+        /// Channel ID or xmatrix.page channel URL
+        channel_id: String,
+        /// Serialized JSON of the `DocumentTransactionUndoToken` returned by a transaction
+        #[arg(long = "undo")]
+        undo_json: String,
+        /// Optional explicit idempotency operation ID (defaults to a fresh UUID)
+        #[arg(long)]
+        op_id: Option<String>,
+        /// Print raw JSON transaction undo receipt
         #[arg(long)]
         json: bool,
     },
@@ -1738,6 +1776,18 @@ pub enum ChannelDocCommentCommand {
         /// Optional continuous document UTF-16 end offset
         #[arg(long)]
         end: Option<u64>,
+        /// Optional anchor block ID for two-endpoint cross-chunk comments
+        #[arg(long)]
+        start_block: Option<String>,
+        /// UTF-16 offset within `--start-block`
+        #[arg(long)]
+        start_char: Option<u64>,
+        /// Optional focus block ID for two-endpoint cross-chunk comments
+        #[arg(long)]
+        end_block: Option<String>,
+        /// UTF-16 offset within `--end-block`
+        #[arg(long)]
+        end_char: Option<u64>,
         /// Comment body text
         #[arg(long)]
         body: String,

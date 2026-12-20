@@ -793,6 +793,97 @@ function syncEditedChannelBlockToYjs(
   });
 }
 
+export async function deliverDocumentPatchBatchSideEffects(
+  env: Env,
+  channelId: string,
+  result: Record<string, unknown>,
+  principal: AuthorityPrincipal,
+  scope: Parameters<typeof resolveEditPresence>[2],
+): Promise<{
+  readonly receipt: Record<string, unknown>;
+  readonly editedMessages: { message: Record<string, unknown>; previousBody: string }[];
+  readonly tombstoneMessages: Record<string, unknown>[];
+}> {
+  const { editedMessages, tombstoneMessages, reanchoredCommentMessages, fanoutSpaceId, liveRouting, ...receipt } = result;
+  const edits = Array.isArray(editedMessages)
+    ? editedMessages as { message: Record<string, unknown>; previousBody: string }[]
+    : [];
+  const tombstones = Array.isArray(tombstoneMessages)
+    ? tombstoneMessages as Record<string, unknown>[]
+    : [];
+  const reanchoredComments = Array.isArray(reanchoredCommentMessages)
+    ? reanchoredCommentMessages as Record<string, unknown>[]
+    : [];
+  // A multi-block patch can mix directed edits, broadcast edits and
+  // context-only updates. Only the final frame advances the content cursor.
+  const precomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
+  const updates = [
+    ...edits.map(({ message, previousBody }) => {
+      const changed = typeof message.body === "string" && message.body !== previousBody;
+      return {
+        message: changed ? { ...message, previousBody } : message,
+        routing: changed ? effectiveEditMentionScope(message, previousBody) : undefined,
+      };
+    }),
+    ...[...tombstones, ...reanchoredComments].map((message) => ({ message, routing: undefined })),
+  ];
+  const presence = updates.some(({ routing }) => routing?.hasExact && !routing.hasBroadcast)
+    ? await resolveEditPresence(env, channelId, scope) : undefined;
+  for (const [idx, { message, routing }] of updates.entries()) {
+    const targets = routing?.hasExact && !routing.hasBroadcast && presence
+      ? selectEditNotifyInstanceIds(message, presence.instanceRecords, { previousBody: String(message.previousBody) })
+      : [];
+    const delivered = await broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
+      wakeAllLiveAgents: Boolean(routing && (routing.hasBroadcast || !routing.hasExact)),
+      ...(routing?.hasBroadcast ? {} : { attentionTargetInstanceIds: targets }),
+      ...(idx === updates.length - 1 ? { contentAuthority: contentAuthorityFromReceipt(receipt) } : {}),
+      ...(precomputedRouting ? { precomputedRouting } : {}),
+    });
+    if (routing && typeof message.messageId === "string" && typeof message.body === "string") {
+      await wakeRestingAgentsForBlockChange(env, {
+        channelId, messageId: message.messageId, entityVersion: Number(message.entityVersion), body: message.body,
+        plan: selectEditRestingWakePlan(message, presence?.instanceRecords ?? [], { previousBody: String(message.previousBody) }),
+        wokenLiveInstanceIds: delivered,
+      });
+    }
+  }
+  const actorUserId = principal.kind === "user" ? principal.id : undefined;
+  const postTasks: Promise<unknown>[] = [];
+  let substantivePatchEdit: "first_message_edit" | "edit" | undefined;
+  for (const { message, previousBody } of edits) {
+    postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, message));
+    postTasks.push(syncEditedChannelBlockToYjs(env, channelId, message, actorUserId));
+    const seq = typeof message.sequence === "number" ? message.sequence : undefined;
+    const body = typeof message.body === "string" ? message.body : "";
+    if (isSubstantiveChannelEdit({ previousBody, nextBody: body, sequence: seq })) {
+      substantivePatchEdit = seq === 1 ? "first_message_edit" : (substantivePatchEdit ?? "edit");
+    }
+  }
+  if (substantivePatchEdit) {
+    postTasks.push(
+      scheduleChannelAbout(env, {
+        channelId,
+        ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
+        event: { kind: substantivePatchEdit },
+      }).catch((error: unknown) => {
+        captureServerErrorDiagnostic("document_patch.channel_about_schedule", error, { channelId });
+      }),
+    );
+  }
+  for (const tombstone of tombstones) {
+    postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, tombstone, "recalled", receipt.committedAt));
+    if (typeof tombstone.messageId === "string") {
+      postTasks.push(closeLiveChannelBlockSession(env, {
+        channelId,
+        blockId: tombstone.messageId,
+        reason: "recalled",
+      }));
+    }
+  }
+  if (postTasks.length > 0) await Promise.all(postTasks);
+  return { receipt, editedMessages: edits, tombstoneMessages: tombstones };
+}
+
 export async function applyChannelDocumentPatchBatch(
   env: Env,
   channelId: string,
@@ -802,88 +893,19 @@ export async function applyChannelDocumentPatchBatch(
     operations: readonly PostgresDocumentPatchPlannedOperation[];
     actorSnapshot?: Record<string, unknown>;
     principal: AuthorityPrincipal;
+    expectedContentRevision?: number;
+    settledClearProofOpIds?: readonly string[];
+    forceRecordBlockRevision?: boolean;
   },
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, async (scope) => {
     const result = await postgresApplyDocumentPatchBatch(env, input, scope);
-    const { editedMessages, tombstoneMessages, reanchoredCommentMessages, fanoutSpaceId, liveRouting, ...receipt } = result;
-    const edits = Array.isArray(editedMessages)
-      ? editedMessages as { message: Record<string, unknown>; previousBody: string }[]
-      : [];
-    const tombstones = Array.isArray(tombstoneMessages)
-      ? tombstoneMessages as Record<string, unknown>[]
-      : [];
-    const reanchoredComments = Array.isArray(reanchoredCommentMessages)
-      ? reanchoredCommentMessages as Record<string, unknown>[]
-      : [];
-    // A multi-block patch can mix directed edits, broadcast edits and
-    // context-only updates. Only the final frame advances the content cursor.
-    const precomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
-    const updates = [
-      ...edits.map(({ message, previousBody }) => {
-        const changed = typeof message.body === "string" && message.body !== previousBody;
-        return {
-          message: changed ? { ...message, previousBody } : message,
-          routing: changed ? effectiveEditMentionScope(message, previousBody) : undefined,
-        };
-      }),
-      ...[...tombstones, ...reanchoredComments].map((message) => ({ message, routing: undefined })),
-    ];
-    const presence = updates.some(({ routing }) => routing?.hasExact && !routing.hasBroadcast)
-      ? await resolveEditPresence(env, channelId, scope) : undefined;
-    for (const [idx, { message, routing }] of updates.entries()) {
-      const targets = routing?.hasExact && !routing.hasBroadcast && presence
-        ? selectEditNotifyInstanceIds(message, presence.instanceRecords, { previousBody: String(message.previousBody) })
-        : [];
-      const delivered = await broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
-        wakeAllLiveAgents: Boolean(routing && (routing.hasBroadcast || !routing.hasExact)),
-        ...(routing?.hasBroadcast ? {} : { attentionTargetInstanceIds: targets }),
-        ...(idx === updates.length - 1 ? { contentAuthority: contentAuthorityFromReceipt(receipt) } : {}),
-        ...(precomputedRouting ? { precomputedRouting } : {}),
-      });
-      if (routing && typeof message.messageId === "string" && typeof message.body === "string") {
-        await wakeRestingAgentsForBlockChange(env, {
-          channelId, messageId: message.messageId, entityVersion: Number(message.entityVersion), body: message.body,
-          plan: selectEditRestingWakePlan(message, presence?.instanceRecords ?? [], { previousBody: String(message.previousBody) }),
-          wokenLiveInstanceIds: delivered,
-        });
-      }
-    }
-    const actorUserId = input.principal.kind === "user" ? input.principal.id : undefined;
-    const postTasks: Promise<unknown>[] = [];
-    let substantivePatchEdit: "first_message_edit" | "edit" | undefined;
-    for (const { message, previousBody } of edits) {
-      postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, message));
-      postTasks.push(syncEditedChannelBlockToYjs(env, channelId, message, actorUserId));
-      const seq = typeof message.sequence === "number" ? message.sequence : undefined;
-      const body = typeof message.body === "string" ? message.body : "";
-      if (isSubstantiveChannelEdit({ previousBody, nextBody: body, sequence: seq })) {
-        substantivePatchEdit = seq === 1 ? "first_message_edit" : (substantivePatchEdit ?? "edit");
-      }
-    }
-    if (substantivePatchEdit) {
-      postTasks.push(
-        scheduleChannelAbout(env, {
-          channelId,
-          ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
-          event: { kind: substantivePatchEdit },
-        }).catch((error: unknown) => {
-          captureServerErrorDiagnostic("document_patch.channel_about_schedule", error, { channelId });
-        }),
-      );
-    }
-    for (const tombstone of tombstones) {
-      postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, tombstone, "recalled", receipt.committedAt));
-      if (typeof tombstone.messageId === "string") {
-        postTasks.push(closeLiveChannelBlockSession(env, {
-          channelId,
-          blockId: tombstone.messageId,
-          reason: "recalled",
-        }));
-      }
-    }
-    if (postTasks.length > 0) await Promise.all(postTasks);
-    return receipt;
+    const delivered = await deliverDocumentPatchBatchSideEffects(env, channelId, result, input.principal, scope);
+    return {
+      ...delivered.receipt,
+      editedMessages: delivered.editedMessages,
+      tombstoneMessages: delivered.tombstoneMessages,
+    };
   });
 }
 

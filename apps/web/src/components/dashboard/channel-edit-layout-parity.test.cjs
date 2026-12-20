@@ -29,6 +29,13 @@ const test = require("node:test");
 const ROOT = path.resolve(__dirname, "../../../../..");
 const WEB_ROOT = path.resolve(__dirname, "../../..");
 
+function readTimelineSource() {
+  return ["use-flow-document", "use-document-viewport", "use-document-rows", "workspace-message-timeline"]
+    .map(module => readFile("apps/web/src/components/dashboard/" + module + ".tsx")).join("\n")
+    + "\n"
+    + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
+}
+
 function readFile(relFromRepo) {
   return fs.readFileSync(path.join(ROOT, relFromRepo), "utf8");
 }
@@ -239,9 +246,7 @@ function extractCssModel() {
   const mdImgSrc = readFile("apps/web/src/components/dashboard/message-markdown-image.tsx");
   const globalsSrc = readFile("apps/web/src/app/globals.css");
   const pageDocCss = readFile("apps/web/src/app/page-document.css");
-  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx")
-    + "\n"
-    + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
+  const timelineSrc = readTimelineSource();
   const pmCss = readNodeModuleCss("prosemirror-view/style/prosemirror.css");
   const tablesCss = readNodeModuleCss("prosemirror-tables/style/tables.css");
 
@@ -768,9 +773,7 @@ test("CSS Cascade Level 5 formal proof: exhaustive UNSAT + Z3 SMT-LIB2 cross-che
 });
 
 test("source structural wiring: timeline, shell, and editor enforce proved layout invariants", () => {
-  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx")
-    + "\n"
-    + readFile("apps/web/src/components/dashboard/workspace-message-row.tsx");
+  const timelineSrc = readTimelineSource();
   const shellSrc = readFile("apps/web/src/components/dashboard/workspace-shell-view.tsx");
   const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx")
     + readFile("apps/web/src/components/dashboard/live-block-view.ts")

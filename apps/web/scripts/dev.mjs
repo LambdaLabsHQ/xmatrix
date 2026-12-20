@@ -40,7 +40,7 @@ await dev({
               next();
               return;
             }
-            if (request.method !== "GET" || !response.headers.get("content-type")?.includes("text/html")) return response;
+            if (!response.body || request.method !== "GET" || !response.headers.get("content-type")?.includes("text/html")) return response;
             const html = await server.transformIndexHtml(path, await response.text());
             return new Response(html, response);
           });
