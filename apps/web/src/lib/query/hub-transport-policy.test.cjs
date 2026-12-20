@@ -360,3 +360,112 @@ test("a refused extension write never moves to a different account or reuses the
     }
   }
 });
+
+function hangingFetchUntilAborted(signal) {
+  return new Promise((_resolve, reject) => {
+    const abort = () => reject(signal?.reason ?? new DOMException("aborted", "AbortError"));
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function hangingBodyResponse() {
+  let cancelled = false;
+  const body = new ReadableStream({
+    pull() {
+      // Never enqueues or closes: simulates a TCP/HTTP2 socket blackholed after headers.
+      return new Promise(() => {});
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    wasCancelled: () => cancelled,
+    response: new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json", "x-xmatrix-edge-hub-proxy": "1" },
+    }),
+  };
+}
+
+test("stalled read hops (both pre-header and post-header body stalls) fail over across edge -> direct -> web without mutating commands or ignoring caller aborts", async (t) => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const token = makeJwt("u1", nowSec + 3600);
+
+  // 1. Pre-header stall on edge -> fails over to direct within readHopTimeoutMs.
+  await admitWindow(t);
+  const preHeaderTargets = [];
+  const preHeaderRes = await fetchWithHubTransport(
+    (target, init) => {
+      const kind = classifyTarget(String(target));
+      preHeaderTargets.push(kind);
+      if (kind === "edge") return hangingFetchUntilAborted(init.signal);
+      return Promise.resolve(Response.json({ recovered: kind }));
+    },
+    ROUTES.read.url,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+    undefined,
+    { readHopTimeoutMs: 25 },
+  );
+  assert.deepEqual(preHeaderTargets, ["edge", "direct"]);
+  assert.deepEqual(await preHeaderRes.json(), { recovered: "direct" });
+
+  // 2. Post-header body stall on edge + pre-header stall on direct -> cancels stalled body and recovers via web fallback.
+  await admitWindow(t);
+  const stalledBody = hangingBodyResponse();
+  const bothTargets = [];
+  const bothRes = await fetchWithHubTransport(
+    (target, init) => {
+      const kind = classifyTarget(String(target));
+      bothTargets.push(kind);
+      if (kind === "edge") return Promise.resolve(stalledBody.response);
+      if (kind === "direct") return hangingFetchUntilAborted(init.signal);
+      return Promise.resolve(Response.json({ recovered: kind }));
+    },
+    ROUTES.read.url,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+    undefined,
+    { readHopTimeoutMs: 25 },
+  );
+  assert.deepEqual(bothTargets, ["edge", "direct", "web"]);
+  assert.equal(stalledBody.wasCancelled(), true, "stalled post-header body stream must be cancelled on hop timeout");
+  assert.deepEqual(await bothRes.json(), { recovered: "web" });
+
+  // 3. Caller abort before hop timeout stops immediately with zero failover hops.
+  await admitWindow(t);
+  const caller = new AbortController();
+  const abortTargets = [];
+  setTimeout(() => caller.abort(), 10);
+  await assert.rejects(
+    fetchWithHubTransport(
+      (target, init) => {
+        abortTargets.push(classifyTarget(String(target)));
+        return hangingFetchUntilAborted(init.signal);
+      },
+      ROUTES.read.url,
+      { method: "GET", headers: { Authorization: `Bearer ${token}` }, signal: caller.signal },
+      undefined,
+      { readHopTimeoutMs: 200 },
+    ),
+    (err) => err?.name === "AbortError",
+  );
+  assert.deepEqual(abortTargets, ["edge"]);
+
+  // 4. Non-idempotent commands never get a read hop timeout and never fail over after send.
+  await admitWindow(t);
+  const cmdTargets = [];
+  const cmdRes = await fetchWithHubTransport(
+    (target, init) => {
+      cmdTargets.push(classifyTarget(String(target)));
+      assert.equal(init.signal, undefined, "command hop must not receive a synthetic read hop timeout");
+      return new Promise((resolve) => setTimeout(() => resolve(Response.json({ sent: true }, { headers: { "x-xmatrix-edge-hub-proxy": "1" } })), 40));
+    },
+    ROUTES.command.url,
+    { method: ROUTES.command.method, body: ROUTES.command.body, headers: { Authorization: `Bearer ${token}` } },
+    undefined,
+    { readHopTimeoutMs: 15 },
+  );
+  assert.deepEqual(cmdTargets, ["edge"]);
+  assert.deepEqual(await cmdRes.json(), { sent: true });
+});
