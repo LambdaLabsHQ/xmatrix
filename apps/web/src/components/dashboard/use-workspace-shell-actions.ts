@@ -69,7 +69,7 @@ import {
   type SetStateAction,
 } from "react";
 import { withBusyInstance } from "./agent-work-view";
-import { sentPictures } from "./inline-attachments";
+import { channelMediaUrl, sentPictures } from "./inline-attachments";
 import { seedChannelAttachmentMedia } from "./message-attachment-media-store";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 
@@ -4336,10 +4336,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
                   // When editing a freshly bound block before its WS echo hydrates `attachments`,
                   // preserve already-canonical 1-based slots instead of stripping valid media refs.
                   if (allAttachments.length === 0) return idx;
-                  return idx >= 1 && idx <= allAttachments.length ? idx : undefined;
+                  return idx <= allAttachments.length ? channelMediaUrl(allAttachments[idx - 1]) ?? idx : undefined;
                 }
                 const at = allAttachments.findIndex((item) => item.id === ref);
-                return at < 0 ? undefined : at + 1;
+                return at < 0 ? undefined : channelMediaUrl(allAttachments[at]) ?? at + 1;
               },
             )
           : { body };

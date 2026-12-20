@@ -1,3 +1,4 @@
+import { channelMediaHash, shownInline } from "./inline-attachments";
 import { attachmentKind, parseMarkdown, type ChannelAttachment } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 import { attachmentPlaceFromSrc } from "./page-doc-hast";
@@ -36,13 +37,14 @@ export function commentAttachmentOriginKey(entryId: string, attachmentId: string
 export function collectInlineCommentAttachmentPlaces(
   markdown: string | undefined,
   attachmentCount: number,
-): ReadonlySet<number> {
-  const places = new Set<number>();
-  if (!markdown || attachmentCount <= 0 || !markdown.includes("](attachment:")) return places;
+): ReadonlySet<number | string> {
+  const places = new Set<number | string>();
+  if (!markdown || attachmentCount <= 0 || !markdown.includes("](")) return places;
   const visit = (node: Nodes) => {
     if (node.type === "image") {
       const place = attachmentPlaceFromSrc(node.url);
-      if (place !== null && place >= 1 && place <= attachmentCount) {
+      if (typeof place === "string") places.add(channelMediaHash(place)!);
+      else if (place !== null && place >= 1 && place <= attachmentCount) {
         places.add(place);
       }
     }
@@ -57,11 +59,11 @@ export function collectInlineCommentAttachmentPlaces(
 /** Returns attachments not already rendered inline via `![alt](attachment:<n>)`. */
 export function unplacedCommentAttachments(
   attachments: readonly ChannelAttachment[] | undefined,
-  inlinePlaces: ReadonlySet<number>,
+  inlinePlaces: ReadonlySet<number | string>,
 ): readonly ChannelAttachment[] {
   if (!attachments || attachments.length === 0) return [];
   if (inlinePlaces.size === 0) return attachments;
-  return attachments.filter((_, index) => !inlinePlaces.has(index + 1));
+  return attachments.filter((file, index) => !shownInline(inlinePlaces, file, index));
 }
 
 /**

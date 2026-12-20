@@ -187,6 +187,10 @@ function agentAppendDatabase({ calls = [], sequenceChannelId, commitChannelId = 
             accepted: true, channel_id: commitChannelId, sequence_confirmed: true,
             result_json: JSON.parse(query.values[4]),
           }];
+          if (query.name === "channel_document_block_upsert_v3" || query.name === "channel_document_head_upsert_v1") {
+            assert.equal(query.values[1], commitChannelId);
+            return [];
+          }
           // Who the message reaches, read in the append's own transaction.
           if (query.name === "message_live_routing_v1") return [{
             recipient_count: 1, recipient_user_ids: ["owner-1"],

@@ -7,7 +7,7 @@ import { ACTIVE_RUN_STATUS_SQL, parseRestrictedChannelContentScope, sha256Hex } 
 
 const RUNS = "(SELECT run_id FROM data.runs WHERE channel_id=$2)";
 const INSTANCES = "(SELECT instance_id FROM data.instances WHERE channel_id=$2)";
-const CONTENT_SCOPE = "(root_set_id='channel:'||$2 OR starts_with(root_set_id,$3))";
+const CONTENT_SCOPE = "(root_set_id='channel:'||$2 OR starts_with(root_set_id,$3) OR (owner_kind='channel_media' AND owner_id=$2))";
 const UPLOAD_SCOPE = "(scope_id='channel:'||$2 OR starts_with(scope_id,$3))";
 // Match the narrow GIN expressions in the Channel replay lookup migration.
 // An OR across unindexed JSON paths scanned every receipt for every batch,
@@ -19,8 +19,9 @@ const REPLAY_CHANNEL = `ARRAY[${REPLAY_CHANNEL_IDS}] @> ARRAY[$2]`;
 // rows move with their Channel on Space transfer. Omitting space_id=$1 forced a
 // full table scan during erasure.
 const SPACE_SCOPED_CHANNEL_TABLES = new Set([
-  "data.agent_inbox", "data.block_evaluation_traces", "data.channel_access", "data.channel_content_counters", "data.channel_guests", "data.channel_message_sequences",
-  "data.delivery_cursors", "data.message_annotations", "data.message_moves", "data.message_mutations",
+  "data.agent_inbox", "data.block_evaluation_traces", "data.channel_access", "data.channel_content_counters",
+  "data.channel_document_blocks", "data.channel_documents", "data.channel_guests", "data.channel_message_sequences",
+  "data.delivery_cursors", "data.document_comments", "data.message_annotations", "data.message_moves", "data.message_mutations",
   "data.message_reactions", "data.message_sequence_reservations", "data.messages",
 ]);
 
@@ -51,9 +52,11 @@ export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[
     "data.app_connector_action_requests",
     "data.app_connector_executions", "data.app_source_relations",
     "data.registration_launch_intents", "data.registration_stop_intents", "data.agent_quota_retries",
-    "data.channel_access", "data.channel_content_counters", "data.channel_guests", "data.channel_message_sequences",
+    "data.channel_access", "data.channel_content_counters", "data.channel_document_blocks", "data.channel_documents",
+    "data.channel_guests", "data.channel_message_sequences",
     "data.channel_metadata_revisions", "data.channel_transfer_proposals",
-    "data.cross_space_read_notices", "data.delivery_cursors", "data.first_message_launch_choices", "data.message_asks",
+    "data.cross_space_read_notices", "data.delivery_cursors", "data.document_comments",
+    "data.first_message_launch_choices", "data.message_asks",
     "data.message_annotations", "data.message_attachment_refs", "data.message_attachments",
     "data.message_attention", "data.message_attention_revisions", "data.message_moves", "data.message_mutations",
     "data.message_reactions", "data.message_sequence_reservations", "data.messages", "data.agent_inbox", "data.block_evaluation_traces",

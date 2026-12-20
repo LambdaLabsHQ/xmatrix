@@ -66,6 +66,7 @@ export interface ReductionAnchorReference {
 }
 
 export interface CommentDraftAnchor {
+  readonly documentSources?: import("../document/document-range").DocumentSelection;
   readonly documentRange?: import("@xmatrix/protocol").DirectedDocumentRange;
   readonly targetMessageId: string;
   readonly quote: string;
@@ -856,6 +857,7 @@ export interface InlineCommentThread<T extends CommentTimelineLike = CommentTime
   readonly endBlockId?: string;
   readonly endCharOffset?: number;
   readonly source?: "annotation" | "message";
+  readonly sourceSpans?: readonly import("@xmatrix/protocol").CrossSourceCommentSpan[];
   readonly annotationVersion?: number;
   readonly parsed: ParsedReductionRequest;
   readonly root: T;
@@ -994,6 +996,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
           ? { endBlockId: payload.endChunkId, endCharOffset: payload.endCharOffset }
           : {}),
         source: "annotation",
+        ...(payload.sourceSpans ? { sourceSpans: payload.sourceSpans } : {}),
         ...(typeof raw.version === "number" ? { annotationVersion: raw.version } : {}),
         parsed: {
           targetMessageId: target.messageId,

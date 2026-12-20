@@ -1,15 +1,42 @@
-/**
- * Pictures are blocks of what is written (Daniel 2026-11-03: 图片嵌在正文里，有顺序，可以多个，一行可以多个). In a
- * draft each picture is a line `![name](attachment:<id>)` naming the composer's attachment; pictures on adjacent
- * lines are one row. Sending writes each as the message's own attachment by its place among them
- * (`attachment:1` is the first), so the words need no rewriting once uploads land, and leaves a blank line
- * around each row so it is its own paragraph. A message draws the pictures it names where they were put; any
- * attachment it does not name stays under its words, as every attachment did before.
- */
-
+/** Draft IDs and legacy slots resolve only in their own attachment list.
+ * Committed media uses the same immutable content identity across paragraphs. */
 import { trimTrailingNewlines } from "@xmatrix/core-mbt";
-import { parseMarkdown } from "@xmatrix/protocol";
+import { parseMarkdown, channelMediaReference, parseChannelMedia, channelFileReference, parseChannelFile, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
+
+type MediaFile = { readonly id: string; readonly contentHash?: string; readonly mimeType?: string; readonly name?: string };
+
+export function channelMediaHash(src: string): string | undefined {
+  return (parseChannelMedia(src) ?? parseChannelFile(src))?.contentHash;
+}
+
+export function channelMediaUrl(file: MediaFile | undefined) {
+  return file?.contentHash && file.mimeType
+    ? channelMediaReference(file.contentHash, file.mimeType) : undefined;
+}
+
+export function documentFileReference(file: MediaFile) {
+  return channelMediaUrl(file) ?? (file.contentHash && file.mimeType
+    ? channelFileReference(file.contentHash, file.mimeType, file.name) : undefined);
+}
+
+export function documentMediaUrl(channelId: string | undefined, src: string) {
+  if (!channelId) return;
+  const media = parseChannelMedia(src);
+  if (media) return WEB_PROXY_ROUTES.channel_document_media(channelId, media.file);
+  const file = parseChannelFile(src);
+  if (file) return WEB_PROXY_ROUTES.channel_document_file(channelId, file.file);
+}
+
+export function mediaPlace<T extends MediaFile>(files: readonly T[] | undefined, place: number | string) {
+  if (typeof place === "number") return files?.[place - 1];
+  const hash = channelMediaHash(place);
+  return hash ? files?.find(file => file.contentHash === hash) : files?.find(file => file.id === place);
+}
+
+export function shownInline(places: ReadonlySet<number | string> | undefined, file: MediaFile, index: number) {
+  return places?.has(index + 1) || (!!file.contentHash && places?.has(file.contentHash));
+}
 
 /** A picture's line in a draft or a message: its name and what it points at. */
 const PICTURE_LINE = /^!\[((?:[^\]\\\n]|\\.)*)\]\(attachment:([^\s()]+)\)$/u;
@@ -21,9 +48,9 @@ function pictureOfLine(line: string): { name: string; ref: string } | null {
   return match ? { name: match[1]!.replace(/\\([[\]\\])/gu, "$1"), ref: match[2]! } : null;
 }
 
-function visitImages(text: string, onImage: (node: Extract<Nodes, { type: "image" }>) => void) {
+function visitImages(text: string, onImage: (node: Extract<Nodes, { type: "image" | "link" }>) => void, includeFiles = false) {
   const visit = (node: Nodes) => {
-    if (node.type === "image") onImage(node);
+    if (node.type === "image" || (includeFiles && node.type === "link" && parseChannelFile(node.url))) onImage(node);
     if ("children" in node) for (const child of node.children) visit(child);
   };
   visit(parseMarkdown(text));
@@ -91,7 +118,7 @@ export function draftPictures(text: string): DraftPicture[] {
 }
 
 export function pictureLine(name: string, ref: string): string {
-  return `![${name.replace(/\s+/gu, " ").replace(/[[\]\\]/gu, "\\$&")}](attachment:${ref})`;
+  return `![${name.replace(/\s+/gu, " ").replace(/[[\]\\]/gu, "\\$&")}](${channelMediaHash(ref) ? ref : `attachment:${ref}`})`;
 }
 
 /**
@@ -99,7 +126,7 @@ export function pictureLine(name: string, ref: string): string {
  * longer there dropped, and each row of pictures a paragraph of its own. Selections keep pointing at the same text.
  */
 export function sentPictures<T extends { start: number; end: number }>(draft: { body: string; selections: T[] },
-  placeOf: (ref: string) => number | undefined): { body: string; selections: T[] } {
+  placeOf: (ref: string) => number | string | undefined): { body: string; selections: T[] } {
   if (!draft.body.includes("](attachment:")) return draft;
   const lines = draft.body.split("\n");
   const picturesByLine = new Map<number, DraftPicture[]>();
@@ -145,26 +172,50 @@ export function sentPictures<T extends { start: number; end: number }>(draft: { 
     ({ ...selection, start: shift(selection.start), end: shift(selection.end) })) };
 }
 
-/**
- * Counts how many of a message's `1..attachmentCount` slots are NOT referenced
- * inline as `![...](attachment:<N>)` inside `body` (i.e. rendered below the
- * message prose as unplaced attachments).
- */
-export function countUnplacedAttachments(body: string, attachmentCount: number): number {
-  if (attachmentCount <= 0) return 0;
-  if (!body.includes("](attachment:")) return attachmentCount;
-  const placed = new Set<number>();
+export function unplacedAttachments<T extends MediaFile>(body: string, files: readonly T[]) {
+  if (!files.length || !body.includes("](")) return files;
+  const placed = new Set<number | string>();
   visitImages(body, ({ url }) => {
-    if (!url.startsWith("attachment:")) return;
-    const ref = url.slice("attachment:".length);
-    if (!/^[1-9][0-9]*$/u.test(ref)) return;
-    const idx = Number(ref);
-    if (idx >= 1 && idx <= attachmentCount) placed.add(idx);
-  });
-  return Math.max(0, attachmentCount - placed.size);
+    const hash = channelMediaHash(url);
+    if (hash) placed.add(hash);
+    else if (/^attachment:[1-9][0-9]*$/u.test(url)) placed.add(Number(url.slice(11)));
+  }, true);
+  return files.filter((file, index) => !shownInline(placed, file, index));
 }
 
-/** True when at least one attachment is not placed inline inside `body`. */
-export function hasUnplacedAttachments(body: string, attachmentCount: number): boolean {
+/** Delete an inline attachment only if every occurrence in this source was selected.
+ * Resolve legacy slots before joining paragraphs, while their original order is known. */
+export function removedInlineAttachments(body: string, files: readonly MediaFile[], from: number, to: number) {
+  const selected = new Set<string>();
+  const kept = new Set<string>();
+  if (files.length && body.includes("](")) visitImages(body, ({ url, position }) => {
+    const slot = /^attachment:([1-9][0-9]*)$/u.exec(url);
+    const file = slot ? files[Number(slot[1]) - 1] : channelMediaHash(url) ? mediaPlace(files, url) : undefined;
+    if (!file) return;
+    const inside = position?.start.offset !== undefined && position.end.offset !== undefined
+      && position.start.offset >= from && position.end.offset <= to;
+    (inside ? selected : kept).add(file.id);
+  }, true);
+  return [...selected].filter(id => !kept.has(id));
+}
+
+export function countUnplacedAttachments(body: string, attachments: number | readonly MediaFile[]): number {
+  return unplacedAttachments(body, typeof attachments === "number"
+    ? Array.from({ length: attachments }, () => ({ id: "" })) : attachments).length;
+}
+
+export function hasUnplacedAttachments(body: string, attachmentCount: number | readonly MediaFile[]): boolean {
   return countUnplacedAttachments(body, attachmentCount) > 0;
+}
+
+/** Only a media token is atomic. Code examples with the same spelling remain text. */
+export function mediaEdge(body: string, offset: number, forward: boolean) {
+  if (!body.includes("](")) return offset;
+  let result = offset;
+  visitImages(body, ({ position }) => {
+    const start = position?.start.offset;
+    const end = position?.end.offset;
+    if (start !== undefined && end !== undefined && start < offset && offset < end) result = forward ? end : start;
+  }, true);
+  return result;
 }

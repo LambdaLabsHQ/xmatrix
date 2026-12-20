@@ -557,7 +557,7 @@ export const RichMessageContent = memo(function RichMessageContent(input: RichMe
 
 interface CachedStableBlock {
   readonly node: ReactNode;
-  readonly picturedPlaces: readonly number[];
+  readonly picturedPlaces: readonly (number | string)[];
   readonly nornRunBlockCount: number;
 }
 
@@ -573,7 +573,7 @@ const MOBILE_STATIC_MESSAGE_CACHE_LIMIT = 256;
 const staticMessageCacheByHandler = new WeakMap<object, Map<string, CachedStableBlock>>();
 interface PreparedRichMessageResult {
   readonly content: ReactNode;
-  readonly picturedPlaces: Set<number>;
+  readonly picturedPlaces: Set<number | string>;
   readonly nornRunBlockCount: number;
 }
 const preparedRestingCacheByHandler = new WeakMap<object, Map<string, PreparedRichMessageResult>>();
@@ -634,7 +634,7 @@ function renderCachedMarkdownEntry(params: {
     return hit;
   }
 
-  const blockPictures = new Set<number>();
+  const blockPictures = new Set<number | string>();
   const blockNorn = { count: nornStartIndex };
   const doc = parsePageJsonCached(source);
   const tree = pageJsonToHast(doc, blockPictures, blockNorn);
@@ -718,7 +718,7 @@ export function prepareRichMessageContent({
     const hit = restingCache?.get(`${allowExternalMedia === false ? "0" : "1"}\0${body}`);
     if (hit) return hit;
   }
-  const picturedPlaces = new Set<number>();
+  const picturedPlaces = new Set<number | string>();
   const nornRunBlocks = { count: 0 };
   if (!body) {
     if (!collaborativeCursor) {

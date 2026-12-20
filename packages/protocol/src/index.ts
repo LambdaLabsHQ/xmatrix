@@ -267,6 +267,9 @@ export {
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
   PAGE_FILE_SCHEME, PAGE_FILE_TYPES, pageFileEntry, pageFileReference, pageFileReferences, parsePageFile,
+  CHANNEL_MEDIA_OWNER_KIND, CHANNEL_MEDIA_SCHEME, channelMediaReference, channelMediaReferences,
+  channelMediaRefId, parseChannelMedia,
+  CHANNEL_FILE_SCHEME, channelFileReference, channelFileReferences, parseChannelFile,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,
   pageOutline, pageReferencesIn, pageShortIdReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
   resolvePageBlockIdForHash,
@@ -387,6 +390,7 @@ export * from "./stream-pipe.js";
 export * from "./agent-attention-stream.js";
 export * from "./live-block-draft.js";
 export * from "./channel-block-yjs.js";
+export * from "./channel-document-session.js";
 export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";

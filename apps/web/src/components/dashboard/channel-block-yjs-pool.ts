@@ -1,6 +1,6 @@
+import type { DocumentEditorBinding } from "./channel-document-window";
 import { LazyFactorySlot, WarmSessionLruPool } from "@/lib/document/warm-session-lru-pool";
 import type {
-  ChannelBlockYjsSession,
   ChannelBlockYjsSessionInput,
   ChannelBlockYjsUser,
 } from "./channel-block-yjs-client";
@@ -15,7 +15,7 @@ export interface ChannelBlockYjsPoolAcquireInput {
   readonly user: ChannelBlockYjsUser;
 }
 
-export type ChannelBlockYjsSessionFactory = (input: ChannelBlockYjsSessionInput) => ChannelBlockYjsSession;
+export type ChannelBlockYjsSessionFactory = (input: ChannelBlockYjsSessionInput) => DocumentEditorBinding;
 
 export interface ChannelBlockYjsPoolCommittedEvent {
   readonly channelId: string;
@@ -52,25 +52,15 @@ export interface ChannelBlockYjsPoolOptions {
   readonly onSessionRejected?: (event: ChannelBlockYjsPoolRejectedEvent) => void;
 }
 
-/**
- * Per-timeline bounded LRU keep-alive pool for `ChannelBlockYjsSession`s.
- *
- * Shares `WarmSessionLruPool` with `DocumentSessionPool`: keeps recently edited
- * and speculatively prewarmed block CRDT sessions warm over Cloudflare DO
- * hibernatable WebSockets (zero DO active billing while idle) so re-entering or
- * clicking a prewarmed block attaches `ySyncPlugin` on Frame 0 with 0 RTTs.
- *
- * Keeps `ChannelBlockYjsSession` (`y-prosemirror`, `yjs`, `prosemirror-*`) out
- * of the initial timeline chunk: the factory is injected by lazy `LiveBlockEditor`
- * or loaded dynamically on prewarm.
- */
+/** Per-timeline editor leases. The lazy factory owns the single document
+ * connection and keeps the Yjs bundle out of initial read-only rendering. */
 export class ChannelBlockYjsPool {
   private readonly sessionFactory: LazyFactorySlot<ChannelBlockYjsSessionFactory>;
   private readonly onSessionCommitted?: (event: ChannelBlockYjsPoolCommittedEvent) => void;
   private readonly onSessionRejected?: (event: ChannelBlockYjsPoolRejectedEvent) => void;
   private scope: { readonly channelId: string; readonly token: string } | null = null;
   private readonly store: WarmSessionLruPool<
-    ChannelBlockYjsSession,
+    DocumentEditorBinding,
     { readonly token: string },
     { readonly drainFlush?: boolean }
   >;
@@ -80,10 +70,10 @@ export class ChannelBlockYjsPool {
     this.onSessionRejected = options.onSessionRejected;
     this.sessionFactory = new LazyFactorySlot(
       options.createSession,
-      () => import("./channel-block-yjs-client").then(({ ChannelBlockYjsSession }) => (input) => new ChannelBlockYjsSession(input)),
+      () => import("./channel-document-window").then(mod => mod.documentViewFactory()),
     );
     this.store = new WarmSessionLruPool<
-      ChannelBlockYjsSession,
+      DocumentEditorBinding,
       { readonly token: string },
       { readonly drainFlush?: boolean }
     >({
@@ -106,7 +96,7 @@ export class ChannelBlockYjsPool {
   get parkedSize(): number { return this.store.parkedSize; }
   get activeSize(): number { return this.store.activeSize; }
 
-  private attachCommitForwarder(channelId: string, blockId: string, session: ChannelBlockYjsSession): void {
+  private attachCommitForwarder(channelId: string, blockId: string, session: DocumentEditorBinding): void {
     const forwardCommitted = this.onSessionCommitted;
     const forwardRejected = this.onSessionRejected;
     if ((!forwardCommitted && !forwardRejected) || typeof session.onPersistent !== "function") return;
@@ -114,7 +104,7 @@ export class ChannelBlockYjsPool {
       if (event.type === "committed" && forwardCommitted) {
         forwardCommitted({
           channelId,
-          blockId,
+          blockId: event.blockId,
           body: event.body,
           entityVersion: event.entityVersion,
         });
@@ -151,8 +141,10 @@ export class ChannelBlockYjsPool {
 
   prewarm(input: ChannelBlockYjsPoolAcquireInput): void {
     this.setScope(input.channelId, input.token);
+    if (this.store.activeSize || this.store.parkedSize) return;
     this.sessionFactory.withFactory(
       (createSession) => {
+        if (this.store.activeSize || this.store.parkedSize) return;
         const key = `${input.channelId}:${input.blockId}`;
         this.store.prewarmIfIdle(key, {
           canReuse: (session, meta) => meta.token === input.token && session.canPark(),
@@ -179,10 +171,10 @@ export class ChannelBlockYjsPool {
     input: ChannelBlockYjsPoolAcquireInput,
     createSession?: ChannelBlockYjsSessionFactory,
   ): {
-    readonly session: ChannelBlockYjsSession;
+    readonly session: DocumentEditorBinding;
     readonly reused: boolean;
   } {
-    const factory = this.sessionFactory.resolve(createSession, "ChannelBlockYjsPool.acquire requires a session factory");
+    const factory = this.sessionFactory.resolve(this.sessionFactory.peek() ?? createSession, "ChannelBlockYjsPool.acquire requires a session factory");
     this.setScope(input.channelId, input.token);
     return this.store.acquireOrCreate(`${input.channelId}:${input.blockId}`, {
       canReuse: (session, meta) => meta.token === input.token && session.canPark(),
@@ -207,7 +199,7 @@ export class ChannelBlockYjsPool {
     channelId: string,
     blockId: string,
     token: string,
-    session: ChannelBlockYjsSession,
+    session: DocumentEditorBinding,
     options?: { readonly drainFlush?: boolean },
   ): void {
     const key = `${channelId}:${blockId}`;

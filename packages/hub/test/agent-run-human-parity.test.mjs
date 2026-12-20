@@ -8,6 +8,17 @@ import {
 } from "../src/agent-run-channel-delegation.ts";
 import { AGENT_RUN as run, agentRunAllowed as allowed } from "./support/agent-run-routes.mjs";
 
+test("an Agent Run may append a document section and reconcile its receipt", () => {
+  const path = "/api/channels/channel-1/document/append";
+  assert.equal(allowed("POST", path), true);
+  assert.equal(allowed("POST", path + "/receipt"), true);
+  assert.equal(allowed("POST", "/api/channels/channel-1/document/transactions"), true);
+  assert.equal(allowed("POST", "/api/channels/channel-1/document/cutover"), false);
+  assert.equal(allowed("POST", "/api/channels/channel-1/document/session"), false);
+  assert.equal(allowed("GET", path + "/receipt"), false);
+  assert.equal(allowed("POST", path + "/receipt/extra"), false);
+});
+
 test("an Agent Run reaches the Human collaboration routes by default", () => {
   assert.equal(allowed("POST", "/api/channels"), true, "open a thread or create a Channel");
   assert.equal(allowed("PATCH", "/api/channels/channel-2"), true, "rename and visibility");

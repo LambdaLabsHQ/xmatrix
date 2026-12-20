@@ -1,3 +1,4 @@
+import { stubChannelBlockYjs, serverMarkdown } from "./channel-block-yjs-fixture";
 import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { dragSelectSnippet } from "./drag-select-snippet";
 import { test, expect, type Page } from "./fixtures";
@@ -17,7 +18,7 @@ import { docUrl, documentWindow, flowSource, PAGE_ID, transaction } from "./docu
 
 test.use({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false });
 
-async function openFlow(page: Page, messages: Record<string, unknown>[], options?: { pageBody?: string; patchBody?: string; openAtTail?: boolean; hasOlder?: boolean }) {
+async function openFlow(page: Page, messages: Record<string, unknown>[], options?: { session?: () => Promise<void>; pageBody?: string; patchBody?: string; openAtTail?: boolean; hasOlder?: boolean }) {
   const channel = {
     ...E2E_CHANNEL,
     messageCount: messages.length + (options?.hasOlder ? 1 : 0),
@@ -31,6 +32,7 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
   });
   const socket = await routeHumanSocket(page);
   await documentWindow(page, messages);
+  await options?.session?.();
   await fixtureJson(page, "flow-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages,
     hasMore: options?.hasOlder ?? false,
@@ -334,6 +336,42 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
   await expect.poll(() => fixtureRequestBodies(page, "thread-reply")).toEqual([
     { action: "reply", body: "Follow the passage" },
   ]);
+});
+
+test("a reverse Flow and Memory comment stays private, follows the exact placement and accepts replies", async ({ page }) => {
+  const rows = await openTwoSources(page, true);
+  const inner = page.getByTestId("memory-live-window-body");
+  await expect(inner).toContainText("Bravo end");
+  await fixtureJson(page, "comment", docUrl + "/comments", { ok: true }, { method: "POST" });
+  const sourceSpans = [
+    { source: flowSource, expectedRevision: 1, quote: "Alpha\n\nReview", startBlockId: "range-0", startCharOffset: 5,
+      endBlockId: "range-1", endCharOffset: 6 },
+    { source: { kind: "page", pageId: PAGE_ID, spaceId: E2E_SPACE.id }, expectedRevision: 1, quote: "Bravo",
+      placement: { blockId: "range-1", tokenStart: String(rows[1].body).indexOf("page:") }, startCharOffset: 23, endCharOffset: 28 },
+  ];
+  await dragAcross(page, await textPointIn(inner, "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
+  await page.locator("[data-document-range-toolbar] button").click();
+  const draft = page.getByTestId("reduction-request-composer").locator("textarea");
+  await draft.fill("Check both sources");
+  await fixtureJson(page, "permitted", docUrl + "/comments", { comments: [{
+    sourceSpans, crossSource: true, body: "Check both sources", status: "open", id: "discussion", authorLabel: "Reader",
+    createdAt: E2E_NOW, replies: [],
+  }] }, { method: "GET" });
+  await draft.press("Enter");
+  await expect.poll(() => fixtureRequestBodies(page, "comment")).toEqual([{
+    sourceSpans, body: "Check both sources", windowToken: expect.objectContaining({ contentRevision: 1 }),
+  }]);
+  await expect(page.getByText("Check both sources", { exact: true })).toBeVisible();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(() => page.evaluate(() => Array.from(CSS.highlights.get("flow-discussion") ?? [], String))).toEqual(expect.arrayContaining(["Alpha", "Review", "Bravo"]));
+  await fixtureJson(page, "reply", docUrl + "/comments/discussion", { ok: true }, { method: "POST" });
+  const reply = page.getByTestId("inline-comment-thread").locator("textarea");
+  await reply.fill("Follow up");
+  await fixtureJson(page, "denied", docUrl + "/comments", { comments: [] }, { method: "GET" });
+  await reply.press("Enter");
+  await expect.poll(() => fixtureRequestBodies(page, "reply")).toEqual([{ action: "reply", body: "Follow up" }]);
+  await expect(page.getByText("Check both sources", { exact: true })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => CSS.highlights.has("flow-discussion"))).toBe(false);
 });
 
 test("a single transaction replaces host and page text and reverses both sources", async ({ page }) => {
@@ -971,7 +1009,8 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
         ],
       },
     ];
-    await openFlow(page, messages, { patchBody: "Keep prefix " });
+    await openFlow(page, messages);
+    await transaction(page, { messages: [{ ...messages[0], body: "Keep prefix " }], removed: ["xm-2", "xm-3"] });
 
     const start = await textPoint(page, "xm-1", "drop-tail", false);
     const underVideo = page.locator('[id="message:xm-3"] .message-video-attachment').first();
@@ -988,9 +1027,12 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
 
     await expectMediaCutRefused(page, "xm-3");
     await page.keyboard.press("Backspace");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-xm-1")).at(-1)?.body).toBe("Keep prefix ");
-    await expect.poll(() => fixtureRequests(page, "delete-xm-2")).toHaveLength(1);
-    await expect.poll(() => fixtureRequests(page, "delete-xm-3")).toHaveLength(1);
+    await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+      spans: [expect.objectContaining({
+        startBlockId: "xm-1", endBlockId: "xm-3", removeAttachmentIds: ["xm-img", "xm-vid"], expectedText: "drop-tail\n\n![shot.png](attachment:1)\n\n",
+      })], insertText: "",
+    })]);
+    for (const id of ["patch-xm-1", "delete-xm-2", "delete-xm-3"]) expect(await fixtureRequests(page, id)).toEqual([]);
   });
 
   test("single-row marquee drag over an under-words video highlights it and Backspace recalls the block", async ({ page }) => {
@@ -1010,6 +1052,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     ];
     await openFlow(page, messages);
 
+    await transaction(page, { messages: [], removed: ["uw-video-1"] });
     const videoTile = page.locator('[id="message:uw-video-1"] .message-video-attachment').first();
     await expect(videoTile).toBeVisible();
     const box = (await videoTile.boundingBox())!;
@@ -1023,7 +1066,10 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
 
     await expectMediaCutRefused(page, "uw-video-1");
     await page.keyboard.press("Backspace");
-    await expect.poll(() => fixtureRequests(page, "delete-uw-video-1")).toHaveLength(1);
+    await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+      spans: [expect.objectContaining({ expectedText: "", removeAttachmentIds: ["uw-vid"] })],
+    })]);
+    expect(await fixtureRequests(page, "delete-uw-video-1")).toEqual([]);
     expect(await fixtureRequestBodies(page, "patch-uw-video-1")).toEqual([]);
   });
 });
@@ -1084,3 +1130,41 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
     }
   });
 }
+
+test("one shared document edits body and appends after a protected section with no second insert", async ({ page }) => {
+  const history = ["First", "Second", "Protected"].map((body, i) => ({
+    channelId: E2E_CHANNEL.id, messageId: "shared-" + i, sequence: i + 1, entityVersion: 1, body,
+    sentAt: new Date(Date.parse(E2E_NOW) + i * 1000).toISOString(), editable: i !== 2, from: E2E_USER_SENDER,
+  }));
+  let wire!: Awaited<ReturnType<typeof stubChannelBlockYjs>>;
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await openFlow(page, history, {
+    session: async () => {
+      wire = await stubChannelBlockYjs(page, { history, channelId: E2E_CHANNEL.id, blockId: "shared-0", initialBody: "First" });
+      await fixtureJson(page, "no-double-insert", "**/api/xmatrix/channels/channel-general/messages", {}, { method: "POST" });
+    },
+  });
+  for (const id of ["shared-0", "shared-1"]) {
+    const editor = page.locator(`[data-live-block-id="${id}"]`);
+    await editor.click();
+    await expect(editor).toHaveAttribute("data-live-block-crdt", "active");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" extended");
+    await expect.poll(() => serverMarkdown(wire.doc, id)).toContain(" extended");
+  }
+  const tail = page.locator('[data-document-section="end"] [contenteditable="true"]').first();
+  await tail.click();
+  await expect(tail).toHaveAttribute("data-live-block-crdt", "active");
+  await page.keyboard.insertText("New paragraph");
+  await expect.poll(() => wire.flushedBodies).toContain("New paragraph");
+  await expect(tail).toHaveAttribute("data-live-block-id", /^appended-/u);
+  const added = await tail.getAttribute("data-live-block-id");
+  await page.keyboard.insertText(" continued");
+  await expect.poll(() => serverMarkdown(wire.doc, added!)).toBe("New paragraph continued");
+  expect(wire.connections()).toBe(1);
+  expect(serverMarkdown(wire.doc, "shared-2")).toBe("Protected");
+  expect(wire.flushPayloads.filter(p => p.mode === "append")).toHaveLength(1);
+  for (const id of ["no-double-insert", "patch-shared-0", "patch-shared-1"]) expect(await fixtureRequestBodies(page, id)).toHaveLength(0);
+  expect(errors).toEqual([]);
+});

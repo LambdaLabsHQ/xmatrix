@@ -1,3 +1,4 @@
+import { channelMediaHash } from "./inline-attachments";
 import {
   channelEditMediaFrameMode,
   channelEditMediaSurfaceState,
@@ -142,6 +143,7 @@ const NATURAL_IMAGE_CLASS =
   "group/img message-markdown-image relative mt-2 inline-block max-w-full align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
 
 export function attachmentIdFromImageSrc(src: string): string | null {
+  if (channelMediaHash(src)) return src;
   const match = ATTACHMENT_SRC_PATTERN.exec(src);
   return match ? match[1] ?? null : null;
 }
@@ -153,6 +155,10 @@ export function attachmentIdFromImageSrc(src: string): string | null {
 export function inlineImageAttachmentIdsOfDoc(doc: DocNode): Set<string> {
   const ids = new Set<string>();
   doc.descendants((node) => {
+    for (const mark of node.marks) {
+      const href = mark.type.name === "link" && mark.attrs.href;
+      if (typeof href === "string" && channelMediaHash(href)) ids.add(href);
+    }
     if (node.type.name !== "image") return true;
     const id = attachmentIdFromImageSrc(String(node.attrs.src ?? ""));
     if (id) ids.add(id);
@@ -1056,7 +1062,7 @@ export function isAttachmentPictureRowParagraph(node: DocNode): boolean {
   let pictures = 0;
   for (let i = 0; i < node.childCount; i += 1) {
     const child = node.child(i);
-    if (child.type.name === "image" && ATTACHMENT_SRC_PATTERN.test(String(child.attrs.src ?? ""))) {
+    if (child.type.name === "image" && attachmentIdFromImageSrc(String(child.attrs.src ?? ""))) {
       pictures += 1;
     } else if (child.type.name === "hard_break") {
       continue;

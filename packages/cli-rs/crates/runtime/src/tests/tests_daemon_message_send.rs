@@ -59,7 +59,7 @@ impl SendBrokerFixture {
     fn payload(&self) -> super::DaemonHubJsonRequest {
         super::DaemonHubJsonRequest {
             url: format!(
-                "{}/api/channels/channel/messages",
+                "{}/api/channels/channel/document/append",
                 self.broker.hub_url.as_ref().unwrap()
             ),
             method: "POST".into(),
@@ -144,6 +144,14 @@ async fn send_recovery_checks_receipts_before_replaying_saved_content() {
             let (done, mut finished) = tokio::sync::oneshot::channel::<()>();
             let server_broker = fixture.broker.clone();
             let server = tokio::spawn(async move {
+                let assert_append = |path: &str, body: &serde_json::Value| {
+                    assert_eq!(path, "/api/channels/channel/document/append");
+                    let mut expected = saved.clone();
+                    expected["senderExecutionKey"] = serde_json::json!("EXECUTION_SECRET");
+                    assert_eq!(body["opId"], "message");
+                    assert_eq!(body["insertText"], expected["body"]);
+                    assert_eq!(*body, xmatrix_cli_core::http::document_append_payload(expected));
+                };
                 let mut requests = Vec::new();
                 loop {
                     let (mut stream, _) = tokio::select! {
@@ -155,10 +163,7 @@ async fn send_recovery_checks_receipts_before_replaying_saved_content() {
                     let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
                     let automatic = scenario.starts_with("auto_");
                     if automatic && requests.is_empty() {
-                        assert_eq!(request.path, "/api/channels/channel/messages");
-                        let mut expected_body = saved.clone();
-                        expected_body["senderExecutionKey"] = serde_json::json!("EXECUTION_SECRET");
-                        assert_eq!(body, expected_body);
+                        assert_append(&request.path, &body);
                         if scenario == "auto_http_denied" {
                             super::write_daemon_auth_broker_response(&mut stream, "403 Forbidden", r#"{"error":"denied"}"#).await;
                         }
@@ -166,8 +171,8 @@ async fn send_recovery_checks_receipts_before_replaying_saved_content() {
                         continue; // transport failure, or explicit nonretryable denial
                     }
                     if requests.len() == usize::from(automatic) {
-                        assert_eq!(request.path, "/api/channels/channel/messages/receipt");
-                        assert_eq!(body, serde_json::json!({"messageId":"message"}));
+                        assert_eq!(request.path, "/api/channels/channel/document/append/receipt");
+                        assert_eq!(body, serde_json::json!({"opId":"message"}));
                         let status = if matches!(scenario, "not_found" | "execution_not_found" | "auto_not_found" | "auto_http_denied" | "auto_retry_failed" | "expired" | "confirmed_local" | "revoked_after_lookup") { "not_found" } else if scenario == "unavailable" { "receipt_unavailable" } else { "committed" };
                         let mut response = serde_json::json!({"schemaVersion":1, "channelId":"channel", "messageId":"message",
                             "status":status, "sequence":7, "agentSendFingerprint":expected,
@@ -184,10 +189,7 @@ async fn send_recovery_checks_receipts_before_replaying_saved_content() {
                     } else {
                         assert!(matches!(scenario, "not_found" | "execution_not_found" | "auto_not_found" | "auto_retry_failed"), "committed/unknown/denied receipts must never append");
                         assert_eq!(requests.len(), 1 + usize::from(automatic), "at most one retry per recovery request");
-                        assert_eq!(request.path, "/api/channels/channel/messages");
-                        let mut expected_body = saved.clone();
-                        expected_body["senderExecutionKey"] = serde_json::json!("EXECUTION_SECRET");
-                        assert_eq!(body, expected_body);
+                        assert_append(&request.path, &body);
                         if scenario != "auto_retry_failed" {
                         super::write_daemon_auth_broker_response(&mut stream, "200 OK",
                             r#"{"message":{"messageId":"message","channelId":"channel"}}"#).await;
@@ -260,7 +262,7 @@ async fn journaled_send_keeps_lost_responses_and_uses_only_registered_run_auth()
             );
             let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
             if attempt == 1 {
-                assert_eq!(request.path, "/api/channels/channel/messages/receipt");
+                assert_eq!(request.path, "/api/channels/channel/document/append/receipt");
                 super::write_daemon_auth_broker_response(&mut stream, "200 OK",
                     r#"{"schemaVersion":1,"channelId":"channel","messageId":"message","status":"receipt_unavailable"}"#).await;
                 continue;

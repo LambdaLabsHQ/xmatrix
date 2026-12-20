@@ -1650,6 +1650,14 @@ export interface CollaborativeChannelBlockSnapshot {
   hasAttachments?: boolean;
 }
 
+export async function channelDocumentSessionAccess(env: Env, channelId: string, id: string) {
+  const { actor, requestId, authorityDatabase, spaceId } = await postgresMessageQueryContextFromDependencies(
+    env, { channelId, principal: { kind: "user", id } }, "document.session.access", {},
+  );
+  const spaces = new PostgresSpaceControlRepository(authorityDatabase, configuredShardId(env));
+  return spaces.getChannel({ requestId, spaceId, channelId, principal: actor });
+}
+
 /**
  * Authorizes a Human caller against `channel_get_v5` (`can_write`) and loads a
  * collaboratively editable Channel prose block for per-block Y.Doc CRDT hydration.
@@ -2601,6 +2609,7 @@ async function prepareDocumentPatchOperations(
         recordBlockRevision: forceRecordBlockRevision === true || preparedEdit.recordBlockRevision,
         previousBody: preparedEdit.bundle.body,
         nextBody: preparedEdit.body,
+        ...(op.nextAttachments !== undefined ? { nextAttachments: op.nextAttachments } : {}),
         wakeMentionScope: preparedEdit.body === preparedEdit.bundle.body ? null : canonicalEditWakeMentionScope(
           effectiveEditMentionScope({ body: preparedEdit.body, from: { kind: candidate.senderKind } }, preparedEdit.bundle.body),
         ),
@@ -2640,6 +2649,7 @@ async function prepareDocumentPatchOperations(
         recordBlockRevision: forceRecordBlockRevision === true || isBlockRevisionsEnabled(env, spaceId),
         previousBody: null,
         nextBody: op.nextBody,
+        ...(op.nextAttachments !== undefined ? { nextAttachments: op.nextAttachments } : {}),
       });
       candidateByMessageId.set(messageId, {
         candidate,
@@ -2666,6 +2676,7 @@ async function prepareDocumentPatchOperations(
         expectedEntityVersion,
         ...(preparedRecall.escalatedAuthorOnly ? { escalatedAuthorOnly: true } : {}),
         redactedContentHash: REDACTED_CONTENT_HASH,
+        ...(op.clearAttachments === true ? { clearAttachments: true } : {}),
         recordBlockRevision: recordRev,
         ...(recordRev && recallPreviousBody !== undefined ? { previousBody: recallPreviousBody } : {}),
       });
@@ -2740,6 +2751,7 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
           editedAt: opResult.editedAt,
         }),
         entityVersion: opResult.entityVersion,
+        ...(Array.isArray(opResult.attachments) ? { attachments: opResult.attachments } : {}),
       };
       editedMessages.push({ message: editedMessage, previousBody: entry.previousBody ?? "" });
     } else if (opResult.kind === "recall") {
