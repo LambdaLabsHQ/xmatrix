@@ -1,4 +1,5 @@
 import { enqueueQuestionnaireAnswer, type QuestionnaireAnswerRoute, type QuestionnaireWake } from "./questionnaire-wake.js";
+import { writeWithCommitCheck } from "./transaction-recovery.js";
 import type { QueryResultRow } from "pg";
 import { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, type ChannelMemberPresence } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
@@ -1099,97 +1100,125 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     const hasFreshInkUpdate = freshInkInput.hasUpdate;
     // Only database facts are recorded here; live read/attention fanout follows
     // outside this boundary. A fresh session rechecks capability and idempotency
-    // when a connection drops or hits a lock deadline before COMMIT (HUB-EZ).
-    return this.retryInSpace(requestId, "message.acknowledge", spaceId, async (transaction) => {
-      await messageChannelCapability(transaction, { spaceId, channelId, principal },
-        "message_viewer_state_update");
-      await transaction.query({
-        name: "message_ack_idempotency_lock_v1",
-        text: `SELECT pg_advisory_xact_lock(
-          hashtextextended('message-ack:' || $1::text || ':' || $2::text, 0))`,
-        values: [spaceId, commandId], maxRows: 1,
-      });
-      const replay = await mutationReplay(transaction, {
-        spaceId, commandId, commandKind: "message-acknowledge", requestDigest,
-      }, "message_ack_idempotency_read_v1");
-      if (replay) {
-        const attention = principal.kind !== "user" ? undefined : await remainingAttention(transaction, spaceId,
-          channelId, `user:${principal.id}`, Number(replay.ackedSequence) || 0);
-        return { ...replay, ...(attention ? { attention } : {}) };
-      }
-      const heads = await transaction.query<QueryResultRow & { sequence: string | number }>({
-        name: "message_ack_head_v1",
-        text: `SELECT COALESCE(MAX(timeline_sequence), 0) AS sequence FROM data.messages
-          WHERE space_id = $1 AND channel_id = $2`,
-        values: [spaceId, channelId], maxRows: 1,
-      });
-      const committedSequence = Number(heads[0]?.sequence ?? 0);
-      let messageSequence: number | undefined;
-      if (messageId !== undefined) {
-        const targets = await transaction.query<QueryResultRow & { sequence: string | number }>({
-          name: "message_ack_target_v1",
-          text: `SELECT timeline_sequence AS sequence FROM data.messages
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 LIMIT 1`,
-          values: [spaceId, channelId, messageId], maxRows: 1,
-        });
-        if (!targets[0]) {
-          throw new MessageAuthorityError("message_not_found", 404, "Acknowledged message does not exist in this channel");
-        }
-        messageSequence = Number(targets[0].sequence);
-        if (input.sequence !== undefined && input.sequence !== messageSequence) {
-          throw new MessageAuthorityError("invalid_command", 400, "sequence does not match messageId");
-        }
-      }
-      const sequence = input.sequence ?? messageSequence ?? (hasFreshInkUpdate ? 0 : committedSequence);
-      if (sequence > committedSequence) {
-        throw new MessageAuthorityError("ack_ahead_of_commit", 409, "Cursor cannot exceed committed sequence");
-      }
-      const subjectId = `${principal.kind}:${principal.id}`;
-      const now = new Date().toISOString();
-      const { ackedSequence, advanced, version, nextReadAt, freshInkUpdated, freshInkReadState: mergedFreshInkState } =
-        await upsertDeliveryCursorWithFreshInk(transaction, {
-          spaceId, subjectId, channelId, sequence, now, freshInkInput, formatIso: iso,
-        });
-      const responded = input.responded === true && (await transaction.query({
-        name: "message_ack_attention_respond_v2",
-        text: `UPDATE data.message_attention SET awaiting_response=FALSE
-          WHERE space_id=$1 AND subject_id=$2 AND channel_id=$3 AND awaiting_response
-            AND CASE WHEN $5::text IS NULL THEN timeline_sequence<=$4 ELSE message_id=$5 END
-          RETURNING message_id`,
-        values: [spaceId, subjectId, channelId, ackedSequence,
-          input.respondedMessageId === undefined ? null : bounded(input.respondedMessageId, "respondedMessageId")],
-        maxRows: 10_000,
-      })).length > 0;
-      if (advanced || responded) {
+    // when a connection drops or hits a lock deadline before COMMIT (HUB-EZ),
+    // and lost COMMIT replies reconcile strictly against this command's exact
+    // idempotency receipt row version without replaying writes (HUB-HK).
+    const { shardId, placementEpoch } = await this.placement(requestId, "message.acknowledge", spaceId);
+    return writeWithCommitCheck(
+      this.database,
+      { requestId, operation: "message.acknowledge", placement: { spaceId, shardId, placementEpoch } },
+      async (transaction, confirmWith) => {
+        await messageChannelCapability(transaction, { spaceId, channelId, principal },
+          "message_viewer_state_update");
         await transaction.query({
-          name: "message_ack_attention_revision_v1",
-          text: `INSERT INTO data.message_attention_revisions
-            (space_id, subject_id, channel_id, revision, updated_at) VALUES ($1,$2,$3,1,$4)
-            ON CONFLICT (space_id, subject_id, channel_id) DO UPDATE SET
-              revision = data.message_attention_revisions.revision + 1, updated_at = EXCLUDED.updated_at`,
-          values: [spaceId, subjectId, channelId, now], maxRows: 0,
+          name: "message_ack_idempotency_lock_v1",
+          text: `SELECT pg_advisory_xact_lock(
+            hashtextextended('message-ack:' || $1::text || ':' || $2::text, 0))`,
+          values: [spaceId, commandId], maxRows: 1,
         });
-      }
-      const result = {
-        subjectId, channelId, ackedSequence, advanced, committedSequence, version,
-        updatedAt: nextReadAt,
-        freshInkUpdated,
-        freshInkReadState: mergedFreshInkState,
-        ...(responded ? { responded } : {}),
-      };
-      await transaction.query({
-        name: "message_ack_idempotency_write_v1",
-        text: `INSERT INTO data.idempotency_keys
-          (space_id, idempotency_key, command_kind, request_digest, result_json,
-           commit_sequence, created_at, expires_at)
-          VALUES ($1,$2,'message-acknowledge',$3,$4::jsonb,NULL,$5,$6)`,
-        values: [spaceId, commandId, requestDigest, JSON.stringify(result), now,
-          new Date(Date.parse(now) + IDEMPOTENCY_TTL_MS).toISOString()], maxRows: 0,
-      });
-      const attention = principal.kind !== "user" ? undefined
-        : await remainingAttention(transaction, spaceId, channelId, subjectId, ackedSequence);
-      return { ...result, ...(attention ? { attention } : {}) };
-    });
+        const replay = await mutationReplay(transaction, {
+          spaceId, commandId, commandKind: "message-acknowledge", requestDigest,
+        }, "message_ack_idempotency_read_v1");
+        if (replay) {
+          confirmWith({
+            name: "message_ack_idempotency_replay_confirm_v1",
+            text: `SELECT TRUE AS confirmed FROM data.idempotency_keys
+              WHERE space_id = $1 AND idempotency_key = $2
+                AND command_kind = 'message-acknowledge' AND request_digest = $3
+                AND expires_at > statement_timestamp()
+              LIMIT 1`,
+            values: [spaceId, commandId, requestDigest], maxRows: 1,
+          });
+          const attention = principal.kind !== "user" ? undefined : await remainingAttention(transaction, spaceId,
+            channelId, `user:${principal.id}`, Number(replay.ackedSequence) || 0);
+          return { ...replay, ...(attention ? { attention } : {}) };
+        }
+        const heads = await transaction.query<QueryResultRow & { sequence: string | number }>({
+          name: "message_ack_head_v1",
+          text: `SELECT COALESCE(MAX(timeline_sequence), 0) AS sequence FROM data.messages
+            WHERE space_id = $1 AND channel_id = $2`,
+          values: [spaceId, channelId], maxRows: 1,
+        });
+        const committedSequence = Number(heads[0]?.sequence ?? 0);
+        let messageSequence: number | undefined;
+        if (messageId !== undefined) {
+          const targets = await transaction.query<QueryResultRow & { sequence: string | number }>({
+            name: "message_ack_target_v1",
+            text: `SELECT timeline_sequence AS sequence FROM data.messages
+              WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 LIMIT 1`,
+            values: [spaceId, channelId, messageId], maxRows: 1,
+          });
+          if (!targets[0]) {
+            throw new MessageAuthorityError("message_not_found", 404, "Acknowledged message does not exist in this channel");
+          }
+          messageSequence = Number(targets[0].sequence);
+          if (input.sequence !== undefined && input.sequence !== messageSequence) {
+            throw new MessageAuthorityError("invalid_command", 400, "sequence does not match messageId");
+          }
+        }
+        const sequence = input.sequence ?? messageSequence ?? (hasFreshInkUpdate ? 0 : committedSequence);
+        if (sequence > committedSequence) {
+          throw new MessageAuthorityError("ack_ahead_of_commit", 409, "Cursor cannot exceed committed sequence");
+        }
+        const subjectId = `${principal.kind}:${principal.id}`;
+        const now = new Date().toISOString();
+        const { ackedSequence, advanced, version, nextReadAt, freshInkUpdated, freshInkReadState: mergedFreshInkState } =
+          await upsertDeliveryCursorWithFreshInk(transaction, {
+            spaceId, subjectId, channelId, sequence, now, freshInkInput, formatIso: iso,
+          });
+        const responded = input.responded === true && (await transaction.query({
+          name: "message_ack_attention_respond_v2",
+          text: `UPDATE data.message_attention SET awaiting_response=FALSE
+            WHERE space_id=$1 AND subject_id=$2 AND channel_id=$3 AND awaiting_response
+              AND CASE WHEN $5::text IS NULL THEN timeline_sequence<=$4 ELSE message_id=$5 END
+            RETURNING message_id`,
+          values: [spaceId, subjectId, channelId, ackedSequence,
+            input.respondedMessageId === undefined ? null : bounded(input.respondedMessageId, "respondedMessageId")],
+          maxRows: 10_000,
+        })).length > 0;
+        if (advanced || responded) {
+          await transaction.query({
+            name: "message_ack_attention_revision_v1",
+            text: `INSERT INTO data.message_attention_revisions
+              (space_id, subject_id, channel_id, revision, updated_at) VALUES ($1,$2,$3,1,$4)
+              ON CONFLICT (space_id, subject_id, channel_id) DO UPDATE SET
+                revision = data.message_attention_revisions.revision + 1, updated_at = EXCLUDED.updated_at`,
+            values: [spaceId, subjectId, channelId, now], maxRows: 0,
+          });
+        }
+        const result = {
+          subjectId, channelId, ackedSequence, advanced, committedSequence, version,
+          updatedAt: nextReadAt,
+          freshInkUpdated,
+          freshInkReadState: mergedFreshInkState,
+          ...(responded ? { responded } : {}),
+        };
+        const [written] = await transaction.query<{ written_version: string }>({
+          name: "message_ack_idempotency_write_v2",
+          text: `INSERT INTO data.idempotency_keys
+            (space_id, idempotency_key, command_kind, request_digest, result_json,
+             commit_sequence, created_at, expires_at)
+            VALUES ($1,$2,'message-acknowledge',$3,$4::jsonb,NULL,$5,$6)
+            RETURNING xmin::text AS written_version`,
+          values: [spaceId, commandId, requestDigest, JSON.stringify(result), now,
+            new Date(Date.parse(now) + IDEMPOTENCY_TTL_MS).toISOString()], maxRows: 1,
+        });
+        if (typeof written?.written_version === "string" && written.written_version.length > 0) {
+          confirmWith({
+            name: "message_ack_idempotency_confirm_v1",
+            text: `SELECT TRUE AS confirmed FROM data.idempotency_keys
+              WHERE space_id = $1 AND idempotency_key = $2
+                AND command_kind = 'message-acknowledge' AND request_digest = $3
+                AND xmin::text = $4 AND expires_at > statement_timestamp()
+              LIMIT 1`,
+            values: [spaceId, commandId, requestDigest, written.written_version], maxRows: 1,
+          });
+        }
+        const attention = principal.kind !== "user" ? undefined
+          : await remainingAttention(transaction, spaceId, channelId, subjectId, ackedSequence);
+        return { ...result, ...(attention ? { attention } : {}) };
+      },
+    );
   }
 
   async listAnnotations(input: {
