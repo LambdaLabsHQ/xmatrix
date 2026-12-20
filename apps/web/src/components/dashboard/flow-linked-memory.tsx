@@ -9,6 +9,7 @@ import {
   type PageMessageEdit,
 } from "@xmatrix/protocol";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
+import { shouldRetryXMatrixQuery, xmatrixRetryDelayMs } from "@/lib/query/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi } from "@/lib/pages/page-client";
@@ -75,7 +76,8 @@ function useConversationMemoryCursorTrail(
     staleTime: 15_000,
     ...flowLayoutRetention,
     refetchInterval: () => refetchUnlessHumanPush(30_000),
-    retry: false,
+    retry: shouldRetryXMatrixQuery,
+    retryDelay: xmatrixRetryDelayMs,
     queryFn: ({ signal }) => pageApi.conversationCursorTrail(channelId!, token!, signal),
   });
   return { entries: query.data?.entries ?? EMPTY_TRAIL_ENTRIES, loading: query.isLoading };
