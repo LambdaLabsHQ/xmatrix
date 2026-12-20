@@ -331,6 +331,33 @@ export async function syncChannelDocumentHeadInTx(
   });
 }
 
+export async function requireDocumentMutationInTx(
+  tx: DatabaseTransaction, spaceId: string, channelId: string, principal: ChannelPrincipal,
+  capability: "message_active_command" | "message_active_command_preflight" = "message_active_command",
+): Promise<void> {
+  await requireChannelCapability(tx, {
+    spaceId, channelId, principal, capability,
+    error: (f) => new MessageAuthorityError(f.code, f.status, f.message),
+  });
+}
+
+export async function deleteSourceCommentInTx(
+  tx: DatabaseTransaction,
+  input: { spaceId: string; channelId: string; principal: ChannelPrincipal; commentId: string; version: number },
+): Promise<boolean> {
+  const { spaceId, channelId, principal, commentId, version } = input;
+  await requireDocumentMutationInTx(tx, spaceId, channelId, principal);
+  if (principal.kind !== "user") return false;
+  const removed = await tx.query({
+    name: "document_comment_delete_source_v1",
+    text: `DELETE FROM data.document_comments
+      WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND author_user_id=$4
+        AND version=$5 AND cross_source RETURNING comment_id`,
+    values: [spaceId, channelId, commentId, principal.id, version], maxRows: 1,
+  });
+  return removed.length === 1;
+}
+
 export async function upsertDocumentCommentInTx(
   tx: DatabaseTransaction,
   input: {

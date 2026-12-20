@@ -141,6 +141,7 @@ export interface ChannelDocumentCommentPayload extends ChannelDocumentCommentFie
 }
 
 export interface ChannelDocumentCommentView extends ChannelDocumentCommentFields {
+  readonly version?: number;
   readonly id: string;
   readonly docStart: number;
   readonly docEnd: number;
@@ -261,6 +262,7 @@ export type ChannelDocumentPatchRequest =
     }
   | ({
       readonly mode: "replace_range";
+      readonly wholeBlock?: boolean;
       readonly range: DirectedDocumentRange;
       readonly text: string;
     } & DocumentPatchWriteMeta);
@@ -576,7 +578,8 @@ export function parseChannelDocumentPatchRequest(value: unknown): ChannelDocumen
     const range = parseDirectedDocumentRange(value.range);
     const text = parseBoundedText(value.text, MAX_PATCH_TEXT_CHARS, true);
     if (!range || text === undefined) return undefined;
-    return { mode: "replace_range", range, text, ...meta };
+    if (value.wholeBlock !== undefined && typeof value.wholeBlock !== "boolean") return undefined;
+    return { mode: "replace_range", range, text, ...(value.wholeBlock ? { wholeBlock: true } : {}), ...meta };
   }
   return undefined;
 }

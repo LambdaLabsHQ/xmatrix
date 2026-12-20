@@ -5,7 +5,7 @@ import { storedIso } from "./stored-values.js";
 import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-channel-access.js";
 import { initialMessageSource } from "./runtime-initial-input.js";
 import {
-  CHANNEL_MEDIA_OWNER_KIND, channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, lowercaseHex,
+  CHANNEL_MEDIA_OWNER_KIND, channelMediaRefId, channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, lowercaseHex,
   immutableContentObjectKey, PAGE_MEDIA_OWNER_KIND, parseRestrictedChannelContentScope, restrictedChannelContentScope,
   uploadScopeCoversRefScope } from "@xmatrix/protocol";
 import { commandDigest as digest, commandJson as stable } from "./command-digest.js";
@@ -690,6 +690,15 @@ export class PostgresContentRepository {
         await this.authorize(tx, scope, input.principal, "content_terminalize");
         await this.requireUncollectedObject(tx, scope.spaceId, input.objectKey);
       }
+      if (ownerKind === CHANNEL_MEDIA_OWNER_KIND) {
+        if (refId !== channelMediaRefId(ownerId, checksum) || (scope.channelId && scope.channelId !== ownerId) || scope.readerUserId) {
+          throw new ContentControlError("invalid_command", 400, "Channel media requires a matching channel, hash and scope");
+        }
+        await requireChannelCapability(tx, {
+          channelId: ownerId, spaceId: scope.spaceId, principal: input.principal,
+          capability: "message_active_command", error: channelCapabilityError,
+        });
+      }
       const prior = await this.replay(tx, scope.spaceId, commandId, "commit-blob-ref", requestDigest);
       if (prior) return { result: prior, routeSource: undefined };
       if (!scope.readerUserId) await this.authorize(tx, scope, input.principal, "content_terminalize");
@@ -921,27 +930,29 @@ export class PostgresContentRepository {
     });
   }
 
-  /** Checks whether a Space holds a content-addressed file as channel or page media (cross-source safe within the same Space). */
+  /** A hash in the body does not grant access to another Channel's or Page's blob. */
   async channelMediaHolding(input: {
-    requestId: string; spaceId: string; channelId: string; contentHash: string;
-  }): Promise<{ held: boolean; heldForChannel: boolean }> {
+    requestId: string; spaceId: string; channelId: string; contentHash: string; principal: ContentPrincipal;
+  }): Promise<string | null> {
     const { requestId, spaceId } = spaceRequest(input);
     const channelId = text(input.channelId, "channelId");
     if (!/^[0-9a-f]{64}$/u.test(input.contentHash)) {
       throw new ContentControlError("invalid_command", 400, "contentHash is invalid");
     }
     return this.spaces.read(requestId, "content.channel-media.read", spaceId, async (tx) => {
-      const rows = await tx.query<QueryResultRow>({
-        name: "content_channel_media_holding_v1",
-        text: `SELECT
-            EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2
-              AND owner_kind IN ($4, $5) AND generation=0) AS held,
-            EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2
-              AND owner_kind=$4 AND owner_id=$3 AND generation=0) AS held_for_channel`,
-        values: [spaceId, `sha256:${input.contentHash}`, channelId, CHANNEL_MEDIA_OWNER_KIND, PAGE_MEDIA_OWNER_KIND],
-        maxRows: 1,
+      await requireChannelCapability(tx, {
+        channelId, spaceId, principal: input.principal, capability: "message_content_read", error: channelCapabilityError,
       });
-      return { held: rows[0]?.held === true, heldForChannel: rows[0]?.held_for_channel === true };
+      const rows = await tx.query<QueryResultRow>({
+        name: "content_channel_media_holding_v2",
+        text: `SELECT o.storage_key FROM data.content_refs r
+          JOIN data.content_objects o ON o.space_id = r.space_id AND o.object_id = r.child_object_id
+          WHERE r.space_id=$1 AND r.child_object_id=$2 AND r.owner_id=$3 AND r.owner_kind=$4
+            AND r.ref_id=$5 AND r.generation=0 LIMIT 1`,
+        values: [spaceId, `sha256:${input.contentHash}`, channelId, CHANNEL_MEDIA_OWNER_KIND,
+          channelMediaRefId(channelId, input.contentHash)], maxRows: 1,
+      });
+      return rows[0]?.storage_key ? String(rows[0].storage_key) : null;
     });
   }
 

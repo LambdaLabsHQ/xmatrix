@@ -35,7 +35,12 @@ await dev({
           }
           await serveRequest(incoming, outgoing, port, async request => {
             const { default: worker } = await server.ssrLoadModule("/worker.mjs");
-            const response = await worker.fetch(request, { NODE_ENV: "development" }, { waitUntil: p => p.catch(console.error) });
+            const response = await worker.fetch(request, {
+              NODE_ENV: "development",
+              // SSR shares the browser's Vite defines, which erase dynamic process.env lookups.
+              // Native image and file requests rely on the local server's mock principal.
+              NEXT_PUBLIC_XMATRIX_MOCK_AUTH_TOKEN: process.env.NEXT_PUBLIC_XMATRIX_MOCK_AUTH_TOKEN,
+            }, { waitUntil: p => p.catch(console.error) });
             if (response.status === 404 && !path.startsWith("/api/")) {
               next();
               return;

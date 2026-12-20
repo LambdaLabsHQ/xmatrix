@@ -1,5 +1,7 @@
 import {
   listChannelDocumentCommentsInTx,
+  requireDocumentMutationInTx,
+  deleteSourceCommentInTx,
   PostgresPageRepository,
   readChannelDocumentCommentInTx,
   upsertDocumentCommentInTx,
@@ -41,6 +43,7 @@ function projectStoredCommentToView(
     : docStart;
   return {
     id: row.commentId,
+    version: row.version,
     docStart,
     docEnd: Math.max(docStart, docEnd),
     ...(startBlockId ? { startBlockId, startCharOffset: row.payload.charStart } : {}),
@@ -230,7 +233,10 @@ export async function createCrossSourceDocumentComment(
             "Cross-Space document comments are not supported.",
           );
         }
-        if (span.placement) {
+        if (!span.placement) {
+          throw new DocumentTransactionHttpError("window_mismatch", 409, "An embedded Page placement is required.");
+        }
+        {
           const hostChunk = window.chunks.find((ch) => ch.chunkId === span.placement!.blockId);
           const hasPlacement = hostChunk?.transclusions?.some(
             (ref) => ref.pageId === pageSource.pageId && ref.tokenStart === span.placement!.tokenStart,
@@ -276,6 +282,9 @@ export async function createCrossSourceDocumentComment(
 
     const now = new Date().toISOString();
     const commentId = crypto.randomUUID();
+    if (!restrictedPageIds.length) {
+      throw new DocumentTransactionHttpError("invalid_request", 400, "Source comments require an embedded Page.");
+    }
     const combinedQuote = request.quote ?? request.sourceSpans.map((s) => s.quote).filter(Boolean).join("\n\n");
     const payload: ChannelDocumentCommentPayload = {
       charStart: startCharOffset,
@@ -296,8 +305,9 @@ export async function createCrossSourceDocumentComment(
 
     const stored = await db.transaction(
       { requestId, operation: "document.comment.create", placement },
-      (tx) =>
-        upsertDocumentCommentInTx(tx, {
+      async (tx) => {
+        await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
+        return upsertDocumentCommentInTx(tx, {
           spaceId,
           channelId,
           commentId,
@@ -311,7 +321,8 @@ export async function createCrossSourceDocumentComment(
           authorLabel,
           expectedVersion: 0,
           now,
-        }),
+        });
+      },
     );
 
     return projectStoredCommentToView(stored, window);
@@ -348,6 +359,7 @@ export async function listAuthorizedCrossSourceDocumentComments(
     const accessCache = new Map<string, boolean>();
     const visible: ChannelDocumentCommentView[] = [];
     for (const row of rows) {
+      if (!row.crossSource) continue;
       if (row.restrictedPageIds.length > 0) {
         const ok = await canReadAllRestrictedPages(
           pageRepo,
@@ -392,7 +404,8 @@ export async function updateCrossSourceDocumentComment(
       { requestId, operation: "document.comment.read", placement },
       (tx) => readChannelDocumentCommentInTx(tx, { spaceId, channelId, commentId }),
     );
-    if (!existing) return null;
+    // Legacy annotation mirrors follow their original write path, including delete.
+    if (!existing?.crossSource) return null;
 
     if (existing.restrictedPageIds.length > 0) {
       const pageRepo = new PostgresPageRepository(db, pageRepositoryOptions(env));
@@ -409,6 +422,20 @@ export async function updateCrossSourceDocumentComment(
     }
 
     const now = new Date().toISOString();
+    if (update.action === "delete") {
+      if (update.source !== "annotation" || actor.principal.kind !== "user" ||
+          existing.payload.authorKind !== "user" || existing.authorUserId !== actor.principal.id) {
+        throw new DocumentTransactionHttpError("forbidden", 403, "Only the author can delete this discussion.");
+      }
+      const removed = await db.transaction(
+        { requestId, operation: "document.comment.delete", placement },
+        (tx) => deleteSourceCommentInTx(tx, {
+          spaceId, channelId, principal: actor.principal, commentId, version: update.version,
+        }),
+      );
+      if (!removed) throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "The discussion changed. Refresh and try again.");
+      return projectStoredCommentToView(existing, window);
+    }
     const nextPayload = applyDocumentCommentUpdatePayload(
       existing.payload,
       update,
@@ -419,8 +446,9 @@ export async function updateCrossSourceDocumentComment(
 
     const updated = await db.transaction(
       { requestId, operation: "document.comment.update", placement },
-      (tx) =>
-        upsertDocumentCommentInTx(tx, {
+      async (tx) => {
+        await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
+        return upsertDocumentCommentInTx(tx, {
           spaceId,
           channelId,
           commentId: existing.commentId,
@@ -434,7 +462,8 @@ export async function updateCrossSourceDocumentComment(
           authorLabel: existing.authorLabel,
           expectedVersion: existing.version,
           now,
-        }),
+        });
+      },
     );
 
     return projectStoredCommentToView(updated, window);

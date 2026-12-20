@@ -544,18 +544,9 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     if (!channelId) {
       return c.json({ error: "channelId is required", code: "invalid_request" }, 400);
     }
-    const { response } = await fetchChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
-      readOrderedWindow(c.env, channelId, reader, { limit: MAX_DOCUMENT_WINDOW_CHUNKS }),
-    );
-    if (!response.ok) return response;
-    const payload = (await response.json()) as HistoryPayload;
-    const window = projectHistoryPayloadWindow(channelId, payload);
+    const authUser = await requireAuth(c.req.raw, c.env);
     const route = await postgresCachedMessageRoute(c.env, channelId, `channel-doc-${kind}:${crypto.randomUUID()}`);
-    const input = {
-      spaceId: route.placement.spaceId,
-      channelId,
-      documentText: window.view.text,
-    };
+    const input = { spaceId: route.placement.spaceId, channelId, principal: documentReadPrincipal(authUser) };
     return kind === "media"
       ? channelDocumentMediaResponse(c, input)
       : channelDocumentFileResponse(c, input);
@@ -881,6 +872,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       update: updateReq,
     });
     if (updatedCrossSource) {
+      if (updateReq.action === "delete") return c.json({ ok: true }, 200, NO_STORE);
       return c.json({ ok: true, comment: updatedCrossSource }, 200, NO_STORE);
     }
     const existing = findDocumentCommentById(window, commentId);

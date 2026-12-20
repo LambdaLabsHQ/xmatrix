@@ -37,6 +37,8 @@ const { projectChannelDocumentComments, projectChannelDocumentWindow } = adapter
 async function commentClient(env, channelId, user) {
   const modules = {
     "@xmatrix/protocol": protocol,
+    "@xmatrix/db": await import("@xmatrix/db"),
+    "./channel-document-storage-cutover": storageCutover,
     "./index-shared": { ...shared, requireAuth: async () => user },
     "./agent-run-channel-delegation": { messageMutationActor },
     "./channel-messages": messages,
@@ -809,6 +811,13 @@ integration(
         update: { action: "reply", body: "Aligned" },
       });
       assert.equal(ownerReplied?.replies.length, 1);
+      const removeCross = await commentClient(env, crossChannel, ownerAuth);
+      const deletion = { action: "delete", source: "annotation", version: createdCross.version };
+      await removeCross(createdCross.id, deletion, 409);
+      await removeCross(createdCross.id, { ...deletion, version: ownerReplied.version });
+      assert.deepEqual(await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
+        channelId: crossChannel, authUser: ownerAuth, window: crossWin,
+      }), []);
       // Confirm zero restricted Page text leaked into legacy data.messages.annotations_json!
       const legacyAnnotRows = await f.run(
         `SELECT annotations_json::text AS raw FROM data.messages WHERE space_id = $1 AND channel_id = $2`,

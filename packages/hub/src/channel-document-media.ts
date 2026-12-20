@@ -3,15 +3,12 @@ import {
   CHANNEL_FILE_SCHEME,
   CHANNEL_MEDIA_OWNER_KIND,
   CHANNEL_MEDIA_SCHEME,
-  channelFileReferences,
   channelMediaRefId,
-  channelMediaReferences,
-  immutableContentObjectKey,
   parseChannelFile,
   parseChannelMedia,
   spaceVisibilityScope,
 } from "@xmatrix/protocol";
-import { MessageAuthorityError } from "@xmatrix/db";
+import { MessageAuthorityError, type MessagePrincipal } from "@xmatrix/db";
 import type { AuthUser } from "./auth";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import { ServiceUnavailable } from "./error-contract";
@@ -21,7 +18,7 @@ import { relayContentRepository } from "./relay-r2-upload-private-api";
 import type { Env } from "./types";
 
 const NO_STORE = { "cache-control": "private, no-store" } as const;
-const PRIVATE_MEDIA_CACHE = "private, max-age=31536000, immutable";
+const PRIVATE_MEDIA_CACHE = "private, no-cache";
 
 /**
  * A private channel media ref (`ownerKind: "channel_media"`) may only be bound
@@ -67,21 +64,20 @@ async function serveChannelR2Object(
     readonly channelId: string;
     readonly contentHash: string;
     readonly mimeType: string;
-    readonly referenced: boolean;
-    readonly allowUnsaved: boolean;
+    readonly principal: MessagePrincipal;
     readonly dispositionFilename?: string;
   },
 ): Promise<Response> {
   const notFound = () =>
     c.json({ error: "The document does not hold this media resource", code: "channel_media_not_found" }, 404, NO_STORE);
-  if (!input.referenced && !input.allowUnsaved) return notFound();
-  const holding = await relayContentRepository(c.env).channelMediaHolding({
+  const key = await relayContentRepository(c.env).channelMediaHolding({
     requestId: crypto.randomUUID(),
+    principal: input.principal,
     spaceId: input.spaceId,
     channelId: input.channelId,
     contentHash: input.contentHash,
   });
-  if (!(input.referenced ? holding.held : holding.heldForChannel)) return notFound();
+  if (!key) return notFound();
   const bucket = c.env.RELAY_PAYLOAD_BUCKET;
   if (!bucket) throw new ServiceUnavailable("private_storage_unavailable", "Channel media storage is unavailable");
 
@@ -94,7 +90,6 @@ async function serveChannelR2Object(
     });
   }
 
-  const key = immutableContentObjectKey(spaceVisibilityScope(input.spaceId), input.contentHash);
   const { object, ranged } = await readR2Object(bucket, key, c.req.raw.headers);
   if (!object) return notFound();
   const headers = new Headers({
@@ -112,35 +107,31 @@ async function serveChannelR2Object(
 
 export async function channelDocumentMediaResponse(
   c: Context<{ Bindings: Env }>,
-  input: { readonly spaceId: string; readonly channelId: string; readonly documentText: string },
+  input: { readonly spaceId: string; readonly channelId: string; readonly principal: MessagePrincipal },
 ): Promise<Response> {
   const media = parseChannelMedia(`${CHANNEL_MEDIA_SCHEME}${c.req.param("file") ?? ""}`);
   if (!media) return c.json({ error: "Not a supported inline document media file", code: "invalid_request" }, 400);
-  const referenced = channelMediaReferences(input.documentText).includes(media.file);
   return serveChannelR2Object(c, {
     spaceId: input.spaceId,
     channelId: input.channelId,
     contentHash: media.contentHash,
     mimeType: media.mimeType,
-    referenced,
-    allowUnsaved: true,
+    principal: input.principal,
   });
 }
 
 export async function channelDocumentFileResponse(
   c: Context<{ Bindings: Env }>,
-  input: { readonly spaceId: string; readonly channelId: string; readonly documentText: string },
+  input: { readonly spaceId: string; readonly channelId: string; readonly principal: MessagePrincipal },
 ): Promise<Response> {
   const entry = parseChannelFile(`${CHANNEL_FILE_SCHEME}${c.req.param("file") ?? ""}`);
   if (!entry) return c.json({ error: "Not a supported document file attachment", code: "invalid_request" }, 400);
-  const referenced = channelFileReferences(input.documentText).includes(entry.file);
   return serveChannelR2Object(c, {
     spaceId: input.spaceId,
     channelId: input.channelId,
     contentHash: entry.contentHash,
     mimeType: entry.mimeType,
-    referenced,
-    allowUnsaved: false,
+    principal: input.principal,
     dispositionFilename: entry.file,
   });
 }

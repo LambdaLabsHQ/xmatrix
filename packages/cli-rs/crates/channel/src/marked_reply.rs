@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use super::{
     AgentSenderIdentity, OutgoingMessage, agent_sender_env_value, append_message,
-    command_refusal_message, edit_channel_message, load_channel_file_attachments, message_receipt,
+    command_refusal_message, load_channel_file_attachments, message_receipt,
     resolve_channel_reference, upload_channel_file_attachments, uploaded_attachment_bindings,
 };
 
@@ -115,11 +115,8 @@ pub struct EditMessageOptions<'a> {
     pub base_body: Option<&'a str>,
 }
 
-/// Edit a Channel block with an optional merge base. Prefers the unified
-/// `/document/patch` (`replace_range`) transaction pipeline when `base_body` is
-/// supplied so Agent edits share the exact same atomic storage sync, comment
-/// re-anchoring, and idempotent receipt ledger as Web & CLI, falling back to
-/// legacy `PATCH /messages/:id` only for older Hubs or non-prose targets.
+/// HTTP refusals and ambiguous transport errors are returned to the caller.
+/// Retrying through the message API could overwrite a fresher document revision.
 pub async fn edit_marked_reply_with_options(
     hub_url: &str,
     token: &str,
@@ -134,58 +131,72 @@ pub async fn edit_marked_reply_with_options(
     let message_id =
         message_receipt::validated_message_id(message_id.trim()).map_err(|err| err.to_string())?;
     xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
-    if let Some(base_body) = options.base_body
-        && !base_body.is_empty()
-        && let Ok(resolved_channel_id) =
-            resolve_channel_reference(hub_url, token, channel_id).await
-    {
-        let base_utf16_len = base_body.encode_utf16().count();
-        let payload = serde_json::json!({
-            "mode": "replace_range",
-            "text": body,
-            "range": {
-                "anchor": { "blockId": message_id, "charOffset": 0 },
-                "focus": { "blockId": message_id, "charOffset": base_utf16_len },
-                "quote": base_body,
-            },
-        });
-        let url = xmatrix_cli_core::protocol::with_route(
-            hub_url,
-            &format!(
-                "/api/channels/{}/document/patch",
-                urlencoding::encode(&resolved_channel_id)
-            ),
-        );
-        if let Ok(res) = xmatrix_cli_core::http::request_json::<serde_json::Value>(
-            &url,
-            "POST",
-            Some(token),
-            Some(payload),
-        )
+    let channel = resolve_channel_reference(hub_url, token, channel_id)
         .await
-        {
-            let updated = res
-                .get("updatedBlocks")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.iter().find(|b| b.get("blockId").and_then(|id| id.as_str()) == Some(message_id)));
-            let committed_body = updated
-                .and_then(|b| b.get("body"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| body.to_string());
-            let sequence = updated
-                .and_then(|b| b.get("sequence"))
-                .and_then(|v| v.as_u64())
-                .filter(|seq| *seq > 0);
-            return Ok(EditMessageOutcome {
-                body: Some(committed_body),
-                sequence,
-            });
+        .map_err(|error| error.to_string())?;
+    let document = format!("/api/channels/{}/document", urlencoding::encode(&channel));
+    let fetched;
+    let base = match options.base_body {
+        Some(base) => base,
+        None => {
+            // A direct edit without a local snapshot still pins the exact section
+            // we read, including sections outside the latest history window.
+            let id = urlencoding::encode(message_id);
+            let url = xmatrix_cli_core::protocol::with_route(
+                hub_url,
+                &format!("{document}?anchorBlockId={id}&focusBlockId={id}"),
+            );
+            let response: serde_json::Value =
+                xmatrix_cli_core::http::request_json(&url, "GET", Some(token), None)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            fetched = section_body(&response["document"], message_id)
+                .ok_or("document section not found or unavailable")?;
+            &fetched
         }
+    };
+    let payload = serde_json::json!({
+        "opId": format!("agent-edit-{}", uuid::Uuid::new_v4()),
+        "mode": "replace_range", "wholeBlock": true, "text": body,
+        "range": {
+            "anchor": { "blockId": message_id, "charOffset": 0 },
+            "focus": { "blockId": message_id, "charOffset": base.encode_utf16().count() },
+            "quote": base,
+        },
+    });
+    let url = xmatrix_cli_core::protocol::with_route(hub_url, &format!("{document}/patch"));
+    let receipt: serde_json::Value =
+        xmatrix_cli_core::http::request_json(&url, "POST", Some(token), Some(payload))
+            .await
+            .map_err(|error| error.to_string())?;
+    if receipt["ok"] != true {
+        return Err("document edit was not acknowledged".into());
     }
-    edit_channel_message(hub_url, token, channel_id, message_id, body, options)
-        .await
-        .map_err(|error| error.to_string())
+    let updated = receipt["updatedBlocks"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|block| block["blockId"] == message_id));
+    Ok(EditMessageOutcome {
+        body: Some(
+            updated
+                .and_then(|b| b["body"].as_str())
+                .unwrap_or(body)
+                .to_owned(),
+        ),
+        sequence: updated
+            .and_then(|b| b["sequence"].as_u64())
+            .filter(|seq| *seq > 0),
+    })
+}
+
+fn section_body(document: &serde_json::Value, id: &str) -> Option<String> {
+    let block = document["blocks"]
+        .as_array()?
+        .iter()
+        .find(|b| b["blockId"] == id)?;
+    let start = usize::try_from(block["start"].as_u64()?).ok()?;
+    let end = usize::try_from(block["end"].as_u64()?).ok()?;
+    let text: Vec<_> = document["text"].as_str()?.encode_utf16().collect();
+    String::from_utf16(text.get(start..end)?).ok()
 }
 
 /// A marked reply as the append route takes it: starting Agents only when
@@ -256,29 +267,6 @@ mod tests {
             }),
             "no `launch` or `awaitsResponse` unless explicitly marked"
         );
-    }
-
-    #[test]
-    fn an_edit_payload_carries_only_body_and_optional_merge_base() {
-        let payload = serde_json::Value::Object(super::super::edit_message_payload(
-            "updated body",
-            EditMessageOptions {
-                base_body: Some("old body"),
-            },
-        ));
-        assert_eq!(
-            payload,
-            serde_json::json!({
-                "body": "updated body",
-                "baseBody": "old body",
-            })
-        );
-
-        let bare = serde_json::Value::Object(super::super::edit_message_payload(
-            "plain",
-            EditMessageOptions::default(),
-        ));
-        assert_eq!(bare, serde_json::json!({ "body": "plain" }));
     }
 
     #[test]
@@ -373,24 +361,39 @@ mod tests {
         assert!(empty_edit.contains("body is required"), "{empty_edit}");
     }
 
+    #[test]
+    fn section_reads_use_the_exact_utf16_span() {
+        let doc = serde_json::json!({
+            "text": "😀\n\n改😀",
+            "blocks": [{"blockId":"b", "start":4, "end":7}]
+        });
+        assert_eq!(section_body(&doc, "b").as_deref(), Some("改😀"));
+        assert_eq!(section_body(&doc, "a"), None);
+    }
+
     #[tokio::test]
     async fn edit_marked_reply_reads_nested_hub_merged_body_and_sequence() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (hub_url, server) =
-            crate::http_fixture::spawn_barrier_server(1, "application/json", |headers, body| {
+        let (hub_url, server) = crate::http_fixture::spawn_barrier_server(
+            1,
+            "application/json",
+            |headers, body| {
                 assert!(
                     headers.starts_with("POST /api/channels/ch-1/document/patch HTTP/1.1\r\n"),
                     "{headers}"
                 );
                 let parsed: serde_json::Value = serde_json::from_slice(body).unwrap();
                 assert_eq!(parsed["mode"], "replace_range");
+                assert_eq!(parsed["wholeBlock"], true);
+                assert!(parsed["opId"].as_str().unwrap().starts_with("agent-edit-"));
                 assert_eq!(parsed["text"], "v2-local");
                 assert_eq!(parsed["range"]["anchor"]["blockId"], "m-9");
                 assert_eq!(parsed["range"]["focus"]["charOffset"], 2);
                 assert_eq!(parsed["range"]["quote"], "v1");
                 br#"{"ok":true,"mode":"replace_range","appliedStart":0,"appliedEnd":9,"totalChars":9,"mutatedChunks":1,"updatedBlocks":[{"blockId":"m-9","entityVersion":2,"body":"v2-merged","sequence":9,"editedAt":"2026-12-20T22:00:00Z"}]}"#
                     .to_vec()
-            });
+            },
+        );
         let outcome = edit_marked_reply_with_options(
             &hub_url,
             "run-token",

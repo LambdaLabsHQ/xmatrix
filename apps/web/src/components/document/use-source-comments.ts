@@ -26,7 +26,7 @@ function projectThreads(base: Threads, messages: ReadonlyMap<string, TimelineIte
     const charEnd = first.placement ? charStart : first.endBlockId === id ? first.endCharOffset : host.body.length;
     hosts.push({
       ...host, body: "", annotations: [{
-        namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, id: comment.id, payload: {
+        namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, id: comment.id, version: comment.version, payload: {
           ...comment, quote: comment.sourceSpans.map(span => span.quote).join("\n\n"), charStart, charEnd,
         },
       }],

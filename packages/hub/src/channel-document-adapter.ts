@@ -1335,6 +1335,13 @@ export function planChannelDocumentPatch(
     if (!located.ok) {
       return { ok: false, code: located.code, error: located.error, matchCount: 0 };
     }
+    if (request.wholeBlock) {
+      const block = window.chunks.find(ch => ch.chunkId === effectiveRange.anchor.blockId);
+      if (!block || block.body !== effectiveRange.quote || located.anchor.docStart !== block.start ||
+          located.anchor.docEnd !== block.end || effectiveRange.focus.blockId !== block.chunkId) {
+        return { ok: false, code: "revision_conflict", error: "The document section changed.", matchCount: 0 };
+      }
+    }
     const planned = planChannelDocumentRangeEdits(window, [
       {
         from: located.anchor.docStart,
