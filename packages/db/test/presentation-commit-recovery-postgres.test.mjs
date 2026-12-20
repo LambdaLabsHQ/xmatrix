@@ -1,45 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { Client } from "pg";
-import { createAuthorityDatabase, DatabaseCommitUnknownError, PostgresRuntimeRepository } from "../dist/index.js";
+import { DatabaseCommitUnknownError, PostgresRuntimeRepository } from "../dist/index.js";
 import { integration } from "./postgres-database.fixture.mjs";
-import { connectionString, spaceSecretFixture } from "./space-secret-postgres.fixture.mjs";
-
-function loss() {
-  return Object.assign(new Error("connection lost during COMMIT"), { code: "08006" });
-}
-
-function failingCommitDatabase() {
-  const state = { commits: 0, writes: 0, rollback: false };
-  const database = createAuthorityDatabase({
-    connectionString, shardId: "shard-0", applicationName: "xmatrix-presentation-commit-recovery-test",
-    clientFactory(config) {
-      const client = new Client(config);
-      const query = client.query.bind(client);
-      client.query = async (sql, ...args) => {
-        const text = typeof sql === "string" ? sql : sql?.text;
-        if (text === "COMMIT") {
-          state.commits += 1;
-          const first = state.commits === 1;
-          await query(first && state.rollback ? "ROLLBACK" : "COMMIT");
-          if (first) throw loss();
-          return;
-        }
-        if (typeof text === "string" && /UPDATE data\.instances SET presentation_json=/u.test(text)) state.writes += 1;
-        return query(sql, ...args);
-      };
-      return client;
-    },
-  });
-  return { database, state };
-}
+import { failingCommitDatabase, spaceSecretFixture } from "./space-secret-postgres.fixture.mjs";
 
 // XMATRIX-HUB-HW: prove the ordered presentation UPDATE committed via xmin on
 // a real PostgreSQL connection, and never rerun the UPDATE.
 integration("lost presentation COMMIT reconciles the exact row version on PostgreSQL (HUB-HW)", async () => {
   const f = await spaceSecretFixture();
   try {
-    const { database, state } = failingCommitDatabase();
+    const { database, state } = failingCommitDatabase({
+      applicationName: "xmatrix-presentation-commit-recovery-test",
+      writePattern: /UPDATE data\.instances SET presentation_json=/u,
+    });
     const input = {
       requestId: randomUUID(), actorUserId: f.ids.owner, spaceId: f.ids.space,
       instanceId: f.ids.instance, status: "busy", presentation: { model: "m" },

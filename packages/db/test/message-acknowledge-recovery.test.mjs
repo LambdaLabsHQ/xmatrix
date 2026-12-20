@@ -7,7 +7,7 @@ import {
   PostgresMessageRepository,
 } from "../dist/index.js";
 import { activePlacementRow, recordingDatabase, storedMessageRow } from "./recording-database.fixture.mjs";
-import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
+import { placedCommitFenceRows, wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 
 const DIGEST = "2".repeat(64);
 const NOW = "2026-11-30T14:00:00.000Z";
@@ -301,19 +301,8 @@ function ackCommitLossWire({ confirm = true, replay = false, confirmError = unde
     shardId: "shard-0",
     phaseForQuery: (text) => (confirmError && /SELECT TRUE AS confirmed FROM data\.idempotency_keys/u.test(text) ? "commit" : "other"),
     rowsForQuery: (text) => {
-      if (text.startsWith("BEGIN;SELECT settings.backend_pid")) {
-        return [{ backend_pid: 42, shard_id: "shard-0", placement_epoch: 1,
-          state: "active", target_shard_id: null }];
-      }
-      if (text.includes("__xmatrix_fence_shard_id")) {
-        return [{
-          __xmatrix_fence_shard_id: "shard-0",
-          __xmatrix_fence_placement_epoch: 1,
-          __xmatrix_fence_state: "active",
-          __xmatrix_fence_target_shard_id: null,
-          ...(confirm ? { __xmatrix_read_row: true, confirmed: true } : { __xmatrix_read_row: null }),
-        }];
-      }
+      const fence = placedCommitFenceRows(text, { confirm });
+      if (fence) return fence;
       if (/FROM control\.space_placement/u.test(text)) return [activePlacementRow()];
       if (/FROM data\.channels/u.test(text)) return [CHANNEL_ROW];
       if (replay && /FROM data\.idempotency_keys/u.test(text)) {
