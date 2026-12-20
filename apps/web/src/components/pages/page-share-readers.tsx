@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, Globe, Lock, UserPlus, Users, X } from "lucide-react";
-import { unifiedSharePath, type PageSharing, type SpaceMember } from "@xmatrix/protocol";
+import { Check, ExternalLink, Globe, Link2, Lock, UserPlus, Users, X } from "lucide-react";
+import { unifiedSharePath, type PageSharing, type PublicShareKind, type SpaceMember } from "@xmatrix/protocol";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
 import { actionClass } from "@/components/ui/action-tone";
@@ -12,9 +12,11 @@ import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { siteAddressOrigin } from "@/lib/app-address";
 import { pageApi } from "@/lib/pages/page-client";
+import { buildAttributedShareUrl, buildPublicOgPreviewUrl, buildXIntentUrl } from "@/lib/pages/public-share-x";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
+import { XBrandIcon } from "@/app/(en)/p/[spaceId]/[pageId]/public-page-engagement";
 import { ShareFooter } from "./page-chrome";
 
 export type ShareAccessLevel = "restricted" | "space" | "public";
@@ -321,6 +323,8 @@ export function ShareReaders({ userId, spaceId, pageId, pageTitle, token, admin,
                 publicId={resolvedPublicId}
                 publicSlug={resolvedPublicSlug}
                 publicHistoryEnabled={resolvedPublicHistory}
+                shareTitle={pageTitle}
+                shareKind="page"
                 openTitle="Preview the public page"
                 failureAction="Couldn't change who can read this page"
                 onSaveSlug={(slug) => {
@@ -591,6 +595,8 @@ export function SharePublicRows({
   publicId,
   publicSlug,
   publicHistoryEnabled = false,
+  shareTitle = "",
+  shareKind = "page",
   openTitle,
   failureAction,
   onSaveSlug,
@@ -600,6 +606,8 @@ export function SharePublicRows({
   readonly publicId?: string | null;
   readonly publicSlug?: string | null;
   readonly publicHistoryEnabled?: boolean;
+  readonly shareTitle?: string;
+  readonly shareKind?: PublicShareKind;
   readonly openTitle: string;
   readonly failureAction: Parameters<typeof userErrorMessage>[1];
   readonly onSaveSlug?: (slug: string | null) => Promise<void>;
@@ -607,9 +615,14 @@ export function SharePublicRows({
 }) {
   const [slugDraft, setSlugDraft] = useState(publicSlug ?? "");
   const [confirmingHistory, setConfirmingHistory] = useState(false);
+  const [copiedXLink, setCopiedXLink] = useState(false);
+  const [ogFallback, setOgFallback] = useState(false);
   useEffect(() => {
     setSlugDraft(publicSlug ?? "");
   }, [publicSlug]);
+  useEffect(() => {
+    setOgFallback(false);
+  }, [publicId, publicLink]);
   useEffect(() => {
     if (publicHistoryEnabled) {
       setConfirmingHistory(false);
@@ -631,6 +644,13 @@ export function SharePublicRows({
     if (!onSaveSlug || !slugChanged) return;
     saveSlug.mutate(trimmedDraft || null);
   };
+  const xIntentHref = buildXIntentUrl({
+    canonicalUrl: publicLink,
+    title: shareTitle || "xMatrix",
+    content: "share_dialog",
+  });
+  const xReplyLink = buildAttributedShareUrl(publicLink, { content: "share_dialog_copy" });
+  const ogPreviewUrl = ogFallback ? "/brand/xmatrix-share-card.jpg" : buildPublicOgPreviewUrl(publicLink, shareKind, publicId);
   return (
     <div className="mt-2 mb-1 flex flex-col gap-2 pl-11">
       <a
@@ -643,6 +663,51 @@ export function SharePublicRows({
         <span className="min-w-0 truncate">{publicLink.replace(/^https?:\/\//u, "")}</span>
         <ExternalLink className="size-3 shrink-0 opacity-70" aria-hidden="true" />
       </a>
+      {ogPreviewUrl && (
+        <div
+          data-testid="share-x-card-preview"
+          className="overflow-hidden rounded-xl border border-foreground/10 bg-foreground/[0.02]"
+        >
+          <div className="relative aspect-[1200/630] w-full overflow-hidden bg-foreground/[0.04]">
+            <img
+              src={ogPreviewUrl}
+              alt={shareTitle ? `${shareTitle} X preview` : "X card preview"}
+              loading="lazy"
+              onError={() => setOgFallback(true)}
+              className="size-full object-cover"
+            />
+            <span className="pointer-events-none absolute bottom-1.5 left-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
+              {publicLink.replace(/^https?:\/\//u, "").split("/")[0] || "xmatrix.page"}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 px-2 py-1.5">
+            <a
+              href={xIntentHref}
+              target="_blank"
+              rel="noreferrer"
+              data-testid="share-post-on-x"
+              className={actionClass({ variant: "primary", size: "sm" }, "flex-1 rounded-full")}
+            >
+              <XBrandIcon className="size-3" />
+              <span>Share on X</span>
+            </a>
+            <button
+              type="button"
+              data-testid="share-copy-x-link"
+              onClick={() => {
+                void navigator.clipboard?.writeText(xReplyLink).then(() => {
+                  setCopiedXLink(true);
+                  window.setTimeout(() => setCopiedXLink(false), 1500);
+                }).catch(() => {});
+              }}
+              className={actionClass({ variant: "secondary", size: "sm" }, "rounded-full")}
+            >
+              {copiedXLink ? <Check className="size-3" /> : <Link2 className="size-3" />}
+              <span>{copiedXLink ? "Copied" : "X link"}</span>
+            </button>
+          </div>
+        </div>
+      )}
       {publicId && onSaveSlug && (
         <form className="flex items-center gap-2" onSubmit={submitSlug}>
           <span className="shrink-0 text-[12px] text-muted-foreground">Slug</span>

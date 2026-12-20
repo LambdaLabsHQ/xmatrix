@@ -21,6 +21,11 @@ import {
 } from "@/lib/pages/public-page";
 import { appHref, publicSiteUrl, shareSiteUrl } from "@/lib/site-url";
 import { PublicInteractiveArticleBody, PublicMarkdownPre } from "./public-interactive-blocks";
+import {
+  PublicPageFooterCta,
+  PublicPageHeaderShare,
+  PublicPageInteractiveChrome,
+} from "./public-page-engagement";
 import { PublicPageHistoryTrigger } from "./public-page-history";
 import { PublicPageFaces } from "./public-page-live";
 import { OpenInAppLink, PublicPageOutline, ShareChildLink } from "./public-page-outline";
@@ -183,6 +188,9 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
               headRevision={page.headRevision}
             />
           )}
+          {!signedIn && (
+            <PublicPageHeaderShare canonicalUrl={canonicalUrl} title={title} locale={locale} />
+          )}
           {!signedIn && openInAppHref && (
             <OpenInAppLink
               href={openInAppHref}
@@ -254,12 +262,26 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
             })}
           </nav>
         )}
-        {page.openToJoin && (
+        {!signedIn ? (
+          <PublicPageFooterCta
+            canonicalUrl={canonicalUrl}
+            title={title}
+            kind={kind}
+            publicId={page.publicId}
+            pageId={page.pageId}
+            spaceId={spaceId}
+            openToJoin={page.openToJoin}
+            locale={locale}
+          />
+        ) : page.openToJoin ? (
           <Link className="public-page-join mt-8 inline-block font-semibold text-foreground underline underline-offset-[2px]" href={appHref(`/spaces/join/${encodeURIComponent(spaceId)}`)}>
             Take part in this project
           </Link>
-        )}
+        ) : null}
       </main>
+      {!signedIn && (
+        <PublicPageInteractiveChrome canonicalUrl={canonicalUrl} title={title} locale={locale} />
+      )}
       <PublicPageOutline body={page.body} />
     </div>
   );
