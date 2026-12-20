@@ -1572,3 +1572,22 @@ test("inline comment bodies span full card width without right-column action squ
   expect(singleBodyBox!.width).toBeGreaterThanOrEqual(singleCardBox!.width - 34);
   expect(Math.abs(singleBodyBox!.x - singleEntryBox!.x)).toBeLessThanOrEqual(2);
 });
+
+test.describe("touch quote copy", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+
+  test("tapping copy copies only the quote with its line and paragraph breaks", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openGeneralChannelWithHistory(page, E2E_CHANNEL, [{
+      channelId: E2E_CHANNEL.id, from: E2E_USER_SENDER, sentAt: E2E_NOW, sequence: 1, messageId: "quoted",
+      body: "Before\n\n> First **line**  \n> Second line\n>\n> 下一段。\n\nAfter",
+    }]);
+    const quote = page.locator("[data-message-body='quoted'] blockquote");
+    await expect(quote).toBeVisible();
+    await conversationOpened(page);
+    await quote.getByRole("button", { name: "Copy quote" }).tap();
+    await expect(quote.getByRole("button", { name: "Copied quote" })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("First line\nSecond line\n\n下一段。");
+    await expect(page.locator("[contenteditable=true]:focus")).toHaveCount(0);
+  });
+});

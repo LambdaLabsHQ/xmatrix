@@ -51,6 +51,7 @@ import {
   syncCodeBlockHeaderDom,
   syncMermaidModeButtonDom,
 } from "@/components/document/code-block-frame";
+import { copyQuote, decorateQuoteCopyButtons } from "../document/quote-copy";
 import { taskCheckboxClass } from "@/components/document/task-card-classes";
 import { markShortCells } from "@/components/pages/page-table-cells";
 import {
@@ -427,6 +428,7 @@ export function renderRestingBlockHtml(doc: DocNode): string {
   if (container.querySelector("blockquote")) {
     decorateDocumentCallouts(container);
     decorateDocumentAttributedQuotes(container);
+    decorateQuoteCopyButtons(container);
   }
   if (container.querySelector("table")) markShortCells(container);
 
@@ -730,6 +732,14 @@ export function RestingLiveBlockSurface({
     if (!target) return;
     if (target.closest("[data-working-cursor-caret]")) return;
 
+    // Cached resting HTML loses the button's native listeners.
+    const quoteButton = target.closest<HTMLButtonElement>("button[data-quote-copy]");
+    if (quoteButton && root.contains(quoteButton)) {
+      event.stopPropagation();
+      void copyQuote(quoteButton);
+      return;
+    }
+
     const codeBtn = target.closest<HTMLElement>("[data-resting-code-action]");
     if (codeBtn && root.contains(codeBtn)) {
       const action = codeBtn.dataset.restingCodeAction;
@@ -822,6 +832,7 @@ export function RestingLiveBlockSurface({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.target instanceof Element && event.target.closest("button")) return;
     if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
       onPromote({ kind: "end" });
     }
