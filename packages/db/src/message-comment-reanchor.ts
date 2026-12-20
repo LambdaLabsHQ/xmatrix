@@ -7,6 +7,7 @@ import {
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { databaseRequestContext } from "./context.js";
 import type { PreparedPostgresMessageRecord } from "./message-control.js";
+import { MessageAuthorityError } from "./message-authority-error.js";
 import { runMessageEditRowUpdate } from "./message-document-patch.js";
 import { storedMessagePreview } from "./message-preview.js";
 import { MESSAGE_ROW_SELECT_COLUMNS_ALIASED, serializeMessageRow, type MessageRow } from "./message-row.js";
@@ -339,16 +340,7 @@ export async function reanchorDocumentCommentAnnotationsInTx(
         };
       });
       if (collectionChanged) {
-        await tx.query({
-          name: "message_doc_comment_annotations_json_sync_v1",
-          text: `UPDATE data.messages
-            SET annotations_json = $4::jsonb,
-                updated_at = GREATEST(updated_at, $5::timestamptz)
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              AND container_kind = 'channel'`,
-          values: [input.spaceId, input.channelId, input.messageId, JSON.stringify(nextCollection), input.now],
-          maxRows: 0,
-        });
+        await writeCommentCollection(tx, input, input.messageId, nextCollection);
       }
     }
   }
@@ -367,4 +359,94 @@ export async function reanchorDocumentCommentAnnotations(
     input.spaceId,
     (tx) => reanchorDocumentCommentAnnotationsInTx(tx, input),
   );
+}
+
+type CommentScope = Pick<ReanchorDocumentCommentAnnotationsInput, "channelId" | "spaceId" | "now">;
+
+async function writeCommentCollection(
+  tx: DatabaseTransaction, input: CommentScope, messageId: string, collection: readonly unknown[],
+) {
+  await tx.query({
+    name: "message_doc_comment_annotations_json_sync_v1",
+    text: `UPDATE data.messages
+      SET annotations_json = $4::jsonb,
+          updated_at = GREATEST(updated_at, $5::timestamptz)
+      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+        AND container_kind = 'channel'`,
+    values: [input.spaceId, input.channelId, messageId, JSON.stringify(collection), input.now],
+    maxRows: 0,
+  });
+}
+
+export interface DocumentCommentMove {
+  readonly id: string;
+  readonly previousBlockId: string;
+  readonly blockId: string;
+  readonly expectedVersion?: number;
+  readonly anchor: {
+    readonly charStart: number;
+    readonly charEnd: number;
+    readonly endChunkId?: string;
+    readonly endCharOffset?: number;
+    readonly quote: string;
+  };
+}
+
+/** Commit both endpoints with the text, including threads on a carrier absorbed by a merge. */
+export async function moveDocumentCommentsInTx(
+  tx: DatabaseTransaction,
+  input: CommentScope & { readonly changes: readonly DocumentCommentMove[] },
+): Promise<ReadonlyMap<string, readonly Record<string, unknown>[]>> {
+  const collections = new Map<string, Record<string, unknown>[]>();
+  if (!input.changes.length) return collections;
+  const ids = [...new Set(input.changes.flatMap(c => [c.previousBlockId, c.blockId]))];
+  const carriers = await tx.query<QueryResultRow & { message_id: string; annotations_json: unknown }>({
+    name: "document_comment_carriers_lock_v1",
+    text: `SELECT message_id, annotations_json FROM data.messages
+      WHERE space_id = $1 AND channel_id = $2 AND message_id = ANY($3::text[])
+        AND container_kind = 'channel'
+      ORDER BY message_id FOR UPDATE`,
+    values: [input.spaceId, input.channelId, ids],
+    maxRows: ids.length,
+  });
+  for (const row of carriers) {
+    if (Array.isArray(row.annotations_json)) collections.set(row.message_id, [...row.annotations_json]);
+  }
+  const conflict = () => new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");
+  for (const change of input.changes) {
+    const source = collections.get(change.previousBlockId);
+    const destination = collections.get(change.blockId);
+    if (!source || !destination) throw conflict();
+    const index = source.findIndex(a => a?.id === change.id && a.namespace === CHANNEL_DOCUMENT_COMMENT_NAMESPACE);
+    const previous = source[index];
+    if (!previous || (change.expectedVersion !== undefined && previous.version !== change.expectedVersion)) {
+      throw conflict();
+    }
+    const [updated] = await tx.query<DocCommentAnnotationRow & { version: number | string; updated_at: Date | string }>({
+      name: "document_comment_move_v1",
+      text: `UPDATE data.message_annotations
+        SET message_id = $5,
+            payload_json = (payload_json - 'endChunkId' - 'endCharOffset') || $6::jsonb,
+            version = version + 1, updated_at = GREATEST(updated_at, $7::timestamptz)
+        WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND annotation_id = $4
+          AND namespace = $8 AND version = $9
+        RETURNING annotation_id, payload_json, version, updated_at`,
+      values: [input.spaceId, input.channelId, change.previousBlockId, change.id, change.blockId,
+        JSON.stringify(change.anchor), input.now, CHANNEL_DOCUMENT_COMMENT_NAMESPACE, Number(previous.version)],
+      maxRows: 1,
+    });
+    if (!updated) throw conflict();
+    const next = {
+      ...previous, target: { kind: "message", messageId: change.blockId },
+      payload: updated.payload_json, version: Number(updated.version), updatedAt: isoString(updated.updated_at),
+    };
+    if (source === destination) {
+      source[index] = next;
+    } else {
+      source.splice(index, 1);
+      destination.push(next);
+    }
+  }
+  for (const [id, collection] of collections) await writeCommentCollection(tx, input, id, collection);
+  return collections;
 }

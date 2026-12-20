@@ -1,4 +1,5 @@
 import {
+  commentAnchorTransformEdit,
   channelDocClampCharSpan,
   channelDocDirectedRange,
   channelDocLocalOffset,
@@ -1210,6 +1211,7 @@ export interface LocatedDocumentComment {
   readonly chunkId: string;
   readonly chunkStart: number;
   readonly chunkLength: number;
+  readonly version?: number;
   readonly id: string;
   readonly payload: ChannelDocumentCommentPayload;
 }
@@ -1258,6 +1260,75 @@ export function buildDocumentCommentView(
   };
 }
 
+/**
+ * Inverse edit starts already include the length deltas of preceding edits.
+ * Transform in that same coordinate space before resolving storage carriers.
+ * A quote lookup would be ambiguous when adjacent paragraphs repeat.
+ */
+export function planDocumentCommentMoves(
+  before: ChannelDocumentWindow,
+  after: ChannelDocumentWindow,
+  edits: readonly PlannedRangeInverseEdit[],
+  undo = false,
+) {
+  if (!edits.length || !before.chunks.length) return [];
+  const byId = new Map(before.chunks.map(chunk => [chunk.chunkId, chunk]));
+  return iterateDocumentCommentEntries(before).flatMap(({ id, version, chunkId, chunkStart, payload }) => {
+    const tail = payload.endChunkId ? byId.get(payload.endChunkId) : undefined;
+    if (payload.endChunkId && (!tail || payload.endCharOffset === undefined)) return [];
+    let start = chunkStart + payload.charStart;
+    let end = tail ? tail.start + payload.endCharOffset! : chunkStart + payload.charEnd;
+    let length = before.view.totalChars;
+    if (start > end || end > length) return [];
+    // Clear has a single dormant carrier. Its authenticated inverse restores
+    // the entire window into that carrier, with no original storage breaks.
+    if (!after.chunks.length) {
+      return [{
+        id, previousBlockId: chunkId, blockId: before.chunks[0]!.chunkId,
+        anchor: { charStart: start, charEnd: end, quote: payload.quote },
+        ...(version !== undefined ? { expectedVersion: version } : {}),
+      }];
+    }
+    let touched = false;
+    for (const edit of edits) {
+      const delLen = edit.restoreText.length;
+      const insLen = edit.expectedText.length;
+      if (start === end) {
+        // A deleted range is a point. Never expand it onto the next character.
+        if (undo && !delLen && edit.from === start && edit.expectedText === payload.quote) {
+          end += insLen;
+          touched = true;
+        } else if (edit.from < start) {
+          start = end = Math.max(edit.from, start - delLen) + insLen;
+        }
+      } else {
+        const moved = commentAnchorTransformEdit({
+          anchorStart: start, anchorEnd: end, editStart: edit.from, delLen, insLen, oldLen: length,
+        });
+        start = moved.nextStart;
+        end = moved.nextEnd;
+        touched ||= moved.status !== "preserved";
+      }
+      length += insLen - delLen;
+    }
+    const point = buildResolvedAnchorFromDocSpan(after, start, end);
+    const sameBlock = point.singleChunk || start === end;
+    const anchor = {
+      charStart: point.startCharOffset,
+      charEnd: start === end ? point.startCharOffset : point.charEnd,
+      ...(!sameBlock ? { endChunkId: point.endChunkId, endCharOffset: point.endCharOffset } : {}),
+      quote: touched && end > start ? point.text.slice(0, 4_000).replace(/[\uD800-\uDBFF]$/, "") : payload.quote,
+    };
+    if (chunkId === point.startChunkId && anchor.charStart === payload.charStart && anchor.charEnd === payload.charEnd
+        && anchor.endChunkId === payload.endChunkId && anchor.endCharOffset === payload.endCharOffset
+        && anchor.quote === payload.quote) return [];
+    return [{
+      id, previousBlockId: chunkId, blockId: point.startChunkId, anchor,
+      ...(version !== undefined ? { expectedVersion: version } : {}),
+    }];
+  });
+}
+
 function iterateDocumentCommentEntries(window: ChannelDocumentWindow): LocatedDocumentComment[] {
   const entries: LocatedDocumentComment[] = [];
   for (const chunk of window.chunks) {
@@ -1273,6 +1344,7 @@ function iterateDocumentCommentEntries(window: ChannelDocumentWindow): LocatedDo
         chunkId: chunk.chunkId,
         chunkStart: chunk.start,
         chunkLength: chunk.body.length,
+        ...(typeof raw.version === "number" ? { version: raw.version } : {}),
         id,
         payload,
       });

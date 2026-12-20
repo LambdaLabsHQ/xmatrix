@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep comments on selected text across paragraph merges
+
+Replacing a passage that spans paragraphs keeps its comment on the replacement. Comments on the remaining text move with it. Undo and redo update both endpoints in the same transaction as the text.
+
+Ship Hub. Verify the selected quote, replies and surviving suffix after reload, undo and redo in PostgreSQL. No schema change. Recover through a CI-validated Hub revert.
+
 ## Unreleased — Return to the original document range on retry
 
 Web and CLI edits now use the same transaction and undo receipt. CLI numeric offsets require the window token from `channel doc read --json`. A retry with the same operation ID returns the original receipt. A mixed edit that would require creating the first paragraph separately is refused before either document changes.

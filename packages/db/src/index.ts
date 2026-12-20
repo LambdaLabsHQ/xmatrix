@@ -74,6 +74,8 @@ export {
 export type { MessagePreview } from "./message-preview.js";
 export {
   listTargetInlineCommentCandidates,
+  moveDocumentCommentsInTx,
+  type DocumentCommentMove,
   reanchorDocumentCommentAnnotations,
   reanchorDocumentCommentAnnotationsInTx,
   updateInlineCommentAnchorMessage,

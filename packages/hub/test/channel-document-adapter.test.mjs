@@ -9,6 +9,7 @@ import {
   locateDocumentAnchor,
   planChannelDocumentPatch,
   planChannelDocumentRangeEdits,
+  planDocumentCommentMoves,
   projectChannelDocumentComments,
   projectChannelDocumentWindow,
 } from "../src/channel-document-adapter.ts";
@@ -527,4 +528,37 @@ test("lone backtick Page chips and prose use the same source coordinates", () =>
   const refs = extractBlockTransclusions(body);
   assert.deepEqual(refs.map(r => r.tokenStart), [body.indexOf(ref, body.indexOf("Review")), body.lastIndexOf(ref)]);
   assert.ok(refs.every(r => body.slice(r.tokenStart, r.tokenEnd) === ref && r.sectionSlug === "notes"));
+});
+
+test("document comments follow revision-relative edits through repeated quotes and deletion", () => {
+  const annotated = (body, start, end) => projectChannelDocumentWindow("c", [{
+    messageId: "a", sequence: 1, body, annotations: [{
+      id: "thread", version: 7, namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+      payload: {
+        charStart: start, charEnd: end, quote: "cat", body: "Note", status: "open",
+        authorKind: "user", authorLabel: "Writer", createdAt: "2026-12-05T22:10:00.000Z", replies: [],
+      },
+    }],
+  }], false);
+  const before = annotated("cat cat cat", 4, 7);
+  const nextAnchor = (before, next, edits, undo = false) => {
+    const plan = planChannelDocumentRangeEdits(before, edits);
+    assert.equal(plan.ok, true);
+    const [move] = planDocumentCommentMoves(before, next, plan.inverseEdits, undo);
+    assert.equal(move.expectedVersion, 7);
+    return move.anchor;
+  };
+  const after = annotated("🎵cat cAt cat", 6, 9);
+  assert.deepEqual(nextAnchor(before, after, [
+    { from: 0, to: 0, insertText: "🎵" }, { from: 5, to: 6, insertText: "A" },
+  ]), { charStart: 6, charEnd: 9, quote: "cAt" });
+  const deleted = annotated("cat  cat", 4, 4);
+  assert.deepEqual(nextAnchor(before, deleted, [{ from: 4, to: 7, insertText: "" }]),
+    { charStart: 4, charEnd: 4, quote: "cat" });
+  assert.deepEqual(nextAnchor(deleted, before, [{ from: 4, to: 4, insertText: "cat" }], true),
+    { charStart: 4, charEnd: 7, quote: "cat" });
+  const unrelated = annotated("cat dog cat", 4, 4);
+  assert.deepEqual(planDocumentCommentMoves(deleted, unrelated, [
+    { from: 4, to: 7, expectedText: "dog", restoreText: "" },
+  ], true), []);
 });

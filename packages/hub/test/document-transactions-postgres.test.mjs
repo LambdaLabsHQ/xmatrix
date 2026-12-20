@@ -4,7 +4,8 @@ import { PostgresPageRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
 import { readSelectionHistory, projectHistoryPayloadWindow } from "../src/channel-document-window.ts";
-import { projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
+import { channelMessageCommand } from "../src/channel-messages.ts";
+import { projectChannelDocumentComments, projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
 import {
   DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
@@ -487,6 +488,88 @@ integration(
         outline.entries.map((e) => [e.level, e.title]),
         [[2, "Real Heading After Closing Fence"]],
       );
+
+      // Both the crossing thread and a thread on the surviving suffix must
+      // follow the text even when the second carrier is removed altogether.
+      const actor = await messageMutationActor(env, ownerAuth, fenceChannel);
+      const channel = { hostChannelId: fenceChannel, authUser: ownerAuth, actor };
+      const readComments = async () => readProjectedFlow(env, fenceChannel, actor.principal);
+      for (const [messageId, body] of [["f4", "Keep Alpha"], ["f5", "Review suffix"]]) {
+        await postgresMessageAppend(env, fenceChannel, {
+          commandId: randomUUID(), messageId, body, channelId: fenceChannel, principal: actor.principal,
+        }, deps);
+      }
+      const originalQuote = "Alpha\n\nReview";
+      const cross = randomUUID();
+      const suffix = randomUUID();
+      for (const [messageId, annotationId, range] of [
+        ["f4", cross, { charStart: 5, charEnd: 10, endChunkId: "f5", endCharOffset: 6, quote: originalQuote }],
+        ["f5", suffix, { charStart: 7, charEnd: 13, quote: "suffix" }],
+      ]) {
+        await channelMessageCommand(env, fenceChannel, "document-comment-annotation", {
+          commandId: randomUUID(), channelId: fenceChannel, messageId, annotationId,
+          principal: actor.principal, authorLabel: "Owner",
+          payload: { ...range, authorLabel: "Owner", authorKind: "user", createdAt: new Date().toISOString(),
+            body: "Thread", replies: [], status: "open" },
+        });
+      }
+      const before = await readComments();
+      const offset = before.view.text.lastIndexOf(originalQuote);
+      assert.ok(offset > 0);
+      const checkThreads = (window, quote) => {
+        const threads = projectChannelDocumentComments(window);
+        assert.equal(threads.length, 2);
+        for (const [id, expected] of [[cross, quote], [suffix, "suffix"]]) {
+          const thread = threads.find(c => c.id === id);
+          assert.equal(thread.quote, expected);
+          assert.equal(thread.body, "Thread");
+          assert.equal(window.view.text.slice(thread.docStart, thread.docEnd), expected);
+        }
+      };
+      checkThreads(before, originalQuote);
+      const mergeRange = () => executeUnifiedDocumentTransaction(env, { ...channel, request: {
+        opId: randomUUID(), insertText: "new words", spans: [{
+          source: { kind: "flow", channelId: fenceChannel }, from: offset, to: offset + originalQuote.length,
+          expectedText: originalQuote, expectedRevision: before.view.contentRevision, windowToken: before.view.windowToken,
+        }],
+      } });
+      // Simulate a concurrent annotation write after the snapshot. The
+      // failed move must roll back the text and the preceding thread move.
+      const bumpSuffix = delta => f.run(`UPDATE data.message_annotations SET version = version + $3
+        WHERE space_id = $1 AND annotation_id = $2`, [spaceId, suffix, delta]);
+      await bumpSuffix(1);
+      await assert.rejects(mergeRange(), err => err.code === "revision_conflict");
+      const refused = await readComments();
+      assert.equal(refused.view.contentRevision, before.view.contentRevision);
+      assert.equal(refused.view.text, before.view.text);
+      checkThreads(refused, originalQuote);
+      await bumpSuffix(-1);
+      const merge = await mergeRange();
+      const committedBlock = merge.results[0].updatedBlocks.find(b => b.blockId === "f4");
+      assert.equal(committedBlock.message.annotations.find(a => a.id === suffix).target.messageId, "f4");
+      assert.equal(committedBlock.message.annotations.find(a => a.id === cross).payload.endChunkId, undefined);
+      checkThreads(await readComments(), "new words");
+      const rows = await f.run(`SELECT annotation_id, message_id, payload_json FROM data.message_annotations
+        WHERE space_id = $1 AND channel_id = $2 AND annotation_id IN ($3, $4)`, [spaceId, fenceChannel, cross, suffix]);
+      assert.deepEqual(rows.map(row => row.message_id), ["f4", "f4"]);
+      assert.equal(rows.find(row => row.annotation_id === cross).payload_json.quote, "new words");
+      const undo = await undoUnifiedDocumentTransaction(env, {
+        ...channel, request: { opId: randomUUID(), undo: merge.undo },
+      });
+      checkThreads(await readComments(), originalQuote);
+      await undoUnifiedDocumentTransaction(env, { ...channel, request: { opId: randomUUID(), undo: undo.undo } });
+      const afterRedo = await readComments();
+      checkThreads(afterRedo, "new words");
+      const cleared = await executeUnifiedDocumentTransaction(env, { ...channel, request: {
+        opId: randomUUID(), insertText: "", spans: [{
+          source: { kind: "flow", channelId: fenceChannel }, from: 0, to: afterRedo.view.totalChars,
+          expectedText: afterRedo.view.text, expectedRevision: afterRedo.view.contentRevision,
+          windowToken: afterRedo.view.windowToken,
+        }],
+      } });
+      assert.equal(projectChannelDocumentComments(await readComments()).length, 0);
+      await undoUnifiedDocumentTransaction(env, { ...channel, request: { opId: randomUUID(), undo: cleared.undo } });
+      checkThreads(await readComments(), "new words");
     } finally {
       await f.close();
     }
