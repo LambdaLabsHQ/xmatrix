@@ -214,3 +214,63 @@ test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuse
   assert.equal(closed.length, 1);
   assert.equal(closed[0].code, 4009);
 });
+
+test("two editors saving one shared draft get confirmations without committing a stale change", async (t) => {
+  const blocks = ["a", "b"].map((blockId, index) => ({
+    blockId, start: index * 3, end: index * 3 + 1, entityVersion: 1, editable: true, hasAttachments: false,
+  }));
+  const head = {
+    contentRevision: 4, hasOlder: false, blocks,
+    windowToken: { contentRevision: 4, firstBlockId: "a", lastBlockId: "b", totalChars: 4 },
+    sections: blocks.map(({ blockId }) => ({ blockId, body: blockId, editable: true, entityVersion: 1 })),
+  };
+  const replies = [];
+  const writes = [];
+  const session = new ChannelDocumentSession({
+    channelId: "shared", windowScopeHash: await computeChannelDocumentWindowScopeHash(["a", "b"]),
+    loadHead: async () => head,
+    commitChanges: async input => {
+      writes.push(input);
+      return {
+        ...head, contentRevision: 5, windowToken: { ...head.windowToken, contentRevision: 5 },
+        sections: input.edits.map(edit => ({ blockId: edit.blockId, body: edit.nextBody, editable: true, entityVersion: 2 })),
+        updatedBlocks: [], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString(),
+      };
+    },
+    send: (id, data) => { const notice = decodeNotice(data); if (notice) replies.push({ id, ...notice }); },
+    broadcast() {}, close() {},
+  });
+  t.after(() => session.destroy());
+  const update = async (id, text) => {
+    const replica = syncClientDocFromServer(session);
+    const before = Y.encodeStateVector(replica);
+    writeShardFragment(findClientSectionDoc(replica, id), text, "local");
+    await session.receive(id, encodeYjsUpdate(Y.encodeStateAsUpdate(replica, before)));
+    replica.destroy();
+  };
+  for (const id of ["a", "b", "observer"]) {
+    await session.connect({ id, principal: { kind: "user", id, label: id }, canEdit: true, canAppend: true });
+  }
+  await update("a", "A");
+  await update("b", "B");
+  const save = (id, opId, options = {}) => session.receive(id, encodeFlush({
+    mode: "edit", reason: "pause", opId, expectedContentRevision: 4, ...options,
+  }));
+  await Promise.all([save("a", "first"), save("b", "second")]);
+  assert.deepEqual(writes[0].edits.map(edit => edit.nextBody), ["A", "B"]);
+  const confirmation = replies.at(-1);
+  assert.equal(confirmation.type, "committed");
+  assert.equal(confirmation.id, "b");
+  assert.equal(confirmation.opId, "second");
+  assert.equal(confirmation.contentRevision, 5);
+  assert.deepEqual(confirmation.updatedBlocks, []);
+  await save("observer", "unrelated");
+  assert.equal(replies.at(-1).code, "revision_conflict");
+  await save("a", "append", { mode: "append", launch: true });
+  assert.equal(replies.at(-1).code, "revision_conflict");
+  await update("a", "C");
+  await save("b", "stale");
+  assert.equal(replies.at(-1).code, "revision_conflict");
+  assert.equal(writes.length, 1);
+  assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "a")).trim(), "C");
+});

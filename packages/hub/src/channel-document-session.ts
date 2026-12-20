@@ -156,6 +156,9 @@ export class ChannelDocumentSession {
   private crdtEpoch = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
   private preview: Y.Doc | null = null;
+  // Only a connection that contributed a real Yjs change to the shared
+  // draft may acknowledge its save after another editor flushed it.
+  private readonly editBases = new Map<string, number>();
 
   constructor(ports: ChannelDocumentSessionPorts) {
     this.ports = ports;
@@ -187,6 +190,7 @@ export class ChannelDocumentSession {
       if (this.preview && !this.clients.has(String(origin))) Y.applyUpdate(this.preview, update);
       if (origin === ORIGIN_HYDRATE) return;
       const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
+      if (except && this.head) this.editBases.set(except, this.head.contentRevision);
       this.ports.broadcast(
         encodeSyncFrame((enc) => syncProtocol.writeUpdate(enc, update)),
         except,
@@ -349,6 +353,7 @@ export class ChannelDocumentSession {
     this.clients.delete(connectionId);
     const ownedIds = this.clientAwarenessIds.get(connectionId);
     this.clientAwarenessIds.delete(connectionId);
+    this.editBases.delete(connectionId);
     if (ownedIds && ownedIds.size > 0 && this.awareness) {
       awarenessProtocol.removeAwarenessStates(this.awareness, [...ownedIds], connectionId);
     }
@@ -494,10 +499,18 @@ export class ChannelDocumentSession {
     options: ChannelDocumentYjsFlushPayload,
   ): Promise<void> {
     if (!this.head || !this.doc) return;
-    if (
-      options.expectedContentRevision !== undefined
-      && options.expectedContentRevision !== this.head.contentRevision
-    ) {
+    const { sections, tailBody } = this.readAllSections();
+    const expected = options.expectedContentRevision;
+    const stale = expected !== undefined && expected !== this.head.contentRevision;
+    // A second pause can reach us after the first commit captured both
+    // editors. Only reuse the no-op acknowledgement below if the entire
+    // draft still matches that commit. Never rebase a stale mutation.
+    const covered = stale && this.editBases.get(client.id) === expected
+      && options.mode === "edit" && !options.launch && !options.wait
+      && !Object.keys(options.invocationSelections ?? {}).length
+      && !tailBody.trim() && sections.length === this.committedBodies.size
+      && sections.every(section => section.body === this.committedBodies.get(section.blockId));
+    if (stale && !covered) {
       this.ports.send(
         client.id,
         encodeNoticeFrame({
@@ -511,7 +524,6 @@ export class ChannelDocumentSession {
       return;
     }
 
-    const { sections, tailBody } = this.readAllSections();
     const edits: ChannelDocumentSectionChange[] = [];
     for (const sec of sections) {
       const prev = this.committedBodies.get(sec.blockId);
@@ -576,6 +588,9 @@ export class ChannelDocumentSession {
           : {}),
       });
 
+      for (const [id, base] of this.editBases) {
+        if (base !== this.head.contentRevision) this.editBases.delete(id);
+      }
       this.head = {
         contentRevision: committed.contentRevision,
         hasOlder: this.head.hasOlder,
@@ -679,6 +694,7 @@ export class ChannelDocumentSession {
       writeShardFragment(docEl, merged.text, ORIGIN_EXTERNAL);
     }
 
+    this.editBases.clear();
     this.head = input.head;
     this.committedBodies = new Map(input.head.sections.map((s) => [s.blockId, normalizeBlockBody(s.body)]));
     this.editableByBlockId = new Map(input.head.sections.map((s) => [s.blockId, s.editable]));
@@ -707,6 +723,7 @@ export class ChannelDocumentSession {
     this.head = null;
     this.clients.clear();
     this.clientAwarenessIds.clear();
+    this.editBases.clear();
     this.committedBodies.clear();
     this.editableByBlockId.clear();
   }
