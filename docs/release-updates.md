@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover quota after a plan change
+
+Check quota & retry now can resume work after an upgrade even when the provider keeps the same reset date. Account and model windows use the same recovery rules across harnesses. A reset credit triggers a fresh check without clearing payment holds.
+
+Ship Hub and CLI daemon. Verify same-cycle recovery, older readings, billing holds and waiters with the routing and PostgreSQL quota suites. No migration. Recover by reverting in a CI-validated beta.
+
 ## Unreleased — Cut and copy selected text
 
 Use ⌘C or ⌘X in Flow and Memory, or Ctrl+C and Ctrl+X on Windows and Linux. A brief confirmation appears beside the selection. A failed clipboard write leaves the text intact. Cross-block highlights in Flow follow the selected words at both ends, even when you drag as the Flow opens.

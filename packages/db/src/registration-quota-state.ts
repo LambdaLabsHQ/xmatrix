@@ -1,4 +1,4 @@
-import { currentRoutingQuotaWindows, fromPreScopeCursorWire, routingQuotaRecord, routingQuotaUsageWindows,
+import { currentRoutingQuotaWindows, routingQuotaRecord, routingQuotaUsageWindows,
   type LlmUsage } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
@@ -15,7 +15,7 @@ export const registrationQuotaKey = (key: RegistrationQuotaKey): string =>
  * True when the reading left one of the owner's refused summons ready to wake. */
 export async function observeRegistrationQuota(database: AuthorityDatabase, key: RegistrationQuotaKey,
   usage: unknown, requestId: string): Promise<boolean> {
-  const record = routingQuotaRecord(fromPreScopeCursorWire(usage, key.harness), Date.now(), key.harness);
+  const record = routingQuotaRecord(usage, Date.now(), key.harness);
   if (!record) return false;
   // HUB-FK / HUB-FN: database-only upsert. A lost connection or a 55P03 lock
   // deadline aborts before COMMIT and writes nothing, so one fresh session may

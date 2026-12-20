@@ -1,4 +1,4 @@
-// Formal Routing Quota Probe refusal attribution, monotonic window merge,
+// Formal Routing Quota Probe refusal attribution, refusal-aware window merge,
 // and clock-skew diagnostic bounding. Proved by Z3 via `moon prove`.
 //
 // Attribution mode codes:
@@ -25,23 +25,19 @@ pub fn quota_reset_matches(
 }
 
 ///|
-#export_name("quota_merge_used_percent")
-pub fn quota_merge_used_percent(
-  incoming_used : Int,
-  stored_used : Int,
+#export_name("quota_preserve_window")
+pub fn quota_preserve_window(
   same_window : Bool,
-) -> Int where {
-    proof_require: incoming_used >= 0 && incoming_used <= 100,
-    proof_require: stored_used >= 0 && stored_used <= 100,
-    proof_ensure: result => result >= incoming_used && result <= 100,
-    proof_ensure: result => !same_window || result >= stored_used,
-    proof_ensure: result => same_window || result == incoming_used,
+  same_time : Bool,
+  refused : Bool,
+  fresh_probe : Bool,
+) -> Bool where {
+    proof_ensure: result => !result || same_window,
+    proof_ensure: result => !(same_window && same_time) || result,
+    proof_ensure: result => !(same_window && refused && !fresh_probe) || result,
+    proof_ensure: result => same_time || (!fresh_probe && refused) || !result,
 } {
-  if same_window && stored_used > incoming_used {
-    stored_used
-  } else {
-    incoming_used
-  }
+  same_window && (same_time || (refused && !fresh_probe))
 }
 
 ///|
