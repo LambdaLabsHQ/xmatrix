@@ -393,50 +393,46 @@ test("stalled read hops (both pre-header and post-header body stalls) fail over 
   const nowSec = Math.floor(Date.now() / 1000);
   const token = makeJwt("u1", nowSec + 3600);
 
+  async function runReadFailover(handler, { signal, readHopTimeoutMs = 25 } = {}) {
+    await admitWindow(t);
+    const targets = [];
+    const response = await fetchWithHubTransport(
+      (target, init) => {
+        const kind = classifyTarget(String(target));
+        targets.push(kind);
+        return handler(kind, init);
+      },
+      ROUTES.read.url,
+      { method: "GET", headers: { Authorization: `Bearer ${token}` }, ...(signal ? { signal } : {}) },
+      undefined,
+      { readHopTimeoutMs },
+    );
+    return { targets, response };
+  }
+
   // 1. Pre-header stall on edge -> fails over to direct within readHopTimeoutMs.
-  await admitWindow(t);
-  const preHeaderTargets = [];
-  const preHeaderRes = await fetchWithHubTransport(
-    (target, init) => {
-      const kind = classifyTarget(String(target));
-      preHeaderTargets.push(kind);
-      if (kind === "edge") return hangingFetchUntilAborted(init.signal);
-      return Promise.resolve(Response.json({ recovered: kind }));
-    },
-    ROUTES.read.url,
-    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
-    undefined,
-    { readHopTimeoutMs: 25 },
+  const preHeader = await runReadFailover((kind, init) =>
+    kind === "edge" ? hangingFetchUntilAborted(init.signal) : Promise.resolve(Response.json({ recovered: kind })),
   );
-  assert.deepEqual(preHeaderTargets, ["edge", "direct"]);
-  assert.deepEqual(await preHeaderRes.json(), { recovered: "direct" });
+  assert.deepEqual(preHeader.targets, ["edge", "direct"]);
+  assert.deepEqual(await preHeader.response.json(), { recovered: "direct" });
 
   // 2. Post-header body stall on edge + pre-header stall on direct -> cancels stalled body and recovers via web fallback.
-  await admitWindow(t);
   const stalledBody = hangingBodyResponse();
-  const bothTargets = [];
-  const bothRes = await fetchWithHubTransport(
-    (target, init) => {
-      const kind = classifyTarget(String(target));
-      bothTargets.push(kind);
-      if (kind === "edge") return Promise.resolve(stalledBody.response);
-      if (kind === "direct") return hangingFetchUntilAborted(init.signal);
-      return Promise.resolve(Response.json({ recovered: kind }));
-    },
-    ROUTES.read.url,
-    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
-    undefined,
-    { readHopTimeoutMs: 25 },
-  );
-  assert.deepEqual(bothTargets, ["edge", "direct", "web"]);
+  const both = await runReadFailover((kind, init) => {
+    if (kind === "edge") return Promise.resolve(stalledBody.response);
+    if (kind === "direct") return hangingFetchUntilAborted(init.signal);
+    return Promise.resolve(Response.json({ recovered: kind }));
+  });
+  assert.deepEqual(both.targets, ["edge", "direct", "web"]);
   assert.equal(stalledBody.wasCancelled(), true, "stalled post-header body stream must be cancelled on hop timeout");
-  assert.deepEqual(await bothRes.json(), { recovered: "web" });
+  assert.deepEqual(await both.response.json(), { recovered: "web" });
 
   // 3. Caller abort before hop timeout stops immediately with zero failover hops.
-  await admitWindow(t);
   const caller = new AbortController();
   const abortTargets = [];
   setTimeout(() => caller.abort(), 10);
+  await admitWindow(t);
   await assert.rejects(
     fetchWithHubTransport(
       (target, init) => {
