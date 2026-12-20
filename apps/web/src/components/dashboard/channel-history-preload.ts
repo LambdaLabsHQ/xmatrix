@@ -1,3 +1,4 @@
+import { CHANNEL_LOAD_PLAN_SPEC } from "@xmatrix/protocol";
 import { isCachedHistoryStaleForChannel, type ChannelCatalogVersion } from "./channel-history-warmup";
 
 type Preload<T> = {
@@ -79,6 +80,25 @@ export class ChannelHistoryPreload<T extends {
       (this.pending?.key === key && this.pending.expiresAt > now)
       || (this.opening?.key === key && this.opening.expiresAt > now)
     );
+  }
+
+  /** Observe only the request present at entry. A later hover cannot hold
+   * a painted visit. Never expose its contents or consume the history claim.
+   * A stalled bundle gets a bounded head start before independent reads race it. */
+  openingBundle(key: string) {
+    const entry = this.opening?.key === key ? this.opening : this.pending;
+    if (entry?.key !== key || entry.settled || entry.controller.signal.aborted) return;
+    const graceMs = CHANNEL_LOAD_PLAN_SPEC.stages.client_bundle_grace.baseUpperUs / 1000;
+    const settled = new AbortController();
+    void entry.promise.then(() => settled.abort());
+    const signal = AbortSignal.any([entry.controller.signal, settled.signal, AbortSignal.timeout(graceMs)]);
+    return {
+      pending: () => !signal.aborted,
+      subscribe(notify: () => void) {
+        signal.addEventListener("abort", notify, { once: true });
+        return () => signal.removeEventListener("abort", notify);
+      },
+    };
   }
 
   /** Frame-zero preview. Leave the authoritative claim to the entry read,

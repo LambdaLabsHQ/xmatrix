@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Reuse in-flight Memory when switching Flows
+
+Opening a Flow while its Memory is loading lets the pending response fill in page links and edit cards before starting separate reads. A stalled response still allows independent reads. Switch timing also records when a batch supplies the first messages.
+
+Ship Hub and Web. Verify prompt and stalled Memory responses, batch arrival after selection, and the warm startup model with and without a complete local snapshot. The existing daily check reports individual second-long switches separately from percentile violations. No migration or new schedule. Recover with a CI-validated beta revert.
+
 ## Unreleased — Pipe CLI list commands cleanly and keep isolated updates off host daemons
 
 List commands (`connector list`, `agent list`, `channels`, `list`, `spaces`, `secret list`, `workspace list`) now exit cleanly when piped into a short reader such as `head`, while still failing on other write errors. On Linux and macOS, `xmatrix update` also verifies that the loaded user daemon service (`systemd` `ExecStart` or `launchd` `program`) points at the binary being updated before stopping or restarting it, so updating an isolated CLI copy never stops an unrelated host daemon.

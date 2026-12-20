@@ -799,7 +799,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const { ready: linkedConversationPages, pending: pendingConversationPages } = useConversationPages({
     spaceId: selectedChannel?.spaceId ?? "",
     conversationId: selectedChannel?.id ?? "",
-    token: canUseSelectedChannel && selectedChannel && !composingConversation
+    token: !model.awaitingOpeningMemory && canUseSelectedChannel && selectedChannel && !composingConversation
       ? (token ?? null)
       : null,
   });
@@ -2236,6 +2236,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     composerDraftAtom.flush();
   }, [selectedChannelId, composerDraftAtom]);
   const timelineLoading =
+    model.awaitingOpeningMemory ||
     resolvingConversation ||
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
     (!selectedChannel && channels.length === 0 && catalogPending) ||
@@ -4153,7 +4154,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onHandoffCursorInstance: !isDraftSurface && canUseSelectedChannel ? handoffCursorInstance : undefined,
           onComposeMention: !isDraftSurface && canUseSelectedChannel ? handleDocumentComposeMention : undefined,
           space: currentSpace,
-          token: canUseSelectedChannel ? (token ?? null) : null,
+          token: canUseSelectedChannel && !model.awaitingOpeningMemory ? (token ?? null) : null,
           localContext: localMentionContext,
           isJoined: isDraftSurface ? Boolean(currentSpace) : canUseSelectedChannel,
           provisional: !isDraftSurface && selectedChannelProvisional,
@@ -4164,7 +4165,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           openingFrameVersion: isDraftSurface ? undefined : openingFrameVersion,
           openingJumpTarget: isDraftSurface ? undefined : (openingJumpTarget ?? undefined),
           highlightMessageId: isDraftSurface ? undefined : (highlightedMessageId ?? undefined),
-          timeline: isDraftSurface ? EMPTY_TIMELINE : timeline,
+          timeline: isDraftSurface || model.awaitingOpeningMemory ? EMPTY_TIMELINE : timeline,
           hasWorkDock: hasBottomDock,
           hasChannels: channels.length > 0 || cachedCatalogChannels.length > 0 || !channelsLoaded,
           hasOlderMessages: !isDraftSurface && canUseSelectedChannel && historyRenderAuthorized && hasOlderMessages,

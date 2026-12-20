@@ -16,7 +16,6 @@ import {
 } from "./channel-history-warmup";
 import {
   applyChannelOpenBundleToCaches,
-  hasVerifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
   needsMoreOpeningRows,
   seedEmptyConversationMemory,
@@ -28,8 +27,7 @@ import {
   canPrefetchInBackground,
   resolveChannelWarmupBudget,
 } from "./mobile-dock-policy";
-import { expandPageEditsScope } from "./timeline-view-model";
-import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { hasOpeningContext } from "./channel-opening-context";
 import {
   fetchChannelHistory,
   fetchChannelHistoryTailsBatch,
@@ -249,20 +247,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
       if (!held?.messages.length) return false;
       if (held.hasOlderMessages && needsMoreOpeningRows(held.messages)) return true;
       if (contextSupplied) return false;
-      const identity = { userId };
-      const hasLinks = queryClient.getQueryData(
-        xmatrixQueryKeys.domain(identity, "conversation-page-links", [targetSpaceId, channelId]),
-      ) !== undefined;
-      const hasTrail = queryClient.getQueryData(
-        xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]),
-      ) !== undefined;
-      if (!hasLinks || !hasTrail) return true;
-      const agentIds = expandPageEditsScope(
-        held.messages.map(({ messageId, from }) => ({ messageId, senderKind: from.kind })),
-        undefined,
-        undefined,
-      );
-      return !hasVerifiedOpeningPageEdits(queryClient, userId, channelId, held.contentRevision, agentIds);
+      return !hasOpeningContext(queryClient, userId, targetSpaceId, channelId, held);
     };
     const runBundleLane = async (): Promise<void> => {
       queue.bundleLanes += 1;

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory } from "./memory-switch-fixtures";
+import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming } from "./memory-switch-fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
@@ -20,7 +20,7 @@ function tail({ id }: { id: string }) {
   };
 }
 
-async function switchTime(page: Page, id: string) {
+async function switchTime(page: Page, id: string, messageId = id, text = `Reading ${id}`) {
   const row = `[data-channel-row-id="${id}"]`;
   const box = await page.locator(row).boundingBox();
   if (!box) throw new Error(`Missing sidebar row ${id}`);
@@ -29,9 +29,9 @@ async function switchTime(page: Page, id: string) {
     window.addEventListener("pointerdown", () => performance.mark("switch-start"), { once: true, capture: true });
   });
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await expect(page.locator(".app-message-timeline").getByText(`Reading ${id}`, { exact: true }).first()).toBeInViewport();
+  await expect(page.locator(".app-message-timeline").getByText(text, { exact: true }).first()).toBeInViewport();
   const start = await page.evaluate(() => performance.getEntriesByName("switch-start").at(-1)!.startTime);
-  const first = (await paintedTimelineFrames(page)).find(frame => frame.open && frame.tops[`message:${id}`] !== undefined);
+  const first = (await paintedTimelineFrames(page)).find(frame => frame.at >= start && frame.open && frame.tops[`message:${messageId}`] !== undefined);
   if (!first) throw new Error(`No painted message for ${id}`);
   return first.at - start;
 }
@@ -94,6 +94,7 @@ test("a current batch arriving after selection fills an unopened Flow while its 
     historyHeadSequence: 1, lastMessageSequence: 1, contentAuthority: tail({ id: "channel-racing" }).contentAuthority };
   await routeHumanSocket(page);
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, target] });
+  await recordSwitchTiming(page);
   await fixtureRule(page, {
     id: "racing-batch", pattern: "**/api/xmatrix/channels/tails",
     responder: { kind: "deferred", json: { tails: [tail(target)] } },
@@ -110,6 +111,10 @@ test("a current batch arriving after selection fills an unopened Flow while its 
   const message = page.locator(`[id="message:${target.id}"]`);
   await expect(message).toBeVisible({ timeout: 3000 });
   await expect(message).toBeInViewport();
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
+  const [timing] = await fixtureRequestBodies(page, "sample-timing");
+  expect(timing!.messagesMs).toBeGreaterThan(0);
+  expect(timing!.messagesMs).toBeLessThanOrEqual(timing!.visibleMs as number);
   await releaseFixture(page, "held-open");
 });
 
@@ -154,6 +159,12 @@ test("a catalog refresh does not repeat a cached row lookup that returned no mat
   expect(await fixtureRequests(page, "check-row")).toHaveLength(1);
 });
 
+async function assertNoReplacementOpen(page: Page, id: string) {
+  // Confirming a sequence watermark does not replace the initial window.
+  const reads = await fixtureRequestBodies(page, "held-open");
+  expect(reads.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(0);
+}
+
 test("a click during Memory warmup paints the original bundle without a replacement read", async ({ page }) => {
   const { id, text } = await openWithPendingMemory(page);
   // Only the request already in flight at pointer-down may finish. A replacement
@@ -161,10 +172,24 @@ test("a click during Memory warmup paints the original bundle without a replacem
   await deferAllChannelReads(page, id);
   const row = page.locator(`[data-channel-row-id="${id}"]`);
   await row.hover();
-  await row.click();
+  await releaseFixture(page, "open-bundle-b", "pointerup");
+  const elapsed = await switchTime(page, id, `${id}-m2`, text);
   await expect(row).toHaveClass(/app-channel-row-active/);
+  await assertSwitchVisible(page, id, text);
+  await assertNoReplacementOpen(page, id);
+  const reads = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(reads.flat()).toEqual([]);
+  console.log("[channel-visible-ms]", JSON.stringify({ kind: "pending-memory", elapsed }));
+  expect(elapsed).toBeLessThan(250);
+});
+
+test("a stalled Memory bundle does not hold back independent reads or lose its claim", async ({ page }) => {
+  const { id, text } = await openWithPendingMemory(page);
+  await deferAllChannelReads(page, id);
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await expect.poll(() => fixtureRequests(page, "held-trail"), { timeout: 2000 }).not.toHaveLength(0);
+  await expect(page.locator(`[id="message:${id}-m2"]`)).not.toBeVisible();
   await releaseFixture(page, "open-bundle-b");
   await assertSwitchVisible(page, id, text);
-  const replacementReads = (await fixtureRequestBodies(page, "held-open")).filter(body => body.channelId === id);
-  expect(replacementReads).toHaveLength(0);
+  await assertNoReplacementOpen(page, id);
 });

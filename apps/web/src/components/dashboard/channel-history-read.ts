@@ -6,7 +6,6 @@ import {
   prefetchChannelPrivateConnectorResults,
 } from "@/lib/private-connector-result";
 import type { ChannelMessage } from "@xmatrix/protocol";
-import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import {
   earliestPositionCursor, resolveIncrementalCatchUpWatermark,
@@ -15,6 +14,7 @@ import { isMessageBeforePositionCursor } from "./older-history-prefetch";
 import { requireSnapshot, snapshotFields, type HistorySnapshot } from "./channel-history-input";
 import { historyRevisionFloor, type HistoryBook, type HistoryWindow } from "./channel-history-book";
 import { type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
+import { hasOpeningContext } from "./channel-opening-context";
 import { needsMoreOpeningRows, purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
@@ -72,6 +72,7 @@ export interface ChannelHistoryReadContext {
   selectedChannelCreating: boolean;
   selectedChannelId: string | null;
   selectedChannelIdRef: React.RefObject<string | null>;
+  selectedSpaceId: string | undefined;
   selectedChannelKnown: boolean;
   setHistoryError: React.Dispatch<React.SetStateAction<string | null>>;
   setLoadingHistory: React.Dispatch<React.SetStateAction<boolean>>;
@@ -232,9 +233,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         hasPreload
         && canAdoptIncompletePreload
         && userId
-        && queryClient.getQueryData(
-          xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [channelId]),
-        ) === undefined,
+        && !hasOpeningContext(queryClient, userId, ctx.selectedSpaceId ?? "", channelId, historyBook.get(channelId)),
       );
       const readPlan = decideChannelSwitchRead({
         forceRefresh,

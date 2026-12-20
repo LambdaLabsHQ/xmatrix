@@ -124,6 +124,21 @@ still apply. This is the browser-side obligation behind the cost model's
 `preservesCompleteBranch` assumption. The local cache race only applies when
 the cache can supply the whole frame, including its Memory dependencies.
 
+For `startup_warm_visible`, only set `workload.startupSnapshot` to `complete`
+when this user can display the matching tail with its layout dependencies.
+The telemetry label `warm` describes the catalog. A missing, stale or unproven
+snapshot leaves the model with the network path for the body.
+
+For a half-warmed selection, check both Memory indexes in the selected Space
+and the Agent edits for the displayed revision. A cursor trail can survive
+eviction of the links or edits. In that case adopt the outstanding full
+window even if the cached rows have a sequence watermark. Skip the isolated
+preview and give the original bundle up to 50 ms from entering the shell
+before mounting independent layout readers. Settlement or cancellation ends
+the wait immediately. After the grace interval the fallback can race the
+original bundle. The load plan charges this grace to the fallback branch.
+Neither a complete frame nor a cold read with no rows waits on this timer.
+
 Use `switch_join_preload` when selection adopts a single background read.
 Use `switch_preload_or_network_race` only if a second, independent network
 request can actually complete the frame. Set `workload.preload` from the
@@ -198,12 +213,15 @@ summary as `[channel-visible-ms]`. The separate socket test counts actual
 open and legacy history requests while only socket focus supplies the text.
 These measurements cover switching within an authenticated workspace.
 The same spec holds the foreground read while releasing a current batch
-after selection. A separate race in the same release gate selects a Channel
-with 18 messages and an Agent edit after the batch delivered the prose,
-while its background Memory bundle is still pending. Only the original
-bundle may finish. The message, linked section and edit card must appear
-without a replacement open. This tests the ordering of the reads. It does
-not establish a 50 ms bound on the remaining network wait.
+after selection. The winning batch must supply a positive message arrival
+time no later than the visible frame. A separate race selects a Channel
+with 18 messages and an Agent edit after the batch delivered the prose.
+Release the pending Memory bundle on pointer up. The first visible message
+must paint within 250 ms, with the linked section and edit card present
+and no replacement open or standalone layout reads. A sequence check
+can still run. Hold the bundle in a second case until independent readers
+start, then verify the original can still finish the frame. The synthetic
+limit does not bound the remaining network wait in production.
 
 The spec also holds the entire first catalog page across a reload
 and checks that a cached row opens only once the Hub resolves the Channel.
@@ -244,10 +262,13 @@ the time outside history and bundle. A positive residual leaves a gap in
 the model. It does not identify the cause of a wait. `--app-version` scopes
 client reports only. Server samples have no per-click join key.
 
-Each measured stage or bucket needs at least five actual observations for the
-daily alert. Missing data gives an inconclusive report and a workflow warning.
-A measured violation still fails the check even if another bucket is missing.
-The minimum for an alert is separate from the 30-run comparison above.
+Each percentile or rate needs at least five actual observations. The daily
+check independently flags any completed switch of at least one second, even
+when P95 passes. It reports the unweighted count and maximum per cache path.
+A stall can trigger review while the same group still lacks enough samples
+to assess recovery. Neither a single stall nor a mixed-version window
+establishes a regression. Missing data gives an inconclusive report and a
+workflow warning. A measured violation still fails the check.
 
 SQL result sizes include only history and message SQL stages. Connection
 checkout and other phases carry no result payload and would dilute the mean.

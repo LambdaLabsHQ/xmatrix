@@ -17,7 +17,7 @@ export function releaseSwitchQuery(component, versions) {
     quantileExactWeighted(0.95)(double3, _sample_interval) AS p95,
     max(double3) AS worst,
     sum(if(double3 > ${budget.switchVisibleP95Ms}, _sample_interval, 0)) AS slow,
-    sum(if(double3 >= 1000, 1, 0)) AS stalls
+    sum(if(double3 >= ${budget.switchStallMs}, 1, 0)) AS stalls
     FROM ${STARTUP_DATASET}
     WHERE blob1 = 'channel' AND blob3 = 'channel_switch_timing'
       AND timestamp > NOW() - INTERVAL '24' HOUR AND double3 >= 0
