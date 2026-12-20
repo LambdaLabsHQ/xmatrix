@@ -11,6 +11,7 @@ import {
 import { handleBrowserAuthRoute } from "./api/browser-auth.mjs";
 import { handleNativeAuthRoute } from "./api/native-auth.mjs";
 import { handleNativeSessionRoute } from "./api/native-session.mjs";
+import { handlePublicEngagementRoute } from "./api/public-engagement.mjs";
 import { tryHandleReleaseApiRoute } from "./api/releases.mjs";
 import { tryHandlePrivateR2UploadRoute } from "./api/uploads.mjs";
 import { dispatchXMatrixProxyRoute } from "./api/xmatrix-routes.mjs";
@@ -28,6 +29,11 @@ const fixedRoutes = new Map([
   ["/api/xmatrix/native-session", (request, url, env, _ctx, options) => handleNativeSessionRoute(request, url, env, options)],
   ["/api/xmatrix/avatar", (request, url, _env, _ctx, options) => handleAvatarProxyRoute(request, url, options)],
   ["/api/xmatrix/me/avatar", (request, _url, env, _ctx, options) => handleMeAvatarRoute(request, { ...options, env })],
+  ["/api/public/engagement", (request, url, env, _ctx, options) => handlePublicEngagementRoute(request, url, null, env, options)],
+  ...["react", "vote", "comments"].map(action => [
+    "/api/public/engagement/" + action,
+    (request, url, env, _ctx, options) => handlePublicEngagementRoute(request, url, action, env, options),
+  ]),
   ...["fulfill", "status"].map(action => [
     "/api/secret-requests/" + action,
     (request, _url, env, _ctx, options) => handleSecretRequestRoute(request, action, { ...options, env }),

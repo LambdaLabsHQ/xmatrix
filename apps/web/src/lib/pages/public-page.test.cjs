@@ -122,6 +122,15 @@ test("buildPublicPageMetadata and JSON-LD emit canonical short URLs, OG cards, a
   assert.match(legacyFallbackImg.url, /\/brand\/xmatrix-share-card\.jpg$/u);
   assert.equal(legacyFallbackImg.width, 1200);
   assert.equal(legacyFallbackImg.height, 630);
+
+  const faqJsonLd = JSON.parse(buildPublicPageJsonLd({
+    ...zhPage,
+    body: "# FAQ Guide\n\nIntro.\n\n```xmatrix-faq\nQ: What is xMatrix?\nA: A shared live workspace for people and coding agents.\n```\n",
+  }, "page"));
+  assert.equal(Array.isArray(faqJsonLd["@graph"]), true);
+  assert.equal(faqJsonLd["@graph"][0]["@type"], "Article");
+  assert.equal(faqJsonLd["@graph"][1]["@type"], "FAQPage");
+  assert.equal(faqJsonLd["@graph"][1].mainEntity[0].name, "What is xMatrix?");
 });
 
 test("requestHost prefers first x-forwarded-host value", () => {

@@ -20,6 +20,7 @@ import {
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
 import { appHref, publicSiteUrl, shareSiteUrl } from "@/lib/site-url";
+import { PublicInteractiveArticleBody, PublicMarkdownPre } from "./public-interactive-blocks";
 import {
   PublicPageFooterCta,
   PublicPageHeaderShare,
@@ -150,8 +151,10 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
   const locale = language === "zh-CN" ? "zh" : "en";
   const words = BYLINE[locale];
   const { above, title, rest } = splitTitle(page.body, page.title);
-  const text = (markdown: string) => <Markdown remarkPlugins={markdownRemarkPlugins}
-    urlTransform={publicPageUrl(page, signedIn ? "signed-in" : "public")} components={publicPageComponents}>{markdown}</Markdown>;
+  const text = (markdown: string, extra?: Components) => <Markdown remarkPlugins={markdownRemarkPlugins}
+    urlTransform={publicPageUrl(page, signedIn ? "signed-in" : "public")}
+    components={extra ? { ...publicPageComponents, ...extra } : publicPageComponents}>{markdown}</Markdown>;
+  const canonicalUrl = publicPageCanonicalUrl(page, kind);
   const working = present.filter((person) => person.activity === "editing");
   const writers = [...present.filter((person) => person.kind === "agent" || person.activity === "editing"),
     ...page.authors.filter((author) => !present.some((person) => person.name === author.label))
@@ -159,7 +162,6 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
     .map((writer) => ({ ...writer, working: writer.activity === "editing" }));
   const names = (list: { name: string }[]) => list.map((writer) => writer.name).join(", ");
   const updated = new Date(page.updatedAt);
-  const canonicalUrl = publicPageCanonicalUrl(page, kind);
   const documentClass = "page-document public-page-document pb-0! text-[16px]! whitespace-normal!";
   return (
     <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="public-page">
@@ -212,7 +214,26 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
             </time>
           </p>
         )}
-        <article className={documentClass}>{text(rest)}</article>
+        <PublicInteractiveArticleBody
+          kind={kind}
+          publicId={page.publicId}
+          title={title}
+          body={page.body}
+          canonicalUrl={canonicalUrl}
+          locale={locale}
+          signedIn={signedIn}
+          renderArticle={(polls, onVote) => (
+            <article className={documentClass}>
+              {text(rest, {
+                pre: ({ children, ...props }) => (
+                  <PublicMarkdownPre {...withoutNode(props)} locale={locale} polls={polls} onVote={onVote}>
+                    {children}
+                  </PublicMarkdownPre>
+                ),
+              })}
+            </article>
+          )}
+        />
         {page.children.length > 0 && (
           <nav className="public-page-children mt-10 flex flex-col gap-[6px] text-[15px] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-[2px]" aria-label="Pages below">
             {page.children.map((child) => {

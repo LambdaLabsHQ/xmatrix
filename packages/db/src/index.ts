@@ -186,6 +186,12 @@ export {
   type PublicShareRoute,
 } from "./public-share-routes.js";
 export {
+  PostgresPublicEngagementRepository,
+  type PublicEngagementComment,
+  type PublicEngagementRead,
+  type PublicPollSummary,
+} from "./public-engagement.js";
+export {
   isReplayedSpaceControlResult,
   markReplayedSpaceControlResult,
   PostgresSpaceControlRepository,
