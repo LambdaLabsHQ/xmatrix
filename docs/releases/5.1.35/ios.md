@@ -1,0 +1,3 @@
+- **Keep talking with your screen locked.** Voice calls stay active when you lock your iPhone or return to the Home Screen.
+- **Hear when a call connects.** Your iPhone plays a ringback tone while you wait and short sounds when the call connects or ends. The microphone turns off as soon as you hang up.
+- **Reduce background activity.** xMatrix pauses idle timers in the background and checks Low Power Mode as soon as the app opens so it can limit how much content it loads in advance.
