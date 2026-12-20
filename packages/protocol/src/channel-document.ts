@@ -115,16 +115,19 @@ export interface ChannelDocumentCommentView extends ChannelDocumentCommentFields
   readonly endCharOffset?: number;
 }
 
-export interface ChannelDocumentCommentCreateRequest {
+export interface DocumentBlockEndpointPair {
+  readonly startBlockId?: string;
+  readonly startCharOffset?: number;
+  readonly endBlockId?: string;
+  readonly endCharOffset?: number;
+}
+
+export interface ChannelDocumentCommentCreateRequest extends DocumentBlockEndpointPair {
   readonly quote?: string;
   readonly docStart?: number;
   readonly docEnd?: number;
   readonly windowToken?: DocumentWindowToken;
   readonly range?: DirectedDocumentRange;
-  readonly startBlockId?: string;
-  readonly startCharOffset?: number;
-  readonly endBlockId?: string;
-  readonly endCharOffset?: number;
   readonly contextBefore?: string;
   readonly contextAfter?: string;
   readonly body: string;
@@ -191,54 +194,50 @@ export interface ChannelDocumentView {
   readonly outline?: readonly ChannelDocumentHeading[];
 }
 
+export interface DocumentPatchWriteMeta {
+  readonly windowToken?: DocumentWindowToken;
+  readonly expectedRevision?: number;
+  readonly opId?: string;
+}
+
 export type ChannelDocumentPatchRequest =
-  | {
+  | ({
       readonly mode: "patch";
       readonly oldText: string;
       readonly newText: string;
       readonly contextBefore?: string;
       readonly contextAfter?: string;
-      readonly windowToken?: DocumentWindowToken;
-      readonly expectedRevision?: number;
-      readonly opId?: string;
-    }
-  | {
+    } & DocumentPatchWriteMeta)
+  | ({
       readonly mode: "insert_after";
       readonly anchorText: string;
       readonly text: string;
       readonly contextBefore?: string;
       readonly contextAfter?: string;
-      readonly windowToken?: DocumentWindowToken;
-      readonly expectedRevision?: number;
-      readonly opId?: string;
-    }
+    } & DocumentPatchWriteMeta)
   | {
       readonly mode: "append";
       readonly text: string;
       readonly expectedRevision?: number;
       readonly opId?: string;
     }
-  | {
+  | ({
       readonly mode: "replace_range";
       readonly range: DirectedDocumentRange;
       readonly text: string;
-      readonly windowToken?: DocumentWindowToken;
-      readonly expectedRevision?: number;
-      readonly opId?: string;
-    };
+    } & DocumentPatchWriteMeta);
 
-export interface DocumentTransactionSpan {
+export interface DocumentTransactionSpanBase extends DocumentBlockEndpointPair {
   readonly source: UnifiedDocumentRef;
-  readonly placementId?: string;
   readonly expectedRevision: number;
   readonly from: number;
   readonly to: number;
   readonly windowToken?: DocumentWindowToken;
-  readonly startBlockId?: string;
-  readonly startCharOffset?: number;
-  readonly endBlockId?: string;
-  readonly endCharOffset?: number;
   readonly expectedText: string;
+}
+
+export interface DocumentTransactionSpan extends DocumentTransactionSpanBase {
+  readonly placementId?: string;
 }
 
 export interface DocumentTransactionRequest {
@@ -248,17 +247,7 @@ export interface DocumentTransactionRequest {
   readonly insertText: string;
 }
 
-export interface DocumentInverseSpan {
-  readonly source: UnifiedDocumentRef;
-  readonly expectedRevision: number;
-  readonly from: number;
-  readonly to: number;
-  readonly windowToken?: DocumentWindowToken;
-  readonly startBlockId?: string;
-  readonly startCharOffset?: number;
-  readonly endBlockId?: string;
-  readonly endCharOffset?: number;
-  readonly expectedText: string;
+export interface DocumentInverseSpan extends DocumentTransactionSpanBase {
   readonly restoreText: string;
 }
 
@@ -278,12 +267,7 @@ export interface DocumentTransactionFlowBlockUpdate {
   readonly message?: Record<string, unknown>;
 }
 
-export interface DocumentTransactionSourceReceipt {
-  readonly source: UnifiedDocumentRef;
-  readonly newRevision: number;
-  readonly appliedFrom: number;
-  readonly appliedTo: number;
-  readonly totalChars: number;
+export interface DocumentFlowRefreshFields {
   readonly windowToken?: DocumentWindowToken;
   readonly blocks?: readonly ChannelDocumentBlockSpan[];
   /** Authoritative updated or newly-restored Flow blocks after commit. */
@@ -294,6 +278,14 @@ export interface DocumentTransactionSourceReceipt {
   readonly evictBlockIds?: readonly string[];
   readonly focusBlockId?: string;
   readonly focusCharOffset?: number;
+}
+
+export interface DocumentTransactionSourceReceipt extends DocumentFlowRefreshFields {
+  readonly source: UnifiedDocumentRef;
+  readonly newRevision: number;
+  readonly appliedFrom: number;
+  readonly appliedTo: number;
+  readonly totalChars: number;
   /** Authoritative whole-page Markdown body & metadata for Page sources after commit. */
   readonly pageBody?: string;
   readonly pageTitle?: string;
@@ -314,7 +306,7 @@ export interface DocumentTransactionUndoRequest {
   readonly undo: DocumentTransactionUndoToken;
 }
 
-export interface ChannelDocumentPatchResponse {
+export interface ChannelDocumentPatchResponse extends DocumentFlowRefreshFields {
   readonly ok: true;
   readonly mode: ChannelDocumentPatchRequest["mode"];
   /** Continuous-document UTF-16 start offset of the applied change. */
@@ -326,13 +318,6 @@ export interface ChannelDocumentPatchResponse {
   /** Number of underlying storage chunks mutated (1 for single-chunk, >1 for cross-chunk merge). */
   readonly mutatedChunks: number;
   readonly contentRevision?: number;
-  readonly windowToken?: DocumentWindowToken;
-  readonly blocks?: readonly ChannelDocumentBlockSpan[];
-  readonly updatedBlocks?: readonly DocumentTransactionFlowBlockUpdate[];
-  readonly removedBlockIds?: readonly string[];
-  readonly evictBlockIds?: readonly string[];
-  readonly focusBlockId?: string;
-  readonly focusCharOffset?: number;
   readonly undo?: DocumentTransactionUndoToken;
 }
 
@@ -532,6 +517,19 @@ export function parseChannelDocumentPatchRequest(value: unknown): ChannelDocumen
   return undefined;
 }
 
+function parseOptionalWindowAndRange(
+  value: Record<string, unknown>,
+): { windowToken?: DocumentWindowToken; range?: DirectedDocumentRange } | null {
+  const windowToken = value.windowToken === undefined ? undefined : parseDocumentWindowToken(value.windowToken);
+  if (value.windowToken !== undefined && !windowToken) return null;
+  const range = value.range === undefined ? undefined : parseDirectedDocumentRange(value.range);
+  if (value.range !== undefined && !range) return null;
+  return {
+    ...(windowToken ? { windowToken } : {}),
+    ...(range ? { range } : {}),
+  };
+}
+
 export function parseChannelDocumentCursorRequest(value: unknown): ChannelDocumentCursorRequest | undefined {
   if (!isPlainRecord(value)) return undefined;
   const verb = value.verb === undefined ? "reading" : value.verb;
@@ -546,11 +544,9 @@ export function parseChannelDocumentCursorRequest(value: unknown): ChannelDocume
   if (value.docEnd !== undefined && (docEnd === undefined || (docOffset !== undefined && docEnd < docOffset))) {
     return undefined;
   }
-  const windowToken = value.windowToken === undefined ? undefined : parseDocumentWindowToken(value.windowToken);
-  if (value.windowToken !== undefined && !windowToken) return undefined;
-  const range = value.range === undefined ? undefined : parseDirectedDocumentRange(value.range);
-  if (value.range !== undefined && !range) return undefined;
-  if (quote === undefined && docOffset === undefined && !range) return undefined;
+  const windowAndRange = parseOptionalWindowAndRange(value);
+  if (!windowAndRange) return undefined;
+  if (quote === undefined && docOffset === undefined && !windowAndRange.range) return undefined;
   const object = value.object === undefined ? undefined : value.object;
   if (object !== undefined && (typeof object !== "string" || object.trim().length === 0 || object.length > 160)) {
     return undefined;
@@ -560,8 +556,7 @@ export function parseChannelDocumentCursorRequest(value: unknown): ChannelDocume
     ...(quote !== undefined ? { quote } : {}),
     ...(docOffset !== undefined ? { docOffset } : {}),
     ...(docEnd !== undefined ? { docEnd } : {}),
-    ...(windowToken ? { windowToken } : {}),
-    ...(range ? { range } : {}),
+    ...windowAndRange,
     ...(object !== undefined ? { object: object.trim() } : {}),
   };
 }
@@ -640,6 +635,27 @@ export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumen
   };
 }
 
+function parseOptionalBlockEndpoints(
+  value: Record<string, unknown>,
+): DocumentBlockEndpointPair | null {
+  const startBlockId = value.startBlockId === undefined ? undefined : parseBoundedText(value.startBlockId, MAX_ID_LEN)?.trim();
+  const startCharOffset = value.startCharOffset === undefined ? undefined : parseNonNegInt(value.startCharOffset);
+  const endBlockId = value.endBlockId === undefined ? undefined : parseBoundedText(value.endBlockId, MAX_ID_LEN)?.trim();
+  const endCharOffset = value.endCharOffset === undefined ? undefined : parseNonNegInt(value.endCharOffset);
+  if ((value.startBlockId !== undefined && !startBlockId) || (value.startCharOffset !== undefined && startCharOffset === undefined)) {
+    return null;
+  }
+  if ((value.endBlockId !== undefined && !endBlockId) || (value.endCharOffset !== undefined && endCharOffset === undefined)) {
+    return null;
+  }
+  if ((startBlockId !== undefined) !== (startCharOffset !== undefined)) return null;
+  if ((endBlockId !== undefined) !== (endCharOffset !== undefined)) return null;
+  return {
+    ...(startBlockId ? { startBlockId, startCharOffset: startCharOffset! } : {}),
+    ...(endBlockId ? { endBlockId, endCharOffset: endCharOffset! } : {}),
+  };
+}
+
 export function parseChannelDocumentCommentCreateRequest(
   value: unknown,
 ): ChannelDocumentCommentCreateRequest | undefined {
@@ -652,31 +668,19 @@ export function parseChannelDocumentCommentCreateRequest(
   const docEnd = value.docEnd === undefined ? undefined : parseNonNegInt(value.docEnd);
   if (value.docStart !== undefined && docStart === undefined) return undefined;
   if (value.docEnd !== undefined && (docEnd === undefined || docEnd < (docStart ?? 0))) return undefined;
-  const windowToken = value.windowToken === undefined ? undefined : parseDocumentWindowToken(value.windowToken);
-  if (value.windowToken !== undefined && !windowToken) return undefined;
-  const range = value.range === undefined ? undefined : parseDirectedDocumentRange(value.range);
-  if (value.range !== undefined && !range) return undefined;
-  const startBlockId = value.startBlockId === undefined ? undefined : parseBoundedText(value.startBlockId, MAX_ID_LEN)?.trim();
-  if (value.startBlockId !== undefined && !startBlockId) return undefined;
-  const startCharOffset = value.startCharOffset === undefined ? undefined : parseNonNegInt(value.startCharOffset);
-  if (value.startCharOffset !== undefined && startCharOffset === undefined) return undefined;
-  const endBlockId = value.endBlockId === undefined ? undefined : parseBoundedText(value.endBlockId, MAX_ID_LEN)?.trim();
-  if (value.endBlockId !== undefined && !endBlockId) return undefined;
-  const endCharOffset = value.endCharOffset === undefined ? undefined : parseNonNegInt(value.endCharOffset);
-  if (value.endCharOffset !== undefined && endCharOffset === undefined) return undefined;
-  if ((startBlockId !== undefined) !== (startCharOffset !== undefined)) return undefined;
-  if ((endBlockId !== undefined) !== (endCharOffset !== undefined)) return undefined;
-  if (quote === undefined && docStart === undefined && !range && !startBlockId) return undefined;
+  const windowAndRange = parseOptionalWindowAndRange(value);
+  if (!windowAndRange) return undefined;
+  const blockEndpoints = parseOptionalBlockEndpoints(value);
+  if (!blockEndpoints) return undefined;
+  if (quote === undefined && docStart === undefined && !windowAndRange.range && !blockEndpoints.startBlockId) return undefined;
   const ctx = parsePatchContext(value);
   if (!ctx) return undefined;
   return {
     ...(quote !== undefined ? { quote } : {}),
     ...(docStart !== undefined ? { docStart } : {}),
     ...(docEnd !== undefined ? { docEnd } : {}),
-    ...(windowToken ? { windowToken } : {}),
-    ...(range ? { range } : {}),
-    ...(startBlockId ? { startBlockId, startCharOffset: startCharOffset! } : {}),
-    ...(endBlockId ? { endBlockId, endCharOffset: endCharOffset! } : {}),
+    ...windowAndRange,
+    ...blockEndpoints,
     ...ctx,
     body: body.trim(),
   };
@@ -697,19 +701,7 @@ export function parseChannelDocumentCommentUpdateRequest(
   return undefined;
 }
 
-function parseTransactionSpanCommon(value: unknown): {
-  readonly source: UnifiedDocumentRef;
-  readonly placementId?: string;
-  readonly expectedRevision: number;
-  readonly from: number;
-  readonly to: number;
-  readonly windowToken?: DocumentWindowToken;
-  readonly startBlockId?: string;
-  readonly startCharOffset?: number;
-  readonly endBlockId?: string;
-  readonly endCharOffset?: number;
-  readonly expectedText: string;
-} | undefined {
+function parseTransactionSpanCommon(value: unknown): DocumentTransactionSpan | undefined {
   if (!isPlainRecord(value)) return undefined;
   const source = parseUnifiedDocumentRef(value.source);
   const expectedRevision = parseNonNegInt(value.expectedRevision);
@@ -723,18 +715,8 @@ function parseTransactionSpanCommon(value: unknown): {
   if (value.placementId !== undefined && !placementId) return undefined;
   const windowToken = value.windowToken === undefined ? undefined : parseDocumentWindowToken(value.windowToken);
   if (value.windowToken !== undefined && !windowToken) return undefined;
-  const startBlockId = value.startBlockId === undefined ? undefined : parseBoundedText(value.startBlockId, MAX_ID_LEN)?.trim();
-  const startCharOffset = value.startCharOffset === undefined ? undefined : parseNonNegInt(value.startCharOffset);
-  const endBlockId = value.endBlockId === undefined ? undefined : parseBoundedText(value.endBlockId, MAX_ID_LEN)?.trim();
-  const endCharOffset = value.endCharOffset === undefined ? undefined : parseNonNegInt(value.endCharOffset);
-  if ((value.startBlockId !== undefined && !startBlockId) || (value.startCharOffset !== undefined && startCharOffset === undefined)) {
-    return undefined;
-  }
-  if ((value.endBlockId !== undefined && !endBlockId) || (value.endCharOffset !== undefined && endCharOffset === undefined)) {
-    return undefined;
-  }
-  if ((startBlockId !== undefined) !== (startCharOffset !== undefined)) return undefined;
-  if ((endBlockId !== undefined) !== (endCharOffset !== undefined)) return undefined;
+  const blockEndpoints = parseOptionalBlockEndpoints(value);
+  if (!blockEndpoints) return undefined;
   return {
     source,
     ...(placementId ? { placementId } : {}),
@@ -742,8 +724,7 @@ function parseTransactionSpanCommon(value: unknown): {
     from,
     to,
     ...(windowToken ? { windowToken } : {}),
-    ...(startBlockId ? { startBlockId, startCharOffset: startCharOffset! } : {}),
-    ...(endBlockId ? { endBlockId, endCharOffset: endCharOffset! } : {}),
+    ...blockEndpoints,
     expectedText,
   };
 }

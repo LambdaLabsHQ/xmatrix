@@ -28,6 +28,7 @@ import {
   readChannelEditedMessagesSince,
   SpaceControlError,
   type AuthorityDatabase,
+  type DatabaseTransaction,
   type DingTalkEffectAuthority,
   type AuthorityDatabaseSession,
   type AppendPostgresMessage,
@@ -47,7 +48,7 @@ import {
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
 import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
-  voiceHandoffOf, voiceBlockOf, HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, plainRecord, questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
+  voiceHandoffOf, voiceBlockOf, HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, plainRecord, questionnaireStateOf, commandResultOf, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, scanMarkdownHeadingLine, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MarkdownFenceTracker, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -1432,6 +1433,7 @@ export function projectMessageOutlineCandidates(
   candidates: readonly MessageOutlineCandidate[],
 ): ChannelOutlineEntry[] {
   const entries: ChannelOutlineEntry[] = [];
+  const fenceState: MarkdownFenceTracker = { activeFenceChar: null, activeFenceLen: 0 };
   for (const candidate of candidates) {
     if (candidate.authorKind === "system" || candidate.messageKind === "event") continue;
     if (candidate.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND || candidate.messageKind === CHANNEL_QUIET_MESSAGE_KIND) continue;
@@ -1439,26 +1441,33 @@ export function projectMessageOutlineCandidates(
       ? decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(candidate.payloadBundleBase64))
       : undefined;
     const body = bundle?.body ?? candidate.legacyBody ?? "";
-    if (!body || !body.includes("#")) continue;
+    if (!body) continue;
     const rich = relayV2MessageRichFieldsFromBundle(bundle ?? null);
     const metadata = rich.appMetadata;
     if (metadata && isRetiredPlanActivity(metadata)) continue;
     if (!isOutlineEligibleChannelBody(body, metadata)) continue;
-    const headings = extractChannelDocumentOutline(body);
     let headingIndexInMessage = 0;
-    for (const heading of headings) {
-      if (heading.level > 3) continue;
-      const title = plainOutlineHeadingText(heading.title);
-      if (!title) continue;
-      entries.push({
-        level: heading.level as ChannelOutlineHeadingLevel,
-        title,
-        messageId: candidate.messageId,
-        sequence: candidate.timelineSequence,
-        ...(candidate.position ? { position: candidate.position } : {}),
-        headingIndexInMessage,
-      });
-      headingIndexInMessage += 1;
+    let offset = 0;
+    while (offset <= body.length) {
+      const nl = body.indexOf("\n", offset);
+      const lineEnd = nl === -1 ? body.length : nl;
+      const heading = scanMarkdownHeadingLine(body.slice(offset, lineEnd), fenceState);
+      if (heading && heading.level <= 3) {
+        const title = plainOutlineHeadingText(heading.title);
+        if (title) {
+          entries.push({
+            level: heading.level as ChannelOutlineHeadingLevel,
+            title,
+            messageId: candidate.messageId,
+            sequence: candidate.timelineSequence,
+            ...(candidate.position ? { position: candidate.position } : {}),
+            headingIndexInMessage,
+          });
+          headingIndexInMessage += 1;
+        }
+      }
+      if (nl === -1) break;
+      offset = nl + 1;
     }
   }
   return entries;
@@ -2518,10 +2527,225 @@ export interface PostgresApplyDocumentPatchBatchInput {
   readonly operations: readonly PostgresDocumentPatchPlannedOperation[];
   readonly actorSnapshot?: Record<string, unknown>;
   readonly principal: AuthorityPrincipal;
+  readonly expectedContentRevision?: number;
+  readonly settledClearProofOpIds?: readonly string[];
+  readonly forceRecordBlockRevision?: boolean;
+}
+
+interface PreparedPatchCandidateEntry {
+  readonly candidate: Record<string, unknown>;
+  readonly stored?: ReturnType<typeof postgresPreparedMessage>;
+  readonly previousBody?: string;
+}
+
+async function prepareDocumentPatchOperations(
+  env: Env,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actor: MessagePrincipal;
+    readonly operations: readonly PostgresDocumentPatchPlannedOperation[];
+    readonly actorSnapshot?: Record<string, unknown>;
+    readonly forceRecordBlockRevision?: boolean;
+    readonly loadCandidate: (
+      messageId: string,
+      family: "edit-message" | "block-undo" | "recall-message",
+    ) => Promise<Record<string, unknown>>;
+  },
+): Promise<{
+  readonly preparedOps: PostgresDocumentPatchOperation[];
+  readonly candidateByMessageId: Map<string, PreparedPatchCandidateEntry>;
+}> {
+  const { spaceId, channelId, actor, actorSnapshot, forceRecordBlockRevision } = input;
+  const preparedOps: PostgresDocumentPatchOperation[] = [];
+  const candidateByMessageId = new Map<string, PreparedPatchCandidateEntry>();
+
+  for (const op of input.operations) {
+    const messageId = bounded(op.chunkId, "messageId");
+    const family = op.kind === "edit"
+      ? "edit-message"
+      : op.kind === "restore"
+        ? "block-undo"
+        : "recall-message";
+    const candidate = await input.loadCandidate(messageId, family);
+    const expectedEntityVersion = Number(candidate.entityVersion);
+    if (op.kind === "edit") {
+      const preparedEdit = await prepareEditedCandidate(env, {
+        spaceId, channelId, messageId, actor, candidate, expectedEntityVersion,
+        family: "edit-message",
+        incomingBody: op.nextBody,
+        baseBody: op.previousBody,
+        ...(actorSnapshot ? { actorSnapshot } : {}),
+      });
+      preparedOps.push({
+        kind: "edit",
+        messageId,
+        expectedEntityVersion,
+        editedAt: preparedEdit.editedAt,
+        prepared: preparedEdit.stored,
+        recordBlockRevision: forceRecordBlockRevision === true || preparedEdit.recordBlockRevision,
+        previousBody: preparedEdit.bundle.body,
+        nextBody: preparedEdit.body,
+        wakeMentionScope: preparedEdit.body === preparedEdit.bundle.body ? null : canonicalEditWakeMentionScope(
+          effectiveEditMentionScope({ body: preparedEdit.body, from: { kind: candidate.senderKind } }, preparedEdit.bundle.body),
+        ),
+      });
+      candidateByMessageId.set(messageId, {
+        candidate,
+        stored: preparedEdit.stored,
+        previousBody: preparedEdit.bundle.body,
+      });
+    } else if (op.kind === "restore") {
+      const restoredAt = new Date().toISOString();
+      const fallbackSender = (candidate.from && typeof candidate.from === "object" && !Array.isArray(candidate.from))
+        ? (candidate.from as Record<string, unknown>)
+        : (actorSnapshot ?? XMATRIX_MESSAGE_SENDER_SNAPSHOT);
+      const preparedRecord = await prepareRelayV2MessageRecord({
+        messageId,
+        channelId,
+        timelineSequence: Number(candidate.sequence),
+        senderKind: String(candidate.senderKind ?? actor.kind),
+        senderId: String(candidate.senderId ?? actor.id),
+        messageKind: String(candidate.messageKind ?? "xmatrix.message.text"),
+        payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+        entityVersion: expectedEntityVersion + 1,
+        sentAt: String(candidate.sentAt ?? restoredAt),
+        editedAt: restoredAt,
+        body: op.nextBody,
+        senderSnapshot: fallbackSender,
+      });
+      const stored = postgresPreparedMessage(preparedRecord);
+      preparedOps.push({
+        kind: "restore",
+        messageId,
+        expectedEntityVersion,
+        editedAt: restoredAt,
+        prepared: stored,
+        transactionClearProofOpId: op.transactionClearProofOpId,
+        recordBlockRevision: forceRecordBlockRevision === true || isBlockRevisionsEnabled(env, spaceId),
+        previousBody: null,
+        nextBody: op.nextBody,
+      });
+      candidateByMessageId.set(messageId, {
+        candidate,
+        stored,
+        previousBody: "",
+      });
+    } else {
+      const preparedRecall = prepareTombstoneCandidate(env, spaceId, actor, candidate, messageId);
+      let recallPreviousBody = preparedRecall.previousBody;
+      if (!recallPreviousBody && typeof candidate.payloadBundleBase64 === "string" && candidate.payloadBundleBase64) {
+        try {
+          recallPreviousBody = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(candidate.payloadBundleBase64)).body;
+        } catch {
+          recallPreviousBody = null;
+        }
+      }
+      const recordRev = forceRecordBlockRevision === true || preparedRecall.recordBlockRevision;
+      preparedOps.push({
+        kind: "recall",
+        messageId,
+        expectedEntityVersion,
+        ...(preparedRecall.escalatedAuthorOnly ? { escalatedAuthorOnly: true } : {}),
+        redactedContentHash: REDACTED_CONTENT_HASH,
+        recordBlockRevision: recordRev,
+        ...(recordRev && recallPreviousBody !== undefined ? { previousBody: recallPreviousBody } : {}),
+      });
+      candidateByMessageId.set(messageId, { candidate });
+    }
+  }
+  return { preparedOps, candidateByMessageId };
+}
+
+export async function postgresPrepareAndCommitDocumentPatchInTx(
+  env: Env,
+  transaction: DatabaseTransaction,
+  context: {
+    readonly requestId: string;
+    readonly commandId: string;
+    readonly requestDigest: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly actor: MessagePrincipal;
+    readonly messages: PostgresMessageRepository;
+    readonly authorityDatabase?: AuthorityDatabase;
+  },
+  input: PostgresApplyDocumentPatchBatchInput,
+): Promise<Record<string, unknown>> {
+  const { commandId, requestDigest, spaceId, channelId, actor, messages } = context;
+  const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" &&
+      !Array.isArray(input.actorSnapshot)
+    ? input.actorSnapshot
+    : undefined;
+
+  const { preparedOps, candidateByMessageId } = await prepareDocumentPatchOperations(env, {
+    spaceId,
+    channelId,
+    actor,
+    operations: input.operations,
+    ...(actorSnapshot ? { actorSnapshot } : {}),
+    forceRecordBlockRevision: input.forceRecordBlockRevision,
+    loadCandidate: (messageId, family) =>
+      messages.mutationCandidateInTx(transaction, {
+        spaceId, channelId, messageId, principal: actor, family, lock: true, includeDeleted: false,
+      }),
+  });
+
+  const committed = await messages.applyDocumentPatchBatchInTx(transaction, {
+    commandId,
+    requestDigest,
+    spaceId,
+    channelId,
+    principal: actor,
+    operations: preparedOps,
+    ...(input.expectedContentRevision !== undefined ? { expectedContentRevision: input.expectedContentRevision } : {}),
+    ...(input.settledClearProofOpIds ? { settledClearProofOpIds: input.settledClearProofOpIds } : {}),
+    includeLiveRouting: true,
+  });
+
+  const { liveRouting, ...receipt } = committed;
+  const editedMessages: { message: Record<string, unknown>; previousBody: string }[] = [];
+  const tombstoneMessages: Record<string, unknown>[] = [];
+  for (const opResult of committed.operations) {
+    const messageId = typeof opResult.messageId === "string" ? opResult.messageId : "";
+    const entry = candidateByMessageId.get(messageId);
+    if (!entry) continue;
+    if ((opResult.kind === "edit" || opResult.kind === "restore") && entry.stored) {
+      const editedMessage: Record<string, unknown> = {
+        ...postgresProductMessage({
+          ...entry.candidate,
+          recalledAt: null,
+          payloadBundleBase64: entry.stored.payloadBundleBase64,
+          bodyHash: entry.stored.bodyHash,
+          senderSnapshotDigest: entry.stored.senderSnapshotDigest,
+          recordDigest: entry.stored.recordDigest,
+          editedAt: opResult.editedAt,
+        }),
+        entityVersion: opResult.entityVersion,
+      };
+      editedMessages.push({ message: editedMessage, previousBody: entry.previousBody ?? "" });
+    } else if (opResult.kind === "recall") {
+      tombstoneMessages.push(buildTombstoneProductMessage(entry.candidate, {
+        messageId,
+        channelId,
+        sequence: opResult.sequence,
+        entityVersion: opResult.entityVersion,
+        kind: "recall",
+        recalledAt: opResult.recalledAt,
+      }));
+    }
+  }
+  return {
+    ...receipt,
+    fanoutSpaceId: spaceId,
+    editedMessages,
+    tombstoneMessages,
+    ...(liveRouting !== undefined ? { liveRouting } : {}),
+  };
 }
 
 /**
- * Prepares and commits a multi-chunk continuous-document patch (`edit` / `recall`)
+ * Prepares and commits a multi-chunk continuous-document patch (`edit` / `recall` / `restore`)
  * inside one atomic PostgreSQL transaction, retrying on optimistic version conflicts
  * while guaranteeing zero partial commits on any failure.
  */
@@ -2540,6 +2764,7 @@ export async function postgresApplyDocumentPatchBatch(
     channelId,
     operations: input.operations,
     principal: actor,
+    ...(input.expectedContentRevision !== undefined ? { expectedContentRevision: input.expectedContentRevision } : {}),
   }))));
   const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" &&
       !Array.isArray(input.actorSnapshot)
@@ -2547,59 +2772,18 @@ export async function postgresApplyDocumentPatchBatch(
     : undefined;
 
   for (let attempt = 0; attempt < MAX_MESSAGE_MUTATION_CONFLICT_ATTEMPTS; attempt += 1) {
-    const preparedOps: PostgresDocumentPatchOperation[] = [];
-    const candidateByMessageId = new Map<string, {
-      candidate: Record<string, unknown>;
-      stored?: ReturnType<typeof postgresPreparedMessage>;
-      previousBody?: string;
-    }>();
-    for (const op of input.operations) {
-      const messageId = bounded(op.chunkId, "messageId");
-      const family = op.kind === "edit" ? "edit-message" : "recall-message";
-      const candidate = await messages.mutationCandidate({
-        requestId, spaceId, channelId, messageId, principal: actor, family, includeDeleted: false,
-      });
-      const expectedEntityVersion = Number(candidate.entityVersion);
-      if (op.kind === "edit") {
-        const preparedEdit = await prepareEditedCandidate(env, {
-          spaceId, channelId, messageId, actor, candidate, expectedEntityVersion,
-          family: "edit-message",
-          incomingBody: op.nextBody,
-          baseBody: op.previousBody,
-          ...(actorSnapshot ? { actorSnapshot } : {}),
-        });
-        preparedOps.push({
-          kind: "edit",
-          messageId,
-          expectedEntityVersion,
-          editedAt: preparedEdit.editedAt,
-          prepared: preparedEdit.stored,
-          recordBlockRevision: preparedEdit.recordBlockRevision,
-          previousBody: preparedEdit.bundle.body,
-          nextBody: preparedEdit.body,
-          wakeMentionScope: preparedEdit.body === preparedEdit.bundle.body ? null : canonicalEditWakeMentionScope(
-            effectiveEditMentionScope({ body: preparedEdit.body, from: { kind: candidate.senderKind } }, preparedEdit.bundle.body),
-          ),
-        });
-        candidateByMessageId.set(messageId, {
-          candidate,
-          stored: preparedEdit.stored,
-          previousBody: preparedEdit.bundle.body,
-        });
-      } else {
-        const preparedRecall = prepareTombstoneCandidate(env, spaceId, actor, candidate, messageId);
-        preparedOps.push({
-          kind: "recall",
-          messageId,
-          expectedEntityVersion,
-          ...(preparedRecall.escalatedAuthorOnly ? { escalatedAuthorOnly: true } : {}),
-          redactedContentHash: REDACTED_CONTENT_HASH,
-          recordBlockRevision: preparedRecall.recordBlockRevision,
-          ...(preparedRecall.recordBlockRevision ? { previousBody: preparedRecall.previousBody } : {}),
-        });
-        candidateByMessageId.set(messageId, { candidate });
-      }
-    }
+    const { preparedOps, candidateByMessageId } = await prepareDocumentPatchOperations(env, {
+      spaceId,
+      channelId,
+      actor,
+      operations: input.operations,
+      ...(actorSnapshot ? { actorSnapshot } : {}),
+      forceRecordBlockRevision: input.forceRecordBlockRevision,
+      loadCandidate: (messageId, family) =>
+        messages.mutationCandidate({
+          requestId, spaceId, channelId, messageId, principal: actor, family, includeDeleted: false,
+        }),
+    });
 
     try {
       const committed = await messages.applyDocumentPatchBatch({
@@ -2610,6 +2794,8 @@ export async function postgresApplyDocumentPatchBatch(
         channelId,
         principal: actor,
         operations: preparedOps,
+        ...(input.expectedContentRevision !== undefined ? { expectedContentRevision: input.expectedContentRevision } : {}),
+        ...(input.settledClearProofOpIds ? { settledClearProofOpIds: input.settledClearProofOpIds } : {}),
         includeLiveRouting: true,
       });
       const { liveRouting, ...receipt } = committed;
