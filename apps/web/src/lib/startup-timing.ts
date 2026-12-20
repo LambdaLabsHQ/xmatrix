@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  parseChannelSwitchTimingReport, parseStartupTimingReport, STARTUP_TIMING_MAX_MS, WEB_PROXY_ROUTES,
-  type ChannelSwitchCache, type ChannelSwitchScale, type StartupCache, type StartupTimingStage,
+  parseChannelSwitchObservation, parseStartupTimingReport, STARTUP_TIMING_MAX_MS, WEB_PROXY_ROUTES,
+  type ChannelSwitchCache, type ChannelSwitchScale, type ChannelSwitchWaitReport, type StartupCache, type StartupTimingStage,
 } from "@xmatrix/protocol";
 import { admittedAppIdentity } from "@/lib/app-admission";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
@@ -63,19 +63,22 @@ export function reportStartupTiming(token: string | null | undefined, cache: Sta
 }
 
 /**
- * Reports one in-app Channel switch duration once its opening frame is visible.
+ * Reports the pending checkpoint or the eventual visible frame independently.
  * Carries no Channel or Space identifier; failures never affect the UI.
  */
 export function reportChannelSwitchTiming(
   token: string | null | undefined,
-  input: { cache: ChannelSwitchCache; visibleMs: number; messagesMs?: number; scale?: ChannelSwitchScale },
+  input: { cache: ChannelSwitchCache; messagesMs?: number; scale?: ChannelSwitchScale }
+    & ({ visibleMs: number } | Pick<ChannelSwitchWaitReport, "waitingMs" | "stage">),
 ): void {
   if (!token) return;
   const appVersion = currentReportedAppVersion();
-  const report = parseChannelSwitchTimingReport({
+  const report = parseChannelSwitchObservation({
     device: onboardingDevice(),
     cache: input.cache,
-    visibleMs: Math.min(STARTUP_TIMING_MAX_MS, Math.max(0, input.visibleMs)),
+    ...("waitingMs" in input
+      ? { stage: input.stage, waitingMs: Math.min(STARTUP_TIMING_MAX_MS, input.waitingMs) }
+      : { visibleMs: Math.min(STARTUP_TIMING_MAX_MS, Math.max(0, input.visibleMs)) }),
     ...(input.messagesMs !== undefined
       ? { messagesMs: Math.min(STARTUP_TIMING_MAX_MS, Math.max(0, input.messagesMs)) }
       : {}),
@@ -90,6 +93,7 @@ export function reportChannelSwitchTiming(
       token,
       method: "POST",
       body: report,
+      keepalive: "waitingMs" in report,
     });
   }).catch(() => undefined);
 }

@@ -1,8 +1,8 @@
 import type { Hono } from "hono";
 import {
-  HUB_ROUTES, parseChannelSwitchTimingReport, parseDesktopDaemonFailureReport, parseOnboardingFunnelEvent,
+  HUB_ROUTES, parseChannelSwitchObservation, parseDesktopDaemonFailureReport, parseOnboardingFunnelEvent,
   parseStartupTimingReport, STARTUP_TIMING_STAGES, type ChannelSwitchTimingReport, type DesktopDaemonFailureReport,
-  type OnboardingFunnelEvent, type StartupTimingReport,
+  type ChannelSwitchWaitReport, type OnboardingFunnelEvent, type StartupTimingReport,
 } from "@xmatrix/protocol";
 import type { Env } from "./types";
 import { resolveHubHandshakeIdentity } from "./runtime-transport/hub-handshake-metadata";
@@ -27,7 +27,7 @@ export function registerOnboardingFunnelRoutes(app: Hono<{ Bindings: Env }>): vo
   diagnosticsReportRoute(app, HUB_ROUTES.observable_startup_timing, parseStartupTimingReport,
     { error: "Not a startup timing", code: "invalid_startup_timing" }, startupTimingDataPoint);
   // How long switching between Channels took to paint a visible frame.
-  diagnosticsReportRoute(app, HUB_ROUTES.observable_channel_switch_timing, parseChannelSwitchTimingReport,
+  diagnosticsReportRoute(app, HUB_ROUTES.observable_channel_switch_timing, parseChannelSwitchObservation,
     { error: "Not a channel switch timing", code: "invalid_channel_switch_timing" },
     (report, userId, key, env) => channelSwitchTimingDataPoint(report, userId, key, resolveHubHandshakeIdentity(env).hubVersion));
 }
@@ -80,17 +80,19 @@ export async function startupTimingDataPoint(report: StartupTimingReport, userId
 }
 
 /** index1 the person's keyed hash; blob1 `channel`, blob2 the device, blob3
- * `channel_switch_timing`, blob4 `hit` / `preload` / `miss`, blob5 appVersion,
- * blob11 non-identifying channel scale bucket, blob12 reporting Hub version; double2 and double3 the
- * visible-frame latency in ms, double4 messages-landed ms (-1 when immediate). */
-export async function channelSwitchTimingDataPoint(report: ChannelSwitchTimingReport, userId: string, hashKey: string | undefined, hubVersion?: string) {
+ * `channel_switch_timing` or `channel_switch_waiting`, blob4 `hit` / `preload` / `miss`, blob5 appVersion,
+ * blob11 non-identifying channel scale bucket, blob12 reporting Hub version, blob13 pending stage. Double2 and double3 the
+ * visible-frame latency or elapsed wait in ms, double4 messages-landed ms (-1 unknown, 0 cached). */
+export async function channelSwitchTimingDataPoint(report: ChannelSwitchTimingReport | ChannelSwitchWaitReport, userId: string, hashKey: string | undefined, hubVersion?: string) {
+  const waiting = "waitingMs" in report;
+  const elapsed = waiting ? report.waitingMs : report.visibleMs;
   const point = await diagnosticsDataPoint({
-    userId, hashKey, routeGroup: "channel", eventType: "channel_switch_timing",
-    clientKind: report.device, reason: report.cache, status: report.appVersion, durationMs: report.visibleMs,
+    userId, hashKey, routeGroup: "channel", eventType: waiting ? "channel_switch_waiting" : "channel_switch_timing",
+    clientKind: report.device, reason: report.cache, status: report.appVersion, durationMs: elapsed,
   });
   return {
     ...point,
-    blobs: [...point.blobs ?? [], report.scale ?? "unknown", hubVersion ?? ""],
-    doubles: [...point.doubles ?? [], report.visibleMs, report.messagesMs ?? -1],
+    blobs: [...point.blobs ?? [], report.scale ?? "unknown", hubVersion ?? "", ...(waiting ? [report.stage] : [])],
+    doubles: [...point.doubles ?? [], elapsed, report.messagesMs ?? -1],
   };
 }

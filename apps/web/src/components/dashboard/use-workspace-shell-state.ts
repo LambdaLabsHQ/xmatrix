@@ -68,7 +68,7 @@ import {
   INITIAL_HISTORY_LIMIT,
   } from "./workspace-shell-constants";
 import { reportChannelSwitchTiming } from "@/lib/startup-timing";
-import { channelSwitchScaleOf, type ChannelSwitchCache } from "@xmatrix/protocol";
+import { CHANNEL_SWITCH_WAIT_MS, channelSwitchScaleOf, type ChannelSwitchCache } from "@xmatrix/protocol";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
 import { canPrefetchInBackground, isMobilePowerClient } from "./mobile-dock-policy";
 import { createChannelLive } from "./channel-live";
@@ -1373,19 +1373,20 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     channelId: string;
     cache: ChannelSwitchCache;
     startedAt: number;
+    checkpointClosed?: boolean;
     messagesMs?: number;
   } | null>(null);
   if (channelSwitchTimingRef.current && channelSwitchTimingRef.current.userId !== (authenticatedUserId ?? null)) {
     channelSwitchTimingRef.current = null;
   }
 
-  const noteChannelSwitchIntent = useCallback((channelId: string) => {
+  const noteChannelSwitchIntent = useCallback((channelId: string, rowPress = false) => {
     if (!channelId || typeof performance === "undefined") return;
     const currentId = selectedChannelIdRef.current;
-    if (!currentId || currentId === channelId) return;
+    if ((!currentId && !rowPress) || currentId === channelId) return;
     const now = performance.now();
     const existing = channelSwitchTimingRef.current;
-    if (existing && existing.channelId === channelId && now - existing.startedAt < 500) {
+    if (existing?.channelId === channelId && !rowPress && now - existing.startedAt < 500) {
       return;
     }
     holdProductTailCachePersistForSwitch();
@@ -1431,6 +1432,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       channelId,
       cache,
       startedAt: now,
+      checkpointClosed: document.hidden,
       ...(cache === "hit" || adoptedSettledPreload || messagesAlreadyPresent ? { messagesMs: 0 } : {}),
     };
   }, [applyChannelHistory, authenticatedUserId, channelsRef, historyBook, historyPreloadKey, holdProductTailCachePersistForSwitch, mergeChannelHighWater, preloadChannelHistory, queryClient, realtimeChannels, token]);
@@ -1698,7 +1700,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       const channelId = rowChannelId(event.target);
       if (!channelId) return;
       if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-        noteChannelSwitchIntent(channelId);
+        noteChannelSwitchIntent(channelId, true);
         if (
           channelSwitchTimingRef.current?.channelId === channelId
           && channelSwitchTimingRef.current.cache === "hit"
@@ -2222,10 +2224,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     && !selectedHistoryWindow.provisional && !historyBook.hasLocalChanges(authoritativeSelectedChannel.id)
     && !hasOpeningContext(queryClient, authenticatedUserId, authoritativeSelectedChannel.spaceId, authoritativeSelectedChannel.id, selectedHistoryWindow),
   );
-  const completeChannelSwitchTiming = useCallback((channelId: string) => {
-    const active = channelSwitchTimingRef.current;
-    if (!active || active.channelId !== channelId || typeof performance === "undefined") return;
-    channelSwitchTimingRef.current = null;
+  const switchScale = useCallback((channelId: string) => {
     const catalogRow = channelsRef.current.find((ch) => ch.id === channelId);
     const heldWindow = historyBook.get(channelId);
     const approxCount = Math.max(
@@ -2234,13 +2233,50 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       heldWindow?.historyHeadSequence ?? -1,
       heldWindow ? heldWindow.messages.length : -1,
     );
+    return channelSwitchScaleOf(approxCount);
+  }, [channelsRef, historyBook]);
+
+  // Arm only after a selection commits. A hover, an empty thread, a
+  // background tab or a superseded visit must not generate a stalled frame.
+  useEffect(() => {
+    const active = channelSwitchTimingRef.current;
+    if (!active || active.channelId !== selectedChannelId || active.checkpointClosed
+      || view !== "messages" || !token || !authenticatedUserId) return;
+    const close = () => { active.checkpointClosed = true; };
+    if (document.hidden) { close(); return; }
+    const wait = Math.max(0, CHANNEL_SWITCH_WAIT_MS - (performance.now() - active.startedAt));
+    const timer = setTimeout(() => {
+      if (active !== channelSwitchTimingRef.current || active.checkpointClosed || document.hidden) return;
+      close();
+      const scale = switchScale(active.channelId);
+      if (!scale || scale === "empty") return;
+      const row = channelsRef.current.find(ch => ch.id === active.channelId);
+      const stage = active.messagesMs === undefined ? "messages"
+        : hasOpeningContext(queryClient, authenticatedUserId, row?.spaceId ?? "", active.channelId, historyBook.get(active.channelId))
+          ? "frame" : "context";
+      reportChannelSwitchTiming(token, {
+        cache: active.cache, scale, stage, messagesMs: active.messagesMs,
+        waitingMs: Math.round(performance.now() - active.startedAt),
+      });
+    }, Math.ceil(wait));
+    document.addEventListener("visibilitychange", close, { once: true });
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", close);
+    };
+  }, [authenticatedUserId, channelsRef, currentVisitId, historyBook, queryClient, selectedChannelId, switchScale, token, view]);
+
+  const completeChannelSwitchTiming = useCallback((channelId: string) => {
+    const active = channelSwitchTimingRef.current;
+    if (!active || active.channelId !== channelId || typeof performance === "undefined") return;
+    channelSwitchTimingRef.current = null;
     reportChannelSwitchTiming(token, {
       cache: active.cache,
       visibleMs: Math.max(0, performance.now() - active.startedAt),
       messagesMs: active.messagesMs,
-      ...(approxCount >= 0 ? { scale: channelSwitchScaleOf(approxCount) } : {}),
+      scale: switchScale(channelId),
     });
-  }, [channelsRef, historyBook, token]);
+  }, [switchScale, token]);
 
   const openingFrameVersion = useMemo(() => {
     if (!selectedChannelId || mobileListFixture) return undefined;

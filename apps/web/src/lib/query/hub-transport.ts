@@ -1,4 +1,4 @@
-import { clientCompatibilityHeaders, DEFAULT_HUB_URL, normalizeHubUrl } from "@xmatrix/protocol";
+import { clientCompatibilityHeaders, DEFAULT_HUB_URL, HUB_ROUTES, normalizeHubUrl } from "@xmatrix/protocol";
 import { EDGE_HUB_PROXY_HEADER, EDGE_HUB_PROXY_PREFIX, hubTransport, webProxyHubPath } from "@xmatrix/protocol/hub-transport";
 import { admittedAppIdentity } from "../app-admission";
 import { noteRejectedToken, renewLiveSessionToken, resolveLiveSessionToken } from "../auth-events";
@@ -136,6 +136,10 @@ export async function fetchWithHubTransport(
   const transport = path?.startsWith("/api/") ? hubTransport(method, path.split("?", 1)[0]) : undefined;
   const direct = hasWindow && token ? directHubRequest(token) : null;
   const isExtension = hasWindow && extensionEmbedParent() !== null;
+  // A pending switch can be stuck on this very edge connection. Keepalive
+  // checkpoints use the admitted direct hop once, still as commands. Ordinary
+  // completed timings keep the cheap same-origin path.
+  const switchCheckpoint = init.keepalive && path === HUB_ROUTES.observable_channel_switch_timing;
   const plan = planHubTransportAttempt({
     hasWindow,
     isStringInput,
@@ -146,7 +150,7 @@ export async function fetchWithHubTransport(
     hasToken: Boolean(token),
     admitted: direct !== null,
     isExtension,
-    edgeAvailable: hasWindow && !unavailableEdgeHubProxyWindows.has(window),
+    edgeAvailable: hasWindow && !switchCheckpoint && !unavailableEdgeHubProxyWindows.has(window),
     tokenExpired: Boolean(token && accessTokenNeedsRefresh(token, undefined, 1)),
   });
   if (plan.mode === "web" || !direct || !token || !path) return web();

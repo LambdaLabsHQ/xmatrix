@@ -102,7 +102,7 @@ test("impossible nested observations fail individually even in a quiet window", 
 test("count only ordered pairs for post-message time and retain all visible samples, including outliers", () => {
   const switches = replay(loadingBudgetQueries(1, { appVersion: "5.1.29-beta.42" }).switches, `
     CREATE TABLE xmatrix_diagnostics (
-      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing',
+      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing', blob13 TEXT DEFAULT '',
       blob4 TEXT, blob5 TEXT DEFAULT '5.1.29-beta.42', _sample_interval INTEGER DEFAULT 1, double3 REAL, double4 REAL
     );
     INSERT INTO xmatrix_diagnostics (blob4,double3,double4) VALUES
@@ -124,7 +124,7 @@ test("count only ordered pairs for post-message time and retain all visible samp
 test("one weighted observation in twenty is exactly the allowed tail, even with missing stages", () => {
   const switches = replay(loadingBudgetQueries(1).switches, `
     CREATE TABLE xmatrix_diagnostics (
-      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing',
+      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing', blob13 TEXT DEFAULT '',
       blob4 TEXT DEFAULT 'miss', _sample_interval INTEGER, double3 REAL, double4 REAL
     );
     INSERT INTO xmatrix_diagnostics (_sample_interval,double3,double4) VALUES
@@ -444,7 +444,7 @@ test("loadingBudgetQueries scopes startup and switch SQL to a specific appVersio
 test("a single one-second switch survives the sample floor and a fast weighted p95", () => {
   const switches = replay(loadingBudgetQueries(1).switches, `
     CREATE TABLE xmatrix_diagnostics (
-      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing',
+      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing', blob13 TEXT DEFAULT '',
       blob4 TEXT, _sample_interval INTEGER, double3 REAL, double4 REAL
     );
     INSERT INTO xmatrix_diagnostics (blob4,_sample_interval,double3,double4) VALUES
@@ -455,4 +455,23 @@ test("a single one-second switch survives the sample floor and a fast weighted p
   assert.match(report.failures[0], /hit.*1 stall.*1000 ms/u);
   assert.match(report.failures[1], /miss.*1 stall.*2400 ms/u);
   assert.match(report.insufficientSamples.join(" "), /channel_switch_timing\(hit\)/u);
+});
+
+test("one in-progress wait triggers independently and cannot alter completed switch percentiles", () => {
+  const switches = replay(loadingBudgetQueries(1).switches, `
+    CREATE TABLE xmatrix_diagnostics (
+      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT, blob4 TEXT DEFAULT 'miss',
+      blob13 TEXT DEFAULT '', _sample_interval INTEGER DEFAULT 1, double3 REAL, double4 REAL
+    );
+    INSERT INTO xmatrix_diagnostics (blob3,blob13,double3,double4) VALUES
+      ('channel_switch_waiting','messages',1001,-1), ('channel_switch_waiting','context',1021,0),
+      ('channel_switch_timing','',45,10), ('other','messages',20000,0);`);
+  const report = assessLoadingReport({ startup: [], switches, operations: [] });
+  assert.equal(report.switches.length, 1);
+  assert.equal(report.switches[0].samples, 1);
+  assert.equal(report.switches[0].visible_p95, 45);
+  assert.equal(report.waits.length, 2);
+  assert.match(report.failures.join(" "), /context.*1021/u);
+  assert.match(report.failures.join(" "), /messages.*1001/u);
+  assert.match(formatLoadingBudgetReport(report), /may overlap/u);
 });
