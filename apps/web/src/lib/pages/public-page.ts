@@ -3,6 +3,7 @@ import {
   pageMediaFile,
   parsePageMedia,
   publicSharePath,
+  stripMarkdownImages,
   withRoute,
   type PublicPage,
   type PublicShareKind,
@@ -55,6 +56,14 @@ export type PublicPageLoaded = {
   etag?: string | null;
 };
 
+const TRAILING_PUNCTUATION = new Set(["，", ",", "、", "；", ";", "：", ":", "-", "–", "—"]);
+
+function trimTrailingSummaryPunctuation(text: string): string {
+  let end = text.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(text[end - 1]!)) end -= 1;
+  return text.slice(0, end).trim();
+}
+
 /** The first paragraph of prose, cleaned and truncated on a clean boundary for link previews and SEO. */
 export function publicPageSummary(body: string): string {
   const parts = body.split(/\n{2,}/u).map((part) => part.trim());
@@ -67,13 +76,12 @@ export function publicPageSummary(body: string): string {
       || part.startsWith("~~~")
       || part.startsWith("<!--")
       || /^[-*_]{3,}$/u.test(part)
-      || /^!\[[^\]]*\]\([^)]+\)$/u.test(part)
     ) {
       continue;
     }
-    const cleaned = part
-      .replace(/!\[[^\]]*\]\([^)]+\)/gu, " ")
-      .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/gu, "$1")
+    const withoutImages = stripMarkdownImages(part);
+    const cleaned = withoutImages
+      .replace(/\[([^[\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/gu, "$1")
       .replace(/^>\s?/gmu, "")
       .replace(/[*_`~]/gu, "")
       .replace(/\s+/gu, " ")
@@ -92,7 +100,7 @@ export function publicPageSummary(body: string): string {
     }
     const spaceBreak = sliced.lastIndexOf(" ");
     const cut = spaceBreak >= 120 ? sliced.slice(0, spaceBreak) : sliced;
-    return `${cut.replace(/[，,、；;：:\-–—]+$/u, "").trim()}…`;
+    return `${trimTrailingSummaryPunctuation(cut)}…`;
   }
   return "";
 }

@@ -53,6 +53,14 @@ function truncateUnits(text, maxUnits) {
   return out;
 }
 
+const OG_TRAILING_PUNCT = new Set(["，", ",", "、", "；", ";", "：", ":", "-", "–", "—"]);
+
+function trimTrailingOgPunct(text) {
+  let end = text.length;
+  while (end > 0 && OG_TRAILING_PUNCT.has(text[end - 1])) end -= 1;
+  return text.slice(0, end).trimEnd();
+}
+
 /** Wraps mixed Latin/CJK text to `maxLines` lines, breaking English on word boundaries. */
 export function wrapOgText(rawText, maxUnitsPerLine, maxLines) {
   const clean = String(rawText ?? "").replace(/\s+/gu, " ").trim();
@@ -74,7 +82,7 @@ export function wrapOgText(rawText, maxUnitsPerLine, maxLines) {
     }
     if (lines.length + 1 >= maxLines) {
       const trimmed = (lastSpaceIdx > current.length * 0.45 ? current.slice(0, lastSpaceIdx) : current).trimEnd();
-      lines.push(`${trimmed.replace(/[，,、；;：:\-–—]+$/u, "")}…`);
+      lines.push(`${trimTrailingOgPunct(trimmed)}…`);
       return lines;
     }
     if (lastSpaceIdx > current.length * 0.4 && ch !== " ") {
@@ -108,13 +116,12 @@ function extractCardSummary(body, explicitSummary) {
       || part.startsWith("~~~")
       || part.startsWith("<!--")
       || /^[-*_]{3,}$/u.test(part)
-      || /^!\[[^\]]*\]\([^)]+\)$/u.test(part)
     ) {
       continue;
     }
     const cleaned = part
-      .replace(/!\[[^\]]*\]\([^)]+\)/gu, " ")
-      .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/gu, "$1")
+      .replace(/!\[[^[\]]*\]\([^)]+\)/gu, " ")
+      .replace(/\[([^[\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/gu, "$1")
       .replace(/^>\s?/gmu, "")
       .replace(/[*_`~]/gu, "")
       .replace(/\s+/gu, " ")
