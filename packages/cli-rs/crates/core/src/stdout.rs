@@ -17,11 +17,7 @@ pub fn write_chunk(out: &mut impl Write, text: Arguments<'_>) -> io::Result<bool
 
 /// Writes `text` to `out` and flushes it, returning `Ok(false)` on broken pipe.
 pub fn write_str(out: &mut impl Write, text: &str) -> io::Result<bool> {
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(false),
-        Err(err) => Err(err),
-    }
+    write_chunk(out, format_args!("{text}"))
 }
 
 /// Writes a single line (with trailing `\n`) to `out`, returning `Ok(false)` on
