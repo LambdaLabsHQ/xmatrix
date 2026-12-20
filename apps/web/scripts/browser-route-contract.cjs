@@ -70,6 +70,10 @@ const standalone = new Map([
   ["/api/secret-requests/fulfill", ["POST"]],
   ["/api/xmatrix/native-session", ["GET", "POST", "DELETE"]],
   ["/api/xmatrix/me/avatar", ["POST", "DELETE"]],
+  ["/api/public/engagement", ["GET"]],
+  ["/api/public/engagement/react", ["POST"]],
+  ["/api/public/engagement/vote", ["POST"]],
+  ["/api/public/engagement/comments", ["POST"]],
 ]);
 
 function browserRules(registry, transports, children = nested) {
