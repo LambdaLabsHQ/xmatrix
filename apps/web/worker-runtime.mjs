@@ -21,7 +21,8 @@ import {
   applyQueuedWorkerSetCookies,
   runWithWorkerRequestContext,
 } from "./worker/request-context.mjs";
-import { tryServeRobotsOrSitemap } from "./worker/robots-sitemap.mjs";
+import { tryHandlePublicOgImage } from "./worker/public-og-image.mjs";
+import { tryServePublicSitemap, tryServeRobotsOrSitemap } from "./worker/robots-sitemap.mjs";
 import { applySecurityHeaders } from "./worker/security-headers.mjs";
 
 import { isAppShellPath } from "./src/lib/app-shell-route.ts";
@@ -244,6 +245,12 @@ export function createWebWorker({
 
           const robotsOrSitemap = tryServeRobotsOrSitemap(request, url, env);
           if (robotsOrSitemap) return finalize(robotsOrSitemap);
+
+          const publicSitemap = await tryServePublicSitemap(request, url, env, ctx);
+          if (publicSitemap) return finalize(publicSitemap);
+
+          const publicOgImage = await tryHandlePublicOgImage(request, url, env, ctx);
+          if (publicOgImage) return finalize(publicOgImage);
 
           const middlewareResponse = tryHandleWorkerMiddleware(request, url);
           if (middlewareResponse) {

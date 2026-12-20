@@ -6,6 +6,7 @@ import {
   normalizePublicSlug,
   sha256Hex,
   type PublicShareKind,
+  type PublicSitemapEntry,
 } from "@xmatrix/protocol";
 import type { AuthorityDatabase } from "./contracts.js";
 import { DatabaseContractError } from "./errors.js";
@@ -87,6 +88,7 @@ export interface PublicPageEtagInput {
   readonly spaceName: string;
   readonly openToJoin: boolean;
   readonly publicHistoryEnabled?: boolean;
+  readonly summary?: string | null;
   readonly children: readonly {
     readonly pageId: string;
     readonly publicId: string | null;
@@ -123,6 +125,7 @@ export async function buildPublicPageEtag(input: PublicPageEtagInput): Promise<s
     input.spaceName,
     input.openToJoin,
     Boolean(input.publicHistoryEnabled),
+    input.summary ?? null,
     input.children.map((child) => [
       child.pageId,
       child.publicId ?? "",
@@ -574,6 +577,118 @@ export class PostgresPublicShareRouteDirectory {
       }
     }
     throw new DatabaseContractError("Unable to mint unique public share ids");
+  }
+
+  /**
+   * Synchronizes the sitemap publication state on `control.public_share_routes`.
+   * Setting `publishedAt` to `null` immediately removes the entry from `/api/public/sitemap`.
+   */
+  async syncPublication(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      publicId: string;
+      spaceId: string;
+      targetId: string;
+      publishedAt: string | null;
+      canonicalSegment: string | null;
+      contentUpdatedAt?: string | null;
+    },
+  ): Promise<void> {
+    if (!isValidPublicShareId(input.publicId)) return;
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
+    const targetId = boundedDatabaseIdentifier(input.targetId, "targetId");
+    const segment = input.publishedAt && input.canonicalSegment && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(input.canonicalSegment)
+      ? input.canonicalSegment.slice(0, 80)
+      : null;
+    const publishedAt = segment ? input.publishedAt : null;
+    const contentUpdatedAt = publishedAt ? (input.contentUpdatedAt ?? publishedAt) : null;
+    await this.directoryDatabase.transaction({
+      requestId,
+      operation: context.operation,
+    }, (tx) => tx.query({
+      name: "public_share_route_sync_publication_v1",
+      text: `UPDATE control.public_share_routes
+        SET published_at = $5::timestamptz,
+            canonical_segment = $6,
+            content_updated_at = $7::timestamptz,
+            updated_at = clock_timestamp()
+        WHERE public_id = $1 AND kind = $2 AND space_id = $3 AND target_id = $4`,
+      values: [input.publicId, input.kind, spaceId, targetId, publishedAt, segment, contentUpdatedAt],
+      maxRows: 0,
+    }));
+  }
+
+  /** Clears sitemap publication entries for targets that were unpublished, restricted, or deleted. */
+  async clearPublications(
+    context: { requestId: string; operation: string },
+    input: {
+      kind: PublicShareKind;
+      spaceId: string;
+      targetIds: readonly string[];
+    },
+  ): Promise<void> {
+    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
+    if (targetIds.length === 0) return;
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
+    await this.directoryDatabase.transaction({
+      requestId,
+      operation: context.operation,
+    }, (tx) => tx.query({
+      name: "public_share_route_clear_publications_v1",
+      text: `UPDATE control.public_share_routes
+        SET published_at = NULL,
+            canonical_segment = NULL,
+            content_updated_at = NULL,
+            updated_at = clock_timestamp()
+        WHERE kind = $1 AND space_id = $2 AND target_id = ANY($3::text[])
+          AND published_at IS NOT NULL`,
+      values: [input.kind, spaceId, targetIds],
+      maxRows: 0,
+    }));
+  }
+
+  /** Returns bounded currently-published routes across all Spaces for `/api/public/sitemap`. */
+  async listPublishedRoutes(
+    context: { requestId: string; operation: string },
+    input?: { limit?: number },
+  ): Promise<readonly PublicSitemapEntry[]> {
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const limit = Math.max(1, Math.min(1000, Math.floor(input?.limit ?? 1000)));
+    const rows = await this.directoryDatabase.transaction({
+      requestId,
+      operation: context.operation,
+      statement: "single_read",
+    }, (tx) => tx.query<QueryResultRow & {
+      kind: PublicShareKind;
+      public_id: string;
+      canonical_segment: string;
+      published_at: Date | string;
+      content_updated_at: Date | string | null;
+    }>({
+      name: "public_share_route_list_published_v1",
+      text: `SELECT kind, public_id, canonical_segment, published_at, content_updated_at
+        FROM control.public_share_routes
+        WHERE published_at IS NOT NULL AND canonical_segment IS NOT NULL
+        ORDER BY content_updated_at DESC NULLS LAST, public_id ASC
+        LIMIT $1`,
+      values: [limit],
+      maxRows: limit,
+    }));
+    return rows.map((row) => {
+      const publishedAt = row.published_at instanceof Date ? row.published_at.toISOString() : String(row.published_at);
+      const rawUpdated = row.content_updated_at ?? row.published_at;
+      const updatedAt = rawUpdated instanceof Date ? rawUpdated.toISOString() : String(rawUpdated);
+      return Object.freeze({
+        kind: row.kind,
+        publicId: row.public_id,
+        canonicalSegment: row.canonical_segment,
+        publishedAt,
+        updatedAt,
+      });
+    });
   }
 }
 
