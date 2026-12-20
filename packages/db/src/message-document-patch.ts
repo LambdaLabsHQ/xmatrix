@@ -81,7 +81,37 @@ export interface MessageInlineRowUpdateInput {
   now: string;
   prepared: PreparedPostgresMessageRecord;
   previewJson: string | null;
+  nextBody?: string | null;
 }
+
+const DOC_BLOCK_EDIT_CTE_TAIL = `, doc_block AS (
+  INSERT INTO data.channel_document_blocks
+    (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body,
+     entity_version, author_kind, author_id, attachments_json, metadata_json,
+     media_refs_json, archived_at, created_at, updated_at)
+  SELECT updated.space_id, updated.channel_id, updated.message_id, updated.eff_pos,
+    updated.timeline_sequence,
+    CASE WHEN updated.message_kind = 'xmatrix.message.text' THEN 'prose' ELSE updated.message_kind END,
+    COALESCE($16::text, ''),
+    updated.entity_version, updated.author_kind, updated.author_id,
+    updated.attachments_json, '{}'::jsonb, '[]'::jsonb, NULL,
+    LEAST(updated.created_at, $6::timestamptz), $6::timestamptz
+  FROM updated
+  WHERE updated.container_kind = 'channel'
+  ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
+    position = EXCLUDED.position,
+    legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
+    block_kind = EXCLUDED.block_kind,
+    body = CASE WHEN $16::text IS NOT NULL THEN EXCLUDED.body ELSE data.channel_document_blocks.body END,
+    entity_version = EXCLUDED.entity_version,
+    archived_at = NULL,
+    updated_at = GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)
+) SELECT message_id FROM updated`;
+
+const UPDATED_MESSAGE_RETURNING = `RETURNING space_id, channel_id, message_id, container_kind,
+    COALESCE(position, lpad(timeline_sequence::text, 19, '0')) AS eff_pos,
+    timeline_sequence, message_kind, entity_version, author_kind, author_id,
+    attachments_json, created_at`;
 
 export async function runMessageEditRowUpdate(
   transaction: DatabaseTransaction,
@@ -95,17 +125,21 @@ export async function runMessageEditRowUpdate(
     input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
     input.senderSnapshotDigest, input.recordDigest, input.prepared.recordEncodedBytes,
     input.expectedVersion, input.previewJson,
+    typeof input.nextBody === "string" ? input.nextBody : null,
   ];
   const hasLaunchTargets = input.agentInvocationTargetsJson !== undefined;
   const updated = await transaction.query({
     name: hasLaunchTargets ? "message_edit_update_with_launch_v1" : "message_edit_update_v1",
-    text: `UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, content_hash = $5, edited_at = $6,
-      updated_at = $6, codec_id = $7, payload_schema_version = $8,
-      field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
-      sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
-      preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $16::jsonb" : ""}
-      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-        AND entity_version = $14 RETURNING message_id`,
+    text: `WITH updated AS (
+      UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, content_hash = $5, edited_at = $6,
+        updated_at = $6, codec_id = $7, payload_schema_version = $8,
+        field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
+        sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
+        preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $17::jsonb" : ""}
+        WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          AND entity_version = $14
+        ${UPDATED_MESSAGE_RETURNING}
+    )${DOC_BLOCK_EDIT_CTE_TAIL}`,
     values: hasLaunchTargets ? [...editValues, input.agentInvocationTargetsJson] : editValues,
     maxRows: 1,
   });
@@ -128,14 +162,39 @@ export async function runMessageTombstoneRowUpdate(
   const field = input.kind === "recall" ? "recalled_at" : "deleted_at";
   const updated = await transaction.query({
     name: input.kind === "recall" ? "message_recall_update_v1" : "message_delete_update_v1",
-    text: `UPDATE data.messages SET ${field} = $4, entity_version = $5, invocation_input_version = $5, updated_at = $4,
-      content_hash = $6, payload_kind = 'redacted', payload_ref = $8,
-      archive_source_json = NULL, field_presence_base64 = NULL,
-      payload_bundle_base64 = NULL, legacy_body = NULL, body_hash = NULL,
-      sender_snapshot_digest = NULL, record_digest = NULL, record_encoded_bytes = NULL,
-      preview_json = NULL
-      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-        AND entity_version = $7 RETURNING message_id`,
+    text: `WITH updated AS (
+      UPDATE data.messages SET ${field} = $4, entity_version = $5, invocation_input_version = $5, updated_at = $4,
+        content_hash = $6, payload_kind = 'redacted', payload_ref = $8,
+        archive_source_json = NULL, field_presence_base64 = NULL,
+        payload_bundle_base64 = NULL, legacy_body = NULL, body_hash = NULL,
+        sender_snapshot_digest = NULL, record_digest = NULL, record_encoded_bytes = NULL,
+        preview_json = NULL
+        WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          AND entity_version = $7
+        ${UPDATED_MESSAGE_RETURNING}
+    ), doc_block AS (
+      INSERT INTO data.channel_document_blocks
+        (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body,
+         entity_version, author_kind, author_id, attachments_json, metadata_json,
+         media_refs_json, archived_at, created_at, updated_at)
+      SELECT updated.space_id, updated.channel_id, updated.message_id, updated.eff_pos,
+        updated.timeline_sequence,
+        CASE WHEN updated.message_kind = 'xmatrix.message.text' THEN 'prose' ELSE updated.message_kind END,
+        '', updated.entity_version, updated.author_kind, updated.author_id,
+        '[]'::jsonb, '{}'::jsonb, '[]'::jsonb, $4::timestamptz,
+        LEAST(updated.created_at, $4::timestamptz), $4::timestamptz
+      FROM updated
+      WHERE updated.container_kind = 'channel'
+      ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
+        position = EXCLUDED.position,
+        legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
+        block_kind = EXCLUDED.block_kind,
+        body = '',
+        entity_version = EXCLUDED.entity_version,
+        attachments_json = '[]'::jsonb,
+        archived_at = $4::timestamptz,
+        updated_at = GREATEST(data.channel_document_blocks.updated_at, $4::timestamptz)
+    ) SELECT message_id FROM updated`,
     values: [
       input.spaceId, input.channelId, input.messageId, input.now, input.entityVersion,
       input.redactedContentHash, input.expectedVersion, `redacted:${input.redactedContentHash}`,
@@ -151,21 +210,26 @@ export async function runMessageRestoreRowUpdate(
 ): Promise<boolean> {
   const updated = await transaction.query({
     name: "message_document_restore_update_v1",
-    text: `UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
-        content_hash = $5, payload_kind = 'hot-inline', payload_ref = $16,
-        edited_at = $6, recalled_at = NULL, updated_at = $6, codec_id = $7,
-        payload_schema_version = $8, field_presence_base64 = $9, payload_bundle_base64 = $10,
-        body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
-        record_encoded_bytes = $13, preview_json = $15::jsonb
-      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-        AND container_kind = 'channel'
-        AND entity_version = $14 RETURNING message_id`,
+    text: `WITH updated AS (
+      UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
+          content_hash = $5, payload_kind = 'hot-inline', payload_ref = $17,
+          edited_at = $6, recalled_at = NULL, updated_at = $6, codec_id = $7,
+          payload_schema_version = $8, field_presence_base64 = $9, payload_bundle_base64 = $10,
+          body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
+          record_encoded_bytes = $13, preview_json = $15::jsonb
+        WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          AND container_kind = 'channel'
+          AND entity_version = $14
+        ${UPDATED_MESSAGE_RETURNING}
+    )${DOC_BLOCK_EDIT_CTE_TAIL}`,
     values: [
       input.spaceId, input.channelId, input.messageId, input.entityVersion, input.bodyHash, input.now,
       input.prepared.codecId, input.prepared.payloadSchemaVersion,
       input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
       input.senderSnapshotDigest, input.recordDigest, input.prepared.recordEncodedBytes,
-      input.expectedVersion, input.previewJson, `inline:${input.bodyHash}`,
+      input.expectedVersion, input.previewJson,
+      typeof input.nextBody === "string" ? input.nextBody : null,
+      `inline:${input.bodyHash}`,
     ],
     maxRows: 1,
   });

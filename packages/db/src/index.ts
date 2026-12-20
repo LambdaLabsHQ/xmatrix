@@ -75,6 +75,8 @@ export type { MessagePreview } from "./message-preview.js";
 export {
   cutoverChannelDocumentBlocksInTx,
   listChannelDocumentCommentsInTx,
+  lockAndReadLegacyChannelMessagesForCutoverInTx,
+  mirrorLegacyDocumentCommentInTx,
   readChannelDocumentCommentInTx,
   readChannelDocumentFromBlocksInTx,
   resolveChannelDocumentLegacyLinkInTx,

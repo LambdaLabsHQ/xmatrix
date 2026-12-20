@@ -469,9 +469,25 @@ export async function writeMessageCollection(transaction: DatabaseTransaction, n
     : ` invocation_input_version = ${input.invocationInputVersion},`;
   const updated = await transaction.query({
     name,
-    text: `UPDATE data.messages SET ${input.column} = $4::jsonb, entity_version = $5,${invocation}
-      updated_at = $6 WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-      AND entity_version = $7 RETURNING message_id`,
+    text: input.column === "attachments_json"
+      ? `WITH updated AS (
+          UPDATE data.messages SET attachments_json = $4::jsonb, entity_version = $5,${invocation}
+            updated_at = $6 WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+            AND entity_version = $7 RETURNING space_id, channel_id, message_id, container_kind
+        ), doc_block AS (
+          UPDATE data.channel_document_blocks
+          SET attachments_json = $4::jsonb,
+              entity_version = $5,
+              updated_at = GREATEST(data.channel_document_blocks.updated_at, $6::timestamptz)
+          FROM updated
+          WHERE data.channel_document_blocks.space_id = updated.space_id
+            AND data.channel_document_blocks.channel_id = updated.channel_id
+            AND data.channel_document_blocks.block_id = updated.message_id
+            AND updated.container_kind = 'channel'
+        ) SELECT message_id FROM updated`
+      : `UPDATE data.messages SET ${input.column} = $4::jsonb, entity_version = $5,${invocation}
+          updated_at = $6 WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          AND entity_version = $7 RETURNING message_id`,
     values: [input.spaceId, input.channelId, input.messageId, JSON.stringify(input.collection),
       input.entityVersion, input.now, input.expectedVersion], maxRows: 1,
   });
@@ -1014,6 +1030,12 @@ export async function finalizeMutation(
           content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
           updated_at = EXCLUDED.updated_at
         RETURNING content_revision
+      ), doc_head AS (
+        INSERT INTO data.channel_documents (space_id, channel_id, content_revision, updated_at)
+        SELECT $1,$2,rev.content_revision,$9 FROM rev
+        ON CONFLICT (space_id, channel_id) DO UPDATE SET
+          content_revision = GREATEST(data.channel_documents.content_revision, EXCLUDED.content_revision),
+          updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)
       ), replay AS (
         INSERT INTO data.idempotency_keys
           (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)

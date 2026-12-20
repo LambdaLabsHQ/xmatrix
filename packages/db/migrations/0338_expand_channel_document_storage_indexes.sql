@@ -1,7 +1,7 @@
 -- xmatrix:online-indexes
 -- Online indexes for unified Channel document blocks and cross-source comments.
 CREATE INDEX CONCURRENTLY channel_document_blocks_channel_pos_idx
-  ON data.channel_document_blocks (space_id, channel_id, position, block_id)
+  ON data.channel_document_blocks (space_id, channel_id, position COLLATE "C", block_id COLLATE "C")
   WHERE archived_at IS NULL;
 CREATE INDEX CONCURRENTLY channel_document_blocks_legacy_seq_idx
   ON data.channel_document_blocks (space_id, channel_id, legacy_sequence)
