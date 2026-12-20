@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import {
   parseChannelDocumentCommentCreateRequest,
+  parseChannelDocumentCommentPayload,
   parseChannelDocumentCommentUpdateRequest,
   parseChannelDocumentCursorRequest,
   parseChannelDocumentPatchRequest,
@@ -37,6 +38,7 @@ import {
   documentEnds,
   MAX_DOCUMENT_WINDOW_CHUNKS,
   projectHistoryPayloadWindow,
+  readDocumentCommentEnds,
   readSelectionHistory,
   type DocumentEnds,
   type HistoryPayload,
@@ -54,7 +56,7 @@ import {
 import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
-import { postgresReadChannelBlockText } from "./postgres-message-authority";
+import { postgresMessageErrorResponse, postgresReadChannelBlockText } from "./postgres-message-authority";
 import { channelAboutEventForMessage } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
@@ -138,7 +140,7 @@ async function loadDocumentWriteContext<T>(
   c: DocumentRouteContext,
   parseBody: (raw: unknown) => T | undefined,
   invalidMessage: string,
-  ends?: (request: T) => DocumentEnds | undefined,
+  ends?: (request: T, actor: DocumentWriteActor, channelId: string) => DocumentEnds | undefined | Promise<DocumentEnds>,
 ): Promise<
   | {
       readonly ok: true;
@@ -164,7 +166,13 @@ async function loadDocumentWriteContext<T>(
       response: c.json({ error: invalidMessage, code: "invalid_request" }, 400),
     };
   }
-  const loaded = await readMaxDocumentWindow(c.env, channelId, actor.principal, ends?.(input));
+  let endpoints: DocumentEnds | undefined;
+  try {
+    endpoints = await ends?.(input, actor, channelId);
+  } catch (error) {
+    return { ok: false, response: postgresMessageErrorResponse(error) };
+  }
+  const loaded = await readMaxDocumentWindow(c.env, channelId, actor.principal, endpoints);
   if (!loaded.ok) return { ok: false, response: loaded.response };
   return {
     ok: true,
@@ -203,18 +211,28 @@ async function persistDocumentComment(
     readonly chunkLength: number;
     readonly commentId: string;
     readonly commandPrefix: string;
+    readonly expectedAnnotationVersion: number;
     readonly payload: ChannelDocumentCommentPayload;
     readonly window: Parameters<typeof buildDocumentCommentView>[4];
     readonly status: 200 | 201;
   },
 ) {
+  // Reject content the read codec would discard, including a reply past the thread limit.
+  const parsed = parseChannelDocumentCommentPayload(input.payload);
+  if (!parsed || parsed.replies.length !== input.payload.replies.length) {
+    return c.json({ error: "The comment or thread exceeds the document limits.", code: "document_comment_limit" }, 413);
+  }
   const authorLabel = documentActorLabel(input.actor);
   const res = await channelMessageResult(() =>
     channelMessageCommand(c.env, input.channelId, "document-comment-annotation", {
-      commandId: productCommandId(c.req.raw, input.commandPrefix, input.commentId),
+      // A thread can receive many replies and pass through the same status
+      // repeatedly. Only a request identifies a single operation.
+      commandId: productCommandId(c.req.raw, input.commandPrefix),
       channelId: input.channelId,
       messageId: input.chunkId,
       annotationId: input.commentId,
+      expectedAnnotationVersion: input.expectedAnnotationVersion,
+      expectedEntityVersion: input.window?.chunks.find(chunk => chunk.chunkId === input.chunkId)?.entityVersion,
       payload: input.payload,
       authorLabel,
       principal: input.actor.principal,
@@ -575,6 +593,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       chunkLength: startChunk.body.length,
       commentId,
       commandPrefix: "doc-comment-create",
+      expectedAnnotationVersion: 0,
       payload,
       window,
       status: 201,
@@ -582,7 +601,8 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
   }));
 
   app.post("/api/channels/:channelId/document/comments/:commentId", (c) => jsonErrors(c, async () => {
-    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update");
+    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update",
+      (_, actor, channelId) => readDocumentCommentEnds(c.env, channelId, actor.principal, c.req.param("commentId")));
     if (!ctx.ok) return ctx.response;
     const { channelId, actor, input: updateReq, window } = ctx;
     const commentId = c.req.param("commentId");
@@ -630,6 +650,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       chunkStart: existing.chunkStart,
       chunkLength: existing.chunkLength,
       commentId: existing.id,
+      expectedAnnotationVersion: existing.version ?? -1,
       commandPrefix: `doc-comment-${updateReq.action}`,
       payload: nextPayload,
       window,

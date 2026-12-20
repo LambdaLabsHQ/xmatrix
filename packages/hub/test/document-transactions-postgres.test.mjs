@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { Hono } from "hono";
+import * as protocol from "@xmatrix/protocol";
+import * as shared from "../src/index-shared.ts";
+import * as messages from "../src/channel-messages.ts";
+import * as adapter from "../src/channel-document-adapter.ts";
+import * as windows from "../src/channel-document-window.ts";
+import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { PostgresPageRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
-import { readSelectionHistory, projectHistoryPayloadWindow } from "../src/channel-document-window.ts";
-import { channelMessageCommand } from "../src/channel-messages.ts";
-import { projectChannelDocumentComments, projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
 import {
   DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
@@ -14,10 +18,39 @@ import {
 } from "../src/document-transactions.ts";
 import {
   postgresMessageAppend,
+  postgresMessageErrorResponse,
   postgresMessageHistory,
   postgresMessageOutline,
 } from "../src/postgres-message-authority.ts";
 import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
+
+const { readDocumentCommentEnds, readSelectionHistory, projectHistoryPayloadWindow } = windows;
+const { channelMessageCommand } = messages;
+const { projectChannelDocumentComments, projectChannelDocumentWindow } = adapter;
+
+// Exercise the real route, command IDs and database checks with a fixture user.
+async function commentClient(env, channelId, user) {
+  const modules = {
+    "@xmatrix/protocol": protocol,
+    "./index-shared": { ...shared, requireAuth: async () => user },
+    "./agent-run-channel-delegation": { messageMutationActor },
+    "./channel-messages": messages,
+    "./channel-document-window": windows,
+    "./channel-document-adapter": adapter,
+    "./postgres-message-authority": { postgresMessageErrorResponse },
+  };
+  const routes = await loadCommonJsSourceModule(new URL("../src/index-routes-channel-document.ts", import.meta.url),
+    name => modules[name] ?? {});
+  const app = new Hono();
+  routes.registerChannelDocumentRoutes(app);
+  return async (id, payload, expected = 200) => {
+    const response = await app.request(`/api/channels/${channelId}/document/comments/${id}`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }, env);
+    const result = await response.json();
+    assert.equal(response.status, expected, result.error);
+    return result.comment;
+  };
+}
 
 function makeAuthUser(id, name = id) {
   return {
@@ -432,6 +465,45 @@ integration(
       await undoUnifiedDocumentTransaction(env, { ...byOwner, request: { opId: randomUUID(), undo: receipt.undo } });
       assert.equal((await readPatchSnapshot()).window.view.text, beforePatch.window.view.text);
 
+      // Both endpoints are outside the latest 200 paragraphs. A reply must
+      // follow the stored endpoints even if all copies contain identical text.
+      const historicId = randomUUID();
+      const historicEnd = reverse.view.blocks.find(b => b.blockId === "copy-219").start + 2;
+      const threadBody = {
+        charStart: 0, charEnd: oldTarget.end - from, endChunkId: "copy-219", endCharOffset: 2,
+        quote: reverse.view.text.slice(from, historicEnd).slice(0, 200),
+        authorLabel: "Owner", authorKind: "user", createdAt: new Date().toISOString(),
+        body: "An earlier passage", replies: [], status: "open",
+      };
+      const save = (expectedAnnotationVersion, payload) =>
+        channelMessageCommand(env, channelId, "document-comment-annotation", {
+          commandId: randomUUID(), channelId, messageId: "copy-11", annotationId: historicId,
+          principal: ownerActor.principal, authorLabel: "Owner", expectedAnnotationVersion, payload,
+        });
+      await save(0, threadBody);
+      const lookup = id => readDocumentCommentEnds(env, channelId, ownerActor.principal, id);
+      await assert.rejects(lookup(randomUUID()), e => e.code === "comment_not_found");
+      const ends = await lookup(historicId);
+      assert.deepEqual(ends, ["copy-11", "copy-219"]);
+      const reply = { id: randomUUID(), authorLabel: "Owner", authorKind: "user",
+        createdAt: new Date().toISOString(), body: "A reply" };
+      await save(1, { ...threadBody, replies: [reply] });
+      await assert.rejects(save(1, { ...threadBody, status: "resolved" }), e => e.code === "revision_conflict");
+      const earlier = projectChannelDocumentComments(await readBetween(...ends)).find(c => c.id === historicId);
+      assert.deepEqual([earlier.docStart, earlier.docEnd], [from, historicEnd]);
+      assert.deepEqual(earlier.replies, [reply]);
+
+      const update = await commentClient(env, channelId, ownerAuth);
+      await update(randomUUID(), { action: "resolve" }, 404);
+      await update(historicId, { action: "reply", body: "Second" });
+      const third = await update(historicId, { action: "reply", body: "Third" });
+      assert.deepEqual(third.replies.map(r => r.body), ["A reply", "Second", "Third"]);
+      for (const [action, status] of [["resolve", "resolved"], ["reopen", "open"], ["resolve", "resolved"]]) {
+        const updated = await update(historicId, { action });
+        assert.equal(updated.status, status);
+        assert.equal(updated.replies.length, 3);
+      }
+
       // 7. Cross-row Markdown code-fence state in postgresMessageOutline ignores headings inside split fences.
       const fenceChannel = "ch-fence";
       await f.run(
@@ -549,6 +621,8 @@ integration(
       assert.equal(committedBlock.message.annotations.find(a => a.id === suffix).target.messageId, "f4");
       assert.equal(committedBlock.message.annotations.find(a => a.id === cross).payload.endChunkId, undefined);
       checkThreads(await readComments(), "new words");
+      assert.deepEqual(await readDocumentCommentEnds(env, fenceChannel, actor.principal, suffix), ["f4", "f4"]);
+      await assert.rejects(lookup(suffix), e => e.code === "comment_not_found");
       const rows = await f.run(`SELECT annotation_id, message_id, payload_json FROM data.message_annotations
         WHERE space_id = $1 AND channel_id = $2 AND annotation_id IN ($3, $4)`, [spaceId, fenceChannel, cross, suffix]);
       assert.deepEqual(rows.map(row => row.message_id), ["f4", "f4"]);

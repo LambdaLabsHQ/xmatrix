@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Reply to comments in earlier passages
+
+Replies and changes to comment status follow the selected passage even after a paragraph merge or more than 200 later paragraphs. If another edit changes the thread while saving, refresh before retrying. Replies to cross-paragraph annotations accept text only.
+
+Ship Hub and Web. Verify a reply and resolution in an earlier window, a moved thread and two simultaneous edits. No migration. Recover with a CI-validated revert.
+
 ## Unreleased — Undo a document edit from its CLI receipt
 
 `xmatrix channel doc patch <id> --json` returns the operation ID, updated window token and undo data when available. Pass a private receipt through stdin to `xmatrix channel doc undo <id> --undo - --json`. The next receipt can redo the change. Pick a unique `--op-id` before editing and reuse it only for an identical retry. Keep receipts private because they contain selected text.

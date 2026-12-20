@@ -166,6 +166,7 @@ export function useChannelInlineComments(options: {
     attachments?: readonly ChannelAttachment[],
   ) => {
     if (thread.source === "annotation") {
+      if (attachments?.length) throw new UserFacingProblem("跨段批注需要纯文本。");
       await mutateAnnotationComment(thread, { action: "reply", body });
       return;
     }

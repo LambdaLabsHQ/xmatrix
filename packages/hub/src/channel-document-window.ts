@@ -1,8 +1,14 @@
 import { MessageAuthorityError } from "@xmatrix/db";
-import { effectiveBlockPosition, type DirectedDocumentRange, type DocumentWindowToken } from "@xmatrix/protocol";
+import {
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  effectiveBlockPosition,
+  parseChannelDocumentCommentPayload,
+  type DirectedDocumentRange,
+  type DocumentWindowToken,
+} from "@xmatrix/protocol";
 import { projectChannelDocumentWindow } from "./channel-document-adapter";
 import type { ChannelDocumentHistoryMessage } from "./channel-document-history";
-import { channelMessageHistory } from "./channel-messages";
+import { channelMessageAnnotations, channelMessageHistory } from "./channel-messages";
 import type { Env } from "./types";
 
 export const MAX_DOCUMENT_WINDOW_CHUNKS = 200;
@@ -33,6 +39,26 @@ export function documentEnds(request: {
   const first = request.range?.anchor.blockId ?? request.startBlockId;
   const last = request.range?.focus.blockId ?? request.endBlockId;
   return first ? [first, last ?? first] : undefined;
+}
+
+// Resolve the current placement by thread ID under the same read authority
+// as the document. The original paragraph may have been absorbed by a merge.
+export async function readDocumentCommentEnds(
+  env: Env,
+  channelId: string,
+  principal: Parameters<typeof channelMessageAnnotations>[1]["principal"],
+  commentId: string,
+): Promise<DocumentEnds> {
+  const { annotations } = await channelMessageAnnotations(env, {
+    channelId, principal, namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, annotationId: commentId,
+  });
+  const entry = Array.isArray(annotations) ? annotations.find(item => item.id === commentId) : undefined;
+  const start = entry?.target?.messageId;
+  const payload = parseChannelDocumentCommentPayload(entry?.payload);
+  if (!payload || typeof start !== "string" || !start) {
+    throw new MessageAuthorityError("comment_not_found", 404, "Document comment not found");
+  }
+  return [start, payload.endChunkId ?? start];
 }
 
 // A physical PostgreSQL page is not a document boundary. Start at the later

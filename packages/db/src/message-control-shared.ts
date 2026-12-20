@@ -251,6 +251,7 @@ export type PostgresMessageCollectionMutation = PostgresMessageMutationBase & (
     }
   | {
       kind: "document-comment";
+      expectedAnnotationVersion: number;
       annotationId: string;
       payload: Record<string, unknown>;
       authorLabel: string;

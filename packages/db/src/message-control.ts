@@ -650,6 +650,12 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           if (index >= 0 && String(collection[index]!.namespace ?? "") !== docCommentNamespace) {
             throw new MessageAuthorityError("forbidden", 403, "Annotation belongs to another namespace");
           }
+          // A range edit may have moved this thread to a different paragraph.
+          // Never recreate the old copy or replace newer replies during a retry.
+          const version = index < 0 ? 0 : Number(collection[index]!.version);
+          if (version !== input.expectedAnnotationVersion) {
+            throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed. Refresh and retry.");
+          }
           const authorLabel = bounded(input.authorLabel, "authorLabel");
           result = await putMessageAnnotation(transaction, "message_annotation_upsert_v1", {
             spaceId, channelId, messageId, annotationId, namespace: docCommentNamespace, collection, index,
@@ -1192,6 +1198,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     channelId: string;
     principal: MessagePrincipal;
     namespace?: string;
+    annotationId?: string;
     messageId?: string;
     afterCreatedAt?: string;
   }): Promise<{ annotations: Record<string, unknown>[]; cursor: null }> {
@@ -1210,15 +1217,17 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       }>({
         // Channel-target rows are the retired Channel memory, kept as data
         // only; they are not annotations of a message.
-        name: "message_annotations_list_v2",
+        name: "message_annotations_list_v3",
         text: `SELECT annotation_id, namespace, message_id, payload_json, author_user_id,
             author_label, version, created_at, updated_at FROM data.message_annotations
           WHERE space_id = $1 AND channel_id = $2 AND target_kind <> 'channel'
             AND ($3::text IS NULL OR namespace = $3)
             AND ($4::text IS NULL OR message_id = $4)
             AND ($5::timestamptz IS NULL OR created_at > $5)
+            AND ($6::text IS NULL OR annotation_id = $6)
           ORDER BY created_at, annotation_id LIMIT 200`,
-        values: [spaceId, channelId, namespace, messageId, afterCreatedAt], maxRows: 200,
+        values: [spaceId, channelId, namespace, messageId, afterCreatedAt,
+          input.annotationId ? bounded(input.annotationId, "annotationId") : null], maxRows: 200,
       });
       return {
         annotations: rows.map((row) => ({
