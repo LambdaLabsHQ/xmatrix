@@ -110,3 +110,18 @@ test("channel-switch-timing route writes anonymous hit/preload/miss durations an
   }
   assert.equal(written.length, 2);
 });
+
+test("an in-progress Channel switch is not a visible frame and cannot carry identifiers", async () => {
+  const { post, written } = createOnboardingApp();
+  const path = "/api/observable/channel-switch-timing";
+  const input = { device: "desktop_app", cache: "preload", waitingMs: 1002, stage: "context", messagesMs: 0, scale: "small" };
+  assert.equal((await post(path, input)).status, 204);
+  assert.equal(written[0].blobs[2], "channel_switch_waiting");
+  assert.equal(written[0].blobs[10], "small");
+  assert.equal(written[0].blobs[12], "context");
+  assert.deepEqual(written[0].doubles.slice(-2), [1002, 0]);
+  for (const extra of [{ visibleMs: 1234 }, { stage: "messages" }, { stage: "bogus" }, { waitingMs: 999 }, { messagesMs: 1200 }, { channelId: "abc" }]) {
+    assert.equal((await post(path, { ...input, ...extra })).status, 400);
+  }
+  assert.equal(written.length, 1);
+});

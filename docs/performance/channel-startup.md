@@ -243,7 +243,21 @@ target for each is a median of at most 30 ms and P95 of at most 50 ms including
 network waits. These targets are stricter than the synthetic release checks.
 The deployed client determines when timing starts and how it classifies the
 cache. Compare the same build against a pointer-down to painted-frame recording
-before claiming a speedup. Switches abandoned before visibility have no report.
+before claiming a speedup.
+
+For a foreground selection of a known nonempty Channel, the client sends at
+most one `channel_switch_waiting` checkpoint if a frame is still pending at
+one second. The checkpoint uses the diagnostics consent check and the admitted
+direct Hub path where available, so it need not queue behind a stalled edge
+request. It carries no Channel identifier. `waitingMs` is a lower bound.
+The stage records what the client knew then. `messages` means no message
+arrival was recorded, `context` means the opening context was incomplete,
+and `frame` means that context was available without a presented frame.
+None of these identifies a failed network hop. The daily check flags even a
+single checkpoint. Release comparisons show checkpoints alongside completions.
+A visit can produce both, so never sum them or use waits to qualify a percentile.
+Short abandoned visits, disabled diagnostics, and lost reports remain invisible.
+The daily alert and release check do not provide real-time paging.
 
 For each switch with `0 <= messagesMs <= visibleMs`, the report computes
 `visibleMs - messagesMs` before weighting percentiles. The per-switch replay

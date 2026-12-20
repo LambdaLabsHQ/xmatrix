@@ -63,3 +63,14 @@ test("version filters distinguish the reporting Hub from the client and reject n
   assert.throws(() => releaseSwitchQuery("web", [version, "bad'input"]), /version/u);
   assert.throws(() => releaseSwitchQuery("unknown", [version]), /Supply/u);
 });
+
+test("pending waits are evidence of a stall even when a release has no visible frames", () => {
+  const pending = { ...point, event: "channel_switch_waiting", stage: "context" };
+  const report = releaseEvidence("web", version, [pending]);
+  assert.equal(report.observed, false);
+  assert.equal(report.cohorts.length, 0);
+  assert.equal(report.waits[0].stage, "context");
+  assert.equal(report.waits[0].samples, 1);
+  assert.equal(releaseEvidence("hub", version, [pending]).waits.length, 0);
+  assert.equal(releaseEvidence("web", version, [point, pending]).cohorts.length, 1);
+});

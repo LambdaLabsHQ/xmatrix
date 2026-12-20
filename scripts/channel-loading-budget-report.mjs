@@ -133,7 +133,7 @@ export function loadingBudgetQueries(hours, options = {}) {
       FROM ${STARTUP_DATASET}
       WHERE blob1 = 'startup' AND blob3 = 'startup_timing' AND ${since}${versionClause}
       GROUP BY cache FORMAT JSON`,
-    switches: `SELECT blob4 AS cache,
+    switches: `SELECT blob4 AS cache, blob3 AS event, blob13 AS stage,
       count() AS samples,
       quantileExactWeighted(0.5)(double3, if(double3 >= 0, _sample_interval, 0)) AS visible_p50,
       quantileExactWeighted(0.95)(double3, if(double3 >= 0, _sample_interval, 0)) AS visible_p95,
@@ -151,8 +151,8 @@ export function loadingBudgetQueries(hours, options = {}) {
       sum(if(double3 >= 0, 1, 0)) AS with_visible,
       sum(if(double4 >= 0, 1, 0)) AS with_messages
       FROM ${STARTUP_DATASET}
-      WHERE blob1 = 'channel' AND blob3 = 'channel_switch_timing' AND ${since}${versionClause}
-      GROUP BY cache FORMAT JSON`,
+      WHERE blob1 = 'channel' AND blob3 IN ('channel_switch_timing', 'channel_switch_waiting') AND ${since}${versionClause}
+      GROUP BY cache, event, stage FORMAT JSON`,
     operations: `SELECT blob11 AS operation,
       count() AS samples,
       sum(double4 * _sample_interval) AS sessions,
@@ -222,10 +222,16 @@ function summarizeQueryBytes(rows) {
 
 /** Evaluates startup, switch, session-latency, and SQL byte measurements against `LOADING_PERFORMANCE_BUDGETS`. */
 export function assessLoadingReport(
-  { startup, switches = [], operations, queryBytes = [], initialOpen },
+  { startup, switches: observations = [], operations, queryBytes = [], initialOpen },
   budgets = LOADING_PERFORMANCE_BUDGETS,
 ) {
-  const failures = [];
+  // A pending visit can later paint. Keep its lower bound out of all
+  // completed-frame statistics, including the sample floor.
+  const switches = observations.filter(row => row.event !== "channel_switch_waiting");
+  const waits = observations.filter(row => row.event === "channel_switch_waiting")
+    .map(row => ({ cache: row.cache, stage: row.stage, samples: row.samples, elapsed: row.worst_ms }));
+  const failures = waits.map(row =>
+    `channel switch (${row.cache}) waiting at ${row.stage}, ${row.samples} checkpoint(s), longest wait at least ${row.elapsed} ms`);
   const insufficientSamples = [];
   const modelGaps = [];
   function enough(label, count) {
@@ -336,7 +342,7 @@ export function assessLoadingReport(
     }
   }
 
-  return { startup, switches, operations, queryBytes, initialOpen, modelGaps, failures, insufficientSamples };
+  return { startup, switches, waits, operations, queryBytes, initialOpen, modelGaps, failures, insufficientSamples };
 }
 
 export async function analyticsSql(account, token, sql, fetchImpl) {
@@ -418,6 +424,9 @@ export function formatLoadingBudgetReport(report) {
     }),
   ];
 
+  if (report.waits?.length) {
+    lines.push("", "Pending checkpoints may overlap later completions. Only completed frames enter percentiles.");
+  }
   if (report.switches?.length) {
     lines.push(
       ...(report.appVersion ? ["", `Client channel_switch_timing${clientScopeNote}`] : []),

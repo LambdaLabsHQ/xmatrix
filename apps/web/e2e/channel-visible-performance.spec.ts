@@ -134,34 +134,62 @@ test("a return with independently loaded Memory paints a cache hit on the first 
   await assertNoReplacementOpen(page, general.id);
 });
 
-test("a current batch arriving after selection fills an unopened Flow while its foreground read is pending", async ({ page }) => {
-  const target = { ...E2E_CHANNEL, id: "channel-racing", name: "racing", messageCount: 1,
-    historyHeadSequence: 1, lastMessageSequence: 1, contentAuthority: tail({ id: "channel-racing" }).contentAuthority };
-  await routeHumanSocket(page);
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, target] });
-  await recordSwitchTiming(page);
-  await fixtureRule(page, {
-    id: "racing-batch", pattern: "**/api/xmatrix/channels/tails",
-    responder: { kind: "deferred", json: { tails: [tail(target)] } },
+for (const [scenario, description] of [
+  ["fast", "a current batch arriving after selection fills an unopened Flow while its foreground read is pending"],
+  ["stall", "a stalled switch reports its wait before a visible frame, exactly once"],
+  ["leave", "a first selection from the list retains wait evidence when abandoned without a frame"],
+] as const) {
+  test(description, async ({ page }) => {
+    const stalled = scenario !== "fast";
+    const target = { ...E2E_CHANNEL, id: "channel-racing", name: "racing", messageCount: 1,
+      historyHeadSequence: 1, lastMessageSequence: 1, contentAuthority: tail({ id: "channel-racing" }).contentAuthority };
+    await routeHumanSocket(page);
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, target] });
+    await recordSwitchTiming(page);
+    await fixtureRule(page, {
+      id: "racing-batch", pattern: "**/api/xmatrix/channels/tails",
+      responder: { kind: "deferred", json: { tails: [tail(target)] } },
+    });
+    const initial = scenario === "leave" ? "" : "/general-cchannelgen";
+    await page.goto("/app/personal-sspaceperso/channels" + initial, { waitUntil: "domcontentloaded" });
+    await expect.poll(() => fixtureRequests(page, "racing-batch")).not.toHaveLength(0);
+    await fixtureRule(page, {
+      id: "held-open", pattern: "**/api/xmatrix/channels/open",
+      responder: { kind: "deferred", json: { history: tail(target) } },
+    });
+    await page.locator(`[data-channel-row-id="${target.id}"]`).click();
+    await expect.poll(() => fixtureRequests(page, "held-open")).not.toHaveLength(0);
+    if (stalled) {
+      await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 3000 }).toHaveLength(1);
+      const [pending] = await fixtureRequestBodies(page, "sample-timing");
+      expect(pending!.waitingMs).toBeGreaterThanOrEqual(1000);
+      expect(pending!.scale).toBe("small");
+      expect(pending!.stage).toBe("messages");
+      expect(pending).not.toHaveProperty("visibleMs");
+      expect(pending).not.toHaveProperty("messagesMs");
+      expect(pending).not.toHaveProperty("channelId");
+    }
+    if (scenario === "leave") {
+      await page.locator('[data-channel-row-id="channel-general"]').click();
+      await expect(page.locator('[data-channel-row-id="channel-general"]')).toHaveClass(/app-channel-row-active/);
+      await releaseFixture(page, "racing-batch");
+      await releaseFixture(page, "held-open");
+      await expect(page.locator(`[id="message:${target.id}"]`)).toHaveCount(0);
+      expect(await fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
+      return;
+    }
+    await releaseFixture(page, "racing-batch");
+    const message = page.locator(`[id="message:${target.id}"]`);
+    await expect(message).toBeVisible({ timeout: 3000 });
+    await expect(message).toBeInViewport();
+    await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toHaveLength(stalled ? 2 : 1);
+    const timing = (await fixtureRequestBodies(page, "sample-timing")).at(-1);
+    if (stalled) expect(timing!.visibleMs).toBeGreaterThanOrEqual(1000);
+    expect(timing!.messagesMs).toBeGreaterThan(0);
+    expect(timing!.messagesMs).toBeLessThanOrEqual(timing!.visibleMs as number);
+    await releaseFixture(page, "held-open");
   });
-  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect.poll(() => fixtureRequests(page, "racing-batch")).not.toHaveLength(0);
-  await fixtureRule(page, {
-    id: "held-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "deferred", json: { history: tail(target) } },
-  });
-  await page.locator(`[data-channel-row-id="${target.id}"]`).click();
-  await expect.poll(() => fixtureRequests(page, "held-open")).not.toHaveLength(0);
-  await releaseFixture(page, "racing-batch");
-  const message = page.locator(`[id="message:${target.id}"]`);
-  await expect(message).toBeVisible({ timeout: 3000 });
-  await expect(message).toBeInViewport();
-  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
-  const [timing] = await fixtureRequestBodies(page, "sample-timing");
-  expect(timing!.messagesMs).toBeGreaterThan(0);
-  expect(timing!.messagesMs).toBeLessThanOrEqual(timing!.visibleMs as number);
-  await releaseFixture(page, "held-open");
-});
+}
 
 async function pressCachedRow(page: Page, listed: typeof E2E_CHANNEL[], resolved: typeof E2E_CHANNEL[]) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
@@ -230,10 +258,14 @@ test("a click during Memory warmup paints the original bundle without a replacem
 
 test("a stalled Memory bundle does not hold back independent reads or lose its claim", async ({ page }) => {
   const { id, text } = await openWithPendingMemory(page);
+  await recordSwitchTiming(page);
   await deferAllChannelReads(page, id);
   await page.locator(`[data-channel-row-id="${id}"]`).click();
   await expect.poll(() => fixtureRequests(page, "held-trail"), { timeout: 2000 }).not.toHaveLength(0);
   await expect(page.locator(`[id="message:${id}-m2"]`)).not.toBeVisible();
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 3000 }).toEqual([
+    expect.objectContaining({ stage: "context", messagesMs: 0, waitingMs: expect.any(Number) }),
+  ]);
   await releaseFixture(page, "open-bundle-b");
   await assertSwitchVisible(page, id, text);
   await assertNoReplacementOpen(page, id);

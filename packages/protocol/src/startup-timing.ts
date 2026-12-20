@@ -79,14 +79,45 @@ export type ChannelSwitchTimingReport = {
   scale?: ChannelSwitchScale;
 };
 
-const CHANNEL_SWITCH_TIMING_EVENT = {
+/** One foreground checkpoint, independent of whether a visible frame ever arrives. */
+export const CHANNEL_SWITCH_WAIT_MS = 1_000;
+const CHANNEL_SWITCH_WAIT_STAGES = ["messages", "context", "frame"] as const;
+export type ChannelSwitchWaitReport = Omit<ChannelSwitchTimingReport, "visibleMs"> & {
+  waitingMs: number;
+  stage: typeof CHANNEL_SWITCH_WAIT_STAGES[number];
+};
+
+const CHANNEL_SWITCH_FIELDS = {
   device: { kind: "enum", values: ONBOARDING_DEVICES },
   cache: { kind: "enum", values: CHANNEL_SWITCH_CACHES },
-  visibleMs: { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS },
   messagesMs: { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS, optional: true },
   appVersion: { kind: "version", optional: true },
   scale: { kind: "enum", values: CHANNEL_SWITCH_SCALES, optional: true },
 } as const satisfies DiagnosticEventSchema;
+
+const CHANNEL_SWITCH_TIMING_EVENT = {
+  ...CHANNEL_SWITCH_FIELDS,
+  visibleMs: { kind: "number", min: 0, max: STARTUP_TIMING_MAX_MS },
+} as const satisfies DiagnosticEventSchema;
+
+const CHANNEL_SWITCH_WAIT_EVENT = {
+  ...CHANNEL_SWITCH_FIELDS,
+  stage: { kind: "enum", values: CHANNEL_SWITCH_WAIT_STAGES },
+  waitingMs: { kind: "number", min: CHANNEL_SWITCH_WAIT_MS, max: STARTUP_TIMING_MAX_MS },
+} as const satisfies DiagnosticEventSchema;
+
+/** Strictly disjoint wire formats. Never turn a lower bound into a completion. */
+export function parseChannelSwitchObservation(value: unknown): ChannelSwitchTimingReport | ChannelSwitchWaitReport | undefined {
+  if (!value || typeof value !== "object" || !Object.hasOwn(value, "waitingMs")) return parseChannelSwitchTimingReport(value);
+  const report = parseDiagnosticEvent(CHANNEL_SWITCH_WAIT_EVENT, value);
+  if (!report || (report.stage === "messages") !== (report.messagesMs === undefined)
+    || (report.messagesMs !== undefined && report.messagesMs > report.waitingMs)) return undefined;
+  return {
+    ...report,
+    waitingMs: Math.round(report.waitingMs),
+    ...(report.messagesMs !== undefined ? { messagesMs: Math.round(report.messagesMs) } : {}),
+  };
+}
 
 /** One in-app Channel switch duration (selection to visible frame); carries no Channel or Space id. */
 export function parseChannelSwitchTimingReport(value: unknown): ChannelSwitchTimingReport | undefined {
