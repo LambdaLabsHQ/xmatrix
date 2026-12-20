@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 
 import { createPostPaintScheduler } from "./post-paint-scheduler";
-import { mapRawRangeToRendered } from "./working-cursor-state";
+import { restingMarkdownPoint } from "./resting-markdown-point";
 
 /* A conversation opens on its last screen of messages or around a pending
    item or working cursor, drawn here in the commit that opens it. Landing
@@ -270,21 +270,12 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
 function changedLine(target: HTMLElement, edit: { body: string; start?: number }): DOMRect | undefined {
   const prose = target.querySelector<HTMLElement>("[data-message-body] [data-live-block-editor], [data-message-body] .rich-message");
   if (!prose || edit.start === undefined) return;
-  const text = prose.textContent ?? "";
-  const offset = mapRawRangeToRendered(edit.body, text, edit.start, edit.body.length).start;
-  const doc = target.ownerDocument;
-  const walker = doc.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
-  let base = 0;
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    const end = base + node.length;
-    if (offset < end || end === text.length) {
-      const range = doc.createRange();
-      range.setStart(node, offset - base);
-      range.collapse(true);
-      return range.getClientRects()[0];
-    }
-    base = end;
-  }
+  const point = restingMarkdownPoint(prose, edit.body, edit.start, "start");
+  if (!point) return;
+  const range = target.ownerDocument.createRange();
+  range.setStart(point.node, point.offset);
+  range.collapse(true);
+  return range.getClientRects()[0];
 }
 
 export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, edit, hidden = false, holdSettle = false, deferCapGesture = false, guaranteedViewportFilled = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
