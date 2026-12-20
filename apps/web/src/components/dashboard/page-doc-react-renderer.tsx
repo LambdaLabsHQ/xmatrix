@@ -105,6 +105,7 @@ import { TaskPlanCard, type TaskPlanItemDescriptor } from "../document/task-plan
 import { MermaidDiagram } from "../document/mermaid-diagram";
 import { isMermaidLanguage } from "../document/mermaid-renderer";
 import { MathFormula } from "../document/math-formula";
+import { copyQuote, QUOTE_COPY_CLASS, QUOTE_COPY_ICON, QUOTE_CHECK_ICON } from "../document/quote-copy";
 import { DocumentCalloutCard, extractHastBlockquoteCallout } from "../document/callout-card";
 import {
   ATTRIBUTED_QUOTE_BODY_CLASS,
@@ -400,6 +401,26 @@ function MarkdownCodeBlock({
       </div>
       {programFlow}
     </>
+  );
+}
+
+function QuoteCopyButton() {
+  return (
+    <button
+      type="button"
+      data-inline-edit-bypass="true"
+      className={QUOTE_COPY_CLASS}
+      title="Copy quote"
+      aria-label="Copy quote"
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation();
+        void copyQuote(event.currentTarget);
+      }}
+    >
+      <Copy className={QUOTE_COPY_ICON} />
+      <Check className={QUOTE_CHECK_ICON} />
+    </button>
   );
 }
 
@@ -791,6 +812,7 @@ function renderHastChildren(
             data-attributed-quote="body"
             className={ATTRIBUTED_QUOTE_BODY_CLASS}
           >
+            <QuoteCopyButton />
             <NonOperationalMentions>
               {renderHastChildren(child.children, options, true)}
             </NonOperationalMentions>
@@ -964,6 +986,7 @@ function renderHastNode(
       }
       return (
         <blockquote key={key}>
+          {!options.diffMode && <QuoteCopyButton />}
           <NonOperationalMentions>{renderHastChildren(node.children, options, true)}</NonOperationalMentions>
         </blockquote>
       );
