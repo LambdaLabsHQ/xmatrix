@@ -435,7 +435,13 @@ function placeRow(
   });
 }
 
-const activeFloatingFlagScopes = new WeakSet<HTMLElement>();
+interface FloatingFlagScopeRegistration {
+  count: number;
+  readonly schedule: () => void;
+  readonly destroy: () => void;
+}
+
+const activeFloatingFlagScopes = new Map<HTMLElement, FloatingFlagScopeRegistration>();
 
 function hasEnclosingFloatingFlagScope(scope: HTMLElement): boolean {
   for (let parent = scope.parentElement; parent; parent = parent.parentElement) {
@@ -444,14 +450,49 @@ function hasEnclosingFloatingFlagScope(scope: HTMLElement): boolean {
   return false;
 }
 
+function isDescendantScope(node: HTMLElement, ancestor: HTMLElement): boolean {
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    if (parent === ancestor) return true;
+  }
+  return false;
+}
+
+function syncNestedFloatingFlagScopes(enclosingScope: HTMLElement): void {
+  for (const [childScope, entry] of activeFloatingFlagScopes) {
+    if (childScope === enclosingScope) continue;
+    if (isDescendantScope(childScope, enclosingScope)) {
+      entry.schedule();
+    }
+  }
+}
+
 /**
  * One read pass per surface, including portal and Yjs widgets. The live
  * collection avoids walking the document when there are no collaborators.
  * Don't observe style writes or schedule work on ordinary vertical scroll.
  */
 export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
-  if (activeFloatingFlagScopes.has(scope)) return () => {};
-  activeFloatingFlagScopes.add(scope);
+  const createRelease = (entry: FloatingFlagScopeRegistration) => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.count -= 1;
+      if (entry.count > 0) return;
+      if (activeFloatingFlagScopes.get(scope) === entry) {
+        activeFloatingFlagScopes.delete(scope);
+      }
+      entry.destroy();
+      syncNestedFloatingFlagScopes(scope);
+    };
+  };
+
+  const existing = activeFloatingFlagScopes.get(scope);
+  if (existing) {
+    existing.count += 1;
+    return createRelease(existing);
+  }
+
   const motion = createCursorFlagMotion(scope);
   const flags = scope.getElementsByClassName("ProseMirror-yjs-cursor-label");
   let frame = 0;
@@ -729,14 +770,23 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
     if (event.target instanceof Element && event.target.matches(SCROLL_CLIP_SELECTOR)) schedule();
   };
   scope.addEventListener("scroll", onScroll, { capture: true, passive: true });
-  schedule();
-  return () => {
-    activeFloatingFlagScopes.delete(scope);
-    if (frame) cancelAnimationFrame(frame);
-    scope.removeEventListener("scroll", onScroll, true);
-    observing = false;
-    motion.destroy();
-    mutations.disconnect();
-    resize.disconnect();
+  const registration: FloatingFlagScopeRegistration = {
+    count: 1,
+    schedule,
+    destroy: () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      scope.removeEventListener("scroll", onScroll, true);
+      observing = false;
+      motion.destroy();
+      mutations.disconnect();
+      resize.disconnect();
+    },
   };
+  activeFloatingFlagScopes.set(scope, registration);
+  syncNestedFloatingFlagScopes(scope);
+  schedule();
+  return createRelease(registration);
 }

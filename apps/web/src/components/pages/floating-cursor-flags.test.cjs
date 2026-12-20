@@ -204,7 +204,7 @@ test("decideMobileInlineRow keeps line-end nameplates inline whenever clear and 
   assert.ok(insideCard.availRight - 220 >= MIN_MOBILE_LABEL_WIDTH);
 });
 
-test("observeFloatingCursorFlags enforces a single active owner across duplicate and nested off-DOM-to-mounted scopes", () => {
+test("observeFloatingCursorFlags shares a refcounted owner on the same scope and actively wakes nested scopes on outer unmount", () => {
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
   const prevElement = globalThis.Element;
@@ -238,19 +238,24 @@ test("observeFloatingCursorFlags enforces a single active owner across duplicate
     constructor(cb) {
       this.cb = cb;
       this.observed = new Set();
+      this.disconnected = false;
       resizeInstances.push(this);
     }
     observe(target) { this.observed.add(target); }
     unobserve(target) { this.observed.delete(target); }
-    disconnect() { this.observed.clear(); }
+    disconnect() {
+      this.disconnected = true;
+      this.observed.clear();
+    }
   };
   globalThis.MutationObserver = class FakeMutationObserver {
     constructor(cb) {
       this.cb = cb;
+      this.disconnected = false;
       mutationInstances.push(this);
     }
     observe() {}
-    disconnect() {}
+    disconnect() { this.disconnected = true; }
   };
   globalThis.requestAnimationFrame = (cb) => {
     const id = nextRafId++;
@@ -261,45 +266,91 @@ test("observeFloatingCursorFlags enforces a single active owner across duplicate
     rafQueue.delete(id);
   };
 
+  const flushRaf = () => {
+    for (const [, cb] of Array.from(rafQueue)) cb(0);
+    rafQueue.clear();
+  };
+
+  const makeFlag = (caret) => {
+    const styleProps = new Map();
+    const attrs = new Map();
+    const flag = new FakeHTMLElement();
+    flag.parentElement = caret;
+    flag.style = {
+      getPropertyValue: (k) => styleProps.get(k) ?? "",
+      setProperty: (k, v) => styleProps.set(k, v),
+      removeProperty: (k) => styleProps.delete(k),
+    };
+    flag.hasAttribute = (k) => attrs.has(k);
+    flag.removeAttribute = (k) => attrs.delete(k);
+    flag.toggleAttribute = (k, force) => (force ? attrs.set(k, "") : attrs.delete(k));
+    flag.getBoundingClientRect = () => ({ left: 26, top: 20, right: 144, bottom: 44, width: 118, height: 24 });
+    flag.closest = () => null;
+    flag.matches = () => false;
+    return flag;
+  };
+
   const makeScope = (flagsList) => {
     let rectReads = 0;
-    const scope = {
-      parentElement: null,
-      offsetWidth: 900,
-      offsetHeight: 600,
-      clientLeft: 0,
-      clientWidth: 900,
-      scrollTop: 0,
-      scrollHeight: 600,
-      getBoundingClientRect() {
-        rectReads += 1;
-        return { left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600 };
-      },
-      getElementsByClassName: () => flagsList,
-      contains: () => false,
-      matches: () => false,
-      closest: () => null,
-      addEventListener() {},
-      removeEventListener() {},
-      get rectReads() { return rectReads; },
+    const scope = new FakeHTMLElement();
+    scope.parentElement = null;
+    scope.offsetWidth = 900;
+    scope.offsetHeight = 600;
+    scope.clientLeft = 0;
+    scope.clientWidth = 900;
+    scope.scrollTop = 0;
+    scope.scrollHeight = 600;
+    scope.getBoundingClientRect = () => {
+      rectReads += 1;
+      return { left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600 };
     };
+    scope.getElementsByClassName = () => flagsList;
+    scope.contains = (node) => {
+      for (let cur = node; cur; cur = cur.parentElement) {
+        if (cur === scope) return true;
+      }
+      return false;
+    };
+    scope.matches = () => false;
+    scope.closest = () => null;
+    scope.addEventListener = () => {};
+    scope.removeEventListener = () => {};
+    Object.defineProperty(scope, "rectReads", { get: () => rectReads });
     return scope;
   };
 
   try {
-    const sharedFlag = {};
+    const caret = new FakeHTMLElement();
+    caret.dataset = { cursorActorKey: "agent:a2" };
+    caret.hasAttribute = (k) => k === "data-working-cursor-caret";
+    caret.getBoundingClientRect = () => ({ left: 20, top: 20, right: 22.5, bottom: 42, width: 2.5, height: 22 });
+    caret.closest = () => null;
+    caret.matches = () => false;
+    const sharedFlag = makeFlag(caret);
+
     const outer = makeScope([sharedFlag]);
     const inner = makeScope([sharedFlag]);
+    caret.parentElement = inner;
 
-    const releaseOuter = observeFloatingCursorFlags(outer);
+    const releaseOuterFirst = observeFloatingCursorFlags(outer);
+    const outerResize = resizeInstances[resizeInstances.length - 1];
     const resizeCountAfterOuter = resizeInstances.length;
     const mutationCountAfterOuter = mutationInstances.length;
 
-    // Duplicate registration on the exact same scope element is a no-op.
-    const releaseOuterDup = observeFloatingCursorFlags(outer);
+    // Duplicate registration on the exact same scope shares the observer via refcount.
+    const releaseOuterSecond = observeFloatingCursorFlags(outer);
     assert.equal(resizeInstances.length, resizeCountAfterOuter);
     assert.equal(mutationInstances.length, mutationCountAfterOuter);
-    releaseOuterDup();
+
+    // Releasing the first caller (even twice) must keep the shared observer active for the second caller.
+    releaseOuterFirst();
+    releaseOuterFirst();
+    assert.equal(outerResize.disconnected, false, "shared observer must stay active while second caller remains");
+    flushRaf();
+    const outerReadsBeforeResize = outer.rectReads;
+    outerResize.cb([{ target: outer }]);
+    flushRaf();
+    assert.equal(outer.rectReads, outerReadsBeforeResize + 1, "shared observer must keep laying out after first caller unmounts");
 
     // Inner editor starts detached off-DOM (parentElement === null), then mounts inside outer.
     const releaseInner = observeFloatingCursorFlags(inner);
@@ -307,19 +358,22 @@ test("observeFloatingCursorFlags enforces a single active owner across duplicate
     const innerResize = resizeInstances[resizeInstances.length - 1];
     const innerMutation = mutationInstances[mutationInstances.length - 1];
 
-    // Flushing queued rAF / ResizeObserver / MutationObserver on the nested inner scope yields to outer.
-    for (const [, cb] of Array.from(rafQueue)) cb(0);
-    rafQueue.clear();
+    // Flushing queued rAF / ResizeObserver / MutationObserver on the nested inner scope yields to outer
+    // and releases per-flag observations.
+    flushRaf();
     innerResize.cb([{ target: sharedFlag }]);
     innerMutation.cb([{ target: sharedFlag }]);
-    for (const [, cb] of Array.from(rafQueue)) cb(0);
-    rafQueue.clear();
+    flushRaf();
     assert.equal(inner.rectReads, 0, "nested inner observer must yield to its enclosing active scope");
+    assert.equal(innerResize.observed.has(sharedFlag), false, "yielded inner observer unobserves flags");
 
-    // Once outer tears down, inner is free to own its own layout again.
-    releaseOuter();
-    innerResize.cb([{ target: sharedFlag }]);
-    assert.equal(rafQueue.size, 1, "inner observer resumes scheduling once enclosing scope unmounts");
+    // Once the last outer caller unmounts, inner must be actively woken up WITHOUT any external ResizeObserver event.
+    releaseOuterSecond();
+    assert.equal(outerResize.disconnected, true, "shared observer disconnects once all callers unmount");
+    assert.equal(rafQueue.size, 1, "outer unmount must actively wake nested inner scope");
+    flushRaf();
+    assert.equal(inner.rectReads, 1, "woken inner scope must immediately run layout");
+    assert.equal(innerResize.observed.has(sharedFlag), true, "woken inner scope must re-observe flags");
 
     releaseInner();
   } finally {
