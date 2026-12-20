@@ -801,12 +801,8 @@ export const quotaResetMatches = (windowResetMs: number, refusalResetMs: number)
   windowResetMs >= 0 && refusalResetMs >= 0 &&
   mbt.quota_reset_matches(i64(windowResetMs), i64(refusalResetMs));
 
-export const quotaMergeUsedPercent = (incomingUsed: number, storedUsed: number, sameWindow: boolean): number => {
-  if (!sameWindow) return incomingUsed;
-  const inBp = Math.max(0, Math.min(100, Math.trunc(incomingUsed)));
-  const stBp = Math.max(0, Math.min(100, Math.trunc(storedUsed)));
-  return mbt.quota_merge_used_percent(inBp, stBp, true) === stBp && storedUsed > incomingUsed ? storedUsed : incomingUsed;
-};
+export const quotaPreserveWindow = (sameWindow: boolean, sameTime: boolean, refused: boolean, freshProbe: boolean): boolean =>
+  mbt.quota_preserve_window(sameWindow, sameTime, refused, freshProbe);
 
 export const quotaRefusalAttributionMode = (i: {
   readonly wantedUnresolved: boolean;

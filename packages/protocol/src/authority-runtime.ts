@@ -819,7 +819,7 @@ export interface LlmQuotaResetCredits {
 
 export interface LlmQuotaAccount {
   allowed?: boolean;
-  /** A positive Codex account read with no metered plan window. */
+  /** A positive provider account read with no metered plan window. */
   windowless?: true;
   /** `currency` (ISO 4217) says `balance` is money: a prepaid account, which
    * has no window. Without it the balance counts the provider's credit units. */

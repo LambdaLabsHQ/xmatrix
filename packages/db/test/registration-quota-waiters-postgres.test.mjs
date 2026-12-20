@@ -21,7 +21,6 @@ integration("a refused summon's quota wait is made ready by the reading that cle
     const codex = { ownerUserId: "owner", machineId: "m1", harness: "codex" };
     const at = offset => new Date(Date.now() + offset).toISOString();
     const resetAt = at(3_600_000);
-    // Each reset starts another window: within one, a share read used up stays so.
     const reading = (observedAt, percent, reset = resetAt) => ({ quotaSource: "provider_api", quotaObservedAt: observedAt,
       quotaUsages: [{ label: "5h", percent, resetAt: reset }] });
     const expiresAt = at(86_400_000);
@@ -36,7 +35,7 @@ integration("a refused summon's quota wait is made ready by the reading that cle
     assert.equal(await observeRegistrationQuota(database, codex, reading(at(-50_000), 100), "still-used-up"), false,
       "a newer reading that is still used up ends nothing");
     assert.deepEqual(await ready(), []);
-    assert.equal(await observeRegistrationQuota(database, codex, reading(at(-40_000), 20, at(2 * 3_600_000)), "reset"), true,
+    assert.equal(await observeRegistrationQuota(database, codex, reading(at(-40_000), 1), "upgrade-same-reset"), true,
       "the reading that clears the pool readies the wait in its own transaction");
     const [first] = await ready();
     assert.equal(first.channelId, "a");

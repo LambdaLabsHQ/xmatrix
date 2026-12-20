@@ -22,14 +22,13 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
   const signedIn = result.status === "succeeded"
     && result.action === "login_finish"
     && result.login?.state === "signed_in";
-  const quotaResetSucceeded = result.status === "succeeded" && result.action === "quota_reset";
   // After redeeming (or failing to redeem, e.g. noCredit/nothingToReset) a reset credit,
   // re-probe this harness immediately so windows and remaining reset credits stay current.
   const quotaResetProbed = result.action === "quota_reset"
     && (result.status === "succeeded" || result.status === "failed");
-  // Clear stored quota on a successful reset too so `mergeRoutingQuotaWindows`
-  // never clamps a newly-reset window back up to a pre-reset used percent.
-  const accountChanged = signedIn || quotaResetSucceeded || (result.status === "succeeded" && result.action === "logout");
+  // A reset changes quota, not identity. Keep the observation and billing
+  // holds until the provider answers the fresh probe.
+  const accountChanged = signedIn || (result.status === "succeeded" && result.action === "logout");
   if (signedIn && result.presetId === "opencode") {
     // The same Hub timestamp dates the new inventory item and invalidates
     // session reports made by the previous account, across Spaces.

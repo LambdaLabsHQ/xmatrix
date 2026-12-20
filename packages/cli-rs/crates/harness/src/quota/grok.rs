@@ -8,10 +8,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::cache::{KeyedProviderUsageCache, ProviderUsageCache};
-use super::windows::{append_quota_usages, normalized_quota_percent};
+use super::windows::normalized_quota_percent;
 use crate::fields::{first_f64, first_string, nested_val_number};
 use crate::host::{home_dir_path, lowercase_hex, provider_client};
-use crate::usage::{LlmQuotaUsage, LlmUsage, has_llm_usage};
+use crate::usage::{LlmQuotaUsage, LlmUsage};
 
 const GROK_BUILD_BILLING_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 
@@ -152,8 +152,7 @@ pub async fn read_grok_build_billing_usage(force: bool) -> Option<LlmUsage> {
     );
     let value = GROK_BILLING.fetch_json("grok", request).await?;
 
-    let mut usage = grok_billing_usage_from_value(&value);
-    stamp_observed_now(usage.as_mut());
+    let usage = grok_billing_usage_from_value(&value);
     GROK_BILLING.store(usage.clone());
     usage
 }
@@ -183,14 +182,6 @@ fn grok_billing_request(
         request = request.header("x-userid", user_id);
     }
     request
-}
-
-/// A provider reading names when it was taken; routing rejects a
-/// `provider_api` reading without an observation time.
-fn stamp_observed_now(usage: Option<&mut LlmUsage>) {
-    if let Some(usage) = usage {
-        usage.quota_observed_at = super::observed_now();
-    }
 }
 
 /// One snapshot of a Grok home's `auth.json`: the credential it yields and a
@@ -262,26 +253,13 @@ async fn read_grok_usage_from_endpoint(
     if grok_auth_snapshot_in(grok_home)?.content_fingerprint != snapshot.content_fingerprint {
         return None;
     }
-    let mut usage = grok_billing_usage_from_value(&value);
-    stamp_observed_now(usage.as_mut());
+    let usage = grok_billing_usage_from_value(&value);
     GROK_BILLING_BY_HOME.store(&key, usage.clone());
     usage
 }
 
 pub fn grok_billing_usage_from_value(value: &Value) -> Option<LlmUsage> {
-    let mut best = LlmUsage::default();
-    append_quota_usages(
-        &mut best.quota_usages,
-        grok_billing_quota_usages(value.as_object()?),
-    );
-    if best.quota_usages.is_some() {
-        best.quota_source = Some("provider_api".to_string());
-    }
-    if has_llm_usage(&best) {
-        Some(best)
-    } else {
-        None
-    }
+    super::observed_provider_quotas(grok_billing_quota_usages(value.as_object()?))
 }
 
 pub fn grok_billing_quota_usages(map: &serde_json::Map<String, Value>) -> Vec<LlmQuotaUsage> {

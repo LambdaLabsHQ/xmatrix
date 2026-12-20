@@ -240,7 +240,7 @@ test('quota pace is the remaining share over the share of the window still to ru
   assert.equal(pace(60, [{ label: '5h', usedPercent: 100, resetAt: at(-1) }, { label: '1w', usedPercent: 40, resetAt: at(84) }]), 1.2);
 });
 
-test('only a negotiated positive Codex verdict can stand without windows or a monetary balance', () => {
+test('only a negotiated positive provider verdict can stand without windows or a monetary balance', () => {
   const codex = { ...target, targetId: 'registration:codex' };
   const asked = { ...request, targets: [codex], quotaAccount: true, accountVerdictOnly: true };
   const result = { ...codex, status: 'observed', quotaSource: 'provider_api',
@@ -250,7 +250,7 @@ test('only a negotiated positive Codex verdict can stand without windows or a mo
   assert.equal(fact.record.account.value, 1, 'same conservative routing floor as serving past a limit');
   assert.deepEqual(fact.record.windows, [], 'no invented usage window');
   assert.throws(() => read({}, { ...request, targets: [codex], quotaAccount: true }));
-  assert.throws(() => read(target, { ...asked, targets: [target] }));
+  assert.equal(read(target, { ...asked, targets: [target] })[0].record.account.value, 1);
   assert.throws(() => read({ quotaAccount: { allowed: false, credits: { balance: 50 } } }));
   assert.throws(() => read({ quotaAccount: { resetCredits: { availableCount: 1 } } }, { ...asked, resetCredits: true }));
   assert.deepEqual(read({ quotaObservedAt: new Date(now - 3_600_000).toISOString() }), []);
@@ -383,16 +383,23 @@ test('attributeRoutingQuotaRefusal resolves raw reset times and tie-breaks in on
   assert.equal(explicit?.record.scoped?.windows[0]?.usedPercent, 100);
 });
 
-test('mergeRoutingQuotaWindows preserves higher usedPercent within 2s reset match and resets on new window', () => {
+test('a newer sample can lower usage, but a refusal needs a newer forced probe or a new window', () => {
+  const passive = { now, sameTime: false, freshProbe: false };
+  const fresh = { ...passive, freshProbe: true };
   const stored = [
     { label: '1w', usedPercent: 100, resetAt: '2026-11-19T18:00:00.000Z', scope: 'Fable' },
   ];
   const lagging = [
     { label: '1w', usedPercent: 98, resetAt: '2026-11-19T17:59:58.500Z', scope: 'Fable' },
   ];
-  assert.equal(mergeRoutingQuotaWindows(lagging, stored)[0]?.usedPercent, 100);
+  const refused = [{ ...stored[0], refused: true }];
+  assert.equal(mergeRoutingQuotaWindows(lagging, stored, passive)[0].usedPercent, 98);
+  const stillRefused = mergeRoutingQuotaWindows(stored, refused, fresh);
+  assert.equal(mergeRoutingQuotaWindows(lagging, stillRefused, passive)[0].usedPercent, 100);
+  assert.equal(mergeRoutingQuotaWindows(lagging, refused, { ...fresh, sameTime: true })[0].usedPercent, 100);
+  assert.deepEqual(mergeRoutingQuotaWindows(lagging, refused, fresh), lagging);
   const nextWeek = [
     { label: '1w', usedPercent: 5, resetAt: '2026-11-26T18:00:00.000Z', scope: 'Fable' },
   ];
-  assert.equal(mergeRoutingQuotaWindows(nextWeek, stored)[0]?.usedPercent, 5);
+  assert.equal(mergeRoutingQuotaWindows(nextWeek, refused, passive)[0]?.usedPercent, 5);
 });

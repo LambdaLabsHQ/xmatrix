@@ -1385,9 +1385,10 @@ export function quota_refusal_attribution_mode(wanted_unresolved: MoonBit.Bool,
                                                has_account_used_up: MoonBit.Bool,
                                                distinct_used_up_scopes: MoonBit.Int): MoonBit.Int;
 
-export function quota_merge_used_percent(incoming_used: MoonBit.Int,
-                                         stored_used: MoonBit.Int,
-                                         same_window: MoonBit.Bool): MoonBit.Int;
+export function quota_preserve_window(same_window: MoonBit.Bool,
+                                      same_time: MoonBit.Bool,
+                                      refused: MoonBit.Bool,
+                                      fresh_probe: MoonBit.Bool): MoonBit.Bool;
 
 export function quota_reset_matches(window_reset_ms: MoonBit.Int64,
                                     refusal_reset_ms: MoonBit.Int64): MoonBit.Bool;
