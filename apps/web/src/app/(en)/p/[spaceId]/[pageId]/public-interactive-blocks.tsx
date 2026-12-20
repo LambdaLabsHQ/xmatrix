@@ -15,6 +15,7 @@ import type { PublicShareKind } from "@xmatrix/protocol";
 import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { xmatrixApiRequest } from "@/lib/query/api-client";
 import {
   evaluateCalcFormula,
   parseCalcBlock,
@@ -436,16 +437,17 @@ export function PublicEngagementSection({
   const [copiedMd, setCopiedMd] = useState(false);
   const [reacting, setReacting] = useState<string | null>(null);
 
-  const apiBase = publicId ? `/api/public/engagement/${kind === "channel" ? "f" : "p"}/${encodeURIComponent(publicId)}` : null;
+  const kindCode = kind === "channel" ? "f" : "p";
+  const canEngage = Boolean(publicId);
 
   const handleReact = async (reaction: "helpful" | "insightful") => {
-    if (!apiBase || reacting) return;
+    if (!publicId || reacting) return;
     setReacting(reaction);
     try {
-      await fetch(`${apiBase}/react`, {
+      await xmatrixApiRequest<{ active: boolean }>({
+        url: "/api/public/engagement/react",
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reaction }),
+        body: { kind: kindCode, publicId, reaction },
       });
       await onRefresh();
     } finally {
@@ -456,27 +458,28 @@ export function PublicEngagementSection({
   const handleCommentSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = commentBody.trim();
-    if (!apiBase || !trimmed || posting) return;
+    if (!publicId || !trimmed || posting) return;
     setPosting(true);
     setError(null);
     try {
-      const res = await fetch(`${apiBase}/comments`, {
+      await xmatrixApiRequest<{ comment: PublicCommentItem }>({
+        url: "/api/public/engagement/comments",
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+        body: {
+          kind: kindCode,
+          publicId,
           authorName: authorName.trim() || undefined,
           body: trimmed,
-        }),
+        },
       });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({})) as { error?: string };
-        setError(data.error ?? (locale === "zh" ? "发送失败，请稍后重试" : "Could not post comment"));
-        return;
-      }
       setCommentBody("");
       await onRefresh();
-    } catch {
-      setError(locale === "zh" ? "网络异常，请稍后重试" : "Network error, please retry");
+    } catch (caught) {
+      setError(
+        caught instanceof Error && caught.message
+          ? caught.message
+          : (locale === "zh" ? "发送失败，请稍后重试" : "Could not post comment"),
+      );
     } finally {
       setPosting(false);
     }
@@ -500,7 +503,7 @@ export function PublicEngagementSection({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={!apiBase || reacting !== null}
+            disabled={!canEngage || reacting !== null}
             onClick={() => void handleReact("helpful")}
             data-testid="public-react-helpful"
             className={actionClass(
@@ -514,7 +517,7 @@ export function PublicEngagementSection({
           </button>
           <button
             type="button"
-            disabled={!apiBase || reacting !== null}
+            disabled={!canEngage || reacting !== null}
             onClick={() => void handleReact("insightful")}
             data-testid="public-react-insightful"
             className={actionClass(
@@ -538,7 +541,7 @@ export function PublicEngagementSection({
         </button>
       </div>
 
-      {apiBase && (
+      {canEngage && (
         <div className="mt-8">
           <h2 className="flex items-center gap-2 text-[17px] font-bold text-foreground">
             <MessageSquare className="size-4" aria-hidden="true" />
@@ -599,30 +602,31 @@ export function PublicEngagementSection({
 /** Hook that fetches & mutates server-persisted polls, reactions, and comments for a public document. */
 export function usePublicEngagement(kind: PublicShareKind, publicId: string | null | undefined, enabled: boolean) {
   const [snapshot, setSnapshot] = useState<PublicEngagementSnapshot | null>(null);
-  const apiBase = publicId ? `/api/public/engagement/${kind === "channel" ? "f" : "p"}/${encodeURIComponent(publicId)}` : null;
+  const kindCode = kind === "channel" ? "f" : "p";
 
   const refresh = useCallback(async () => {
-    if (!apiBase || !enabled) return;
+    if (!publicId || !enabled) return;
     try {
-      const res = await fetch(apiBase, { headers: { accept: "application/json" } });
-      if (!res.ok) return;
-      const data = await res.json() as PublicEngagementSnapshot;
+      const data = await xmatrixApiRequest<PublicEngagementSnapshot>({
+        url: `/api/public/engagement?kind=${kindCode}&publicId=${encodeURIComponent(publicId)}`,
+        method: "GET",
+      });
       setSnapshot(data);
     } catch {
       // Non-fatal: page remains fully readable even if engagement fetch fails.
     }
-  }, [apiBase, enabled]);
+  }, [kindCode, publicId, enabled]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const vote = async (pollId: string, optionIndex: number, optionCount: number) => {
-    if (!apiBase) return;
-    await fetch(`${apiBase}/vote`, {
+    if (!publicId) return;
+    await xmatrixApiRequest<{ ok: boolean }>({
+      url: "/api/public/engagement/vote",
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pollId, optionIndex, optionCount }),
+      body: { kind: kindCode, publicId, pollId, optionIndex, optionCount },
     });
     await refresh();
   };
