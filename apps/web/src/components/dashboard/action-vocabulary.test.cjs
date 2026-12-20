@@ -30,6 +30,9 @@ const ACTION_TONE = "components/ui/action-tone.ts";
    and dialog buttons are explicitly exempted from the board rules in CSS. */
 const NOT_THE_BOARD = new Set([
   "workspace-channel-sidebar.tsx",
+  "use-flow-document.tsx",
+  "use-document-viewport.tsx",
+  "use-document-rows.tsx",
   "workspace-message-timeline.tsx",
   "workspace-message-row.tsx",
   "channel-bottom-dock.tsx",

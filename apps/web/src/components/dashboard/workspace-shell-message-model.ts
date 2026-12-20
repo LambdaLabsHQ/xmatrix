@@ -251,6 +251,7 @@ export type TimelineItem = {
   };
   attachments?: ChannelAttachment[];
   metadata?: Record<string, unknown>;
+  annotations?: ChannelMessage["annotations"];
   mentionReadStatuses?: ChannelMessage["mentionReadStatuses"];
   reactions?: ChannelReaction[];
   threadChannelId?: string;

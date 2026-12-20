@@ -287,6 +287,26 @@ export function channel_about_coalesce_schedule(now_ms: MoonBit.Int64,
 
 export function channel_about_trigger_delay_ms(event_kind: MoonBit.Int): MoonBit.Int64;
 
+export function channel_doc_merge_span_bounds(total_chars: MoonBit.Int,
+                                              span_start: MoonBit.Int,
+                                              span_end: MoonBit.Int,
+                                              patch_start: MoonBit.Int,
+                                              patch_end: MoonBit.Int,
+                                              rep_len: MoonBit.Int,
+                                              has_prev_chunk: MoonBit.Bool,
+                                              has_next_chunk: MoonBit.Bool): any;
+
+export function channel_doc_window_token_matches(actual_rev: MoonBit.Int,
+                                                 expected_rev: MoonBit.Int,
+                                                 actual_total_chars: MoonBit.Int,
+                                                 expected_total_chars: MoonBit.Int,
+                                                 first_block_matches: MoonBit.Bool,
+                                                 last_block_matches: MoonBit.Bool): MoonBit.Int;
+
+export function channel_doc_directed_range(total_chars: MoonBit.Int,
+                                           raw_anchor: MoonBit.Int,
+                                           raw_focus: MoonBit.Int): any;
+
 export function channel_doc_patch_chunk_slice(chunk_start: MoonBit.Int,
                                               chunk_len: MoonBit.Int,
                                               patch_start: MoonBit.Int,

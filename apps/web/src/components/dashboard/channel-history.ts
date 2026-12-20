@@ -444,6 +444,7 @@ export function mergeChannelHistory<T extends ChannelHistoryLike>(
    returns, and that answer must survive the send's reply. */
 const HUB_JUDGMENTS = [
   "questionnaireState",
+  "annotations",
   "commandResult",
   "attachments",
 ] as const;

@@ -13,7 +13,7 @@ import {
   routeHumanSocket,
 } from "./workspace-fixtures";
 
-const PAGE_ID = "44444444-4444-4444-4444-444444444444";
+import { docUrl, documentWindow, flowSource, PAGE_ID, transaction } from "./document-range-fixture";
 
 test.use({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false });
 
@@ -30,6 +30,7 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
     channels: [channel],
   });
   const socket = await routeHumanSocket(page);
+  await documentWindow(page, messages);
   await fixtureJson(page, "flow-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages,
     hasMore: false,
@@ -127,11 +128,15 @@ async function textPointIn(block: ReturnType<Page["locator"]>, needle: string, a
 
 async function openTwoSources(page: Page, embedded: boolean) {
   const bodies = ["Keep Alpha", embedded ? `Review \`page:${PAGE_ID}#notes\`` : "Bravo end"];
-  await openFlow(page, bodies.map((body, i) => ({
+  const rows = bodies.map((body, i) => ({
     channelId: E2E_CHANNEL.id, messageId: "range-" + i, sequence: i + 1, entityVersion: 1, body,
     sentAt: new Date(Date.parse(E2E_NOW) + i * 1000).toISOString(),
     from: i === 0 ? E2E_USER_SENDER : { kind: "user", userId: "other", label: "Other", email: "other@xmatrix.test" },
-  })), embedded ? { pageBody: "# Live Note\n\n## Notes\n\nBravo end" } : { patchBody: "Keep pasted end" });
+  }));
+  await openFlow(page, rows, embedded ? { pageBody: "# Live Note\n\n## Notes\n\nBravo end" } : { patchBody: "Keep pasted end" });
+  if (embedded) await transaction(page, { status: 409, messages: rows });
+  else await transaction(page, { messages: [{ ...rows[0], body: "Keep pasted end" }], removed: ["range-1"] });
+  return rows;
 }
 
 async function dragAcross(page: Page, start: { x: number; y: number }, end: { x: number; y: number }, steps = 12) {
@@ -158,7 +163,8 @@ for (const mode of ["compact", "expanded", "reverse", "direct"] as const) {
     await page.keyboard.press("ControlOrMeta+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Alpha\n\nReview\n\nBravo");
     await page.keyboard.press("ControlOrMeta+x");
-    await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+    await expect.poll(() => fixtureRequests(page, "apply")).toHaveLength(1);
+    await expect(page.getByRole("alert").filter({ hasText: "The selection changed" })).toBeVisible();
     await page.keyboard.press("Delete");
     await expect(page.locator('[data-live-block-id="range-0"]')).toHaveText("Keep Alpha");
     await expect(embedded).toContainText("Bravo end");
@@ -168,27 +174,162 @@ for (const mode of ["compact", "expanded", "reverse", "direct"] as const) {
   });
 }
 
-for (const input of ["paste", "IME", "insertText"] as const) {
-test(`${input} replaces a document range across authors once`, async ({ page, context }) => {
+test("select all copies the same embedded prose as a drag", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openTwoSources(page, true);
+  await expect(page.getByTestId("memory-live-window-body")).toContainText("Bravo end");
+  await page.locator('[data-live-block-id="range-0"] p').click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.locator('[data-flow-all-selected="true"]')).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Keep Alpha\n\nReview\n\nBravo end");
+});
+
+for (const input of ["paste", "IME", "insertText", "typing"] as const) {
+  test(`${input} replaces a document range across authors once`, async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openTwoSources(page, false);
+    if (input === "paste") await page.evaluate(() => navigator.clipboard.writeText("pasted"));
+    await dragAcross(page, await textPoint(page, "range-0", "Alpha", false), await textPoint(page, "range-1", "Bravo", true));
+    await expect(page.getByLabel("Replace selected text")).toBeFocused();
+    if (input === "paste") await page.keyboard.press("ControlOrMeta+v");
+    else if (input === "typing") await page.keyboard.type("pasted");
+    else {
+      if (input === "IME") {
+        const session = await context.newCDPSession(page);
+        await session.send("Input.imeSetComposition", { text: "拼音", selectionStart: 2, selectionEnd: 2 });
+        expect(await fixtureRequests(page, "patch-range-0")).toEqual([]);
+      }
+      await page.keyboard.insertText("pasted");
+    }
+    await expect(page.locator('[data-live-block-id="range-0"]')).toHaveText("Keep pasted end");
+    const changes = await fixtureRequestBodies(page, "apply");
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ insertText: "pasted", spans: [{ expectedText: "Alpha\n\nBravo", from: 5, to: 17 }] });
+    expect(await fixtureRequests(page, "patch-range-0")).toEqual([]);
+  });
+}
+
+test("Shift and arrows extend an editor selection past the paragraph edge and back", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await openTwoSources(page, false);
-  await page.evaluate(() => navigator.clipboard.writeText("pasted"));
-  await dragAcross(page, await textPoint(page, "range-0", "Alpha", false), await textPoint(page, "range-1", "Bravo", true));
+  await page.locator('[data-live-block-id="range-0"] p').click();
+  await expect(page.locator('[id="message:range-0"] [data-live-block-editor="edit"]')).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
   await expect(page.getByLabel("Replace selected text")).toBeFocused();
-  if (input === "paste") await page.keyboard.press("ControlOrMeta+v");
-  else {
-    if (input === "IME") {
-      const session = await context.newCDPSession(page);
-      await session.send("Input.imeSetComposition", { text: "拼音", selectionStart: 2, selectionEnd: 2 });
-      expect(await fixtureRequests(page, "patch-range-0")).toEqual([]);
-    }
-    await page.keyboard.insertText("pasted");
-  }
-  await expect(page.locator('[data-live-block-id="range-0"]')).toHaveText("Keep pasted end");
-  await expect.poll(async () => (await fixtureRequestBodies(page, "patch-range-0")).map(patch => patch.body))
-    .toEqual(["Keep pasted end"]);
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("\n\nB");
+  expect(await fixtureRequests(page, "apply")).toEqual([]);
 });
-}
+
+test("backward keyboard selection extends over an entire emoji in the previous paragraph", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openFlow(page, ["Keep 👩‍💻", "Bravo"].map((body, i) => ({
+    channelId: E2E_CHANNEL.id, messageId: "key-" + i, sequence: i + 1, entityVersion: 1, body,
+    sentAt: new Date(Date.parse(E2E_NOW) + i * 1000).toISOString(), from: E2E_USER_SENDER,
+  })));
+  const start = await textPoint(page, "key-1", "Bravo", false);
+  await page.mouse.click(start.x, start.y);
+  await expect(page.locator('[id="message:key-1"] [data-live-block-editor="edit"]')).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.focusOffset)).toBe(0);
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(page.getByLabel("Replace selected text")).toBeFocused();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("👩‍💻\n\n");
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Replace selected text")).toHaveCount(0);
+});
+
+test("native selection handles copy only projected prose in DOM order", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openTwoSources(page, true);
+  await expect(page.getByTestId("memory-live-window-body")).toContainText("Bravo");
+  await conversationOpened(page);
+  await page.evaluate(() => {
+    const first = document.querySelector('[data-live-block-id="range-0"] p')!.firstChild!;
+    const last = document.querySelector("[data-document-source] p")!.firstChild!;
+    window.getSelection()!.setBaseAndExtent(last, 5, first, 5);
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Alpha\n\nReview\n\nBravo");
+  expect(await fixtureRequests(page, "apply")).toEqual([]);
+});
+
+for (const method of ["native", "pointer"]) test("a reverse " + method + " selection creates a single two-ended document comment", async ({ page }) => {
+  const rows = await openTwoSources(page, false);
+  await fixtureJson(page, "comment", docUrl + "/comments", { ok: true }, { method: "POST" });
+  if (method === "pointer") {
+    await dragAcross(page, await textPoint(page, "range-1", "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
+  } else {
+    await page.evaluate(() => {
+      const first = document.querySelector('[data-live-block-id="range-0"] p')!.firstChild!;
+      const last = document.querySelector('[data-live-block-id="range-1"] p')!.firstChild!;
+      window.getSelection()!.setBaseAndExtent(last, 5, first, 5);
+    });
+  }
+  await page.locator("[data-document-range-toolbar] button").click();
+  const draft = page.getByTestId("reduction-request-composer").locator("textarea");
+  await draft.fill("Both paragraphs");
+  const annotation = {
+    namespace: "xmatrix.doc_comment.v1", id: "comment-range", version: 1,
+    payload: { charStart: 5, charEnd: 10, endChunkId: "range-1", endCharOffset: 5,
+      quote: "Alpha\n\nBravo", body: "Both paragraphs", authorKind: "user", authorLabel: "Reader",
+      createdAt: E2E_NOW, status: "open", replies: [] },
+  };
+  await fixtureJson(page, "with-comment", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ ...rows[0], annotations: [annotation] }, rows[1]], hasMore: false,
+  });
+  await draft.press("Enter");
+  await expect.poll(() => fixtureRequestBodies(page, "comment")).toEqual([expect.objectContaining({
+    body: "Both paragraphs", range: expect.objectContaining({
+      windowToken: expect.objectContaining({ firstBlockId: "range-0", lastBlockId: "range-1" }),
+      anchor: { blockId: "range-1", charOffset: 5 }, focus: { blockId: "range-0", charOffset: 5 }, quote: "Alpha\n\nBravo",
+    }),
+  })]);
+  await expect.poll(() => fixtureRequests(page, "with-comment")).not.toHaveLength(0);
+  await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
+});
+
+test("a single transaction replaces host and page text and reverses both sources", async ({ page }) => {
+  const rows = await openTwoSources(page, true);
+  const pageBody = "# Live Note\n\n## Notes\n\n end";
+  await transaction(page, { messages: [{ ...rows[0], body: "Keep X " + String(rows[1].body).slice(7) }], pageBody, removed: ["range-1"] });
+  const inner = page.getByTestId("memory-live-window-body");
+  await expect(inner).toContainText("Bravo end");
+  await dragAcross(page, await textPoint(page, "range-0", "Alpha", false), await textPointIn(inner, "Bravo", true));
+  await page.keyboard.press("X");
+  await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+    insertText: "X", spans: [
+      expect.objectContaining({ expectedText: "Alpha\n\nReview", from: 5, to: 18, source: flowSource }),
+      expect.objectContaining({ expectedText: "Bravo", from: 23, to: 28, expectedRevision: 1,
+        source: { kind: "page", pageId: PAGE_ID, spaceId: E2E_SPACE.id } }),
+    ],
+  })]);
+  const region = page.getByRole("region", { name: /Memory window Live Note/ });
+  await expect(region).toContainText("end");
+  await expect(page.getByRole("button", { name: /Open page Live Note/ })).toContainText("r2");
+  await expect(page.locator('[data-message-body="range-0"]')).toContainText("Keep X");
+  await transaction(page, { undo: true, messages: rows, pageBody: "# Live Note\n\n## Notes\n\nBravo end" });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => fixtureRequestBodies(page, "reverse")).toEqual([expect.objectContaining({
+    undo: expect.objectContaining({ transactionGroupId: "doc-change-2" }),
+  })]);
+  await expect(page.getByRole("button", { name: /Open page Live Note/ })).toContainText("r3");
+  await expect(page.locator('[data-message-body="range-0"]')).toContainText("Keep Alpha");
+  const diff = region.locator('button[aria-pressed="true"]').filter({ hasText: "Diff" });
+  if (await diff.isVisible()) await diff.click();
+  await expect(inner).toContainText("Bravo end");
+});
 
 async function expectMediaCutRefused(page: Page, id: string) {
   await page.keyboard.press("ControlOrMeta+x");
@@ -236,10 +377,12 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
 
   test("a cross-block selection survives a failed cut, then copies and cuts the same Markdown", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await openFlow(page, ["Keep drop-tail", "drop-head this"].map((body, index) => ({
+    const messages = ["Keep drop-tail", "drop-head this"].map((body, index) => ({
       channelId: E2E_CHANNEL.id, messageId: "clip-" + index, sequence: index + 1, entityVersion: 1,
       from: E2E_USER_SENDER, sentAt: new Date(Date.parse(E2E_NOW) + index * 1000).toISOString(), body,
-    })), { patchBody: "Keep this" });
+    }));
+    await openFlow(page, messages);
+    await transaction(page, { messages: [{ ...messages[0], body: "Keep this" }], removed: ["clip-1"] });
     const start = await textPoint(page, "clip-0", "drop-tail", false);
     const end = await textPoint(page, "clip-1", "drop-head ", true);
     await page.mouse.move(start.x, start.y);
@@ -254,6 +397,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     });
     await page.keyboard.press("Meta+x");
     await expect(page.getByRole("status").filter({ hasText: "Clipboard unavailable" })).toBeVisible();
+    expect(await fixtureRequests(page, "apply")).toEqual([]);
     expect(await fixtureRequests(page, "patch-clip-0")).toEqual([]);
     expect(await fixtureRequests(page, "delete-clip-1")).toEqual([]);
     await page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "writeText"); });
@@ -264,8 +408,11 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await page.keyboard.press("Meta+x");
     await expect(page.getByRole("status").filter({ hasText: "Cut" })).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("drop-tail\n\ndrop-head ");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-clip-0"))[0]?.body).toBe("Keep this");
-    await expect.poll(() => fixtureRequests(page, "delete-clip-1")).toHaveLength(1);
+    expect(await fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+      insertText: "", spans: [expect.objectContaining({ expectedText: "drop-tail\n\ndrop-head " })],
+    })]);
+    expect(await fixtureRequests(page, "delete-clip-1")).toHaveLength(0);
+    await expect(page.locator('[data-live-block-id="clip-0"]')).toHaveText("Keep this");
   });
 
   test("single-block drag-select + Backspace deletes immediately without any prior click to enter edit mode", async ({ page }) => {
@@ -428,7 +575,8 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
       channelId: E2E_CHANNEL.id, messageId: `long-${index}`, sequence: index + 1, entityVersion: 1,
       from: E2E_USER_SENDER, sentAt: new Date(Date.parse(E2E_NOW) + index * 1000).toISOString(), body,
     }));
-    await openFlow(page, messages, { patchBody: "Keep this", openAtTail: true });
+    await openFlow(page, messages, { openAtTail: true });
+    await transaction(page, { messages: [{ ...messages[0], body: "Keep this" }], removed: messages.slice(1).map(row => row.messageId) });
     await expect(page.locator(".app-message-timeline").getByTestId("virtuoso-item-list")).toBeVisible();
     const start = await textPoint(page, "long-11", "drop-head ", true);
     await page.mouse.move(start.x, start.y);
@@ -441,9 +589,15 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await page.mouse.move(end.x, end.y, { steps: 10 });
     await page.mouse.up();
     await page.keyboard.press("Delete");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-long-0"))[0]?.body).toBe("Keep this");
-    await expect.poll(() => fixtureRequests(page, "delete-long-8")).toHaveLength(1);
-    await expect.poll(() => fixtureRequests(page, "delete-long-11")).toHaveLength(1);
+    await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+      insertText: "", spans: [expect.objectContaining({
+        expectedText: messages.map(row => row.body).join("\n\n").slice(5, -4),
+        startBlockId: "long-0", endBlockId: "long-11",
+      })],
+    })]);
+    await expect(page.locator('[data-live-block-id="long-0"]')).toHaveText("Keep this");
+    expect(await fixtureRequests(page, "delete-long-8")).toHaveLength(0);
+    expect(await fixtureRequests(page, "delete-long-11")).toHaveLength(0);
   });
 
   for (const result of ["saved", "refused", "superseded", "invalidated by a remote edit"]) {
@@ -481,15 +635,10 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
       const socket = await openFlow(page, messages);
       await expect(page.locator('[id="message:cross-3"] [data-live-block-editor="edit"]')).toBeVisible();
 
-      await fixtureRule(page, {
-        id: "save-surviving-ends", method: "PATCH",
-        pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/cross-1**`,
-        responder: {
-          kind: "deferred", status: result === "refused" ? 403 : 200,
-          json: result !== "refused"
-            ? { message: { ...messages[0], body: "Start keep End keep", entityVersion: 2 } }
-            : { error: "Edit refused" },
-        },
+      const merged = { ...messages[0], body: "Start keep End keep", entityVersion: 2 };
+      await transaction(page, {
+        held: true, status: result === "refused" ? 403 : result === "superseded" ? 409 : undefined,
+        messages: [merged], removed: ["cross-2", "cross-3"],
       });
       // Real mouse drag from "drop-tail" in cross-1 across cross-2 to the end of "drop-head " in cross-3.
       const start = await textPoint(page, "cross-1", "drop-tail", false);
@@ -519,7 +668,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
         await expect(page.locator('[id="message:cross-1"]')).toContainText("Start keep drop-tail");
         await expect(page.locator('[id="message:cross-2"]')).toContainText(body);
         expect(await fixtureRequests(page, "delete-cross-2")).toEqual([]);
-        expect(await fixtureRequests(page, "save-surviving-ends")).toEqual([]);
+        expect(await fixtureRequests(page, "apply")).toEqual([]);
         return;
       }
       if (result === "saved") {
@@ -531,37 +680,41 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
       }
       await page.keyboard.press("Backspace");
 
-      await expect(page.locator('[id="message:cross-1"] [data-live-block-editor="edit"]')).toHaveText("Start keep End keep");
-      await expect.poll(async () => (await fixtureRequestBodies(page, "save-surviving-ends"))[0]?.body).toBe("Start keep End keep");
-      await expect.poll(async () => (await fixtureRequests(page, "delete-cross-2")).length).toBeGreaterThan(0);
-      // Let the focused editor's autosave deadline pass while the command is still in flight.
+      await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+        insertText: "", spans: [expect.objectContaining({
+          expectedText: "drop-tail\n\nMiddle block deleted completely\n\ndrop-head ",
+          startBlockId: "cross-1", endBlockId: "cross-3",
+        })],
+      })]);
       await page.clock.runFor(2_000);
-      expect(await fixtureRequests(page, "save-surviving-ends")).toHaveLength(1);
-      expect(await fixtureRequests(page, "delete-cross-3")).toEqual([]);
-      const editor = page.locator('[id="message:cross-1"] [data-live-block-editor="edit"]');
-      const continued = "Start keep End keep and more";
+      expect(await fixtureRequests(page, "apply")).toHaveLength(1);
+      for (const id of ["patch-cross-1", "delete-cross-2", "delete-cross-3"]) {
+        expect(await fixtureRequests(page, id)).toEqual([]);
+      }
+      await expect(page.locator('[id="message:cross-2"]')).toContainText("Middle block deleted completely");
+      await expect(page.locator('[id="message:cross-3"]')).toContainText("drop-head End keep");
+      const continued = { ...messages[0], body: "A newer edit", entityVersion: 3 };
       if (result === "superseded") {
-        await fixtureJson(page, "continued", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/cross-1**`,
-          { message: { ...messages[0], body: continued, entityVersion: 3 } }, { method: "PATCH" });
-        await page.keyboard.press("End");
-        await page.keyboard.insertText(" and more");
-        await expect(editor).toHaveText(continued);
-        await page.clock.runFor(2_000);
-        await expect.poll(async () => (await fixtureRequestBodies(page, "continued"))[0]?.body).toBe(continued);
+        socket.send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id,
+          contentAuthority: { protocolVersion: 1, contentRevision: 4 },
+          message: { ...continued, editedAt: new Date(Date.parse(E2E_NOW) + 3000).toISOString() } });
+        await expect(page.locator('[id="message:cross-1"]')).toContainText(continued.body);
       }
-      await releaseFixture(page, "save-surviving-ends");
+      await fixtureJson(page, "confirmed", "**/api/xmatrix/channels/channel-general/history**", {
+        messages: result === "saved" ? [merged] : result === "superseded" ? [continued, ...messages.slice(1)] : messages,
+        hasMore: false, contentAuthority: { protocolVersion: 1, contentRevision: 4 },
+      });
+      await releaseFixture(page, "apply");
       if (result === "saved") {
-        await expect.poll(() => fixtureRequests(page, "delete-cross-3")).toHaveLength(1);
-        expect((await fixtureRequests(page, "delete-cross-3"))[0]).toContain("expectedEntityVersion=1");
+        await expect(page.locator('[id="message:cross-1"]')).toContainText("Start keep End keep");
+        await expect(page.locator('[id="message:cross-3"]')).toHaveCount(0);
       } else {
-        const source = page.locator('[id="message:cross-3"]');
-        await expect(source.getByText("Original kept. Merge not confirmed.")).toBeVisible();
-        expect(await fixtureRequests(page, "delete-cross-3")).toEqual([]);
-        await expect(source.getByRole("button", { name: "Retry" })).toHaveCount(0);
-        await source.getByRole("button", { name: "Undo removal" }).click();
-        await expect(source).toContainText("drop-head End keep");
-        if (result === "superseded") await expect(editor).toHaveText(continued);
+        await expect(page.getByRole("alert").filter({ hasText: result === "refused" ? "read-only content" : "The selection changed" })).toBeVisible();
+        await expect(page.locator('[id="message:cross-1"]')).toContainText(result === "superseded" ? continued.body : messages[0].body);
+        await expect(page.locator('[id="message:cross-2"]')).toContainText(messages[1].body);
+        await expect(page.locator('[id="message:cross-3"]')).toContainText(messages[2].body);
       }
+      expect(await fixtureRequests(page, "delete-cross-3")).toEqual([]);
     });
   }
 
@@ -835,14 +988,10 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
       id: "autosave", pattern: path, method: "POST",
       responder: { kind: "deferred", status: 201, json: { message: inserted } },
     });
-    await fixtureRule(page, {
-      id: "merge", pattern: `${path}/existing**`, method: "PATCH",
-      responder: {
-        kind: "deferred", status: save === "refused" ? 403 : 200,
-        json: save === "refused"
-          ? { error: "Edit refused" }
-          : { message: save === "accepted" ? { ...previous, entityVersion: 2, body: merged } : previous },
-      },
+    await documentWindow(page, [previous, inserted]);
+    await transaction(page, {
+      held: true, status: save === "accepted" ? undefined : save === "stale receipt" ? 409 : 403,
+      messages: [{ ...previous, body: merged }], removed: [inserted.messageId],
     });
     await fixtureJson(page, "recall", `${path}/written**`, {
       message: { ...inserted, body: "", entityVersion: 2, recalledAt: E2E_NOW },
@@ -856,17 +1005,23 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("Backspace");
     await expect(editor).toHaveText(inserted.body);
-    expect(await fixtureRequests(page, "merge")).toEqual([]);
+    expect(await fixtureRequests(page, "apply")).toEqual([]);
     await releaseFixture(page, "autosave");
     await expect(editor).toHaveAttribute("data-live-block-id", inserted.messageId);
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("Backspace");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "merge"))[0]?.body).toBe(merged);
+    await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+      insertText: "\n", spans: [expect.objectContaining({ expectedText: "\n\n", startBlockId: "existing", endBlockId: "written" })],
+    })]);
     expect(await fixtureRequests(page, "recall")).toEqual([]);
-    await releaseFixture(page, "merge");
+    await fixtureJson(page, "confirmed", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: save === "accepted" ? [{ ...previous, entityVersion: 2, body: merged }] : [previous, inserted],
+      hasMore: false, contentAuthority: { protocolVersion: 1, contentRevision: 2 },
+    });
+    await releaseFixture(page, "apply");
     if (save === "accepted") {
-      await expect.poll(() => fixtureRequests(page, "recall")).toHaveLength(1);
-      expect((await fixtureRequests(page, "recall"))[0]).toContain("expectedEntityVersion=1");
+      await expect(page.locator('[data-message-body="existing"]')).toContainText(inserted.body);
+      expect(await fixtureRequests(page, "recall")).toEqual([]);
       await expect(page.locator(".app-message-timeline")).toContainText(previous.body);
       await expect.poll(async () => (await page.locator(".app-message-timeline").textContent())?.split(inserted.body)).toHaveLength(2);
     } else {
