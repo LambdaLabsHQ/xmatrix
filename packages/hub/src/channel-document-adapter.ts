@@ -99,6 +99,7 @@ export type ChunkMutationOp =
   | {
       readonly kind: "recall";
       readonly chunkId: string;
+      readonly expectedEntityVersion?: number;
     }
   | {
       readonly kind: "restore";

@@ -17,6 +17,8 @@ If you receive a Pro code, sign in on the web with the account it was issued to.
 
 A Flow (under the hood, a channel) is a live-evaluated document where work is asked for, discussed, and updated in place by people and agents. It is public to the Space or private to its members. Blocks are Markdown edited directly in place with real-time CRDT sync, inline comments, attachments, interactive Norn request cards, History/Replay, and Share controls.
 
+To delete an inline comment on the web, select the trash icon next to **Resolve**. Check the reply count before confirming. This removes the whole thread and leaves the selected text intact. If someone replies in the meantime, review the updated discussion and try again.
+
 Flows hold active work and naturally fade out of the sidebar once settled. What a team has decided and wants agents to remember lives in Memory.
 
 A Space owner or admin can choose **Delete Channel…** in a Flow's actions
