@@ -1670,12 +1670,27 @@ pub enum ChannelDocCommand {
         /// Optional disambiguating text immediately after `--old`
         #[arg(long = "after")]
         after_context: Option<String>,
-        /// Continuous document UTF-16 start offset for `replace_range`
+        /// Continuous document UTF-16 start offset for `replace_range` (requires `--window-token`)
         #[arg(long)]
         range_start: Option<u64>,
-        /// Continuous document UTF-16 end offset for `replace_range`
+        /// Continuous document UTF-16 end offset for `replace_range` (requires `--window-token`)
         #[arg(long)]
         range_end: Option<u64>,
+        /// Optional anchor block ID for block-anchored `replace_range`
+        #[arg(long)]
+        start_block: Option<String>,
+        /// UTF-16 offset within `--start-block`
+        #[arg(long)]
+        start_char: Option<u64>,
+        /// Optional focus block ID for block-anchored `replace_range`
+        #[arg(long)]
+        end_block: Option<String>,
+        /// UTF-16 offset within `--end-block`
+        #[arg(long)]
+        end_char: Option<u64>,
+        /// Exact `windowToken` JSON from the `channel doc read --json` window offsets were taken from
+        #[arg(long)]
+        window_token: Option<String>,
         /// Optional expected Flow `contentRevision` guard
         #[arg(long)]
         expected_revision: Option<u64>,
@@ -1690,10 +1705,10 @@ pub enum ChannelDocCommand {
         /// Exact text quote to anchor the cursor on
         #[arg(long)]
         quote: Option<String>,
-        /// Continuous document character start offset (UTF-16 code units)
+        /// Continuous document character start offset (UTF-16 code units; requires `--window-token`)
         #[arg(long)]
         offset: Option<u64>,
-        /// Optional continuous document character end offset (UTF-16 code units)
+        /// Optional continuous document character end offset (UTF-16 code units; requires `--window-token`)
         #[arg(long)]
         end: Option<u64>,
         /// Optional anchor block ID for block-anchored two-endpoint selection
@@ -1708,6 +1723,9 @@ pub enum ChannelDocCommand {
         /// UTF-16 offset within `--end-block`
         #[arg(long)]
         end_char: Option<u64>,
+        /// Exact `windowToken` JSON from the `channel doc read --json` window `--offset` was read from
+        #[arg(long)]
+        window_token: Option<String>,
         /// Cursor verb: reading | editing | writing
         #[arg(long, alias = "state")]
         verb: Option<String>,
@@ -1788,6 +1806,9 @@ pub enum ChannelDocCommentCommand {
         /// UTF-16 offset within `--end-block`
         #[arg(long)]
         end_char: Option<u64>,
+        /// Exact `windowToken` JSON from the `channel doc read --json` window `--start`/`--end` were read from
+        #[arg(long)]
+        window_token: Option<String>,
         /// Comment body text
         #[arg(long)]
         body: String,
