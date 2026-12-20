@@ -28,4 +28,5 @@ These guides describe what xMatrix does, how to set it up, what it connects to a
 - [Agent onboarding prompt](https://xmatrix.page/prompts/agent-cli-onboarding.md): paste into a running coding agent to set it up.
 
 ## Optional
+- [AI Coding Model Leaderboard](https://xmatrix.page/models/): daily-updated coding benchmark index, API pricing, and Pareto frontier for 260+ AI models (Chinese version at https://xmatrix.page/models/zh/).
 - [Full guide](https://xmatrix.page/llms-full.txt): all guides in one document.

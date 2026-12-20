@@ -109,12 +109,22 @@ test("security headers include CSP, beta noindex, /connect/* no-store, and produ
   assert.match(csp, /upgrade-insecure-requests/u);
   assert.doesNotMatch(csp, /'unsafe-eval'/u);
 
-  const normal = applySecurityHeaders(new Response("ok"), "/app", prodEnv);
+  const normal = applySecurityHeaders(new Response("ok"), "/", prodEnv);
   assert.equal(normal.headers.get("x-frame-options"), "DENY");
   assert.equal(normal.headers.get("x-content-type-options"), "nosniff");
   assert.equal(normal.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
   assert.equal(normal.headers.get("strict-transport-security"), "max-age=31536000; includeSubDomains; preload");
   assert.equal(normal.headers.get("x-robots-tag"), null);
+
+  for (const noindexPath of ["/app", "/app/space-1", "/login", "/account/delete", "/billing", "/console", "/oauth/authorize"]) {
+    const res = applySecurityHeaders(new Response("ok"), noindexPath, prodEnv);
+    assert.equal(res.headers.get("x-robots-tag"), "noindex, nofollow", noindexPath);
+  }
+  assert.equal(applySecurityHeaders(new Response("ok"), "/releases/5.1.29", prodEnv).headers.get("x-robots-tag"), null);
+  assert.equal(
+    applySecurityHeaders(new Response("ok"), "/releases/5.1.29-beta.9", prodEnv).headers.get("x-robots-tag"),
+    "noindex, follow",
+  );
 
   const beta = applySecurityHeaders(new Response("ok"), "/", { ...prodEnv, XMATRIX_WEB_CHANNEL: "beta" });
   assert.equal(beta.headers.get("x-robots-tag"), "noindex, nofollow");
@@ -138,13 +148,15 @@ test("robots.txt and sitemap.xml match canonical site policy and stay in parity 
   assert.match(stableRobots, /User-Agent: Bytespider/u);
   assert.match(stableRobots, /User-Agent: TikTokSpider/u);
   assert.match(stableRobots, /Sitemap: https:\/\/xmatrix\.page\/sitemap\.xml/u);
+  assert.match(stableRobots, /Sitemap: https:\/\/xmatrix\.page\/models\/sitemap\.xml/u);
   assert.doesNotMatch(stableRobots, /GPTBot|ClaudeBot/u);
 
   const betaRobots = renderRobotsTxt({ XMATRIX_WEB_CHANNEL: "beta" });
   assert.equal(betaRobots, "User-Agent: *\nDisallow: /\n");
 
-  const xml = renderSitemapXml({ XMATRIX_SITE_ORIGIN: "https://xmatrix.page" });
+  const xml = renderSitemapXml({ XMATRIX_SITE_ORIGIN: "https://xmatrix.page", XMATRIX_SITEMAP_LASTMOD: "2026-12-20" });
   assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>/u);
+  assert.match(xml, /<lastmod>2026-12-20T00:00:00\.000Z<\/lastmod>/u);
   assert.match(xml, /<loc>https:\/\/xmatrix\.page\/<\/loc>/u);
   assert.match(xml, /<loc>https:\/\/xmatrix\.page\/zh\/docs\/syntax<\/loc>/u);
   assert.match(xml, /<loc>https:\/\/xmatrix\.page\/raft-alternatives<\/loc>/u);

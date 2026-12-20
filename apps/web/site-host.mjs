@@ -30,6 +30,27 @@ const SITE_FILE = /^\/(?:[a-z0-9-]+\.md|(?:icon|android-chrome)-[0-9x]+\.png|[0-
 /** Localized public subpaths under `/<locale>/...` (excluding English-only legal pages). */
 const LOCALIZED_SITE_SUBPATH = /^\/(?:download|support|docs(?:\/[a-z0-9-]+)?|[a-z0-9]+(?:-[a-z0-9]+)*-alternatives)$/u;
 
+/**
+ * Compatibility paths that must keep answering locally (200, zero redirects) on
+ * retired legacy origins (`xmatrix.sh`, `beta.xmatrix.sh`) because existing CLI
+ * updaters (`Policy::none()`), installers, and edge-proxied clients cannot follow
+ * cross-origin redirects. `/push-sw.js` is handled separately before redirects.
+ */
+const LEGACY_COMPAT_EXACT_PATHS = new Set([
+  "/install.sh",
+  "/install.ps1",
+]);
+
+const LEGACY_COMPAT_PREFIXES = [
+  "/api/",
+  "/_hub/api/",
+];
+
+export function isLegacyCompatPath(pathname) {
+  return LEGACY_COMPAT_EXACT_PATHS.has(pathname)
+    || LEGACY_COMPAT_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
 export function isSitePath(pathname) {
   if (SITE_PATHS.has(pathname) || pathname === "/docs" || pathname === "/releases") return true;
   if (SITE_PREFIXES.some((prefix) => pathname.startsWith(prefix)) || SITE_FILE.test(pathname)) return true;
@@ -113,24 +134,37 @@ export function legacyPushServiceWorkerCleanup(url, env) {
 }
 
 /**
- * The redirect a request at a secondary site/legacy origin gets when it asks
- * for something other than site/compat paths; null when served where it arrived.
+ * Redirects requests arriving at a retired legacy origin (`XMATRIX_LEGACY_ORIGINS`)
+ * or a split marketing site origin (`XMATRIX_SITE_ORIGIN`) to the canonical app origin.
+ *
+ * - On retired legacy origins (`xmatrix.sh`, `beta.xmatrix.sh`): only machine-facing
+ *   compatibility endpoints (`isLegacyCompatPath`: `/install.sh`, `/install.ps1`,
+ *   `/api/*`, `/_hub/api/*`; plus `/push-sw.js` handled earlier) stay local. All
+ *   browsing paths (marketing pages, docs, `/models/*`, releases, public shares,
+ *   and app/login routes) permanently redirect (`301`) to the canonical origin.
+ * - On an active split marketing origin (`XMATRIX_SITE_ORIGIN` != `XMATRIX_APP_ORIGIN`):
+ *   site paths (`isSitePath`) stay local and non-site paths temporarily redirect (`302`).
  */
 export function siteOriginRedirect(url, env) {
   const context = secondaryHostContext(env);
-  if (!context || !context.secondaryHosts.has(url.host) || isSitePath(url.pathname)) return null;
+  if (!context || !context.secondaryHosts.has(url.host)) return null;
+  const isLegacyHost = context.legacyHosts.has(url.host);
+  if (isLegacyHost) {
+    if (isLegacyCompatPath(url.pathname)) return null;
+  } else if (isSitePath(url.pathname)) {
+    return null;
+  }
   const normalizedPath = `/${url.pathname.replace(/^[/\\]+/u, "")}`;
   const destination = new URL(context.appOrigin.href);
   destination.pathname = normalizedPath;
   destination.search = url.search;
   if (destination.origin !== context.appOrigin.origin) return null;
   if (
-    context.legacyHosts.has(url.host)
+    isLegacyHost
     && LEGACY_HINT_PATH.test(normalizedPath)
     && !destination.searchParams.has(LEGACY_HOST_QUERY_PARAM)
   ) {
     destination.searchParams.set(LEGACY_HOST_QUERY_PARAM, url.host);
   }
-  // Temporary: which paths the site/legacy origin serves may change, and browsers must not remember the answer.
-  return Response.redirect(destination.href, 302);
+  return Response.redirect(destination.href, isLegacyHost ? 301 : 302);
 }

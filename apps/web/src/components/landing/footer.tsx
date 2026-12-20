@@ -14,6 +14,10 @@ export const X_ACCOUNT_URL = "https://x.com/xMatrix_hq";
 const STORE_MARKS = "Apple, the Apple logo, iPhone, iPad and Mac are trademarks of Apple Inc. App Store is a service mark of Apple Inc. "
   + "Google Play, the Google Play logo and Chrome Web Store are trademarks of Google LLC.";
 
+function modelsHref(locale: Locale) {
+  return locale === "zh" || locale === "zh-tw" ? "/models/zh/" : "/models/";
+}
+
 function footerColumns(copy: LandingCopy, locale: Locale) {
   const { links, legalLinks } = copy.footer;
   return [
@@ -21,6 +25,7 @@ function footerColumns(copy: LandingCopy, locale: Locale) {
       { label: links.app, href: appHref("/app") },
       { label: links.pricing, href: `${copy.home}#pricing` },
       { label: links.docs, href: localizedPath(locale, "/docs") },
+      { label: links.models, href: modelsHref(locale) },
       { label: links.support, href: localizedPath(locale, "/support") },
       { label: links.signIn, href: appHref("/login") },
       { label: links.console, href: appHref("/console") },
