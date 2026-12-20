@@ -16,6 +16,7 @@ import {
   extractChannelDocumentOutline,
   isDocumentBlockRecord,
   isHumanReadOnlyBlockKind,
+  pageReferenceSpans,
   parseChannelDocumentCommentPayload,
   type ChannelDocumentBlockSpan,
   type ChannelDocumentCommentPayload,
@@ -145,14 +146,11 @@ export type ChannelDocumentPatchPlan =
     };
 
 const FENCE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/u;
-const PAGE_TRANSCLUSION_RE = /\bpage:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:#([^\s)\]`"<>]+))?/gu;
 
-/**
- * Extracts `page:<uuid>` / `page:<uuid>#<sectionSlug>` live transclusion references
- * outside fenced code blocks and inline code spans with exact UTF-16 block offsets.
- */
+/** Use the same page reference grammar as the Web. A lone reference in
+ * backticks is a live chip. Other code and fenced examples remain literal. */
 export function extractBlockTransclusions(body: string): ChannelDocumentTransclusionRef[] {
-  if (!body.includes("page:")) return [];
+  if (!/page:/iu.test(body)) return [];
   const refs: ChannelDocumentTransclusionRef[] = [];
   let fenceChar: string | null = null;
   let fenceLen = 0;
@@ -173,19 +171,19 @@ export function extractBlockTransclusions(body: string): ChannelDocumentTransclu
         fenceChar = null;
         fenceLen = 0;
       }
-    } else if (fenceChar === null && line.includes("page:")) {
-      // Mask inline code spans (`...`) with spaces of equal UTF-16 length so offsets stay exact.
-      const masked = line.replace(/`+[^`]*`+/gu, (m) => " ".repeat(m.length));
-      PAGE_TRANSCLUSION_RE.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = PAGE_TRANSCLUSION_RE.exec(masked)) !== null) {
-        const rawToken = line.slice(match.index, match.index + match[0].length);
+    } else if (fenceChar === null && /page:/iu.test(line)) {
+      const masked = line.replace(/`+([^`]*)`+/gu, (code: string, inner: string) => {
+        const value = inner.trim();
+        const [ref] = pageReferenceSpans(value);
+        return ref && ref.text === value ? code : " ".repeat(code.length);
+      });
+      for (const ref of pageReferenceSpans(masked)) {
         refs.push({
-          pageId: match[1]!.toLowerCase(),
-          ...(match[2] ? { sectionSlug: match[2] } : {}),
-          rawToken,
-          tokenStart: offset + match.index,
-          tokenEnd: offset + match.index + rawToken.length,
+          pageId: ref.pageId,
+          ...(ref.blockId ? { sectionSlug: ref.blockId } : {}),
+          rawToken: ref.text,
+          tokenStart: offset + ref.start,
+          tokenEnd: offset + ref.end,
         });
       }
     }

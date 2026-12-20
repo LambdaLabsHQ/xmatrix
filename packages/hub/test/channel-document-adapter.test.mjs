@@ -520,3 +520,11 @@ test("cross-chunk two-endpoint comments round-trip across chunks and refuse fore
   assert.equal(embeds[0]?.sectionSlug, "已复现的断点");
   assert.equal(withEmbed.view.blocks?.[0]?.transclusions?.length, 1);
 });
+
+test("lone backtick Page chips and prose use the same source coordinates", () => {
+  const ref = "page:44444444-4444-4444-4444-444444444444#notes";
+  const body = "甲😀 `echo " + ref + "`\nReview `" + ref + "` and " + ref + ".";
+  const refs = extractBlockTransclusions(body);
+  assert.deepEqual(refs.map(r => r.tokenStart), [body.indexOf(ref, body.indexOf("Review")), body.lastIndexOf(ref)]);
+  assert.ok(refs.every(r => body.slice(r.tokenStart, r.tokenEnd) === ref && r.sectionSlug === "notes"));
+});
