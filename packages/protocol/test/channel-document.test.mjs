@@ -150,6 +150,20 @@ test("extractChannelDocumentOutline projects Markdown heading tree and skips fen
     [3, "Coordinate Core"],
   ]);
   assert.equal(sample.slice(outline[1].docOffset, outline[1].docEnd), "## Phase 1");
+
+  const start = performance.now();
+  const adversarial = [
+    `#${"\t".repeat(25_000)}`,
+    `# ${"##".repeat(12_500)}`,
+    `   ## Indented Heading ##`,
+    `    ## Too Indented`,
+    `####### Seven Hashes`,
+    `#NoSpace`,
+  ].join("\n");
+  const advOutline = extractChannelDocumentOutline(adversarial);
+  const elapsedMs = performance.now() - start;
+  assert.deepEqual(advOutline.map((h) => [h.level, h.title]), [[2, "Indented Heading"]]);
+  assert.ok(elapsedMs < 200, `expected linear-time outline scan, took ${elapsedMs.toFixed(1)}ms`);
 });
 
 test("unified document routes, window tokens, directed ranges, cross-chunk comments, and transactions validate fail-closed", () => {

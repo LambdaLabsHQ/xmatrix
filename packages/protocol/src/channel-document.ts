@@ -788,7 +788,38 @@ export function parseDocumentTransactionUndoRequest(value: unknown): DocumentTra
 }
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/u;
-const ATX_HEADING_RE = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*$/u;
+
+function parseAtxHeadingLine(
+  line: string,
+): { readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly title: string } | null {
+  let idx = 0;
+  let indent = 0;
+  while (indent < 3 && idx < line.length && (line[idx] === " " || line[idx] === "\t")) {
+    idx += 1;
+    indent += 1;
+  }
+  const hashStart = idx;
+  while (idx < line.length && idx - hashStart < 6 && line[idx] === "#") {
+    idx += 1;
+  }
+  const level = idx - hashStart;
+  if (level === 0 || idx >= line.length || (line[idx] !== " " && line[idx] !== "\t")) {
+    return null;
+  }
+  while (idx < line.length && (line[idx] === " " || line[idx] === "\t")) {
+    idx += 1;
+  }
+  let end = line.length;
+  while (end > idx && line[end - 1] === "#") {
+    end -= 1;
+  }
+  while (end > idx && (line[end - 1] === " " || line[end - 1] === "\t")) {
+    end -= 1;
+  }
+  const title = line.slice(idx, end).trim();
+  if (!title) return null;
+  return { level: level as 1 | 2 | 3 | 4 | 5 | 6, title };
+}
 
 export interface MarkdownFenceTracker {
   activeFenceChar: string | null;
@@ -822,12 +853,9 @@ export function scanMarkdownHeadingLine(
     return null;
   }
   if (fenceState.activeFenceChar !== null) return null;
-  const headingMatch = ATX_HEADING_RE.exec(line);
-  if (!headingMatch) return null;
-  const level = headingMatch[1]!.length as 1 | 2 | 3 | 4 | 5 | 6;
-  const title = headingMatch[2]!.trim();
-  if (!title) return null;
-  return { level, title, lineLength: line.length };
+  const heading = parseAtxHeadingLine(line);
+  if (!heading) return null;
+  return { level: heading.level, title: heading.title, lineLength: line.length };
 }
 
 /**
