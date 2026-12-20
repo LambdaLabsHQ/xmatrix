@@ -198,5 +198,8 @@ test("agentRunHttpRouteAllowed admits blockless channel document read, patch, an
   assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/document/cursor"), run), true);
   assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/document/comments"), run), true);
   assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/document/comments/cmt-1"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/document/transactions/undo"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("GET", "/api/channels/ch-1/document/transactions/undo"), run), false);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/document/transactions/undo/all"), run), false);
   assert.equal(agentRunHttpRouteAllowed(req("DELETE", "/api/channels/ch-1/document"), run), false);
 });

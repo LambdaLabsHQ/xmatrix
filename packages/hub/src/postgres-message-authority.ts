@@ -1944,7 +1944,7 @@ function prepareUpdatedRelayRecord(
   });
 }
 
-async function reanchorTargetInlineComments(
+export async function reanchorTargetInlineComments(
   authorityDatabase: AuthorityDatabase,
   input: {
     readonly requestId: string;
@@ -2752,129 +2752,6 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
     tombstoneMessages,
     ...(liveRouting !== undefined ? { liveRouting } : {}),
   };
-}
-
-/**
- * Prepares and commits a multi-chunk continuous-document patch (`edit` / `recall` / `restore`)
- * inside one atomic PostgreSQL transaction, retrying on optimistic version conflicts
- * while guaranteeing zero partial commits on any failure.
- */
-export async function postgresApplyDocumentPatchBatch(
-  env: Env,
-  input: PostgresApplyDocumentPatchBatchInput,
-  dependencies: PostgresMessageDependencies = {},
-): Promise<Record<string, unknown>> {
-  const { commandId, actor, requestId, channelId, spaceId, messages, authorityDatabase } =
-    await postgresMessageCommandContextFromInput(env, { ...input }, "document-patch", dependencies);
-  if (!Array.isArray(input.operations) || input.operations.length === 0) {
-    throw new MessageAuthorityError("invalid_command", 400, "Document patch requires at least one operation");
-  }
-  const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
-    family: "document-patch",
-    channelId,
-    operations: input.operations,
-    principal: actor,
-    ...(input.expectedContentRevision !== undefined ? { expectedContentRevision: input.expectedContentRevision } : {}),
-  }))));
-  const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" &&
-      !Array.isArray(input.actorSnapshot)
-    ? input.actorSnapshot
-    : undefined;
-
-  for (let attempt = 0; attempt < MAX_MESSAGE_MUTATION_CONFLICT_ATTEMPTS; attempt += 1) {
-    const { preparedOps, candidateByMessageId } = await prepareDocumentPatchOperations(env, {
-      spaceId,
-      channelId,
-      actor,
-      operations: input.operations,
-      ...(actorSnapshot ? { actorSnapshot } : {}),
-      forceRecordBlockRevision: input.forceRecordBlockRevision,
-      loadCandidate: (messageId, family) =>
-        messages.mutationCandidate({
-          requestId, spaceId, channelId, messageId, principal: actor, family, includeDeleted: false,
-        }),
-    });
-
-    try {
-      const committed = await messages.applyDocumentPatchBatch({
-        requestId,
-        commandId,
-        requestDigest,
-        spaceId,
-        channelId,
-        principal: actor,
-        operations: preparedOps,
-        ...(input.expectedContentRevision !== undefined ? { expectedContentRevision: input.expectedContentRevision } : {}),
-        ...(input.settledClearProofOpIds ? { settledClearProofOpIds: input.settledClearProofOpIds } : {}),
-        includeLiveRouting: true,
-      });
-      const { liveRouting, ...receipt } = committed;
-      const editedMessages: { message: Record<string, unknown>; previousBody: string }[] = [];
-      const tombstoneMessages: Record<string, unknown>[] = [];
-      const reanchoredCommentMessages: Record<string, unknown>[] = [];
-      for (const opResult of committed.operations) {
-        const messageId = typeof opResult.messageId === "string" ? opResult.messageId : "";
-        const entry = candidateByMessageId.get(messageId);
-        if (!entry) continue;
-        if (opResult.kind === "edit" && entry.stored) {
-          const editedMessage: Record<string, unknown> = {
-            ...postgresProductMessage({
-              ...entry.candidate,
-              payloadBundleBase64: entry.stored.payloadBundleBase64,
-              bodyHash: entry.stored.bodyHash,
-              senderSnapshotDigest: entry.stored.senderSnapshotDigest,
-              recordDigest: entry.stored.recordDigest,
-              editedAt: opResult.editedAt,
-            }),
-            entityVersion: opResult.entityVersion,
-          };
-          const nextBody = typeof editedMessage.body === "string" ? editedMessage.body : "";
-          const prevBody = entry.previousBody ?? "";
-          if (prevBody !== nextBody) {
-            const updatedComments = await reanchorTargetInlineComments(authorityDatabase, {
-              requestId: `${requestId}:${messageId}`.slice(0, 200),
-              spaceId,
-              channelId,
-              targetMessageId: messageId,
-              targetParentMessageId: typeof entry.candidate.parentMessageId === "string" ? entry.candidate.parentMessageId : null,
-              previousBody: prevBody,
-              nextBody,
-              editedAt: typeof opResult.editedAt === "string" ? opResult.editedAt : new Date().toISOString(),
-            });
-            reanchoredCommentMessages.push(...updatedComments);
-          }
-          editedMessages.push({ message: editedMessage, previousBody: prevBody });
-        } else if (opResult.kind === "recall") {
-          tombstoneMessages.push(buildTombstoneProductMessage(entry.candidate, {
-            messageId,
-            channelId,
-            sequence: opResult.sequence,
-            entityVersion: opResult.entityVersion,
-            kind: "recall",
-            recalledAt: opResult.recalledAt,
-          }));
-        }
-      }
-      return {
-        ...receipt,
-        fanoutSpaceId: spaceId,
-        editedMessages,
-        tombstoneMessages,
-        ...(reanchoredCommentMessages.length > 0 ? { reanchoredCommentMessages } : {}),
-        ...(liveRouting !== undefined ? { liveRouting } : {}),
-      };
-    } catch (error) {
-      if (
-        error instanceof MessageAuthorityError &&
-        error.code === "message_version_conflict" &&
-        attempt + 1 < MAX_MESSAGE_MUTATION_CONFLICT_ATTEMPTS
-      ) {
-        continue;
-      }
-      throw error;
-    }
-  }
-  throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
 }
 
 function movedProductUpdate(
