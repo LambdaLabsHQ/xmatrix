@@ -5,6 +5,7 @@ import type { MessageSender } from "./authority-runtime.js";
 import { externalAppSource, type ExternalAppSource } from "./external-app-source.js";
 import type { NornRequestCardMetadata } from "./norn-request-card.js";
 import type { PageEditGlimpse } from "./page-markdown.js";
+import type { PublicShareKind } from "./public-share-url.js";
 
 /**
  * High-watermark safety ceiling for page and block markdown bodies (16 MiB UTF-8).
@@ -508,7 +509,11 @@ export interface PublicPage {
   publicHistoryEnabled?: boolean;
   title: string;
   body: string;
+  /** Optional one-line summary written for this page (1–240 chars), used in link previews and SEO descriptions. */
+  summary?: string | null;
   headRevision: number;
+  /** ISO-8601 timestamp when this page or flow was first published publicly. */
+  publishedAt?: string | null;
   updatedAt: string;
   /** Who wrote the current revision: people and Agents, by name. */
   authors: Array<{ kind: "user" | "agent"; label: string }>;
@@ -516,6 +521,15 @@ export interface PublicPage {
   children: Array<{ pageId: string; title: string; publicId?: string | null; publicSlug?: string | null }>;
   /** Whether anyone with a linked GitHub account may join the project (open-project-governance.md §1). */
   openToJoin: boolean;
+}
+
+/** One published entry exported by `/api/public/sitemap` for `/public-sitemap.xml`. */
+export interface PublicSitemapEntry {
+  readonly kind: PublicShareKind;
+  readonly publicId: string;
+  readonly canonicalSegment: string;
+  readonly publishedAt: string;
+  readonly updatedAt: string;
 }
 
 /** Who a page's reader address is showing it to (pages-and-conversations.md §5.5). */

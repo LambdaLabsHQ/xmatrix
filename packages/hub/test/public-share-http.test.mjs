@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Hono } from "hono";
 import {
   etagMatchesHeader,
+  notifyPublicShareIndexNow,
   publicShareHeadResponse,
   publicShareHeaders,
 } from "../src/public-share-http.ts";
@@ -87,4 +88,34 @@ test("Hono app.get dispatches HEAD to the metadata-only branch without running t
   assert.equal(getRes.status, 200);
   assert.match(getRes.headers.get("server-timing") ?? "", /^hub-read;dur=\d+$/u);
   assert.equal(getCalls, 1);
+});
+
+test("notifyPublicShareIndexNow posts canonical public URL on production and skips non-production origins", async () => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+    return new Response(null, { status: 200 });
+  };
+  assert.equal(
+    await notifyPublicShareIndexNow({
+      siteOrigin: "https://beta.xmatrix.page",
+      canonicalPath: "/p/roadmap-1s84ff2bfjfv",
+      fetchImpl,
+    }),
+    false,
+  );
+  assert.equal(requests.length, 0);
+
+  assert.equal(
+    await notifyPublicShareIndexNow({
+      siteOrigin: "https://xmatrix.page",
+      canonicalPath: "/p/roadmap-1s84ff2bfjfv",
+      fetchImpl,
+    }),
+    true,
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://api.indexnow.org/indexnow");
+  assert.equal(requests[0].body.host, "xmatrix.page");
+  assert.deepEqual(requests[0].body.urlList, ["https://xmatrix.page/p/roadmap-1s84ff2bfjfv"]);
 });

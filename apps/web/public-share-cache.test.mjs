@@ -111,7 +111,7 @@ test("matchPublicShareCacheTarget accepts canonical site HTML navigations and re
     null,
   );
 
-  // Query-parameter requests (such as `?preview=1`) and signed-in cookie sessions bypass edge HTML cache.
+  // Query-parameter requests (such as `?preview=1` or unknown keys) and signed-in cookie sessions bypass edge HTML cache.
   assert.equal(
     matchPublicShareCacheTarget(
       new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?preview=1"),
@@ -120,6 +120,31 @@ test("matchPublicShareCacheTarget accepts canonical site HTML navigations and re
     ),
     null,
   );
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?preview=1&ref=x"),
+      new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?preview=1&ref=x"),
+      BASE_ENV,
+    ),
+    null,
+  );
+  assert.equal(
+    matchPublicShareCacheTarget(
+      new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?unknown_param=1"),
+      new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?unknown_param=1"),
+      BASE_ENV,
+    ),
+    null,
+  );
+
+  // Pure social/marketing tracking params (`ref`, `utm_*`, `twclid`, `s`, `t`) share the canonical edge cache key.
+  const tracked = matchPublicShareCacheTarget(
+    new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?ref=x&utm_source=x&utm_medium=organic_social&twclid=abc123&s=20&t=xyz"),
+    new URL("https://xmatrix.page/p/roadmap-1s84ff2bfjfv?ref=x&utm_source=x&utm_medium=organic_social&twclid=abc123&s=20&t=xyz"),
+    BASE_ENV,
+  );
+  assert.equal(tracked?.memoryKey, ok?.memoryKey);
+  assert.equal(tracked?.cacheKey.url, ok?.cacheKey.url);
   assert.equal(
     matchPublicShareCacheTarget(
       new Request("https://xmatrix.page/p/roadmap-1s84ff2bfjfv", {

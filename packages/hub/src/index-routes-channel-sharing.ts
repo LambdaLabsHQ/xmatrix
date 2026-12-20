@@ -30,7 +30,7 @@ import {
 } from "./relay-v2-message-record";
 import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { jsonBody } from "./route-json";
-import { etagMatchesHeader, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
+import { etagMatchesHeader, notifyPublicShareIndexNow, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
 import type { AuthUser } from "./auth";
 import type { Env } from "./types";
 
@@ -103,6 +103,7 @@ export function buildPublicChannelDocument(meta: ChannelReaderMeta): PublicPage 
     title: meta.title,
     body: parts.join(CHANNEL_DOCUMENT_SEPARATOR),
     headRevision: Math.max(1, parts.length),
+    publishedAt: meta.publishedAt,
     updatedAt: meta.updatedAt,
     authors: [...seenAuthors.values()],
     children: [],
@@ -210,17 +211,32 @@ export function registerChannelSharingRoutes(app: Hono<{ Bindings: Env }>): void
       if (published === undefined && publicSlug === undefined && publicHistoryEnabled === undefined) {
         throw new SpaceControlError("invalid_request", 400, "published, publicSlug, or publicHistoryEnabled is required");
       }
-      return {
-        sharing: await repo.setPublication({
-          requestId,
-          spaceId,
-          channelId,
-          actorUserId: authUser.id,
-          ...(published !== undefined ? { published } : {}),
-          ...(publicSlug !== undefined ? { publicSlug } : {}),
-          ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
-        }),
-      };
+      const sharing = await repo.setPublication({
+        requestId,
+        spaceId,
+        channelId,
+        actorUserId: authUser.id,
+        ...(published !== undefined ? { published } : {}),
+        ...(publicSlug !== undefined ? { publicSlug } : {}),
+        ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
+      });
+      if (sharing.published && sharing.publicId) {
+        const canonicalPath = unifiedSharePath("channel", {
+          publicId: sharing.publicId,
+          publicSlug: sharing.publicSlug ?? null,
+          published: true,
+        });
+        const ping = notifyPublicShareIndexNow({
+          siteOrigin: shareSiteOrigin(c.env),
+          canonicalPath,
+        });
+        try {
+          c.executionCtx?.waitUntil?.(ping);
+        } catch {
+          void ping;
+        }
+      }
+      return { sharing };
     }),
   );
 
