@@ -657,8 +657,7 @@ export function selection_toolbar_capabilities(has_non_empty_selection: MoonBit.
                                                code_context: MoonBit.Int,
                                                can_edit: MoonBit.Bool,
                                                can_comment: MoonBit.Bool,
-                                               quote_len: MoonBit.Int,
-                                               min_comment_quote_len: MoonBit.Int): any;
+                                               quote_len: MoonBit.Int): any;
 
 export function page_comment_transition(current_status: MoonBit.Int,
                                         action: MoonBit.Int,

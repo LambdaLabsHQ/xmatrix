@@ -10,6 +10,7 @@ const {
   commentThreadMountKey,
   compareCommentReplyOrder,
   computeSelectionPopoverPlacement,
+  editorQuoteRange,
   findAnchorQuoteRange,
   formatChannelCommentResolveMessage,
   formatPromotedCommentOpeningMessage,
@@ -449,6 +450,24 @@ test("collectInlineCommentThreads never silently drops an open annotation commen
   assert.equal(threads.length, 1);
   assert.equal(threads[0].id, "ann-1");
   assert.equal(threads[0].root.body, "Keep this comment visible even after the original paragraph was shortened.");
+});
+
+test("the first character of a new heading excludes its separator, prefix and formatting", () => {
+  for (const heading of ["是", "**是**", "`是`", "[是](https://example.com)"]) {
+    const body = "也是\n\n## " + heading;
+    const start = body.lastIndexOf("是");
+    assert.deepEqual(editorQuoteRange(body, "是", { start: 2, end: body.length }), { start, end: start + 1 });
+  }
+});
+
+test("a fresh single-character selection has an occurrence, a stale quote alone cannot relocate", () => {
+  const body = "前“甲”与**乙**“丙”…";
+  const lastQuote = body.lastIndexOf("”");
+  assert.deepEqual(selectedAnchorQuoteRange(body, "”", 0, -1, "前“甲”与乙“丙"),
+    { start: lastQuote, end: lastQuote + 1 });
+  assert.deepEqual(selectedAnchorQuoteRange(body, "…", 0, -1, "前“甲”与乙“丙”"),
+    { start: body.length - 1, end: body.length });
+  assert.equal(findAnchorQuoteRange(body, "乙"), null);
 });
 
 test("selectedAnchorQuoteRange falls back cleanly when passage bounds are omitted or repeated", () => {

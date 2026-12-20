@@ -396,9 +396,9 @@ pub(all) struct SelectionToolbarCapabilities {
 ///   2. Inline `code` marks (`code_context == 1`) NEVER suppress the toolbar,
 ///      formatting, or Comment (fixing selections starting inside inline `` `code` ``).
 ///   3. Selections wholly inside a fenced `code_block` (`code_context == 2`)
-///      hide formatting ONLY, keeping toolbar + Comment available whenever `quote_len` suffices.
-///   4. `show_comment` holds iff `active && can_comment && quote_len >= min_comment_quote_len`,
-///      making a dead/no-op Comment button impossible.
+///      hide formatting ONLY, keeping Comment available on any nonblank text.
+///   4. `show_comment` holds iff `active && can_comment && quote_len > 0`,
+///      including a single letter or punctuation mark in either editor.
 ///   5. `hide_local_cursor_flag == show_toolbar` so the local cursor pill never
 ///      overlaps an open toolbar and never gets stuck hidden.
 #export_name("selection_toolbar_capabilities")
@@ -411,11 +411,9 @@ pub fn selection_toolbar_capabilities(
   can_edit : Bool,
   can_comment : Bool,
   quote_len : Int,
-  min_comment_quote_len : Int,
 ) -> SelectionToolbarCapabilities where {
   proof_require: code_context >= 0 && code_context <= 2,
   proof_require: quote_len >= 0 && quote_len <= 100_000,
-  proof_require: min_comment_quote_len >= 1 && min_comment_quote_len <= 16,
   proof_ensure: res => res.hide_local_cursor_flag == res.show_toolbar,
   proof_ensure: res => if res.show_toolbar {
     res.show_formatting || res.show_comment
@@ -429,81 +427,36 @@ pub fn selection_toolbar_capabilities(
   },
   proof_ensure: res => if has_non_empty_selection && has_focus && !is_composing && !has_active_draft && code_context == 1 {
     res.show_formatting == can_edit &&
-    res.show_comment == (can_comment && quote_len >= min_comment_quote_len)
+    res.show_comment == (can_comment && quote_len > 0)
   } else {
     true
   },
   proof_ensure: res => if has_non_empty_selection && has_focus && !is_composing && !has_active_draft && code_context == 2 {
     !res.show_formatting &&
-    res.show_comment == (can_comment && quote_len >= min_comment_quote_len)
+    res.show_comment == (can_comment && quote_len > 0)
   } else {
     true
   },
   proof_ensure: res => if has_non_empty_selection && has_focus && !is_composing && !has_active_draft && code_context == 0 {
     res.show_formatting == can_edit &&
-    res.show_comment == (can_comment && quote_len >= min_comment_quote_len)
+    res.show_comment == (can_comment && quote_len > 0)
   } else {
     true
   },
   proof_ensure: res => if res.show_comment {
-    can_comment && quote_len >= min_comment_quote_len
+    can_comment && quote_len > 0
   } else {
     true
   },
 } {
-  if !has_non_empty_selection || !has_focus || is_composing || has_active_draft {
-    {
-      show_toolbar: false,
-      show_formatting: false,
-      show_comment: false,
-      hide_local_cursor_flag: false,
-    }
-  } else if code_context == 2 {
-    if can_comment && quote_len >= min_comment_quote_len {
-      {
-        show_toolbar: true,
-        show_formatting: false,
-        show_comment: true,
-        hide_local_cursor_flag: true,
-      }
-    } else {
-      {
-        show_toolbar: false,
-        show_formatting: false,
-        show_comment: false,
-        hide_local_cursor_flag: false,
-      }
-    }
-  } else if can_edit {
-    if can_comment && quote_len >= min_comment_quote_len {
-      {
-        show_toolbar: true,
-        show_formatting: true,
-        show_comment: true,
-        hide_local_cursor_flag: true,
-      }
-    } else {
-      {
-        show_toolbar: true,
-        show_formatting: true,
-        show_comment: false,
-        hide_local_cursor_flag: true,
-      }
-    }
-  } else if can_comment && quote_len >= min_comment_quote_len {
-    {
-      show_toolbar: true,
-      show_formatting: false,
-      show_comment: true,
-      hide_local_cursor_flag: true,
-    }
-  } else {
-    {
-      show_toolbar: false,
-      show_formatting: false,
-      show_comment: false,
-      hide_local_cursor_flag: false,
-    }
+  let active = has_non_empty_selection && has_focus && !is_composing && !has_active_draft
+  let formatting = active && can_edit && code_context != 2
+  let comment = active && can_comment && quote_len > 0
+  {
+    show_toolbar: formatting || comment,
+    show_formatting: formatting,
+    show_comment: comment,
+    hide_local_cursor_flag: formatting || comment,
   }
 }
 
@@ -523,7 +476,7 @@ pub(all) struct ReadSelectionTriggerDecision {
 ///
 /// Z3-proved invariants:
 ///   1. Selections inside excluded nodes (`.ProseMirror`, `textarea`, `input`,
-///      comment cards), across multiple message hosts, or outside `[2, 400]`
+///      comment cards), across multiple message hosts, or outside `[1, 400]`
 ///      chars strictly suppress the read-only popover (mutual exclusion with
 ///      LiveBlockEditor).
 ///   2. Every valid read-only selection inside a single message host ALWAYS
@@ -550,7 +503,7 @@ pub fn read_selection_trigger_decision(
     in_excluded_node ||
     !same_host ||
     !has_rect ||
-    quote_len < 2 ||
+    quote_len < 1 ||
     quote_len > 400 {
     !res.should_show &&
     !res.use_passage_scope &&
@@ -573,7 +526,7 @@ pub fn read_selection_trigger_decision(
     in_excluded_node ||
     !same_host ||
     !has_rect ||
-    quote_len < 2 ||
+    quote_len < 1 ||
     quote_len > 400 {
     {
       should_show: false,

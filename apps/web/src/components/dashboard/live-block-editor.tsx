@@ -38,7 +38,7 @@ import { readEditorSelectionContext, readEditorSelectionViewportCoords } from ".
 import { ImageGalleryLightbox, type GalleryImage } from "./attachment-lightbox";
 import { useLiveBlockComments } from "./live-block-comments";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
-import { findAnchorQuoteRange, tableCellCommentAnchor, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
+import { editorQuoteRange, findAnchorQuoteRange, tableCellCommentAnchor, type CommentDraftAnchor, type ReductionAnchorReference } from "./reduction-request";
 import { referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
@@ -175,7 +175,7 @@ export interface LiveBlockEditorProps {
     ids: readonly string[],
     anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>,
   ) => React.ReactNode;
-  readonly onStartComment?: (anchor: { readonly quote: string; readonly range: AnchorTextRange }) => void;
+  readonly onStartComment?: (anchor: CommentDraftAnchor) => void;
   /** Horizontal `scrollLeft` offsets captured from view-mode `.message-table-scroll` wrappers for 0px jump on enter. */
   readonly initialTableScrollOffsets?: readonly number[];
   /** Captures `.message-table-scroll` `scrollLeft` offsets right before unmount so view mode resumes at the same horizontal scroll. */
@@ -410,6 +410,10 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   commentDecorationsRef.current = commentDecorations;
   const notifyCommentDocChangedRef = useRef(notifyCommentDocChanged);
   notifyCommentDocChangedRef.current = notifyCommentDocChanged;
+  const [boundBlockIdState, setBoundBlockIdState] = useState<string | null>(() => (
+    props.mode === "edit" ? (props.blockId ?? null) : null
+  ));
+  const canComment = Boolean(props.onStartComment && boundBlockIdState);
   const [selectionBar, setSelectionBar] = useState<{
     readonly anchor: DocumentSelectionAnchor;
     readonly showFormatting: boolean;
@@ -474,9 +478,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       whollyInCodeBlock: selCtx.whollyInCodeBlock,
       hasInlineCodeMark: selCtx.hasInlineCodeMark,
       canEdit: current.editable,
-      canComment: Boolean(propsRef.current.onStartComment),
-      quoteLen: selCtx.quoteLen,
-      minCommentQuoteLen: 2,
+      canComment,
+      quoteLen: selCtx.quote.length,
     });
     if (!caps.showToolbar) {
       setSelectionBar(null);
@@ -489,7 +492,6 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       return;
     }
     const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
-    const selectedText = state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
     setSelectionBar({
       anchor: {
         left: coords.left - box.left,
@@ -502,9 +504,14 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       hideLocalCursorFlag: caps.hideLocalCursorFlag,
       marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
       link: linkAt(state),
-      selectedText,
+      selectedText: selCtx.quote,
     });
   };
+  // The first autosave can give an insert a target while the selection stays put.
+  useLayoutEffect(() => {
+    const current = viewRef.current;
+    if (current && !current.isDestroyed && !current.state.selection.empty) syncSelectionBarRef.current(current);
+  }, [canComment]);
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const completionFieldRef = useRef<ComposerField | null>(null);
   const activeCompletionBlockRef = useRef<ActiveTextblockSnapshot | null>(null);
@@ -689,9 +696,6 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     onConfirmDelete: () => {},
     onCancelDelete: () => {},
   });
-  const [boundBlockIdState, setBoundBlockIdState] = useState<string | null>(() => (
-    props.mode === "edit" ? (props.blockId ?? null) : null
-  ));
   const [localLandedAt, setLocalLandedAt] = useState<string | undefined>(undefined);
   const localLandedAtRef = useRef<string | undefined>(undefined);
   localLandedAtRef.current = localLandedAt;
@@ -1468,28 +1472,33 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
 
   function startComment(target: "selection" | "cell") {
     const current = viewRef.current;
-    if (!current || current.isDestroyed || !props.onStartComment) return;
+    const targetMessageId = bindings.boundBlockIdState;
+    if (!current || current.isDestroyed || !props.onStartComment || !targetMessageId) return;
     const { doc, selection } = current.state;
     if (target === "cell" && !commentableTableCell(selection)) return;
     const { from, to } = target === "cell"
       ? { from: selection.$from.start(), to: selection.$from.end() }
       : selection;
-    const quote = doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
-    if (quote.length < (target === "cell" ? 1 : 2)) return;
+    const quote = doc.textBetween(from, to, " ", " ").replace(/\s+/gu, " ").trim();
+    if (!quote) return;
     const offsets = markdownCursorOffsetsOf(doc, from, to, selection.head);
     const rawRange = offsets.selectionEnd > offsets.selectionStart
       ? { start: offsets.selectionStart, end: offsets.selectionEnd }
       : undefined;
-    if (target === "cell") {
-      if (!rawRange) return;
-      setSelectionBar(null);
-      props.onStartComment(tableCellCommentAnchor(offsets.markdown, quote, rawRange));
-      return;
-    }
-    const range = findAnchorQuoteRange(offsets.markdown, quote, rawRange) ?? rawRange;
+    const range = target === "cell"
+      ? rawRange
+      : (rawRange && editorQuoteRange(offsets.markdown, quote, rawRange))
+        ?? findAnchorQuoteRange(offsets.markdown, quote, rawRange)
+        ?? rawRange;
     if (!range) return;
+    const anchor = target === "cell"
+      ? tableCellCommentAnchor(offsets.markdown, quote, range)
+      : { quote, range };
     setSelectionBar(null);
-    props.onStartComment({ quote, range });
+    // A saved insert still owns the block until blur hands it back to the
+    // timeline row, where the inline composer is mounted.
+    if (props.mode === "insert") current.dom.blur();
+    props.onStartComment({ targetMessageId, ...anchor });
   }
 
   const showRotatingHint = Boolean(props.rotatingHint?.active && isEmptyDoc && !imeComposing);
@@ -1561,7 +1570,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           <DocumentTableToolbar
             position={tableToolbarPos}
             testId="live-block-table-tools"
-            cellComment={props.onStartComment ? {
+            cellComment={props.onStartComment && bindings.boundBlockIdState ? {
               enabled: tableToolbarPos.canCommentOnCell && linkDraft === null,
               onClick: () => startComment("cell"),
             } : undefined}

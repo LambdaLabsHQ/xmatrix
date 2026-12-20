@@ -1563,7 +1563,7 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
 
   // 5. Selection toolbar capabilities: exhaustive editor matrix.
   let inline_code_sel = @core.selection_toolbar_capabilities(
-    true, true, false, false, 1, true, true, 12, 2,
+    true, true, false, false, 1, true, true, 1,
   )
   assert_eq(inline_code_sel.show_toolbar, true)
   assert_eq(inline_code_sel.show_formatting, true)
@@ -1571,36 +1571,37 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(inline_code_sel.hide_local_cursor_flag, true)
 
   let fenced_code_sel = @core.selection_toolbar_capabilities(
-    true, true, false, false, 2, true, true, 12, 2,
+    true, true, false, false, 2, true, true, 1,
   )
   assert_eq(fenced_code_sel.show_toolbar, true)
   assert_eq(fenced_code_sel.show_formatting, false)
   assert_eq(fenced_code_sel.show_comment, true)
   assert_eq(fenced_code_sel.hide_local_cursor_flag, true)
 
-  // Single-char selection in Channel (min=2): formatting stays on, Comment never renders a dead button.
-  let short_channel_sel = @core.selection_toolbar_capabilities(
-    true, true, false, false, 1, true, true, 1, 2,
+  // A single visible character is sufficient in both editors.
+  let single_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 0, true, true, 1,
   )
-  assert_eq(short_channel_sel.show_toolbar, true)
-  assert_eq(short_channel_sel.show_formatting, true)
-  assert_eq(short_channel_sel.show_comment, false)
-
-  // Single-char selection in Page (min=1): both formatting and Comment stay on.
-  let short_page_sel = @core.selection_toolbar_capabilities(
-    true, true, false, false, 1, true, true, 1, 1,
+  assert_eq(single_sel.show_formatting, true)
+  assert_eq(single_sel.show_comment, true)
+  let blank_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 0, true, true, 0,
   )
-  assert_eq(short_page_sel.show_comment, true)
+  assert_eq(blank_sel.show_comment, false)
+  let no_target = @core.selection_toolbar_capabilities(
+    true, true, false, false, 0, true, false, 1,
+  )
+  assert_eq(no_target.show_comment, false)
 
   let unfocused_sel = @core.selection_toolbar_capabilities(
-    true, false, false, false, 0, true, true, 12, 2,
+    true, false, false, false, 0, true, true, 1,
   )
   assert_eq(unfocused_sel.show_toolbar, false)
   assert_eq(unfocused_sel.hide_local_cursor_flag, false)
 
   // 7. Read-only selection trigger & passage-bounds fallback.
   let read_with_passage = @core.read_selection_trigger_decision(
-    true, false, true, 10, true, true, 5, 40,
+    true, false, true, 1, true, true, 5, 40,
   )
   assert_eq(read_with_passage.should_show, true)
   assert_eq(read_with_passage.use_passage_scope, true)

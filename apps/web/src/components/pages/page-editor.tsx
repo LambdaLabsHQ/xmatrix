@@ -150,7 +150,7 @@ interface Toolbar {
   composing: boolean;
   whollyInCodeBlock: boolean;
   hasInlineCodeMark: boolean;
-  quoteLen: number;
+  quote: string;
   /** The selection is in a table, which shows its row and column controls. */
   inTable: boolean;
   canCommentOnCell: boolean;
@@ -181,13 +181,13 @@ function readToolbar(view: EditorView, composing = view.composing, needLink = fa
       composing,
       whollyInCodeBlock: false,
       hasInlineCodeMark: false,
-      quoteLen: 0,
+      quote: "",
       trigger,
     };
   }
   const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
   const selCtx = empty
-    ? { whollyInCodeBlock: false, hasInlineCodeMark: false, quoteLen: 0 }
+    ? { whollyInCodeBlock: false, hasInlineCodeMark: false, quote: "" }
     : readEditorSelectionContext(state);
   return {
     marks: empty ? EMPTY_FORMAT_MARKS : { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
@@ -200,7 +200,7 @@ function readToolbar(view: EditorView, composing = view.composing, needLink = fa
     composing,
     whollyInCodeBlock: selCtx.whollyInCodeBlock,
     hasInlineCodeMark: selCtx.hasInlineCodeMark,
-    quoteLen: selCtx.quoteLen,
+    quote: selCtx.quote,
     trigger,
   };
 }
@@ -1528,8 +1528,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         hasInlineCodeMark: toolbar.hasInlineCodeMark,
         canEdit,
         canComment: selectionActions,
-        quoteLen: toolbar.quoteLen,
-        minCommentQuoteLen: 1,
+        quoteLen: toolbar.quote.length,
       })
     : null;
   const selectionMenu = selectionCaps?.showToolbar && current ? place(current.state.selection.from) : null;
@@ -1670,8 +1669,8 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         typingStatusText="正在改"
         idleStatusText="在看"
       />
-      {selectionMenu && selectionCaps && current && (() => {
-        const formatting = selectionCaps.showFormatting && toolbar
+      {selectionMenu && selectionCaps && toolbar && current && (() => {
+        const formatting = selectionCaps.showFormatting
           ? {
               marks: toolbar.marks,
               link: toolbar.link,
@@ -1692,14 +1691,13 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
                   }
                 : null)
           : null;
-        const selectedText = current.state.doc.textBetween(current.state.selection.from, current.state.selection.to, " ").replace(/\s+/gu, " ").trim();
         return (
           <DocumentSelectionToolbar
             anchor={selectionMenu}
             testId="page-selection-menu"
             formatting={formatting}
             primaryAction={primaryAction}
-            mobileQuote={selectedText}
+            mobileQuote={toolbar.quote}
           />
         );
       })()}
