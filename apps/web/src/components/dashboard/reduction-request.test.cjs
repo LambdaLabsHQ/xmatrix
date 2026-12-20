@@ -23,6 +23,7 @@ const {
   placementForReductionRequest,
   selectCommentResolverAgent,
   selectedAnchorQuoteRange,
+  tableCellCommentAnchor,
 } = require("./reduction-request.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
@@ -73,6 +74,17 @@ test("formatReductionRequestBlock bounds very long quotes and neutralizes backti
   assert.ok(parsed);
   assert.ok(parsed.quote.length <= MAX_REDUCTION_QUOTE_CHARS);
   assert.equal(parsed.quote.includes("`"), false);
+});
+
+test("a literal trailing star or ellipsis belongs to the full cell even when it looks like quote markup", () => {
+  for (const value of ["x*", "…"]) {
+    const body = `| A | B |\n| --- | --- |\n| ${value} | ${value} |`;
+    const start = body.lastIndexOf(value);
+    const cell = { start, end: start + value.length };
+    const anchor = tableCellCommentAnchor(body, value, cell);
+    assert.deepEqual(anchor, { quote: value, range: cell });
+    assert.deepEqual(findAnchorQuoteRange(body, anchor.quote, anchor.range), cell);
+  }
 });
 
 test("findAnchorQuoteRange matches exact quotes, Markdown-wrapped quotes, and detects changed text", () => {

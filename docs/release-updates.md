@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Comment on a table cell
+
+In a Page or Channel, click a header or body cell and choose *Comment on cell* in the floating table controls. The comment highlights that cell's text and opens below the table. Empty cells and selections spanning multiple cells disable the action.
+
+Ship Web. Verify repeated values, formatted single characters and header placement with the Page and Channel browser tests. No migration. Recover with a CI-validated Web beta revert.
+
 ## Unreleased — Reuse in-flight Memory when switching Flows
 
 Opening a Flow while its Memory is loading lets the pending response fill in page links and edit cards before starting separate reads. A stalled response still allows independent reads. Switch timing also records when a batch supplies the first messages.

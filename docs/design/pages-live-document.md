@@ -350,7 +350,10 @@ fact is about.
   the selection stays under the pointer. A code fence shows in its block's
   corner, not on a line of its own.
 - **Table controls** appear only while the cursor is in a table, floating
-  above it rather than taking room in the page.
+  above it. In Pages and Channels, *Comment on cell* quotes the entire active
+  header or body cell, even a single character. It requires one cell with
+  text and permission to comment. The selection menu still targets just
+  the selected text. Both actions open the composer below the table.
 - **A selection offers a comment; a click opens it** (decided by Daniel
   2026-11-01, replacing the 2026-10-21 box that opened on a mouse selection:
   a selection may be for editing, and the box took the focus from it). Any
