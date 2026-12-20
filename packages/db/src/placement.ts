@@ -10,7 +10,7 @@ import {
   positiveDatabaseInteger,
 } from "./identifiers.js";
 import { singleReadStatements } from "./single-read-statements.js";
-import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import { retryBeforeCommit } from "./transaction-recovery.js";
 
 export interface SpacePlacement {
   spaceId: string;
@@ -184,7 +184,7 @@ export class WritableSpacePlacements {
         requestId, operation, placement: { spaceId, shardId, placementEpoch },
       }));
     } finally {
-      await session?.close();
+      if (typeof session?.close === "function") await session.close();
     }
   }
 
@@ -196,9 +196,16 @@ export class WritableSpacePlacements {
     work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
     const { spaceId, shardId, placementEpoch } = typeof space === "string"
       ? await this.resolve(requestId, operation, space) : space;
-    return retryTransactionBeforeCommit(
-      this.database, { requestId, operation, placement: { spaceId, shardId, placementEpoch } }, work,
-    );
+    const context = { requestId, operation, placement: { spaceId, shardId, placementEpoch } };
+    let attempts = 0;
+    return retryBeforeCommit(async () => {
+      if (attempts++ === 0 || typeof this.database.openSession !== "function") {
+        return this.database.transaction(context, work);
+      }
+      const session = this.database.openSession();
+      try { return await session.transaction(context, work); }
+      finally { await session.close(); }
+    }, { lockTimeout: true });
   }
 }
 

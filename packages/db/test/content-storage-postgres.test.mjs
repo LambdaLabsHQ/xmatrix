@@ -127,7 +127,11 @@ integration("decision maintenance reads next-due and due GC objects via bounded 
     ...rawDatabase,
     openSession() {
       const session = rawDatabase.openSession();
-      return { ...session, transaction: (ctx, fn) => session.transaction(ctx, tx => fn(wrapTransaction(tx))) };
+      return {
+        ...session,
+        transaction: (ctx, fn) => session.transaction(ctx, tx => fn(wrapTransaction(tx))),
+        close: () => session.close(),
+      };
     },
     transaction: (ctx, fn) => rawDatabase.transaction(ctx, tx => fn(wrapTransaction(tx))),
   };
