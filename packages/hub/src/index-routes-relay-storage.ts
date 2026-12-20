@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import { relayResponse } from "./private-response";
 import type { Env } from "./types";
 import { accountIdentityRevoked } from "./account-identity-status";
+import { authorizeChannelMediaCommit } from "./channel-document-media";
 import { authorizePageMediaCommit } from "./index-routes-pages";
 import { postgresMessageAttachmentAuthorityRequest } from "./postgres-message-attachment-authority";
 import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
@@ -208,7 +209,9 @@ export function registerRelayStorageRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post(RELAY_R2_BLOB_REF_PATH, relayR2Route(async (c) => {
     const visibilityScopeId = await relayVisibilityScopeIdFromRequest(c.req.raw);
     const authUser = await requireAuth(c.req.raw, c.env);
-    await authorizePageMediaCommit(c.env, authUser, await c.req.raw.clone().json<Record<string, unknown>>());
+    const commitBody = await c.req.raw.clone().json<Record<string, unknown>>();
+    await authorizePageMediaCommit(c.env, authUser, commitBody);
+    await authorizeChannelMediaCommit(c.env, authUser, commitBody);
     return handleRelayR2BlobRefCommit({
       request: c.req.raw,
       ...await privateUploadAuthorization(c.env, authUser, visibilityScopeId),

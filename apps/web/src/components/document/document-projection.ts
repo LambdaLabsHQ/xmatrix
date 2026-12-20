@@ -87,6 +87,24 @@ export function documentProjection(row: HTMLElement) {
     range.setEnd(run.node, end - run.start);
     return [range];
   });
+  // Map source offsets back through the same host text runs used for selection.
+  // Never search the embedded document for a repeated word in the host.
+  function flowRanges(body: string, from: number, to: number): Range[] {
+    const result: Range[] = [];
+    let next = 0;
+    for (const run of runs) {
+      if (run.placement !== 0) continue;
+      const piece = text.slice(run.start, run.end);
+      if (!piece) continue;
+      const offset = body.indexOf(piece, next);
+      if (offset < 0 || (offset !== next && body.indexOf(piece, offset + 1) !== -1)) continue;
+      next = offset + piece.length;
+      const lo = Math.max(from, offset);
+      const hi = Math.min(to, next);
+      if (lo < hi) result.push(...ranges(run.start + lo - offset, run.start + hi - offset));
+    }
+    return result;
+  }
   function fragments(blockId: string, body: string, from: number, to: number): DocumentFragmentRange[] | null {
     const result: DocumentFragmentRange[] = [];
     let next = 0;
@@ -108,11 +126,11 @@ export function documentProjection(row: HTMLElement) {
         const meta = sources[first.placement]!.dataset;
         const sourceStart = Number(meta.documentStart);
         const revision = Number(meta.documentRevision);
-        if (meta.coeditableBlock !== "true" || !meta.documentSource || !meta.documentSpace
+        if (!meta.documentSource || !meta.documentSpace
           || !Number.isSafeInteger(sourceStart) || !Number.isSafeInteger(revision)
           || value.length !== Number(meta.documentLength)) return null;
         result.push({
-          kind: "page", pageId: meta.documentSource, spaceId: meta.documentSpace, revision,
+          kind: "page", readOnly: meta.coeditableBlock !== "true", pageId: meta.documentSource, spaceId: meta.documentSpace, revision,
           section: meta.documentSection || undefined,
           occurrence: sources.slice(1, first.placement).filter(other =>
             other.dataset.documentSource === meta.documentSource && other.dataset.documentSection === meta.documentSection).length,
@@ -129,5 +147,5 @@ export function documentProjection(row: HTMLElement) {
     if (!run) return null;
     return { placement: run.placement, offset: Math.min(run.end, Math.max(run.start, offset)), snapshot };
   };
-  return { text, snapshot, at, point, edge, ranges, fragments };
+  return { text, snapshot, at, point, edge, ranges, flowRanges, fragments };
 }

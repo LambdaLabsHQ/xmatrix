@@ -1,14 +1,21 @@
+import { MessageAuthorityError } from "@xmatrix/db";
 import type { Context, Hono } from "hono";
 import {
+  CHANNEL_DOC_YJS_FRAGMENT,
+  CHANNEL_DOC_YJS_HEARTBEAT_PING,
+  CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX,
+  channelDocumentSessionSocketPath,
   parseChannelDocumentCommentCreateRequest,
   parseChannelDocumentCommentPayload,
   parseChannelDocumentCommentUpdateRequest,
   parseChannelDocumentCursorRequest,
   parseChannelDocumentPatchRequest,
+  parseChannelDocumentYjsTicketRequest,
   parseDocumentTransactionRequest,
   parseDocumentTransactionUndoRequest,
   type ChannelDocumentCommentPayload,
   type ChannelDocumentPatchResponse,
+  type ChannelDocumentYjsTicketResponse,
 } from "@xmatrix/protocol";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import {
@@ -20,6 +27,22 @@ import {
   projectChannelDocumentWindow,
   type StorageChunkInput,
 } from "./channel-document-adapter";
+import {
+  applyDocumentCommentUpdatePayload,
+  createCrossSourceDocumentComment,
+  listAuthorizedCrossSourceDocumentComments,
+  updateCrossSourceDocumentComment,
+} from "./channel-document-comments-store";
+import { channelDocumentSessionStub } from "./channel-document-do-host";
+import {
+  channelDocumentFileResponse,
+  channelDocumentMediaResponse,
+} from "./channel-document-media";
+import { computeChannelDocumentWindowScopeHash } from "./channel-document-session";
+import {
+  cutoverChannelToDocumentStorage,
+  resolveChannelDocumentLegacyLink,
+} from "./channel-document-storage-cutover";
 import {
   buildChannelDocumentHistory,
   type ChannelBlockRevisionInput,
@@ -57,7 +80,7 @@ import {
 import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
-import { postgresMessageErrorResponse, postgresReadChannelBlockText } from "./postgres-message-authority";
+import { channelDocumentSessionAccess, postgresCachedMessageRoute, postgresMessageErrorResponse, postgresReadChannelBlockText } from "./postgres-message-authority";
 import { channelAboutEventForMessage } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
@@ -115,6 +138,7 @@ async function readDocumentWindow(
     ok: true as const,
     rawMessages: Array.isArray(payload.messages) ? (payload.messages as unknown as StorageChunkInput[]) : [],
     hasOlder: Boolean(payload.hasMore),
+    documentStorage: payload.documentStorage === true,
     window: projectHistoryPayloadWindow(channelId, payload),
   };
 }
@@ -141,7 +165,7 @@ async function loadDocumentWriteContext<T>(
   c: DocumentRouteContext,
   parseBody: (raw: unknown) => T | undefined,
   invalidMessage: string,
-  ends?: (request: T, actor: DocumentWriteActor, channelId: string) => DocumentEnds | undefined | Promise<DocumentEnds>,
+  ends?: (request: T, actor: DocumentWriteActor, channelId: string) => DocumentEnds | undefined | Promise<DocumentEnds | undefined>,
 ): Promise<
   | {
       readonly ok: true;
@@ -372,6 +396,193 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     return c.json({ ok: true, document: window.view }, 200, NO_STORE);
   }));
 
+  app.post("/api/channels/:channelId/document/session", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    if (authUser.agentRun) {
+      return c.json(
+        { error: "Agents edit channel documents through /document/transactions or /document/patch", code: "agent_yjs_forbidden" },
+        403,
+      );
+    }
+    const channelId = c.req.param("channelId");
+    const rawBody = await c.req.json().catch(() => ({}));
+    if (
+      rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+      && (rawBody as { document?: unknown }).document !== undefined
+      && (rawBody as { document?: unknown }).document !== CHANNEL_DOC_YJS_FRAGMENT
+    ) {
+      return c.json(
+        { error: "This document editor is out of date; reload to keep editing", code: "channel_document_client_outdated" },
+        409,
+      );
+    }
+    const req = parseChannelDocumentYjsTicketRequest(rawBody);
+    if (!req) {
+      return c.json({ error: "Invalid document session request", code: "invalid_request" }, 400);
+    }
+    const reader = documentReadPrincipal(authUser);
+    const windowOpts: DocumentWindowOptions = {
+      ...(req.anchorBlockId && req.focusBlockId
+        ? { documentEndpoints: [req.anchorBlockId, req.focusBlockId] as const }
+        : {}),
+      ...(req.limit !== undefined ? { limit: req.limit } : {}),
+      ...(req.beforePosition ? { beforePosition: req.beforePosition } : {}),
+      ...(req.beforePosition && req.beforeMessageId ? { beforeMessageId: req.beforeMessageId } : {}),
+    };
+    const loaded = await readDocumentWindow(c.env, channelId, reader, windowOpts);
+    if (!loaded.ok) return loaded.response;
+
+    const actor = await messageMutationActor(c.env, authUser, channelId);
+    const canWrite = !(actor instanceof Response)
+      && (await channelDocumentSessionAccess(c.env, channelId, authUser.id)).canWrite === true;
+    const canAppend = canWrite && !req.anchorBlockId && req.beforePosition === undefined;
+    // A writable document session is the migration boundary. Do not migrate
+    // from GET, from a read-only ticket or from an unverified partial page.
+    if (canWrite && !loaded.documentStorage) {
+      const migrated = await cutoverChannelToDocumentStorage(c.env, { channelId, principal: reader });
+      if (migrated.cutoverRevision !== loaded.window.view.contentRevision) {
+        return c.json({ code: "revision_conflict", error: "The document changed while opening. Reconnect." }, 409, NO_STORE);
+      }
+    }
+    const window = loaded.window;
+    const windowScopeHash = await computeChannelDocumentWindowScopeHash(
+      window.chunks.map((ch) => ch.chunkId),
+    );
+    const stub = channelDocumentSessionStub(c.env, channelId, windowScopeHash);
+    if (!stub) {
+      return c.json(
+        { error: "Live document co-editing sessions are unavailable", code: "channel_document_session_unavailable" },
+        503,
+      );
+    }
+
+    const ticket = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+    const label = authUser.name || authUser.email;
+    const head = {
+      contentRevision: window.view.contentRevision ?? 0,
+      hasOlder: window.view.hasOlder,
+      windowToken: window.view.windowToken!,
+      blocks: window.view.blocks ?? [],
+      sections: window.chunks.map((ch) => ({
+        blockId: ch.chunkId,
+        body: ch.body,
+        editable: ch.editable,
+        ...(ch.entityVersion !== undefined ? { entityVersion: ch.entityVersion } : {}),
+      })),
+    };
+    const registered = await stub.fetch(
+      new Request("https://page-session/internal/channel-doc/ticket", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ticket,
+          channelId,
+          windowScopeHash,
+          canEdit: canWrite,
+          canAppend,
+          head,
+          principal: {
+            id: authUser.id,
+            label,
+            ...(canWrite ? { actorSnapshot: actor.from } : {}),
+          },
+        }),
+      }),
+    );
+    if (!registered.ok) {
+      return c.json(
+        { error: "Document co-editing session is unavailable", code: "channel_document_session_unavailable" },
+        503,
+      );
+    }
+
+    const response: ChannelDocumentYjsTicketResponse = {
+      protocol: `${CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX}${ticket}`,
+      socketPath: channelDocumentSessionSocketPath(channelId, windowScopeHash),
+      windowScopeHash,
+      canEdit: canWrite,
+      canAppend,
+      contentRevision: head.contentRevision,
+      hasOlder: head.hasOlder,
+      windowToken: head.windowToken,
+      blocks: head.blocks,
+      fragment: CHANNEL_DOC_YJS_FRAGMENT,
+      heartbeat: CHANNEL_DOC_YJS_HEARTBEAT_PING,
+    };
+    return c.json(response, 200, NO_STORE);
+  }));
+
+  app.get("/ws/channels/:channelId/document/session", async (c) => {
+    const protocol = c.req.header("sec-websocket-protocol")?.split(",")[0]?.trim() ?? "";
+    if (c.req.header("Upgrade") !== "websocket" || !protocol.startsWith(CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX)) {
+      return c.json({ error: "Expected a channel document Yjs WebSocket" }, 426);
+    }
+    const scope = (c.req.query("scope") ?? "").trim();
+    if (!scope || scope.length > 128) {
+      return c.json({ error: "Window scope is required", code: "invalid_request" }, 400);
+    }
+    const stub = channelDocumentSessionStub(c.env, c.req.param("channelId"), scope);
+    if (!stub) {
+      return c.json({ error: "Live document co-editing sessions are unavailable" }, 503);
+    }
+    const headers = new Headers(c.req.raw.headers);
+    headers.set("x-xmatrix-channel-doc-ticket", protocol.slice(CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX.length));
+    return stub.fetch(new Request("https://page-session/ws-channel-doc", { headers }));
+  });
+
+  const serveDocumentMedia = async (c: DocumentRouteContext, kind: "media" | "file") => {
+    const channelId = c.req.param("channelId") ?? "";
+    if (!channelId) {
+      return c.json({ error: "channelId is required", code: "invalid_request" }, 400);
+    }
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const route = await postgresCachedMessageRoute(c.env, channelId, `channel-doc-${kind}:${crypto.randomUUID()}`);
+    const input = { spaceId: route.placement.spaceId, channelId, principal: documentReadPrincipal(authUser) };
+    return kind === "media"
+      ? channelDocumentMediaResponse(c, input)
+      : channelDocumentFileResponse(c, input);
+  };
+
+  app.get("/api/channels/:channelId/document/media/:file", (c) =>
+    jsonErrors(c, () => serveDocumentMedia(c, "media")),
+  );
+
+  app.get("/api/channels/:channelId/document/files/:file", (c) =>
+    jsonErrors(c, () => serveDocumentMedia(c, "file")),
+  );
+
+  app.post("/api/channels/:channelId/document/cutover", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const actor = await messageMutationActor(c.env, authUser, channelId);
+    if (actor instanceof Response) return actor;
+    const outcome = await cutoverChannelToDocumentStorage(c.env, {
+      channelId,
+      principal: actor.principal,
+    });
+    return c.json({ ok: true, ...outcome }, 200, NO_STORE);
+  }));
+
+  app.get("/api/channels/:channelId/document/legacy-link", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const blockId = c.req.query("blockId")?.trim() || undefined;
+    const seqParam = c.req.query("sequence")?.trim();
+    const legacySequence = seqParam ? Number.parseInt(seqParam, 10) : undefined;
+    if (!blockId && (!legacySequence || !Number.isSafeInteger(legacySequence) || legacySequence < 1)) {
+      return c.json({ error: "Provide blockId or a positive integer sequence", code: "invalid_request" }, 400);
+    }
+    const resolved = await resolveChannelDocumentLegacyLink(c.env, {
+      channelId,
+      principal: documentReadPrincipal(authUser),
+      ...(blockId ? { blockId } : { legacySequence }),
+    });
+    if (!resolved) {
+      return c.json({ error: "Legacy document link target not found", code: "target_not_found" }, 404, NO_STORE);
+    }
+    return c.json({ ok: true, block: resolved }, 200, NO_STORE);
+  }));
+
   app.post("/api/channels/:channelId/document/transactions", (c) =>
     jsonErrors(c, () =>
       handleDocumentTransactionPost(
@@ -540,14 +751,36 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     const includeResolved = c.req.query("includeResolved") === "true";
     const loaded = await readMaxDocumentWindow(c.env, channelId, documentReadPrincipal(authUser));
     if (!loaded.ok) return loaded.response;
-    const comments = projectChannelDocumentComments(loaded.window, { includeResolved });
+    const legacyComments = projectChannelDocumentComments(loaded.window, { includeResolved });
+    const crossSourceComments = await listAuthorizedCrossSourceDocumentComments(c.env, {
+      channelId,
+      authUser,
+      window: loaded.window,
+      includeResolved,
+    });
+    const byId = new Map(legacyComments.map((item) => [item.id, item]));
+    for (const item of crossSourceComments) byId.set(item.id, item);
+    const comments = [...byId.values()].sort(
+      (a, b) => a.docStart - b.docStart || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
     return c.json({ ok: true, comments, windowToken: loaded.window.view.windowToken }, 200, NO_STORE);
   }));
 
   app.post("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
     const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentCreateRequest, "Invalid document comment request", request => documentEnds(request));
     if (!ctx.ok) return ctx.response;
-    const { channelId, actor, input: createReq, window } = ctx;
+    const { authUser, channelId, actor, input: createReq, window } = ctx;
+    if (createReq.sourceSpans && createReq.sourceSpans.length > 0) {
+      const comment = await createCrossSourceDocumentComment(c.env, {
+        channelId,
+        authUser,
+        actor,
+        authorLabel: documentActorLabel(actor),
+        window,
+        request: { ...createReq, sourceSpans: createReq.sourceSpans },
+      });
+      return c.json({ ok: true, comment }, 201, NO_STORE);
+    }
     const located = resolveAnchorOrResponse(c, window, {
       ...(createReq.quote !== undefined ? { quote: createReq.quote } : {}),
       ...(createReq.docStart !== undefined ? { docOffset: createReq.docStart } : {}),
@@ -605,9 +838,12 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     const commentId = c.req.param("commentId");
     const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update",
       (request, actor, channelId) => request.action === "delete" && request.source === "message"
-        ? [commentId, commentId] : readDocumentCommentEnds(c.env, channelId, actor.principal, commentId));
+        ? [commentId, commentId] : readDocumentCommentEnds(c.env, channelId, actor.principal, commentId).catch(error => {
+          if (error instanceof MessageAuthorityError && error.code === "comment_not_found") return undefined;
+          throw error;
+        }));
     if (!ctx.ok) return ctx.response;
-    const { channelId, actor, input: updateReq, window } = ctx;
+    const { authUser, channelId, actor, input: updateReq, window } = ctx;
     if (updateReq.action === "delete") {
       if (actor.principal.kind !== "user") return c.json({ error: "A person must delete the comment" }, 403);
       if (updateReq.source === "message") {
@@ -616,6 +852,19 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
           before: ctx.rawMessages, revision: window.view.contentRevision,
         }));
       }
+    }
+    const updatedCrossSource = await updateCrossSourceDocumentComment(c.env, {
+      channelId,
+      commentId,
+      authUser,
+      actor,
+      authorLabel: documentActorLabel(actor),
+      window,
+      update: updateReq,
+    });
+    if (updatedCrossSource) {
+      if (updateReq.action === "delete") return c.json({ ok: true }, 200, NO_STORE);
+      return c.json({ ok: true, comment: updatedCrossSource }, 200, NO_STORE);
     }
     const existing = findDocumentCommentById(window, commentId);
     if (!existing) {
@@ -633,35 +882,13 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
 
     const now = new Date().toISOString();
     const authorLabel = documentActorLabel(actor);
-    let nextPayload: ChannelDocumentCommentPayload;
-    if (updateReq.action === "reply") {
-      nextPayload = {
-        ...existing.payload,
-        replies: [
-          ...existing.payload.replies,
-          {
-            id: crypto.randomUUID(),
-            body: updateReq.body,
-            authorLabel,
-            authorKind: actor.principal.kind,
-            createdAt: now,
-          },
-        ],
-      };
-    } else if (updateReq.action === "resolving") {
-      const { resolvedAt: _ra, resolvedBy: _rb, ...rest } = existing.payload;
-      nextPayload = { ...rest, status: "resolving" };
-    } else if (updateReq.action === "resolve") {
-      nextPayload = {
-        ...existing.payload,
-        status: "resolved",
-        resolvedAt: now,
-        resolvedBy: authorLabel,
-      };
-    } else {
-      const { resolvedAt: _ra, resolvedBy: _rb, ...rest } = existing.payload;
-      nextPayload = { ...rest, status: "open" };
-    }
+    const nextPayload = applyDocumentCommentUpdatePayload(
+      existing.payload,
+      updateReq,
+      authorLabel,
+      actor.principal.kind,
+      now,
+    );
 
     return persistDocumentComment(c, {
       channelId,

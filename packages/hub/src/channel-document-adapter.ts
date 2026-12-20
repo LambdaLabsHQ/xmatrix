@@ -11,6 +11,8 @@ import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   CHANNEL_DOCUMENT_SEPARATOR,
   channelActivityOf,
+  channelFileReference,
+  channelMediaReference,
   classifyChannelRecordSurface,
   compareMessagePosition,
   effectiveBlockPosition,
@@ -19,6 +21,7 @@ import {
   isHumanReadOnlyBlockKind,
   pageReferenceSpans,
   parseChannelDocumentCommentPayload,
+  type ChannelDocumentBlockAttachment,
   type ChannelDocumentBlockSpan,
   type ChannelDocumentCommentPayload,
   type ChannelDocumentCommentView,
@@ -26,9 +29,12 @@ import {
   type ChannelDocumentTransclusionRef,
   type ChannelDocumentView,
   type DirectedDocumentRange,
+  type DocumentAttachmentRestoreEntry,
   type DocumentEndpoint,
   type DocumentWindowToken,
 } from "@xmatrix/protocol";
+import type { DocumentBlockAttachmentReplacement } from "@xmatrix/db";
+import { remapAttachmentSlotRefs } from "./channel-block-attachment-refs";
 
 export interface StorageChunkInput {
   readonly messageId: string;
@@ -60,6 +66,7 @@ export interface ChannelDocumentChunk {
   readonly body: string;
   readonly editable: boolean;
   readonly annotations?: readonly Record<string, unknown>[];
+  readonly attachments?: readonly DocumentBlockAttachmentReplacement[];
   readonly hasAttachments?: boolean;
   readonly transclusions?: readonly ChannelDocumentTransclusionRef[];
 }
@@ -95,10 +102,12 @@ export type ChunkMutationOp =
       readonly chunkId: string;
       readonly previousBody: string;
       readonly nextBody: string;
+      readonly nextAttachments?: readonly DocumentBlockAttachmentReplacement[];
     }
   | {
       readonly kind: "recall";
       readonly chunkId: string;
+      readonly clearAttachments?: boolean;
       readonly expectedEntityVersion?: number;
     }
   | {
@@ -106,6 +115,7 @@ export type ChunkMutationOp =
       readonly chunkId: string;
       readonly nextBody: string;
       readonly transactionClearProofOpId: string;
+      readonly nextAttachments?: readonly DocumentBlockAttachmentReplacement[];
     }
   | {
       readonly kind: "append";
@@ -121,10 +131,12 @@ export type DocumentAnchorErrorCode =
   | "document_readonly";
 
 export interface PlannedRangeInverseEdit {
+  readonly removeAttachmentIds?: readonly string[];
   readonly from: number;
   readonly to: number;
   readonly expectedText: string;
   readonly restoreText: string;
+  readonly restoreAttachments?: readonly DocumentAttachmentRestoreEntry[];
 }
 
 export type ChannelDocumentPatchPlan =
@@ -231,6 +243,45 @@ export function isVisibleDocumentChunk(chunk: StorageChunkInput): boolean {
   return chunk.body.length > 0;
 }
 
+function normalizeStoredAttachments(raw: readonly unknown[] | null | undefined): DocumentBlockAttachmentReplacement[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: DocumentBlockAttachmentReplacement[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.id === "string" && rec.id
+      && typeof rec.objectKey === "string" && rec.objectKey
+      && typeof rec.contentHash === "string" && rec.contentHash
+      && typeof rec.size === "number" && Number.isFinite(rec.size)
+      && typeof rec.mimeType === "string" && rec.mimeType
+      && typeof rec.name === "string" && rec.name
+    ) {
+      out.push(rec as DocumentBlockAttachmentReplacement);
+    }
+  }
+  return out;
+}
+
+function projectBlockAttachments(
+  attachments: readonly DocumentBlockAttachmentReplacement[],
+): ChannelDocumentBlockAttachment[] {
+  return attachments.map((att, idx) => {
+    const mediaRef = channelMediaReference(att.contentHash, att.mimeType)
+      ?? channelFileReference(att.contentHash, att.mimeType, att.name)
+      ?? undefined;
+    return {
+      id: att.id,
+      slot: idx + 1,
+      contentHash: att.contentHash,
+      mimeType: att.mimeType,
+      name: att.name,
+      size: att.size,
+      ...(mediaRef ? { mediaRef } : {}),
+    };
+  });
+}
+
 /**
  * Projects ordered underlying storage chunks into a continuous Markdown document
  * with exact `[start, end)` character spans, `windowToken`, and `blocks` metadata.
@@ -276,6 +327,7 @@ export function projectChannelDocumentWindow(
     }
     const start = cursor;
     const end = start + msg.body.length;
+    const normalizedAttachments = normalizeStoredAttachments(msg.attachments);
     const hasAttachments = msg.hasAttachments === true || (Array.isArray(msg.attachments) && msg.attachments.length > 0);
     const editable = isCollaborativeEditableDocumentChunk(msg);
     const transclusions = extractBlockTransclusions(msg.body);
@@ -293,6 +345,7 @@ export function projectChannelDocumentWindow(
       body: msg.body,
       editable,
       ...(Array.isArray(msg.annotations) && msg.annotations.length > 0 ? { annotations: msg.annotations } : {}),
+      ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
       ...(hasAttachments ? { hasAttachments: true } : {}),
       ...(transclusions.length > 0 ? { transclusions } : {}),
     });
@@ -304,6 +357,7 @@ export function projectChannelDocumentWindow(
       ...(entityVersion !== undefined ? { entityVersion } : {}),
       editable,
       hasAttachments,
+      ...(normalizedAttachments.length > 0 ? { attachments: projectBlockAttachments(normalizedAttachments) } : {}),
       ...(primaryTransclusion
         ? {
             transclusion: {
@@ -726,6 +780,9 @@ export interface RangeEditInput {
   readonly to: number;
   readonly insertText: string;
   readonly expectedText?: string;
+  readonly removeAttachmentIds?: readonly string[];
+  readonly restoreAttachments?: readonly DocumentAttachmentRestoreEntry[];
+  readonly appendAtTail?: boolean;
 }
 
 /**
@@ -754,6 +811,41 @@ export function planChannelDocumentRangeEdits(
   const docText = window.view.text;
   const totalChars = window.view.totalChars;
 
+  // An append always allocates a new section. Plan earlier edits against the
+  // original coordinates, then anchor the inverse to their resulting tail.
+  const tail = sorted.find(edit => edit.appendAtTail);
+  if (tail) {
+    if (tail !== sorted.at(-1) || tail.from !== totalChars || tail.to !== totalChars
+      || tail.removeAttachmentIds?.length || tail.restoreAttachments?.length) {
+      return { ok: false, code: "window_mismatch", error: "Append requires a single insertion at the document end.", matchCount: 0 };
+    }
+    if (tail.expectedText !== undefined && tail.expectedText !== "") {
+      return { ok: false, code: "revision_conflict", error: "Tail append expectedText must be empty.", matchCount: 0 };
+    }
+    const appendedBody = tail.insertText.replace(/^\n+/u, "");
+    if (!appendedBody.trim()) {
+      return { ok: false, code: "target_not_found", error: "Tail append requires non-empty text.", matchCount: 0 };
+    }
+    const prefix = sorted.length > 1 ? planChannelDocumentRangeEdits(window, sorted.slice(0, -1)) : undefined;
+    if (prefix && !prefix.ok) return prefix;
+    const before = prefix?.totalChars ?? totalChars;
+    const separator = (prefix ? !prefix.clearsEntireWindow : window.chunks.length > 0) ? CHANNEL_DOCUMENT_SEPARATOR : "";
+    const appliedStart = before + separator.length;
+    const appliedEnd = appliedStart + appendedBody.length;
+    return {
+      ok: true,
+      mode: prefix ? "replace_range" : "append",
+      operations: [...(prefix?.operations ?? []), { kind: "append", body: appendedBody }],
+      appliedStart: prefix?.appliedStart ?? appliedStart,
+      appliedEnd,
+      totalChars: appliedEnd,
+      inverseEdits: [
+        ...(prefix?.inverseEdits ?? []),
+        { from: before, to: appliedEnd, expectedText: separator + appendedBody, restoreText: "" },
+      ],
+    };
+  }
+
   // Empty-window restore/insert (e.g. grouped undo after clearing all visible chunks).
   if (window.chunks.length === 0) {
     if (sorted.length !== 1 || sorted[0]!.from !== 0 || sorted[0]!.to !== 0) {
@@ -763,7 +855,15 @@ export function planChannelDocumentRangeEdits(
     if (only.expectedText !== undefined && only.expectedText !== "") {
       return { ok: false, code: "revision_conflict", error: "Expected non-empty text in an empty document.", matchCount: 0 };
     }
-    const operations: ChunkMutationOp[] = only.insertText.length === 0
+    const restoredAtts = (only.restoreAttachments ?? []).map((a) => ({
+      id: a.id,
+      objectKey: a.objectKey,
+      contentHash: a.contentHash,
+      size: a.size,
+      mimeType: a.mimeType,
+      name: a.name,
+    }));
+    const operations: ChunkMutationOp[] = only.insertText.length === 0 && restoredAtts.length === 0
       ? []
       : window.recalledCarrierBlockId && options?.transactionClearProofPrefix
         ? [
@@ -772,6 +872,7 @@ export function planChannelDocumentRangeEdits(
               chunkId: window.recalledCarrierBlockId,
               nextBody: only.insertText,
               transactionClearProofOpId: `${options.transactionClearProofPrefix}:${window.recalledCarrierBlockId}`,
+              ...(restoredAtts.length > 0 ? { nextAttachments: restoredAtts } : {}),
             },
           ]
         : [{ kind: "append", body: only.insertText }];
@@ -788,6 +889,7 @@ export function planChannelDocumentRangeEdits(
           to: only.insertText.length,
           expectedText: only.insertText,
           restoreText: "",
+          ...(restoredAtts.length ? { removeAttachmentIds: restoredAtts.map(a => a.id) } : {}),
         },
       ],
     };
@@ -871,6 +973,61 @@ export function planChannelDocumentRangeEdits(
     }
   }
 
+  // Legacy slots restart at 1 in each source. Map each slice independently,
+  // including text saved for undo, before joining it with another paragraph.
+  const readSlice = (from: number, to: number, maps?: Map<number, Map<number, number>>) => {
+    if (!maps?.size) return docText.slice(from, to);
+    let out = "";
+    let cursor = from;
+    for (const [idx, map] of maps) {
+      const chunk = chunks[idx]!;
+      const start = Math.max(from, chunk.start);
+      const end = Math.min(to, chunk.end);
+      if (start >= end) continue;
+      out += docText.slice(cursor, start);
+      out += remapAttachmentSlotRefs(chunk.body, map, start - chunk.start, end - chunk.start);
+      cursor = end;
+    }
+    return out + docText.slice(cursor, to);
+  };
+
+  const computeGroupAttachments = (first: number, last: number, edits: readonly RangeEditInput[]) => {
+    const remove = new Set(edits.flatMap(e => e.removeAttachmentIds ?? []));
+    const restored = edits.flatMap(e => e.restoreAttachments ?? []).sort((a, b) => (a.slot ?? Infinity) - (b.slot ?? Infinity));
+    const removed: DocumentAttachmentRestoreEntry[] = [];
+    const kept: DocumentBlockAttachmentReplacement[] = [];
+    const before = new Map<number, Map<number, number>>();
+    const after = new Map<number, Map<number, number>>();
+    let slot = 0;
+    for (let i = first; i <= last; i++) {
+      const ch = chunks[i]!;
+      if (!ch.attachments?.length) continue;
+      const original = new Map<number, number>();
+      before.set(i, original);
+      ch.attachments.forEach((att, j) => {
+        original.set(j + 1, ++slot);
+        if (remove.delete(att.id)) removed.push({ ...att, blockId: ch.chunkId, slot });
+        else kept.push(att);
+      });
+    }
+    if (remove.size) return null;
+    for (const { blockId: _block, slot: pos, ...att } of restored) {
+      if (kept.some(a => a.id === att.id) || (pos && pos > kept.length + 1)) return null;
+      kept.splice(pos ? pos - 1 : kept.length, 0, att);
+    }
+    const slots = new Map(kept.map((a, i) => [a.id, i + 1]));
+    for (const i of before.keys()) {
+      const map = new Map<number, number>();
+      chunks[i]!.attachments!.forEach((att, j) => {
+        const target = slots.get(att.id);
+        if (target && target !== j + 1) map.set(j + 1, target);
+      });
+      if (map.size) after.set(i, map);
+    }
+    return { kept, removed, restored, before, after,
+      anyTouched: Boolean(removed.length || restored.length || after.size) };
+  };
+
   // Compute merged body for each group and handle empty-group separator conservation
   // proved by `channelDocMergeSpanBounds` so unselected `\n\n` separators never vanish!
   interface ResolvedGroup {
@@ -880,8 +1037,8 @@ export function planChannelDocumentRangeEdits(
     firstEditOffsetInMerged: number;
   }
 
-  const computeGroupBody = (firstIdx: number, lastIdx: number, edits: readonly RangeEditInput[]) => {
-    if (firstIdx === lastIdx && edits.length === 1) {
+  const computeGroupBody = (firstIdx: number, lastIdx: number, edits: readonly RangeEditInput[], maps?: Map<number, Map<number, number>>) => {
+    if (!maps?.size && firstIdx === lastIdx && edits.length === 1) {
       const chunk = chunks[firstIdx]!;
       const only = edits[0]!;
       const slice = channelDocPatchChunkSlice(chunk.start, chunk.body.length, only.from, only.to);
@@ -898,14 +1055,14 @@ export function planChannelDocumentRangeEdits(
     let out = "";
     let firstEditCaret = 0;
     edits.forEach((edit, idx) => {
-      out += docText.slice(cursor, edit.from);
+      out += readSlice(cursor, edit.from, maps);
       out += edit.insertText;
       if (idx === 0) {
         firstEditCaret = out.length;
       }
       cursor = edit.to;
     });
-    out += docText.slice(cursor, spanEnd);
+    out += readSlice(cursor, spanEnd, maps);
     return { mergedBody: out, firstEditOffsetInMerged: firstEditCaret };
   };
 
@@ -922,8 +1079,12 @@ export function planChannelDocumentRangeEdits(
     changed = false;
     for (let gi = 0; gi < resolvedGroups.length; gi += 1) {
       const g = resolvedGroups[gi]!;
-      const carrierHasAttachments = chunks[g.firstIdx]!.hasAttachments === true;
-      if (g.mergedBody.length > 0 || carrierHasAttachments) continue;
+      const survivingAtts = computeGroupAttachments(g.firstIdx, g.lastIdx, groups[gi]!.edits)?.kept ?? [];
+      const hasOpaqueAttachment = chunks
+        .slice(g.firstIdx, g.lastIdx + 1)
+        .some((ch) => ch.hasAttachments === true && (ch.attachments?.length ?? 0) === 0);
+      const carrierKeepsAttachments = survivingAtts.length > 0 || hasOpaqueAttachment;
+      if (g.mergedBody.length > 0 || carrierKeepsAttachments) continue;
 
       const correspondingEdits = groups[gi]!.edits;
       const singleSpan = correspondingEdits.length === 1 ? correspondingEdits[0]! : null;
@@ -992,13 +1153,41 @@ export function planChannelDocumentRangeEdits(
   let cursorAnchor: ResolvedDocumentAnchor | undefined;
   let clearsEntireWindow = false;
   let clearedAnchorBlockId: string | undefined;
+  let slotDelta = 0;
 
   for (let gi = 0; gi < resolvedGroups.length; gi += 1) {
     const g = resolvedGroups[gi]!;
     // Prefer keeping the right surviving chunk's identity when expanding right from index 0
-    // and the leading chunks were completely emptied without attachments.
+    // and the leading chunks were completely emptied without surviving attachments.
     const firstChunk = chunks[g.firstIdx]!;
-    if (g.mergedBody.length === 0 && !firstChunk.hasAttachments) {
+    const edits = groups[gi]!.edits;
+    const attPlan = computeGroupAttachments(g.firstIdx, g.lastIdx, edits);
+    if (!attPlan) return { ok: false, code: "revision_conflict", error: "Selected attachments changed.", matchCount: 0 };
+    let cursor = firstChunk.start;
+    for (const [j, edit] of edits.entries()) {
+      const index = sorted.findIndex(e => e === edit);
+      const inv = inverseEdits[index]!;
+      slotDelta += readSlice(cursor, edit.from, attPlan.after).length - (edit.from - cursor);
+      inverseEdits[index] = {
+        ...inv, from: inv.from + slotDelta, to: inv.to + slotDelta,
+        restoreText: readSlice(edit.from, edit.to, attPlan.before),
+        ...(j === 0 && attPlan.removed.length ? { restoreAttachments: attPlan.removed } : {}),
+        ...(j === 0 && attPlan.restored.length ? { removeAttachmentIds: attPlan.restored.map(a => a.id) } : {}),
+      };
+      cursor = edit.to;
+    }
+    const spanEnd = chunks[g.lastIdx]!.end;
+    slotDelta += readSlice(cursor, spanEnd, attPlan.after).length - (spanEnd - cursor);
+    const hasOpaqueGroupAttachment = chunks
+      .slice(g.firstIdx, g.lastIdx + 1)
+      .some((ch) => ch.hasAttachments === true && (ch.attachments?.length ?? 0) === 0);
+    const groupRetainsAttachments = attPlan.kept.length > 0 || hasOpaqueGroupAttachment;
+
+    const { mergedBody: finalMergedBody, firstEditOffsetInMerged } = attPlan.after.size
+      ? computeGroupBody(g.firstIdx, g.lastIdx, edits, attPlan.after)
+      : g;
+
+    if (finalMergedBody.length === 0 && !groupRetainsAttachments) {
       // Every chunk in `[g.firstIdx .. g.lastIdx]` was deleted (e.g. entire window cleared).
       if (g.firstIdx === 0 && g.lastIdx === chunks.length - 1) {
         clearsEntireWindow = true;
@@ -1006,30 +1195,32 @@ export function planChannelDocumentRangeEdits(
       }
       for (let c = g.firstIdx; c <= g.lastIdx; c += 1) {
         const ch = chunks[c]!;
-        if (ch.hasAttachments) {
-          if (ch.body.length > 0) {
-            operations.push({ kind: "edit", chunkId: ch.chunkId, previousBody: ch.body, nextBody: "" });
-          }
-        } else {
-          operations.push({ kind: "recall", chunkId: ch.chunkId });
-        }
+        operations.push({
+          kind: "recall",
+          chunkId: ch.chunkId,
+          ...(ch.hasAttachments ? { clearAttachments: true } : {}),
+        });
       }
       continue;
     }
 
-    if (g.mergedBody !== firstChunk.body) {
+    const carrierAttachmentsChanged =
+      attPlan.anyTouched
+      || (attPlan.kept.length !== (firstChunk.attachments?.length ?? 0));
+    if (finalMergedBody !== firstChunk.body || carrierAttachmentsChanged) {
       operations.push({
         kind: "edit",
         chunkId: firstChunk.chunkId,
         previousBody: firstChunk.body,
-        nextBody: g.mergedBody,
+        nextBody: finalMergedBody,
+        ...(carrierAttachmentsChanged ? { nextAttachments: attPlan.kept } : {}),
       });
     }
-    if (gi === 0 && g.mergedBody.length > 0) {
+    if (gi === 0 && finalMergedBody.length > 0) {
       const clampedCaret = channelDocClampCharSpan(
-        g.mergedBody.length,
-        g.firstEditOffsetInMerged,
-        g.firstEditOffsetInMerged,
+        finalMergedBody.length,
+        firstEditOffsetInMerged,
+        firstEditOffsetInMerged,
       );
       const firstInv = inverseEdits[0]!;
       cursorAnchor = {
@@ -1056,7 +1247,9 @@ export function planChannelDocumentRangeEdits(
     }
     for (let c = g.firstIdx + 1; c <= g.lastIdx; c += 1) {
       const subsumed = chunks[c]!;
-      if (subsumed.hasAttachments) {
+      const hasOpaqueSubsumedAttachment =
+        subsumed.hasAttachments === true && (subsumed.attachments?.length ?? 0) === 0;
+      if (hasOpaqueSubsumedAttachment) {
         operations.push({
           kind: "edit",
           chunkId: subsumed.chunkId,
@@ -1064,12 +1257,16 @@ export function planChannelDocumentRangeEdits(
           nextBody: "",
         });
       } else {
-        operations.push({ kind: "recall", chunkId: subsumed.chunkId });
+        operations.push({
+          kind: "recall",
+          chunkId: subsumed.chunkId,
+          ...(subsumed.hasAttachments ? { clearAttachments: true } : {}),
+        });
       }
     }
   }
 
-  let totalDelta = 0;
+  let totalDelta = slotDelta;
   for (const edit of sorted) {
     totalDelta += edit.insertText.length - (edit.to - edit.from);
   }
@@ -1131,6 +1328,13 @@ export function planChannelDocumentPatch(
     const located = locateDocumentAnchor(window, { range: effectiveRange });
     if (!located.ok) {
       return { ok: false, code: located.code, error: located.error, matchCount: 0 };
+    }
+    if (request.wholeBlock) {
+      const block = window.chunks.find(ch => ch.chunkId === effectiveRange.anchor.blockId);
+      if (!block || block.body !== effectiveRange.quote || located.anchor.docStart !== block.start ||
+          located.anchor.docEnd !== block.end || effectiveRange.focus.blockId !== block.chunkId) {
+        return { ok: false, code: "revision_conflict", error: "The document section changed.", matchCount: 0 };
+      }
     }
     const planned = planChannelDocumentRangeEdits(window, [
       {

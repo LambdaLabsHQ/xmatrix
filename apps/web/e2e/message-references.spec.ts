@@ -35,6 +35,9 @@ async function stubReferences(browser: Page, messages: unknown[] = []) {
 
 test("# and [[ pick channels, pages and sections as live chips, and the message carries their ids", async ({ page: browser }) => {
   await stubReferences(browser);
+  const { flushedBodies } = await stubChannelBlockYjs(browser, {
+    channelId: E2E_CHANNEL.id, blockId: "", initialBody: "", history: [], now: NOW,
+  });
   await fixtureJson(browser, "send", "**/api/xmatrix/channels/channel-general/messages",
     { message: { id: "sent-id" } }, { method: "POST" });
   await browser.goto("/app/personal-sspaceperso/channels/channel-general", { waitUntil: "domcontentloaded" });
@@ -74,9 +77,9 @@ test("# and [[ pick channels, pages and sections as live chips, and the message 
   await expect(suggestions).toHaveCount(0);
 
   await draft.press("ControlOrMeta+Enter");
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "send")).length).toBe(1);
-  const [sent] = await fixtureRequestBodies(browser, "send") as Array<{ body: string }>;
-  expect(sent!.body).toBe(`ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status #3484`);
+  await expect.poll(() => flushedBodies.length).toBe(1);
+  expect(await fixtureRequestBodies(browser, "send")).toHaveLength(0);
+  expect(flushedBodies[0]).toBe(`ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status #3484`);
 });
 
 test("picking #channel inside an active CRDT edit block renders a chip immediately and flushes canonical channel:<id> without HTTP split-brain", async ({ page: browser }) => {

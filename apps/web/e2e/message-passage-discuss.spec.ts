@@ -148,7 +148,9 @@ test("a dismissed draft never replays across channels after composer remount or 
   // Clear and dismiss the draft in #general, then visit New conversation and switch to #other.
   await composer.fill("");
   await page.keyboard.press("Escape");
-  await expect(page.locator('[data-testid="document-tail-slot"]')).toHaveCount(0);
+  // The empty end paragraph remains part of the document when focus leaves it.
+  await expectDraft(composer, /^\u200B?$/u);
+  await expect(composer).not.toBeFocused();
 
   await page.locator(".app-sidebar .app-list-create").click();
   await expect(page.getByTestId("new-conversation")).toBeVisible();
@@ -1438,11 +1440,11 @@ test("clicking image attachments and inline attachment:<n> pictures inside comme
 test("selecting prose across a mounted comment anchors only the host paragraphs", async ({ page }) => {
   const body = "First point.\n\nSecond point.";
   const base = { channelId: E2E_CHANNEL.id, from: E2E_USER_SENDER };
-  // Start the selection while the opening row still owns the mounted card.
-  // Waiting for Playwright actionability here can miss the entire handover.
+  // Select at the first mount. Short documents can go directly to the list,
+  // while longer ones can still hand over from the opening row.
   await page.addInitScript(() => {
     const observer = new MutationObserver(() => {
-      const el = document.querySelector<HTMLElement>("[data-timeline-opening-row] [data-message-body='m-prose']");
+      const el = document.querySelector<HTMLElement>("[data-message-body='m-prose']");
       if (!el?.querySelector("[data-comment-card-id='c-aside']")) return;
       observer.disconnect();
       const range = document.createRange();

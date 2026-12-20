@@ -578,3 +578,86 @@ test("both directed endpoints stay inside the exact read window even in a larger
   assert.equal(locate(focus, { blockId: "bb", charOffset: 2, docOffset: 0 }).code, "window_mismatch");
   assert.equal(locate({ docOffset: 2 }, focus, "aa").code, "revision_conflict");
 });
+
+test("media-bearing cross-block merge preserves unselected attachments with slot remapping, deletes only removeAttachmentIds, and supports appendAtTail on readonly tail", () => {
+  const hash1 = "1".repeat(64);
+  const hash2 = "2".repeat(64);
+  const hash3 = "3".repeat(64);
+  const imgAtt = {
+    id: "att-img",
+    objectKey: `objects/${hash1}`,
+    contentHash: hash1,
+    size: 2048,
+    mimeType: "image/png",
+    name: "photo.png",
+  };
+  const vidAtt = {
+    id: "att-vid",
+    objectKey: `objects/${hash2}`,
+    contentHash: hash2,
+    size: 4096,
+    mimeType: "video/mp4",
+    name: "clip.mp4",
+  };
+  const keepAtt = {
+    id: "att-keep",
+    objectKey: `objects/${hash3}`,
+    contentHash: hash3,
+    size: 1024,
+    mimeType: "image/jpeg",
+    name: "keep.jpg",
+  };
+
+  const rows = [
+    {
+      messageId: "m1",
+      sequence: 1,
+      body: "Alpha ![photo](attachment:1) tail",
+      attachments: [imgAtt],
+    },
+    {
+      messageId: "m2",
+      sequence: 2,
+      body: "Bravo ![keep](attachment:2) end",
+      attachments: [vidAtt, keepAtt],
+    },
+  ];
+  const win = projectChannelDocumentWindow("ch-media", rows, false, { contentRevision: 8 });
+  assert.equal(win.view.blocks?.[0]?.attachments?.[0]?.mediaRef, `xmatrix:channel-media/${hash1}.png`);
+  assert.equal(win.view.blocks?.[1]?.attachments?.[0]?.id, "att-vid");
+
+  // Delete from "tail" through "Bravo ", removing ONLY att-vid while preserving att-img and att-keep!
+  const from = win.view.text.indexOf("tail");
+  const to = win.view.text.indexOf("![keep]");
+  const plan = planChannelDocumentRangeEdits(win, [
+    { from, to, insertText: " ", removeAttachmentIds: ["att-vid"] },
+  ]);
+  assert.equal(plan.ok, true);
+  assert.equal(plan.operations.length, 2);
+  assert.equal(plan.operations[0]?.kind, "edit");
+  assert.equal(plan.operations[0]?.chunkId, "m1");
+  // att-img stays slot 1, att-keep migrates to slot 2 (was slot 2 on m2, stays slot 2 on m1!).
+  assert.deepEqual(plan.operations[0]?.nextAttachments?.map((a) => a.id), ["att-img", "att-keep"]);
+  assert.equal(plan.operations[0]?.nextBody, "Alpha ![photo](attachment:1)  ![keep](attachment:2) end");
+  assert.equal(plan.operations[1]?.kind, "recall");
+  assert.equal(plan.operations[1]?.chunkId, "m2");
+  assert.equal(plan.operations[1]?.clearAttachments, true);
+  // Inverse undo captures the removed video attachment for atomic restoration.
+  assert.deepEqual(plan.inverseEdits?.[0]?.restoreAttachments?.map((a) => a.id), ["att-vid"]);
+
+  // Pure tail append (`appendAtTail: true`) succeeds even when the last block is read-only (system card / foreign locked block).
+  const readonlyTailWin = projectChannelDocumentWindow("ch-ro-tail", [
+    { messageId: "m-card", sequence: 1, authorKind: "system", body: "System card" },
+  ], false, { contentRevision: 3 });
+  const tailPlan = planChannelDocumentRangeEdits(readonlyTailWin, [
+    {
+      from: readonlyTailWin.view.totalChars,
+      to: readonlyTailWin.view.totalChars,
+      expectedText: "",
+      insertText: "\n\nNew user paragraph",
+      appendAtTail: true,
+    },
+  ]);
+  assert.equal(tailPlan.ok, true);
+  assert.deepEqual(tailPlan.operations, [{ kind: "append", body: "New user paragraph" }]);
+});

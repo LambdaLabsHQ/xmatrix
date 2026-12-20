@@ -233,12 +233,21 @@ export async function bumpChannelContentRevision(
 ): Promise<number | undefined> {
   const counterRows = await transaction.query<{ content_revision: string | number }>({
     name: input.name,
-    text: `INSERT INTO data.channel_content_counters
-      (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,$3,$4)
-      ON CONFLICT (space_id, channel_id) DO UPDATE SET
-        content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
-        updated_at = EXCLUDED.updated_at
-      RETURNING content_revision`,
+    text: `WITH rev AS (
+        INSERT INTO data.channel_content_counters
+          (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (space_id, channel_id) DO UPDATE SET
+          content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
+          updated_at = EXCLUDED.updated_at
+        RETURNING content_revision
+      ), doc_head AS (
+        INSERT INTO data.channel_documents (space_id, channel_id, content_revision, updated_at)
+        SELECT $1,$2,rev.content_revision,$4 FROM rev
+        ON CONFLICT (space_id, channel_id) DO UPDATE SET
+          content_revision = GREATEST(data.channel_documents.content_revision, EXCLUDED.content_revision),
+          updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)
+      )
+      SELECT content_revision FROM rev`,
     values: [input.spaceId, input.channelId, input.delta, input.now],
     maxRows: 1,
   });
