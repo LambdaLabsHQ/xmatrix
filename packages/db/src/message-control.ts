@@ -1773,4 +1773,3 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     return candidates;
   }
 }
-

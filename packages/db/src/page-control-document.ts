@@ -2089,4 +2089,3 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     return { page };
   }
 }
-
