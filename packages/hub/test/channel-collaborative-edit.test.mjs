@@ -1284,3 +1284,90 @@ test("voice checkpoints cannot silence a manual edit or run a quoted summon", as
   assert.equal(mutations.at(-1).wakeBody, edited);
   await assert.rejects(write(4, { baseBody: edited, voiceTranscript: "ordinary prose" }), { status: 409 });
 });
+
+test("non-admin human participant can permanently dismiss runtime-failure notices while edits, agents, and non-problem system blocks stay blocked", async () => {
+  const retryId = "a".repeat(64);
+  const failureRow = await makeStoredBlock({
+    messageId: "notice-quota-1",
+    authorKind: "system",
+    authorId: "system:xmatrix",
+    messageKind: "xmatrix.system.runtime-failure",
+    body: "Provider account usage limit reached",
+    senderSnapshot: { kind: "system", id: "system:xmatrix", label: "xMatrix" },
+    appMetadata: {
+      xmatrixProvenance: "system_fact",
+      xmatrixSystemNotice: true,
+      kind: "xmatrix.quota-retry-offer",
+      xmatrixQuotaRetryId: retryId,
+    },
+  });
+  const member = { kind: "user", id: "user-member" };
+  const depsFor = (row) => {
+    const built = makeEditDb(row, { isAdmin: false });
+    return {
+      ...built,
+      deps: {
+        database: built.db,
+        spaceId: "sp-1",
+        placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 },
+      },
+    };
+  };
+
+  // Non-admin human can permanently delete the runtime-failure notice and a block revision is recorded.
+  const delCtx = depsFor(failureRow);
+  const deleted = await postgresMessageMutation(ENV_BASE, "delete-message", {
+    commandId: "dismiss-problem-1",
+    channelId: "ch-1",
+    messageId: failureRow.message_id,
+    principal: member,
+  }, delCtx.deps);
+  assert.ok(deleted.deletedAt, "dismissed notice carries deletedAt");
+  assert.ok(delCtx.blockRevisionQueries.length > 0, "cross-author dismissal persists block revision audit");
+
+  // Non-admin human still cannot edit the runtime-failure notice.
+  const editCtx = depsFor(failureRow);
+  await assert.rejects(
+    postgresMessageMutation(ENV_BASE, "edit-message", {
+      commandId: "edit-problem-1",
+      channelId: "ch-1",
+      messageId: failureRow.message_id,
+      body: "tampered",
+      principal: member,
+    }, editCtx.deps),
+    (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable",
+  );
+
+  // Agents still cannot delete runtime-failure notices.
+  const agentCtx = depsFor(failureRow);
+  await assert.rejects(
+    postgresMessageMutation(ENV_BASE, "delete-message", {
+      commandId: "agent-dismiss-problem-1",
+      channelId: "ch-1",
+      messageId: failureRow.message_id,
+      principal: liveAgent("agent-1"),
+    }, agentCtx.deps),
+    (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable",
+  );
+
+  // Non-problem system notices (e.g. secret request) remain admin-only for deletion.
+  const secretRow = await makeStoredBlock({
+    messageId: "notice-secret-1",
+    authorKind: "system",
+    authorId: "system:xmatrix",
+    messageKind: "xmatrix.system.secret-request",
+    body: "Add API key",
+    senderSnapshot: { kind: "system", id: "system:xmatrix", label: "xMatrix" },
+    appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true },
+  });
+  const secretCtx = depsFor(secretRow);
+  await assert.rejects(
+    postgresMessageMutation(ENV_BASE, "delete-message", {
+      commandId: "member-delete-secret-1",
+      channelId: "ch-1",
+      messageId: secretRow.message_id,
+      principal: member,
+    }, secretCtx.deps),
+    (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable",
+  );
+});

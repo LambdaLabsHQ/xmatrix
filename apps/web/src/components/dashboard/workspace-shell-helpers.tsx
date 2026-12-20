@@ -787,6 +787,7 @@ export type MessageRowProps = {
       readonly expectedEntityVersion?: number;
     },
   ) => void;
+  onDismissProblem?: (message: TimelineItem) => Promise<void>;
   onUnsentAction: (message: TimelineItem, action: UnsentMessageAction) => void;
   onOpenThread: (message: TimelineItem) => void;
   onMentionSender: (message: TimelineItem) => void;

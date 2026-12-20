@@ -2980,6 +2980,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     startDesktopSidebarResize,
     handleDesktopSidebarResizeKey,
     mergeAndRememberChannelHistory,
+    invalidateStaleChannelHistory,
     queueChannelTimelineScroll,
     markChannelReadToSequence,
     handleTimelineMessageExposed,

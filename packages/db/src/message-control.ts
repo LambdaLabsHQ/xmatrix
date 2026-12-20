@@ -12,7 +12,7 @@ import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
 import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
-import { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
+import { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, ONBOARDING_MESSAGE_KIND, isDismissibleProblemMessageKind, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import {
   ACTIVE_RUN_STATUS_SQL,
@@ -853,8 +853,8 @@ async function mutableMessage(
     throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
   }
   if (access === "coedit_or_admin" &&
-      (input.principal.kind === "user" || input.principal.kind === "agent") &&
-      isCollaborativeProse) {
+      (((input.principal.kind === "user" || input.principal.kind === "agent") && isCollaborativeProse) ||
+        (input.principal.kind === "user" && isDismissibleProblemMessageKind(message.message_kind)))) {
     return message;
   }
   if (input.principal.kind === "user") {

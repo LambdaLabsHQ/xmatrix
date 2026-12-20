@@ -1,5 +1,6 @@
 "use client";
-import { requireSnapshot } from "./channel-history-input";
+import { decodeHistoryRemoval, requireSnapshot } from "./channel-history-input";
+import { collectDismissibleProblemMessageIds, collectDismissibleQuotaRetryIds } from "./agent-problem-rows";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE } from "./timeline-send-rise";
 import { useChannelReadCounts } from "./channel-read-counts";
 import { announceCatalogChange } from "./channel-catalog-refresh";
@@ -26,7 +27,7 @@ import { trackDesktopSessionSync } from "@/lib/desktop/session-exchange";
 import { type DiscussionQuote } from "./selection-discussion";
 import type { LiveBlockOpeningReceipt } from "./live-block-editor";
 import { announceEmbedClearPageThread, announceEmbedOutboxAck, announceEmbedOutboxRegister, announceEmbedPageThread, announceEmbedReady, announceEmbedSpace, embedBrowserPage, isExtensionCompanion, subscribeEmbedOpen, subscribeEmbedStartConversation, type EmbedOutboxChannelCreate, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
-import { XMatrixApiError } from "@/lib/query/api-client";
+import { XMatrixApiError, xmatrixRawResponse } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
@@ -489,6 +490,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const handleTimelineRecall = useStableCallback((message: TimelineItem, options?: RecallMessageOptions) => {
     void recallMessage(message, options);
   });
+
+  const handleTimelineDismissProblem = useStableCallback((message: TimelineItem) =>
+    dismissProblemMessage(message),
+  );
 
   const handleTimelineUnsentAction = useStableCallback((message: TimelineItem, action: UnsentMessageAction) => {
     if (message.localSave && message.channelId && message.messageId) {
@@ -4469,6 +4474,70 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     );
   }
 
+  async function dismissProblemMessage(message: TimelineItem): Promise<void> {
+    const targetChannelId = message.channelId || s.selectedChannel?.id;
+    const accessToken = s.token;
+    if (!targetChannelId || !accessToken) return;
+    const targetIds = collectDismissibleProblemMessageIds(message);
+    if (!targetIds.length) return;
+
+    // Best-effort cancel any attached quota-retry offers so dismissing an error
+    // card never leaves a dangling wait, while never blocking removal on stale
+    // or failed quota-retry state.
+    const retryIds = collectDismissibleQuotaRetryIds(message);
+    if (retryIds.length) {
+      await Promise.allSettled(
+        retryIds.map((retryId) =>
+          xmatrixRawResponse(WEB_PROXY_ROUTES.channel_quota_retry(targetChannelId, retryId), {
+            method: "POST",
+            cache: "no-store",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ action: "cancel" }),
+          }),
+        ),
+      );
+    }
+
+    try {
+      for (const targetId of targetIds) {
+        let deletedMessage: ChannelMessage | undefined;
+        try {
+          deletedMessage = await recallChannelMessage(accessToken, targetChannelId, targetId, {
+            permanent: true,
+          });
+        } catch (err) {
+          // Treat already-deleted entries as removed so folded groups finish cleanly.
+          if (!(err instanceof XMatrixApiError && err.status === 404)) throw err;
+        }
+        const now = deletedMessage?.deletedAt ?? new Date().toISOString();
+        const removalFrame: ChannelMessage = deletedMessage
+          ? { ...deletedMessage, channelId: targetChannelId, messageId: targetId, deletedAt: now }
+          : ({
+              messageId: targetId,
+              channelId: targetChannelId,
+              body: "",
+              sentAt: message.sentAt,
+              deletedAt: now,
+              from: { kind: "system", id: "system:xmatrix", label: message.author || "xMatrix" },
+            } as unknown as ChannelMessage);
+        s.invalidateStaleChannelHistory(
+          targetChannelId,
+          decodeHistoryRemoval({
+            type: "channel_message_updated",
+            channelId: targetChannelId,
+            message: removalFrame,
+          }),
+        );
+      }
+      setHistoryError(null);
+    } catch (err) {
+      setHistoryError(userErrorMessage(err, "Couldn't update the message"));
+    }
+  }
+
   const desktopPlatform = s.desktopContext?.platform || s.desktopBridge?.platform;
   const isMacDesktop = desktopPlatform === "darwin";
   // The window frame the page draws into: macOS insets its traffic lights,
@@ -4492,6 +4561,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
+    handleTimelineDismissProblem,
     handleTimelineUnsentAction,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,

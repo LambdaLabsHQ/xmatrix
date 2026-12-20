@@ -46,7 +46,7 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
-import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, evaluateMessageAdmission, hasValidAppMessagePresentation, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
+import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, evaluateMessageAdmission, hasValidAppMessagePresentation, isDismissibleProblemMessageKind, isDismissibleProblemNoticeMetadata, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
   voiceHandoffOf, voiceBlockOf, HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, plainRecord, questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -1821,15 +1821,22 @@ function prepareTombstoneCandidate(
       previousBody = null;
     }
   }
+  const isDismissibleProblem =
+    actor.kind === "user" &&
+    (isDismissibleProblemMessageKind(candidate.messageKind) ||
+      isDismissibleProblemNoticeMetadata(
+        decodedBundle?.residual?.appMetadata as Record<string, unknown> | undefined,
+      ));
   const gate = tombstoneMutationGate({
     isOriginalAuthor,
     isStreaming: Boolean(decodedBundle && isStreamingBlockMetadata(decodedBundle.residual?.appMetadata)),
-    isCollaborativelyEditable: isCollaborativelyEditableBlock({
-      messageId,
-      senderKind: String(candidate.senderKind),
-      messageKind: String(candidate.messageKind),
-      appMetadata: decodedBundle?.residual?.appMetadata,
-    }),
+    isCollaborativelyEditable:
+      isCollaborativelyEditableBlock({
+        messageId,
+        senderKind: String(candidate.senderKind),
+        messageKind: String(candidate.messageKind),
+        appMetadata: decodedBundle?.residual?.appMetadata,
+      }) || isDismissibleProblem,
     actorIsUser: actor.kind === "user",
     revisionsFlagEnabled: isBlockRevisionsEnabled(env, spaceId),
   });
