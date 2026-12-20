@@ -56,7 +56,8 @@ for (const delivery of ["cards", "digest"] as const) test(`Agents in other conve
   expect(counts.navRows).toBeLessThanOrEqual(reports * 2);
 });
 
-test("select all from an unchanged block includes a reply received since it mounted", async ({ page }) => {
+test("select all from an unchanged block includes a reply received since it mounted", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await installRenderCounter(page);
   const send = await openWorkingAgentsSpace(page, space, messages, "Load row 40:");
   await conversationOpened(page);
@@ -75,12 +76,9 @@ test("select all from an unchanged block includes a reply received since it moun
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("ControlOrMeta+a");
   await expect(page.locator('[id="message:new-reply"][data-flow-all-selected="true"]')).toBeVisible();
-  const copied = await page.evaluate(() => {
-    const clipboardData = new DataTransfer();
-    window.dispatchEvent(new ClipboardEvent("copy", { clipboardData, cancelable: true }));
-    return clipboardData.getData("text/plain");
-  });
-  expect(copied).toBe([...messages, reply].map(row => row.body).join("\n\n"));
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe([...messages, reply].map(row => row.body).join("\n\n"));
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-flow-all-selected]")).toHaveCount(0);
 });
