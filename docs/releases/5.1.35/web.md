@@ -1,0 +1,8 @@
+- **Comment on a cell or a single character.** Click a non-empty header or body cell in a Flow or Memory table and choose **Comment on cell** from the toolbar. You can also select just one character to comment on it, even in a paragraph you just saved.
+- **Edit across paragraphs.** Drag in either direction through a Flow and expanded Memory excerpts. Replace editable text in one go and undo the whole change with ⌘Z or Ctrl+Z.
+- **Copy a long Flow.** Press Select All twice inside a paragraph, then copy to include earlier text beyond the loaded window and preserve Markdown indentation. To copy just one quote without its caption, use the copy button on the quote.
+- Selections stay highlighted as a Flow opens. Copy and cut show a brief confirmation beside the selection. If the clipboard write fails, your text stays in place.
+- Switching Channels reuses Memory requests already in progress and recovers sooner when loading stalls. After a disconnect, the editor retries saving pending changes when it reconnects.
+- **Dismiss problem notices with care.** The × button permanently removes the notice for everyone in the Flow. On a grouped card, it removes all notices in the group.
+- On public shares, link directly to a heading or select a passage to quote on X. Shared links now include a preview card.
+- **Update your bookmarks to `xmatrix.page`.** Browsing links on `xmatrix.sh` now redirect permanently to the new domain. Existing install scripts and API calls still work on the old domain.
