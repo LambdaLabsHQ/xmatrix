@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { integration, isolatedPostgres } from "../../db/test/postgres-database.fixture.mjs";
 import { readDiagnosticsConsent, recordDiagnosticsChoice } from "../src/diagnostics-consent.ts";
+import { readCodexVoicePreference, writeCodexVoicePreference } from "../src/codex-voice-preference.ts";
 import { verifyAuthToken } from "../src/auth.ts";
 import { clearBetterAuthPublicKeyCache, getBetterAuthPublicKey } from "../src/auth-jwks-cache.ts";
 import { authDirectoryEmails, authUserByGitHubId, authHasGitHubAccount,
@@ -99,6 +100,7 @@ integration("Auth reads recover one lost response and keep authentication failur
       () => listSignedInSessions(env, "person", "session"),
       () => accessTokenSessionAlive(env, token),
       () => readStoredProfile(env, "person"),
+      () => readCodexVoicePreference(env, "person"),
       () => mintHandleForNewAccount(env, "missing-person"),
     ];
     for (const read of reads) {
@@ -138,6 +140,24 @@ integration("Auth reads recover one lost response and keep authentication failur
     await assert.rejects(recordDiagnosticsChoice(env, "person", "opted-in"), { code: "database_commit_unknown" });
     assert.equal(fault.clients.length, 1);
     assert.equal((await consent(false)).choice, "opted-out", "recovery preserves a concurrent opt-out");
+
+    // Codex voice preference write: pre-commit drop retries once on a fresh session,
+    // while lost COMMIT replies reconcile strictly by exact xmin row version.
+    inject(1, lost, /UPDATE control\.auth_users SET codex_voice_preference/u);
+    assert.equal(await writeCodexVoicePreference(env, "person", "juniper"), true);
+    assert.equal(new Set(fault.clients).size, 2, "pre-commit voice write retries on a fresh connection");
+    assert.deepEqual(await readCodexVoicePreference(env, "person"), { voice: "juniper" });
+
+    inject(1, lost, /^COMMIT$/u);
+    assert.equal(await writeCodexVoicePreference(env, "person", "cove"), true);
+    assert.equal(fault.clients.length, 1, "lost commit reply confirms by xmin without replaying");
+    assert.deepEqual(await readCodexVoicePreference(env, "person"), { voice: "cove" });
+
+    inject(1, lost, /^COMMIT$/u).beforeLoss = () => f.run(
+      "UPDATE control.auth_users SET codex_voice_preference = 'cove' WHERE id = 'person'");
+    await assert.rejects(writeCodexVoicePreference(env, "person", "juniper"), { code: "database_commit_unknown" });
+    assert.equal(fault.clients.length, 1);
+    assert.deepEqual(await readCodexVoicePreference(env, "person"), { voice: "cove" });
   } finally {
     t.mock.restoreAll();
     await f.close();
