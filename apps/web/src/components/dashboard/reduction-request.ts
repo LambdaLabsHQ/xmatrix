@@ -514,6 +514,16 @@ function matchQuoteRanges(body: string, quote: string, minNeedleLength = 2): Anc
   return [];
 }
 
+/** Match only within the cell. A formatted single character is unambiguous
+ * here even though it is too short for document-wide relocation. */
+export function tableCellCommentAnchor(body: string, quote: string, cell: AnchorTextRange) {
+  const source = body.slice(cell.start, cell.end);
+  if (source === quote) return { quote, range: cell };
+  const [match] = matchQuoteRanges(source, quote, 1);
+  if (!match) return { quote: source, range: cell };
+  return { quote, range: { start: cell.start + match.start, end: cell.start + match.end } };
+}
+
 /**
  * Locates the exact Markdown `[start, end)` range for a comment anchor:
  * 1. Validates the persisted `range` first (exact disambiguation for repeated text);
@@ -526,6 +536,7 @@ export function findAnchorQuoteRange(
 ): AnchorTextRange | null {
   if (range && range.start >= 0 && range.end <= body.length && range.end > range.start) {
     const slice = body.slice(range.start, range.end);
+    if (slice === quote) return range;
     const matches = matchQuoteRanges(slice, quote, 1);
     const truncated = quote.trimEnd().endsWith("…");
     if (

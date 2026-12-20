@@ -456,6 +456,36 @@ test("inline comment Resolve sends crystallization to the original channel after
   await expect(card).toHaveCount(0);
 });
 
+test("table toolbar comments on the active cell even when a one-character value repeats", async ({ page }) => {
+  const body = "| Phase | State |\n| --- | --- |\n| A | 是 |\n| B | **是** |\n\nAfter the table.";
+  const message = { messageId: "m-cells", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
+  const start = body.lastIndexOf("是");
+  const saved = {
+    ...message, messageId: "c-cell", sequence: 2, parentMessageId: message.messageId,
+    body: ["```comment", "target: m-cells", "quote: 是", `range: ${start}:${start + 1}`, "```", "Confirmed?"].join("\n"),
+  };
+  await fixtureJson(page, "cell-comment", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    { message: saved }, { method: "POST" });
+
+  const host = page.locator("[data-message-body='m-cells']");
+  const cells = host.locator("td", { hasText: "是" });
+  await cells.first().click();
+  const comment = page.getByTestId("live-block-table-tools").getByRole("button", { name: "Comment on cell" });
+  await expect(comment).toBeVisible();
+  await cells.last().click();
+  await comment.click();
+  const composer = host.getByTestId("reduction-request-composer");
+  await expect(composer.locator("textarea")).toBeFocused();
+  await expect(cells.last().locator("[data-reduction-anchor]")).toHaveText("是");
+  await expect(cells.first().locator("[data-reduction-anchor]")).toHaveCount(0);
+  await composer.locator("textarea").fill("Confirmed?");
+  await composer.getByRole("button", { name: "发送", exact: true }).click();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "cell-comment"))[0]?.body)
+    .toContain(`quote: 是\nrange: ${start}:${start + 1}`);
+  await expect(host.locator("[data-comment-card-id='c-cell']")).toBeVisible();
+});
+
 test("unified Comment toolbar anchors repeated passages with links across read and edit mode and supports Turn into Channel", async ({ page }) => {
   const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
   const body = [

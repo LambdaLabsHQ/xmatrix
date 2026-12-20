@@ -1,9 +1,9 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { BetweenHorizontalEnd, BetweenVerticalEnd, Columns3, Rows3, Trash2 } from "lucide-react";
+import { BetweenHorizontalEnd, BetweenVerticalEnd, Columns3, MessageSquare, Rows3, Trash2 } from "lucide-react";
 import type { ResolvedPos } from "prosemirror-model";
-import type { Command } from "prosemirror-state";
+import type { Command, Selection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable } from "prosemirror-tables";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -11,6 +11,15 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 export interface TableToolbarCoords {
   readonly left: number;
   readonly top: number;
+}
+
+/** A CellSelection has a separate range per cell, with the head cell first.
+ * Never treat its first range alone as a single-cell comment target. */
+export function commentableTableCell(selection: Selection): boolean {
+  const { $from, $to, ranges } = selection;
+  const role = $from.parent.type.spec.tableRole;
+  return (role === "cell" || role === "header_cell")
+    && ranges.length === 1 && $from.sameParent($to) && Boolean($from.parent.textContent.trim());
 }
 
 /** Measures the active table's top-left corner relative to `container`, or null outside a table. */
@@ -34,16 +43,19 @@ export function measureTableToolbarPosition(
 
 function TableToolButton({
   label,
+  disabled,
   onRun,
   children,
 }: {
   readonly label: string;
+  readonly disabled?: boolean;
   readonly onRun: () => void;
   readonly children: ReactNode;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       title={label}
       aria-label={label}
       onMouseDown={(event) => event.preventDefault()}
@@ -62,10 +74,12 @@ function TableToolButton({
  */
 export function DocumentTableToolbar({
   position,
+  cellComment,
   onRun,
   testId = "page-table-tools",
 }: {
   readonly position: TableToolbarCoords;
+  readonly cellComment?: { readonly enabled: boolean; readonly onClick: () => void };
   readonly onRun: (command: Command) => void;
   readonly testId?: string;
 }) {
@@ -80,6 +94,11 @@ export function DocumentTableToolbar({
         className="flex items-center"
         data-testid={testId}
       >
+        {cellComment && (
+          <TableToolButton label="Comment on cell" disabled={!cellComment.enabled} onRun={cellComment.onClick}>
+            <MessageSquare />
+          </TableToolButton>
+        )}
         <TableToolButton label="Add a row below" onRun={() => onRun(addRowAfter)}>
           <BetweenHorizontalEnd />
         </TableToolButton>
