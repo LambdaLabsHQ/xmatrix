@@ -1022,10 +1022,12 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           channelId,
           blockId: messageId,
           position: storedPosition ?? defaultMessagePosition(sequence),
+          legacySequence: sequence,
           body: typeof input.attentionBody === "string" ? input.attentionBody : "",
           entityVersion: 1,
           authorKind: senderKind as "user" | "agent" | "app" | "system",
           authorId: senderId,
+          attachments: attachmentViews as Record<string, unknown>[],
           archivedAt: null,
           now: sentAt,
         });

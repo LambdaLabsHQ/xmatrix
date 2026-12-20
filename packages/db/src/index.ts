@@ -73,13 +73,18 @@ export {
 } from "./context.js";
 export type { MessagePreview } from "./message-preview.js";
 export {
+  cutoverChannelDocumentBlocksInTx,
   listChannelDocumentCommentsInTx,
   readChannelDocumentCommentInTx,
+  readChannelDocumentFromBlocksInTx,
+  resolveChannelDocumentLegacyLinkInTx,
   syncBlockAttachmentsInTx,
   syncChannelDocumentBlockInTx,
   syncChannelDocumentHeadInTx,
   upsertDocumentCommentInTx,
+  type ChannelDocumentBlockSyncInput,
   type DocumentBlockAttachmentReplacement,
+  type StoredChannelDocumentBlockRow,
   type StoredDocumentCommentRow,
 } from "./document-comment-control.js";
 export {

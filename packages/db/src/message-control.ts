@@ -288,18 +288,6 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         nextBody = op.nextBody ?? null;
         nextPayloadBundleBase64 = op.prepared.payloadBundleBase64;
         nextContentHash = bodyHash;
-        await syncChannelDocumentBlockInTx(transaction, {
-          spaceId,
-          channelId,
-          blockId: op.messageId,
-          position: candidate.position ? String(candidate.position) : defaultMessagePosition(Number(candidate.timeline_sequence)),
-          body: nextBody ?? "",
-          entityVersion,
-          authorKind: candidate.author_kind as "user" | "agent" | "app" | "system",
-          authorId: String(candidate.author_id),
-          archivedAt: null,
-          now,
-        });
         mutationPayload = op.kind === "edit"
           ? editMutationPayload(recordDigest, bodyHash, op)
           : { restored: true, recordDigest, bodyHash };
@@ -332,18 +320,6 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
             now,
           });
         }
-        await syncChannelDocumentBlockInTx(transaction, {
-          spaceId,
-          channelId,
-          blockId: op.messageId,
-          position: candidate.position ? String(candidate.position) : defaultMessagePosition(Number(candidate.timeline_sequence)),
-          body: "",
-          entityVersion,
-          authorKind: candidate.author_kind as "user" | "agent" | "app" | "system",
-          authorId: String(candidate.author_id),
-          archivedAt: now,
-          now,
-        });
         nextContentHash = redactedContentHash;
         mutationPayload = { redacted: true };
         result = {
@@ -358,6 +334,23 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           recalledAt: now,
         };
       }
+      const mirrorAttachments = op.kind === "recall"
+        ? (op.clearAttachments === true ? [] : undefined)
+        : op.nextAttachments;
+      await syncChannelDocumentBlockInTx(transaction, {
+        spaceId,
+        channelId,
+        blockId: op.messageId,
+        position: candidate.position ? String(candidate.position) : defaultMessagePosition(Number(candidate.timeline_sequence)),
+        legacySequence: Number(candidate.timeline_sequence),
+        body: op.kind === "recall" ? "" : (nextBody ?? ""),
+        entityVersion,
+        authorKind: candidate.author_kind as "user" | "agent" | "app" | "system",
+        authorId: String(candidate.author_id),
+        ...(mirrorAttachments !== undefined ? { attachments: mirrorAttachments } : {}),
+        archivedAt: op.kind === "recall" ? now : null,
+        now,
+      });
       if (op.recordBlockRevision === true) {
         await recordMessageBlockRevision(
           transaction,

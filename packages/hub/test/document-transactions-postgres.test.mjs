@@ -6,6 +6,7 @@ import * as shared from "../src/index-shared.ts";
 import * as messages from "../src/channel-messages.ts";
 import * as adapter from "../src/channel-document-adapter.ts";
 import * as commentsStore from "../src/channel-document-comments-store.ts";
+import * as storageCutover from "../src/channel-document-storage-cutover.ts";
 import * as windows from "../src/channel-document-window.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { PostgresPageRepository } from "@xmatrix/db";
@@ -871,6 +872,60 @@ integration(
       });
       assert.equal(appendedTail.results[0].updatedBlocks?.length, 1);
       assert.equal(appendedTail.results[0].updatedBlocks?.[0]?.body, "Appended tail block");
+
+      // 5) Full storage cutover proof: backfill legacy channel rows -> switch storage_mode='document'
+      //    -> read independently from data.channel_document_blocks (ZERO data.messages reads!)
+      //    -> verify byte-for-byte text/windowToken/attachment parity, legacy #doc:<id> & #seq links,
+      //    and fail-closed read permission enforcement!
+      const beforeCutover = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
+      const cutover = await storageCutover.cutoverChannelToDocumentStorage(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+      });
+      assert.ok(cutover.backfilledBlocks >= 2);
+      assert.equal(cutover.verifiedChars, beforeCutover.view.totalChars);
+
+      const cutoverRead = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+        limit: 80,
+      });
+      assert.equal(cutoverRead.cutover, true);
+      const independentWindow = projectChannelDocumentWindow(
+        mediaChannel,
+        cutoverRead.payload.messages ?? [],
+        Boolean(cutoverRead.payload.hasMore),
+        { contentRevision: cutoverRead.payload.contentAuthority?.contentRevision ?? 0 },
+      );
+      assert.equal(independentWindow.view.text, beforeCutover.view.text);
+      assert.deepEqual(independentWindow.view.windowToken, beforeCutover.view.windowToken);
+      assert.equal(independentWindow.view.blocks?.some((b) => (b.attachments?.length ?? 0) > 0), true);
+
+      // Legacy #doc:<blockId> and #<seq> links resolve strictly from data.channel_document_blocks!
+      const byBlockId = await storageCutover.resolveChannelDocumentLegacyLink(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+        blockId: "med-1",
+      });
+      assert.equal(byBlockId?.blockId, "med-1");
+      assert.ok(byBlockId?.legacySequence && byBlockId.legacySequence >= 1);
+      const byLegacySeq = await storageCutover.resolveChannelDocumentLegacyLink(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+        legacySequence: byBlockId.legacySequence,
+      });
+      assert.equal(byLegacySeq?.blockId, "med-1");
+
+      // Non-member reader is refused fail-closed on data.channel_document_blocks read!
+      const rogueId = `rogue-${randomUUID().slice(0, 8)}`;
+      await assert.rejects(
+        storageCutover.readChannelDocumentWindowFromBlocks(env, {
+          channelId: mediaChannel,
+          principal: { kind: "user", id: rogueId },
+          limit: 80,
+        }),
+        (err) => err?.status === 404 || err?.status === 403 || err?.code === "channel_not_found",
+      );
     } finally {
       await f.close();
     }

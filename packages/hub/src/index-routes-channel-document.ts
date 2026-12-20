@@ -39,6 +39,11 @@ import {
 } from "./channel-document-media";
 import { computeChannelDocumentWindowScopeHash } from "./channel-document-session";
 import {
+  cutoverChannelToDocumentStorage,
+  readChannelDocumentWindowFromBlocks,
+  resolveChannelDocumentLegacyLink,
+} from "./channel-document-storage-cutover";
+import {
   buildChannelDocumentHistory,
   type ChannelBlockRevisionInput,
 } from "./channel-document-history";
@@ -103,6 +108,25 @@ async function readOrderedWindow(
 ) {
   const limit = Math.max(1, Math.min(MAX_DOCUMENT_WINDOW_CHUNKS, Math.trunc(options.limit ?? DEFAULT_DOCUMENT_WINDOW_CHUNKS)));
   const useLegacySequenceCursor = options.beforePosition === undefined && options.beforeCursor !== undefined;
+  if (!useLegacySequenceCursor && !options.documentEndpoints && typeof readChannelDocumentWindowFromBlocks === "function") {
+    const cutoverResult = await channelMessageResponse(async () => {
+      const res = await readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit,
+        ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
+        ...(options.beforePosition !== undefined && options.beforeMessageId !== undefined
+          ? { beforeMessageId: options.beforeMessageId }
+          : {}),
+      });
+      return res.cutover ? (res.payload as unknown as Record<string, unknown>) : { __hybridFallback: true };
+    });
+    if (!cutoverResult.ok) return cutoverResult;
+    const probe = await cutoverResult.clone().json().catch(() => null) as { __hybridFallback?: boolean } | null;
+    if (!probe?.__hybridFallback) {
+      return cutoverResult;
+    }
+  }
   return channelMessageResponse(() =>
     readSelectionHistory(env, {
       channelId,
@@ -542,6 +566,38 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
   app.get("/api/channels/:channelId/document/files/:file", (c) =>
     jsonErrors(c, () => serveDocumentMedia(c, "file")),
   );
+
+  app.post("/api/channels/:channelId/document/cutover", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const actor = await messageMutationActor(c.env, authUser, channelId);
+    if (actor instanceof Response) return actor;
+    const outcome = await cutoverChannelToDocumentStorage(c.env, {
+      channelId,
+      principal: actor.principal,
+    });
+    return c.json({ ok: true, ...outcome }, 200, NO_STORE);
+  }));
+
+  app.get("/api/channels/:channelId/document/legacy-link", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const blockId = c.req.query("blockId")?.trim() || undefined;
+    const seqParam = c.req.query("sequence")?.trim();
+    const legacySequence = seqParam ? Number.parseInt(seqParam, 10) : undefined;
+    if (!blockId && (!legacySequence || !Number.isSafeInteger(legacySequence) || legacySequence < 1)) {
+      return c.json({ error: "Provide blockId or a positive integer sequence", code: "invalid_request" }, 400);
+    }
+    const resolved = await resolveChannelDocumentLegacyLink(c.env, {
+      channelId,
+      principal: documentReadPrincipal(authUser),
+      ...(blockId ? { blockId } : { legacySequence }),
+    });
+    if (!resolved) {
+      return c.json({ error: "Legacy document link target not found", code: "target_not_found" }, 404, NO_STORE);
+    }
+    return c.json({ ok: true, block: resolved }, 200, NO_STORE);
+  }));
 
   app.post("/api/channels/:channelId/document/transactions", (c) =>
     jsonErrors(c, () =>

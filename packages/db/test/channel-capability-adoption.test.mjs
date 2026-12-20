@@ -41,6 +41,7 @@ const migratedAuthorities = [
   "space-control.ts",
   "user-preferences.ts",
   "channel-stop-fence.ts",
+  "document-comment-control.ts",
   "page-control.ts",
   "page-control-document.ts",
   // Human open-bundle seed/gate queries enforce channelCapabilityPredicate("message_content_read").
