@@ -6,6 +6,8 @@ const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url)
 
 const migratedAuthorities = [
   "message-control.ts",
+  "message-control-mutations.ts",
+  "message-control-shared.ts",
   // Single-channel history query builder extracted from message-control.ts;
   // enforces `channelCapabilityCte("message_content_read")` and `channelCapabilityPredicate`.
   "message-history-query.ts",
@@ -40,6 +42,7 @@ const migratedAuthorities = [
   "user-preferences.ts",
   "channel-stop-fence.ts",
   "page-control.ts",
+  "page-control-document.ts",
   // Human open-bundle seed/gate queries enforce channelCapabilityPredicate("message_content_read").
   "page-bundle-batch-read.ts",
   "page-conversations.ts",
