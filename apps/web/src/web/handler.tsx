@@ -34,7 +34,8 @@ function documentHtml(meta: Metadata, reader?: ReaderDocument, startup = "") {
   const body = reader ? renderToString(<Reader initial={reader.data} />) : "";
   const frame = startup ? `<div id="startup-frame">${startup}</div>` : "";
   const data = reader ? `<script id="reader-data" type="application/json">${JSON.stringify(reader.data).replace(/</gu, "\\u003c")}</script>` : "";
-  return `<!doctype html><html lang="en" class="font-sans light" data-app-theme="wood" style="color-scheme:light"><head>${head}</head><body class="site-canvas antialiased">${frame}<div id="root">${body}</div>${data}</body></html>`;
+  const htmlLang = meta.openGraph?.locale === "zh_CN" ? "zh-CN" : "en";
+  return `<!doctype html><html lang="${htmlLang}" class="font-sans light" data-app-theme="wood" style="color-scheme:light"><head>${head}</head><body class="site-canvas antialiased">${frame}<div id="root">${body}</div>${data}</body></html>`;
 }
 
 // The Worker owns the settled shell cache. Readers always go through the Hub.

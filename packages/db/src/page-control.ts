@@ -46,6 +46,13 @@ import {
   type PublicShareHead,
   type PublicShareRoute,
 } from "./public-share-routes.js";
+import {
+  loadPublicTargetRow,
+  mapPublicChildMeta,
+  queryRestrictedSubtreePageIds,
+  syncPagePublicationRoute,
+  type PublicTargetRow,
+} from "./page-public-read.js";
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
 import { baseRevisionForChange, buildPageRecentChangeEntries, clampRecentChangesLimit } from "./page-recent-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
@@ -2516,9 +2523,10 @@ export class PostgresPageRepository {
     parentPageId?: string | null; afterPageId?: string | null; beforePageId?: string;
     accessMode?: "open" | "restricted"; agentSuggestOnly?: boolean;
     access?: Array<{ userId: string; access: "read" | "edit" }> }): Promise<{ page: PageSummary }> {
+    const requestId = bounded(input.requestId, "requestId");
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.update", spaceId, async (tx) => {
+    const { page, restrictedSubtreeIds } = await this.inSpace(requestId, "page.update", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       this.requireStructure(actor);
       const row = await this.page(tx, spaceId, actor, pageId, "edit");
@@ -2574,10 +2582,12 @@ export class PostgresPageRepository {
         }
       }
       let updated = await this.page(tx, spaceId, actor, pageId, "read");
+      let restrictedSubtreeIds: string[] = [];
       if (!updated.openToAll) {
         // Any publication interruption (restricting self or moving under a restricted ancestor)
         // resets public history across this page and its entire subtree so lifting the restriction
         // later never silently exposes drafts edited while private.
+        restrictedSubtreeIds = await queryRestrictedSubtreePageIds(tx, spaceId, pageId, MAX_DEPTH, MAX_PAGES);
         await tx.query({
           name: "page_reset_subtree_public_history_v1",
           text: `WITH RECURSIVE subtree(page_id, depth) AS (
@@ -2598,8 +2608,15 @@ export class PostgresPageRepository {
         });
         updated = { ...updated, public_history_enabled: false };
       }
-      return { page: this.summary(updated) };
+      return { page: this.summary(updated), restrictedSubtreeIds };
     });
+    if (restrictedSubtreeIds.length > 0) {
+      await this.publicShareRoutes.clearPublications(
+        { requestId, operation: "page.update.sitemap_clear" },
+        { kind: "page", spaceId, targetIds: restrictedSubtreeIds },
+      );
+    }
+    return { page };
   }
 
   private async rejectCycle(tx: DatabaseTransaction, spaceId: string, pageId: string, parent: string) {
@@ -2697,6 +2714,17 @@ export class PostgresPageRepository {
     if (!page.publicId) {
       page.publicId = await this.ensurePagePublicId(requestId, spaceId, pageId);
     }
+    await syncPagePublicationRoute(this.publicShareRoutes, {
+      requestId,
+      operation: "page.publish.sitemap_sync",
+      spaceId,
+      pageId,
+      publicId: page.publicId,
+      publicSlug: page.publicSlug,
+      title: page.title,
+      publishedAt: page.publishedAt,
+      updatedAt: page.updatedAt,
+    });
     return { page };
   }
 
@@ -3488,7 +3516,7 @@ export class PostgresPageRepository {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     const snapshot = await this.readInSpace(requestId, "page.public.read", spaceId, async (tx) => {
-      const target = await loadPublicTargetRow(tx, spaceId, pageId, true);
+      const target = await loadPublicTargetRow(tx, spaceId, pageId, true, MAX_DEPTH);
       if (!target) throw new PageControlError("page_not_found", 404);
       const children = await tx.query<QueryResultRow & {
         page_id: string;
@@ -3521,6 +3549,8 @@ export class PostgresPageRepository {
         ? await assemblePageHeadBodies(tx, spaceId, missingChildTitles)
         : null;
       const updatedAt = iso(target.updated_at);
+      const publishedAt = target.published_at ? iso(target.published_at) : null;
+      const summary = typeof target.summary === "string" && target.summary.trim() ? target.summary.trim() : null;
       const headRevision = Number(target.head_revision);
       const version = Number(target.version);
       const openToJoin = target.open_to_join === true;
@@ -3533,7 +3563,9 @@ export class PostgresPageRepository {
         publicHistoryEnabled: target.public_history_enabled === true,
         title,
         body,
+        summary,
         headRevision,
+        publishedAt,
         updatedAt,
         authors: revisionOf({
           revision: target.rev_revision!,
@@ -3593,6 +3625,7 @@ export class PostgresPageRepository {
       spaceName: page.spaceName,
       openToJoin: page.openToJoin,
       publicHistoryEnabled: page.publicHistoryEnabled === true,
+      summary: page.summary ?? null,
       children: childMeta,
     });
     const canonicalSegment = page.publicId
@@ -3602,7 +3635,29 @@ export class PostgresPageRepository {
           title: page.title,
         })
       : "";
+    if (page.publicId && page.publishedAt && canonicalSegment) {
+      await syncPagePublicationRoute(this.publicShareRoutes, {
+        requestId,
+        operation: "page.public.read.sitemap_sync",
+        spaceId,
+        pageId,
+        publicId: page.publicId,
+        publicSlug: page.publicSlug,
+        title: page.title,
+        publishedAt: page.publishedAt,
+        updatedAt: page.updatedAt,
+        bestEffort: true,
+      });
+    }
     return { page, etag, canonicalSegment };
+  }
+
+  /** Lists bounded currently-published Pages and Flows for `/api/public/sitemap`. */
+  async listPublicSitemap(input: { requestId: string; limit?: number }) {
+    return this.publicShareRoutes.listPublishedRoutes(
+      { requestId: bounded(input.requestId, "requestId"), operation: "page.public.sitemap" },
+      { limit: input.limit },
+    );
   }
 
   /**
@@ -3641,7 +3696,7 @@ export class PostgresPageRepository {
     );
     if (!route) throw new PageControlError("page_not_found", 404);
     return this.readInSpace(requestId, "page.public.head", route.spaceId, async (tx) => {
-      const target = await loadPublicTargetRow(tx, route.spaceId, route.targetId, false);
+      const target = await loadPublicTargetRow(tx, route.spaceId, route.targetId, false, MAX_DEPTH);
       if (!target || target.public_id !== route.publicId) {
         throw new PageControlError("page_not_found", 404);
       }
@@ -3676,6 +3731,7 @@ export class PostgresPageRepository {
         spaceName: target.space_name,
         openToJoin: target.open_to_join === true,
         publicHistoryEnabled: target.public_history_enabled === true,
+        summary: typeof target.summary === "string" && target.summary.trim() ? target.summary.trim() : null,
         children: mapPublicChildMeta(children),
       });
       const canonicalSegment = canonicalPublicShareSegment({
@@ -3699,7 +3755,7 @@ export class PostgresPageRepository {
     );
     if (!route) throw new PageControlError("page_not_found", 404);
     await this.readInSpace(requestId, `${operation}.gate`, route.spaceId, async (tx) => {
-      const row = await loadPublicTargetRow(tx, route.spaceId, route.targetId, false);
+      const row = await loadPublicTargetRow(tx, route.spaceId, route.targetId, false, MAX_DEPTH);
       if (!row || row.public_id !== route.publicId || row.public_history_enabled !== true) {
         throw new PageControlError("page_not_found", 404);
       }
@@ -3715,7 +3771,7 @@ export class PostgresPageRepository {
     reader: (tx: DatabaseTransaction, target: PublicTargetRow) => Promise<T>,
   ): Promise<T> {
     return this.readInSpace(requestId, operation, spaceId, async (tx) => {
-      const target = await loadPublicTargetRow(tx, spaceId, pageId, false);
+      const target = await loadPublicTargetRow(tx, spaceId, pageId, false, MAX_DEPTH);
       if (!target || target.public_history_enabled !== true) {
         throw new PageControlError("page_not_found", 404);
       }
@@ -4190,9 +4246,10 @@ export class PostgresPageRepository {
 
   async remove(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal }):
     Promise<{ removed: boolean; programChannels: string[] }> {
+    const requestId = bounded(input.requestId, "requestId");
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.remove", spaceId, async (tx) => {
+    const result = await this.inSpace(requestId, "page.remove", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       this.requireStructure(actor);
       await this.page(tx, spaceId, actor, pageId, "edit");
@@ -4216,6 +4273,13 @@ export class PostgresPageRepository {
         values: [spaceId, pageId, "Removed from its page"], maxRows: 200 })).map(row => String(row.channel_id));
       return { removed: removed.length === 1, programChannels };
     });
+    if (result.removed) {
+      await this.publicShareRoutes.clearPublications(
+        { requestId, operation: "page.remove.sitemap_clear" },
+        { kind: "page", spaceId, targetIds: [pageId] },
+      );
+    }
+    return result;
   }
 
   /**
@@ -4773,96 +4837,6 @@ export function guestEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
   return email.length >= 3 && email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : null;
-}
-
-function mapPublicChildMeta(
-  children: readonly {
-    page_id: string;
-    public_id: string | null;
-    public_slug: string | null;
-    version: string | number;
-    head_revision: string | number;
-  }[],
-) {
-  return children.map((child) => ({
-    pageId: child.page_id,
-    publicId: child.public_id ?? null,
-    publicSlug: child.public_slug ?? null,
-    version: Number(child.version),
-    headRevision: Number(child.head_revision),
-  }));
-}
-
-type PublicTargetRow = QueryResultRow & {
-  page_id: string;
-  title: string | null;
-  has_mirrored_body: boolean;
-  head_revision: string | number;
-  version: string | number;
-  storage_mode: "legacy" | "blocks" | null;
-  updated_at: Date | string;
-  public_id: string | null;
-  public_slug: string | null;
-  public_history_enabled: boolean | null;
-  space_name: string;
-  open_to_join: boolean | null;
-  body?: string | null;
-  rev_revision?: string | number;
-  rev_kind?: RevisionRow["kind"];
-  rev_authors_json?: PageAuthor[] | string | null;
-  rev_conversation_ids?: string[] | null;
-  rev_based_on_revision?: string | number | null;
-  rev_created_at?: Date | string;
-};
-
-/**
- * Loads a single page only when it is published and every ancestor up to root (within `MAX_DEPTH`)
- * is `access_mode = 'open'`. Fails closed (returns `undefined`) on unpublished, restricted, missing,
- * or cyclic chains.
- */
-async function loadPublicTargetRow(
-  tx: DatabaseTransaction,
-  spaceId: string,
-  pageId: string,
-  includeBody: boolean,
-): Promise<PublicTargetRow | undefined> {
-  const rows = await tx.query<PublicTargetRow>({
-    name: includeBody ? "page_public_read_target_v2" : "page_public_head_target_v2",
-    text: `WITH RECURSIVE chain AS (
-        SELECT p.page_id, p.parent_page_id, p.access_mode, p.published_at, 0 AS depth
-        FROM data.pages p
-        WHERE p.space_id=$1 AND p.page_id=$2
-        UNION ALL
-        SELECT parent.page_id, parent.parent_page_id, parent.access_mode, parent.published_at, c.depth + 1
-        FROM data.pages parent
-        JOIN chain c ON parent.space_id=$1 AND parent.page_id=c.parent_page_id
-        WHERE c.depth <= ${MAX_DEPTH}
-      ),
-      gate AS (
-        SELECT
-          BOOL_AND(access_mode <> 'restricted') AS all_open,
-          MAX(depth) <= ${MAX_DEPTH} AS within_depth
-        FROM chain
-      )
-      SELECT p.page_id, data.page_title(r.body) AS title,
-        COALESCE(r.body <> '', false) AS has_mirrored_body,
-        p.head_revision, p.version, p.storage_mode, p.updated_at, p.public_id, p.public_slug,
-        p.public_history_enabled,
-        s.name AS space_name,
-        (s.metadata_json->>'openParticipation')::boolean AS open_to_join${includeBody ? `,
-        r.body, r.revision AS rev_revision, r.kind AS rev_kind,
-        r.authors_json AS rev_authors_json, r.conversation_ids AS rev_conversation_ids,
-        r.based_on_revision AS rev_based_on_revision, r.created_at AS rev_created_at` : ""}
-      FROM data.pages p
-      JOIN gate g ON g.all_open AND g.within_depth
-      JOIN data.spaces s ON s.space_id=p.space_id
-      JOIN data.page_revisions r
-        ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
-      WHERE p.space_id=$1 AND p.page_id=$2 AND p.published_at IS NOT NULL
-      LIMIT 1`,
-    values: [spaceId, pageId], maxRows: 1,
-  });
-  return rows[0];
 }
 
 type ReaderRow = Pick<PageRow, "page_id" | "parent_page_id" | "title" | "access_mode" | "head_revision" | "storage_mode" | "has_mirrored_body" | "updated_at" |

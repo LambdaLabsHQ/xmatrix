@@ -11,7 +11,7 @@
 const SITE_PATHS = new Set([
   "/", "/zh", "/zh-tw", "/ja", "/ko", "/es",
   "/download", "/support", "/terms", "/privacy", "/subprocessors", "/cookies",
-  "/robots.txt", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/site.webmanifest",
+  "/robots.txt", "/sitemap.xml", "/public-sitemap.xml", "/llms.txt", "/llms-full.txt", "/site.webmanifest",
   "/favicon.ico", "/apple-touch-icon.png", "/install.sh", "/install.ps1",
 ]);
 
@@ -20,7 +20,7 @@ const LOCALE_PREFIX = /^\/(?:zh|zh-tw|ja|ko|es)(?=\/|$)/u;
 
 /** Path prefixes of the site's pages, its assets, published reader pages/flows, and the public API its pages read. */
 const SITE_PREFIXES = [
-  "/docs/", "/releases/", "/p/", "/f/", "/assets/", "/_astro/", "/static/mermaid/", "/static/katex/", "/api/",
+  "/docs/", "/releases/", "/p/", "/f/", "/og/", "/assets/", "/_astro/", "/static/mermaid/", "/static/katex/", "/api/",
   "/brand/", "/fonts/", "/textures/", "/agent-vendors/", "/app-connectors/", "/role-avatars/", "/skills/", "/prompts/",
 ];
 
