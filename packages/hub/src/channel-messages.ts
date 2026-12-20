@@ -75,10 +75,8 @@ import { sealMessageAttachments } from "./postgres-content-authority";
 import { shareLinkOrigins } from "./deployment-origins";
 import { messagePushNotifications, pageTitles, pushConfig, pushDevices, pushToPeople } from "./push/notify";
 import {
-  postgresApplyDocumentPatchBatch,
   postgresBlockHistory,
   postgresBlockUndo,
-  type PostgresDocumentPatchPlannedOperation,
   postgresMessageAcknowledge,
   postgresMessageAnnotations,
   postgresMessageAppend,
@@ -882,31 +880,6 @@ export async function deliverDocumentPatchBatchSideEffects(
   }
   if (postTasks.length > 0) await Promise.all(postTasks);
   return { receipt, editedMessages: edits, tombstoneMessages: tombstones };
-}
-
-export async function applyChannelDocumentPatchBatch(
-  env: Env,
-  channelId: string,
-  input: {
-    commandId?: string;
-    channelId: string;
-    operations: readonly PostgresDocumentPatchPlannedOperation[];
-    actorSnapshot?: Record<string, unknown>;
-    principal: AuthorityPrincipal;
-    expectedContentRevision?: number;
-    settledClearProofOpIds?: readonly string[];
-    forceRecordBlockRevision?: boolean;
-  },
-): Promise<Record<string, unknown>> {
-  return withPostgresMessageRequestScope(env, async (scope) => {
-    const result = await postgresApplyDocumentPatchBatch(env, input, scope);
-    const delivered = await deliverDocumentPatchBatchSideEffects(env, channelId, result, input.principal, scope);
-    return {
-      ...delivered.receipt,
-      editedMessages: delivered.editedMessages,
-      tombstoneMessages: delivered.tombstoneMessages,
-    };
-  });
 }
 
 export async function channelMessageMove(

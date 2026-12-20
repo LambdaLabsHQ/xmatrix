@@ -8,6 +8,7 @@ import { projectChannelDocumentWindow } from "../src/channel-document-adapter.ts
 import {
   DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
+  executeUnifiedDocumentPatch,
   undoUnifiedDocumentTransaction,
 } from "../src/document-transactions.ts";
 import {
@@ -341,6 +342,16 @@ integration(
       const clearedFlow = await readProjectedFlow(env, channelId, { kind: "user", id: viewerId });
       assert.equal(clearedFlow.view.text, "");
 
+      // The append command cannot share the Page transaction. A missing
+      // Flow carrier must fail before staging any writes into the Page.
+      await assert.rejects(executeUnifiedDocumentTransaction(env, {
+        ...byOwner,
+        request: { opId: randomUUID(), insertText: "first", spans: [
+          { source: { kind: "flow", channelId }, from: 0, to: 0, expectedText: "",
+            windowToken: clearedFlow.view.windowToken, expectedRevision: clearedFlow.view.contentRevision },
+          { source: embedded.source, expectedRevision: 1, from: 0, to: 1, expectedText: "#" },
+        ] },
+      }), err => err.status === 409 && err.code === "window_mismatch");
       const restoredFromClear = await undoUnifiedDocumentTransaction(env, {
         hostChannelId: channelId,
         authUser: viewerAuth,
@@ -388,6 +399,37 @@ integration(
       assert.equal(changed.view.text, reverse.view.text.slice(0, from) + "OLD" + reverse.view.text.slice(from + 3));
       await undoUnifiedDocumentTransaction(env, { ...mutate, request: { opId: randomUUID(), undo: oldChange.undo } });
       assert.equal((await readBetween("copy-219", "copy-11")).view.text, reverse.view.text);
+
+      // Exercise the same quote through the CLI patch adapter. Repeating
+      // the original operation against the updated read must return the first
+      // receipt without matching a second occurrence or losing the undo group.
+      const readPatchSnapshot = async () => {
+        const history = await readSelectionHistory(env, {
+          ...historyInput, documentEndpoints: ["copy-219", "copy-11"],
+        });
+        return { window: projectHistoryPayloadWindow(channelId, history),
+          hasOlder: history.hasMore, rawMessages: history.messages };
+      };
+      const beforePatch = await readPatchSnapshot();
+      const opId = randomUUID();
+      const patch = async (snapshot, text) => executeUnifiedDocumentPatch(env, {
+        ...byOwner, opId, patch: { snapshot, request: {
+          mode: "replace_range", text, range: {
+            windowToken: beforePatch.window.view.windowToken,
+            anchor: { docOffset: from + 3 }, focus: { docOffset: from },
+          },
+        } },
+      });
+      const receipt = await patch(beforePatch, "CLI");
+      assert.equal(receipt.mutatedChunks, 1);
+      assert.equal(receipt.appliedStart, from);
+      const afterPatch = await readPatchSnapshot();
+      assert.equal(afterPatch.window.view.text.slice(from, from + 3), "CLI");
+      // The wire receipt excludes undefined optional sender fields.
+      assert.deepEqual(await patch(afterPatch, "CLI"), JSON.parse(JSON.stringify(receipt)));
+      await assert.rejects(patch(afterPatch, "changed"), err => err.code === "idempotency_conflict");
+      await undoUnifiedDocumentTransaction(env, { ...byOwner, request: { opId: randomUUID(), undo: receipt.undo } });
+      assert.equal((await readPatchSnapshot()).window.view.text, beforePatch.window.view.text);
 
       // 7. Cross-row Markdown code-fence state in postgresMessageOutline ignores headings inside split fences.
       const fenceChannel = "ch-fence";

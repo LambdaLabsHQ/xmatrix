@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Return to the original document range on retry
+
+Web and CLI edits now use the same transaction and undo receipt. CLI numeric offsets require the window token from `channel doc read --json`. A retry with the same operation ID returns the original receipt. A mixed edit that would require creating the first paragraph separately is refused before either document changes.
+
+Ship Hub. Verify a reverse historical edit, replay, conflict and undo with PostgreSQL. Recovery uses a CI-validated Hub revert without data conversion.
+
 ## Unreleased — Recover quota after a plan change
 
 Check quota & retry now can resume work after an upgrade even when the provider keeps the same reset date. Account and model windows use the same recovery rules across harnesses. A reset credit triggers a fresh check without clearing payment holds.
