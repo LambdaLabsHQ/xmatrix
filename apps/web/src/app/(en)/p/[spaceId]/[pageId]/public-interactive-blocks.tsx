@@ -13,6 +13,8 @@ import {
 import { ArrowUpDown, Check, Copy, MessageSquare, RotateCcw, Search, Sparkles, ThumbsUp } from "lucide-react";
 import type { PublicShareKind } from "@xmatrix/protocol";
 import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
+import { actionClass } from "@/components/ui/action-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
 import {
   evaluateCalcFormula,
   parseCalcBlock,
@@ -187,7 +189,7 @@ function PublicChecklistBlock({ data, locale }: { readonly data: ChecklistBlockD
         )}
       </div>
       <div className="mb-4 h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
-        <div className="h-full rounded-full bg-emerald-600 transition-all duration-200" style={{ width: `${pct}%` }} />
+        <div className="h-full rounded-full bg-foreground transition-all duration-200" style={{ width: `${pct}%` }} />
       </div>
       <ul className="m-0! list-none! space-y-2 p-0!">
         {data.items.map((item, idx) => (
@@ -197,7 +199,7 @@ function PublicChecklistBlock({ data, locale }: { readonly data: ChecklistBlockD
                 type="checkbox"
                 checked={checked[idx] ?? false}
                 onChange={() => setChecked((prev) => prev.map((v, i) => (i === idx ? !v : v)))}
-                className="mt-1 size-4 accent-emerald-600"
+                className="mt-1 size-4 accent-foreground"
               />
               <span className={`text-[14.5px] leading-snug ${checked[idx] ? "text-muted-foreground line-through" : "text-foreground"}`}>
                 {item.text}
@@ -501,11 +503,10 @@ export function PublicEngagementSection({
             disabled={!apiBase || reacting !== null}
             onClick={() => void handleReact("helpful")}
             data-testid="public-react-helpful"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-medium transition-colors ${
-              engagement?.viewerReactions.includes("helpful")
-                ? "border-foreground/40 bg-foreground/[0.07] text-foreground"
-                : "border-foreground/12 text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
-            }`}
+            className={actionClass(
+              { variant: engagement?.viewerReactions.includes("helpful") ? "primary" : "secondary", size: "md" },
+              "rounded-full",
+            )}
           >
             <ThumbsUp className="size-3.5" aria-hidden="true" />
             <span>{locale === "zh" ? "有帮助" : "Helpful"}</span>
@@ -516,11 +517,10 @@ export function PublicEngagementSection({
             disabled={!apiBase || reacting !== null}
             onClick={() => void handleReact("insightful")}
             data-testid="public-react-insightful"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-medium transition-colors ${
-              engagement?.viewerReactions.includes("insightful")
-                ? "border-foreground/40 bg-foreground/[0.07] text-foreground"
-                : "border-foreground/12 text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
-            }`}
+            className={actionClass(
+              { variant: engagement?.viewerReactions.includes("insightful") ? "primary" : "secondary", size: "md" },
+              "rounded-full",
+            )}
           >
             <Sparkles className="size-3.5" aria-hidden="true" />
             <span>{locale === "zh" ? "有启发" : "Insightful"}</span>
@@ -531,7 +531,7 @@ export function PublicEngagementSection({
           type="button"
           onClick={handleCopyMarkdown}
           data-testid="public-copy-markdown-ai"
-          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-foreground/12 px-3.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+          className={actionClass({ variant: "quiet", size: "md" }, "rounded-full")}
         >
           {copiedMd ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           <span>{copiedMd ? (locale === "zh" ? "已复制 Markdown" : "Copied Markdown") : (locale === "zh" ? "复制 Markdown 给 AI" : "Copy Markdown for AI")}</span>
@@ -565,12 +565,12 @@ export function PublicEngagementSection({
               placeholder={locale === "zh" ? "提个问题、补充反例或留下你的看法…" : "Ask a question, share a counterpoint, or add an example…"}
               className="w-full resize-y rounded-xl border border-foreground/12 bg-background/70 px-3.5 py-2.5 text-[14px] text-foreground outline-none focus:border-foreground/35"
             />
-            {error && <p role="alert" className="text-[12.5px] text-red-600">{error}</p>}
+            {error && <p role="alert" className={statusInkClass("alert", "text-[12.5px]")}>{error}</p>}
             <div className="flex justify-end">
               <button
                 type="submit"
                 disabled={posting || !commentBody.trim()}
-                className="inline-flex h-8 items-center rounded-full bg-foreground px-4 text-[13px] font-semibold text-background transition-opacity hover:opacity-90 disabled:opacity-45"
+                className={actionClass({ variant: "primary", size: "sm" }, "rounded-full px-4")}
               >
                 {posting ? (locale === "zh" ? "发送中…" : "Posting…") : (locale === "zh" ? "发表评论" : "Post comment")}
               </button>
