@@ -887,9 +887,14 @@ async fn append_message(
     if has_agent_sender_identity {
         xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
     }
+    let route = if has_agent_sender_identity {
+        "document/append"
+    } else {
+        "messages"
+    };
     let append_url = with_route(
         hub_url,
-        &format!("/api/channels/{}/messages", urlencoding::encode(channel_id)),
+        &format!("/api/channels/{}/{route}", urlencoding::encode(channel_id)),
     );
     let response = match http::request_journaled_message::<SendResponse>(
         &append_url,
