@@ -1,5 +1,5 @@
 "use client";
-import { decodeHistoryRemoval, requireSnapshot } from "./channel-history-input";
+import { requireSnapshot } from "./channel-history-input";
 import { collectDismissibleProblemMessageIds, collectDismissibleQuotaRetryIds } from "./agent-problem-rows";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE } from "./timeline-send-rise";
 import { useChannelReadCounts } from "./channel-read-counts";
@@ -4503,35 +4503,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     try {
       for (const targetId of targetIds) {
-        let deletedMessage: ChannelMessage | undefined;
         try {
-          deletedMessage = await recallChannelMessage(accessToken, targetChannelId, targetId, {
+          await recallChannelMessage(accessToken, targetChannelId, targetId, {
             permanent: true,
           });
         } catch (err) {
           // Treat already-deleted entries as removed so folded groups finish cleanly.
           if (!(err instanceof XMatrixApiError && err.status === 404)) throw err;
         }
-        const now = deletedMessage?.deletedAt ?? new Date().toISOString();
-        const removalFrame: ChannelMessage = deletedMessage
-          ? { ...deletedMessage, channelId: targetChannelId, messageId: targetId, deletedAt: now }
-          : ({
-              messageId: targetId,
-              channelId: targetChannelId,
-              body: "",
-              sentAt: message.sentAt,
-              deletedAt: now,
-              from: { kind: "system", id: "system:xmatrix", label: message.author || "xMatrix" },
-            } as unknown as ChannelMessage);
-        s.invalidateStaleChannelHistory(
-          targetChannelId,
-          decodeHistoryRemoval({
-            type: "channel_message_updated",
-            channelId: targetChannelId,
-            message: removalFrame,
-          }),
-        );
       }
+      s.invalidateStaleChannelHistory(targetChannelId);
       setHistoryError(null);
     } catch (err) {
       setHistoryError(userErrorMessage(err, "Couldn't update the message"));
