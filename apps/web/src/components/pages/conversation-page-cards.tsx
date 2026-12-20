@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { pageBlocks, type PageLink } from "@xmatrix/protocol";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
+import { shouldRetryXMatrixQuery, xmatrixRetryDelayMs } from "@/lib/query/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
@@ -45,7 +46,8 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
     staleTime: 30_000,
     ...flowLayoutRetention,
     refetchInterval: () => refetchUnlessHumanPush(30_000),
-    retry: false,
+    retry: shouldRetryXMatrixQuery,
+    retryDelay: xmatrixRetryDelayMs,
     queryFn: ({ signal }) => pageApi.links(spaceId, token!, { conversationId }, signal).then((result) => result.links),
   });
   const targets = useMemo(
