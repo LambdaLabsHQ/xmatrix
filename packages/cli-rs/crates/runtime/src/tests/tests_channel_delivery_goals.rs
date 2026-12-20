@@ -356,6 +356,40 @@ fn inbound_batch_drain_caps_same_channel_messages() {
 }
 
 #[test]
+fn inbound_batch_drain_coalesces_same_block_edits_beyond_batch_cap() {
+    let mut pending = VecDeque::new();
+    for version in 14..=48u64 {
+        let mut msg = test_channel_message("block-51", "chan-a", &format!("draft v{version}"));
+        msg.sequence = Some(51);
+        msg.entity_version = Some(version);
+        msg.previous_body = Some(format!("draft v{}", version - 1));
+        msg.edited_at = Some("2026-12-20T19:20:00Z".into());
+        pending.push_back(AgentInstanceConnectionEvent::Server(
+            AgentInstanceServerMessage::ChannelMessageReceived {
+                message: msg,
+                client_message_id: None,
+                ack_required: Some(true),
+                interrupt_requested: Some(true),
+                steer_allowed: Some(true),
+                delivery_intent: Some("work".into()),
+                prompt: Some(format!("Block block-51 changed v{version}")),
+                wake_entity_version: None,
+            },
+        ));
+    }
+    let mut messages = Vec::new();
+
+    drain_pending_inbound_channel_messages(&mut pending, "chan-a", &mut messages, None);
+
+    assert!(pending.is_empty(), "all 35 rapid edits to one block must coalesce in a single drain");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].message_id, "block-51");
+    assert_eq!(messages[0].entity_version, Some(48));
+    assert_eq!(messages[0].previous_body.as_deref(), Some("draft v13"));
+    assert_eq!(messages[0].body, "draft v48");
+}
+
+#[test]
 fn inbound_batch_max_messages_env_parses_positive_values() {
     assert_eq!(inbound_delivery_batch_max_messages_from_env(Some("7")), 7);
     assert_eq!(inbound_delivery_batch_max_messages_from_env(Some("0")), 25);
