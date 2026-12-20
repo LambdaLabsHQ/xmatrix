@@ -9,6 +9,7 @@ import {
 } from "@xmatrix/protocol";
 import { appUrl, isLegacyHost, shareImage, siteUrl } from "../site-url";
 import { getXMatrixHubUrl } from "../xmatrix";
+import { extractPublicPageFaqs } from "./interactive-blocks";
 
 export type PublicPagePresent = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
@@ -164,14 +165,13 @@ export function buildPublicPageMetadata(page: PublicPage, kind: PublicShareKind 
   };
 }
 
-/** Escaped `schema.org/Article` JSON-LD for search engines and AI search crawlers. */
+/** Escaped `schema.org/Article` (+ `FAQPage` when `xmatrix-faq` blocks exist) JSON-LD for search engines and AI crawlers. */
 export function buildPublicPageJsonLd(page: PublicPage, kind: PublicShareKind = "page"): string {
   const canonical = publicPageCanonicalUrl(page, kind);
   const description = publicPageSummary(page.body);
   const language = publicPageLanguage(page);
   const ogImage = publicPageOgImage(page);
-  const payload = {
-    "@context": "https://schema.org",
+  const article = {
     "@type": "Article",
     headline: page.title,
     description,
@@ -193,6 +193,26 @@ export function buildPublicPageJsonLd(page: PublicPage, kind: PublicShareKind = 
       url: siteUrl.origin,
     },
   };
+  const faqs = extractPublicPageFaqs(page.body);
+  const payload = faqs.length > 0
+    ? {
+        "@context": "https://schema.org",
+        "@graph": [
+          article,
+          {
+            "@type": "FAQPage",
+            mainEntity: faqs.map((item) => ({
+              "@type": "Question",
+              name: item.question,
+              acceptedAnswer: {
+                "@type": "Answer",
+                text: item.answer,
+              },
+            })),
+          },
+        ],
+      }
+    : { "@context": "https://schema.org", ...article };
   return JSON.stringify(payload).replace(/</gu, "\\u003c");
 }
 
