@@ -47,6 +47,9 @@ for (const [index, shape] of shapes.entries()) {
       const first = frames.find(frame =>
         frame.at >= press && frame.open && frame.tops[`message:${id}-m2`] !== undefined);
       if (!first) throw new Error("No painted frame with the selected message");
+      // On a hit we already have the layout dependencies. Starting the
+      // check at the first row would discard a blank active frame.
+      if (path === "hit") expect(frames.find(frame => frame.at >= press && frame.open)).toBe(first);
       const shown = frames.slice(frames.indexOf(first));
       const moves = paintedRowMoves(shown);
       const overlaps = paintedRowOverlaps(shown);
