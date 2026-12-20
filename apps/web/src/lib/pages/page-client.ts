@@ -460,9 +460,9 @@ export const pageApi = {
   /** A page's links come with the conversations they name, as this reader sees them (§4.4). */
   links: (spaceId: string, token: string, query: { pageId?: string; conversationId?: string }, signal?: AbortSignal) => {
     const search = new URLSearchParams(query as Record<string, string>);
-    return xmatrixHubRead<{ links: PageLink[]; conversations?: PageConversation[] }>({
+    return withAttemptTimeout(15_000, signal, (attempt) => xmatrixHubRead<{ links: PageLink[]; conversations?: PageConversation[] }>({
       hubPath: `${HUB_ROUTES.space_page_links(spaceId)}?${search}`,
-      webUrl: `${WEB_PROXY_ROUTES.space_page_links(spaceId)}?${search}`, token, signal });
+      webUrl: `${WEB_PROXY_ROUTES.space_page_links(spaceId)}?${search}`, token, signal: attempt }));
   },
   /** Durable Memory cursor trail for a Flow conversation: authorized reads/edits per page & section. */
   conversationCursorTrail: (channelId: string, token: string, signal?: AbortSignal) =>

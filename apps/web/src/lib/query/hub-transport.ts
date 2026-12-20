@@ -47,12 +47,77 @@ function renewalAbortError(signal: AbortSignal | null | undefined): unknown {
 }
 
 /**
+ * Per-hop deadline (headers + body) for idempotent Hub reads. When switching
+ * proxy modes (e.g. Global -> Rule) blackholes an open HTTP/2 keep-alive on
+ * `/_hub` or `hub.xmatrix.page` either before headers arrive or mid-body after
+ * headers, failing the stalled hop quickly lets the next hop open a fresh
+ * connection instead of hanging 15-30s on the dead socket.
+ */
+export const HUB_READ_HOP_TIMEOUT_MS = 3_500;
+
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+async function bufferResponseWithinSignal(response: Response, signal: AbortSignal): Promise<Response> {
+  if (NULL_BODY_STATUSES.has(response.status) || response.body === null) {
+    return response;
+  }
+  const abortError = () =>
+    signal.reason ?? new DOMException("Hub read hop timed out", "TimeoutError");
+  if (signal.aborted) {
+    void response.body.cancel().catch(() => undefined);
+    throw abortError();
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let abortedReject: ((reason?: unknown) => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    abortedReject = reject;
+  });
+  void abortPromise.catch(() => undefined);
+  const onAbort = () => {
+    abortedReject?.(abortError());
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    for (;;) {
+      const next = await Promise.race([reader.read(), abortPromise]);
+      if (signal.aborted) throw abortError();
+      if (next.done) break;
+      if (next.value) {
+        chunks.push(next.value);
+        totalBytes += next.value.byteLength;
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new Response(merged, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/**
  * One transport for JSON, raw and explicit Hub requests. A fallback calls
  * the network directly so it can never be upgraded again. Request objects
  * and non-JSON bodies belong to their original streaming transports.
  */
 export async function fetchWithHubTransport(
-  send: typeof fetch, input: RequestInfo | URL, init: RequestInit, explicitHubPath?: string,
+  send: typeof fetch,
+  input: RequestInfo | URL,
+  init: RequestInit,
+  explicitHubPath?: string,
+  options?: { readonly readHopTimeoutMs?: number },
 ): Promise<Response> {
   const rawHeaders = new Headers(init.headers);
   const rawToken = /^Bearer\s+(\S+)$/iu.exec(rawHeaders.get("authorization") ?? "")?.[1];
@@ -113,43 +178,71 @@ export async function fetchWithHubTransport(
     return { ...init, headers: hopHeaders, credentials: "omit", cache: "default" };
   };
   let renewedAfter401 = false;
+  const readHopTimeoutMs = options?.readHopTimeoutMs ?? HUB_READ_HOP_TIMEOUT_MS;
   for (const hop of plan.hops) {
     const origin = hop === "edge" ? EDGE_HUB_PROXY_PREFIX : direct.origin;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let response: Response;
+      let hopTimeout: AbortController | undefined;
+      let hopSignal: AbortSignal | undefined;
+      let hopTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearHopTimer = () => {
+        if (hopTimer !== undefined) {
+          clearTimeout(hopTimer);
+          hopTimer = undefined;
+        }
+      };
       try {
-        response = await send(`${origin}${path}`, buildHop(token));
+        const hopInit = buildHop(token);
+        if (plan.transport === "read" && readHopTimeoutMs > 0) {
+          hopTimeout = new AbortController();
+          hopTimer = setTimeout(() => {
+            hopTimeout!.abort(new DOMException("Hub read hop timed out", "TimeoutError"));
+          }, readHopTimeoutMs);
+          hopSignal = init.signal
+            ? AbortSignal.any([init.signal, hopTimeout.signal])
+            : hopTimeout.signal;
+          hopInit.signal = hopSignal;
+        }
+        response = await send(`${origin}${path}`, hopInit);
+        const decision = decideHubHopResponse({
+          hop,
+          status: response.status,
+          hasEdgeProxyMarker: response.headers.get(EDGE_HUB_PROXY_HEADER) === "1",
+          isExtension,
+          renewedAfter401,
+        });
+        if (decision.outcome === "return_response") {
+          return hopSignal ? await bufferResponseWithinSignal(response, hopSignal) : response;
+        }
+        clearHopTimer();
+        if (decision.outcome === "retry_after_401_renewal") {
+          if (await attemptTokenRenewal(true)) {
+            renewedAfter401 = true;
+            continue;
+          }
+          if (isExtension) return response;
+          noteRejectedToken(401, true);
+          return web();
+        }
+        if (decision.outcome === "fallback_web_and_notify") {
+          // Keep the session owner informed even when cookie renewal succeeds.
+          noteRejectedToken(decision.status, true);
+          return web();
+        }
+        if (decision.outcome === "disable_edge_and_next_hop") {
+          unavailableEdgeHubProxyWindows.add(window);
+          break;
+        }
+        return response;
       } catch (cause) {
-        const aborted = Boolean(init.signal?.aborted) || (cause instanceof DOMException && cause.name === "AbortError");
+        const hopTimedOut = Boolean(hopTimeout?.signal.aborted && !init.signal?.aborted);
+        const aborted = Boolean(init.signal?.aborted) || (!hopTimedOut && cause instanceof DOMException && cause.name === "AbortError");
         if (decideHubHopError({ transport: plan.transport, aborted }) === "rethrow") throw cause;
         break;
+      } finally {
+        clearHopTimer();
       }
-      const decision = decideHubHopResponse({
-        hop,
-        status: response.status,
-        hasEdgeProxyMarker: response.headers.get(EDGE_HUB_PROXY_HEADER) === "1",
-        isExtension,
-        renewedAfter401,
-      });
-      if (decision.outcome === "retry_after_401_renewal") {
-        if (await attemptTokenRenewal(true)) {
-          renewedAfter401 = true;
-          continue;
-        }
-        if (isExtension) return response;
-        noteRejectedToken(401, true);
-        return web();
-      }
-      if (decision.outcome === "fallback_web_and_notify") {
-        // Keep the session owner informed even when cookie renewal succeeds.
-        noteRejectedToken(decision.status, true);
-        return web();
-      }
-      if (decision.outcome === "disable_edge_and_next_hop") {
-        unavailableEdgeHubProxyWindows.add(window);
-        break;
-      }
-      return response;
     }
   }
   return web();
