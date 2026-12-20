@@ -9,6 +9,8 @@ import {
   databaseTimestamp,
   positiveDatabaseInteger,
 } from "./identifiers.js";
+import { singleReadStatements } from "./single-read-statements.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 export interface SpacePlacement {
   spaceId: string;
@@ -162,6 +164,41 @@ export class WritableSpacePlacements {
     const { spaceId, shardId, placementEpoch } = typeof space === "string"
       ? await this.resolve(requestId, operation, space) : space;
     return this.database.transaction({ requestId, operation, placement: { spaceId, shardId, placementEpoch } }, work);
+  }
+
+  /**
+   * Lock-free reads on the shard of `space`: each statement runs as a placed
+   * `single_read` on a shared request session with bounded disconnect recovery
+   * and no enclosing BEGIN or COMMIT.
+   */
+  async read<T>(requestId: string, operation: string, space: string | SpacePlacement,
+    work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    try {
+      const target = session ?? this.database;
+      const { spaceId, shardId, placementEpoch } = typeof space === "string"
+        ? await new PostgresSpacePlacementDirectory(target).resolveWritable(
+          { requestId, operation }, space, this.unavailable, this.notFound,
+        ) : space;
+      return await work(singleReadStatements(target, {
+        requestId, operation, placement: { spaceId, shardId, placementEpoch },
+      }));
+    } finally {
+      await session?.close();
+    }
+  }
+
+  /**
+   * Runs database-only `work` on the shard of `space`, replaying once on a
+   * fresh session when the connection drops or a lock times out before COMMIT.
+   */
+  async retryTransaction<T>(requestId: string, operation: string, space: string | SpacePlacement,
+    work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    const { spaceId, shardId, placementEpoch } = typeof space === "string"
+      ? await this.resolve(requestId, operation, space) : space;
+    return retryTransactionBeforeCommit(
+      this.database, { requestId, operation, placement: { spaceId, shardId, placementEpoch } }, work,
+    );
   }
 }
 

@@ -6,6 +6,7 @@ import { channelCapabilityPredicate, lockChannelLifecycle } from "./channel-capa
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
 import { commitRuntime } from "./runtime-control-shared.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { ACTIVE_RUN_STATUS_SQL, isTerminalRunStatus, TERMINAL_RUN_STATUS_SQL } from "@xmatrix/protocol";
 
 export interface RegistrationStopIntent {
@@ -46,7 +47,7 @@ export class PostgresRegistrationRevocationRepository {
    * coordinator can read their machine environments from the directory. */
   async activeRegistrations(channelId: string): Promise<AgentRegistrationKey[]> {
     const rows = await this.database.transaction({ requestId: `registration-active:${crypto.randomUUID()}`,
-      operation: "registration.revocation.active" }, tx => tx.query({ name: "registration_revocation_active_keys_v1",
+      operation: "registration.revocation.active", statement: "single_read" }, tx => tx.query({ name: "registration_revocation_active_keys_v1",
       text: `SELECT DISTINCT b.owner_user_id,b.machine_id,b.harness FROM data.run_agent_registrations b
         JOIN data.runs r ON r.run_id=b.run_id AND r.owner_user_id=b.owner_user_id
         WHERE r.channel_id=$1 AND r.status IN (${ACTIVE_RUN_STATUS_SQL})
@@ -65,7 +66,7 @@ export class PostgresRegistrationRevocationRepository {
       harness: key.harness })));
     const isDisabled = (row: QueryResultRow) => disabled.some(key => key.ownerUserId === String(row.owner_user_id) &&
       key.machineId === String(row.machine_id) && key.harness === String(row.harness));
-    const batch = await this.database.transaction({ requestId: `registration-revoke:${crypto.randomUUID()}`,
+    const batch = await retryTransactionBeforeCommit(this.database, { requestId: `registration-revoke:${crypto.randomUUID()}`,
       operation: "registration.revocation.prepare" }, async tx => {
       // Admission can take the Channel lock again below, including UPDATE for
       // a starting Run. Order it before candidate Run locks as stops do.
@@ -136,7 +137,7 @@ export class PostgresRegistrationRevocationRepository {
 
   /** Complete the ledger entries this Channel's settled executions close. */
   async completeChanges(channelId: string): Promise<number> {
-    return this.database.transaction({ requestId: `registration-changes:${crypto.randomUUID()}`,
+    return retryTransactionBeforeCommit(this.database, { requestId: `registration-changes:${crypto.randomUUID()}`,
       operation: "registration.revocation.complete-changes" }, tx => completeRegistrationAccessChanges(tx, { channelId }));
   }
 
@@ -146,7 +147,7 @@ export class PostgresRegistrationRevocationRepository {
    * cost nothing until one arrives. */
   async claim(channelId: string, includeParked = false): Promise<RegistrationStopIntent[]> {
     const leaseOwner = `registration-stop-worker:${crypto.randomUUID()}`;
-    return this.database.transaction({ requestId: leaseOwner, operation: "registration.revocation.claim" }, async tx => {
+    return retryTransactionBeforeCommit(this.database, { requestId: leaseOwner, operation: "registration.revocation.claim" }, async tx => {
       const rows = await tx.query({ name: "registration_revocation_claim_v3", text: `WITH due AS (
         SELECT run_id FROM data.registration_stop_intents WHERE channel_id=$2 AND state='pending'
           AND (next_attempt_at<=clock_timestamp() OR ($3::boolean AND last_error_code='${PARKED}'))
@@ -174,7 +175,7 @@ export class PostgresRegistrationRevocationRepository {
     parked?: boolean; errorCode?: string }) {
     const row = input.intent;
     if (input.completed && input.replaceCommand) throw new RegistrationAccessError("invalid_stop_settlement", 400);
-    await this.database.transaction({ requestId: row.leaseOwner, operation: "registration.revocation.settle" }, tx => tx.query({
+    await retryTransactionBeforeCommit(this.database, { requestId: row.leaseOwner, operation: "registration.revocation.settle" }, tx => tx.query({
       name: "registration_revocation_settle_v3", text: `UPDATE data.registration_stop_intents SET
         state=CASE WHEN $4 THEN 'completed' ELSE 'pending' END,completed_at=CASE WHEN $4 THEN clock_timestamp() ELSE NULL END,
         control_id=CASE WHEN $5 THEN $6 ELSE control_id END,generation=generation+CASE WHEN $5 THEN 1 ELSE 0 END,
