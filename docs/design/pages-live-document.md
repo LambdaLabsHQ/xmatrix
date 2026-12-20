@@ -344,6 +344,11 @@ fact is about.
   a link selects its text without opening it. Web, email and telephone links
   can open; other URL schemes are blocked. Clicking a link's visible
   destination edits the address.
+- **Copy and cut** show a brief confirmation by the selection without taking
+  focus. Each editor writes plain text and HTML. Flow writes Markdown for
+  selections spanning blocks and checks the range again before removing text.
+  A rejected write leaves the selection intact. Cutting across blocks cannot
+  recall files that the text clipboard cannot carry.
 - **What the caret shows never moves the text under the pointer.** Markers
   stay as they were while the button is down and follow the caret once it is
   up; if the markers it leaves took lines, the page scrolls by that much so

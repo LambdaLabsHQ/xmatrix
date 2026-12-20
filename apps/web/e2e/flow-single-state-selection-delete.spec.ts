@@ -121,7 +121,84 @@ async function textPoint(page: Page, rowId: string, needle: string, atEnd: boole
   }, { needle, atEnd });
 }
 
+async function expectMediaCutRefused(page: Page, id: string) {
+  await page.keyboard.press("ControlOrMeta+x");
+  await expect(page.getByRole("status").filter({ hasText: "Select text only" })).toBeVisible();
+  expect(await fixtureRequests(page, "delete-" + id)).toEqual([]);
+}
+
 test.describe("Single-state Flow & Memory live blocks — drag-select delete without mode switching", () => {
+  test("a cut of selected Flow text writes both clipboard formats and removes exactly the copied range", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openFlow(page, [{
+      channelId: E2E_CHANNEL.id, messageId: "clip", sequence: 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: E2E_NOW, body: "Alpha remove-this Omega",
+    }], { patchBody: "Alpha Omega" });
+    const editor = page.locator('[data-live-block-id="clip"]');
+    await dragSelectSnippet(editor, "remove-this ");
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("remove-this ");
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe("remove-this ");
+    const status = page.getByRole("status").filter({ hasText: /^(Copied|Cut)$/ });
+    await expect(status).toHaveText("Copied");
+
+    // A failed native clipboard write must leave the selection available for retry.
+    await page.evaluate(() => {
+      const write = DataTransfer.prototype.setData;
+      DataTransfer.prototype.setData = () => {
+        DataTransfer.prototype.setData = write;
+        throw new DOMException("Clipboard denied", "NotAllowedError");
+      };
+    });
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect(page.getByRole("status").filter({ hasText: "Clipboard unavailable" })).toBeVisible();
+    await expect(editor).toHaveText("Alpha remove-this Omega");
+    await page.evaluate(() => navigator.clipboard.writeText("before cut"));
+    await page.keyboard.press("ControlOrMeta+x");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("remove-this ");
+    expect(await page.evaluate(async () => (await navigator.clipboard.read())[0]?.types)).toContain("text/html");
+    await expect(editor).toHaveText("Alpha Omega");
+    await expect(status).toHaveText("Cut");
+    await expect(editor).toBeFocused();
+    await expect(status).toHaveCount(0);
+    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-clip")).at(-1)?.body).toBe("Alpha Omega");
+  });
+
+  test("a cross-block selection survives a failed cut, then copies and cuts the same Markdown", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openFlow(page, ["Keep drop-tail", "drop-head this"].map((body, index) => ({
+      channelId: E2E_CHANNEL.id, messageId: "clip-" + index, sequence: index + 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: new Date(Date.parse(E2E_NOW) + index * 1000).toISOString(), body,
+    })), { patchBody: "Keep this" });
+    const start = await textPoint(page, "clip-0", "drop-tail", false);
+    const end = await textPoint(page, "clip-1", "drop-head ", true);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 10 });
+    await page.mouse.up();
+
+    expect(await page.evaluate(() => Array.from(CSS.highlights.get("flow-cross-select") ?? [], String)))
+      .toEqual(["drop-tail", "drop-head "]);
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw new DOMException("Clipboard denied", "NotAllowedError"); };
+    });
+    await page.keyboard.press("Meta+x");
+    await expect(page.getByRole("status").filter({ hasText: "Clipboard unavailable" })).toBeVisible();
+    expect(await fixtureRequests(page, "patch-clip-0")).toEqual([]);
+    expect(await fixtureRequests(page, "delete-clip-1")).toEqual([]);
+    await page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "writeText"); });
+    await page.keyboard.press("Meta+c");
+    await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("drop-tail\n\ndrop-head ");
+    await page.evaluate(() => navigator.clipboard.writeText("before cut"));
+    await page.keyboard.press("Meta+x");
+    await expect(page.getByRole("status").filter({ hasText: "Cut" })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("drop-tail\n\ndrop-head ");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "patch-clip-0"))[0]?.body).toBe("Keep this");
+    await expect.poll(() => fixtureRequests(page, "delete-clip-1")).toHaveLength(1);
+  });
+
   test("single-block drag-select + Backspace deletes immediately without any prior click to enter edit mode", async ({ page }) => {
     const messages = [
       {
@@ -354,11 +431,21 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
       await page.mouse.up();
 
       if (result === "invalidated by a remote edit") {
+        // Keep the clipboard promise pending across the edit. Its completion
+        // may confirm the copy, but must never delete the new selection.
+        await page.evaluate(() => {
+          navigator.clipboard.writeText = () => new Promise<void>(resolve => {
+            window.addEventListener("finish-write", () => resolve(), { once: true });
+          });
+        });
+        await page.keyboard.press("ControlOrMeta+x");
         const body = "A collaborator rewrote the middle";
         socket.send({ type: "channel_message_updated", channelId: E2E_CHANNEL.id,
           contentAuthority: { protocolVersion: 1, contentRevision: 4 },
           message: { ...messages[1], editedAt: new Date(Date.parse(E2E_NOW) + 3000).toISOString(), entityVersion: 2, body } });
         await expect(page.locator('[id="message:cross-2"]')).toContainText(body);
+        await page.evaluate(() => window.dispatchEvent(new Event("finish-write")));
+        await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
         await page.keyboard.press("Backspace");
         await expect(page.locator('[id="message:cross-1"]')).toContainText("Start keep drop-tail");
         await expect(page.locator('[id="message:cross-2"]')).toContainText(body);
@@ -436,7 +523,9 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await expect(memEditor).toContainText("Keep prefix delete-me keep suffix.");
 
     await dragSelectSnippet(memEditor, "delete-me ");
-
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+    await expect(memEditor).toBeFocused();
     await page.keyboard.press("Backspace");
     await expect(memEditor).toContainText("Keep prefix keep suffix.");
   });
@@ -621,6 +710,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await expect(page.locator('[id="message:xm-3"] [data-flow-media-selected="true"]')).toHaveCount(1);
     await page.mouse.up();
 
+    await expectMediaCutRefused(page, "xm-3");
     await page.keyboard.press("Backspace");
     await expect.poll(async () => (await fixtureRequestBodies(page, "patch-xm-1")).at(-1)?.body).toBe("Keep prefix ");
     await expect.poll(() => fixtureRequests(page, "delete-xm-2")).toHaveLength(1);
@@ -655,6 +745,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     await expect(page.locator('[id="message:uw-video-1"] [data-flow-media-selected="true"]')).toHaveCount(1);
     await page.mouse.up();
 
+    await expectMediaCutRefused(page, "uw-video-1");
     await page.keyboard.press("Backspace");
     await expect.poll(() => fixtureRequests(page, "delete-uw-video-1")).toHaveLength(1);
     expect(await fixtureRequestBodies(page, "patch-uw-video-1")).toEqual([]);

@@ -1,5 +1,6 @@
 import type { EditorState } from "prosemirror-state";
 import type { EditorProps, EditorView } from "prosemirror-view";
+import { handleEditorClipboard } from "./selection-clipboard";
 import { sealDocumentCommand } from "./document-transaction";
 import { isTargetOwnedByEditorDom } from "./editor-foreign-ui";
 
@@ -100,6 +101,8 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
       return handlers.onKeyDown?.(view, event) ?? false;
     },
     handleDOMEvents: {
+      copy: handleEditorClipboard,
+      cut: handleEditorClipboard,
       blur: reset,
       pointerdown: reset,
       compositionstart: reset,
