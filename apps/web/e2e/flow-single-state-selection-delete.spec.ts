@@ -13,53 +13,9 @@ import {
   routeHumanSocket,
 } from "./workspace-fixtures";
 
-const PAGE_ID = "44444444-4444-4444-4444-444444444444";
+import { docUrl, documentWindow, flowSource, PAGE_ID, transaction } from "./document-range-fixture";
 
 test.use({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false });
-
-const docUrl = "**/api/xmatrix/channels/channel-general/document";
-const flowSource = { kind: "flow", channelId: E2E_CHANNEL.id };
-
-async function documentWindow(page: Page, messages: Record<string, unknown>[], revision = 1) {
-  const text = messages.map(row => row.body).join("\n\n");
-  let start = 0;
-  const blocks = messages.map(row => {
-    const end = start + String(row.body).length;
-    const block = { blockId: row.messageId, start, end, editable: true, hasAttachments: false };
-    start = end + 2;
-    return block;
-  });
-  const windowToken = {
-    firstBlockId: blocks[0]?.blockId, lastBlockId: blocks.at(-1)?.blockId, contentRevision: revision, totalChars: text.length,
-  };
-  await fixtureJson(page, "document", docUrl + "?**", {
-    ok: true, document: { channelId: E2E_CHANNEL.id, text, blocks, totalChars: text.length, contentRevision: revision, windowToken },
-  });
-}
-
-async function transaction(page: Page, options: {
-  status?: number; held?: boolean; undo?: boolean; messages: Record<string, unknown>[]; removed?: string[]; pageBody?: string;
-}) {
-  const revision = options.undo ? 3 : 2;
-  const newRows = options.messages.map(row => ({ ...row, entityVersion: revision }));
-  const updatedBlocks = options.messages.map(row => ({ blockId: row.messageId, body: row.body, entityVersion: revision, message: row }));
-  const results = [
-    { source: flowSource, newRevision: revision, updatedBlocks, removedBlockIds: options.removed,
-      evictBlockIds: [...updatedBlocks.map(block => block.blockId), ...options.removed ?? []],
-      focusBlockId: updatedBlocks[0]?.blockId, focusCharOffset: 5 },
-    ...(options.pageBody ? [{ source: { kind: "page", spaceId: E2E_SPACE.id, pageId: PAGE_ID }, newRevision: revision, pageBody: options.pageBody }] : []),
-  ];
-  const transactionGroupId = "doc-change-" + revision;
-  const undo = { transactionGroupId, inverseSpans: [{ source: flowSource, from: 5, to: 5, expectedRevision: revision, expectedText: "", restoreText: "Alpha" }] };
-  await fixtureRule(page, {
-    id: options.undo ? "reverse" : "apply", method: "POST", pattern: docUrl + (options.undo ? "/transactions/undo" : "/transactions"),
-    responder: { kind: "documentTransaction", status: options.status, held: options.held,
-      response: options.status ? { error: "Revision changed" } : { ok: true, transactionGroupId, results, undo } },
-  });
-  if (!options.status && !options.held) await fixtureJson(page, "confirmed", "**/api/xmatrix/channels/channel-general/history**", {
-    messages: newRows, hasMore: false, contentAuthority: { protocolVersion: 1, contentRevision: revision },
-  });
-}
 
 async function openFlow(page: Page, messages: Record<string, unknown>[], options?: { pageBody?: string; patchBody?: string; openAtTail?: boolean }) {
   const channel = {
@@ -959,14 +915,10 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
       id: "autosave", pattern: path, method: "POST",
       responder: { kind: "deferred", status: 201, json: { message: inserted } },
     });
-    await fixtureRule(page, {
-      id: "merge", pattern: `${path}/existing**`, method: "PATCH",
-      responder: {
-        kind: "deferred", status: save === "refused" ? 403 : 200,
-        json: save === "refused"
-          ? { error: "Edit refused" }
-          : { message: save === "accepted" ? { ...previous, entityVersion: 2, body: merged } : previous },
-      },
+    await documentWindow(page, [previous, inserted]);
+    await transaction(page, {
+      held: true, status: save === "accepted" ? undefined : save === "stale receipt" ? 409 : 403,
+      messages: [{ ...previous, body: merged }], removed: [inserted.messageId],
     });
     await fixtureJson(page, "recall", `${path}/written**`, {
       message: { ...inserted, body: "", entityVersion: 2, recalledAt: E2E_NOW },
@@ -980,17 +932,23 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("Backspace");
     await expect(editor).toHaveText(inserted.body);
-    expect(await fixtureRequests(page, "merge")).toEqual([]);
+    expect(await fixtureRequests(page, "apply")).toEqual([]);
     await releaseFixture(page, "autosave");
     await expect(editor).toHaveAttribute("data-live-block-id", inserted.messageId);
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("Backspace");
-    await expect.poll(async () => (await fixtureRequestBodies(page, "merge"))[0]?.body).toBe(merged);
+    await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
+      insertText: "\n", spans: [expect.objectContaining({ expectedText: "\n\n", startBlockId: "existing", endBlockId: "written" })],
+    })]);
     expect(await fixtureRequests(page, "recall")).toEqual([]);
-    await releaseFixture(page, "merge");
+    await fixtureJson(page, "confirmed", "**/api/xmatrix/channels/channel-general/history**", {
+      messages: save === "accepted" ? [{ ...previous, entityVersion: 2, body: merged }] : [previous, inserted],
+      hasMore: false, contentAuthority: { protocolVersion: 1, contentRevision: 2 },
+    });
+    await releaseFixture(page, "apply");
     if (save === "accepted") {
-      await expect.poll(() => fixtureRequests(page, "recall")).toHaveLength(1);
-      expect((await fixtureRequests(page, "recall"))[0]).toContain("expectedEntityVersion=1");
+      await expect(page.locator('[data-message-body="existing"]')).toContainText(inserted.body);
+      expect(await fixtureRequests(page, "recall")).toEqual([]);
       await expect(page.locator(".app-message-timeline")).toContainText(previous.body);
       await expect.poll(async () => (await page.locator(".app-message-timeline").textContent())?.split(inserted.body)).toHaveLength(2);
     } else {

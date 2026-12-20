@@ -91,7 +91,8 @@ export function useDocumentTransactions(context: TransactionContext) {
         if (signal.aborted) return true;
         const target = flow.updatedBlocks?.find(block => block.blockId === flow.focusBlockId);
         const focused = document.activeElement?.closest("[data-live-block-id]")?.getAttribute("data-live-block-id");
-        if (target && (!document.activeElement || document.activeElement === document.body || focused === target.blockId)) {
+        if (target && (!document.activeElement || document.activeElement === document.body
+          || (focused && flow.evictBlockIds?.includes(focused)))) {
           context.focus(target.blockId, flow.focusCharOffset ?? 0);
         }
       }

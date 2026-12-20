@@ -32,6 +32,27 @@ export interface DocumentSelection {
   readonly backwards: boolean;
 }
 
+/** Join adjacent paragraphs by editing their separator. Unselected prose stays
+ * in its source and is never re-sent as replacement text. */
+export function paragraphJoin(
+  first: { blockId: string; body: string },
+  last: { blockId: string; body: string },
+): { selection: DocumentSelection; insertText: string } {
+  const rightEmpty = !last.body.trim();
+  const leftEnd = rightEmpty ? first.body.length : first.body.trimEnd().length;
+  const rightStart = rightEmpty ? last.body.length : 0;
+  return {
+    selection: {
+      fragments: [
+        { kind: "flow", ...first, from: leftEnd, to: first.body.length },
+        { kind: "flow", ...last, from: 0, to: rightStart },
+      ],
+      backwards: false,
+    },
+    insertText: leftEnd && !rightEmpty ? "\n" : "",
+  };
+}
+
 export function sameDocumentSelection(a: DocumentSelection, b: DocumentSelection) {
   return a.backwards === b.backwards && a.fragments.length === b.fragments.length && a.fragments.every((part, i) => {
     const other = b.fragments[i]!;
