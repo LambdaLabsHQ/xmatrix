@@ -692,7 +692,21 @@ function computeProtocolBarrelState(ts, repoRoot) {
     const rel = toRel(abs);
     sfByRel.set(rel, ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true));
   }
+  const externalPkgEntryBySpec = new Map();
+  const coreMbtDistDir = path.join(normalizedRepoRoot, "packages/core-mbt/dist");
+  const coreMbtIndexPath = path.join(coreMbtDistDir, "index.d.ts");
+  if (existsSync(coreMbtIndexPath)) {
+    const coreDeclFiles = [];
+    walkDeclarationFiles(coreMbtDistDir, coreDeclFiles);
+    coreDeclFiles.sort();
+    for (const abs of coreDeclFiles) {
+      const rel = toRel(abs);
+      sfByRel.set(rel, ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true));
+    }
+    externalPkgEntryBySpec.set("@xmatrix/core-mbt", toRel(coreMbtIndexPath));
+  }
   const resolveSpec = (spec, fromSf) => {
+    if (externalPkgEntryBySpec.has(spec)) return externalPkgEntryBySpec.get(spec);
     const abs = resolveRelativeDtsSpecifier(spec, fromSf.fileName);
     return abs ? toRel(abs) : null;
   };
@@ -733,7 +747,8 @@ function computeProtocolBarrelState(ts, repoRoot) {
   return { indexRel, indexBarrel, internalDeps, sfByRel, subpathToDtsRel };
 }
 
-function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
+/** @testonly */
+export function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
   const state = computeProtocolBarrelState(ts, repoRoot);
   if (!state) return "*";
   const normalizedRepoRoot = path.resolve(repoRoot);
@@ -777,8 +792,9 @@ function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
       }
     }
   }
+  const protocolPrefix = `${IFC_PROTOCOL_DECL_DIR}/`;
   return {
-    files: [...closure].sort(),
+    files: [...closure].filter((rel) => rel.startsWith(protocolPrefix)).sort(),
     bindingHash: bindings.length > 0 ? sha256Text([...new Set(bindings)].sort().join("\n")) : "none",
   };
 }

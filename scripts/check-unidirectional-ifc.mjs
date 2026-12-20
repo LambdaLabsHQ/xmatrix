@@ -595,10 +595,32 @@ function isNonDownstreamExprNode(node) {
     case ts.SyntaxKind.JsxFragment:
     case ts.SyntaxKind.TypeOfExpression:
     case ts.SyntaxKind.VoidExpression:
+    case ts.SyntaxKind.ArrowFunction:
+    case ts.SyntaxKind.FunctionExpression:
       return true;
     default:
       return false;
   }
+}
+
+const STRICT_PRIMITIVE_TYPE_FLAGS =
+  ts.TypeFlags.StringLike
+  | ts.TypeFlags.NumberLike
+  | ts.TypeFlags.BooleanLike
+  | ts.TypeFlags.Undefined
+  | ts.TypeFlags.Null
+  | ts.TypeFlags.Void
+  | ts.TypeFlags.Never
+  | ts.TypeFlags.ESSymbolLike
+  | ts.TypeFlags.BigIntLike;
+
+function isStrictlyPrimitiveType(t) {
+  if (!t) return false;
+  if (t.flags & STRICT_PRIMITIVE_TYPE_FLAGS) return true;
+  if (t.isUnion?.() && t.types?.length > 0) {
+    return t.types.every((member) => Boolean(member.flags & STRICT_PRIMITIVE_TYPE_FLAGS));
+  }
+  return false;
 }
 
 function canResolveToCallee(node) {
@@ -716,6 +738,7 @@ export function analyzeUnidirectionalIfc(
   const nodeTypeCache = new WeakMap();
   const typeDownstreamCache = new WeakMap();
   const nodeDownstreamCache = new WeakMap();
+  const symSafeNonDownstreamCache = new WeakMap();
   const receiverMatchCaches = new Map([
     [WRITE_CAPABILITY_TYPE_RE, new WeakMap()],
     [PROSEMIRROR_TX_TYPE_RE, new WeakMap()],
@@ -922,6 +945,39 @@ export function analyzeUnidirectionalIfc(
     const result = classifyDownstreamType(t);
     nodeDownstreamCache.set(node, result);
     return result;
+  }
+
+  function isSymbolDefinitelyNonDownstream(sym) {
+    if (!sym) return false;
+    if (symSafeNonDownstreamCache.has(sym)) return symSafeNonDownstreamCache.get(sym);
+    let safe = false;
+    try {
+      const decls = sym.declarations;
+      if (decls?.length === 1 && ts.isFunctionDeclaration(decls[0])) {
+        safe = true;
+      } else {
+        const decl = sym.valueDeclaration ?? decls?.[0];
+        if (decl) {
+          const t = checker.getTypeOfSymbolAtLocation(sym, decl);
+          if (isStrictlyPrimitiveType(t)) {
+            safe = true;
+          } else if (
+            t
+            && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))
+            && !t.isUnionOrIntersection?.()
+            && t.getCallSignatures?.().length > 0
+            && (t.getProperties?.().length ?? 0) === 0
+            && !classifyDownstreamType(t)
+          ) {
+            safe = true;
+          }
+        }
+      }
+    } catch {
+      safe = false;
+    }
+    symSafeNonDownstreamCache.set(sym, safe);
+    return safe;
   }
 
   function typeMatchesRegex(t, re) {
@@ -1215,10 +1271,9 @@ export function analyzeUnidirectionalIfc(
       return exprTaint(node.expression);
     }
     if (ts.isIdentifier(node)) {
-      if (taintedSymbols.size > 0) {
-        const sym = resolveSym(node);
-        if (sym && taintedSymbols.has(sym)) return taintedSymbols.get(sym);
-      }
+      const sym = resolveSym(node);
+      if (sym && taintedSymbols.has(sym)) return taintedSymbols.get(sym);
+      if (sym && isSymbolDefinitelyNonDownstream(sym)) return null;
       const dt = isDownstreamType(node);
       if (dt) return `${node.text} (${dt})`;
       return null;
@@ -1456,6 +1511,13 @@ export function analyzeUnidirectionalIfc(
     if (names.size > 0) return names;
     let cur = fn;
     while (cur && cur !== sf) {
+      if ((ts.isFunctionDeclaration(cur) || ts.isClassDeclaration(cur)) && cur.name && ts.isIdentifier(cur.name)) {
+        collectFromSym(resolveSym(cur.name));
+        if (names.size > 0) return names;
+      } else if (ts.isVariableDeclaration(cur)) {
+        for (const sym of getBindingSymbols(cur.name)) collectFromSym(sym);
+        if (names.size > 0) return names;
+      }
       const mods = ts.canHaveModifiers?.(cur) ? ts.getModifiers(cur) : cur.modifiers;
       if (mods?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) {
         return new Set(["default"]);
@@ -1485,7 +1547,11 @@ export function analyzeUnidirectionalIfc(
             && !node.type
             && ts.isIdentifier(node.name)
             && Boolean(node.initializer)
-            && isAlwaysPrimitiveTypeExpr(node.initializer));
+            && (
+              isAlwaysPrimitiveTypeExpr(node.initializer)
+              || ts.isArrowFunction(node.initializer)
+              || ts.isFunctionExpression(node.initializer)
+            ));
         let dt = skipNameTypeCheck ? null : isDownstreamType(node.name);
         if (!dt && node.initializer && (!ts.isIdentifier(node.name) || node.type)) {
           dt = isDownstreamType(node.initializer);
@@ -1682,19 +1748,44 @@ export function analyzeUnidirectionalIfc(
   // Fail-closed: run up to MAX_FIXED_POINT_ITERATIONS (handles 30+/100+ hop chains cleanly),
   // and if still not converged, emit a hard `FIXED_POINT_NOT_CONVERGED` error instead of passing!
   const MAX_FIXED_POINT_ITERATIONS = 512;
+  let dirtyFiles = new Set(activeSourceFiles);
   let changed = true;
   let iter = 0;
   while (changed && iter < MAX_FIXED_POINT_ITERATIONS) {
     changed = false;
     iter += 1;
+    const nextDirtyFiles = new Set();
+    const markFileAndImportersDirty = (fileSf) => {
+      if (!fileSf) return;
+      if (!useDemandDrivenWorklist) {
+        for (const activeSf of activeSourceFiles) nextDirtyFiles.add(activeSf);
+        return;
+      }
+      if (activeFileSet.has(fileSf)) nextDirtyFiles.add(fileSf);
+      for (const impFile of importerEntriesByFile.get(fileSf.fileName)?.keys() ?? []) {
+        const impSf = targetSfByFileName.get(impFile);
+        if (impSf && activeFileSet.has(impSf)) nextDirtyFiles.add(impSf);
+      }
+    };
+    const markSymOwnerDirty = (sym) => {
+      if (!useDemandDrivenWorklist || !sym) return;
+      for (const decl of sym.declarations ?? []) {
+        const ownerSf = decl.getSourceFile?.();
+        if (ownerSf && activeFileSet.has(ownerSf)) markFileAndImportersDirty(ownerSf);
+      }
+    };
     for (let fileIdx = 0; fileIdx < activeSourceFiles.length; fileIdx += 1) {
       const sf = activeSourceFiles[fileIdx];
+      if (iter > 1 && !dirtyFiles.has(sf)) continue;
+      let fileChanged = false;
       const sfAllPropagated = propagatedExportsByFile.has(sf.fileName) && propagatedExportsByFile.get(sf.fileName) === null;
       const sfExportedSymNames = useDemandDrivenWorklist && !sfAllPropagated
         ? getExportedSymbolNames(sf)
         : null;
       const markSymbolInFile = (sym, reason) => {
         if (!markSymbol(sym, reason)) return false;
+        fileChanged = true;
+        markSymOwnerDirty(sym);
         const expNames = sfExportedSymNames?.get(sym);
         if (expNames && expNames.size > 0) {
           enqueueImportersOf(sf.fileName, expNames);
@@ -1704,6 +1795,9 @@ export function analyzeUnidirectionalIfc(
       const markTaintedReturnInFile = (fn, reason) => {
         if (!fn || taintedReturns.has(fn)) return false;
         taintedReturns.set(fn, reason);
+        fileChanged = true;
+        const fnSf = fn.getSourceFile?.();
+        if (fnSf && fnSf !== sf) markFileAndImportersDirty(fnSf);
         if (useDemandDrivenWorklist && !sfAllPropagated) {
           const expNames = getExportedFunctionNames(fn, sf);
           if (expNames === null) {
@@ -2013,7 +2107,10 @@ export function analyzeUnidirectionalIfc(
                   if (activateSourceFile(calleeSf)) changed = true;
                 }
                 for (const sym of getBindingSymbols(param.name)) {
-                  if (markWriteCap(sym, cap)) changed = true;
+                  if (markWriteCap(sym, cap)) {
+                    changed = true;
+                    markSymOwnerDirty(sym);
+                  }
                 }
               }
               const cbFns = resolveCalleeFunctions(arg);
@@ -2113,8 +2210,25 @@ export function analyzeUnidirectionalIfc(
         ts.forEachChild(node, (child) => propagate(child, pcTaint, nextEnclosingFn));
       }
 
+      const activeBeforeFile = activeSourceFiles.length;
+      const prevChanged = changed;
+      changed = false;
       propagate(sf, null, null);
+      const sfMutated = fileChanged || changed;
+      if (sfMutated) {
+        markFileAndImportersDirty(sf);
+      }
+      changed = prevChanged || sfMutated;
+      for (let newIdx = activeBeforeFile; newIdx < activeSourceFiles.length; newIdx += 1) {
+        const addedSf = activeSourceFiles[newIdx];
+        dirtyFiles.add(addedSf);
+        nextDirtyFiles.add(addedSf);
+      }
     }
+    if (!useDemandDrivenWorklist && changed) {
+      for (const activeSf of activeSourceFiles) nextDirtyFiles.add(activeSf);
+    }
+    dirtyFiles = nextDirtyFiles;
   }
 
   // Final pass: flag ANY explicit OR implicit flow (including early-return `pc`,

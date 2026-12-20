@@ -3183,3 +3183,78 @@ test("large-program demand-driven IFC isolates export-level propagation, ignores
     && !taintedReturnExports.has("unrelatedHelper"),
   );
 });
+
+test("large-program IFC scopes nested tainted arrows to their enclosing export and still catches narrowed unknown taint", () => {
+  const files = new Map();
+  for (let i = 0; i < 22; i += 1) {
+    files.set(`filler-${i}.ts`, `export const filler${i} = ${i};\n`);
+  }
+  files.set("seed.ts", `
+    export interface ReadOnlyProjection { readonly __ifcLevel: "L1"; readonly text: string; }
+    export declare function getProj(): ReadOnlyProjection;
+    export declare function isProj(v: unknown): v is ReadOnlyProjection;
+  `);
+  files.set("host.ts", `
+    import { getProj } from "./seed";
+    export function taintedHost(): string {
+      const inner = () => getProj().text;
+      return inner();
+    }
+    function internalAliased(): string {
+      const inner = () => getProj().text;
+      return inner();
+    }
+    export { internalAliased as aliasedTainted };
+    export function cleanHostUtil(): string {
+      return "safe";
+    }
+  `);
+  files.set("unrelated-importer.ts", `
+    import { cleanHostUtil } from "./host";
+    export const label = cleanHostUtil();
+  `);
+  files.set("bad-aliased-consumer.ts", `
+    import { aliasedTainted } from "./host";
+    declare function writeBody(s: string): void;
+    export function leakViaAlias() { writeBody(aliasedTainted()); }
+  `);
+  files.set("bad-narrowed-unknown.ts", `
+    import { isProj } from "./seed";
+    declare function writeBody(s: string): void;
+    export function leakViaNarrowing(value: unknown) {
+      if (isProj(value)) {
+        writeBody(value.text);
+      }
+    }
+  `);
+
+  const depsCollector = new Set();
+  const importRootsCollector = new Set();
+  const importRootExportsCollector = new Map();
+  const { ifcViolations } = analyzeInMemoryTs(files, {
+    checkPurity: false,
+    depsCollector,
+    importRootsCollector,
+    importRootExportsCollector,
+  });
+
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "bad-aliased-consumer.ts"),
+    `expected aliased tainted export leak, got ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "bad-narrowed-unknown.ts"),
+    `expected narrowed unknown leak, got ${JSON.stringify(ifcViolations)}`,
+  );
+
+  const hostExports = importRootExportsCollector.get(path.resolve("/virtual", "host.ts"));
+  assert.ok(
+    hostExports instanceof Set
+    && hostExports.has("taintedHost")
+    && hostExports.has("aliasedTainted")
+    && !hostExports.has("cleanHostUtil"),
+    `nested arrows inside exported functions must scope to enclosing exports, got ${JSON.stringify(hostExports ? [...hostExports] : hostExports)}`,
+  );
+  const watchedBasenames = new Set([...depsCollector].map((f) => path.basename(f)));
+  assert.equal(watchedBasenames.has("unrelated-importer.ts"), false, "importer of cleanHostUtil must not be activated");
+});
