@@ -52,9 +52,10 @@ test("rail destinations reuse the chat list resize handle", async ({ page }) => 
   await page.goto("/app/personal-sspaceperso/settings");
   const list = page.locator(".app-tool-list");
   await expect(list).toBeVisible();
+  // Settings can paint its list before the shared drag handle is ready.
+  await handle.hover();
   const before = (await list.boundingBox())!.width;
   const grip = (await handle.boundingBox())!;
-  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
   await page.mouse.down();
   await page.mouse.move(grip.x + grip.width / 2 + 64, grip.y + 40);
   await page.mouse.up();

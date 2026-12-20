@@ -49,7 +49,7 @@ function probe(version, sha, shapes) {
     console.log("[channel-build]", version, sha);
     build(sha, directory);
     const result = spawnSync("pnpm", ["exec", "playwright", "test", "--project=performance", "--no-deps",
-      "--workers=1", "--retries=0", "--grep", "Space sample|a click during Memory warmup",
+      "--workers=1", "--retries=0", "--grep", "Space sample|a click during Memory warmup|a return with independently loaded Memory",
       "e2e/channel-release-performance.spec.ts", "e2e/channel-visible-performance.spec.ts"], {
       cwd: "apps/web", stdio: "inherit",
       env: { ...process.env, PLAYWRIGHT_PREBUILT: "1", PLAYWRIGHT_REUSE_SERVER: "0",

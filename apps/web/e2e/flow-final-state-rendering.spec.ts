@@ -1445,7 +1445,6 @@ for (const { device, context } of VIEWPORT_TARGETS) {
           [chipPageId]: { pageId: chipPageId, title: "Linked Spec", headRevision: 1 },
         },
       }, { method: "POST" });
-      await fixtureJson(page, "ver-fresh-trail", `**/channels/${freshId}/memory-cursor-trail**`, { entries: [] });
       await fixtureJson(page, "ver-fresh-links", `**/page-links?conversationId=${freshId}**`, { links: [] });
       await fixtureJson(page, "ver-fresh-edits", `**/api/xmatrix/channels/${freshId}/page-edits/query`, {
         edits: [],
@@ -1545,7 +1544,7 @@ for (const { device, context } of VIEWPORT_TARGETS) {
       await expect(page.locator('[id="message:fresh-1"]')).toContainText("Linked Spec");
       await conversationOpened(page);
       await waitForStableFrames(page);
-      for (const id of ["ver-fresh-edits", "ver-fresh-links", "ver-fresh-trail"]) {
+      for (const id of ["ver-fresh-edits", "ver-fresh-links", `channel-trail-${freshId}`]) {
         expect(await fixtureRequests(page, id), id).toHaveLength(0);
       }
       expect((await fixtureRequests(page, "ver-chip-page")).length).toBe(0);
