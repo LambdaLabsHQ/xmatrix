@@ -974,7 +974,9 @@ reads carry their original `quotaObservedAt` through cached heartbeats. That
 reading is a persisted snapshot, so an idle environment stays observable after
 its Instance closes. Positive balances are bounded by a 15-minute maximum age.
 Exhausted windows remain exclusion evidence until their own provider reset,
-bounded to 31 days; a later provider reading can report recovery earlier.
+bounded to 31 days. A newer provider reading can restore headroom within the
+same cycle after a plan change. Only a newer forced probe can clear a matching
+window marked exhausted by a refusal. See [quota recovery](../operations/agent-quota-recovery.md).
 The wire field is `resetAt` (Unix seconds or ISO time); historical `reset_at`
 readings remain readable. Reset windows are evaluated independently: a short
 window resetting cannot erase an exhausted weekly window. Missing resets retain
@@ -1365,8 +1367,8 @@ it reads the catalog every 15 seconds with `?quota=refresh`; after answering, th
 `agent-registration-refresh-quota` command to the Space's registration authority, which checks that the reader is a
 Space member and probes the Space's registrations like a routing refresh, except that a daemon asked for its quota in the
 last minute is skipped. Exhausted pools request a fresh read to bypass the Daemon cache.
-Probes with `accountVerdictOnly` accept a positive Codex verdict during a plan transition when both windows
-are absent. The routing floor is internal. The updated CLI and Web show availability without a percentage.
+Probes with `accountVerdictOnly` accept an explicit positive provider verdict during a plan transition when
+no account or model windows are present. Monetary balances require `accountBalance`. The routing floor is internal. The updated CLI and Web show availability without a percentage.
 Older Daemons ignore the flag and older Hubs receive an unavailable result for such a read. Probes the
 Hub issues set `windowLabels: true`; a daemon then names each window, and the Hub accepts a window `label` (at most 24
 bytes) only on a probe that asked for it. Older daemons ignore the flag and answer unnamed windows. Probes also set

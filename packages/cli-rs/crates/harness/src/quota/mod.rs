@@ -59,12 +59,11 @@ pub fn quota_probes_disabled() -> bool {
 pub(crate) fn observed_provider_quotas(
     quotas: Vec<crate::usage::LlmQuotaUsage>,
 ) -> Option<LlmUsage> {
-    if quotas.is_empty() {
-        return None;
-    }
+    let mut windows = None;
+    windows::append_quota_usages(&mut windows, quotas);
     let usage = LlmUsage {
         quota_source: Some("provider_api".to_string()),
-        quota_usages: Some(quotas),
+        quota_usages: Some(windows?),
         quota_observed_at: observed_now(),
         ..LlmUsage::default()
     };

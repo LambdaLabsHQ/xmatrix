@@ -296,7 +296,11 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.block_session_stream_abort_rollback_mode(false, false, true), 3)
 
   assert_eq(@core.quota_reset_matches(10000L, 11500L), true)
-  assert_eq(@core.quota_merge_used_percent(40, 100, true), 100)
+  assert_true(@core.quota_preserve_window(true, true, false, true))
+  assert_true(@core.quota_preserve_window(true, false, true, false))
+  assert_false(@core.quota_preserve_window(true, false, false, false))
+  assert_false(@core.quota_preserve_window(true, false, true, true))
+  assert_false(@core.quota_preserve_window(false, true, true, false))
   assert_eq(@core.quota_refusal_attribution_mode(false, 2, 2, true, 2), 3)
   assert_eq(@core.quota_future_skew_sec(5001L, 4000L), 2L)
 

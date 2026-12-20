@@ -1,7 +1,7 @@
 import { ACCOUNT_QUOTA_SCOPE, parseRoutingQuotaProbeResponse, attributeRoutingQuotaRefusal, clampRoutingQuotaObservedTime, currentRoutingQuotaWindows,
   digestCanonicalCloneCborV1, mergeRoutingQuotaWindows, parseLlmQuotaAccount, quotaAccountBalance, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS,
   routingModelOptionNamed, routingModelOptions, routingQuotaAccountPartExpiry, routingQuotaObservation, routingQuotaProbeObservations,
-  routingQuotaVerdict, routingScopedQuotaExpiry, type RoutingBillingHolds, type RoutingQuotaVerdict, routingQuotaRecord,
+  routingQuotaVerdict, routingQuotaRecordWithWindows, type RoutingBillingHolds, type RoutingQuotaVerdict, routingQuotaRecord,
   routingQuotaUsageWindows, UNRESOLVED_QUOTA_SCOPE, type AgentRegistrationLiveState, type LlmQuotaAccount,
   type LlmQuotaUsage, type LlmUsage, type RoutingModelOption, type RoutingQuotaProbeRequest, type RoutingQuotaRecord,
   type RoutingQuotaWindow } from "@xmatrix/protocol";
@@ -583,13 +583,12 @@ export async function reconcileRegistrationQuotaPoolPage(
 /** Persist one owner's provider reading, each part fenced on its own read
  * time: every reading renews the account part, a complete one the scoped part
  * too. A reading never replaces a newer one, and one already expired is not
- * written. A complete reading over a windowless usage-limit hold that shows
- * the window resetting when the hold ends reads it as the one used up
- * (`attributeRoutingQuotaRefusal`) and replaces the hold; one that shows none
- * leaves the hold until it ends. Window merging, remaining headroom and
+ * written. A forced probe can confirm recovery from a usage hold. Otherwise
+ * a complete reading can narrow it to the window that resets with the hold.
+ * Window merging, remaining headroom and
  * 31-day exhausted holds are derived once in `@xmatrix/protocol`, never in SQL. */
 export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction, input: {
-  ownerUserId: string; quotaPoolId: string; record: RoutingQuotaRecord;
+  ownerUserId: string; quotaPoolId: string; record: RoutingQuotaRecord; freshProbe?: boolean;
 }): Promise<boolean> {
   await lockRegistrationQuotaPools(tx, [{ ownerUserId: input.ownerUserId, quotaPoolId: input.quotaPoolId }]);
   const incoming = input.record;
@@ -641,7 +640,16 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
     const existingExpires = time(existing.expires_at);
     const existingAccountObj = storedObject(existing.account_json);
     const existingIsBillingHold = existingAccountObj.billingRefusal === true;
-    if (record.scoped && existing.source === "daemon" && existingExpires > serverNow
+    const existingScopedObserved = time(existing.scoped_observed_at);
+    const freshProbe = input.freshProbe === true && record.quotaAccount?.allowed !== false;
+    // A request for a live read is not evidence by itself. Require newer
+    // positive provider data and never drop known scopes on a partial read.
+    const recovered = freshProbe && clampedObserved > existingObserved
+      && (!Number.isFinite(existingScopedObserved) || clampedObserved > existingScopedObserved)
+      && (record.scoped !== undefined || !currentRoutingQuotaWindows(existing.scoped_windows_json, serverNow).length)
+      && (record.account ? record.account.value > 0 : Boolean(record.scoped?.windows.length))
+      && !record.scoped?.windows.some(window => window.usedPercent >= 100);
+    if (!recovered && record.scoped && existing.source === "daemon" && existingExpires > serverNow
         && !existingIsBillingHold && existingObserved <= clampedObserved) {
       const narrowed = attributeRoutingQuotaRefusal(record, existingExpires, serverNow);
       if (narrowed) { record = narrowed.record; explainsHold = true; }
@@ -652,9 +660,8 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
     // ends it. A reading that says nothing about the account leaves it.
     const liftsBillingHold = existingIsBillingHold && record.quotaAccount?.allowed === true;
     const accountPartNewer = clampedObserved >= existingObserved
-      && (existing.source !== "daemon" || existingExpires <= serverNow || (explainsHold && !existingIsBillingHold)
-        || liftsBillingHold);
-    const existingScopedObserved = time(existing.scoped_observed_at);
+      && (existing.source !== "daemon" || existingExpires <= serverNow || liftsBillingHold
+        || (!existingIsBillingHold && (explainsHold || recovered)));
     const scopedPartNewer = record.scoped !== undefined
       && (!Number.isFinite(existingScopedObserved) || clampedObserved >= existingScopedObserved);
     if (!accountPartNewer && !scopedPartNewer) {
@@ -673,21 +680,20 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
     let nextScopedObservedAt: string | null = existing.scoped_observed_at ? String(existing.scoped_observed_at) : null;
     let nextScopedExpiresAt: string | null = existing.scoped_expires_at ? String(existing.scoped_expires_at) : null;
 
+    const mergePart = (windows: RoutingQuotaRecord["windows"], stored: unknown, observed: number) =>
+      mergeRoutingQuotaWindows(windows, stored, { now: serverNow, sameTime: observed === clampedObserved, freshProbe });
+    const merged = routingQuotaRecordWithWindows({ ...record, observedAt: clampedObservedIso },
+      mergePart(record.windows, existing.windows_json, existingObserved),
+      record.scoped && mergePart(record.scoped.windows, existing.scoped_windows_json, existingScopedObserved), serverNow);
+    if (!merged) {
+      effectiveAccountRemaining = Number(existing.remaining);
+      break;
+    }
     if (accountPartNewer) {
-      const storedAccountWindows = currentRoutingQuotaWindows(existing.windows_json, serverNow);
-      const mergedWindows = mergeRoutingQuotaWindows(record.windows, storedAccountWindows);
-      const accountMergedRecord = routingQuotaRecord({
-        quotaSource: "provider_api",
-        quotaObservedAt: clampedObservedIso,
-        quotaUsages: routingQuotaUsageWindows(mergedWindows),
-        ...(record.scoped ? { scopedQuotaUsages: routingQuotaUsageWindows(record.scoped.windows) } : {}),
-        ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
-      }, serverNow);
-      nextWindowsJson = mergedWindows.length ? mergedWindows : null;
-      nextRemaining = accountMergedRecord?.account?.value ?? record.account?.value ?? 100;
+      nextWindowsJson = merged.windows.length ? merged.windows : null;
+      nextRemaining = merged.account?.value ?? 100;
       nextObservedAt = clampedObservedIso;
-      nextExpiresAt = accountMergedRecord ? routingQuotaAccountPartExpiry(accountMergedRecord)
-        : routingQuotaAccountPartExpiry({ ...record, observedAt: clampedObservedIso });
+      nextExpiresAt = routingQuotaAccountPartExpiry(merged);
       nextSource = "provider";
       if ("billingRefusalScopes" in existingAccountObj) {
         nextAccountJson = { ...record.quotaAccount, billingRefusalScopes: existingAccountObj.billingRefusalScopes };
@@ -699,17 +705,10 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
       effectiveAccountRemaining = Number(existing.remaining);
     }
 
-    if (scopedPartNewer && record.scoped) {
-      const storedScopedWindows = currentRoutingQuotaWindows(existing.scoped_windows_json, serverNow);
-      const mergedScopedWindows = mergeRoutingQuotaWindows(record.scoped.windows, storedScopedWindows);
-      nextScopedWindowsJson = mergedScopedWindows;
+    if (scopedPartNewer && merged.scoped) {
+      nextScopedWindowsJson = merged.scoped.windows;
       nextScopedObservedAt = clampedObservedIso;
-      nextScopedExpiresAt = routingScopedQuotaExpiry({
-        quotaSource: "provider_api",
-        quotaObservedAt: clampedObservedIso,
-        scopedQuotaUsages: routingQuotaUsageWindows(mergedScopedWindows),
-        ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
-      }, serverNow) ?? null;
+      nextScopedExpiresAt = merged.scoped.expiresAt ?? null;
     }
 
     await tx.query({ name: "registration_quota_observe_update_v1", text: `UPDATE control.registration_quota_observations
@@ -767,7 +766,7 @@ export async function recordRegistrationQuotaProbeResult(tx: DatabaseTransaction
       harness, environmentVersion: Number(row.environment_version) });
     if (digest !== reading.configurationDigest) continue;
     await upsertRegistrationQuotaObservation(tx, { ownerUserId: input.ownerUserId, quotaPoolId: String(row.quota_pool_id),
-      record: reading.record });
+      record: reading.record, freshProbe: input.issued.fresh === true });
     recorded++;
   }
   // The daemon read nothing for a harness it may read only under a grant it
@@ -977,7 +976,7 @@ export async function recordRegistrationUsageLimit(tx: DatabaseTransaction, inpu
     if (rows[0]) await recordPoolReconciliationTransition(tx, input.ownerUserId, quotaPoolId, false);
     return { quotaPoolId, ...(limitedUntil ? { limitedUntil } : {}), usedUp: "account" };
   }
-  const record = input.usage === undefined ? undefined : routingQuotaRecord(input.usage, now);
+  const record = input.usage === undefined ? undefined : routingQuotaRecord(input.usage, now, input.harness);
   const scope = input.quotaScope?.trim() || undefined;
   const scopeReason = input.quotaScopeReason?.trim() || undefined;
   const attributed = record?.scoped && Number.isFinite(reset) && scope !== UNRESOLVED_QUOTA_SCOPE

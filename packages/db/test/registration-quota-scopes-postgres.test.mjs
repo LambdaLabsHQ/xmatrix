@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { routingQuotaObservation } from "@xmatrix/protocol";
 import { registrationQuotaSchema } from "./registration-quota.fixture.mjs";
 import { clearRegistrationAccountHold, isRegistrationBillingRefusalRow, recordRegistrationUsageLimit,
-  registrationQuotaProbeTargets, registrationQuotaReading,
+  registrationQuotaProbeTargets, recordRegistrationQuotaProbeResult, registrationQuotaReading,
   registrationQuotaWindows, registrationShownQuotaReading }
   from "../dist/agent-registration-quota-probe.js";
 import { observeRegistrationQuota, readRegistrationQuotaUsages, registrationQuotaKey } from "../dist/registration-quota-state.js";
@@ -114,7 +114,7 @@ integration("a pool reading keeps an account part and a scoped part, and a usage
   } finally { await close(); }
 });
 
-integration("a hold stays until a reading explains it, and a window read used up stays so until it resets", async () => {
+integration("an attributed refusal survives passive rounding until a fresh probe or reset", async () => {
   const { sql, rewrite, close } = await registrationQuotaSchema("registration_quota_holds");
   try {
     await sql(`INSERT INTO data.agent_registrations VALUES ('owner','m1','claude',1,now(),now());
@@ -166,6 +166,17 @@ integration("a hold stays until a reading explains it, and a window read used up
     assert.equal(Date.parse(registrationQuotaReading(await row(), fable).expiresAt), Date.parse(later) - 1500,
       "the kept window still holds until its reset");
     assert.equal(registrationQuotaReading(await row()).remainingPercent, 44, "the account's own window reads as read");
+    const [{ targetId, configurationDigest }] = await registrationQuotaProbeTargets(database,
+      { requestId: "recover", registrations: [key] });
+    const target = { targetId, configurationDigest };
+    const issued = { requestId: "recover", connectionEpoch: 3, fresh: true, targets: [target],
+      windowLabels: true, scopedQuotaUsages: true };
+    await database.transaction({}, tx => recordRegistrationQuotaProbeResult(tx, { ...key, hostId: "h1", issued,
+      now: Date.now(), result: { requestId: "recover", connectionEpoch: 3,
+        results: [{ ...target, status: "observed", ...reading(500, later, 1, 2) }] } }));
+    assert.equal(registrationQuotaReading(await row(), fable).remainingPercent, 98,
+      "a forced probe can reopen an attributed scope in the same week");
+    await limit({ resetsAt: later, quotaScope: "Fable", usage: reading(250, later, 55, 97) });
     // Its reset moves the window to another instant: a new week reopens it.
     await observeRegistrationQuota(database, key, reading(0, new Date(Date.parse(later) + 7 * 86_400_000).toISOString(), 1, 2),
       "new-week");
