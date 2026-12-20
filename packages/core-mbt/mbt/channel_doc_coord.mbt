@@ -159,3 +159,174 @@ pub fn channel_doc_patch_chunk_slice(
     }
   }
 }
+
+///|
+/// Normalized directed document range preserving anchor/focus direction while
+/// clamping `[range_start, range_end)` safely into `[0, total_chars]`.
+pub(all) struct ChannelDocDirectedRange {
+  clamped_anchor : Int
+  clamped_focus : Int
+  range_start : Int
+  range_end : Int
+  is_backwards : Bool
+}
+
+///|
+#export_name("channel_doc_directed_range")
+pub fn channel_doc_directed_range(
+  total_chars : Int,
+  raw_anchor : Int,
+  raw_focus : Int,
+) -> ChannelDocDirectedRange where {
+  proof_require: total_chars >= 0,
+  proof_ensure: res => res.clamped_anchor >= 0 &&
+    res.clamped_anchor <= total_chars &&
+    res.clamped_focus >= 0 &&
+    res.clamped_focus <= total_chars &&
+    res.range_start >= 0 &&
+    res.range_start <= res.range_end &&
+    res.range_end <= total_chars,
+  proof_ensure: res => if raw_anchor < 0 {
+    res.clamped_anchor == 0
+  } else if raw_anchor > total_chars {
+    res.clamped_anchor == total_chars
+  } else {
+    res.clamped_anchor == raw_anchor
+  },
+  proof_ensure: res => if raw_focus < 0 {
+    res.clamped_focus == 0
+  } else if raw_focus > total_chars {
+    res.clamped_focus == total_chars
+  } else {
+    res.clamped_focus == raw_focus
+  },
+  proof_ensure: res => res.is_backwards == (res.clamped_anchor > res.clamped_focus) &&
+    (if res.is_backwards {
+      res.range_start == res.clamped_focus && res.range_end == res.clamped_anchor
+    } else {
+      res.range_start == res.clamped_anchor && res.range_end == res.clamped_focus
+    }),
+} {
+  let clamped_anchor = if raw_anchor < 0 {
+    0
+  } else if raw_anchor > total_chars {
+    total_chars
+  } else {
+    raw_anchor
+  }
+  let clamped_focus = if raw_focus < 0 {
+    0
+  } else if raw_focus > total_chars {
+    total_chars
+  } else {
+    raw_focus
+  }
+  let is_backwards = clamped_anchor > clamped_focus
+  let range_start = if is_backwards { clamped_focus } else { clamped_anchor }
+  let range_end = if is_backwards { clamped_anchor } else { clamped_focus }
+  { clamped_anchor, clamped_focus, range_start, range_end, is_backwards }
+}
+
+///|
+/// Validates a window-pinned document token against the loaded snapshot:
+///   0 = match
+///   1 = revision_conflict
+///   2 = window_mismatch (same revision, different window bounds or length)
+#export_name("channel_doc_window_token_matches")
+pub fn channel_doc_window_token_matches(
+  actual_rev : Int,
+  expected_rev : Int,
+  actual_total_chars : Int,
+  expected_total_chars : Int,
+  first_block_matches : Bool,
+  last_block_matches : Bool,
+) -> Int where {
+  proof_require: actual_rev >= 0 &&
+    expected_rev >= 0 &&
+    actual_total_chars >= 0 &&
+    expected_total_chars >= 0,
+  proof_ensure: res => res >= 0 && res <= 2,
+  proof_ensure: res => if actual_rev != expected_rev {
+    res == 1
+  } else if actual_total_chars != expected_total_chars ||
+    !first_block_matches ||
+    !last_block_matches {
+    res == 2
+  } else {
+    res == 0
+  },
+} {
+  if actual_rev != expected_rev {
+    1
+  } else if actual_total_chars != expected_total_chars ||
+    !first_block_matches ||
+    !last_block_matches {
+    2
+  } else {
+    0
+  }
+}
+
+///|
+/// Partition-invariant span merge decision for replacing `[patch_start, patch_end)`
+/// with a string of length `rep_len` inside touched chunks covering `[span_start, span_end)`.
+/// When `merged_len == 0` while neighboring chunks survive, expands left (preferred)
+/// or right so unselected `\n\n` separators are never silently dropped on re-projection.
+pub(all) struct ChannelDocMergePlan {
+  merged_len : Int
+  expand_left : Bool
+  expand_right : Bool
+  applied_start : Int
+  applied_end : Int
+  next_total_chars : Int
+}
+
+///|
+#export_name("channel_doc_merge_span_bounds")
+pub fn channel_doc_merge_span_bounds(
+  total_chars : Int,
+  span_start : Int,
+  span_end : Int,
+  patch_start : Int,
+  patch_end : Int,
+  rep_len : Int,
+  has_prev_chunk : Bool,
+  has_next_chunk : Bool,
+) -> ChannelDocMergePlan where {
+  proof_require: total_chars >= 0 &&
+    total_chars <= 100000000 &&
+    rep_len >= 0 &&
+    rep_len <= 100000000 &&
+    span_start >= 0 &&
+    span_start <= patch_start &&
+    patch_start <= patch_end &&
+    patch_end <= span_end &&
+    span_end <= total_chars,
+  proof_ensure: res => res.merged_len ==
+      (patch_start - span_start) + rep_len + (span_end - patch_end) &&
+    res.merged_len >= 0 &&
+    res.applied_start == patch_start &&
+    res.applied_end == patch_start + rep_len &&
+    res.applied_start <= res.applied_end &&
+    res.next_total_chars == total_chars - (patch_end - patch_start) + rep_len &&
+    res.next_total_chars >= 0 &&
+    res.expand_left == (res.merged_len == 0 && has_prev_chunk) &&
+    res.expand_right ==
+      (res.merged_len == 0 && !has_prev_chunk && has_next_chunk) &&
+    !(res.expand_left && res.expand_right),
+} {
+  let merged_len = (patch_start - span_start) + rep_len + (span_end - patch_end)
+  let expand_left = merged_len == 0 && has_prev_chunk
+  let expand_right = merged_len == 0 && !has_prev_chunk && has_next_chunk
+  let applied_start = patch_start
+  let applied_end = patch_start + rep_len
+  let next_total_chars = total_chars - (patch_end - patch_start) + rep_len
+  {
+    merged_len,
+    expand_left,
+    expand_right,
+    applied_start,
+    applied_end,
+    next_total_chars,
+  }
+}

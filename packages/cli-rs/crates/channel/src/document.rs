@@ -15,6 +15,39 @@ pub struct ChannelDocumentHeading {
     pub doc_end: usize,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentWindowToken {
+    pub content_revision: u64,
+    pub first_block_id: Option<String>,
+    pub last_block_id: Option<String>,
+    pub total_chars: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDocumentTransclusionRef {
+    pub page_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_slug: Option<String>,
+    pub token_start: usize,
+    pub token_end: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDocumentBlockSpan {
+    pub block_id: String,
+    pub start: usize,
+    pub end: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_version: Option<u64>,
+    pub editable: bool,
+    pub has_attachments: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transclusions: Vec<ChannelDocumentTransclusionRef>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelDocumentView {
@@ -36,6 +69,10 @@ pub struct ChannelDocumentView {
     pub history_head_sequence: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_token: Option<DocumentWindowToken>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ChannelDocumentBlockSpan>,
     #[serde(default)]
     pub outline: Vec<ChannelDocumentHeading>,
 }
@@ -56,6 +93,8 @@ pub struct ChannelDocumentPatchResponse {
     pub applied_end: usize,
     pub total_chars: usize,
     pub mutated_chunks: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_revision: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -63,6 +102,8 @@ pub struct ChannelDocumentPatchResponse {
 pub struct ChannelDocumentCursorResponse {
     pub ok: bool,
     pub doc_offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_end: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -81,6 +122,14 @@ pub struct ChannelDocumentCommentView {
     pub id: String,
     pub doc_start: usize,
     pub doc_end: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_block_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_char_offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_block_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_char_offset: Option<usize>,
     pub quote: String,
     pub body: String,
     pub status: String,
@@ -136,19 +185,143 @@ fn document_read_route(
     }
 }
 
-async fn post_channel_doc<T: for<'de> Deserialize<'de>>(
+fn parse_window_token_arg(raw: Option<&str>) -> error::Result<Option<DocumentWindowToken>> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed: DocumentWindowToken = serde_json::from_str(trimmed).map_err(|err| {
+        CliError::Http(format!("Invalid --window-token JSON: {err}"))
+    })?;
+    Ok(Some(parsed))
+}
+
+fn require_window_token_for_offsets(
+    raw: Option<&str>,
+    flag_label: &str,
+) -> error::Result<DocumentWindowToken> {
+    parse_window_token_arg(raw)?.ok_or_else(|| {
+        CliError::Http(format!(
+            "{flag_label} requires --window-token '<JSON>' from the `xmatrix channel doc read --json` window those offsets came from"
+        ))
+    })
+}
+
+fn build_block_directed_range(
+    start_block: &str,
+    start_char: Option<u64>,
+    end_block: Option<&str>,
+    end_char: Option<u64>,
+) -> error::Result<serde_json::Map<String, serde_json::Value>> {
+    let anchor_offset = start_char.ok_or_else(|| {
+        CliError::Http("--start-block requires --start-char <N>".into())
+    })?;
+    let (focus_block, focus_offset) = match end_block {
+        Some(eb) => (
+            eb,
+            end_char.ok_or_else(|| {
+                CliError::Http("--end-block requires --end-char <N>".into())
+            })?,
+        ),
+        None => (start_block, end_char.unwrap_or(anchor_offset)),
+    };
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "anchor".into(),
+        serde_json::json!({ "blockId": start_block, "charOffset": anchor_offset }),
+    );
+    map.insert(
+        "focus".into(),
+        serde_json::json!({ "blockId": focus_block, "charOffset": focus_offset }),
+    );
+    Ok(map)
+}
+
+struct AnchorSpec<'a> {
+    quote: Option<String>,
+    offset_key: &'static str,
+    offset_flag_label: &'static str,
+    offset: Option<u64>,
+    end: Option<u64>,
+    start_block: Option<&'a str>,
+    start_char: Option<u64>,
+    end_block: Option<&'a str>,
+    end_char: Option<u64>,
+    window_token: Option<&'a str>,
+}
+
+fn bind_range_window_token(
+    body: &mut serde_json::Map<String, serde_json::Value>,
+    mut range: serde_json::Map<String, serde_json::Value>,
+    wt: Option<DocumentWindowToken>,
+) -> error::Result<()> {
+    if let Some(token) = wt {
+        let wt_val = serde_json::to_value(&token)?;
+        range.insert("windowToken".into(), wt_val.clone());
+        body.insert("windowToken".into(), wt_val);
+    }
+    body.insert("range".into(), serde_json::Value::Object(range));
+    Ok(())
+}
+
+fn set_replace_range_payload(
+    body: &mut serde_json::Map<String, serde_json::Value>,
+    mut range: serde_json::Map<String, serde_json::Value>,
+    old_text: Option<String>,
+    new_text: String,
+    wt: Option<DocumentWindowToken>,
+) -> error::Result<()> {
+    if let Some(quote) = old_text {
+        range.insert("quote".into(), serde_json::Value::String(quote));
+    }
+    body.insert("mode".into(), serde_json::Value::String("replace_range".into()));
+    body.insert("text".into(), serde_json::Value::String(new_text));
+    bind_range_window_token(body, range, wt)
+}
+
+fn insert_anchor_fields(
+    body: &mut serde_json::Map<String, serde_json::Value>,
+    spec: AnchorSpec<'_>,
+) -> error::Result<()> {
+    if let Some(q) = spec.quote {
+        body.insert("quote".into(), serde_json::Value::String(q));
+    }
+    if let Some(sb) = spec.start_block {
+        let range =
+            build_block_directed_range(sb, spec.start_char, spec.end_block, spec.end_char)?;
+        bind_range_window_token(body, range, parse_window_token_arg(spec.window_token)?)?;
+    } else if let Some(doc_start) = spec.offset {
+        let wt = require_window_token_for_offsets(spec.window_token, spec.offset_flag_label)?;
+        body.insert(
+            spec.offset_key.into(),
+            serde_json::Value::Number(doc_start.into()),
+        );
+        if let Some(doc_end) = spec.end {
+            body.insert("docEnd".into(), serde_json::Value::Number(doc_end.into()));
+        }
+        body.insert("windowToken".into(), serde_json::to_value(wt)?);
+    } else if spec.end.is_some() {
+        return Err(CliError::Http(format!(
+            "--end requires {}",
+            spec.offset_flag_label
+        )));
+    } else if let Some(wt) = parse_window_token_arg(spec.window_token)? {
+        body.insert("windowToken".into(), serde_json::to_value(wt)?);
+    }
+    Ok(())
+}
+
+async fn post_channel_doc_resolved<T: for<'de> Deserialize<'de>>(
     hub_url: &str,
     token: &str,
-    channel_id: &str,
+    resolved_channel_id: &str,
     suffix: &str,
     body: serde_json::Map<String, serde_json::Value>,
 ) -> error::Result<T> {
-    let channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
     let url = with_route(
         hub_url,
         &format!(
             "/api/channels/{}/document/{suffix}",
-            urlencoding::encode(&channel_id)
+            urlencoding::encode(resolved_channel_id)
         ),
     );
     http::request_json(
@@ -158,6 +331,17 @@ async fn post_channel_doc<T: for<'de> Deserialize<'de>>(
         Some(serde_json::Value::Object(body)),
     )
     .await
+}
+
+async fn post_channel_doc<T: for<'de> Deserialize<'de>>(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    suffix: &str,
+    body: serde_json::Map<String, serde_json::Value>,
+) -> error::Result<T> {
+    let resolved = resolve_channel_reference(hub_url, token, channel_id).await?;
+    post_channel_doc_resolved(hub_url, token, &resolved, suffix, body).await
 }
 
 fn print_comment_summary(comment: &ChannelDocumentCommentView) {
@@ -218,27 +402,40 @@ async fn cmd_channel_doc_comment(
             quote,
             start,
             end,
+            start_block,
+            start_char,
+            end_block,
+            end_char,
+            window_token,
             body: text,
             json,
         } => {
-            if quote.is_none() && start.is_none() {
+            if quote.is_none() && start.is_none() && start_block.is_none() {
                 return Err(CliError::Http(
-                    "Pass --quote <text> or --start <N> to anchor the comment".into(),
+                    "Pass --quote <text>, --start <N> --window-token '<JSON>', or --start-block <ID> --start-char <N> to anchor the comment"
+                        .into(),
                 ));
             }
             let mut body = serde_json::Map::new();
             body.insert("body".into(), serde_json::Value::String(text));
-            if let Some(q) = quote {
-                body.insert("quote".into(), serde_json::Value::String(q));
-            }
-            if let Some(doc_start) = start {
-                body.insert("docStart".into(), serde_json::Value::Number(doc_start.into()));
-            }
-            if let Some(doc_end) = end {
-                body.insert("docEnd".into(), serde_json::Value::Number(doc_end.into()));
-            }
+            insert_anchor_fields(
+                &mut body,
+                AnchorSpec {
+                    quote,
+                    offset_key: "docStart",
+                    offset_flag_label: "--start",
+                    offset: start,
+                    end,
+                    start_block: start_block.as_deref(),
+                    start_char,
+                    end_block: end_block.as_deref(),
+                    end_char,
+                    window_token: window_token.as_deref(),
+                },
+            )?;
+            let resolved_channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             let res: ChannelDocumentCommentEnvelope =
-                post_channel_doc(hub_url, token, &channel_id, "comments", body).await?;
+                post_channel_doc_resolved(hub_url, token, &resolved_channel_id, "comments", body).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res.comment)?);
             } else {
@@ -358,23 +555,86 @@ pub async fn cmd_channel_doc(
             new_text,
             before_context,
             after_context,
+            range_start,
+            range_end,
+            start_block,
+            start_char,
+            end_block,
+            end_char,
+            window_token,
+            expected_revision,
             json,
         } => {
-            if old_text.is_empty() {
-                return Err(CliError::Http("--old must not be empty".into()));
-            }
             let mut body = serde_json::Map::new();
-            body.insert("mode".into(), serde_json::Value::String("patch".into()));
-            body.insert("oldText".into(), serde_json::Value::String(old_text));
-            body.insert("newText".into(), serde_json::Value::String(new_text));
-            if let Some(before) = before_context {
-                body.insert("contextBefore".into(), serde_json::Value::String(before));
+            if let Some(expected_rev) = expected_revision {
+                body.insert(
+                    "expectedRevision".into(),
+                    serde_json::Value::Number(expected_rev.into()),
+                );
             }
-            if let Some(after) = after_context {
-                body.insert("contextAfter".into(), serde_json::Value::String(after));
+            if let Some(sb) = start_block.as_deref() {
+                let range =
+                    build_block_directed_range(sb, start_char, end_block.as_deref(), end_char)?;
+                set_replace_range_payload(
+                    &mut body,
+                    range,
+                    old_text,
+                    new_text,
+                    parse_window_token_arg(window_token.as_deref())?,
+                )?;
+            } else if let (Some(from), Some(to)) = (range_start, range_end) {
+                if to < from {
+                    return Err(CliError::Http("--range-end must be >= --range-start".into()));
+                }
+                let wt = require_window_token_for_offsets(
+                    window_token.as_deref(),
+                    "--range-start/--range-end",
+                )?;
+                if let Some(expected_rev) = expected_revision
+                    && wt.content_revision != expected_rev
+                {
+                    return Err(CliError::Http(format!(
+                        "--expected-revision ({expected_rev}) disagrees with --window-token contentRevision ({})",
+                        wt.content_revision
+                    )));
+                }
+                if usize::try_from(to).unwrap_or(usize::MAX) > wt.total_chars {
+                    return Err(CliError::Http(format!(
+                        "Range {from}..{to} exceeds --window-token totalChars ({})",
+                        wt.total_chars
+                    )));
+                }
+                let mut range = serde_json::Map::new();
+                range.insert("anchor".into(), serde_json::json!({ "docOffset": from }));
+                range.insert("focus".into(), serde_json::json!({ "docOffset": to }));
+                set_replace_range_payload(&mut body, range, old_text, new_text, Some(wt))?;
+            } else if range_start.is_some() || range_end.is_some() {
+                return Err(CliError::Http(
+                    "Pass both --range-start <N> and --range-end <N> with --window-token '<JSON>'".into(),
+                ));
+            } else {
+                let old_text = old_text.unwrap_or_default();
+                if old_text.is_empty() {
+                    return Err(CliError::Http(
+                        "Pass --old <text>, --start-block <ID> --start-char <N>, or --range-start <N> --range-end <N> --window-token '<JSON>'".into(),
+                    ));
+                }
+                body.insert("mode".into(), serde_json::Value::String("patch".into()));
+                body.insert("oldText".into(), serde_json::Value::String(old_text));
+                body.insert("newText".into(), serde_json::Value::String(new_text));
+                if let Some(before) = before_context {
+                    body.insert("contextBefore".into(), serde_json::Value::String(before));
+                }
+                if let Some(after) = after_context {
+                    body.insert("contextAfter".into(), serde_json::Value::String(after));
+                }
+                if let Some(wt) = parse_window_token_arg(window_token.as_deref())? {
+                    body.insert("windowToken".into(), serde_json::to_value(wt)?);
+                }
             }
+            let resolved_channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             let res: ChannelDocumentPatchResponse =
-                post_channel_doc(hub_url, token, &channel_id, "patch", body).await?;
+                post_channel_doc_resolved(hub_url, token, &resolved_channel_id, "patch", body).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
@@ -389,37 +649,79 @@ pub async fn cmd_channel_doc(
             channel_id,
             quote,
             offset,
+            end,
+            start_block,
+            start_char,
+            end_block,
+            end_char,
+            window_token,
             verb,
             object,
             json,
         } => {
-            if quote.is_none() && offset.is_none() {
+            if quote.is_none() && offset.is_none() && start_block.is_none() {
                 return Err(CliError::Http(
-                    "Pass --quote <text> or --offset <N> to place the document cursor".into(),
+                    "Pass --quote <text>, --offset <N> --window-token '<JSON>', or --start-block <ID> --start-char <N> to place the document cursor"
+                        .into(),
                 ));
             }
             let mut body = serde_json::Map::new();
-            if let Some(q) = quote {
-                body.insert("quote".into(), serde_json::Value::String(q));
-            }
-            if let Some(doc_offset) = offset {
-                body.insert(
-                    "docOffset".into(),
-                    serde_json::Value::Number(doc_offset.into()),
-                );
-            }
+            insert_anchor_fields(
+                &mut body,
+                AnchorSpec {
+                    quote,
+                    offset_key: "docOffset",
+                    offset_flag_label: "--offset",
+                    offset,
+                    end,
+                    start_block: start_block.as_deref(),
+                    start_char,
+                    end_block: end_block.as_deref(),
+                    end_char,
+                    window_token: window_token.as_deref(),
+                },
+            )?;
             if let Some(v) = verb {
                 body.insert("verb".into(), serde_json::Value::String(v));
             }
             if let Some(obj) = object {
                 body.insert("object".into(), serde_json::Value::String(obj));
             }
+            let resolved_channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             let res: ChannelDocumentCursorResponse =
-                post_channel_doc(hub_url, token, &channel_id, "cursor", body).await?;
+                post_channel_doc_resolved(hub_url, token, &resolved_channel_id, "cursor", body).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if let Some(doc_end) = res.doc_end.filter(|e| *e > res.doc_offset) {
+                println!("Moved document selection to chars {}..{}", res.doc_offset, doc_end);
+            } else {
+                println!("Moved document cursor to char {}", res.doc_offset);
+            }
+            Ok(())
+        }
+        ChannelDocCommand::Undo {
+            channel_id,
+            undo_json,
+            op_id,
+            json,
+        } => {
+            let undo_val: serde_json::Value = serde_json::from_str(&undo_json).map_err(|err| {
+                CliError::Http(format!("Invalid --undo JSON token: {err}"))
+            })?;
+            let resolved_op_id = op_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("cli-undo-{}", uuid::Uuid::new_v4()));
+            let mut body = serde_json::Map::new();
+            body.insert("opId".into(), serde_json::Value::String(resolved_op_id));
+            body.insert("undo".into(), undo_val);
+            let res: serde_json::Value =
+                post_channel_doc(hub_url, token, &channel_id, "transactions/undo", body).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
-                println!("Moved document cursor to char {}", res.doc_offset);
+                let count = res["results"].as_array().map_or(0, Vec::len);
+                println!("Undid unified document transaction across {count} source(s).");
             }
             Ok(())
         }
@@ -775,10 +1077,18 @@ mod tests {
                 "tok",
                 ChannelDocCommand::Patch {
                     channel_id: "ch-1".into(),
-                    old_text: "blockless".into(),
+                    old_text: Some("blockless".into()),
                     new_text: "continuous".into(),
                     before_context: None,
                     after_context: None,
+                    range_start: None,
+                    range_end: None,
+                    start_block: None,
+                    start_char: None,
+                    end_block: None,
+                    end_char: None,
+                    window_token: None,
+                    expected_revision: None,
                     json: true,
                 },
             ),
@@ -789,6 +1099,12 @@ mod tests {
                     channel_id: "ch-1".into(),
                     quote: Some("continuous".into()),
                     offset: None,
+                    end: None,
+                    start_block: None,
+                    start_char: None,
+                    end_block: None,
+                    end_char: None,
+                    window_token: None,
                     verb: Some("reading".into()),
                     object: None,
                     json: true,
@@ -803,6 +1119,11 @@ mod tests {
                         quote: Some("continuous".into()),
                         start: None,
                         end: None,
+                        start_block: None,
+                        start_char: None,
+                        end_block: None,
+                        end_char: None,
+                        window_token: None,
                         body: "Tighten wording".into(),
                         json: true,
                     },
@@ -825,6 +1146,255 @@ mod tests {
         cursor_res.expect("doc cursor");
         add_res.expect("doc comment add");
         resolve_res.expect("doc comment resolve");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn channel_doc_numeric_offsets_require_and_forward_exact_original_window_token_without_refetch() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        // 1. Numeric offsets WITHOUT `--window-token` MUST fail locally before issuing any HTTP request!
+        let missing_patch = cmd_channel_doc(
+            "http://127.0.0.1:9",
+            "tok",
+            ChannelDocCommand::Patch {
+                channel_id: "ch-1".into(),
+                old_text: None,
+                new_text: "-".into(),
+                before_context: None,
+                after_context: None,
+                range_start: Some(0),
+                range_end: Some(5),
+                start_block: None,
+                start_char: None,
+                end_block: None,
+                end_char: None,
+                window_token: None,
+                expected_revision: None,
+                json: true,
+            },
+        )
+        .await;
+        assert!(
+            missing_patch
+                .unwrap_err()
+                .to_string()
+                .contains("requires --window-token")
+        );
+
+        let missing_cursor = cmd_channel_doc(
+            "http://127.0.0.1:9",
+            "tok",
+            ChannelDocCommand::Cursor {
+                channel_id: "ch-1".into(),
+                quote: None,
+                offset: Some(0),
+                end: Some(5),
+                start_block: None,
+                start_char: None,
+                end_block: None,
+                end_char: None,
+                window_token: None,
+                verb: None,
+                object: None,
+                json: true,
+            },
+        )
+        .await;
+        assert!(
+            missing_cursor
+                .unwrap_err()
+                .to_string()
+                .contains("requires --window-token")
+        );
+
+        let missing_comment = cmd_channel_doc(
+            "http://127.0.0.1:9",
+            "tok",
+            ChannelDocCommand::Comment {
+                command: ChannelDocCommentCommand::Add {
+                    channel_id: "ch-1".into(),
+                    quote: None,
+                    start: Some(0),
+                    end: Some(5),
+                    start_block: None,
+                    start_char: None,
+                    end_block: None,
+                    end_char: None,
+                    window_token: None,
+                    body: "Note".into(),
+                    json: true,
+                },
+            },
+        )
+        .await;
+        assert!(
+            missing_comment
+                .unwrap_err()
+                .to_string()
+                .contains("requires --window-token")
+        );
+
+        // 2. Simulate an 80-block / older-page window token (`m-121..m-200`, contentRevision 55).
+        // Verify ZERO `GET /document` re-fetch occurs and Hub receives the exact original `m-121..m-200` windowToken!
+        let older_window_token_json =
+            r#"{"contentRevision":55,"firstBlockId":"m-121","lastBlockId":"m-200","totalChars":1080}"#;
+
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(4, "application/json", |headers, body| {
+                assert!(
+                    !headers.starts_with("GET /api/channels/ch-1/document"),
+                    "CLI must never re-fetch a fresh 200-block window behind the caller's back: {headers}"
+                );
+                if headers.starts_with("POST /api/channels/ch-1/document/patch ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["mode"], "replace_range");
+                    assert_eq!(parsed["text"], "Edited 121");
+                    assert_eq!(parsed["range"]["anchor"]["docOffset"], 0);
+                    assert_eq!(parsed["range"]["focus"]["docOffset"], 13);
+                    assert_eq!(parsed["range"]["quote"], "Paragraph 121");
+                    assert_eq!(parsed["range"]["windowToken"]["contentRevision"], 55);
+                    assert_eq!(parsed["range"]["windowToken"]["firstBlockId"], "m-121");
+                    assert_eq!(parsed["range"]["windowToken"]["lastBlockId"], "m-200");
+                    assert_eq!(parsed["windowToken"]["firstBlockId"], "m-121");
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "mode": "replace_range",
+                        "appliedStart": 1800,
+                        "appliedEnd": 1810,
+                        "totalChars": 2877,
+                        "mutatedChunks": 1,
+                        "contentRevision": 56
+                    }))
+                    .unwrap();
+                }
+                if headers.starts_with("POST /api/channels/ch-1/document/cursor ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["docOffset"], 0);
+                    assert_eq!(parsed["docEnd"], 13);
+                    assert_eq!(parsed["windowToken"]["firstBlockId"], "m-121");
+                    assert_eq!(parsed["windowToken"]["contentRevision"], 55);
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "docOffset": 1800,
+                        "docEnd": 1813
+                    }))
+                    .unwrap();
+                }
+                if headers.starts_with("POST /api/channels/ch-1/document/comments ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["range"]["anchor"]["blockId"], "b-2");
+                    assert_eq!(parsed["range"]["anchor"]["charOffset"], 5);
+                    assert_eq!(parsed["range"]["focus"]["blockId"], "b-1");
+                    assert_eq!(parsed["range"]["focus"]["charOffset"], 0);
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "comment": {
+                            "id": "cmt-2",
+                            "docStart": 0,
+                            "docEnd": 12,
+                            "startBlockId": "b-1",
+                            "startCharOffset": 0,
+                            "endBlockId": "b-2",
+                            "endCharOffset": 5,
+                            "quote": "Alpha\n\nBravo",
+                            "body": "Reverse cross-block comment",
+                            "status": "open",
+                            "authorLabel": "Daniel",
+                            "authorKind": "user",
+                            "createdAt": "2026-12-20T20:00:00.000Z",
+                            "replies": []
+                        }
+                    }))
+                    .unwrap();
+                }
+                if headers.starts_with("POST /api/channels/ch-1/document/transactions/undo ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["opId"], "op-undo-1");
+                    assert_eq!(parsed["undo"]["transactionGroupId"], "grp-1");
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "opId": "op-undo-1",
+                        "results": [{ "source": { "kind": "flow", "channelId": "ch-1" }, "newRevision": 57 }]
+                    }))
+                    .unwrap();
+                }
+                panic!("unexpected request: {headers}");
+            });
+
+        let (patch_res, cursor_res, comment_res, undo_res) = tokio::join!(
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Patch {
+                    channel_id: "ch-1".into(),
+                    old_text: Some("Paragraph 121".into()),
+                    new_text: "Edited 121".into(),
+                    before_context: None,
+                    after_context: None,
+                    range_start: Some(0),
+                    range_end: Some(13),
+                    start_block: None,
+                    start_char: None,
+                    end_block: None,
+                    end_char: None,
+                    window_token: Some(older_window_token_json.into()),
+                    expected_revision: Some(55),
+                    json: true,
+                },
+            ),
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Cursor {
+                    channel_id: "ch-1".into(),
+                    quote: None,
+                    offset: Some(0),
+                    end: Some(13),
+                    start_block: None,
+                    start_char: None,
+                    end_block: None,
+                    end_char: None,
+                    window_token: Some(older_window_token_json.into()),
+                    verb: Some("editing".into()),
+                    object: None,
+                    json: true,
+                },
+            ),
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Comment {
+                    command: ChannelDocCommentCommand::Add {
+                        channel_id: "ch-1".into(),
+                        quote: None,
+                        start: None,
+                        end: None,
+                        start_block: Some("b-2".into()),
+                        start_char: Some(5),
+                        end_block: Some("b-1".into()),
+                        end_char: Some(0),
+                        window_token: None,
+                        body: "Reverse cross-block comment".into(),
+                        json: true,
+                    },
+                },
+            ),
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Undo {
+                    channel_id: "ch-1".into(),
+                    undo_json: r#"{"transactionGroupId":"grp-1","inverseSpans":[]}"#.into(),
+                    op_id: Some("op-undo-1".into()),
+                    json: true,
+                },
+            ),
+        );
+        patch_res.expect("older-window range patch");
+        cursor_res.expect("older-window cursor");
+        comment_res.expect("two-endpoint comment");
+        undo_res.expect("doc transaction undo");
         server.join().unwrap();
     }
 }

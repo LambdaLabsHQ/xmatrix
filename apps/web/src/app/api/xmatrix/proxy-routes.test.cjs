@@ -37,6 +37,16 @@ function call(routeMod, method, pathnameWithQuery, init = {}) {
   return routeMod[method](new Request(url, { method, ...init }), { params: Promise.resolve({ path: segments }) });
 }
 
+test("document reads keep both historic selection endpoints in drag order", async () => {
+  let route;
+  const api = loadRoute(input => { route = input.route; return new Response("{}"); });
+  await call(api, "GET", "/api/xmatrix/channels/c/document?limit=200&anchorBlockId=end%2F3&focusBlockId=start%2B1");
+  const url = new URL(route, "https://hub.test");
+  assert.equal(url.pathname, protocol.HUB_ROUTES.channel_document("c"));
+  assert.equal(url.searchParams.get("anchorBlockId"), "end/3");
+  assert.equal(url.searchParams.get("focusBlockId"), "start+1");
+});
+
 for (const flag of ["includeCounts=false", "countsOnly=true"]) {
   test(`catalog proxy preserves ${flag} so Hub can skip unnecessary work`, async () => {
     let forwarded;
