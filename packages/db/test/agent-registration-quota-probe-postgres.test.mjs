@@ -1,7 +1,7 @@
 import { connectionString as url, integration, postgresConnections } from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
 import { registrationQuotaSchema } from "./registration-quota.fixture.mjs";
-import { readRegistrationQuotaProbeTargets, recordRegistrationQuotaProbeResult, recordRegistrationUsageLimit,
+import { registrationQuotaProbeTargets, readRegistrationQuotaProbeTargets, recordRegistrationQuotaProbeResult, recordRegistrationUsageLimit,
   registrationQuotaReading, REGISTRATION_QUOTA_POOL_SQL } from "../dist/agent-registration-quota-probe.js";
 
 import { observeRegistrationQuota, readOwnerRegistrationQuotaState, readRegistrationQuotaState,
@@ -77,8 +77,7 @@ integration("registration quota probe targets are the Space's authorized, singly
 
     // Instance readings feed the same pool. Magnitude never chooses the winner.
     const key = { ownerUserId: "owner", machineId: "m1", harness: "claude" };
-    // Another window than the probe read (a reset apart): within one window a
-    // share used read as used up is kept (see registration-quota-scopes).
+    // A different reset identifies a new window.
     const instanceReset = new Date(Date.parse(resetAt) + 3_600_000).toISOString();
     const sample = (ago, percent) => ({ quotaSource: "provider_api",
       quotaObservedAt: new Date(Date.now() - ago).toISOString(),
@@ -93,7 +92,7 @@ integration("registration quota probe targets are the Space's authorized, singly
     assert.equal(state.get(registrationQuotaKey({ ...key, ownerUserId: "outsider" })), undefined);
     assert.equal(state.get(registrationQuotaKey({ ...key, machineId: "m2" })), undefined);
     assert.equal(state.get(registrationQuotaKey({ ...key, harness: "grok" })).quotaUsages[0].percent, 40);
-    await observeRegistrationQuota(database, key, { ...sample(-60_000, 1) }, "future");
+    await observeRegistrationQuota(database, key, { ...sample(-6 * 60_000, 1) }, "future");
     await observeRegistrationQuota(database, key, { quotaUsages: [{ percent: 100 }] }, "untrusted");
     assert.equal((await readRegistrationQuotaState(database, [key], "still-fresh")).get(registrationQuotaKey(key)).quotaUsages[0].percent, 12);
     // A late daemon response cannot overwrite the newer Instance reading either.
@@ -223,5 +222,43 @@ integration("registration quota probe targets are the Space's authorized, singly
       "a far reset is held for at most a week");
     assert.ok(near((await limit({ harness: "grok", resetsAt: "not a time" })).limitedUntil, hours(1)));
     assert.equal(await limit({ harness: "unregistered" }), undefined, "no environment, no reading");
+  } finally { await close(); }
+});
+
+integration("a live account-only probe recovers a usage hold without overriding billing or stale fences", async () => {
+  const { sql, rewrite, close } = await registrationQuotaSchema("quota_recovery");
+  try {
+    await sql(`INSERT INTO data.machine_daemons VALUES ('d1','owner','m1','h1','online','["machine_quota_probe_v2"]',3);
+      INSERT INTO data.agent_registrations VALUES ('owner','m1','grok',1,now(),now());
+      INSERT INTO control.machine_execution_capacity VALUES ('owner','m1',4,1,now());
+      INSERT INTO control.agent_registration_environments VALUES ('owner','m1','grok','{"enabled":true}',1,now())`);
+    const database = postgresConnections(undefined, { rewrite });
+    const key = { ownerUserId: "owner", machineId: "m1", harness: "grok" };
+    const resetAt = new Date(Date.now() + 86_400_000).toISOString();
+    const hold = billingRefusal => database.transaction({}, tx =>
+      recordRegistrationUsageLimit(tx, { ...key, resetsAt: resetAt, billingRefusal }));
+    await hold(false);
+    const [{ targetId, configurationDigest }] = await registrationQuotaProbeTargets(database,
+      { requestId: "recovery", registrations: [key] });
+    const target = { targetId, configurationDigest };
+    const probe = (fresh, age, percent) => {
+      const issued = { requestId: "live", connectionEpoch: 3, targets: [target], ...(fresh ? { fresh } : {}) };
+      return database.transaction({}, tx => recordRegistrationQuotaProbeResult(tx, { ...key, hostId: "h1",
+        issued, now: Date.now(), result: { requestId: "live", connectionEpoch: 3, results: [{ ...target,
+          status: "observed", quotaSource: "provider_api", quotaObservedAt: new Date(Date.now() - age).toISOString(),
+          quotaUsages: [{ percent, resetAt }] }] } }));
+    };
+    const remaining = async () => registrationQuotaReading((await sql(
+      "SELECT * FROM control.registration_quota_observations")).rows[0])?.remainingPercent;
+    await probe(true, 60_000, 1);
+    await probe(false, 0, 1);
+    assert.equal(await remaining(), 0);
+    await probe(true, 0, 1);
+    assert.equal(await remaining(), 99);
+    await probe(true, 60_000, 100);
+    assert.equal(await remaining(), 99);
+    await hold(true);
+    await probe(true, 0, 1);
+    assert.equal(await remaining(), 0, "a percentage cannot clear a billing refusal");
   } finally { await close(); }
 });

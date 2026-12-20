@@ -44,6 +44,19 @@ expiry never authorizes work. Unavailable probes or an offline machine do not
 create a successful quota observation. The fixed deadline is not extended by
 HTTP replay, quota probes or reconnects.
 
+Provider percentages can fall when the plan changes even if the reset time
+does not. For every harness, a later reading replaces the same account or
+model window. Equal-time samples retain the higher usage. A window exhausted
+by an actual refusal carries a Hub-only marker in the existing window JSON.
+A passive sample cannot reopen that window by rounding usage down. A newer
+forced probe can. Pre-existing rows without a marker are provider snapshots.
+
+A forced probe can also release an unresolved usage hold if it reports
+positive headroom after the hold, including for an account with no model
+windows. A partial read cannot clear the hold over known model windows.
+Billing holds keep their separate rules. Redeeming a reset credit triggers
+a probe and leaves the stored reading intact until the provider responds.
+
 **Check quota & retry now** sends only `action: "check"` to the existing
 endpoint. It selects waiting and brings even a distant check forward. Only a
 reading newer than the click can resume the same model. Concurrent clicks

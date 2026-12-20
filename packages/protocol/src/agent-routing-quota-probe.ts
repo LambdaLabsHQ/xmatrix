@@ -1,6 +1,6 @@
 import {
   quotaFutureSkewSec,
-  quotaMergeUsedPercent,
+  quotaPreserveWindow,
   quotaRefusalAttributionMode,
   quotaResetMatches,
 } from "@xmatrix/core-mbt";
@@ -38,7 +38,7 @@ export interface RoutingQuotaProbeRequest {
    * its balance and currency alone. Only with `quotaAccount`. A daemon that
    * predates it ignores the field and reports such a harness unsupported. */
   accountBalance?: true;
-  /** A Codex plan transition can return an explicit positive verdict before its windows. */
+  /** A plan transition can return an explicit positive verdict before its windows. */
   accountVerdictOnly?: true;
   /** Asks for the windows that constrain only some models (`scopedQuotaUsages`,
    * each with its `scope`), which may then be a result's only windows. A
@@ -72,6 +72,9 @@ export interface RoutingQuotaWindow {
   /** A scoped window's scope; an account window has none. */
   scope?: string;
 }
+
+/** Only the Hub's refusal attribution may set this storage-only marker. */
+type StoredQuotaWindow = RoutingQuotaWindow & { refused?: true };
 
 export const ROUTING_QUOTA_MAX_WINDOWS = 8;
 /** The longest scope a scoped window may name, in UTF-8 bytes. */
@@ -108,29 +111,30 @@ export interface RoutingQuotaRecord {
   /** The account's own headroom (its account windows, or a prepaid balance),
    * absent when none counts. */
   account?: RoutingObservation<number>;
-  windows: RoutingQuotaWindow[];
+  windows: StoredQuotaWindow[];
   quotaAccount?: LlmQuotaAccount;
   /** Present on a complete reading only. */
-  scoped?: { windows: RoutingQuotaWindow[]; expiresAt?: string };
+  scoped?: { windows: StoredQuotaWindow[]; expiresAt?: string };
 }
 
 /** A reading (an Instance's usage, a probe result) as it is stored, or none
  * when it is not a provider read or nothing of it counts at `now`. */
 export function routingQuotaRecord(usage: unknown, now: number, harness?: string): RoutingQuotaRecord | undefined {
   if (!usage || typeof usage !== "object" || Array.isArray(usage)) return undefined;
-  const row = usage as Record<string, unknown>;
+  const row = fromPreScopeCursorWire(usage, harness ?? "") as Record<string, unknown>;
   const observed = clampRoutingQuotaObservedTime(
     typeof row.quotaObservedAt === "string" ? Date.parse(row.quotaObservedAt) : NaN, now);
   if (row.quotaSource !== "provider_api" || observed === undefined) return undefined;
   const parsed = parseLlmQuotaAccount(row.quotaAccount);
-  // Mark the verdict only at a server-bound Codex read. A window disappearing
-  // later at its reset must never turn an old account flag into a new reading.
-  const verdictOnly = harness === "codex" && parsed?.allowed === true
-    && (row.quotaUsages === undefined || (Array.isArray(row.quotaUsages) && !row.quotaUsages.length));
+  // Only an originally windowless provider verdict qualifies. Expiry of the
+  // last window or a scoped-only reading cannot manufacture account credit.
+  const empty = (value: unknown) => value === undefined || (Array.isArray(value) && !value.length);
+  const verdictOnly = parsed?.allowed === true && !quotaAccountBalance(parsed)
+    && empty(row.quotaUsages) && empty(row.scopedQuotaUsages);
   const quotaAccount = verdictOnly ? { ...parsed, windowless: true as const } : parsed;
-  const account = routingQuotaObservation(verdictOnly ? { ...row, quotaAccount } : usage, now);
+  const account = routingQuotaObservation(verdictOnly ? { ...row, quotaAccount } : row, now);
   const complete = Array.isArray(row.scopedQuotaUsages);
-  const scopedExpiresAt = complete ? routingScopedQuotaExpiry(usage, now) : undefined;
+  const scopedExpiresAt = complete ? routingScopedQuotaExpiry(row, now) : undefined;
   if (!account && !scopedExpiresAt) return undefined;
   return { observedAt: new Date(observed).toISOString(), ...(account ? { account } : {}),
     windows: currentRoutingQuotaWindows(usageWindows(row.quotaUsages, false), now),
@@ -189,7 +193,7 @@ export function routingQuotaProbeObservations(value: unknown, expected: RoutingQ
   return response.results.flatMap(result => {
     if (result.status !== "observed") return [];
     const harness = result.targetId.startsWith("registration:") ? result.targetId.slice("registration:".length) : "";
-    const record = routingQuotaRecord(fromPreScopeCursorWire(result, harness), now, harness);
+    const record = routingQuotaRecord(result, now, harness);
     return record ? [{ targetId: result.targetId, configurationDigest: result.configurationDigest, record }] : [];
   });
 }
@@ -198,14 +202,19 @@ export function routingQuotaProbeObservations(value: unknown, expected: RoutingQ
  * catalog response), that still count at `now`: a window whose reset time has
  * passed is gone, and one without a readable reset time is kept without one. */
 export function currentRoutingQuotaWindows(value: unknown, now: number): RoutingQuotaWindow[] {
+  return readQuotaWindows(value, now, false);
+}
+
+function readQuotaWindows(value: unknown, now: number, stored: boolean): StoredQuotaWindow[] {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((item): RoutingQuotaWindow[] => {
+  return value.flatMap((item): StoredQuotaWindow[] => {
     if (!item || typeof item !== "object") return [];
-    const { label, usedPercent, resetAt, scope } = item as Record<string, unknown>;
+    const { label, usedPercent, resetAt, scope, refused } = item as Record<string, unknown>;
     if (typeof usedPercent !== "number" || !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return [];
     const reset = routingQuotaResetTime(resetAt);
     if (Number.isFinite(reset) && reset <= now) return [];
     return [{ ...(typeof label === "string" && label ? { label } : {}), usedPercent,
+      ...(stored && refused === true && usedPercent === 100 ? { refused: true as const } : {}),
       ...(Number.isFinite(reset) ? { resetAt: new Date(reset).toISOString() } : {}),
       ...(typeof scope === "string" && scope ? { scope } : {}) }];
   }).slice(0, ROUTING_QUOTA_MAX_WINDOWS);
@@ -213,7 +222,7 @@ export function currentRoutingQuotaWindows(value: unknown, now: number): Routing
 
 /** A stored reading's windows back in usage form (`percent`), for `routingQuotaObservation`. */
 export function routingQuotaUsageWindows(windows: readonly RoutingQuotaWindow[]) {
-  return windows.map(({ usedPercent, ...window }) => ({ ...window, percent: usedPercent }));
+  return windows.map(({ usedPercent, refused: _refused, ...window }: StoredQuotaWindow) => ({ ...window, percent: usedPercent }));
 }
 
 /** Which window a provider refusal used up, together with the reading that
@@ -271,48 +280,61 @@ export function attributeRoutingQuotaRefusal(
     mode === "account_used_up" ? accountUsedUp :
     undefined;
   if (!matched) return undefined;
-  const soleWindow = candidates.length === 1 ? matched.window : undefined;
+
   const mark = (windows: readonly RoutingQuotaWindow[]) =>
-    windows.map(window => window === soleWindow ? { ...window, usedPercent: 100 } : window);
+    windows.map(window => window === matched.window ? { ...window, usedPercent: 100, refused: true as const } : window);
   const windows = mark(record.windows);
   const scoped = record.scoped ? mark(record.scoped.windows) : undefined;
-  const updated = routingQuotaRecord({
-    quotaSource: "provider_api",
-    quotaObservedAt: record.observedAt,
-    quotaUsages: routingQuotaUsageWindows(windows),
-    ...(scoped ? { scopedQuotaUsages: routingQuotaUsageWindows(scoped) } : {}),
-    ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
-  }, now);
+  const updated = routingQuotaRecordWithWindows(record, windows, scoped, now);
   if (!updated) return undefined;
   return matched.scope === ACCOUNT_QUOTA_SCOPE
     ? { usedUp: "account", record: updated }
     : { usedUp: "scope", scope: matched.scope, record: updated };
 }
 
-/**
- * Merge fresh windows against stored windows of the same part, keeping the
- * larger share used for any window with the same label, same scope (or both
- * account windows), and a reset within `ROUTING_QUOTA_RESET_MATCH_MS`. A
- * window marked used up by a refusal is not reopened by a later reading that
- * rounds or lags it below 100%; its reset moves `resetAt`, making it a new
- * window.
- */
+/** Recompute both expiries and the account headroom after attribution or
+ * merging. The storage-only refusal marker never travels on the usage wire. */
+export function routingQuotaRecordWithWindows(
+  record: RoutingQuotaRecord,
+  windows: StoredQuotaWindow[],
+  scoped: StoredQuotaWindow[] | undefined,
+  now: number,
+): RoutingQuotaRecord | undefined {
+  const usage = {
+    quotaSource: "provider_api",
+    quotaObservedAt: record.observedAt,
+    quotaUsages: routingQuotaUsageWindows(windows),
+    ...(scoped ? { scopedQuotaUsages: routingQuotaUsageWindows(scoped) } : {}),
+    ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
+  };
+  // An account-only observation already carries its own headroom and expiry.
+  // Only changed metered windows need to derive them again.
+  const account = windows.length ? routingQuotaObservation(usage, now) : record.account;
+  const expiresAt = scoped ? routingScopedQuotaExpiry(usage, now) : undefined;
+  if (!account && !expiresAt) return undefined;
+  return { observedAt: record.observedAt, windows, ...(account ? { account } : {}),
+    ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
+    ...(scoped ? { scoped: { windows: scoped, ...(expiresAt ? { expiresAt } : {}) } } : {}) };
+}
+
+/** Each part is time-fenced by its owner. Within a cycle the denominator
+ * can change. Keep the high-water mark only on ties or while protecting an
+ * attributed refusal from passive readings. A newer forced probe can recover. */
 export function mergeRoutingQuotaWindows(
-  incoming: readonly RoutingQuotaWindow[],
-  stored: readonly RoutingQuotaWindow[],
-): RoutingQuotaWindow[] {
-  if (!stored.length) return [...incoming];
+  incoming: readonly StoredQuotaWindow[],
+  stored: unknown,
+  options: { now: number; sameTime: boolean; freshProbe: boolean },
+): StoredQuotaWindow[] {
+  const previous = readQuotaWindows(stored, options.now, true);
   return incoming.map(window => {
-    const incomingReset = window.resetAt ? Date.parse(window.resetAt) : NaN;
-    if (!Number.isFinite(incomingReset)) return window;
-    let keptUsed = window.usedPercent;
-    for (const previous of stored) {
-      if ((previous.label ?? undefined) !== (window.label ?? undefined)) continue;
-      if ((previous.scope ?? undefined) !== (window.scope ?? undefined)) continue;
-      const previousReset = previous.resetAt ? Date.parse(previous.resetAt) : NaN;
-      keptUsed = quotaMergeUsedPercent(keptUsed, previous.usedPercent, quotaResetMatches(previousReset, incomingReset));
-    }
-    return keptUsed > window.usedPercent ? { ...window, usedPercent: keptUsed } : window;
+    const reset = Date.parse(window.resetAt ?? "");
+    const matches = previous.filter(old => old.label === window.label
+      && old.scope?.trim().toLowerCase() === window.scope?.trim().toLowerCase()
+      && quotaPreserveWindow(quotaResetMatches(Date.parse(old.resetAt ?? ""), reset),
+        options.sameTime, old.refused === true, options.freshProbe && window.usedPercent < 100));
+    if (!matches.length) return window;
+    return { ...window, usedPercent: Math.max(window.usedPercent, ...matches.map(old => old.usedPercent)),
+      ...(matches.some(old => old.refused) ? { refused: true as const } : {}) };
   });
 }
 
@@ -521,8 +543,7 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
     const scopedQuotaUsages = result.scopedQuotaUsages === undefined ? undefined
       : probeWindows(result.scopedQuotaUsages, true, true);
     // Credit units and reset credits alone cannot clear a refusal.
-    const verdictOnly = request.accountVerdictOnly && identity.targetId === "registration:codex"
-      && quotaAccount?.allowed === true;
+    const verdictOnly = request.accountVerdictOnly && quotaAccount?.allowed === true;
     if (result.quotaUsages !== undefined ? !quotaUsages.length
       : !scopedQuotaUsages?.length && !quotaAccountBalance(quotaAccount) && !verdictOnly) {
       throw new QuotaProbeValidationError("window_count", "Invalid quota probe window count");

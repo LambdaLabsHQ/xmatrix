@@ -604,7 +604,7 @@ pub fn quota_detect_harness_account_delta(Bool, Bool, Bool, Int32, Int32, Bool, 
 
 pub fn quota_future_skew_sec(Int64, Int64) -> Int64
 
-pub fn quota_merge_used_percent(Int32, Int32, Bool) -> Int32
+pub fn quota_preserve_window(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn quota_recovery_route(Bool, Bool, Bool, Bool) -> QuotaRecoveryRoute
 
