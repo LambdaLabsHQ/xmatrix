@@ -40,6 +40,7 @@ function loadRelayPageSession(overrides = {}) {
     },
     "./agent-launch-coordinator-wake": { async wakeAgentLaunchCoordinator() {} },
     "./channel-block-do-host": { ChannelBlockDoHost: class {}, isChannelBlockSocket: () => false },
+    "./channel-document-do-host": { ChannelDocumentDoHost: class {}, isChannelDocumentSocket: () => false },
     "./page-session-id": { pageSessionId: () => "page-session" },
     "./workspace-resource-notification": { async notifyWorkspaceResource() {} },
   };

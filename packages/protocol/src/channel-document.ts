@@ -44,6 +44,18 @@ export interface ChannelDocumentTransclusionRef {
   readonly tokenEnd: number;
 }
 
+export interface ChannelDocumentBlockAttachment {
+  readonly id: string;
+  /** 1-based legacy slot index within this block (`attachment:<slot>`). */
+  readonly slot: number;
+  readonly contentHash: string;
+  readonly mimeType: string;
+  readonly name: string;
+  readonly size: number;
+  /** Canonical content-addressed media/file reference (`xmatrix:channel-media/...` or `xmatrix:channel-file/...`). */
+  readonly mediaRef?: string;
+}
+
 export interface ChannelDocumentBlockSpan {
   readonly blockId: string;
   /** 0-based UTF-16 start offset in `ChannelDocumentView.text`. */
@@ -53,6 +65,7 @@ export interface ChannelDocumentBlockSpan {
   readonly entityVersion?: number;
   readonly editable: boolean;
   readonly hasAttachments: boolean;
+  readonly attachments?: readonly ChannelDocumentBlockAttachment[];
   readonly transclusion?: {
     readonly pageId: string;
     readonly sectionSlug?: string;
@@ -84,6 +97,25 @@ export interface ChannelDocumentCommentReply {
   readonly createdAt: string;
 }
 
+/**
+ * Source-scoped span within a cross-document (Flow <-> embedded Memory Page)
+ * comment. Storing each source's quote separately ensures Hub can verify
+ * dual-reader access before revealing any restricted Page excerpt.
+ */
+export interface CrossSourceCommentSpan {
+  readonly source: UnifiedDocumentRef;
+  readonly expectedRevision: number;
+  readonly startBlockId?: string;
+  readonly startCharOffset: number;
+  readonly endBlockId?: string;
+  readonly endCharOffset: number;
+  readonly quote: string;
+  readonly placement?: {
+    readonly blockId: string;
+    readonly tokenStart: number;
+  };
+}
+
 interface ChannelDocumentCommentFields {
   readonly quote: string;
   readonly body: string;
@@ -94,6 +126,9 @@ interface ChannelDocumentCommentFields {
   readonly resolvedAt?: string;
   readonly resolvedBy?: string;
   readonly replies: readonly ChannelDocumentCommentReply[];
+  /** Present on cross-source (Flow <-> Memory Page) comments. */
+  readonly sourceSpans?: readonly CrossSourceCommentSpan[];
+  readonly crossSource?: boolean;
 }
 
 export interface ChannelDocumentCommentPayload extends ChannelDocumentCommentFields {
@@ -106,6 +141,7 @@ export interface ChannelDocumentCommentPayload extends ChannelDocumentCommentFie
 }
 
 export interface ChannelDocumentCommentView extends ChannelDocumentCommentFields {
+  readonly version?: number;
   readonly id: string;
   readonly docStart: number;
   readonly docEnd: number;
@@ -128,6 +164,7 @@ export interface ChannelDocumentCommentCreateRequest extends DocumentBlockEndpoi
   readonly docEnd?: number;
   readonly windowToken?: DocumentWindowToken;
   readonly range?: DirectedDocumentRange;
+  readonly sourceSpans?: readonly CrossSourceCommentSpan[];
   readonly contextBefore?: string;
   readonly contextAfter?: string;
   readonly body: string;
@@ -225,6 +262,7 @@ export type ChannelDocumentPatchRequest =
     }
   | ({
       readonly mode: "replace_range";
+      readonly wholeBlock?: boolean;
       readonly range: DirectedDocumentRange;
       readonly text: string;
     } & DocumentPatchWriteMeta);
@@ -238,6 +276,17 @@ export interface DocumentTransactionSpanBase extends DocumentBlockEndpointPair {
   readonly expectedText: string;
 }
 
+export interface DocumentAttachmentRestoreEntry {
+  readonly slot?: number;
+  readonly blockId: string;
+  readonly id: string;
+  readonly objectKey: string;
+  readonly contentHash: string;
+  readonly size: number;
+  readonly mimeType: string;
+  readonly name: string;
+}
+
 export interface DocumentTransactionSpan extends DocumentTransactionSpanBase {
   readonly placementId?: string;
   /** The reference we actually selected through, independent of the Page offset. */
@@ -246,6 +295,14 @@ export interface DocumentTransactionSpan extends DocumentTransactionSpanBase {
     readonly blockId: string;
     readonly tokenStart: number;
   };
+  /** Legacy non-inline attachment IDs explicitly selected for deletion inside this Flow span. */
+  readonly removeAttachmentIds?: readonly string[];
+  /**
+   * When true on a pure tail insertion (`from === to === totalChars`), creates a
+   * new trailing block authored by the caller without modifying the previous tail
+   * block (even when that tail block belongs to another author or is read-only).
+   */
+  readonly appendAtTail?: boolean;
 }
 
 export interface DocumentTransactionRequest {
@@ -256,7 +313,10 @@ export interface DocumentTransactionRequest {
 }
 
 export interface DocumentInverseSpan extends DocumentTransactionSpanBase {
+  readonly removeAttachmentIds?: readonly string[];
   readonly restoreText: string;
+  /** Legacy attachment descriptors removed during the forward transaction, restored atomically on undo. */
+  readonly restoreAttachments?: readonly DocumentAttachmentRestoreEntry[];
 }
 
 export interface DocumentTransactionUndoToken {
@@ -520,7 +580,8 @@ export function parseChannelDocumentPatchRequest(value: unknown): ChannelDocumen
     const range = parseDirectedDocumentRange(value.range);
     const text = parseBoundedText(value.text, MAX_PATCH_TEXT_CHARS, true);
     if (!range || text === undefined) return undefined;
-    return { mode: "replace_range", range, text, ...meta };
+    if (value.wholeBlock !== undefined && typeof value.wholeBlock !== "boolean") return undefined;
+    return { mode: "replace_range", range, text, ...(value.wholeBlock ? { wholeBlock: true } : {}), ...meta };
   }
   return undefined;
 }
@@ -572,6 +633,75 @@ export function parseChannelDocumentCursorRequest(value: unknown): ChannelDocume
 const MAX_DOC_COMMENT_BODY_CHARS = 16_000;
 const MAX_DOC_COMMENT_QUOTE_CHARS = 4_000;
 const MAX_DOC_COMMENT_REPLIES = 200;
+const MAX_CROSS_SOURCE_COMMENT_SPANS = 16;
+const MAX_SPAN_REMOVE_ATTACHMENTS = 64;
+
+export function parseCrossSourceCommentSpan(raw: unknown): CrossSourceCommentSpan | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const source = parseUnifiedDocumentRef(raw.source);
+  const expectedRevision = parseNonNegInt(raw.expectedRevision);
+  const startCharOffset = parseNonNegInt(raw.startCharOffset);
+  const endCharOffset = parseNonNegInt(raw.endCharOffset);
+  const quote = parseBoundedText(raw.quote, MAX_DOC_COMMENT_QUOTE_CHARS, true);
+  if (!source || expectedRevision === undefined || startCharOffset === undefined || endCharOffset === undefined || quote === undefined) {
+    return undefined;
+  }
+  const startBlockId = raw.startBlockId === undefined ? undefined : parseBoundedText(raw.startBlockId, MAX_ID_LEN)?.trim();
+  const endBlockId = raw.endBlockId === undefined ? undefined : parseBoundedText(raw.endBlockId, MAX_ID_LEN)?.trim();
+  if ((raw.startBlockId !== undefined && !startBlockId) || (raw.endBlockId !== undefined && !endBlockId)) {
+    return undefined;
+  }
+  if (source.kind === "flow" && !startBlockId) return undefined;
+  if (source.kind === "page" && endCharOffset < startCharOffset) return undefined;
+  if (source.kind === "flow" && (!endBlockId || endBlockId === startBlockId) && endCharOffset < startCharOffset) {
+    return undefined;
+  }
+  let placement: CrossSourceCommentSpan["placement"];
+  if (raw.placement !== undefined) {
+    if (source.kind !== "page" || !isPlainRecord(raw.placement)) return undefined;
+    const blockId = parseBoundedText(raw.placement.blockId, MAX_ID_LEN)?.trim();
+    const tokenStart = parseNonNegInt(raw.placement.tokenStart);
+    if (!blockId || tokenStart === undefined) return undefined;
+    placement = { blockId, tokenStart };
+  }
+  return {
+    source,
+    expectedRevision,
+    ...(startBlockId ? { startBlockId } : {}),
+    startCharOffset,
+    ...(endBlockId ? { endBlockId } : {}),
+    endCharOffset,
+    quote,
+    ...(placement ? { placement } : {}),
+  };
+}
+
+function parseOptionalCrossSourceSpans(raw: unknown): readonly CrossSourceCommentSpan[] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_CROSS_SOURCE_COMMENT_SPANS) return null;
+  const spans: CrossSourceCommentSpan[] = [];
+  for (const item of raw) {
+    const parsed = parseCrossSourceCommentSpan(item);
+    if (!parsed) return null;
+    spans.push(parsed);
+  }
+  return spans;
+}
+
+function parseAttachmentRestoreEntry(raw: unknown): DocumentAttachmentRestoreEntry | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const blockId = parseBoundedText(raw.blockId, MAX_ID_LEN)?.trim();
+  const id = parseBoundedText(raw.id, MAX_ID_LEN)?.trim();
+  const objectKey = parseBoundedText(raw.objectKey, 2_000)?.trim();
+  const contentHash = parseBoundedText(raw.contentHash, 128)?.trim();
+  const size = parseNonNegInt(raw.size);
+  const mimeType = parseBoundedText(raw.mimeType, 300)?.trim();
+  const name = parseBoundedText(raw.name, 1_000)?.trim();
+  if (!blockId || !id || !objectKey || !contentHash || size === undefined || !mimeType || !name) return undefined;
+  const slot = parseNonNegInt(raw.slot);
+  if (raw.slot !== undefined && !slot) return undefined;
+  return { blockId, id, objectKey, contentHash, size, mimeType, name, ...(slot ? { slot } : {}) };
+}
 
 function parseCommentAuthorKind(raw: unknown): "user" | "agent" {
   return raw === "agent" ? "agent" : "user";
@@ -626,6 +756,9 @@ export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumen
       if (parsed) replies.push(parsed);
     }
   }
+  const sourceSpans = parseOptionalCrossSourceSpans(raw.sourceSpans);
+  if (sourceSpans === null) return undefined;
+  const crossSource = raw.crossSource === true || (sourceSpans !== undefined && sourceSpans.some((s) => s.source.kind === "page"));
   return {
     charStart: raw.charStart,
     charEnd: raw.charEnd,
@@ -639,6 +772,8 @@ export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumen
     createdAt,
     ...(resolvedAt ? { resolvedAt } : {}),
     ...(resolvedBy ? { resolvedBy } : {}),
+    ...(sourceSpans ? { sourceSpans } : {}),
+    ...(crossSource ? { crossSource: true } : {}),
     replies,
   };
 }
@@ -680,7 +815,11 @@ export function parseChannelDocumentCommentCreateRequest(
   if (!windowAndRange) return undefined;
   const blockEndpoints = parseOptionalBlockEndpoints(value);
   if (!blockEndpoints) return undefined;
-  if (quote === undefined && docStart === undefined && !windowAndRange.range && !blockEndpoints.startBlockId) return undefined;
+  const sourceSpans = parseOptionalCrossSourceSpans(value.sourceSpans);
+  if (sourceSpans === null) return undefined;
+  if (quote === undefined && docStart === undefined && !windowAndRange.range && !blockEndpoints.startBlockId && !sourceSpans) {
+    return undefined;
+  }
   const ctx = parsePatchContext(value);
   if (!ctx) return undefined;
   return {
@@ -689,6 +828,7 @@ export function parseChannelDocumentCommentCreateRequest(
     ...(docEnd !== undefined ? { docEnd } : {}),
     ...windowAndRange,
     ...blockEndpoints,
+    ...(sourceSpans ? { sourceSpans } : {}),
     ...ctx,
     body: body.trim(),
   };
@@ -751,6 +891,32 @@ function parseTransactionSpanCommon(value: unknown): DocumentTransactionSpan | u
   if (value.windowToken !== undefined && !windowToken) return undefined;
   const blockEndpoints = parseOptionalBlockEndpoints(value);
   if (!blockEndpoints) return undefined;
+  let removeAttachmentIds: string[] | undefined;
+  if (value.removeAttachmentIds !== undefined) {
+    if (
+      source.kind !== "flow"
+      || !Array.isArray(value.removeAttachmentIds)
+      || value.removeAttachmentIds.length > MAX_SPAN_REMOVE_ATTACHMENTS
+    ) {
+      return undefined;
+    }
+    const seen = new Set<string>();
+    removeAttachmentIds = [];
+    for (const rawId of value.removeAttachmentIds) {
+      const attId = parseBoundedText(rawId, MAX_ID_LEN)?.trim();
+      if (!attId) return undefined;
+      if (!seen.has(attId)) {
+        seen.add(attId);
+        removeAttachmentIds.push(attId);
+      }
+    }
+  }
+  const appendAtTail = value.appendAtTail === undefined
+    ? undefined
+    : typeof value.appendAtTail === "boolean"
+      ? value.appendAtTail
+      : null;
+  if (appendAtTail === null || (appendAtTail === true && source.kind !== "flow")) return undefined;
   return {
     source,
     ...(placementId ? { placementId } : {}),
@@ -760,6 +926,8 @@ function parseTransactionSpanCommon(value: unknown): DocumentTransactionSpan | u
     to,
     ...(windowToken ? { windowToken } : {}),
     ...blockEndpoints,
+    ...(removeAttachmentIds && removeAttachmentIds.length > 0 ? { removeAttachmentIds } : {}),
+    ...(appendAtTail ? { appendAtTail: true } : {}),
     expectedText,
   };
 }
@@ -795,7 +963,23 @@ export function parseDocumentTransactionUndoRequest(value: unknown): DocumentTra
     const common = parseTransactionSpanCommon(item);
     const restoreText = parseBoundedText(item.restoreText, MAX_PATCH_TEXT_CHARS, true);
     if (!common || restoreText === undefined) return undefined;
-    inverseSpans.push({ ...common, restoreText });
+    let restoreAttachments: DocumentAttachmentRestoreEntry[] | undefined;
+    if (item.restoreAttachments !== undefined) {
+      if (!Array.isArray(item.restoreAttachments) || item.restoreAttachments.length > MAX_SPAN_REMOVE_ATTACHMENTS) {
+        return undefined;
+      }
+      restoreAttachments = [];
+      for (const rawEntry of item.restoreAttachments) {
+        const parsedEntry = parseAttachmentRestoreEntry(rawEntry);
+        if (!parsedEntry) return undefined;
+        restoreAttachments.push(parsedEntry);
+      }
+    }
+    inverseSpans.push({
+      ...common,
+      restoreText,
+      ...(restoreAttachments && restoreAttachments.length > 0 ? { restoreAttachments } : {}),
+    });
   }
   return {
     opId,

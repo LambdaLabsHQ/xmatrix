@@ -4,6 +4,7 @@ import {
   PageControlError,
   PostgresMessageRepository,
   PostgresPageRepository,
+  copySelectedDocumentMediaInTx,
   moveDocumentCommentsInTx,
   readSpaceCommandReplay,
   storeSpaceCommandReplay,
@@ -11,10 +12,12 @@ import {
   type PagePrincipal,
 } from "@xmatrix/db";
 import {
+  channelMediaReferences, channelFileReferences, pageMediaReferences, pageFileReferences,
   reassemblePageMarkdownFromBlocks,
   sha256Hex,
   type ChannelDocumentPatchRequest,
   type ChannelDocumentPatchResponse,
+  type DocumentAttachmentRestoreEntry,
   type DocumentInverseSpan,
   type DocumentTransactionFlowBlockUpdate,
   type DocumentTransactionRequest,
@@ -40,12 +43,13 @@ import {
   type StorageChunkInput,
 } from "./channel-document-adapter";
 import {
-  appendChannelMessage,
+  appendDocumentSectionInTx,
+  committedLiveRouting,
+  committedWorkTarget,
   deliverDocumentPatchBatchSideEffects,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
-import { documentEnds, MAX_DOCUMENT_WINDOW_CHUNKS, projectHistoryPayloadWindow, readSelectionHistory } from "./channel-document-window";
-import { scheduleChannelAbout } from "./channel-about-schedule";
+import { documentEnds, MAX_DOCUMENT_WINDOW_CHUNKS, projectHistoryPayloadWindow, readLegacySelectionHistory, readSelectionHistory } from "./channel-document-window";
 import { sessionCall, sessionPrincipal } from "./index-routes-pages";
 import { guardRunningNornBlocks, nornBlocks } from "./norn-host";
 import { runningPageNornPrograms } from "./norn-page-programs";
@@ -56,7 +60,7 @@ import {
   postgresPrepareAndCommitDocumentPatchInTx,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
-import { channelAboutEventForMessage, dispatchProductMessageTombstonePostCommit } from "./product-message-post-commit";
+import { dispatchProductMessagePostCommit, dispatchProductMessageTombstonePostCommit } from "./product-message-post-commit";
 import { canonicalJson } from "./relay-v2-primitives";
 import { runPrincipalOf } from "./run-principal";
 import type { Env } from "./types";
@@ -133,6 +137,7 @@ interface NormalizedSourceEdit {
   readonly spanIndex: number;
   readonly span: DocumentTransactionSpan;
   readonly insertText: string;
+  readonly restoreAttachments?: readonly DocumentAttachmentRestoreEntry[];
 }
 
 interface LoadedFlowSnapshot {
@@ -148,7 +153,7 @@ async function loadFlowSnapshot(
   span: Pick<DocumentTransactionSpan, "windowToken" | "startBlockId" | "endBlockId">,
 ): Promise<LoadedFlowSnapshot> {
   const restore = span.windowToken?.firstBlockId === null && span.startBlockId;
-  const history = await readSelectionHistory(env, {
+  const history = await (restore ? readLegacySelectionHistory : readSelectionHistory)(env, {
     channelId, principal, order: "position", documentEndpoints: documentEnds(span),
     limit: restore ? 1 : MAX_DOCUMENT_WINDOW_CHUNKS,
   });
@@ -267,6 +272,7 @@ interface UnifiedTransactionExecutionInput {
   readonly actor: DocumentWriteActor;
   readonly opId: string;
   readonly spans: readonly NormalizedSourceEdit[];
+  readonly session?: { readonly launch?: boolean; readonly wait?: boolean; readonly invocationSelections?: unknown };
   readonly incomingClearProofPrefix?: string;
   /** Optional database injection for isolated tests. */
   readonly authorityDatabase?: AuthorityDatabase;
@@ -306,6 +312,31 @@ async function runUnifiedTransactionCore(
   }
   const orderedSourceKeys = [...groupsByKey.keys()].sort();
   const hasMultipleSources = orderedSourceKeys.length > 1;
+  const transfers: { pageId: string; hash: string; toPage: boolean }[] = [];
+  if (hasMultipleSources) {
+    for (const group of groupsByKey.values()) {
+      const dest = group.source;
+      const toPage = dest.kind === "page";
+      for (const [index, entry] of group.edits.entries()) {
+        let text = entry.insertText;
+        if (!text) continue;
+        for (const [kind, files] of [
+          ["media", toPage ? channelMediaReferences(text) : pageMediaReferences(text)],
+          ["file", toPage ? channelFileReferences(text) : pageFileReferences(text)],
+        ] as const) {
+          for (const file of files) {
+            const ref = `xmatrix:${toPage ? "channel" : "page"}-${kind}/${file}`;
+            const src = spans.find(e => e.span.source.kind !== dest.kind && e.span.expectedText?.includes(ref))?.span.source;
+            const page = toPage ? dest : src;
+            if (!src || page?.kind !== "page") continue;
+            transfers.push({ pageId: page.pageId, hash: file.slice(0, 64), toPage });
+            text = text.replaceAll(ref, `xmatrix:${toPage ? "page" : "channel"}-${kind}/${file}`);
+          }
+        }
+        if (text !== entry.insertText) group.edits[index] = { ...entry, insertText: text };
+      }
+    }
+  }
   const actorSnapshot = documentActorSnapshot(actor);
   const pagePrincipal: PagePrincipal = runPrincipalOf(authUser);
 
@@ -317,8 +348,9 @@ async function runUnifiedTransactionCore(
       // Digest the original request. A replay must not resolve its old quote
       // a second time against a document that the first call already changed.
       ...(input.patch ? { patch: input.patch.request } : {
-        spans: spans.map(({ span, insertText }) => ({ ...span, insertText })),
+        spans: spans.map(({ span, insertText, restoreAttachments }) => ({ ...span, insertText, ...(restoreAttachments ? { restoreAttachments } : {}) })),
       }),
+      ...(input.session ? { session: input.session } : {}),
       ...(input.incomingClearProofPrefix ? { undo: input.incomingClearProofPrefix } : {}),
     }),
   );
@@ -364,17 +396,11 @@ async function runUnifiedTransactionCore(
       const host = placements[0];
       if (!loadedFlow && host) loadedFlow = await loadFlowSnapshot(env, hostChannelId, actor.principal, host);
 
-      // Special single-Flow append into empty window when no recalled carrier exists:
-      let pendingEmptyFlowAppend: {
-        readonly channelId: string;
-        readonly body: string;
-        readonly expectedRevision: number;
-      } | undefined;
-
       const messagesRepo = new PostgresMessageRepository(db);
       const pageRepo = new PostgresPageRepository(db, pageRepositoryOptions(env));
 
       interface PostCommitEffects {
+        publishAppend?: () => Promise<void>;
         flowCommitResult?: Record<string, unknown>;
         flowChannelId?: string;
         flowRecalledChunkIds?: readonly string[];
@@ -412,6 +438,35 @@ async function runUnifiedTransactionCore(
             };
           }
 
+          // An inverse is supplied by the client. Only restore blobs named in
+          // an actual receipt for this principal, channel and target revision.
+          const proofKey = async (prefix: string, media: unknown) => ({
+            commandId: `doc-media:${prefix}`, commandKind: "document-media-undo", spaceId,
+            requestDigest: await sha256Hex(canonicalJson({ hostChannelId, principal: actor.principal, media })),
+          });
+          const incoming = spans.filter(e => e.restoreAttachments?.length)
+            .map(e => [e.span.source, e.span.expectedRevision, e.restoreAttachments]);
+          if (incoming.length) {
+            const denied = () => new DocumentTransactionHttpError("invalid_undo", 409, "Attachment undo receipt is invalid or expired.");
+            if (!input.incomingClearProofPrefix || !await readSpaceCommandReplay(tx, "document_media_undo_read_v1",
+              await proofKey(input.incomingClearProofPrefix, incoming), denied)) throw denied();
+          }
+
+          // Selection reads may prefetch older rows. A Yjs receipt must describe
+          // exactly the ticketed sections, never a larger history page.
+          const sessionToken = input.session && spans[0]?.span.windowToken;
+          if (loadedFlow && sessionToken) {
+            const aligned = alignDocumentWindowToToken(loadedFlow.window, sessionToken);
+            if (!aligned.ok) throw new DocumentTransactionHttpError(aligned.code, 409, aligned.error);
+            const visible = new Set(loadedFlow.window.chunks.slice(aligned.firstChunkIndex, aligned.lastChunkIndex + 1)
+              .map(chunk => chunk.chunkId));
+            const rawMessages = loadedFlow.rawMessages.filter(row => visible.has(row.messageId));
+            const hasOlder = loadedFlow.hasOlder || aligned.firstChunkIndex > 0;
+            const { historyHeadSequence, contentRevision } = loadedFlow.window.view;
+            loadedFlow = { rawMessages, hasOlder, window: projectChannelDocumentWindow(hostChannelId,
+              rawMessages, hasOlder, { historyHeadSequence, contentRevision }) };
+          }
+
           if (host) {
             const window = loadedFlow!.window;
             for (const placement of placements) {
@@ -444,6 +499,9 @@ async function runUnifiedTransactionCore(
                   to,
                   insertText: entry.insertText,
                   expectedText: entry.span.expectedText,
+                  ...(entry.span.removeAttachmentIds ? { removeAttachmentIds: entry.span.removeAttachmentIds } : {}),
+                  ...(entry.span.appendAtTail ? { appendAtTail: true } : {}),
+                  ...(entry.restoreAttachments ? { restoreAttachments: entry.restoreAttachments } : {}),
                 };
               });
 
@@ -475,103 +533,66 @@ async function runUnifiedTransactionCore(
                   });
                 });
               };
-              const appendOnly = plan.operations.length === 1 && plan.operations[0]!.kind === "append"
-                ? plan.operations[0]!
-                : undefined;
-
-              if (appendOnly) {
-                // Creating the first paragraph goes through append authority,
-                // which cannot participate in this transaction. No Page can
-                // be committed before an independent append or a missing undo.
-                if (hasMultipleSources || input.incomingClearProofPrefix) {
-                  throw new DocumentTransactionHttpError("window_mismatch", 409, "Cannot restore or join an empty Flow without its original anchor.");
-                }
-                pendingEmptyFlowAppend = {
-                  channelId: group.source.channelId,
-                  body: appendOnly.body,
-                  expectedRevision,
-                };
-                // Placeholder receipt finalized right after append if single-Flow empty restore
-                const nextRev = expectedRevision + 1;
-                receiptByKey.set(key, {
-                  source: group.source,
-                  newRevision: nextRev,
-                  appliedFrom: plan.appliedStart,
-                  appliedTo: plan.appliedEnd,
-                  totalChars: plan.totalChars,
-                });
-                captureInverse(nextRev);
-                continue;
+              const append = plan.operations.find(op => op.kind === "append");
+              if (append && (hasMultipleSources || input.incomingClearProofPrefix)) {
+                throw new DocumentTransactionHttpError("window_mismatch", 409, "Cannot restore or join an empty Flow without its original anchor.");
               }
 
               const batchOps = plan.operations.filter(
                 (op): op is Exclude<ChunkMutationOp, { readonly kind: "append" }> => op.kind !== "append",
               );
 
-              if (batchOps.length === 0) {
+              if (!batchOps.length) {
                 await messagesRepo.lockDocumentRevisionInTx(tx, spaceId, group.source.channelId, expectedRevision);
-                const currentWindowToken = flowWindow.view.windowToken!;
-                receiptByKey.set(key, {
-                  source: group.source,
-                  newRevision: expectedRevision,
-                  appliedFrom: plan.appliedStart,
-                  appliedTo: plan.appliedEnd,
-                  totalChars: plan.totalChars,
-                  windowToken: currentWindowToken,
-                  blocks: flowWindow.view.blocks ?? [],
-                  updatedBlocks: [],
-                  removedBlockIds: [],
-                  evictBlockIds: [],
-                });
-                captureInverse(expectedRevision, currentWindowToken);
-                continue;
               }
+              let flowCommit: Record<string, unknown> = { contentRevision: expectedRevision };
+              if (batchOps.length) {
+                const flowPatchCommandId = `doc-tx-flow:${opId}`;
+                const flowPatchDigest = await sha256Hex(
+                  canonicalJson({
+                    flowPatchCommandId,
+                    channelId: group.source.channelId,
+                    expectedRevision,
+                    batchOps,
+                  }),
+                );
+                const settledClearProofOpIds =
+                  plan.clearsEntireWindow && plan.clearedAnchorBlockId
+                    ? [`${outgoingClearProofPrefix}:${plan.clearedAnchorBlockId}`]
+                    : undefined;
 
-              const flowPatchCommandId = `doc-tx-flow:${opId}`;
-              const flowPatchDigest = await sha256Hex(
-                canonicalJson({
-                  flowPatchCommandId,
-                  channelId: group.source.channelId,
-                  expectedRevision,
-                  batchOps,
-                }),
-              );
-              const settledClearProofOpIds =
-                plan.clearsEntireWindow && plan.clearedAnchorBlockId
-                  ? [`${outgoingClearProofPrefix}:${plan.clearedAnchorBlockId}`]
-                  : undefined;
+                flowCommit = await postgresPrepareAndCommitDocumentPatchInTx(
+                  env,
+                  tx,
+                  {
+                    requestId,
+                    commandId: flowPatchCommandId,
+                    requestDigest: flowPatchDigest,
+                    spaceId,
+                    channelId: group.source.channelId,
+                    actor: actor.principal,
+                    messages: messagesRepo,
+                    authorityDatabase: db,
+                  },
+                  {
+                    commandId: flowPatchCommandId,
+                    channelId: group.source.channelId,
+                    operations: batchOps,
+                    actorSnapshot,
+                    principal: actor.principal,
+                    expectedContentRevision: expectedRevision,
+                    ...(settledClearProofOpIds ? { settledClearProofOpIds } : {}),
+                    forceRecordBlockRevision: plan.clearsEntireWindow === true,
+                  },
+                );
 
-              const flowCommit = await postgresPrepareAndCommitDocumentPatchInTx(
-                env,
-                tx,
-                {
-                  requestId,
-                  commandId: flowPatchCommandId,
-                  requestDigest: flowPatchDigest,
-                  spaceId,
-                  channelId: group.source.channelId,
-                  actor: actor.principal,
-                  messages: messagesRepo,
-                  authorityDatabase: db,
-                },
-                {
-                  commandId: flowPatchCommandId,
-                  channelId: group.source.channelId,
-                  operations: batchOps,
-                  actorSnapshot,
-                  principal: actor.principal,
-                  expectedContentRevision: expectedRevision,
-                  ...(settledClearProofOpIds ? { settledClearProofOpIds } : {}),
-                  forceRecordBlockRevision: plan.clearsEntireWindow === true,
-                },
-              );
-
-              effects.flowCommitResult = flowCommit;
-              effects.flowChannelId = group.source.channelId;
+                effects.flowCommitResult = flowCommit;
+                effects.flowChannelId = group.source.channelId;
+              }
               const removedBlockIds = batchOps.filter((op) => op.kind === "recall").map((op) => op.chunkId);
               effects.flowRecalledChunkIds = removedBlockIds;
 
-              const newRevision =
+              let newRevision =
                 typeof flowCommit.contentRevision === "number"
                   ? flowCommit.contentRevision
                   : expectedRevision + 1;
@@ -599,19 +620,60 @@ async function runUnifiedTransactionCore(
               const removedSet = new Set(removedBlockIds);
               const nextRawMessages: StorageChunkInput[] = snapshot.rawMessages.map((msg) => {
                 if (removedSet.has(msg.messageId)) {
-                  return { ...msg, body: "", recalledAt: String(flowCommit.committedAt ?? new Date().toISOString()) };
+                  return {
+                    ...msg,
+                    body: "",
+                    attachments: [],
+                    hasAttachments: false,
+                    recalledAt: String(flowCommit.committedAt ?? new Date().toISOString()),
+                  };
                 }
                 const updated = editedById.get(msg.messageId);
                 if (updated) {
+                  const nextAtts = Array.isArray(updated.attachments) ? updated.attachments : msg.attachments;
                   return {
                     ...msg,
                     recalledAt: null,
                     body: typeof updated.body === "string" ? updated.body : msg.body,
                     entityVersion: Number(updated.entityVersion ?? msg.entityVersion ?? 1),
+                    ...(nextAtts !== undefined ? { attachments: nextAtts, hasAttachments: nextAtts !== null && nextAtts.length > 0 } : {}),
                   };
                 }
                 return msg;
               });
+
+              let appendedBlockId: string | undefined;
+              if (append) {
+                const channelId = group.source.channelId;
+                const messageId = crypto.randomUUID();
+                const body = append.body;
+                const { committed, afterCommit } = await appendDocumentSectionInTx(env, db, tx, route.placement, channelId, {
+                  commandId: `doc-tx-append:${opId}`, messageId, channelId, body,
+                  sender: actorSnapshot, principal: actor.principal, ...input.session,
+                });
+                appendedBlockId = messageId;
+                const sequence = Number(committed.sequence);
+                const position = typeof committed.position === "string" ? committed.position : undefined;
+                const editedAt = String(committed.committedAt ?? new Date().toISOString());
+                newRevision = Number(committed.contentRevision ?? newRevision + 1);
+                updatedBlocks.push({ blockId: messageId, sequence, position, body, entityVersion: 1, editedAt });
+                nextRawMessages.push({ messageId, sequence, position, body, authorKind: actor.principal.kind, entityVersion: 1 });
+                effects.publishAppend = async () => {
+                  const tasks: Promise<unknown>[] = [];
+                  const scheduleBackground = (task: Promise<unknown>) => { tasks.push(task); };
+                  scheduleChannelLiveDelivery(env, scheduleBackground, channelId, {
+                    messageId, channelId, sequence, position, body, sentAt: editedAt, from: actor.from, entityVersion: 1,
+                  }, committedLiveRouting(committed));
+                  tasks.push(afterCommit(), dispatchProductMessagePostCommit({
+                    env, channelId, messageId, body, sequence, committedAt: editedAt, scheduleBackground,
+                    actorUserId: authUser.id, senderKind: actor.principal.kind, senderId: actor.principal.id,
+                    skipFirstMessageAutoStart: input.session?.launch === false,
+                    hasInvocationSelections: input.session?.invocationSelections !== undefined,
+                    workTarget: committedWorkTarget(committed),
+                  }));
+                  while (tasks.length) await Promise.allSettled(tasks.splice(0));
+                };
+              }
 
               const nextFlowWindow = projectChannelDocumentWindow(
                 group.source.channelId,
@@ -652,7 +714,8 @@ async function runUnifiedTransactionCore(
                 updatedBlocks,
                 removedBlockIds,
                 evictBlockIds,
-                ...(plan.cursorAnchor
+                ...(appendedBlockId ? { focusBlockId: appendedBlockId, focusCharOffset: append!.body.length }
+                  : plan.cursorAnchor
                   ? {
                       focusBlockId: plan.cursorAnchor.startChunkId,
                       focusCharOffset: plan.cursorAnchor.startCharOffset,
@@ -805,10 +868,25 @@ async function runUnifiedTransactionCore(
             }
           }
 
+          for (const transfer of transfers) {
+            if (!await copySelectedDocumentMediaInTx(tx, { ...transfer, spaceId, channelId: hostChannelId })) {
+              throw new DocumentTransactionHttpError("target_not_found", 404, "Selected media is no longer available.");
+            }
+          }
+
           // Preserve caller's original source appearance order for `results` and `undo.inverseSpans`.
           const orderedResults = Array.from(groupsByKey.keys(), key => receiptByKey.get(key)!);
           const orderedInverseSpans = Array.from({ length: input.patch ? 1 : spans.length },
             (_, index) => inverseBySpanIndex.get(index)!);
+
+          const outgoing = orderedInverseSpans.filter(s => s?.restoreAttachments?.length)
+            .map(s => [s.source, s.expectedRevision, s.restoreAttachments]);
+          if (outgoing.length) {
+            await storeSpaceCommandReplay(tx, "document_media_undo_write_v1", {
+              ...await proofKey(outgoingClearProofPrefix, outgoing), result: { approved: true },
+              commitSequence: null, at: new Date().toISOString(), ttlMs: TRANSACTION_REPLAY_TTL_MS,
+            });
+          }
 
           const response: DocumentTransactionResponse = {
             ok: true,
@@ -821,111 +899,22 @@ async function runUnifiedTransactionCore(
             },
           };
 
-          if (!pendingEmptyFlowAppend) {
-            await storeSpaceCommandReplay(tx, "document_transaction_replay_write_v1", {
-              spaceId,
-              commandId: `doc-tx:${opId}`,
-              commandKind: "document-transaction",
-              requestDigest,
-              result: response as unknown as Record<string, unknown>,
-              commitSequence: null,
-              at: new Date().toISOString(),
-              ttlMs: TRANSACTION_REPLAY_TTL_MS,
-            });
-          }
-
+          await storeSpaceCommandReplay(tx, "document_transaction_replay_write_v1", {
+            spaceId,
+            commandId: `doc-tx:${opId}`,
+            commandKind: "document-transaction",
+            requestDigest,
+            result: response as unknown as Record<string, unknown>,
+            commitSequence: null,
+            at: new Date().toISOString(),
+            ttlMs: TRANSACTION_REPLAY_TTL_MS,
+          });
           return response;
         },
       );
 
-      if (txResponse.reused) {
-        return txResponse;
-      }
-
-      // Fallback append when restoring into an empty Flow with zero recalled carrier rows.
-      if (pendingEmptyFlowAppend) {
-        const messageId = crypto.randomUUID();
-        const appended = await appendChannelMessage(env, pendingEmptyFlowAppend.channelId, {
-          commandId: `doc-tx-append:${opId}`,
-          messageId,
-          channelId: pendingEmptyFlowAppend.channelId,
-          body: pendingEmptyFlowAppend.body,
-          sender: actorSnapshot,
-          principal: actor.principal,
-        });
-        const committedAt = typeof appended.committedAt === "string" ? appended.committedAt : new Date().toISOString();
-        const newRevision =
-          typeof appended.contentRevision === "number"
-            ? appended.contentRevision
-            : pendingEmptyFlowAppend.expectedRevision + 1;
-        scheduleChannelLiveDelivery(env, (t) => void t, pendingEmptyFlowAppend.channelId, {
-          messageId,
-          channelId: pendingEmptyFlowAppend.channelId,
-          sequence: appended.sequence,
-          body: pendingEmptyFlowAppend.body,
-          sentAt: committedAt,
-          from: actor.from,
-        });
-        const aboutEvent = channelAboutEventForMessage(Number(appended.sequence));
-        if (aboutEvent) {
-          void scheduleChannelAbout(env, { channelId: pendingEmptyFlowAppend.channelId, event: aboutEvent }).catch(
-            () => undefined,
-          );
-        }
-        const newWindowToken = {
-          contentRevision: newRevision,
-          firstBlockId: messageId,
-          lastBlockId: messageId,
-          totalChars: pendingEmptyFlowAppend.body.length,
-        };
-        const updatedFlowReceipt: DocumentTransactionSourceReceipt = {
-          source: { kind: "flow", channelId: pendingEmptyFlowAppend.channelId },
-          newRevision,
-          appliedFrom: 0,
-          appliedTo: pendingEmptyFlowAppend.body.length,
-          totalChars: pendingEmptyFlowAppend.body.length,
-          windowToken: newWindowToken,
-          blocks: [
-            {
-              blockId: messageId,
-              start: 0,
-              end: pendingEmptyFlowAppend.body.length,
-              entityVersion: 1,
-              editable: true,
-              hasAttachments: false,
-            },
-          ],
-          updatedBlocks: [
-            {
-              blockId: messageId,
-              entityVersion: 1,
-              body: pendingEmptyFlowAppend.body,
-              ...(typeof appended.sequence === "number" ? { sequence: appended.sequence } : {}),
-              editedAt: committedAt,
-            },
-          ],
-          removedBlockIds: [],
-          evictBlockIds: [messageId],
-          focusBlockId: messageId,
-          focusCharOffset: pendingEmptyFlowAppend.body.length,
-        };
-        return {
-          ...txResponse,
-          results: txResponse.results.map((r) =>
-            r.source.kind === "flow" && r.source.channelId === pendingEmptyFlowAppend!.channelId
-              ? updatedFlowReceipt
-              : r,
-          ),
-          undo: {
-            ...txResponse.undo,
-            inverseSpans: txResponse.undo.inverseSpans.map((inv) =>
-              inv.source.kind === "flow" && inv.source.channelId === pendingEmptyFlowAppend!.channelId
-                ? { ...inv, expectedRevision: newRevision, windowToken: newWindowToken }
-                : inv,
-            ),
-          },
-        };
-      }
+      if (txResponse.reused) return txResponse;
+      if (effects.publishAppend) await effects.publishAppend();
 
       // Post-commit live Yjs DO sync & WebSocket delivery for all mutated Flow blocks and Pages!
       const sideEffects: Promise<unknown>[] = [];
@@ -1007,6 +996,19 @@ export async function executeUnifiedDocumentPatch(
   };
 }
 
+/** Private session port. Each replacement belongs to one addressed section.
+ * Public range transactions still insert just once, at their first span. */
+export function executeDocumentSessionChanges(
+  env: Env,
+  input: Pick<UnifiedTransactionExecutionInput, "hostChannelId" | "authUser" | "actor" | "opId" | "session" | "authorityDatabase">
+    & { changes: readonly { span: DocumentTransactionSpan; insertText: string }[] },
+) {
+  if (!input.changes.length) throw new Error("Empty document flush");
+  return runUnifiedTransactionCore(env, {
+    ...input, spans: input.changes.map((change, spanIndex) => ({ ...change, spanIndex })),
+  });
+}
+
 export async function executeUnifiedDocumentTransaction(
   env: Env,
   input: {
@@ -1057,8 +1059,10 @@ export async function undoUnifiedDocumentTransaction(
         ? { endBlockId: inv.endBlockId, endCharOffset: inv.endCharOffset ?? 0 }
         : {}),
       expectedText: inv.expectedText,
+      ...(inv.removeAttachmentIds?.length ? { removeAttachmentIds: inv.removeAttachmentIds } : {}),
     },
     insertText: inv.restoreText,
+    ...(inv.restoreAttachments ? { restoreAttachments: inv.restoreAttachments } : {}),
   }));
   return runUnifiedTransactionCore(env, {
     hostChannelId: input.hostChannelId,

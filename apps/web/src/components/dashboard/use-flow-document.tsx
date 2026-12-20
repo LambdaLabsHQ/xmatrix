@@ -1,5 +1,7 @@
 "use client";
 
+import { useSourceComments } from "../document/use-source-comments";
+
 import {
   canOpenFlowBlockEditor,
   type TimelineEditBridge
@@ -299,7 +301,7 @@ export function useFlowDocument({
   draftChannelMode?: boolean;
   channelCreating?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
-  renderTailSlot?: (atDocumentEnd: boolean, onStartComment: MountedMessageRowProps["onStartInlineComment"]) => ReactNode;
+  renderTailSlot?: (atDocumentEnd: boolean, onStartComment: MountedMessageRowProps["onStartInlineComment"], session?: LiveBlockCrdtSessionConfig) => ReactNode;
   onOpenTailDraft?: (files?: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
   onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
@@ -513,8 +515,10 @@ export function useFlowDocument({
   const blockStreamStore = useContext(ChannelBlockStreamContext);
   const liveBlockDrafts = useLiveBlockDrafts();
   const [activeReductionComposer, setActiveReductionComposer] = useState<CommentDraftAnchor | null>(null);
-  const inlineComments = precomputedBase.inlineComments;
   const messageById = precomputedBase.messageById;
+  const { inlineComments, refreshSourceComments } = useSourceComments(
+    isJoined && !inPageMargin ? channel?.id : undefined, token, messageById, precomputedBase.inlineComments, timelineScrollRef,
+  );
   const inlineEditingActiveRef = useRef(false);
   inlineEditingActiveRef.current = Boolean(focusedLiveBlockId || activeLiveEdit || activeLiveInsert || activeReductionComposer);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
@@ -1040,8 +1044,11 @@ export function useFlowDocument({
   const canCommentOnRow = Boolean(isJoined && channelId && !inPageMargin && composeContext?.commitInlineBlock);
   const startInlineComment = canCommentOnRow ? setActiveReductionComposer : undefined;
   const effectiveTailSlot = useMemo(
-    () => activeLiveInsert ? undefined : renderTailSlot?.(!rowsFollowEditor, startInlineComment),
-    [activeLiveInsert, rowsFollowEditor, renderTailSlot, startInlineComment],
+    () => activeLiveInsert ? undefined : renderTailSlot?.(!rowsFollowEditor, startInlineComment, liveEditCrdtConfig && {
+      ...liveEditCrdtConfig,
+      onAppended: () => { void openingFrameVersion?.refreshHistory(); },
+    }),
+    [activeLiveInsert, rowsFollowEditor, renderTailSlot, startInlineComment, liveEditCrdtConfig, openingFrameVersion],
   );
   const hasSuppressedTailBlock = Boolean(suppressedClientMessageIds && suppressedClientMessageIds.size > 0);
   const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
@@ -1156,7 +1163,7 @@ export function useFlowDocument({
     continuationsByMessage, invocationTargetsByMessage, messageTargetEvidence, channelId, rowChannel,
     retryAgentLaunch, launchAnyway, timelineRef, resendRefusedSummon, ownsRefusedSummon, mediaStore,
     handleTimelineRowMount, composeContext, liveBlockDrafts, activeReductionComposer,
-    setActiveReductionComposer, inlineComments, messageById, inlineEditingActiveRef, isRowStreaming,
+    setActiveReductionComposer, inlineComments, refreshSourceComments, messageById, inlineEditingActiveRef, isRowStreaming,
     openLiveEditBlock, focusSubmittedEdit, closeLiveEditBlock, handleLiveBlockFocusChange,
     closeLiveInsert, commitActiveInsert, stableOnWriteAtBlock, stableOnRerunCommand, stableOnReact,
     stableOnMarkDone, hasOnMarkDone, stableOnEdit, stableOnRecall, stableOnDismissProblem,

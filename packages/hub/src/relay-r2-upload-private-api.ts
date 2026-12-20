@@ -1,4 +1,12 @@
-import { immutableContentObjectKey, lowercaseHex, PAGE_MEDIA_OWNER_KIND, pageMediaRefId, utf8ByteLength } from "@xmatrix/protocol";
+import {
+  CHANNEL_MEDIA_OWNER_KIND,
+  channelMediaRefId,
+  immutableContentObjectKey,
+  lowercaseHex,
+  PAGE_MEDIA_OWNER_KIND,
+  pageMediaRefId,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
 // Production composition for authenticated private immutable uploads.
 // PostgreSQL content stores intent/ref metadata; this module owns only bounded
 // request parsing and R2 I/O.
@@ -501,6 +509,9 @@ export async function handleRelayR2BlobRefCommit(input: {
   );
   if (ownerKind === PAGE_MEDIA_OWNER_KIND && refId !== pageMediaRefId(ownerId, intent.contentHash)) {
     fail("invalid_request", 400, "Page media reference must name the uploaded content hash");
+  }
+  if (ownerKind === CHANNEL_MEDIA_OWNER_KIND && refId !== channelMediaRefId(ownerId, intent.contentHash)) {
+    fail("invalid_request", 400, "Channel media reference must name the uploaded content hash");
   }
   // The upload made the object exist; this ref sets who sees it. A Space-scope
   // upload may go into a Channel's scope — the authority holds it to the

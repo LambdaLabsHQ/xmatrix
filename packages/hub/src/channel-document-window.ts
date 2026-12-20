@@ -9,12 +9,14 @@ import {
 import { projectChannelDocumentWindow } from "./channel-document-adapter";
 import type { ChannelDocumentHistoryMessage } from "./channel-document-history";
 import { channelMessageAnnotations, channelMessageHistory } from "./channel-messages";
+import { readChannelDocumentWindowFromBlocks } from "./channel-document-storage-cutover";
 import type { Env } from "./types";
 
 export const MAX_DOCUMENT_WINDOW_CHUNKS = 200;
 export type DocumentEnds = readonly [string, string];
 
 export interface HistoryPayload {
+  readonly documentStorage?: boolean;
   readonly messages?: readonly ChannelDocumentHistoryMessage[];
   readonly hasMore?: boolean;
   readonly historyHeadSequence?: number;
@@ -65,6 +67,19 @@ export async function readDocumentCommentEnds(
 // endpoint in document order. Fetch earlier pages only while the selection
 // needs them, under the same revision, head sequence and history byte budget.
 export async function readSelectionHistory(
+  env: Env,
+  input: Parameters<typeof channelMessageHistory>[1],
+): Promise<Record<string, unknown> & HistoryPayload> {
+  const stored = await readChannelDocumentWindowFromBlocks(env, {
+    ...input, limit: input.limit ?? MAX_DOCUMENT_WINDOW_CHUNKS,
+  });
+  if (stored.cutover) return { ...stored.payload, documentStorage: true };
+  return readLegacySelectionHistory(env, input);
+}
+
+// A cleared document has no live endpoints. Only its pinned undo proof can
+// name a recalled carrier from the compatibility history.
+export async function readLegacySelectionHistory(
   env: Env,
   input: Parameters<typeof channelMessageHistory>[1],
 ): Promise<Record<string, unknown> & HistoryPayload> {

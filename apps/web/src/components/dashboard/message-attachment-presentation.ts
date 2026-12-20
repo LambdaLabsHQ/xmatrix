@@ -21,6 +21,7 @@ export interface ResolvedMessageAttachmentPresentation {
 
 export interface LiveBlockExistingAttachmentProjection {
   readonly id: string;
+  readonly contentHash?: string;
   readonly name: string;
   readonly kind?: string;
   readonly mimeType?: string;
@@ -66,6 +67,7 @@ export function buildLiveBlockExistingAttachments(
       resolveMessageAttachmentPresentation(attachment, mediaStore);
     return {
       id: display.id,
+      ...(attachment.contentHash ? { contentHash: attachment.contentHash } : {}),
       name: display.name,
       kind: display.kind,
       mimeType: display.mimeType,

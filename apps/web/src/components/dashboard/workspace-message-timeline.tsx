@@ -167,7 +167,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
     mentionReadScope, channelBlockInvocationSource, pageReferenceScope, timelineFooterClassName,
     documentHeader, timelineHeader, handleCursorFlagClick, cursorPartition, aboveOffscreenItems,
     belowOffscreenItems, inspectedMobileActorKey, mobileCursorRailItems, handleMobileRailJump,
-    handleMobileRailInspect, transactions, saveMergedText, removeMergedSource, mergeSavedInsert,
+    handleMobileRailInspect, transactions, mergeSavedInsert,
     renderTimelineRow,
   } = rendered;
 
@@ -423,24 +423,17 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
   }, [openingRef, virtuosoTailSlotRef, tailDraftHost, tailInList]);
 
   const applyFlowSelectionDeletePlan = useStableCallback((plan: FlowSelectionDeletePlan) => {
-    const destination = plan.movedSuffixFrom ? plan.ops[0] : undefined;
-    const target = destination && timelineById.get(destination.blockId);
-    if (destination && (!target || destination.kind !== "edit")) return;
-    if (destination && channel?.id) crdtSessionPool.evict(channel.id, destination.blockId);
-    const saved = destination?.kind === "edit" && target
-      ? saveMergedText(target, destination.nextBody, destination.baseBody) : undefined;
-    for (const op of plan.ops) {
-      if (op === destination) continue;
-      const item = timelineById.get(op.blockId);
-      if (!item) continue;
-      if (channel?.id) crdtSessionPool.evict(channel.id, op.blockId);
-      if (op.blockId === plan.movedSuffixFrom) {
-        removeMergedSource(item, saved);
-      } else if (op.kind === "edit") {
-        void saveMergedText(item, op.nextBody, op.baseBody);
-      } else {
-        stableOnRecall(item);
-      }
+    // Only a single native editor or a standalone legacy grid can reach
+    // this path. Never split a range into independent mutations.
+    if (plan.ops.length !== 1) return;
+    const op = plan.ops[0]!;
+    const item = timelineById.get(op.blockId);
+    if (!item || !channel?.id) return;
+    crdtSessionPool.evict(channel.id, op.blockId);
+    if (op.kind === "edit") {
+      void stableOnEdit(item, op.nextBody, { baseBody: op.baseBody });
+    } else {
+      stableOnRecall(item, { expectedEntityVersion: item.entityVersion });
     }
     if (plan.focusBlockId) {
       focusSubmittedEdit(plan.focusBlockId, plan.focusCaretOffset, plan.focusBodyOverride);
@@ -1089,7 +1082,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                       setActiveLiveInsert(null);
                       setActiveReductionComposer({
                         targetMessageId: first.messageId, quote, range: { start, end: first.body.length },
-                        documentRange: rangeComment.range,
+                        documentRange: rangeComment.range, documentSources: rangeComment.sources,
                       });
                     },
                   }} />

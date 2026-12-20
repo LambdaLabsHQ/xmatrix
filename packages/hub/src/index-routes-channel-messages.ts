@@ -153,7 +153,12 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     return answerCard(c, auth, c.req.param("channelId"), cardAnswer(c.req.param("blockId"), body.answers));
   }));
 
-  app.post("/api/channels/:channelId/messages", async (c) => {
+  // Both wire versions use one append authority. Normalize before computing
+  // the journal fingerprint so a stored pre-upgrade retry has the same ID.
+  const append = async (
+    c: Context<{ Bindings: Env }, "/api/channels/:channelId/messages" | "/api/channels/:channelId/document/append">,
+    document: boolean,
+  ) => {
     let authUser: AuthUser;
     try {
       authUser = await requireAuth(c.req.raw, c.env);
@@ -163,9 +168,22 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
 
     try {
       const channelId = c.req.param("channelId");
-      const rawBody = await c.req.json().catch(() => ({}));
+      let rawBody = await c.req.json().catch(() => ({}));
       if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
         return c.json({ error: "Message request must be a JSON object" }, 400);
+      }
+      if (document) {
+        const { opId, insertText, afterBlockId, underBlockId, replyToBlockId, ...options } = rawBody;
+        if (typeof opId !== "string" || !opId.trim() || typeof insertText !== "string" ||
+            ["clientMessageId", "body", "afterMessageId", "underMessageId", "replyToMessageId"].some(k => k in options)) {
+          return c.json({ error: "Expected a document append with opId and insertText", code: "invalid_request" }, 400);
+        }
+        rawBody = {
+          ...options, clientMessageId: opId, body: insertText,
+          ...(afterBlockId !== undefined ? { afterMessageId: afterBlockId } : {}),
+          ...(underBlockId !== undefined ? { underMessageId: underBlockId } : {}),
+          ...(replyToBlockId !== undefined ? { replyToMessageId: replyToBlockId } : {}),
+        };
       }
       const allowedMessageFields = new Set([
         "afterMessageId",
@@ -624,6 +642,12 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           });
         }
         return c.json({
+          ...(document ? {
+            ok: true, opId: body.clientMessageId, blockId: messageId,
+            newRevision: committed.contentRevision, reused: committed.reused === true,
+            updatedBlocks: [{ blockId: messageId, body: message.body ?? "", entityVersion: committed.entityVersion ?? 1,
+              sequence: committed.sequence, ...committedPlacement }],
+          } : {}),
           message: {
             messageId,
             channelId,
@@ -649,7 +673,9 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     } catch (error) {
       return requestErrorResponse(c, error);
     }
-  });
+  };
+  app.post("/api/channels/:channelId/messages", c => append(c, false));
+  app.post("/api/channels/:channelId/document/append", c => append(c, true));
   app.post("/api/channels/:channelId/messages/:messageId/attachments", async (c) => {
     try {
       const authUser = await requireAuth(c.req.raw, c.env);

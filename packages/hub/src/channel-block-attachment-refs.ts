@@ -269,3 +269,31 @@ export function canonicalizeAttachmentRefsByList(
   }
   return applyReplacements(body, replacements);
 }
+
+/**
+ * Remaps canonical 1-based `![alt](attachment:<oldSlot>)` references outside
+ * fenced/inline code according to `slotMap` when chunks merge or earlier
+ * attachments are removed inside a unified document transaction.
+ */
+export function remapAttachmentSlotRefs(
+  body: string,
+  slotMap: ReadonlyMap<number, number>,
+  start = 0,
+  end = body.length,
+): string {
+  const slice = body.slice(start, end);
+  if (!slice.includes("](attachment:") || slotMap.size === 0) return slice;
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
+  for (const match of findAttachmentRefMatches(body)) {
+    if (!match.isCanonical || match.start < start || match.end > end) continue;
+    const oldSlot = Number(match.ref);
+    const newSlot = slotMap.get(oldSlot);
+    if (newSlot === undefined || newSlot === oldSlot) continue;
+    replacements.push({
+      start: match.start - start,
+      end: match.end - start,
+      text: `![${match.alt}](attachment:${newSlot})`,
+    });
+  }
+  return applyReplacements(slice, replacements);
+}

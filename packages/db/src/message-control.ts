@@ -3,7 +3,13 @@ import { writeWithCommitCheck } from "./transaction-recovery.js";
 import type { QueryResultRow } from "pg";
 import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, type ChannelMemberPresence } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
-import { isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
+import { defaultMessagePosition, isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
+import {
+  mirrorLegacyDocumentCommentInTx,
+  syncBlockAttachmentsInTx,
+  syncChannelDocumentBlockInTx,
+  syncChannelDocumentHeadInTx,
+} from "./document-comment-control.js";
 import {
   serializeFreshInkCursorRow,
   upsertDeliveryCursorWithFreshInk,
@@ -263,11 +269,23 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           await applyMessageEditRowUpdate(transaction, {
             spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
             bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared,
+            nextBody: op.nextBody,
           });
         } else {
           await applyMessageRestoreRowUpdate(transaction, {
             spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
             bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared,
+            nextBody: op.nextBody,
+          });
+        }
+        if (op.nextAttachments !== undefined) {
+          await syncBlockAttachmentsInTx(transaction, {
+            spaceId,
+            channelId,
+            messageId: op.messageId,
+            attachments: op.nextAttachments,
+            ownerUserId: principal.kind === "user" ? principal.id : null,
+            now,
           });
         }
         nextBody = op.nextBody ?? null;
@@ -287,6 +305,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           bodyHash,
           senderSnapshotDigest,
           recordDigest,
+          ...(op.nextAttachments !== undefined ? { attachments: op.nextAttachments } : {}),
         };
       } else {
         const redactedContentHash = digest(op.redactedContentHash, "redactedContentHash");
@@ -294,6 +313,16 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
           kind: "recall", now, redactedContentHash,
         });
+        if (op.clearAttachments === true) {
+          await syncBlockAttachmentsInTx(transaction, {
+            spaceId,
+            channelId,
+            messageId: op.messageId,
+            attachments: [],
+            ownerUserId: null,
+            now,
+          });
+        }
         nextContentHash = redactedContentHash;
         mutationPayload = { redacted: true };
         result = {
@@ -308,6 +337,23 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           recalledAt: now,
         };
       }
+      const mirrorAttachments = op.kind === "recall"
+        ? (op.clearAttachments === true ? [] : undefined)
+        : op.nextAttachments;
+      await syncChannelDocumentBlockInTx(transaction, {
+        spaceId,
+        channelId,
+        blockId: op.messageId,
+        position: candidate.position ? String(candidate.position) : defaultMessagePosition(Number(candidate.timeline_sequence)),
+        legacySequence: Number(candidate.timeline_sequence),
+        body: op.kind === "recall" ? "" : (nextBody ?? ""),
+        entityVersion,
+        authorKind: candidate.author_kind as "user" | "agent" | "app" | "system",
+        authorId: String(candidate.author_id),
+        ...(mirrorAttachments !== undefined ? { attachments: mirrorAttachments } : {}),
+        archivedAt: op.kind === "recall" ? now : null,
+        now,
+      });
       if (op.recordBlockRevision === true) {
         await recordMessageBlockRevision(
           transaction,
@@ -339,6 +385,14 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       delta: 1,
       now: batchCommittedAt,
     });
+    if (contentRevision !== undefined) {
+      await syncChannelDocumentHeadInTx(transaction, {
+        spaceId,
+        channelId,
+        contentRevision,
+        now: batchCommittedAt,
+      });
+    }
     if (input.settledClearProofOpIds && input.settledClearProofOpIds.length > 0) {
       const normalizedProofIds = normalizeDocumentRecoveryOpIds(input.settledClearProofOpIds);
       await settleDocumentRecoveryOpsInTx(transaction, {
@@ -524,14 +578,42 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       const { bodyHash, recordDigest, senderSnapshotDigest } = preparedDigests(input.prepared);
       const updated = await transaction.query({
         name: "message_block_undo_update_v1",
-        text: `UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
-            content_hash = $5, payload_kind = 'hot-inline', payload_ref = $16,
-            edited_at = $6, recalled_at = NULL, updated_at = $6, codec_id = $7,
-            payload_schema_version = $8, field_presence_base64 = $9, payload_bundle_base64 = $10,
-            body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
-            record_encoded_bytes = $13, preview_json = $15::jsonb
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            AND entity_version = $14 RETURNING message_id`,
+        text: `WITH updated AS (
+          UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
+              content_hash = $5, payload_kind = 'hot-inline', payload_ref = $16,
+              edited_at = $6, recalled_at = NULL, updated_at = $6, codec_id = $7,
+              payload_schema_version = $8, field_presence_base64 = $9, payload_bundle_base64 = $10,
+              body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
+              record_encoded_bytes = $13, preview_json = $15::jsonb
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              AND entity_version = $14
+            RETURNING space_id, channel_id, message_id, container_kind,
+              COALESCE(position, lpad(timeline_sequence::text, 19, '0')) AS eff_pos,
+              timeline_sequence, message_kind, entity_version, author_kind, author_id,
+              attachments_json, created_at
+        ), doc_block AS (
+          INSERT INTO data.channel_document_blocks
+            (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body,
+             entity_version, author_kind, author_id, attachments_json, metadata_json,
+             media_refs_json, archived_at, created_at, updated_at)
+          SELECT updated.space_id, updated.channel_id, updated.message_id, updated.eff_pos,
+            updated.timeline_sequence,
+            CASE WHEN updated.message_kind = 'xmatrix.message.text' THEN 'prose' ELSE updated.message_kind END,
+            COALESCE($17::text, ''),
+            updated.entity_version, updated.author_kind, updated.author_id,
+            updated.attachments_json, '{}'::jsonb, '[]'::jsonb, NULL,
+            LEAST(updated.created_at, $6::timestamptz), $6::timestamptz
+          FROM updated
+          WHERE updated.container_kind = 'channel'
+          ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
+            position = EXCLUDED.position,
+            legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
+            block_kind = EXCLUDED.block_kind,
+            body = CASE WHEN $17::text IS NOT NULL THEN EXCLUDED.body ELSE data.channel_document_blocks.body END,
+            entity_version = EXCLUDED.entity_version,
+            archived_at = NULL,
+            updated_at = GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)
+        ) SELECT message_id FROM updated`,
         values: [
           spaceId, channelId, messageId, entityVersion, bodyHash, now,
           input.prepared.codecId, input.prepared.payloadSchemaVersion,
@@ -539,6 +621,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           senderSnapshotDigest, recordDigest, input.prepared.recordEncodedBytes,
           expectedVersion, storedMessagePreview(input.prepared.preview),
           `inline:${bodyHash}`,
+          typeof input.restoredBody === "string" ? input.restoredBody : null,
         ],
         maxRows: 1,
       });
@@ -660,6 +743,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           if (input.action === "remove" && (principal.kind !== "user" || version < 1)) {
             throw new MessageAuthorityError("forbidden", 403, "Cannot delete this document comment");
           }
+
         } else {
           if (principal.kind !== "user") throw new MessageAuthorityError(
             "forbidden", 403, "Annotation actor is invalid",
@@ -682,6 +766,13 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
             text: "DELETE FROM data.message_annotations WHERE space_id = $1 AND annotation_id = $2",
             values: [spaceId, annotationId], maxRows: 0,
           });
+          if (input.kind === "document-comment") {
+            await transaction.query({
+              name: "document_comment_mirror_remove_v1",
+              text: "DELETE FROM data.document_comments WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND NOT cross_source",
+              values: [spaceId, channelId, annotationId], maxRows: 0,
+            });
+          }
           result = { annotationId, messageId, channelId, removed: true };
         } else {
           const namespace = input.kind === "document-comment"
@@ -691,6 +782,15 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
             spaceId, channelId, messageId, annotationId, namespace, collection, index,
             authorUserId: principal.id, authorLabel, payload: input.payload ?? {}, now,
           });
+          if (input.kind === "document-comment") {
+            const payload = input.payload ?? {};
+            await mirrorLegacyDocumentCommentInTx(transaction, {
+              spaceId, channelId, commentId: annotationId, anchorBlockId: messageId,
+              endBlockId: typeof payload.endChunkId === "string" && payload.endChunkId || messageId,
+              payload, status: payload.status === "resolved" || payload.status === "resolving" ? payload.status : "open",
+              authorUserId: principal.id, authorLabel, version: input.expectedAnnotationVersion + 1, now,
+            });
+          }
         }
       } else {
         column = "attachments_json";
