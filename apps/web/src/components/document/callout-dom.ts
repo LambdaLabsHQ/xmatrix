@@ -24,6 +24,7 @@ import {
   type CalloutKind,
   type ParsedCalloutPrefix,
 } from "./callout-model";
+import { createQuoteCopyButton } from "./quote-copy";
 import { buildDocumentIconSvg } from "./code-block-frame";
 
 const CALLOUT_ICON_PATHS: Record<CalloutKind, readonly string[]> = {
@@ -92,8 +93,8 @@ export function detectProseMirrorBlockquoteCallout(node: DocNode): ProseMirrorCa
 }
 
 /**
- * Shared ProseMirror NodeView for `blockquote`: ordinary blockquotes stay bare
- * `<blockquote>`, while GFM alert blockquotes (`> [!NOTE]` etc.) render as the
+ * Shared ProseMirror NodeView for `blockquote`: ordinary blockquotes keep the copy control
+ * outside the editable body, while GFM alert blockquotes (`> [!NOTE]` etc.) render as the
  * exact same `<aside data-callout="...">` + header DOM as Read mode (`DocumentCalloutCard`)
  * and Static/Public pages (`page-document-render.ts`).
  */
@@ -101,15 +102,18 @@ export class BlockquoteCalloutView implements NodeView {
   dom: HTMLElement;
   contentDOM: HTMLElement;
   private calloutKind: CalloutKind | null;
-  private headerEl: HTMLDivElement | null = null;
+  private readonly headerEl: HTMLElement;
 
   constructor(private node: DocNode) {
     const match = detectProseMirrorBlockquoteCallout(node);
     this.calloutKind = match?.parsed.kind ?? null;
     if (!match) {
       const bq = document.createElement("blockquote");
+      this.headerEl = createQuoteCopyButton(document);
+      this.contentDOM = document.createElement("div");
+      this.contentDOM.className = "[&>*:first-child]:mt-0 [&>.ProseMirror-widget:first-child+*]:mt-0";
+      bq.append(this.headerEl, this.contentDOM);
       this.dom = bq;
-      this.contentDOM = bq;
       return;
     }
     const aside = document.createElement("aside");
@@ -133,8 +137,12 @@ export class BlockquoteCalloutView implements NodeView {
     return true;
   }
 
+  stopEvent(event: Event): boolean {
+    return this.headerEl.tagName === "BUTTON" && event.target instanceof Node && this.headerEl.contains(event.target);
+  }
+
   ignoreMutation(mutation: { type: string; target: Node }): boolean {
-    if (this.headerEl && (mutation.target === this.headerEl || this.headerEl.contains(mutation.target))) {
+    if (this.headerEl.contains(mutation.target)) {
       return true;
     }
     return mutation.type === "attributes" && mutation.target === this.dom;

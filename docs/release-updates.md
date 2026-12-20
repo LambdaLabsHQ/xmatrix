@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Copy a quote
+
+Use the copy button at the top right of a blockquote in Flow or Memory to copy its text, including line and paragraph breaks. The source caption stays out of the clipboard.
+
+Ship Web. Verify with the mobile quote clipboard test and the Channel layout parity suite. No migration. Recover by reverting this change in a CI-validated Web beta.
+
 ## Unreleased — Comment on a table cell
 
 In a Page or Channel, click a header or body cell and choose *Comment on cell* in the floating table controls. The comment highlights that cell's text and opens below the table. Empty cells and selections spanning multiple cells disable the action.

@@ -7,6 +7,7 @@ import {
   decorateDocumentCallouts,
   decorateDocumentTaskLists,
 } from "@/components/document/static-document-decorators";
+import { decorateQuoteCopyButtons } from "../document/quote-copy";
 import { renderDrawnMermaidBlocks } from "@/components/document/mermaid-renderer";
 import { renderDrawnMathElements } from "@/components/document/math-renderer";
 import { pageMediaElement, resolvePageFileDownloadHref, type PageMediaUrl } from "./page-media";
@@ -88,6 +89,7 @@ function draw(
     decorateDocumentTaskLists(target);
     decorateDocumentCallouts(target);
     decorateDocumentAttributedQuotes(target);
+    if (by === serializer) decorateQuoteCopyButtons(target);
   }
   markShortCells(target);
   if (options?.deferCodeHighlight && typeof requestAnimationFrame === "function") {

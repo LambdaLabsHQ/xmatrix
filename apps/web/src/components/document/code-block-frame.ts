@@ -154,12 +154,12 @@ const WRAP_ICON_PATHS = [
   "M3 18h7",
 ];
 
-const COPY_ICON_PATHS = [
-  "M9 9h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2Z",
+export const COPY_ICON_PATHS = [
+  "M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z",
   "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
 ];
 
-const CHECK_ICON_PATHS = ["M20 6 9 17l-5-5"];
+export const CHECK_ICON_PATHS = ["M20 6 9 17l-5-5"];
 const CHEVRON_DOWN_PATHS = ["m6 9 6 6 6-6"];
 
 export interface CodeBlockHeaderDomRefs {
