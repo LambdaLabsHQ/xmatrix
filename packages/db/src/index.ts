@@ -77,6 +77,8 @@ export {
   listChannelDocumentCommentsInTx,
   requireDocumentMutationInTx,
   deleteSourceCommentInTx,
+  lockAndReadLegacyChannelMessagesForCutoverInTx,
+  mirrorLegacyDocumentCommentInTx,
   readChannelDocumentCommentInTx,
   readChannelDocumentFromBlocksInTx,
   resolveChannelDocumentLegacyLinkInTx,
