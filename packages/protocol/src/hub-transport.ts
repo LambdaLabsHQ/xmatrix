@@ -41,6 +41,8 @@ export const HUB_TRANSPORT_ROUTES: readonly Rule[] = [
   ["GET", "read", "channels/:channelId/subscriptions"],
   ["GET", "read", "channels/:channelId/sharing"],
   ["GET", "read", "channels/:channelId/reader"],
+  ["GET", "read", "channels/:channelId/document"],
+  ["GET", "read", "channels/:channelId/document/comments"],
   ["GET", "read", "channels/:channelId/document/history"],
   ["GET", "read", "channels/:channelId/document/revisions/:number"],
   ["GET", "read", "channels/:channelId/cross-space-read-grants/pending"],

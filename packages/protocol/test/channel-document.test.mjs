@@ -2,15 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  HUB_ROUTES,
+  WEB_PROXY_ROUTES,
   createAgentAttentionStream,
   extractChannelDocumentOutline,
+  isOutlineEligibleChannelBody,
   parseChannelDocumentCommentCreateRequest,
   parseChannelDocumentCommentPayload,
   parseChannelDocumentCommentUpdateRequest,
   parseChannelDocumentCursorRequest,
   parseChannelDocumentPatchRequest,
+  parseDirectedDocumentRange,
+  parseDocumentTransactionRequest,
+  parseDocumentTransactionUndoRequest,
+  parseDocumentWindowToken,
   parseWorkingPresenceInput,
   parseWorkingPresenceRecord,
+  scanMarkdownHeadingLine,
 } from "../dist/index.js";
 
 test("working_presence accepts bounded charOffset/charEnd and rejects negative or inverted spans", () => {
@@ -142,4 +150,121 @@ test("extractChannelDocumentOutline projects Markdown heading tree and skips fen
     [3, "Coordinate Core"],
   ]);
   assert.equal(sample.slice(outline[1].docOffset, outline[1].docEnd), "## Phase 1");
+});
+
+test("unified document routes, window tokens, directed ranges, cross-chunk comments, and transactions validate fail-closed", () => {
+  assert.equal(HUB_ROUTES.channel_document("ch/1"), "/api/channels/ch%2F1/document");
+  assert.equal(WEB_PROXY_ROUTES.channel_document("ch/1"), "/api/xmatrix/channels/ch%2F1/document");
+  assert.equal(HUB_ROUTES.channel_document_comments("ch/1"), "/api/channels/ch%2F1/document/comments");
+  assert.equal(WEB_PROXY_ROUTES.channel_document_comments("ch/1"), "/api/xmatrix/channels/ch%2F1/document/comments");
+  assert.equal(HUB_ROUTES.channel_document_transactions("ch/1"), "/api/channels/ch%2F1/document/transactions");
+  assert.equal(WEB_PROXY_ROUTES.channel_document_transactions("ch/1"), "/api/xmatrix/channels/ch%2F1/document/transactions");
+  assert.equal(HUB_ROUTES.channel_document_transactions_undo("ch/1"), "/api/channels/ch%2F1/document/transactions/undo");
+  assert.equal(WEB_PROXY_ROUTES.channel_document_transactions_undo("ch/1"), "/api/xmatrix/channels/ch%2F1/document/transactions/undo");
+
+  const token = parseDocumentWindowToken({
+    contentRevision: 12,
+    firstBlockId: "m1",
+    lastBlockId: "m9",
+    totalChars: 240,
+  });
+  assert.deepEqual(token, {
+    contentRevision: 12,
+    firstBlockId: "m1",
+    lastBlockId: "m9",
+    totalChars: 240,
+  });
+  assert.equal(parseDocumentWindowToken({ contentRevision: 1, firstBlockId: "m1", lastBlockId: null, totalChars: 5 }), undefined);
+
+  const range = parseDirectedDocumentRange({
+    anchor: { blockId: "m2", charOffset: 4 },
+    focus: { blockId: "m1", charOffset: 1 },
+    windowToken: token,
+  });
+  assert.equal(range?.anchor.blockId, "m2");
+  assert.equal(range?.focus.blockId, "m1");
+  assert.equal(parseDirectedDocumentRange({ anchor: { blockId: "m1" }, focus: { docOffset: 0 } }), undefined);
+
+  const crossComment = parseChannelDocumentCommentPayload({
+    charStart: 1,
+    charEnd: 2,
+    endChunkId: "m2",
+    endCharOffset: 1,
+    quote: "乙\n\n丙",
+    body: "跨段批注",
+    status: "open",
+    authorLabel: "Daniel",
+    authorKind: "user",
+    createdAt: "2026-12-20T19:00:00.000Z",
+    replies: [],
+  });
+  assert.equal(crossComment?.endChunkId, "m2");
+  assert.equal(crossComment?.endCharOffset, 1);
+
+  const txReq = parseDocumentTransactionRequest({
+    opId: "op-1",
+    insertText: "X",
+    spans: [
+      {
+        source: { kind: "flow", channelId: "ch-1" },
+        expectedRevision: 12,
+        from: 5,
+        to: 10,
+        windowToken: token,
+        startBlockId: "m1",
+        startCharOffset: 5,
+        endBlockId: "m1",
+        endCharOffset: 10,
+        expectedText: "Alpha",
+      },
+      {
+        source: { kind: "page", spaceId: "sp-1", pageId: "pg-1", sectionSlug: "intro" },
+        expectedRevision: 3,
+        from: 0,
+        to: 5,
+        expectedText: "Bravo",
+      },
+    ],
+  });
+  assert.equal(txReq?.spans.length, 2);
+  assert.equal(parseDocumentTransactionRequest({ opId: "op-1", insertText: "X", spans: [] }), undefined);
+
+  const undoReq = parseDocumentTransactionUndoRequest({
+    opId: "undo-1",
+    undo: {
+      transactionGroupId: "txg-1",
+      inverseSpans: [
+        {
+          source: { kind: "flow", channelId: "ch-1" },
+          expectedRevision: 13,
+          from: 5,
+          to: 6,
+          expectedText: "X",
+          restoreText: "Alpha",
+        },
+        {
+          source: { kind: "page", spaceId: "sp-1", pageId: "pg-1" },
+          expectedRevision: 4,
+          from: 0,
+          to: 0,
+          expectedText: "",
+          restoreText: "Bravo",
+        },
+      ],
+    },
+  });
+  assert.equal(undoReq?.undo.inverseSpans.length, 2);
+
+  // Fence opened in row 0 ("~~~js") suppresses "# inside" in row 1 until row 2 ("~~~").
+  const rows = ["~~~js", "# inside", "~~~", "# outside"];
+  const fence = { activeFenceChar: null, activeFenceLen: 0 };
+  const rowHeadings = [];
+  for (const row of rows) {
+    assert.equal(isOutlineEligibleChannelBody(row), true);
+    for (const line of row.split("\n")) {
+      const h = scanMarkdownHeadingLine(line, fence);
+      if (h) rowHeadings.push(h.title);
+    }
+  }
+  assert.deepEqual(rowHeadings, ["outside"]);
 });

@@ -598,6 +598,7 @@ function sameHistoryMessages(a: readonly ChannelMessage[], b: readonly ChannelMe
       || m.thread?.updatedAt !== o.thread?.updatedAt
       || (m.attachments?.length ?? 0) !== (o.attachments?.length ?? 0)
       || (m.mentionReadStatuses?.length ?? 0) !== (o.mentionReadStatuses?.length ?? 0)
+      || (m.annotations !== o.annotations && Boolean(m.annotations?.length || o.annotations?.length))
       || m.questionnaireState !== o.questionnaireState
       || m.commandResult !== o.commandResult
     ) {
@@ -868,6 +869,7 @@ export function buildTimeline(
       replyToMessageId: message.replyToMessageId,
       replyTo,
       attachments: displayAttachments,
+      annotations: message.annotations,
       metadata: messageRichMetadata(message),
       ...(message.metadata?.xmatrixSystemNotice === true && !relayedReply && !message.recalledAt ? {
         problemIdentity: agentProblemOf({ metadata: message.metadata, body: message.body, senderId: senderIdentityId, senderInstanceId, senderModelId }),
