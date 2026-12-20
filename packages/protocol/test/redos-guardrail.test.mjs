@@ -17,6 +17,7 @@ import {
   agentFailureEvidence,
   compactMessageBodyPreview,
   deriveDefaultBlockFoldSummary,
+  extractChannelDocumentOutline,
   extractLiveOverviewDigest,
   extractNotionIdFromUrl,
   extractShareShortLinkMatches,
@@ -111,6 +112,10 @@ const BANNED_REDOS_PATTERNS = [
   {
     name: "Single-pass HTML/XML tag strip regex `.replace(/<[^>]+>/, ...)` (use stripHtmlTags from @xmatrix/protocol or direct DOM/Yjs tree traversal)",
     pattern: /\.replace\(\s*\/<\[\^>\][+*]\/[dgimsuvy]*/u,
+  },
+  {
+    name: "Backtracking ATX heading regex with overlapping `[ \\t]+(.+?)[ \\t]*#*$` (use linear parseAtxHeadingLine / scanMarkdownHeadingLine)",
+    pattern: /#\{1,6\}[^/\n]*\[ \\t\]\+\(\.\+\?\)\[ \\t\]\*#\*\$/u,
   },
 ];
 
@@ -213,6 +218,7 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
       { body: `#${tabs}\n*${tabs}x\n- **)**${tabs}x\n- ${badLinks}`, sentAt: "2026-12-18T08:00:00.000Z" },
     ]),
   );
+  assert.deepEqual(extractChannelDocumentOutline(`#${tabs}\n# ${"##".repeat(12_500)}`), []);
 
   const elapsedMs = performance.now() - start;
   assert.ok(elapsedMs < 500, `expected linear-time protocol parsing, took ${elapsedMs.toFixed(1)}ms`);
