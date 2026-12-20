@@ -474,6 +474,39 @@ fn starts_new_delivery(
     })
 }
 
+enum BatchDrainAction {
+    Accepted,
+    Boundary(agent_instance_connection::AgentInstanceConnectionEvent),
+    Overflow(agent_instance_connection::AgentInstanceConnectionEvent),
+    Skipped(agent_instance_connection::AgentInstanceConnectionEvent),
+    NonMessage(agent_instance_connection::AgentInstanceConnectionEvent),
+}
+
+fn try_accept_batch_event(
+    event: agent_instance_connection::AgentInstanceConnectionEvent,
+    channel_id: &str,
+    batch_max_messages: usize,
+    messages: &mut Vec<InboundChannelMessage>,
+    passthrough_agent: Option<&protocol::SerializedAgent>,
+) -> BatchDrainAction {
+    match inbound_channel_message_from_event(event.clone()) {
+        Ok(message) if message.channel_id != channel_id => BatchDrainAction::Skipped(event),
+        Ok(message)
+            if messages.len() < batch_max_messages
+                || can_coalesce_into_batch(messages, &message) =>
+        {
+            if starts_new_delivery(messages, &message, passthrough_agent) {
+                BatchDrainAction::Boundary(event)
+            } else {
+                push_or_coalesce_same_block_edit(messages, message);
+                BatchDrainAction::Accepted
+            }
+        }
+        Ok(_) => BatchDrainAction::Overflow(event),
+        Err(other) => BatchDrainAction::NonMessage(other),
+    }
+}
+
 /// Drains queued events into the batch and returns true at a delivery boundary.
 fn drain_pending_inbound_channel_messages(
     pending_events: &mut VecDeque<agent_instance_connection::AgentInstanceConnectionEvent>,
@@ -493,19 +526,21 @@ fn drain_pending_inbound_channel_messages(
             restored.push_back(event);
             continue;
         }
-        match inbound_channel_message_from_event(event.clone()) {
-            Ok(message)
-                if message.channel_id == channel_id && messages.len() < batch_max_messages =>
-            {
-                if starts_new_delivery(messages, &message, passthrough_agent) {
-                    delivery_boundary = true;
-                    restored.push_back(event);
-                } else {
-                    messages.push(message);
-                }
+        match try_accept_batch_event(
+            event,
+            channel_id,
+            batch_max_messages,
+            messages,
+            passthrough_agent,
+        ) {
+            BatchDrainAction::Accepted => {}
+            BatchDrainAction::Boundary(event) => {
+                delivery_boundary = true;
+                restored.push_back(event);
             }
-            Ok(_) => restored.push_back(event),
-            Err(other) => restored.push_back(other),
+            BatchDrainAction::Overflow(event)
+            | BatchDrainAction::Skipped(event)
+            | BatchDrainAction::NonMessage(event) => restored.push_back(event),
         }
     }
     *pending_events = restored;
@@ -541,26 +576,55 @@ fn drain_ready_inbound_channel_messages(
         return;
     }
 
-    while messages.len() < batch_max_messages {
-        let Ok(event) = event_rx.try_recv() else {
-            break;
-        };
-        match inbound_channel_message_from_event(event.clone()) {
-            Ok(message) if message.channel_id == channel_id => {
-                if starts_new_delivery(messages, &message, passthrough_agent) {
-                    pending_events.push_back(event);
-                    break;
-                }
-                messages.push(message);
-            }
-            Ok(_) => pending_events.push_back(event),
-            Err(other) => {
-                pending_events.push_back(other);
+    while let Ok(event) = event_rx.try_recv() {
+        match try_accept_batch_event(
+            event,
+            channel_id,
+            batch_max_messages,
+            messages,
+            passthrough_agent,
+        ) {
+            BatchDrainAction::Accepted => {}
+            BatchDrainAction::Skipped(event) => pending_events.push_back(event),
+            BatchDrainAction::Boundary(event)
+            | BatchDrainAction::Overflow(event)
+            | BatchDrainAction::NonMessage(event) => {
+                pending_events.push_back(event);
                 break;
             }
         }
     }
     coalesce_same_block_edits(messages);
+}
+
+fn can_coalesce_into_batch(
+    messages: &[InboundChannelMessage],
+    candidate: &InboundChannelMessage,
+) -> bool {
+    !candidate.message_id.is_empty()
+        && messages
+            .iter()
+            .any(|item| !item.message_id.is_empty() && item.message_id == candidate.message_id)
+}
+
+fn push_or_coalesce_same_block_edit(
+    messages: &mut Vec<InboundChannelMessage>,
+    incoming: InboundChannelMessage,
+) {
+    if !incoming.message_id.is_empty()
+        && let Some(existing) = messages
+            .iter_mut()
+            .find(|item| !item.message_id.is_empty() && item.message_id == incoming.message_id)
+    {
+        let baseline = existing
+            .previous_body
+            .take()
+            .unwrap_or_else(|| existing.body.clone());
+        *existing = incoming;
+        existing.previous_body = Some(baseline);
+        return;
+    }
+    messages.push(incoming);
 }
 
 /// Coalesces multiple queued deliveries for the same `message_id` inside one
@@ -572,19 +636,7 @@ fn coalesce_same_block_edits(messages: &mut Vec<InboundChannelMessage>) {
     }
     let mut merged: Vec<InboundChannelMessage> = Vec::with_capacity(messages.len());
     for incoming in messages.drain(..) {
-        if let Some(existing) = merged
-            .iter_mut()
-            .find(|item| !item.message_id.is_empty() && item.message_id == incoming.message_id)
-        {
-            let baseline = existing
-                .previous_body
-                .take()
-                .unwrap_or_else(|| existing.body.clone());
-            *existing = incoming;
-            existing.previous_body = Some(baseline);
-        } else {
-            merged.push(incoming);
-        }
+        push_or_coalesce_same_block_edit(&mut merged, incoming);
     }
     *messages = merged;
 }

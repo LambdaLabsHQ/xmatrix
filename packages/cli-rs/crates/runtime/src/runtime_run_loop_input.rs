@@ -1066,6 +1066,14 @@ pub(crate) trait ActiveTurnInterrupter {
     fn supports_live_sync_nudge(&self) -> bool {
         false
     }
+    /// True when `steer_allowed` in-place block edits should stay queued in
+    /// `pending` until the active turn ends rather than being pushed mid-turn
+    /// into a backend that only queues concurrent prompts FIFO (e.g. Grok ACP).
+    /// Keeping rapid auto-saved edits in `pending` avoids cancelling the active
+    /// turn while letting `coalesce_same_block_edits` collapse them into a single diff.
+    fn queues_edit_steer_until_turn_end(&self) -> bool {
+        false
+    }
     async fn steer_live_sync_nudge(&self, _text: &str) -> error::Result<bool> {
         Ok(false)
     }
@@ -1090,6 +1098,16 @@ pub(crate) trait ActiveTurnInterrupter {
         self.steer_active_turn_blocks(blocks).await
     }
     async fn interrupt_active_turn(&self) -> error::Result<()>;
+}
+
+fn event_is_block_edit(event: &ConnectionEvent) -> bool {
+    matches!(
+        event,
+        ConnectionEvent::Server(
+            protocol::AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
+            | protocol::AgentInstanceServerMessage::ChannelHistoryReplay { message, .. }
+        ) if message.edited_at.is_some()
+    )
 }
 
 /// Handle a relay event arriving while a streaming turn is running: reconnect
@@ -1188,6 +1206,9 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
             crate::active_turn_steer_message(event, channel_id, agent, interrupt_history_replay)
     {
         interrupter.cancel_questions().await;
+        if event_is_block_edit(event) && interrupter.queues_edit_steer_until_turn_end() {
+            return false;
+        }
         let (input, inbound_images, newly_joined_source_id) =
             crate::prepare_steered_turn_input(&message, agent, relay, runtime_state).await;
         let steer_blocks = build_steer_blocks(

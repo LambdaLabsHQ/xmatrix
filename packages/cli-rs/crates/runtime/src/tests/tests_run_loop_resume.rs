@@ -844,14 +844,17 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
     use xmatrix_cli_core::page_co_write::PageCoWriteEvent;
 
     struct RecordingInterrupter {
+        can_steer: bool,
         live_sync: bool,
         parked_questions: bool,
+        queue_edit_steer: bool,
         steered: Arc<Mutex<Vec<String>>>,
         interrupted: Arc<Mutex<bool>>,
+        questions_cancelled: Arc<Mutex<bool>>,
     }
     impl crate::ActiveTurnInterrupter for RecordingInterrupter {
         fn can_steer(&self) -> bool {
-            self.live_sync
+            self.can_steer
         }
         fn has_parked_questions(&self) -> bool {
             self.parked_questions
@@ -859,13 +862,18 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
         fn supports_live_sync_nudge(&self) -> bool {
             self.live_sync
         }
+        fn queues_edit_steer_until_turn_end(&self) -> bool {
+            self.queue_edit_steer
+        }
         async fn answer_question(
             &self,
             _reply: &crate::runtime_harness_questions::QuestionnaireReply,
         ) -> bool {
             false
         }
-        async fn cancel_questions_with_reason(&self, _reason: Option<&str>) {}
+        async fn cancel_questions_with_reason(&self, _reason: Option<&str>) {
+            *self.questions_cancelled.lock().unwrap() = true;
+        }
         async fn steer_active_turn_blocks(
             &self,
             blocks: Vec<serde_json::Value>,
@@ -900,13 +908,17 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
     ] {
         let steered = Arc::new(Mutex::new(Vec::new()));
         let interrupted = Arc::new(Mutex::new(false));
+        let questions_cancelled = Arc::new(Mutex::new(false));
         let consumed = crate::handle_active_turn_event(
             &outcome,
             &RecordingInterrupter {
+                can_steer: live_sync,
                 live_sync,
                 parked_questions,
+                queue_edit_steer: false,
                 steered: steered.clone(),
                 interrupted: interrupted.clone(),
+                questions_cancelled,
             },
             None,
             Some("channel"),
@@ -932,5 +944,89 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
         } else {
             assert!(steered.lock().unwrap().is_empty());
         }
+    }
+
+    // Queueing-only ACP backends (e.g. Grok) keep steer_allowed block edits in
+    // `pending` without interrupting the active turn or flooding ACP stdin,
+    // while explicit @mentions (steer_allowed: false) still interrupt immediately
+    // and injecting backends (e.g. Antigravity) still steer mid-turn.
+    let grok_agent = test_serialized_agent("grok");
+    let edit_cases = [
+        (14u64, "half draft", true, true, false, 0usize, false, true),
+        (15u64, "@grok:3 stop and check this", false, true, false, 0usize, true, true),
+        (16u64, "updated draft", true, false, true, 1usize, false, true),
+    ];
+    for (
+        version,
+        body,
+        steer_allowed,
+        queue_edit_steer,
+        expect_consumed,
+        expect_steered_len,
+        expect_interrupted,
+        expect_questions_cancelled,
+    ) in edit_cases
+    {
+        let sender = channel_fixtures::sender(Some("user:u1"), "user", "Daniel", "u1", "d@example.com");
+        let mut msg = channel_fixtures::message(
+            "block-51",
+            "channel",
+            Some(51),
+            sender,
+            body,
+            "2026-12-20T19:18:00Z",
+        );
+        msg.entity_version = Some(version);
+        msg.body_hash = Some("a".repeat(64));
+        msg.previous_body = Some("prev".into());
+        msg.edited_at = Some("2026-12-20T19:20:00Z".into());
+        let edit_event = AgentInstanceConnectionEvent::Server(
+            xmatrix_cli_core::protocol::AgentInstanceServerMessage::ChannelMessageReceived {
+                message: msg,
+                client_message_id: None,
+                ack_required: Some(true),
+                interrupt_requested: Some(true),
+                steer_allowed: Some(steer_allowed),
+                delivery_intent: Some("work".into()),
+                prompt: Some(format!("Block block-51 changed v{version}: {body}")),
+                wake_entity_version: None,
+            },
+        );
+        let steered = Arc::new(Mutex::new(Vec::new()));
+        let interrupted = Arc::new(Mutex::new(false));
+        let questions_cancelled = Arc::new(Mutex::new(false));
+        let consumed = crate::handle_active_turn_event(
+            &edit_event,
+            &RecordingInterrupter {
+                can_steer: true,
+                live_sync: !queue_edit_steer,
+                parked_questions: false,
+                queue_edit_steer,
+                steered: steered.clone(),
+                interrupted: interrupted.clone(),
+                questions_cancelled: questions_cancelled.clone(),
+            },
+            None,
+            Some("channel"),
+            &grok_agent,
+            &runtime_state,
+            &None,
+            false,
+            "grok ACP",
+            None,
+            None,
+            &mut pending,
+            &mut images,
+            |text, _, _| vec![serde_json::json!({ "type": "text", "text": text })],
+        )
+        .await;
+        assert_eq!(consumed, expect_consumed, "case v{version}");
+        assert_eq!(steered.lock().unwrap().len(), expect_steered_len, "case v{version}");
+        assert_eq!(*interrupted.lock().unwrap(), expect_interrupted, "case v{version}");
+        assert_eq!(
+            *questions_cancelled.lock().unwrap(),
+            expect_questions_cancelled,
+            "case v{version}"
+        );
     }
 }
