@@ -3,7 +3,49 @@ import {
   parseHarnessSignedOut, parseOfflineMachines,
 } from "./invocation-failure.js";
 import { quotaRetryOfferId } from "./agent-quota-retry.js";
+import { isHumanReadOnlyBlockKind } from "./onboarding-message.js";
 import { plainRecord } from "./plain-record.js";
+
+export const RUNTIME_FAILURE_MESSAGE_KIND = "xmatrix.system.runtime-failure";
+export const TURN_RETRY_MESSAGE_KIND = "xmatrix.system.turn-retry";
+
+/** System notice message kinds that report transient runtime/provider problems
+ * and may be dismissed (permanently removed) from a Flow document by any human
+ * channel participant. Excludes onboarding guides, approvals, secrets, billing
+ * notices, connector receipts, and Norn cards. */
+export function isDismissibleProblemMessageKind(messageKind: unknown): boolean {
+  return messageKind === RUNTIME_FAILURE_MESSAGE_KIND || messageKind === TURN_RETRY_MESSAGE_KIND;
+}
+
+/** Whether a message's client-visible metadata identifies a dismissible system
+ * problem/error notice (aligned with `isDismissibleProblemMessageKind` on the
+ * DB/Hub authority boundary). Agent-initiated sign-in requests (`requestedBy`)
+ * stay separate from runtime failure notices. */
+export function isDismissibleProblemNoticeMetadata(
+  metadata: Record<string, unknown> | undefined,
+): boolean {
+  if (!metadata || metadata.xmatrixProvenance !== "system_fact" || metadata.xmatrixSystemNotice !== true) {
+    return false;
+  }
+  if (isHumanReadOnlyBlockKind(metadata.kind)) return false;
+  if (quotaRetryOfferId(metadata)) return true;
+  if (metadata.xmatrixTurnFailure === true || metadata.xmatrixBackgroundTaskInterruption === true) return true;
+  if (metadata.xmatrixTurnRetry !== undefined) return true;
+  if (
+    metadata.source === "machine_run_failure" ||
+    metadata.source === "startup_fallback" ||
+    metadata.source === "turn_stalled"
+  ) {
+    return true;
+  }
+  if (metadata.kind === HARNESS_SIGNED_OUT_NOTICE_KIND) {
+    return !metadata.requestedBy;
+  }
+  return (
+    metadata.kind === MACHINE_OFFLINE_NOTICE_KIND ||
+    metadata.kind === LAUNCH_REJECTION_NOTICE_KIND
+  );
+}
 
 /** Identity of a problem, independent of delivery ids, diagnostics and display names.
  * Before allocation only the exact requested target and requester are known. */

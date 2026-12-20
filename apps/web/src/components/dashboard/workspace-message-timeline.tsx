@@ -407,6 +407,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onReact,
   onEdit,
   onRecall,
+  onDismissProblem,
   onUnsentAction,
   writeTargetMessageId,
   onOpenThread,
@@ -528,7 +529,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
   pendingCrossSpaceGrantIds?: ReadonlySet<string>;
 } & Pick<MessageRowProps,
-  "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
+  "onReact" | "onEdit" | "onRecall" | "onDismissProblem" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink"
 >) {
   const channel = useChannelForComposer(catalogChannel);
@@ -872,6 +873,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   const hasOnMarkDone = Boolean(onMarkDone);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
+  const stableOnDismissProblem = useStableCallback((message: TimelineItem) =>
+    onDismissProblem ? onDismissProblem(message) : Promise.resolve(),
+  );
+  const hasOnDismissProblem = Boolean(onDismissProblem);
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
   const stableOnOpenThread = useStableCallback(onOpenThread);
   const stableOnMentionSender = useStableCallback(onMentionSender);
@@ -2815,6 +2820,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onMarkDone: hasOnMarkDone ? stableOnMarkDone : undefined,
     currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
+    onDismissProblem: hasOnDismissProblem ? stableOnDismissProblem : undefined,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
     onMentionSender: stableOnMentionSender, onRebornSender: stableOnRebornSender,
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
@@ -2822,7 +2828,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   }), [
     retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, hasOnMarkDone, stableOnMarkDone, currentUserIdentityId, token, mediaStore, isJoined,
     coEditBaselineCache,
-    stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnOpenThread,
+    stableOnReact, stableOnEdit, stableOnRecall, hasOnDismissProblem, stableOnDismissProblem, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
   ]);

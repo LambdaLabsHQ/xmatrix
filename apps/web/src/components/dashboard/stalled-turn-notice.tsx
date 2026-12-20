@@ -1,12 +1,12 @@
 "use client";
 
 import { useContext } from "react";
-import { AlertTriangle, ChevronRight } from "lucide-react";
+import { AlertTriangle, ChevronRight, X } from "lucide-react";
 import { actionClass } from "@/components/ui/action-tone";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
 import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { LiveWorkControlsContext } from "./live-work-mark";
-import { ProblemCard, type ProblemNoticeContextProps } from "./problem-card";
+import { ProblemCard, ProblemDismissContext, type ProblemNoticeContextProps } from "./problem-card";
 import type { StalledTurnNoticeInfo } from "./turn-failure";
 
 export interface FoldedStalledNoticeEntry {
@@ -51,6 +51,7 @@ export function StalledTurnNotice({
   const copy = PROBLEM_COPY[locale];
   const stalled = copy.stalledTurn;
   const controls = useContext(LiveWorkControlsContext);
+  const dismiss = useContext(ProblemDismissContext);
   const address = info.address ?? resolvedAddress;
   const repeatCount = foldedNotices && foldedNotices.length > 1 ? foldedNotices.length : 1;
   const effectiveTurns = Math.max(info.stalledTurns ?? 1, repeatCount);
@@ -142,6 +143,23 @@ export function StalledTurnNotice({
           />
           <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0 opacity-65" />
           <span className="min-w-0 truncate">{stalled.settledSummary(address, info.stalledMinutes, repeatCount)}</span>
+          {dismiss ? (
+            <button
+              type="button"
+              data-testid="problem-card-dismiss"
+              className="ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-45"
+              aria-label={dismiss.label}
+              title={dismiss.label}
+              disabled={dismiss.pending}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                dismiss.onDismiss();
+              }}
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          ) : null}
         </summary>
         <div className="mt-1">{slip}</div>
       </details>

@@ -2,7 +2,7 @@
 
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, Copy, History, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, History, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -34,6 +34,7 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onEdit,
   blockFolded,
   onToggleFold,
+  onDismiss,
   onRecall,
   proofLabel,
   proofOpen,
@@ -50,6 +51,7 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onEdit?: () => void;
   blockFolded?: boolean;
   onToggleFold?: () => void;
+  onDismiss?: () => void;
   onRecall?: () => void;
   proofLabel?: string;
   proofOpen?: boolean;
@@ -149,6 +151,13 @@ export const BlockContextMenu = memo(function BlockContextMenu({
         {onToggleFold && (
           <button type="button" role="menuitem" data-action="toggle-block-fold" className={ITEM_CLASS_NAME} onClick={run(onToggleFold)}>
             {blockFolded ? <ChevronDown /> : <ChevronRight />} {blockFolded ? "Unfold by default" : "Collapse block"}
+          </button>
+        )}
+        {onDismiss && (
+          <button type="button" role="menuitem" data-action="dismiss-problem"
+            className={cn(ITEM_CLASS_NAME, "text-destructive [&_svg]:text-destructive")}
+            onClick={run(onDismiss)}>
+            <X /> Dismiss
           </button>
         )}
         {onRecall && (

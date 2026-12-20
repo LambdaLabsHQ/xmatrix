@@ -36,6 +36,7 @@ import {
   connectorReceiptFixesOf,
   deriveDefaultBlockFoldSummary,
   eventCardOf,
+  isDismissibleProblemNoticeMetadata,
   isVoiceTranscriptBlock,
   resolveBlockFold,
   spaceFlowFeedFactOf,
@@ -277,6 +278,7 @@ attachmentCopyLabel,messageCopyText
 } from "./timeline-view-model";
 import { isUpstreamTurnProblem,stalledTurnNoticeInfoOf,turnFailureEvidenceOf } from "./turn-failure";
 import { StalledTurnNotice } from "./stalled-turn-notice";
+import { ProblemDismissContext } from "./problem-card";
 import { ProblemHistory } from "./problem-history";
 import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
@@ -1431,6 +1433,7 @@ function FullMessageRow({
   onReact,
   onEdit,
   onRecall,
+  onDismissProblem,
   onUnsentAction,
   onOpenThread,
   onMentionSender,
@@ -1449,6 +1452,7 @@ function FullMessageRow({
 
   // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
   const [expanded, setExpanded] = useState(initiallyExpanded || Boolean(message.writing));
+  const [dismissingProblem, setDismissingProblem] = useState(false);
   const [proofOpen, setProofOpen] = useState(false);
   const toggleProof = useCallback(() => setProofOpen((open) => !open), []);
   const proofGroups = useMemo(
@@ -2309,12 +2313,48 @@ function FullMessageRow({
       spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}>{baseCardBody}</ProblemHistory>;
   }
 
-  const cardBody = supportOffer && !supportOfferInCard ? (
+  const canDismissProblemNotice = Boolean(
+    isJoined
+    && !contextOnly
+    && !recalled
+    && !isOutboundPending
+    && !isActivelyStreaming
+    && !isHumanReadOnlyBlock(message)
+    && message.messageId
+    && onDismissProblem
+    && !(signedOutNotice?.requestedBy)
+    && (
+      isDismissibleProblemNoticeMetadata(message.metadata)
+      || Boolean(quotaRetryId)
+      || Boolean(turnFailure)
+      || Boolean(stalledTurn)
+      || Boolean(signedOutNotice)
+      || Boolean(offlineNotice)
+      || Boolean(launchRejection)
+      || isMachineRunFailureNotice(message)
+      || Boolean(message.problem)
+    ),
+  );
+  const handleDismissProblem = useCallback(() => {
+    if (!canDismissProblemNotice || !onDismissProblem || dismissingProblem) return;
+    setDismissingProblem(true);
+    void onDismissProblem(message).finally(() => setDismissingProblem(false));
+  }, [canDismissProblemNotice, dismissingProblem, message, onDismissProblem]);
+  const problemDismissValue = useMemo(
+    () => (canDismissProblemNotice
+      ? { onDismiss: handleDismissProblem, pending: dismissingProblem, label: "Dismiss" }
+      : null),
+    [canDismissProblemNotice, dismissingProblem, handleDismissProblem],
+  );
+  const rawCardBody = supportOffer && !supportOfferInCard ? (
     <div className="app-paper-card space-y-2">
       {baseCardBody ?? <RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />}
       {supportOffer}
     </div>
   ) : baseCardBody;
+  const cardBody = rawCardBody && problemDismissValue
+    ? <ProblemDismissContext.Provider value={problemDismissValue}>{rawCardBody}</ProblemDismissContext.Provider>
+    : rawCardBody;
   const hasCardBody = cardBody !== null || Boolean(message.isEvent);
   // Only cards draw cursors outside of the prose/live-editor surface.
   const attachedAssignment = !recalled && hasCardBody && !(nornRequest && channel)
@@ -3068,7 +3108,8 @@ function FullMessageRow({
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && (!editing || isAlwaysLiveSurface) ? requestEdit : undefined}
           blockFolded={isMetadataFoldedBlock}
           onToggleFold={canToggleDefaultBlockFold ? handleToggleDefaultBlockFold : undefined}
-          onRecall={canRecallMessage ? () => onRecall(message) : undefined}
+          onDismiss={canDismissProblemNotice ? handleDismissProblem : undefined}
+          onRecall={!canDismissProblemNotice && canRecallMessage ? () => onRecall(message) : undefined}
           proofLabel={proofSummary?.compactLabel}
           proofOpen={proofOpen}
           onToggleProof={proofSummary ? toggleProof : undefined} />

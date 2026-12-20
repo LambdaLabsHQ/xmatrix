@@ -1,9 +1,14 @@
 "use client";
 
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 
 export const ProblemHistoryContext = createContext<{ badge: ReactNode; history: ReactNode } | null>(null);
+export const ProblemDismissContext = createContext<{
+  onDismiss: () => void;
+  pending: boolean;
+  label: string;
+} | null>(null);
 
 export type ProblemCardTone = "alert" | "attention";
 
@@ -67,6 +72,7 @@ export function ProblemCard({
   footerAction?: ReactNode;
 }) {
   const repeats = useContext(ProblemHistoryContext);
+  const dismiss = useContext(ProblemDismissContext);
   const [expanded, setExpanded] = useState(false);
   const hasSteps = Boolean(steps?.length);
   const inlineSteps = hasSteps && !collapseSteps;
@@ -85,7 +91,27 @@ export function ProblemCard({
           {icon}
         </span>
         <span className="min-w-0 flex-1">{title}</span>
-        {badge || repeats ? <span className="ml-auto shrink-0 self-center">{badge ?? repeats?.badge}</span> : null}
+        {badge || repeats || dismiss ? (
+          <span className="ml-auto flex shrink-0 items-center gap-1 self-center">
+            {badge ?? repeats?.badge}
+            {dismiss ? (
+              <button
+                type="button"
+                data-testid="problem-card-dismiss"
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-45"
+                aria-label={dismiss.label}
+                title={dismiss.label}
+                disabled={dismiss.pending}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  dismiss.onDismiss();
+                }}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+          </span>
+        ) : null}
       </h3>
       <div className="pl-[23px]">
         {explanation ? <p className="mt-0.5 text-[13px] leading-[1.5] text-muted-foreground">{explanation}</p> : null}
