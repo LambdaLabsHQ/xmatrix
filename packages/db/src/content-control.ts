@@ -426,7 +426,7 @@ export class PostgresContentRepository {
     }
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.intent.create", scope.spaceId);
-    const { result, routeSource } = await this.spaces.transaction(requestId, "content.intent.create", placement, async (tx) => {
+    const { result, routeSource } = await this.spaces.retryTransaction(requestId, "content.intent.create", placement, async (tx) => {
       if (scope.readerUserId) {
         await this.authorize(tx, scope, input.principal, "content_new_work");
         await this.requireUncollectedObject(tx, scope.spaceId, immutableContentObjectKey(scopeId, contentHash));
@@ -499,10 +499,10 @@ export class PostgresContentRepository {
       ? await this.spaces.resolve(requestId, "content.intent.locate-routed", route.spaceId) : null;
     const located = await this.database.transaction(
       route && routedPlacement ? {
-        requestId, operation: "content.intent.locate-routed",
+        requestId, operation: "content.intent.locate-routed", statement: "single_read",
         placement: { spaceId: route.spaceId, shardId: routedPlacement.shardId,
           placementEpoch: routedPlacement.placementEpoch },
-      } : { requestId, operation: "content.intent.locate-legacy" },
+      } : { requestId, operation: "content.intent.locate-legacy", statement: "single_read" },
       (tx) => tx.query<QueryResultRow>({
         name: route ? "content_intent_locate_routed_v1" : "content_intent_locate_legacy_v1",
         text: `SELECT space_id,scope_id FROM data.blob_upload_intents
@@ -541,7 +541,7 @@ export class PostgresContentRepository {
     const requestId = text(input.requestId, "requestId", 200);
     const intentId = text(input.intentId, "intentId");
     const scope = await this.intentScope(requestId, intentId);
-    return this.spaces.transaction(requestId, "content.intent.read", scope.spaceId, async (tx) => {
+    return this.spaces.read(requestId, "content.intent.read", scope.spaceId, async (tx) => {
       await this.authorize(tx, scope, input.principal, "content_history_read");
       return serializeIntent(await this.liveIntent(tx, scope.spaceId, intentId, false));
     });
@@ -561,7 +561,7 @@ export class PostgresContentRepository {
     const requestId = text(input.requestId, "requestId", 200);
     const intentId = text(input.intentId, "intentId");
     const scope = await this.intentScope(requestId, intentId);
-    return this.spaces.transaction(requestId, operation, scope.spaceId, async (tx) => {
+    return this.spaces.retryTransaction(requestId, operation, scope.spaceId, async (tx) => {
       await this.authorize(tx, scope, input.principal, "content_new_work");
       const row = await this.liveIntent(tx, scope.spaceId, intentId, true);
       const change = step(row);
@@ -685,7 +685,7 @@ export class PostgresContentRepository {
     const scope = await this.resolveScope(requestId, scopeId);
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.ref.commit", scope.spaceId);
-    const { result, routeSource } = await this.spaces.transaction(requestId, "content.ref.commit", placement, async (tx) => {
+    const { result, routeSource } = await this.spaces.retryTransaction(requestId, "content.ref.commit", placement, async (tx) => {
       if (scope.readerUserId) {
         await this.authorize(tx, scope, input.principal, "content_terminalize");
         await this.requireUncollectedObject(tx, scope.spaceId, input.objectKey);
@@ -845,10 +845,10 @@ export class PostgresContentRepository {
       ? await this.spaces.resolve(requestId, "content.ref.locate-routed", route.spaceId) : null;
     const rows = await this.database.transaction(
       route && routedPlacement ? {
-        requestId, operation: "content.ref.locate-routed",
+        requestId, operation: "content.ref.locate-routed", statement: "single_read",
         placement: { spaceId: route.spaceId, shardId: routedPlacement.shardId,
           placementEpoch: routedPlacement.placementEpoch },
-      } : { requestId, operation: "content.ref.locate-legacy" },
+      } : { requestId, operation: "content.ref.locate-legacy", statement: "single_read" },
       (tx) => tx.query<QueryResultRow>({
         name: route ? "content_ref_locate_routed_v1" : "content_ref_locate_legacy_v1",
         text: `SELECT r.space_id,r.root_set_id FROM data.content_refs r
@@ -871,7 +871,7 @@ export class PostgresContentRepository {
     const refId = text(input.refId, "refId");
     const located = await this.locateRef(requestId, refId);
     const scope = await this.resolveScope(requestId, String(located.root_set_id));
-    return this.spaces.transaction(requestId, "content.ref.read", scope.spaceId, async (tx) => {
+    return this.spaces.read(requestId, "content.ref.read", scope.spaceId, async (tx) => {
       await this.authorize(tx, scope, input.principal, "content_history_read");
       const rows = await tx.query<QueryResultRow>({
         name: "content_ref_read_v1",
@@ -907,7 +907,7 @@ export class PostgresContentRepository {
     if (!/^[0-9a-f]{64}$/u.test(input.contentHash)) {
       throw new ContentControlError("invalid_command", 400, "contentHash is invalid");
     }
-    return this.spaces.transaction(requestId, "content.page-media.read", spaceId, async (tx) => {
+    return this.spaces.read(requestId, "content.page-media.read", spaceId, async (tx) => {
       const rows = await tx.query<QueryResultRow>({
         name: "content_page_media_holding_v1",
         text: `SELECT
@@ -935,7 +935,7 @@ export class PostgresContentRepository {
     }
     const scopeId = restrictedChannelContentScope(channelId, input.principal.id);
     const scope = await this.resolveScope(requestId, scopeId);
-    return this.spaces.transaction(requestId, "content.connector-result.read", scope.spaceId, async tx => {
+    return this.spaces.read(requestId, "content.connector-result.read", scope.spaceId, async tx => {
       await this.authorize(tx, scope, input.principal, "content_history_read");
       const rows = await tx.query<QueryResultRow>({ name: "content_connector_result_refs_v1",
         text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
@@ -981,7 +981,7 @@ export class PostgresContentRepository {
     const limit = positive(input.limit ?? 50, "limit", 50);
     const refId = input.refId === undefined ? null : text(input.refId, "refId");
     const after = input.afterRefId === undefined ? null : text(input.afterRefId, "afterRefId");
-    return this.spaces.transaction(requestId, "content.summon-decisions.read", scope.spaceId, async tx => {
+    return this.spaces.read(requestId, "content.summon-decisions.read", scope.spaceId, async tx => {
       let actorUserId = input.principal.id;
       if (input.principal.kind === "agent") {
         await requireAgentChannelAccess(tx, { spaceId: scope.spaceId, channelId,
@@ -1034,7 +1034,7 @@ export class PostgresContentRepository {
   async retireDecisionUploads(input: { requestId: string; spaceId: string; limit?: number }): Promise<number> {
     const { requestId, spaceId, limit, now, cutoff } = maintenancePass(input, GC_SAFETY_MS);
     const placement = await this.spaces.resolve(requestId, "content.decisions.orphans", spaceId);
-    const retired = await this.spaces.transaction(requestId, "content.decisions.orphans", placement, async tx => {
+    const retired = await this.spaces.retryTransaction(requestId, "content.decisions.orphans", placement, async tx => {
       const candidates = await tx.query<QueryResultRow>({ name: "content_decision_orphan_scan_v1",
         text: `SELECT intent_id,scope_id,object_key,checksum FROM data.blob_upload_intents
           WHERE space_id=$1 AND purpose IN ('summon_decision','connector_result') AND expires_at <= $2::timestamptz
@@ -1078,7 +1078,7 @@ export class PostgresContentRepository {
 
   async nextDecisionMaintenance(input: { requestId: string; spaceId: string }): Promise<number | null> {
     const { requestId, spaceId } = spaceRequest(input);
-    return this.spaces.transaction(requestId, "content.decisions.next", spaceId, async tx => {
+    return this.spaces.read(requestId, "content.decisions.next", spaceId, async tx => {
       const rows = await tx.query<QueryResultRow>({ name: "content_decision_next_maintenance_v2",
         text: `SELECT MIN(due_at) AS due_at FROM (
           SELECT MIN(created_at)+interval '30 days' AS due_at FROM data.content_refs
@@ -1100,7 +1100,7 @@ export class PostgresContentRepository {
   async dueDecisionObjects(input: { requestId: string; spaceId: string; limit?: number }): Promise<string[]> {
     const { requestId, spaceId } = spaceRequest(input);
     const limit = positive(input.limit ?? 10, "limit", 100);
-    return this.spaces.transaction(requestId, "content.decisions.due", spaceId, async tx => (await tx.query<QueryResultRow>({
+    return this.spaces.read(requestId, "content.decisions.due", spaceId, async tx => (await tx.query<QueryResultRow>({
       name: "content_decision_gc_due_v2",
       text: `SELECT storage_key FROM data.content_gc_candidates WHERE space_id=$1
         AND reason IN ('decision-expired','decision-upload-expired')
@@ -1123,7 +1123,7 @@ export class PostgresContentRepository {
         immutableContentObjectKey(decodeURIComponent(parts[1]!), parts[2]!) !== objectKey) {
       throw new ContentControlError("invalid_decision_storage", 400, "Decision storage scope is invalid");
     }
-    return this.spaces.transaction(requestId, "content.decisions.collect", spaceId, async tx => {
+    return this.spaces.retryTransaction(requestId, "content.decisions.collect", spaceId, async tx => {
       await this.lockRestrictedObject(tx, spaceId, objectKey);
       const rows = await tx.query<QueryResultRow>({ name: "content_decision_gc_claim_v1",
         text: `SELECT g.* FROM data.content_gc_candidates g LEFT JOIN data.content_objects o
@@ -1162,7 +1162,7 @@ export class PostgresContentRepository {
     const { requestId, spaceId } = spaceRequest(input);
     const objectId = text(input.objectId, "objectId");
     const version = positive(input.version, "version");
-    return this.spaces.transaction(requestId, "content.decisions.collected", spaceId, async tx => {
+    return this.spaces.retryTransaction(requestId, "content.decisions.collected", spaceId, async tx => {
       const rows = await tx.query({ name: "content_decision_gc_complete_v1",
         text: `UPDATE data.content_gc_candidates SET status='deleted',version=version+1,
           lease_until=NULL,last_checked_at=clock_timestamp(),updated_at=clock_timestamp()
@@ -1287,7 +1287,7 @@ export class PostgresContentRepository {
     Promise<{ expired: number; refIds: string[] }> {
     const { requestId, spaceId, limit, now, cutoff } = maintenancePass(input, DECISION_RETENTION_MS);
     const placement = await this.spaces.resolve(requestId, "content.decisions.expire", spaceId);
-    const result = await this.spaces.transaction(requestId, "content.decisions.expire", placement, async tx => {
+    const result = await this.spaces.retryTransaction(requestId, "content.decisions.expire", placement, async tx => {
       const rows = await tx.query<QueryResultRow>({ name: "content_decision_expiry_lock_v1",
         text: `SELECT r.ref_id,r.root_set_id,r.child_object_id,o.storage_key,o.checksum,o.gc_not_before,o.byte_length
           FROM data.content_refs r JOIN data.content_objects o
@@ -1326,7 +1326,7 @@ export class PostgresContentRepository {
     const retentionDays = positive(input.retentionDays, "retentionDays", 3_650);
     const limit = positive(input.limit ?? 50, "limit", 100);
     const placement = await this.spaces.resolve(requestId, "content.app-results.expire", spaceId);
-    const result = await this.spaces.transaction(requestId, "content.app-results.expire", placement, async tx => {
+    const result = await this.spaces.retryTransaction(requestId, "content.app-results.expire", placement, async tx => {
       const now = new Date().toISOString();
       const retainedCutoff = retentionCutoffTimestamp(now, retentionDays);
       const executionPass = (await tx.query<QueryResultRow & { cutoff: Date | string; executions: string | number }>({
@@ -1380,7 +1380,7 @@ export class PostgresContentRepository {
     const { requestId, spaceId } = spaceRequest(input);
     const appId = text(input.appId, "appId", 80);
     const retentionDays = positive(input.retentionDays, "retentionDays", 3_650);
-    return this.spaces.transaction(requestId, "content.app-results.next", spaceId, async tx => {
+    return this.spaces.read(requestId, "content.app-results.next", spaceId, async tx => {
       const now = new Date().toISOString();
       const retainedCutoff = retentionCutoffTimestamp(now, retentionDays);
       const rows = await tx.query<QueryResultRow>({ name: "content_app_results_next_v5",
@@ -1500,7 +1500,7 @@ export class PostgresContentRepository {
     const requestDigest = await digest(input);
     const now = new Date().toISOString();
     const placement = await this.spaces.resolve(requestId, "content.ref.release", scope.spaceId);
-    const result = await this.spaces.transaction(requestId, "content.ref.release", placement, async (tx) => {
+    const result = await this.spaces.retryTransaction(requestId, "content.ref.release", placement, async (tx) => {
       if (scope.readerUserId) await this.authorize(tx, scope, input.principal, "content_terminalize");
       const prior = await this.replay(tx, scope.spaceId, commandId, "release-blob-ref", requestDigest);
       if (prior) return prior;
@@ -1565,7 +1565,7 @@ export class PostgresContentRepository {
     }
     const scope = await this.resolveScope(requestId, `channel:${channelId}`);
     const now = new Date().toISOString();
-    return this.spaces.transaction(requestId, "content.attachment.seal", scope.spaceId, async (tx) => {
+    return this.spaces.retryTransaction(requestId, "content.attachment.seal", scope.spaceId, async (tx) => {
       await this.authorize(tx, scope, { kind: "user", id: actorUserId }, "content_new_work");
       const channels = await tx.query<QueryResultRow & { mode: string }>({
         name: "content_attachment_channel_v1",
