@@ -66,6 +66,7 @@ export interface ReductionAnchorReference {
 }
 
 export interface CommentDraftAnchor {
+  readonly documentRange?: import("@xmatrix/protocol").DirectedDocumentRange;
   readonly targetMessageId: string;
   readonly quote: string;
   readonly range: AnchorTextRange;
