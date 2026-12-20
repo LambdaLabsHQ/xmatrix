@@ -7,7 +7,7 @@ import {
   PostgresMessageRepository,
 } from "../dist/index.js";
 import { activePlacementRow, recordingDatabase, storedMessageRow } from "./recording-database.fixture.mjs";
-import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
+import { placedCommitFenceRows, wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 
 const DIGEST = "2".repeat(64);
 const NOW = "2026-11-30T14:00:00.000Z";
@@ -292,4 +292,76 @@ test("live recipients recheck placement and permissions once on a lost read, wit
   const twice = read([originLost(), second]);
   await assert.rejects(new PostgresMessageRepository(twice.database).liveRecipientUserIds(input), error => error === second);
   assert.equal(twice.pools.flatMap(pool => pool.queries).filter(text => recipients.test(text)).length, 2);
+});
+
+function ackCommitLossWire({ confirm = true, replay = false, confirmError = undefined } = {}) {
+  const failures = [undefined, originLost()];
+  if (confirmError) failures.push(confirmError, confirmError);
+  return wireRecoveryDatabase("commit", failures, {
+    shardId: "shard-0",
+    phaseForQuery: (text) => (confirmError && /SELECT TRUE AS confirmed FROM data\.idempotency_keys/u.test(text) ? "commit" : "other"),
+    rowsForQuery: (text) => {
+      const fence = placedCommitFenceRows(text, { confirm });
+      if (fence) return fence;
+      if (/FROM control\.space_placement/u.test(text)) return [activePlacementRow()];
+      if (/FROM data\.channels/u.test(text)) return [CHANNEL_ROW];
+      if (replay && /FROM data\.idempotency_keys/u.test(text)) {
+        return [{
+          command_kind: "message-acknowledge",
+          request_digest: DIGEST,
+          result_json: {
+            subjectId: "agent:instance-1",
+            channelId: "channel-1",
+            ackedSequence: 4,
+            advanced: true,
+            committedSequence: 9,
+            version: 1,
+            updatedAt: NOW,
+            freshInkUpdated: false,
+            freshInkReadState: { seenAt: null, seenBlocks: {} },
+          },
+        }];
+      }
+      if (/MAX\(timeline_sequence\)/u.test(text)) return [{ sequence: 9 }];
+      if (/INSERT INTO data\.idempotency_keys/u.test(text)) return [{ written_version: "777" }];
+      return [];
+    },
+  });
+}
+
+// XMATRIX-HUB-HK: a lost COMMIT reply on message.acknowledge reconciles strictly
+// by the exact idempotency_keys row version (xmin) written by this transaction,
+// without replaying delivery cursor or idempotency writes.
+test("message.acknowledge confirms a lost COMMIT reply by exact idempotency xmin without replaying (HUB-HK)", async () => {
+  const { database, pools } = ackCommitLossWire({ confirm: true });
+  const result = await commands.acknowledge.run(database);
+  commands.acknowledge.assertValue(result);
+  assert.equal(pools.length, 3, "placement read, write transaction, placed single-read confirmation");
+  const cursorWrites = pools.flatMap((pool) => pool.queries.filter((text) => /INSERT INTO data\.delivery_cursors/u.test(text)));
+  const idempotencyWrites = pools.flatMap((pool) => pool.queries.filter((text) => /INSERT INTO data\.idempotency_keys/u.test(text)));
+  assert.equal(cursorWrites.length, 1, "COMMIT uncertainty never replays delivery cursor writes");
+  assert.equal(idempotencyWrites.length, 1, "COMMIT uncertainty never replays idempotency writes");
+  assert.ok(pools[1].queries.includes("COMMIT"));
+  assert.equal(pools[2].queries.length, 1);
+  assert.match(pools[2].queries[0], /SELECT TRUE AS confirmed FROM data\.idempotency_keys[\s\S]*xmin::text = \$4/u);
+  assert.deepEqual(pools.map((pool) => pool.ended), [true, true, true]);
+
+  const missing = ackCommitLossWire({ confirm: false });
+  await assert.rejects(() => commands.acknowledge.run(missing.database), DatabaseCommitUnknownError);
+  assert.equal(missing.pools.length, 3);
+  assert.equal(
+    missing.pools.flatMap((pool) => pool.queries.filter((text) => /INSERT INTO data\.delivery_cursors/u.test(text))).length,
+    1,
+    "missing confirmation keeps DatabaseCommitUnknownError without replaying",
+  );
+
+  const replayed = ackCommitLossWire({ confirm: true, replay: true });
+  const replayResult = await commands.acknowledge.run(replayed.database);
+  commands.acknowledge.assertValue(replayResult);
+  assert.equal(replayed.pools.length, 3);
+  assert.equal(
+    replayed.pools.flatMap((pool) => pool.queries.filter((text) => /INSERT INTO data\.delivery_cursors/u.test(text))).length,
+    0,
+  );
+  assert.match(replayed.pools[2].queries[0], /SELECT TRUE AS confirmed FROM data\.idempotency_keys/u);
 });

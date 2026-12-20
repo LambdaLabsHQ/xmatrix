@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseCommitUnknownError, PostgresRuntimeRepository } from "../dist/index.js";
-import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
+import { placedCommitFenceRows, wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 
 const placement = {
   space_id: "space-1", shard_id: "shard-0", placement_epoch: 1,
@@ -17,15 +17,8 @@ function presentationWire({ confirm = true } = {}) {
   return wireRecoveryDatabase("commit", [undefined, commitLoss()], {
     shardId: "shard-0",
     rowsForQuery: (text) => {
-      if (text.startsWith("BEGIN;SELECT settings.backend_pid")) {
-        return [{ backend_pid: 42, shard_id: "shard-0", placement_epoch: 1,
-          state: "active", target_shard_id: null }];
-      }
-      if (text.includes("__xmatrix_fence_shard_id")) {
-        return [{ __xmatrix_fence_shard_id: "shard-0", __xmatrix_fence_placement_epoch: 1,
-          __xmatrix_fence_state: "active", __xmatrix_fence_target_shard_id: null,
-          ...(confirm ? { __xmatrix_read_row: true, confirmed: true } : { __xmatrix_read_row: null }) }];
-      }
+      const fence = placedCommitFenceRows(text, { confirm });
+      if (fence) return fence;
       if (/FROM control\.space_placement/u.test(text)) return [placement];
       if (/UPDATE data\.instances SET presentation_json=/u.test(text)) {
         return [{ instance_id: "instance-1", run_id: "run-1", channel_id: "channel-1", written_version: "777" }];

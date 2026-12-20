@@ -33,3 +33,20 @@ export function wireRecoveryDatabase(stage, failures, { shardId = "fixture",
     } });
   return { database, pools };
 }
+
+/** Shared placed-transaction BEGIN / placed single-read confirmation fence rows for wire tests. */
+export function placedCommitFenceRows(text, { confirm = true, shardId = "shard-0", placementEpoch = 1 } = {}) {
+  if (text.startsWith("BEGIN;SELECT settings.backend_pid")) {
+    return [{ backend_pid: 42, shard_id: shardId, placement_epoch: placementEpoch, state: "active", target_shard_id: null }];
+  }
+  if (text.includes("__xmatrix_fence_shard_id")) {
+    return [{
+      __xmatrix_fence_shard_id: shardId,
+      __xmatrix_fence_placement_epoch: placementEpoch,
+      __xmatrix_fence_state: "active",
+      __xmatrix_fence_target_shard_id: null,
+      ...(confirm ? { __xmatrix_read_row: true, confirmed: true } : { __xmatrix_read_row: null }),
+    }];
+  }
+  return undefined;
+}
