@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Cut and copy selected text
+
+Use ⌘C or ⌘X in Flow and Memory, or Ctrl+C and Ctrl+X on Windows and Linux. A brief confirmation appears beside the selection. A failed clipboard write leaves the text intact. Cross-block highlights in Flow follow the selected words at both ends.
+
+Ship Web. Verify native and cross-block selections, refused writes, concurrent edits and attachment preservation with the selection browser tests. No migration. Recover with a CI-validated Web beta revert.
+
 ## Unreleased — Comment on a single character
 
 Select even one letter, Chinese character or punctuation mark in Flow or Memory and choose *Comment*. The selection stays on the chosen occurrence. New Flow paragraphs also support comments as soon as their first save completes, without reopening the block.

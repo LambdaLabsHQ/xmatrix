@@ -7,11 +7,13 @@ import {
   lookupLiveBlockEditorViewInside,
   resolveLiveBlockMarkdownOffsetAtDom,
 } from "@/components/dashboard/live-block-view-registry";
+import { restingMarkdownPoint } from "@/components/dashboard/resting-markdown-point";
 import { resolveMarkdownCaretOffsetInSlice } from "@/components/dashboard/live-block-dom-helpers";
 import { editableMarkdownOf, markdownCursorOffsetsOf, proseMirrorPosOfMarkdownOffset } from "@/components/dashboard/live-block-editor-helpers";
 import { MESSAGE_BODY_ATTRIBUTE } from "@/components/dashboard/selection-discussion";
 import { hasUnplacedAttachments } from "@/components/dashboard/inline-attachments";
 import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
+import { reportClipboardResult, selectionPoint, writeSelectionClipboard } from "./selection-clipboard";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
 import { isCoEditableFlowRow } from "./document-flow-continuity";
 import {
@@ -288,12 +290,20 @@ function paintCrossHighlight(
       try {
         const r = doc.createRange();
         r.selectNodeContents(bodyHost);
+        if (i === start.rowIndex && startOff > 0) {
+          const from = restingMarkdownPoint(bodyHost, start.body, startOff, "start");
+          if (from) r.setStart(from.node, from.offset);
+        }
+        if (i === end.rowIndex && endOff < end.body.length) {
+          const to = restingMarkdownPoint(bodyHost, end.body, endOff, "end");
+          if (to) r.setEnd(to.node, to.offset);
+        }
         ranges.push(r);
+        for (const media of bodyHost.querySelectorAll<HTMLElement>(".message-image-attachment, .message-video-attachment, .message-markdown-image")) {
+          if (r.intersectsNode(media)) markFlowMediaHighlight(highlightedFlowMedia, media);
+        }
       } catch {
         // Ignore detached ranges.
-      }
-      for (const media of bodyHost.querySelectorAll<HTMLElement>(".message-image-attachment, .message-video-attachment, .message-markdown-image")) {
-        markFlowMediaHighlight(highlightedFlowMedia, media);
       }
     }
     if (rowCoversUnderWordsGrid(i, start, end, singleRowAttachmentGrid)) {
@@ -318,7 +328,7 @@ function paintCrossHighlight(
  * Coordinates cross-block drag selection and deletion/cut/copy/replace across
  * Flow's always-live ProseMirror blocks (where Blink/WebKit trap native mouse
  * drags inside a single `contenteditable="true"` host):
- * - Single-block selection inside one focused `.ProseMirror`: untouched, 100% native.
+ * - Single-block selection inside one focused `.ProseMirror`: owned by the editor.
  * - Mouse drag crossing from one Flow block into another: transitions smoothly
  *   into a CSS Custom Highlight cross-block selection supporting `Backspace`,
  *   `Delete`, `Cmd/Ctrl+X`, `Cmd/Ctrl+C`, `Escape`, and replacement typing.
@@ -674,6 +684,43 @@ export function useFlowSelectionDelete({
       (target instanceof Node && isExcludedNode(target))
       || isExcludedNode(ownerDoc.activeElement);
 
+    const applySelectionEdit = (plan: FlowSelectionDeletePlan) => {
+      clearCrossSelection();
+      clearSelectionWithin(container);
+      onApplyPlan(plan);
+    };
+
+    // A plain-text clipboard cannot carry a block's files. In particular a
+    // grid drag must never cut its caption or recall a video as a side effect.
+    const transferable = (plan: FlowSelectionDeletePlan | null, cut: boolean): plan is FlowSelectionDeletePlan =>
+      Boolean(plan?.cutMarkdown && !activeCross?.singleRowAttachmentGrid && !(cut && plan.ops.some(op =>
+        op.kind === "recall" && rows[rowIndexById.get(op.blockId) ?? -1]?.attachments?.length)));
+
+    // A CSS highlight has no native range. Some browsers deliver only the
+    // shortcut. Use the clipboard during user activation and recheck the
+    // selection after any permission prompt, before deleting anything.
+    const copyCrossSelection = async (selection: CrossBlockSelectionState, cut: boolean, clipboard: Clipboard) => {
+      const original = buildPlanFromCrossState(selection, "");
+      if (!transferable(original, cut)) {
+        reportClipboardResult(ownerDoc, "unsupported", selection.focus);
+        return;
+      }
+      try {
+        await clipboard.writeText(original.cutMarkdown);
+      } catch {
+        reportClipboardResult(ownerDoc, "failed", selection.focus);
+        return;
+      }
+      const plan = cut && activeCross === selection && !isEventInExcludedSurface(null)
+        ? buildPlanFromCrossState(selection, "") : null;
+      if (transferable(plan, cut) && plan.cutMarkdown === original.cutMarkdown) {
+        applySelectionEdit(plan);
+        reportClipboardResult(ownerDoc, "cut", selection.focus);
+      } else {
+        reportClipboardResult(ownerDoc, "copied", selection.focus);
+      }
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.key === "Process") return;
       if (isEventInExcludedSurface(event.target)) return;
@@ -682,7 +729,17 @@ export function useFlowSelectionDelete({
         clearCrossSelection();
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        if (!activeCross || !event.isTrusted || event.altKey || event.shiftKey || event.metaKey === event.ctrlKey) return;
+        const key = event.key.toLowerCase();
+        if (key !== "c" && key !== "x") return;
+        const clipboard = ownerDoc.defaultView?.navigator.clipboard;
+        if (!clipboard?.writeText) return; // Native copy/cut events still work without the async API.
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) void copyCrossSelection(activeCross, key === "x", clipboard);
+        return;
+      }
 
       let replacement: string | null = null;
       if (event.key === "Backspace" || event.key === "Delete") {
@@ -699,36 +756,28 @@ export function useFlowSelectionDelete({
 
       event.preventDefault();
       event.stopPropagation();
-      clearCrossSelection();
-      clearSelectionWithin(container);
-      onApplyPlan(plan);
+      applySelectionEdit(plan);
     };
 
-    const handleCopy = (event: ClipboardEvent) => {
-      if (!activeCross || event.defaultPrevented) return;
-      if (isEventInExcludedSurface(event.target)) return;
-      const plan = buildPlanFromCrossState(activeCross, "");
-      if (!plan?.cutMarkdown || !event.clipboardData) return;
-      event.preventDefault();
-      event.clipboardData.setData("text/plain", plan.cutMarkdown);
-    };
-
-    const handleCut = (event: ClipboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (isEventInExcludedSurface(event.target)) return;
-      const plan = activeCross
-        ? buildPlanFromCrossState(activeCross, "")
-        : buildPlanFromDomSelection("");
-      if (!plan || plan.ops.length === 0) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      if (plan.cutMarkdown && event.clipboardData) {
-        event.clipboardData.setData("text/plain", plan.cutMarkdown);
+    const handleClipboard = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !event.isTrusted || isEventInExcludedSurface(event.target)) return;
+      const cut = event.type === "cut";
+      if (!activeCross && !cut) return;
+      const plan = activeCross ? buildPlanFromCrossState(activeCross, "") : buildPlanFromDomSelection("");
+      if (!plan && !activeCross) return;
+      const point = activeCross?.focus ?? selectionPoint(ownerDoc);
+      if (!transferable(plan, cut)) {
+        event.preventDefault();
+        event.stopPropagation();
+        reportClipboardResult(ownerDoc, "unsupported", point);
+        return;
       }
-      clearCrossSelection();
-      clearSelectionWithin(container);
-      onApplyPlan(plan);
+      if (!writeSelectionClipboard(event, plan.cutMarkdown)) {
+        reportClipboardResult(ownerDoc, "failed", point);
+        return;
+      }
+      if (cut) applySelectionEdit(plan);
+      reportClipboardResult(ownerDoc, cut ? "cut" : "copied", point);
     };
 
     ownerDoc.addEventListener("pointerdown", handlePointerDown, true);
@@ -736,18 +785,19 @@ export function useFlowSelectionDelete({
     ownerDoc.addEventListener("pointerup", handlePointerUp, true);
     ownerDoc.addEventListener("click", handleClickCapture, true);
     ownerDoc.addEventListener("keydown", handleKeyDown, true);
-    ownerDoc.addEventListener("copy", handleCopy, true);
-    ownerDoc.addEventListener("cut", handleCut, true);
+    ownerDoc.addEventListener("copy", handleClipboard, true);
+    ownerDoc.addEventListener("cut", handleClipboard, true);
     return () => {
       if (dragAnchor || activeCross) gesture.current = { rows, dragAnchor, activeCross };
+      activeCross = null; // Revoke any outstanding cut owned by this render.
       clearCrossHighlight(highlightedFlowMedia);
       ownerDoc.removeEventListener("pointerdown", handlePointerDown, true);
       ownerDoc.removeEventListener("pointermove", handlePointerMove, true);
       ownerDoc.removeEventListener("pointerup", handlePointerUp, true);
       ownerDoc.removeEventListener("click", handleClickCapture, true);
       ownerDoc.removeEventListener("keydown", handleKeyDown, true);
-      ownerDoc.removeEventListener("copy", handleCopy, true);
-      ownerDoc.removeEventListener("cut", handleCut, true);
+      ownerDoc.removeEventListener("copy", handleClipboard, true);
+      ownerDoc.removeEventListener("cut", handleClipboard, true);
     };
   }, [containerRef, enabled, isRowStreaming, onApplyPlan, rows]);
 }

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
+import { reportClipboardResult, writeSelectionClipboard } from "./selection-clipboard";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
 import { isCoEditableFlowRow, serializeFlowBlocksForCopy } from "./document-flow-continuity";
 
@@ -51,9 +52,8 @@ export function useFlowAllSelection(
     const onCopy = (event: ClipboardEvent) => {
       if (isBypassedTarget(event.target) || isBypassedTarget(document.activeElement)) return;
       const text = serializeFlowBlocksForCopy(rows.filter((row) => isCoEditableFlowRow(row)));
-      if (!text || !event.clipboardData) return;
-      event.preventDefault();
-      event.clipboardData.setData("text/plain", text);
+      if (!text || event.defaultPrevented || !event.isTrusted) return;
+      reportClipboardResult(document, writeSelectionClipboard(event, text) ? "copied" : "failed");
     };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onPointerDown, true);

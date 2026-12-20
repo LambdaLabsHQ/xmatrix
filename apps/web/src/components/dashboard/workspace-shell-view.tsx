@@ -197,6 +197,7 @@ import { registrationListed } from "./my-agents-registrations";
 import { registrationTupleId } from "./use-registration-command";
 import { AGENT_PRESETS, browserPageOf, onboardingStageOf, WEB_PROXY_ROUTES, type ChannelSnapshot } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { SelectionClipboardFeedback } from "@/components/document/selection-clipboard-feedback";
 import { ReaderLocaleContext, useOnboardingLocale } from "@/lib/onboarding-locale";
 import { harnessSpaceKey } from "./harness-space-switch";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
@@ -4435,6 +4436,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onCancel={() => setDeletingChannel(null)} onDeleted={channelDeleted} />}
     <FaceSpaceContext.Provider value={currentSpaceId}>
     <ReaderLocaleContext.Provider value={welcomeLocale}>
+    <SelectionClipboardFeedback />
     <RealtimeChannelsContext.Provider value={model.realtimeChannels}>
     <InstanceLiveContext.Provider value={model.channelLive.store}>
     <FlowSyncContext.Provider value={historyBook}>
