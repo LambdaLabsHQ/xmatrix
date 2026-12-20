@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { createElement } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 // Simulate a split app/site deployment (production: xmatrix.sh + xmatrix.page,
@@ -145,4 +147,19 @@ test("single-origin deployment without legacy origins keeps appHref relative", (
   const singleOriginSite = require("./site-url.ts");
   assert.equal(singleOriginSite.appHref("/app"), "/app");
   assert.equal(singleOriginSite.appHref("/login"), "/login");
+});
+
+test("the beta footer opens the localized model leaderboard on the production site", (t) => {
+  withPublicOriginEnv(t, {
+    NEXT_PUBLIC_APP_URL: "https://beta.example.org",
+    NEXT_PUBLIC_SITE_URL: "https://beta.example.org",
+    NEXT_PUBLIC_SHARE_SITE_URL: "https://www.example.org",
+  }, ["./site-url.ts", "../components/landing/footer.tsx"]);
+  const { Footer } = require("../components/landing/footer.tsx");
+  const paths = { en: "/models/", zh: "/models/zh/", "zh-tw": "/models/zh/", ja: "/models/", ko: "/models/", es: "/models/" };
+  for (const [locale, path] of Object.entries(paths)) {
+    const markup = renderToStaticMarkup(createElement(Footer, { locale }));
+    const links = [...markup.matchAll(/href="([^"]*\/models\/[^"]*)"/gu)].map((match) => match[1]);
+    assert.deepEqual(links, [`https://www.example.org${path}`], locale);
+  }
 });
