@@ -10,6 +10,7 @@ const {
   MOBILE_RAIL_RESERVE_PX,
   computeFloatingFlagLimits,
   decideMobileInlineRow,
+  observeFloatingCursorFlags,
   packFloatingFlagOffsets,
   resolveConstrainedRowSpan,
   resolveDesktopMarginMode,
@@ -201,4 +202,134 @@ test("decideMobileInlineRow keeps line-end nameplates inline whenever clear and 
   assert.equal(insideCard.inline, true);
   assert.equal(insideCard.availRight, 320);
   assert.ok(insideCard.availRight - 220 >= MIN_MOBILE_LABEL_WIDTH);
+});
+
+test("observeFloatingCursorFlags enforces a single active owner across duplicate and nested off-DOM-to-mounted scopes", () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevElement = globalThis.Element;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevResizeObserver = globalThis.ResizeObserver;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+  const resizeInstances = [];
+  const mutationInstances = [];
+  const rafQueue = new Map();
+  let nextRafId = 1;
+
+  class FakeElement {}
+  class FakeHTMLElement extends FakeElement {}
+  globalThis.Element = FakeElement;
+  globalThis.HTMLElement = FakeHTMLElement;
+  globalThis.window = {
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  };
+  globalThis.document = {
+    documentElement: { clientWidth: 1200 },
+    body: {},
+  };
+  globalThis.ResizeObserver = class FakeResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = new Set();
+      resizeInstances.push(this);
+    }
+    observe(target) { this.observed.add(target); }
+    unobserve(target) { this.observed.delete(target); }
+    disconnect() { this.observed.clear(); }
+  };
+  globalThis.MutationObserver = class FakeMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      mutationInstances.push(this);
+    }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    rafQueue.delete(id);
+  };
+
+  const makeScope = (flagsList) => {
+    let rectReads = 0;
+    const scope = {
+      parentElement: null,
+      offsetWidth: 900,
+      offsetHeight: 600,
+      clientLeft: 0,
+      clientWidth: 900,
+      scrollTop: 0,
+      scrollHeight: 600,
+      getBoundingClientRect() {
+        rectReads += 1;
+        return { left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600 };
+      },
+      getElementsByClassName: () => flagsList,
+      contains: () => false,
+      matches: () => false,
+      closest: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+      get rectReads() { return rectReads; },
+    };
+    return scope;
+  };
+
+  try {
+    const sharedFlag = {};
+    const outer = makeScope([sharedFlag]);
+    const inner = makeScope([sharedFlag]);
+
+    const releaseOuter = observeFloatingCursorFlags(outer);
+    const resizeCountAfterOuter = resizeInstances.length;
+    const mutationCountAfterOuter = mutationInstances.length;
+
+    // Duplicate registration on the exact same scope element is a no-op.
+    const releaseOuterDup = observeFloatingCursorFlags(outer);
+    assert.equal(resizeInstances.length, resizeCountAfterOuter);
+    assert.equal(mutationInstances.length, mutationCountAfterOuter);
+    releaseOuterDup();
+
+    // Inner editor starts detached off-DOM (parentElement === null), then mounts inside outer.
+    const releaseInner = observeFloatingCursorFlags(inner);
+    inner.parentElement = outer;
+    const innerResize = resizeInstances[resizeInstances.length - 1];
+    const innerMutation = mutationInstances[mutationInstances.length - 1];
+
+    // Flushing queued rAF / ResizeObserver / MutationObserver on the nested inner scope yields to outer.
+    for (const [, cb] of Array.from(rafQueue)) cb(0);
+    rafQueue.clear();
+    innerResize.cb([{ target: sharedFlag }]);
+    innerMutation.cb([{ target: sharedFlag }]);
+    for (const [, cb] of Array.from(rafQueue)) cb(0);
+    rafQueue.clear();
+    assert.equal(inner.rectReads, 0, "nested inner observer must yield to its enclosing active scope");
+
+    // Once outer tears down, inner is free to own its own layout again.
+    releaseOuter();
+    innerResize.cb([{ target: sharedFlag }]);
+    assert.equal(rafQueue.size, 1, "inner observer resumes scheduling once enclosing scope unmounts");
+
+    releaseInner();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.Element = prevElement;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.ResizeObserver = prevResizeObserver;
+    globalThis.MutationObserver = prevMutationObserver;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
 });

@@ -112,7 +112,7 @@ export function createCursorFlagMotion(scope: HTMLElement) {
       });
 
       for (const { flag, x, y, key, rail, prev, box, avatar, railBox, selector, glide } of targets) {
-        if (!flag.animate) continue;
+        if (!flag.animate || seen.has(key)) continue;
         seen.add(key);
         if (prev?.flag === flag && prev.rail === rail && (rail || (box && sameBox(prev.target, box)))) {
           const effect = prev.motion?.animation.effect;
