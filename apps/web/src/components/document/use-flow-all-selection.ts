@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type RefObject } from "react";
 import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
 import { reportClipboardResult, writeSelectionClipboard } from "./selection-clipboard";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
+import { documentProjection } from "./document-projection";
 import { isCoEditableFlowRow, serializeFlowBlocksForCopy } from "./document-flow-continuity";
 
 const FLOW_ALL_BYPASS_SELECTOR =
@@ -23,6 +24,7 @@ function isBypassedTarget(target: EventTarget | null): boolean {
 export function useFlowAllSelection(
   rows: readonly TimelineItem[],
   channelId: string | null | undefined,
+  container: RefObject<HTMLElement | null>,
   onBeforeSelectAll?: () => void,
 ) {
   const [flowAllSelected, setFlowAllSelected] = useState(false);
@@ -51,7 +53,15 @@ export function useFlowAllSelection(
     const onPointerDown = () => setFlowAllSelected(false);
     const onCopy = (event: ClipboardEvent) => {
       if (isBypassedTarget(event.target) || isBypassedTarget(document.activeElement)) return;
-      const text = serializeFlowBlocksForCopy(rows.filter((row) => isCoEditableFlowRow(row)));
+      const projected = new Map<string, string>();
+      for (const embed of container.current?.querySelectorAll("[data-memory-embed]") ?? []) {
+        const row = embed.closest<HTMLElement>("[data-timeline-row-id]");
+        const id = row?.dataset.timelineRowId;
+        if (row && id && !projected.has(id)) projected.set(id, documentProjection(row).text);
+      }
+      const text = serializeFlowBlocksForCopy(rows.filter((row) => isCoEditableFlowRow(row)).map(row => ({
+        body: projected.get(row.id) ?? row.body, recalledAt: row.recalledAt,
+      })));
       if (!text || event.defaultPrevented || !event.isTrusted) return;
       reportClipboardResult(document, writeSelectionClipboard(event, text) ? "copied" : "failed");
     };
@@ -63,7 +73,7 @@ export function useFlowAllSelection(
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("copy", onCopy, true);
     };
-  }, [flowAllSelected, rows]);
+  }, [container, flowAllSelected, rows]);
 
   return { flowAllSelected, selectAllFlow };
 }

@@ -24,7 +24,7 @@ describe("unified collapsible block fold", () => {
 
   it("wires resolveBlockFold, jump expansion, and context menu fold toggle across row and timeline", () => {
     const rowSrc = loadSource("./workspace-message-row.tsx");
-    const timelineSrc = loadSource("./workspace-message-timeline.tsx");
+    const timelineSrc = loadSource("./use-document-viewport.tsx") + "\n" + loadSource("./use-document-rows.tsx");
     const menuSrc = loadSource("./block-context-menu.tsx");
 
     assert.match(rowSrc, /resolveBlockFold\(\{ body: displayBody, metadata: message\.metadata \}\)/u);

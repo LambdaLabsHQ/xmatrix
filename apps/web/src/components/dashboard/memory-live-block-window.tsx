@@ -1015,6 +1015,20 @@ export function MemoryLiveBlockWindow({
   }
 
   const compactPreview = isCompact && slice ? compactMemoryPreviewText(displayMarkdown) : null;
+  // A compact preview can flatten markup or omit text. Only a lossless
+  // window has an exact starting offset in this revision of the Page.
+  const exactSource = !placedBlock && slice && currentBody && optimisticBody === null
+    && displayMarkdown && slice.editableMarkdown.endsWith(displayMarkdown)
+    && (!compactPreview || compactPreview.text === displayMarkdown)
+    ? slice.sliceStart + slice.editableMarkdown.length - displayMarkdown.length : undefined;
+  const sourceAttributes = {
+    "data-document-source": pageId,
+    "data-document-section": targetSectionId ?? "",
+    "data-document-space": spaceId,
+    "data-document-revision": incomingRevision,
+    "data-document-start": exactSource,
+    "data-document-length": displayMarkdown.length,
+  };
   const compactDiffLimit = 2;
   const isFocusedExcerpt = Boolean(slice && (slice.omittedBefore > 0 || slice.omittedAfter > 0));
   const showFooter = Boolean(!isCompact && slice && !diffOpen && slice.omittedAfter > 0);
@@ -1289,8 +1303,7 @@ export function MemoryLiveBlockWindow({
                 >
                   <div
                     data-testid="memory-live-window-body"
-                    data-document-source={pageId}
-                    data-document-revision={incomingRevision}
+                    {...sourceAttributes}
                     data-memory-compact="true"
                     data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
                     onPointerDown={handleBodyPointerDown}
@@ -1306,8 +1319,7 @@ export function MemoryLiveBlockWindow({
               ) : showLiveEditor ? (
                 <div
                   data-testid="memory-live-window-body"
-                  data-document-source={pageId}
-                  data-document-revision={incomingRevision}
+                  {...sourceAttributes}
                   data-coeditable-block="true"
                   className={cn(
                     "overflow-x-clip overflow-y-visible pt-1",
@@ -1341,8 +1353,7 @@ export function MemoryLiveBlockWindow({
               ) : (
                 <div
                   data-testid="memory-live-window-body"
-                  data-document-source={pageId}
-                  data-document-revision={incomingRevision}
+                  {...sourceAttributes}
                   data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
                   onPointerDown={handleBodyPointerDown}
                   onClick={handleBodyClick}

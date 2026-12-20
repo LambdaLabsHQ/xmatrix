@@ -1,7 +1,10 @@
 import {
   channelDocClampCharSpan,
+  channelDocDirectedRange,
   channelDocLocalOffset,
+  channelDocMergeSpanBounds,
   channelDocPatchChunkSlice,
+  channelDocWindowTokenMatches,
 } from "@xmatrix/core-mbt";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
@@ -12,17 +15,27 @@ import {
   effectiveBlockPosition,
   extractChannelDocumentOutline,
   isDocumentBlockRecord,
+  isHumanReadOnlyBlockKind,
+  pageReferenceSpans,
   parseChannelDocumentCommentPayload,
+  type ChannelDocumentBlockSpan,
   type ChannelDocumentCommentPayload,
   type ChannelDocumentCommentView,
   type ChannelDocumentPatchRequest,
+  type ChannelDocumentTransclusionRef,
   type ChannelDocumentView,
+  type DirectedDocumentRange,
+  type DocumentEndpoint,
+  type DocumentWindowToken,
 } from "@xmatrix/protocol";
 
 export interface StorageChunkInput {
   readonly messageId: string;
   readonly sequence?: number;
   readonly position?: string | null;
+  readonly entityVersion?: number;
+  readonly authorKind?: string | null;
+  readonly messageKind?: string | null;
   readonly body: string;
   readonly recalledAt?: string | null;
   readonly deletedAt?: string | null;
@@ -40,19 +53,35 @@ export interface ChannelDocumentProjectionMetadata {
 export interface ChannelDocumentChunk {
   readonly chunkId: string;
   readonly sequence?: number;
+  readonly entityVersion?: number;
   readonly start: number;
   readonly end: number;
   readonly body: string;
+  readonly editable: boolean;
   readonly annotations?: readonly Record<string, unknown>[];
   readonly hasAttachments?: boolean;
+  readonly transclusions?: readonly ChannelDocumentTransclusionRef[];
 }
 
 export interface ChannelDocumentWindow {
   readonly view: ChannelDocumentView;
   readonly chunks: readonly ChannelDocumentChunk[];
+  /** Latest recalled collaborative block ID when the window currently has 0 visible chunks, usable for grouped clear-undo. */
+  readonly recalledCarrierBlockId?: string;
 }
 
 export interface ResolvedDocumentAnchor {
+  readonly startChunkId: string;
+  readonly startCharOffset: number;
+  readonly endChunkId: string;
+  readonly endCharOffset: number;
+  readonly docStart: number;
+  readonly docEnd: number;
+  readonly backwards: boolean;
+  readonly singleChunk: boolean;
+  readonly text: string;
+  readonly windowToken: DocumentWindowToken;
+  /** Backward-compatible single-chunk aliases (`chunkId === startChunkId`, `charOffset === startCharOffset`). */
   readonly chunkId: string;
   readonly charOffset: number;
   readonly charEnd: number;
@@ -71,9 +100,30 @@ export type ChunkMutationOp =
       readonly chunkId: string;
     }
   | {
+      readonly kind: "restore";
+      readonly chunkId: string;
+      readonly nextBody: string;
+      readonly transactionClearProofOpId: string;
+    }
+  | {
       readonly kind: "append";
       readonly body: string;
     };
+
+export type DocumentAnchorErrorCode =
+  | "target_not_found"
+  | "ambiguous_match"
+  | "revision_conflict"
+  | "window_mismatch"
+  | "overlapping_spans"
+  | "document_readonly";
+
+export interface PlannedRangeInverseEdit {
+  readonly from: number;
+  readonly to: number;
+  readonly expectedText: string;
+  readonly restoreText: string;
+}
 
 export type ChannelDocumentPatchPlan =
   | {
@@ -83,14 +133,83 @@ export type ChannelDocumentPatchPlan =
       readonly appliedStart: number;
       readonly appliedEnd: number;
       readonly totalChars: number;
+      readonly clearsEntireWindow?: boolean;
+      readonly clearedAnchorBlockId?: string;
+      readonly inverseEdits?: readonly PlannedRangeInverseEdit[];
       readonly cursorAnchor?: ResolvedDocumentAnchor;
     }
   | {
       readonly ok: false;
-      readonly code: "target_not_found" | "ambiguous_match";
+      readonly code: DocumentAnchorErrorCode;
       readonly error: string;
       readonly matchCount: number;
     };
+
+const FENCE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/u;
+
+/** Use the same page reference grammar as the Web. A lone reference in
+ * backticks is a live chip. Other code and fenced examples remain literal. */
+export function extractBlockTransclusions(body: string): ChannelDocumentTransclusionRef[] {
+  if (!/page:/iu.test(body)) return [];
+  const refs: ChannelDocumentTransclusionRef[] = [];
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+  let offset = 0;
+
+  while (offset <= body.length) {
+    const nl = body.indexOf("\n", offset);
+    const lineEnd = nl === -1 ? body.length : nl;
+    const rawLine = body.slice(offset, lineEnd);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const fenceMatch = FENCE_LINE_RE.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (fenceChar === null) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim().length === marker.length) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    } else if (fenceChar === null && /page:/iu.test(line)) {
+      const masked = line.replace(/`+([^`]*)`+/gu, (code: string, inner: string) => {
+        const value = inner.trim();
+        const [ref] = pageReferenceSpans(value);
+        return ref && ref.text === value ? code : " ".repeat(code.length);
+      });
+      for (const ref of pageReferenceSpans(masked)) {
+        refs.push({
+          pageId: ref.pageId,
+          ...(ref.blockId ? { sectionSlug: ref.blockId } : {}),
+          rawToken: ref.text,
+          tokenStart: offset + ref.start,
+          tokenEnd: offset + ref.end,
+        });
+      }
+    }
+    if (nl === -1) break;
+    offset = nl + 1;
+  }
+  return refs;
+}
+
+export function isCollaborativeEditableDocumentChunk(chunk: StorageChunkInput): boolean {
+  const authorKind = chunk.authorKind ?? undefined;
+  if (authorKind !== undefined && authorKind !== "user" && authorKind !== "agent") {
+    return false;
+  }
+  const messageKind = chunk.messageKind ?? undefined;
+  if (messageKind !== undefined) {
+    if (isHumanReadOnlyBlockKind(messageKind)) return false;
+    if (messageKind !== "xmatrix.message.text") return false;
+  }
+  const meta = chunk.metadata ?? undefined;
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    if (meta.provenance === "system_fact" || meta.isEvent === true) return false;
+    if (typeof meta.xmatrixQuestionnaire === "object" && meta.xmatrixQuestionnaire !== null) return false;
+  }
+  return true;
+}
 
 /**
  * True when an underlying Postgres storage row contributes visible prose to the
@@ -112,7 +231,7 @@ export function isVisibleDocumentChunk(chunk: StorageChunkInput): boolean {
 
 /**
  * Projects ordered underlying storage chunks into a continuous Markdown document
- * with exact `[start, end)` character spans and zero exposed `messageId`s.
+ * with exact `[start, end)` character spans, `windowToken`, and `blocks` metadata.
  */
 export function projectChannelDocumentWindow(
   channelId: string,
@@ -121,11 +240,13 @@ export function projectChannelDocumentWindow(
   metadata?: ChannelDocumentProjectionMetadata,
 ): ChannelDocumentWindow {
   const chunks: ChannelDocumentChunk[] = [];
+  const blocks: ChannelDocumentBlockSpan[] = [];
   const parts: string[] = [];
   let cursor = 0;
   let earliestSequence: number | undefined;
   let earliestPosition: { readonly position: string; readonly messageId: string } | undefined;
   let latestPosition: { readonly position: string; readonly messageId: string } | undefined;
+  let recalledCarrierBlockId: string | undefined;
 
   for (const msg of messages) {
     if (typeof msg.sequence === "number" && Number.isFinite(msg.sequence) && msg.sequence > 0) {
@@ -143,6 +264,9 @@ export function projectChannelDocumentWindow(
         latestPosition = candidate;
       }
     }
+    if (msg.recalledAt && !msg.deletedAt && msg.messageId && isCollaborativeEditableDocumentChunk(msg)) {
+      recalledCarrierBlockId = msg.messageId;
+    }
     if (!isVisibleDocumentChunk(msg)) continue;
     if (chunks.length > 0) {
       parts.push(CHANNEL_DOCUMENT_SEPARATOR);
@@ -151,14 +275,42 @@ export function projectChannelDocumentWindow(
     const start = cursor;
     const end = start + msg.body.length;
     const hasAttachments = msg.hasAttachments === true || (Array.isArray(msg.attachments) && msg.attachments.length > 0);
+    const editable = isCollaborativeEditableDocumentChunk(msg);
+    const transclusions = extractBlockTransclusions(msg.body);
+    const entityVersion =
+      typeof msg.entityVersion === "number" && Number.isSafeInteger(msg.entityVersion) && msg.entityVersion > 0
+        ? msg.entityVersion
+        : undefined;
+
     chunks.push({
       chunkId: msg.messageId,
       ...(typeof msg.sequence === "number" ? { sequence: msg.sequence } : {}),
+      ...(entityVersion !== undefined ? { entityVersion } : {}),
       start,
       end,
       body: msg.body,
+      editable,
       ...(Array.isArray(msg.annotations) && msg.annotations.length > 0 ? { annotations: msg.annotations } : {}),
       ...(hasAttachments ? { hasAttachments: true } : {}),
+      ...(transclusions.length > 0 ? { transclusions } : {}),
+    });
+    const primaryTransclusion = transclusions[0];
+    blocks.push({
+      blockId: msg.messageId,
+      start,
+      end,
+      ...(entityVersion !== undefined ? { entityVersion } : {}),
+      editable,
+      hasAttachments,
+      ...(primaryTransclusion
+        ? {
+            transclusion: {
+              pageId: primaryTransclusion.pageId,
+              ...(primaryTransclusion.sectionSlug ? { sectionSlug: primaryTransclusion.sectionSlug } : {}),
+            },
+          }
+        : {}),
+      ...(transclusions.length > 0 ? { transclusions } : {}),
     });
     parts.push(msg.body);
     cursor = end;
@@ -178,6 +330,13 @@ export function projectChannelDocumentWindow(
     metadata.contentRevision >= 0
       ? metadata.contentRevision
       : undefined;
+  const resolvedContentRevision = contentRevision ?? 0;
+  const windowToken: DocumentWindowToken = {
+    contentRevision: resolvedContentRevision,
+    firstBlockId: chunks.length > 0 ? chunks[0]!.chunkId : null,
+    lastBlockId: chunks.length > 0 ? chunks[chunks.length - 1]!.chunkId : null,
+    totalChars: text.length,
+  };
   return {
     view: {
       channelId,
@@ -194,10 +353,91 @@ export function projectChannelDocumentWindow(
       ...(earliestPosition ? { windowStartPosition: earliestPosition.position } : {}),
       ...(latestPosition ? { windowEndPosition: latestPosition.position } : {}),
       ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
-      ...(contentRevision !== undefined ? { contentRevision } : {}),
+      contentRevision: resolvedContentRevision,
+      windowToken,
+      blocks,
       ...(outline.length > 0 ? { outline } : {}),
     },
     chunks,
+    ...(chunks.length === 0 && recalledCarrierBlockId ? { recalledCarrierBlockId } : {}),
+  };
+}
+
+/**
+ * Aligns an incoming `DocumentWindowToken` (e.g. from an 80-block Web read) against
+ * the authoritative loaded window (e.g. 200-block write snapshot) using the Z3-proved
+ * `channelDocWindowTokenMatches` guard. Returns `offsetShift` into `window.view.text`
+ * or fails closed on `revision_conflict` / `window_mismatch`.
+ */
+export function alignDocumentWindowToToken(
+  window: ChannelDocumentWindow,
+  token: DocumentWindowToken,
+):
+  | {
+      readonly ok: true;
+      readonly offsetShift: number;
+      readonly firstChunkIndex: number;
+      readonly lastChunkIndex: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: "revision_conflict" | "window_mismatch";
+      readonly error: string;
+    } {
+  const actualRevision = window.view.contentRevision ?? 0;
+  if (token.firstBlockId === null && token.lastBlockId === null) {
+    const verdict = channelDocWindowTokenMatches({
+      actualRevision,
+      expectedRevision: token.contentRevision,
+      actualTotalChars: window.view.totalChars,
+      expectedTotalChars: token.totalChars,
+      firstBlockMatches: window.chunks.length === 0,
+      lastBlockMatches: window.chunks.length === 0,
+    });
+    if (verdict === "revision_conflict") {
+      return { ok: false, code: "revision_conflict", error: "Document revision changed since window was read." };
+    }
+    if (verdict !== "match") {
+      return { ok: false, code: "window_mismatch", error: "Document window is no longer empty." };
+    }
+    return { ok: true, offsetShift: 0, firstChunkIndex: 0, lastChunkIndex: -1 };
+  }
+
+  const firstIdx = token.firstBlockId
+    ? window.chunks.findIndex((c) => c.chunkId === token.firstBlockId)
+    : -1;
+  const lastIdx = token.lastBlockId
+    ? window.chunks.findIndex((c) => c.chunkId === token.lastBlockId)
+    : -1;
+  const validSubslice = firstIdx >= 0 && lastIdx >= firstIdx;
+  const subsliceTotalChars = validSubslice
+    ? window.chunks[lastIdx]!.end - window.chunks[firstIdx]!.start
+    : -1;
+
+  const verdict = channelDocWindowTokenMatches({
+    actualRevision,
+    expectedRevision: token.contentRevision,
+    actualTotalChars: validSubslice ? subsliceTotalChars : window.view.totalChars,
+    expectedTotalChars: token.totalChars,
+    firstBlockMatches: validSubslice && window.chunks[firstIdx]!.chunkId === token.firstBlockId,
+    lastBlockMatches: validSubslice && window.chunks[lastIdx]!.chunkId === token.lastBlockId,
+  });
+
+  if (verdict === "revision_conflict") {
+    return { ok: false, code: "revision_conflict", error: "Document revision changed since window was read." };
+  }
+  if (verdict !== "match" || !validSubslice) {
+    return {
+      ok: false,
+      code: "window_mismatch",
+      error: "Document offsets belong to a different window slice; refresh the document window and retry.",
+    };
+  }
+  return {
+    ok: true,
+    offsetShift: window.chunks[firstIdx]!.start,
+    firstChunkIndex: firstIdx,
+    lastChunkIndex: lastIdx,
   };
 }
 
@@ -240,30 +480,221 @@ export function locateUniqueTextSpan(
   return { ok: true, start, end: start + needle.length };
 }
 
+function resolveEndpointToDocOffset(
+  window: ChannelDocumentWindow,
+  endpoint: DocumentEndpoint,
+  offsetShift: number,
+  hasValidatedWindowToken: boolean,
+):
+  | { readonly ok: true; readonly docOffset: number }
+  | { readonly ok: false; readonly code: "target_not_found" | "window_mismatch"; readonly error: string } {
+  if (endpoint.blockId !== undefined) {
+    const chunk = window.chunks.find((c) => c.chunkId === endpoint.blockId);
+    if (!chunk) {
+      return { ok: false, code: "target_not_found", error: `Block ${endpoint.blockId} is not in the active document window.` };
+    }
+    const local = channelDocClampCharSpan(chunk.body.length, endpoint.charOffset ?? 0, endpoint.charOffset ?? 0);
+    return { ok: true, docOffset: chunk.start + local.start };
+  }
+  if (endpoint.docOffset !== undefined) {
+    if (window.view.hasOlder && !hasValidatedWindowToken) {
+      return {
+        ok: false,
+        code: "window_mismatch",
+        error: "Window-relative docOffset on a partial document requires windowToken or blockId.",
+      };
+    }
+    const shifted = offsetShift + endpoint.docOffset;
+    if (shifted < 0 || shifted > window.view.totalChars) {
+      return {
+        ok: false,
+        code: "window_mismatch",
+        error: "Document offset is outside the target window.",
+      };
+    }
+    return { ok: true, docOffset: shifted };
+  }
+  return { ok: false, code: "target_not_found", error: "Document endpoint is missing blockId or docOffset." };
+}
+
+function buildResolvedAnchorFromDocSpan(
+  window: ChannelDocumentWindow,
+  rawAnchorDoc: number,
+  rawFocusDoc: number,
+): ResolvedDocumentAnchor {
+  const directed = channelDocDirectedRange(window.view.totalChars, rawAnchorDoc, rawFocusDoc);
+  const startDoc = directed.rangeStart;
+  const endDoc = directed.rangeEnd;
+
+  // Locate startChunk: largest chunk with `chunk.start <= startDoc`, or chunk 0.
+  let startIdx = 0;
+  for (let i = 0; i < window.chunks.length; i += 1) {
+    if (window.chunks[i]!.start <= startDoc) {
+      startIdx = i;
+    } else {
+      break;
+    }
+  }
+  // If startDoc lies inside the separator `(chunk[startIdx].end, chunk[startIdx+1].start)`,
+  // clamp local offset on `startChunk` to `body.length` while preserving exact `docStart`.
+  const startChunk = window.chunks[startIdx]!;
+  const startLocal = channelDocLocalOffset(startDoc, startChunk.start, startChunk.body.length);
+
+  // Locate endChunk: smallest chunk `j >= startIdx` with `endDoc <= chunk[j].end`.
+  let endIdx = window.chunks.length - 1;
+  for (let j = startIdx; j < window.chunks.length; j += 1) {
+    if (endDoc <= window.chunks[j]!.end) {
+      endIdx = j;
+      break;
+    }
+  }
+  const endChunk = window.chunks[endIdx]!;
+  const endLocal = channelDocLocalOffset(endDoc, endChunk.start, endChunk.body.length);
+  const singleChunk = startChunk.chunkId === endChunk.chunkId;
+  const firstChunkSpan = channelDocClampCharSpan(
+    startChunk.body.length,
+    startLocal,
+    singleChunk ? endLocal : startChunk.body.length,
+  );
+
+  return {
+    startChunkId: startChunk.chunkId,
+    startCharOffset: firstChunkSpan.start,
+    endChunkId: endChunk.chunkId,
+    endCharOffset: endLocal,
+    docStart: startDoc,
+    docEnd: endDoc,
+    backwards: directed.isBackwards,
+    singleChunk,
+    text: window.view.text.slice(startDoc, endDoc),
+    windowToken: window.view.windowToken ?? {
+      contentRevision: window.view.contentRevision ?? 0,
+      firstBlockId: window.chunks[0]?.chunkId ?? null,
+      lastBlockId: window.chunks[window.chunks.length - 1]?.chunkId ?? null,
+      totalChars: window.view.totalChars,
+    },
+    chunkId: startChunk.chunkId,
+    charOffset: firstChunkSpan.start,
+    charEnd: firstChunkSpan.end,
+    docOffset: startDoc,
+  };
+}
+
 /**
- * Resolves a blockless continuous-document position (`quote` or `docOffset`) to an
- * internal `(chunkId, charOffset, charEnd)` anchor using the Z3-proved local offset projection.
+ * Resolves a blockless continuous-document position or directed range (`quote`, `range`,
+ * block-anchored endpoints, or window-pinned `docOffset`/`docEnd`) into an exact
+ * two-endpoint `ResolvedDocumentAnchor`.
+ *
+ * Bare un-tokened `docOffset` on a partial window (`hasOlder === true`) fails closed
+ * with `window_mismatch` so offsets from an 80-block window can never silently resolve
+ * against a 200-block window.
  */
+function resolveWindowTokenSlice(
+  window: ChannelDocumentWindow,
+  token: DocumentWindowToken | undefined,
+):
+  | {
+      readonly ok: true;
+      readonly offsetShift: number;
+      readonly hasValidatedToken: boolean;
+      readonly searchSliceStart: number;
+      readonly searchSliceEnd: number;
+    }
+  | { readonly ok: false; readonly code: DocumentAnchorErrorCode; readonly error: string } {
+  if (!token) {
+    return {
+      ok: true,
+      offsetShift: 0,
+      hasValidatedToken: false,
+      searchSliceStart: 0,
+      searchSliceEnd: window.view.totalChars,
+    };
+  }
+  const aligned = alignDocumentWindowToToken(window, token);
+  if (!aligned.ok) return aligned;
+  const hasSpan = aligned.firstChunkIndex >= 0 && aligned.lastChunkIndex >= aligned.firstChunkIndex;
+  return {
+    ok: true,
+    offsetShift: aligned.offsetShift,
+    hasValidatedToken: true,
+    searchSliceStart: hasSpan ? window.chunks[aligned.firstChunkIndex]!.start : 0,
+    searchSliceEnd: hasSpan ? window.chunks[aligned.lastChunkIndex]!.end : window.view.totalChars,
+  };
+}
+
 export function locateDocumentAnchor(
   window: ChannelDocumentWindow,
   query: {
     readonly quote?: string;
     readonly docOffset?: number;
     readonly docEnd?: number;
+    readonly windowToken?: DocumentWindowToken;
+    readonly range?: DirectedDocumentRange;
+    readonly startBlockId?: string;
+    readonly startCharOffset?: number;
+    readonly endBlockId?: string;
+    readonly endCharOffset?: number;
     readonly contextBefore?: string;
     readonly contextAfter?: string;
   },
 ):
   | { readonly ok: true; readonly anchor: ResolvedDocumentAnchor }
-  | { readonly ok: false; readonly code: "target_not_found" | "ambiguous_match"; readonly error: string } {
+  | { readonly ok: false; readonly code: DocumentAnchorErrorCode; readonly error: string } {
   if (window.chunks.length === 0) {
     return { ok: false, code: "target_not_found", error: "Document has no visible content yet." };
   }
 
-  let startDoc = 0;
-  let endDoc = 0;
-  if (query.quote !== undefined) {
-    const found = locateUniqueTextSpan(window.view.text, query.quote, query.contextBefore, query.contextAfter);
+  const slice = resolveWindowTokenSlice(window, query.range?.windowToken ?? query.windowToken);
+  if (!slice.ok) return slice;
+  const { offsetShift, hasValidatedToken, searchSliceStart, searchSliceEnd } = slice;
+
+  if (query.range) {
+    const anchorResolved = resolveEndpointToDocOffset(window, query.range.anchor, offsetShift, hasValidatedToken);
+    if (!anchorResolved.ok) return anchorResolved;
+    const focusResolved = resolveEndpointToDocOffset(window, query.range.focus, offsetShift, hasValidatedToken);
+    if (!focusResolved.ok) return focusResolved;
+    const resolved = buildResolvedAnchorFromDocSpan(window, anchorResolved.docOffset, focusResolved.docOffset);
+    if (query.range.quote !== undefined && resolved.text !== query.range.quote) {
+      return {
+        ok: false,
+        code: "revision_conflict",
+        error: "Selected passage changed since it was read.",
+      };
+    }
+    return { ok: true, anchor: resolved };
+  }
+
+  if (query.startBlockId !== undefined) {
+    const startPt = resolveEndpointToDocOffset(
+      window,
+      { blockId: query.startBlockId, charOffset: query.startCharOffset ?? 0 },
+      offsetShift,
+      true,
+    );
+    if (!startPt.ok) return startPt;
+    const endPt = query.endBlockId !== undefined
+      ? resolveEndpointToDocOffset(
+          window,
+          { blockId: query.endBlockId, charOffset: query.endCharOffset ?? 0 },
+          offsetShift,
+          true,
+        )
+      : startPt;
+    if (!endPt.ok) return endPt;
+    return {
+      ok: true,
+      anchor: buildResolvedAnchorFromDocSpan(window, startPt.docOffset, endPt.docOffset),
+    };
+  }
+
+  if (query.quote !== undefined && query.docOffset === undefined) {
+    const targetText = window.view.text.slice(searchSliceStart, searchSliceEnd);
+    const found = locateUniqueTextSpan(
+      targetText,
+      query.quote,
+      query.contextBefore,
+      query.contextAfter,
+    );
     if (!found.ok) {
       return {
         ok: false,
@@ -273,47 +704,433 @@ export function locateDocumentAnchor(
           : "Quote was not found in the current document window.",
       };
     }
-    startDoc = found.start;
-    endDoc = found.end;
-  } else {
-    const clamped = channelDocClampCharSpan(
-      window.view.totalChars,
-      query.docOffset ?? 0,
-      query.docEnd ?? query.docOffset ?? 0,
-    );
-    startDoc = clamped.start;
-    endDoc = clamped.end;
+    return {
+      ok: true,
+      anchor: buildResolvedAnchorFromDocSpan(
+        window,
+        searchSliceStart + found.start,
+        searchSliceStart + found.end,
+      ),
+    };
   }
 
-  let targetChunk = window.chunks[window.chunks.length - 1]!;
-  for (const chunk of window.chunks) {
-    if (startDoc <= chunk.end) {
-      targetChunk = chunk;
-      break;
+  if (window.view.hasOlder && !hasValidatedToken) {
+    return {
+      ok: false,
+      code: "window_mismatch",
+      error: "Bare docOffset on a paginated document window requires windowToken so offsets never bind to the wrong passage.",
+    };
+  }
+
+  const rawStart = offsetShift + (query.docOffset ?? 0);
+  const rawEnd = offsetShift + (query.docEnd ?? query.docOffset ?? 0);
+  if (hasValidatedToken && (rawStart < searchSliceStart || rawEnd > searchSliceEnd || rawEnd < rawStart)) {
+    return {
+      ok: false,
+      code: "window_mismatch",
+      error: "Document offsets exceed the validated windowToken bounds.",
+    };
+  }
+  const clamped = channelDocClampCharSpan(window.view.totalChars, rawStart, rawEnd);
+  const resolved = buildResolvedAnchorFromDocSpan(window, clamped.start, clamped.end);
+  if (query.quote !== undefined && resolved.text !== query.quote) {
+    return {
+      ok: false,
+      code: "revision_conflict",
+      error: "Passage at requested offset does not match expected quote.",
+    };
+  }
+  return { ok: true, anchor: resolved };
+}
+
+export interface RangeEditInput {
+  readonly from: number;
+  readonly to: number;
+  readonly insertText: string;
+  readonly expectedText?: string;
+}
+
+/**
+ * Partition-invariant multi-range edit planner over a `ChannelDocumentWindow`.
+ *
+ * Guarantees that for ANY physical chunk partitioning of the same continuous text
+ * (including edits touching or starting/ending inside synthetic `\n\n` chunk
+ * separators, or deleting an entire chunk while neighbors remain), re-projecting
+ * the resulting chunks yields `s.slice(0, from) + insertText + s.slice(to)`
+ * identically, with zero silent no-op drops and fail-closed checks on overlapping
+ * spans, stale expectedText, and read-only blocks.
+ */
+export function planChannelDocumentRangeEdits(
+  window: ChannelDocumentWindow,
+  rawEdits: readonly RangeEditInput[],
+  options?: { readonly transactionClearProofPrefix?: string },
+): ChannelDocumentPatchPlan {
+  if (rawEdits.length === 0) {
+    return { ok: false, code: "target_not_found", error: "At least one range edit is required.", matchCount: 0 };
+  }
+
+  const sorted = rawEdits
+    .map((e, index) => ({ ...e, index }))
+    .sort((a, b) => a.from - b.from || a.to - b.to || a.index - b.index);
+
+  const docText = window.view.text;
+  const totalChars = window.view.totalChars;
+
+  // Empty-window restore/insert (e.g. grouped undo after clearing all visible chunks).
+  if (window.chunks.length === 0) {
+    if (sorted.length !== 1 || sorted[0]!.from !== 0 || sorted[0]!.to !== 0) {
+      return { ok: false, code: "target_not_found", error: "Document window is empty.", matchCount: 0 };
+    }
+    const only = sorted[0]!;
+    if (only.expectedText !== undefined && only.expectedText !== "") {
+      return { ok: false, code: "revision_conflict", error: "Expected non-empty text in an empty document.", matchCount: 0 };
+    }
+    const operations: ChunkMutationOp[] = only.insertText.length === 0
+      ? []
+      : window.recalledCarrierBlockId && options?.transactionClearProofPrefix
+        ? [
+            {
+              kind: "restore",
+              chunkId: window.recalledCarrierBlockId,
+              nextBody: only.insertText,
+              transactionClearProofOpId: `${options.transactionClearProofPrefix}:${window.recalledCarrierBlockId}`,
+            },
+          ]
+        : [{ kind: "append", body: only.insertText }];
+    return {
+      ok: true,
+      mode: "replace_range",
+      operations,
+      appliedStart: 0,
+      appliedEnd: only.insertText.length,
+      totalChars: only.insertText.length,
+      inverseEdits: [
+        {
+          from: 0,
+          to: only.insertText.length,
+          expectedText: only.insertText,
+          restoreText: "",
+        },
+      ],
+    };
+  }
+
+  // Validate bounds, non-overlap, and expectedText across all edits first (fail-closed).
+  let checkCursor = 0;
+  const inverseEdits: PlannedRangeInverseEdit[] = [];
+  let projectedOutCursor = 0;
+
+  for (const edit of sorted) {
+    if (edit.from < 0 || edit.to < edit.from || edit.to > totalChars) {
+      return { ok: false, code: "window_mismatch", error: "Edit range is out of bounds for document window.", matchCount: 0 };
+    }
+    if (edit.from < checkCursor) {
+      return { ok: false, code: "overlapping_spans", error: "Overlapping edit spans on the same document are refused.", matchCount: 0 };
+    }
+    const actualSlice = docText.slice(edit.from, edit.to);
+    if (edit.expectedText !== undefined && actualSlice !== edit.expectedText) {
+      return { ok: false, code: "revision_conflict", error: "Document text changed inside the selected range.", matchCount: 0 };
+    }
+    projectedOutCursor += edit.from - checkCursor;
+    inverseEdits.push({
+      from: projectedOutCursor,
+      to: projectedOutCursor + edit.insertText.length,
+      expectedText: edit.insertText,
+      restoreText: actualSlice,
+    });
+    projectedOutCursor += edit.insertText.length;
+    checkCursor = edit.to;
+  }
+
+  // Map each edit `[from, to)` onto minimal affected chunk interval `[firstIdx .. lastIdx]`:
+  // - `firstIdx`: largest `i` with `chunks[i].start <= from` (when `from` starts inside
+  //   separator `(chunks[i].end, chunks[i+1].start)`, `firstIdx = i` so the modified
+  //   separator merges cleanly with `chunks[i]`).
+  // - `lastIdx`: smallest `j >= firstIdx` with `to <= chunks[j].end` (when `to` extends
+  //   past `chunks[firstIdx].end` into a separator, `lastIdx >= firstIdx + 1` so the
+  //   modified separator merges cleanly with `chunks[lastIdx]`).
+  interface ChunkGroup {
+    firstIdx: number;
+    lastIdx: number;
+    edits: RangeEditInput[];
+  }
+
+  const groups: ChunkGroup[] = [];
+  const chunks = window.chunks;
+
+  for (const edit of sorted) {
+    let firstIdx = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (chunks[i]!.start <= edit.from) {
+        firstIdx = i;
+      } else {
+        break;
+      }
+    }
+    let lastIdx = chunks.length - 1;
+    for (let j = firstIdx; j < chunks.length; j += 1) {
+      if (edit.to <= chunks[j]!.end) {
+        lastIdx = j;
+        break;
+      }
+    }
+    for (let c = firstIdx; c <= lastIdx; c += 1) {
+      if (!chunks[c]!.editable) {
+        return {
+          ok: false,
+          code: "document_readonly",
+          error: "Selected range spans a read-only block that cannot be modified.",
+          matchCount: 0,
+        };
+      }
+    }
+    const prev = groups[groups.length - 1];
+    if (prev && firstIdx <= prev.lastIdx) {
+      prev.lastIdx = Math.max(prev.lastIdx, lastIdx);
+      prev.edits.push(edit);
+    } else {
+      groups.push({ firstIdx, lastIdx, edits: [edit] });
     }
   }
-  const localStart = channelDocLocalOffset(startDoc, targetChunk.start, targetChunk.body.length);
-  const localEnd = channelDocLocalOffset(endDoc, targetChunk.start, targetChunk.body.length);
-  const span = channelDocClampCharSpan(targetChunk.body.length, localStart, localEnd);
+
+  // Compute merged body for each group and handle empty-group separator conservation
+  // proved by `channelDocMergeSpanBounds` so unselected `\n\n` separators never vanish!
+  interface ResolvedGroup {
+    firstIdx: number;
+    lastIdx: number;
+    mergedBody: string;
+    firstEditOffsetInMerged: number;
+  }
+
+  const computeGroupBody = (firstIdx: number, lastIdx: number, edits: readonly RangeEditInput[]) => {
+    if (firstIdx === lastIdx && edits.length === 1) {
+      const chunk = chunks[firstIdx]!;
+      const only = edits[0]!;
+      const slice = channelDocPatchChunkSlice(chunk.start, chunk.body.length, only.from, only.to);
+      const prefix = chunk.body.slice(0, slice.localStart);
+      const suffix = chunk.body.slice(slice.localEnd);
+      return {
+        mergedBody: `${prefix}${only.insertText}${suffix}`,
+        firstEditOffsetInMerged: prefix.length + only.insertText.length,
+      };
+    }
+    const spanStart = chunks[firstIdx]!.start;
+    const spanEnd = chunks[lastIdx]!.end;
+    let cursor = spanStart;
+    let out = "";
+    let firstEditCaret = 0;
+    edits.forEach((edit, idx) => {
+      out += docText.slice(cursor, edit.from);
+      out += edit.insertText;
+      if (idx === 0) {
+        firstEditCaret = out.length;
+      }
+      cursor = edit.to;
+    });
+    out += docText.slice(cursor, spanEnd);
+    return { mergedBody: out, firstEditOffsetInMerged: firstEditCaret };
+  };
+
+  // Iteratively expand any group whose `mergedBody` became empty (for non-attachment
+  // prose chunks) into its adjacent editable neighbor, coalescing touching groups.
+  let resolvedGroups: ResolvedGroup[] = groups.map((g) => ({
+    firstIdx: g.firstIdx,
+    lastIdx: g.lastIdx,
+    ...computeGroupBody(g.firstIdx, g.lastIdx, g.edits),
+  }));
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let gi = 0; gi < resolvedGroups.length; gi += 1) {
+      const g = resolvedGroups[gi]!;
+      const carrierHasAttachments = chunks[g.firstIdx]!.hasAttachments === true;
+      if (g.mergedBody.length > 0 || carrierHasAttachments) continue;
+
+      const correspondingEdits = groups[gi]!.edits;
+      const singleSpan = correspondingEdits.length === 1 ? correspondingEdits[0]! : null;
+      const hasPrevEditable = g.firstIdx > 0 && chunks[g.firstIdx - 1]!.editable;
+      const hasNextEditable = g.lastIdx + 1 < chunks.length && chunks[g.lastIdx + 1]!.editable;
+
+      const mergeDecision = channelDocMergeSpanBounds({
+        totalChars,
+        spanStart: chunks[g.firstIdx]!.start,
+        spanEnd: chunks[g.lastIdx]!.end,
+        patchStart: singleSpan ? singleSpan.from : chunks[g.firstIdx]!.start,
+        patchEnd: singleSpan ? singleSpan.to : chunks[g.lastIdx]!.end,
+        replacementLength: 0,
+        hasPrevChunk: hasPrevEditable,
+        hasNextChunk: hasNextEditable,
+      });
+
+      if (mergeDecision.expandLeft) {
+        const newFirst = g.firstIdx - 1;
+        if (gi > 0 && resolvedGroups[gi - 1]!.lastIdx >= newFirst) {
+          // Coalesce into previous group
+          const combinedEdits = [...groups[gi - 1]!.edits, ...groups[gi]!.edits];
+          const newLast = g.lastIdx;
+          groups.splice(gi - 1, 2, { firstIdx: resolvedGroups[gi - 1]!.firstIdx, lastIdx: newLast, edits: combinedEdits });
+          resolvedGroups.splice(gi - 1, 2, {
+            firstIdx: groups[gi - 1]!.firstIdx,
+            lastIdx: newLast,
+            ...computeGroupBody(groups[gi - 1]!.firstIdx, newLast, combinedEdits),
+          });
+        } else {
+          groups[gi] = { firstIdx: newFirst, lastIdx: g.lastIdx, edits: groups[gi]!.edits };
+          resolvedGroups[gi] = {
+            firstIdx: newFirst,
+            lastIdx: g.lastIdx,
+            ...computeGroupBody(newFirst, g.lastIdx, groups[gi]!.edits),
+          };
+        }
+        changed = true;
+        break;
+      }
+      if (mergeDecision.expandRight) {
+        const newLast = g.lastIdx + 1;
+        if (gi + 1 < resolvedGroups.length && resolvedGroups[gi + 1]!.firstIdx <= newLast) {
+          const combinedEdits = [...groups[gi]!.edits, ...groups[gi + 1]!.edits];
+          groups.splice(gi, 2, { firstIdx: g.firstIdx, lastIdx: resolvedGroups[gi + 1]!.lastIdx, edits: combinedEdits });
+          resolvedGroups.splice(gi, 2, {
+            firstIdx: g.firstIdx,
+            lastIdx: groups[gi]!.lastIdx,
+            ...computeGroupBody(g.firstIdx, groups[gi]!.lastIdx, combinedEdits),
+          });
+        } else {
+          groups[gi] = { firstIdx: g.firstIdx, lastIdx: newLast, edits: groups[gi]!.edits };
+          resolvedGroups[gi] = {
+            firstIdx: g.firstIdx,
+            lastIdx: newLast,
+            ...computeGroupBody(g.firstIdx, newLast, groups[gi]!.edits),
+          };
+        }
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  const operations: ChunkMutationOp[] = [];
+  let cursorAnchor: ResolvedDocumentAnchor | undefined;
+  let clearsEntireWindow = false;
+  let clearedAnchorBlockId: string | undefined;
+
+  for (let gi = 0; gi < resolvedGroups.length; gi += 1) {
+    const g = resolvedGroups[gi]!;
+    // Prefer keeping the right surviving chunk's identity when expanding right from index 0
+    // and the leading chunks were completely emptied without attachments.
+    const firstChunk = chunks[g.firstIdx]!;
+    if (g.mergedBody.length === 0 && !firstChunk.hasAttachments) {
+      // Every chunk in `[g.firstIdx .. g.lastIdx]` was deleted (e.g. entire window cleared).
+      if (g.firstIdx === 0 && g.lastIdx === chunks.length - 1) {
+        clearsEntireWindow = true;
+        clearedAnchorBlockId = firstChunk.chunkId;
+      }
+      for (let c = g.firstIdx; c <= g.lastIdx; c += 1) {
+        const ch = chunks[c]!;
+        if (ch.hasAttachments) {
+          if (ch.body.length > 0) {
+            operations.push({ kind: "edit", chunkId: ch.chunkId, previousBody: ch.body, nextBody: "" });
+          }
+        } else {
+          operations.push({ kind: "recall", chunkId: ch.chunkId });
+        }
+      }
+      continue;
+    }
+
+    if (g.mergedBody !== firstChunk.body) {
+      operations.push({
+        kind: "edit",
+        chunkId: firstChunk.chunkId,
+        previousBody: firstChunk.body,
+        nextBody: g.mergedBody,
+      });
+    }
+    if (gi === 0 && g.mergedBody.length > 0) {
+      const clampedCaret = channelDocClampCharSpan(
+        g.mergedBody.length,
+        g.firstEditOffsetInMerged,
+        g.firstEditOffsetInMerged,
+      );
+      const firstInv = inverseEdits[0]!;
+      cursorAnchor = {
+        startChunkId: firstChunk.chunkId,
+        startCharOffset: clampedCaret.end,
+        endChunkId: firstChunk.chunkId,
+        endCharOffset: clampedCaret.end,
+        docStart: firstInv.to,
+        docEnd: firstInv.to,
+        backwards: false,
+        singleChunk: true,
+        text: "",
+        windowToken: window.view.windowToken ?? {
+          contentRevision: window.view.contentRevision ?? 0,
+          firstBlockId: chunks[0]?.chunkId ?? null,
+          lastBlockId: chunks[chunks.length - 1]?.chunkId ?? null,
+          totalChars,
+        },
+        chunkId: firstChunk.chunkId,
+        charOffset: clampedCaret.end,
+        charEnd: clampedCaret.end,
+        docOffset: firstInv.to,
+      };
+    }
+    for (let c = g.firstIdx + 1; c <= g.lastIdx; c += 1) {
+      const subsumed = chunks[c]!;
+      if (subsumed.hasAttachments) {
+        operations.push({
+          kind: "edit",
+          chunkId: subsumed.chunkId,
+          previousBody: subsumed.body,
+          nextBody: "",
+        });
+      } else {
+        operations.push({ kind: "recall", chunkId: subsumed.chunkId });
+      }
+    }
+  }
+
+  let totalDelta = 0;
+  for (const edit of sorted) {
+    totalDelta += edit.insertText.length - (edit.to - edit.from);
+  }
+  const nextTotalChars = Math.max(0, totalChars + totalDelta);
+  const firstInv = inverseEdits[0]!;
+
   return {
     ok: true,
-    anchor: {
-      chunkId: targetChunk.chunkId,
-      charOffset: span.start,
-      charEnd: span.end,
-      docOffset: startDoc,
-    },
+    mode: "replace_range",
+    operations,
+    appliedStart: firstInv.from,
+    appliedEnd: firstInv.to,
+    totalChars: nextTotalChars,
+    ...(clearsEntireWindow ? { clearsEntireWindow: true } : {}),
+    ...(clearedAnchorBlockId ? { clearedAnchorBlockId } : {}),
+    inverseEdits,
+    ...(cursorAnchor ? { cursorAnchor } : {}),
   };
 }
 
 /**
- * Translates a blockless document edit (`patch`, `insert_after`, or `append`) into an
- * exact, minimal set of storage-chunk mutations verified by `channelDocPatchChunkSlice`.
+ * Translates a blockless document edit (`patch`, `insert_after`, `append`, or `replace_range`)
+ * into an exact, partition-invariant set of storage-chunk mutations.
  */
 export function planChannelDocumentPatch(
   window: ChannelDocumentWindow,
   request: ChannelDocumentPatchRequest,
 ): ChannelDocumentPatchPlan {
+  if (request.expectedRevision !== undefined && window.view.contentRevision !== undefined) {
+    if (request.expectedRevision !== window.view.contentRevision) {
+      return {
+        ok: false,
+        code: "revision_conflict",
+        error: "Document revision changed since you read it.",
+        matchCount: 0,
+      };
+    }
+  }
+
   if (request.mode === "append") {
     const baseLen = window.view.totalChars;
     const sepLen = baseLen > 0 ? CHANNEL_DOCUMENT_SEPARATOR.length : 0;
@@ -329,8 +1146,39 @@ export function planChannelDocumentPatch(
     };
   }
 
+  if (request.mode === "replace_range") {
+    const effectiveRange = request.windowToken && !request.range.windowToken
+      ? { ...request.range, windowToken: request.windowToken }
+      : request.range;
+    const located = locateDocumentAnchor(window, { range: effectiveRange });
+    if (!located.ok) {
+      return { ok: false, code: located.code, error: located.error, matchCount: 0 };
+    }
+    const planned = planChannelDocumentRangeEdits(window, [
+      {
+        from: located.anchor.docStart,
+        to: located.anchor.docEnd,
+        insertText: request.text,
+        ...(effectiveRange.quote !== undefined ? { expectedText: effectiveRange.quote } : {}),
+      },
+    ]);
+    if (!planned.ok) return planned;
+    return { ...planned, mode: "replace_range" };
+  }
+
+  const slice = resolveWindowTokenSlice(window, request.windowToken);
+  if (!slice.ok) {
+    return { ok: false, code: slice.code, error: slice.error, matchCount: 0 };
+  }
+  const { searchSliceStart, searchSliceEnd } = slice;
+
   const needle = request.mode === "patch" ? request.oldText : request.anchorText;
-  const located = locateUniqueTextSpan(window.view.text, needle, request.contextBefore, request.contextAfter);
+  const located = locateUniqueTextSpan(
+    window.view.text.slice(searchSliceStart, searchSliceEnd),
+    needle,
+    request.contextBefore,
+    request.contextAfter,
+  );
   if (!located.ok) {
     return {
       ok: false,
@@ -342,95 +1190,19 @@ export function planChannelDocumentPatch(
     };
   }
 
-  const patchStart = request.mode === "patch" ? located.start : located.end;
-  const patchEnd = located.end;
+  const absStart = searchSliceStart + located.start;
+  const absEnd = searchSliceStart + located.end;
+  const patchStart = request.mode === "patch" ? absStart : absEnd;
+  const patchEnd = absEnd;
   const replacement = request.mode === "patch" ? request.newText : request.text;
-  const operations: ChunkMutationOp[] = [];
-  let firstCrossChunk: { readonly chunk: ChannelDocumentChunk; readonly prefix: string } | null = null;
-  let lastCrossSuffix = "";
-  const subsumedChunks: ChannelDocumentChunk[] = [];
-  let cursorAnchor: ResolvedDocumentAnchor | undefined;
 
-  for (const chunk of window.chunks) {
-    const slice = channelDocPatchChunkSlice(chunk.start, chunk.body.length, patchStart, patchEnd);
-    if (slice.role === "untouched") continue;
-    if (slice.role === "single_chunk") {
-      const nextBody = `${chunk.body.slice(0, slice.localStart)}${replacement}${chunk.body.slice(slice.localEnd)}`;
-      const caretOffset = slice.localStart + replacement.length;
-      const clamped = channelDocClampCharSpan(nextBody.length, slice.localStart, caretOffset);
-      if (nextBody.length === 0 && !chunk.hasAttachments) {
-        operations.push({ kind: "recall", chunkId: chunk.chunkId });
-      } else {
-        operations.push({ kind: "edit", chunkId: chunk.chunkId, previousBody: chunk.body, nextBody });
-        if (nextBody.length > 0) {
-          cursorAnchor = {
-            chunkId: chunk.chunkId,
-            charOffset: clamped.end,
-            charEnd: clamped.end,
-            docOffset: patchStart + replacement.length,
-          };
-        }
-      }
-      break;
-    }
-    if (slice.role === "cross_first") {
-      firstCrossChunk = { chunk, prefix: chunk.body.slice(0, slice.localStart) };
-    } else if (slice.role === "cross_middle") {
-      subsumedChunks.push(chunk);
-    } else if (slice.role === "cross_last") {
-      lastCrossSuffix = chunk.body.slice(slice.localEnd);
-      subsumedChunks.push(chunk);
-    }
-  }
-
-  if (firstCrossChunk) {
-    const mergedBody = `${firstCrossChunk.prefix}${replacement}${lastCrossSuffix}`;
-    if (mergedBody.length === 0 && !firstCrossChunk.chunk.hasAttachments) {
-      operations.push({ kind: "recall", chunkId: firstCrossChunk.chunk.chunkId });
-    } else {
-      operations.push({
-        kind: "edit",
-        chunkId: firstCrossChunk.chunk.chunkId,
-        previousBody: firstCrossChunk.chunk.body,
-        nextBody: mergedBody,
-      });
-      if (mergedBody.length > 0) {
-        const caret = channelDocClampCharSpan(
-          mergedBody.length,
-          firstCrossChunk.prefix.length,
-          firstCrossChunk.prefix.length + replacement.length,
-        );
-        cursorAnchor = {
-          chunkId: firstCrossChunk.chunk.chunkId,
-          charOffset: caret.end,
-          charEnd: caret.end,
-          docOffset: patchStart + replacement.length,
-        };
-      }
-    }
-    for (const subsumed of subsumedChunks) {
-      if (subsumed.hasAttachments) {
-        operations.push({
-          kind: "edit",
-          chunkId: subsumed.chunkId,
-          previousBody: subsumed.body,
-          nextBody: "",
-        });
-      } else {
-        operations.push({ kind: "recall", chunkId: subsumed.chunkId });
-      }
-    }
-  }
-
-  const nextTotalChars = Math.max(0, window.view.totalChars - (patchEnd - patchStart) + replacement.length);
+  const planned = planChannelDocumentRangeEdits(window, [
+    { from: patchStart, to: patchEnd, insertText: replacement },
+  ]);
+  if (!planned.ok) return planned;
   return {
-    ok: true,
+    ...planned,
     mode: request.mode,
-    operations,
-    appliedStart: patchStart,
-    appliedEnd: patchStart + replacement.length,
-    totalChars: nextTotalChars,
-    ...(cursorAnchor ? { cursorAnchor } : {}),
   };
 }
 
@@ -447,12 +1219,33 @@ export function buildDocumentCommentView(
   chunkStart: number,
   chunkLength: number,
   payload: ChannelDocumentCommentPayload,
+  window?: ChannelDocumentWindow,
+  startBlockId?: string,
 ): ChannelDocumentCommentView {
-  const span = channelDocClampCharSpan(chunkLength, payload.charStart, payload.charEnd);
+  const startSpan = channelDocClampCharSpan(chunkLength, payload.charStart, payload.charEnd);
+  let docEnd = chunkStart + startSpan.end;
+  let resolvedEndBlockId = startBlockId;
+  let resolvedEndCharOffset = startSpan.end;
+
+  if (payload.endChunkId && payload.endCharOffset !== undefined && window) {
+    const endChunk = window.chunks.find((c) => c.chunkId === payload.endChunkId);
+    if (endChunk) {
+      const clampedEnd = channelDocClampCharSpan(endChunk.body.length, payload.endCharOffset, payload.endCharOffset);
+      const candidateEnd = endChunk.start + clampedEnd.end;
+      if (candidateEnd >= chunkStart + startSpan.start) {
+        docEnd = candidateEnd;
+        resolvedEndBlockId = endChunk.chunkId;
+        resolvedEndCharOffset = clampedEnd.end;
+      }
+    }
+  }
+
   return {
     id,
-    docStart: chunkStart + span.start,
-    docEnd: chunkStart + span.end,
+    docStart: chunkStart + startSpan.start,
+    docEnd,
+    ...(startBlockId ? { startBlockId, startCharOffset: startSpan.start } : {}),
+    ...(resolvedEndBlockId ? { endBlockId: resolvedEndBlockId, endCharOffset: resolvedEndCharOffset } : {}),
     quote: payload.quote,
     body: payload.body,
     status: payload.status,
@@ -489,9 +1282,9 @@ function iterateDocumentCommentEntries(window: ChannelDocumentWindow): LocatedDo
 }
 
 /**
- * Projects all Phase 2 character-range document comments stored in
- * `data.message_annotations` (`xmatrix.doc_comment.v1`) into blockless views
- * anchored by continuous-document UTF-16 character spans (zero `messageId`s).
+ * Projects all character-range document comments stored in
+ * `data.message_annotations` (`xmatrix.doc_comment.v1`) into continuous
+ * UTF-16 character spans (including comments spanning across multiple blocks!).
  */
 export function projectChannelDocumentComments(
   window: ChannelDocumentWindow,
@@ -501,7 +1294,14 @@ export function projectChannelDocumentComments(
   return iterateDocumentCommentEntries(window)
     .filter((entry) => includeResolved || entry.payload.status === "open")
     .map((entry) =>
-      buildDocumentCommentView(entry.id, entry.chunkStart, entry.chunkLength, entry.payload),
+      buildDocumentCommentView(
+        entry.id,
+        entry.chunkStart,
+        entry.chunkLength,
+        entry.payload,
+        window,
+        entry.chunkId,
+      ),
     );
 }
 
@@ -512,5 +1312,9 @@ export function findDocumentCommentById(
 ): LocatedDocumentComment | undefined {
   const wanted = commentId.trim();
   if (!wanted) return undefined;
-  return iterateDocumentCommentEntries(window).find((entry) => entry.id === wanted);
+  return iterateDocumentCommentEntries(window).find((entry) => itemMatchesCommentId(entry, wanted));
+}
+
+function itemMatchesCommentId(entry: LocatedDocumentComment, wanted: string): boolean {
+  return entry.id === wanted;
 }

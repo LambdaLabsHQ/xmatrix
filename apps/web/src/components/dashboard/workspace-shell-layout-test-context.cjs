@@ -51,7 +51,8 @@ const messageSendDeadlineSource = fs.readFileSync(
   "utf8"
 );
 const messageTimelineSource =
-  fs.readFileSync(path.join(__dirname, "workspace-message-timeline.tsx"), "utf8")
+  ["use-flow-document", "use-document-viewport", "use-document-rows", "workspace-message-timeline"]
+    .map(module => fs.readFileSync(path.join(__dirname, module + ".tsx"), "utf8")).join("\n")
   + "\n"
   + fs.readFileSync(path.join(__dirname, "workspace-message-row.tsx"), "utf8");
 const messageJumpSource = fs.readFileSync(

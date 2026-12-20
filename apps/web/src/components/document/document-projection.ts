@@ -1,3 +1,4 @@
+import type { DocumentFragmentRange } from "./document-range";
 import { MESSAGE_BODY_ATTRIBUTE } from "../dashboard/selection-discussion";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
 
@@ -61,7 +62,7 @@ export function documentProjection(row: HTMLElement) {
     runs.push({ node, start, end: text.length, placement });
   }
   const snapshot = JSON.stringify([text, sources.slice(1).map(source => [
-    source.dataset.documentSource, source.dataset.documentRevision, source.closest("[data-block-id]")?.getAttribute("data-block-id"),
+    source.dataset.documentSource, source.dataset.documentSection, source.dataset.documentRevision, source.closest("[data-block-id]")?.getAttribute("data-block-id"),
   ])]);
 
   const point = (node: Node, offset: number): ProjectionPoint | null => {
@@ -86,5 +87,47 @@ export function documentProjection(row: HTMLElement) {
     range.setEnd(run.node, end - run.start);
     return [range];
   });
-  return { text, snapshot, at, point, ranges };
+  function fragments(blockId: string, body: string, from: number, to: number): DocumentFragmentRange[] | null {
+    const result: DocumentFragmentRange[] = [];
+    let next = 0;
+    for (let i = 0; i < runs.length;) {
+      const first = runs[i++]!;
+      let last = first;
+      while (i < runs.length && runs[i]!.placement === first.placement) last = runs[i++]!;
+      const value = text.slice(first.start, last.end);
+      const begin = Math.max(first.start, from) - first.start;
+      const end = Math.min(last.end, to) - first.start;
+      if (!value || end <= begin) continue;
+      if (first.placement === 0) {
+        const offset = body.indexOf(value, next);
+        // Ambiguous occurrences and formatted text require a source map.
+        if (offset < 0 || body.indexOf(value, offset + 1) >= 0) return null;
+        result.push({ kind: "flow", blockId, body, from: offset + begin, to: offset + end });
+        next = offset + value.length;
+      } else {
+        const meta = sources[first.placement]!.dataset;
+        const sourceStart = Number(meta.documentStart);
+        const revision = Number(meta.documentRevision);
+        if (meta.coeditableBlock !== "true" || !meta.documentSource || !meta.documentSpace
+          || !Number.isSafeInteger(sourceStart) || !Number.isSafeInteger(revision)
+          || value.length !== Number(meta.documentLength)) return null;
+        result.push({
+          kind: "page", pageId: meta.documentSource, spaceId: meta.documentSpace, revision,
+          section: meta.documentSection || undefined,
+          occurrence: sources.slice(1, first.placement).filter(other =>
+            other.dataset.documentSource === meta.documentSource && other.dataset.documentSection === meta.documentSection).length,
+          hostBlockId: blockId, hostBody: body, placementId: blockId + "/" + first.placement, sourceStart, body: value, from: begin, to: end,
+        });
+      }
+    }
+    return result;
+  }
+  const edge = (offset: number, forward: boolean) => {
+    // Paragraph breaks are structural. Skip their synthetic characters
+    // together when moving the keyboard selection between text runs.
+    const run = forward ? runs.find(item => item.end >= offset) : runs.slice().reverse().find(item => item.start <= offset);
+    if (!run) return null;
+    return { placement: run.placement, offset: Math.min(run.end, Math.max(run.start, offset)), snapshot };
+  };
+  return { text, snapshot, at, point, edge, ranges, fragments };
 }

@@ -897,7 +897,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
           onPresenceChange={options.onCommentPresenceChange
             ? (verb) => options.onCommentPresenceChange!(targetId, verb)
             : undefined}
-          onUploadImage={options.onUploadImage}
+          onUploadImage={options.activeComposer.documentRange ? undefined : options.onUploadImage}
           onCancel={options.onCancelComposer}
           onSubmit={async (formattedBody, attachments) => {
             if (!targetMessage) throw new UserFacingProblem(COMMENT_UNSUPPORTED);

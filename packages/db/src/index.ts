@@ -181,6 +181,11 @@ export {
   type SpacePlacement,
 } from "./placement.js";
 export {
+  readSpaceCommandReplay,
+  storeSpaceCommandReplay,
+  type SpaceCommandKey,
+} from "./command-replay.js";
+export {
   generatePublicShareId,
   PostgresPublicShareRouteDirectory,
   type PublicShareRoute,
