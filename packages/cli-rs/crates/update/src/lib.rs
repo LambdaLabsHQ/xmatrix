@@ -1567,7 +1567,7 @@ fn run_unix_update_handoff() -> error::Result<()> {
     set_private_dir_permissions(&rollback_dir)?;
     let rollback_path = rollback_dir.join("xmatrix");
     let rollback_temp = xmatrix_cli_core::config::unique_temporary_path(&rollback_path);
-    let manager = detect_unix_daemon_manager();
+    let manager = detect_unix_daemon_manager(&install_path);
     if manager == UnixDaemonManager::Systemd {
         reconcile_linux_daemon_update_boundary()?;
     } else if manager == UnixDaemonManager::Launchd {
@@ -1739,31 +1739,131 @@ pub fn quiet_service_status(program: &str, args: &[&str]) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn same_unix_binary_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(l), Ok(r)) => l == r,
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_systemd_exec_start_path(value: &str) -> Option<PathBuf> {
+    let trimmed = value
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_str = if let Some(rest) = trimmed.strip_prefix("path=") {
+        rest.split(" ; ").next().unwrap_or(rest).trim()
+    } else if let Some((_, rest)) = trimmed.split_once("; path=") {
+        rest.split(" ; ").next().unwrap_or(rest).trim()
+    } else {
+        return None;
+    };
+    if path_str.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path_str))
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn systemd_service_matches_install_path(show_output: &str, install_path: &Path) -> bool {
+    let mut loaded = false;
+    let mut exec_paths = Vec::new();
+    for line in show_output.lines() {
+        if let Some(state) = line.strip_prefix("LoadState=") {
+            loaded = state.trim() == "loaded";
+        } else if let Some(exec_start) = line.strip_prefix("ExecStart=")
+            && let Some(path) = parse_systemd_exec_start_path(exec_start)
+        {
+            exec_paths.push(path);
+        }
+    }
+    loaded
+        && exec_paths
+            .iter()
+            .any(|path| same_unix_binary_path(path, install_path))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_launchctl_print_program(print_output: &str) -> Option<PathBuf> {
+    let mut in_arguments = false;
+    let mut first_arg = None;
+    for line in print_output.lines() {
+        let trimmed = line.trim();
+        if let Some(program) = trimmed.strip_prefix("program = ") {
+            let path = program.trim();
+            if !path.is_empty() {
+                return Some(PathBuf::from(path));
+            }
+        }
+        if trimmed == "arguments = {" {
+            in_arguments = true;
+            continue;
+        }
+        if in_arguments {
+            if trimmed == "}" {
+                in_arguments = false;
+            } else if first_arg.is_none() && !trimmed.is_empty() {
+                first_arg = Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    first_arg
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn launchd_service_matches_install_path(print_output: &str, install_path: &Path) -> bool {
+    parse_launchctl_print_program(print_output)
+        .is_some_and(|program| same_unix_binary_path(&program, install_path))
+}
+
 #[cfg(not(windows))]
-fn detect_unix_daemon_manager() -> UnixDaemonManager {
+fn detect_unix_daemon_manager(install_path: &Path) -> UnixDaemonManager {
+    let _ = install_path;
     #[cfg(target_os = "macos")]
     {
         let uid = unsafe { libc::getuid() };
-        if quiet_service_status(
-            "launchctl",
-            &["print", &format!("gui/{uid}/sh.xmatrix.daemon")],
-        ) {
+        if let Ok(output) = std::process::Command::new("launchctl")
+            .args(["print", &format!("gui/{uid}/sh.xmatrix.daemon")])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            && output.status.success()
+            && launchd_service_matches_install_path(
+                &String::from_utf8_lossy(&output.stdout),
+                install_path,
+            )
+        {
             return UnixDaemonManager::Launchd;
         }
     }
     #[cfg(target_os = "linux")]
     {
-        if std::process::Command::new("systemctl")
+        if let Ok(output) = std::process::Command::new("systemctl")
             .args([
                 "--user",
                 "show",
                 "--property=LoadState",
-                "--value",
+                "--property=ExecStart",
                 "xmatrix-daemon.service",
             ])
             .stdin(Stdio::null())
+            .stderr(Stdio::null())
             .output()
-            .is_ok_and(|output| output.status.success() && output.stdout == b"loaded\n")
+            && output.status.success()
+            && systemd_service_matches_install_path(
+                &String::from_utf8_lossy(&output.stdout),
+                install_path,
+            )
         {
             return UnixDaemonManager::Systemd;
         }
@@ -3762,6 +3862,109 @@ mod tests {
         };
 
         assert_eq!(latest_release_manifest_version(&manifest), "0.9.21");
+    }
+
+    #[test]
+    fn systemd_manager_matches_only_loaded_unit_with_matching_exec_start() {
+        let show = "\
+LoadState=loaded
+ExecStart={ path=/home/daniel/.local/bin/xmatrix ; argv[]=/home/daniel/.local/bin/xmatrix daemon ; ignore_errors=no ; status=0/0 }
+";
+        assert!(systemd_service_matches_install_path(
+            show,
+            Path::new("/home/daniel/.local/bin/xmatrix"),
+        ));
+        // An isolated copy under another HOME must not match the host systemd unit.
+        assert!(!systemd_service_matches_install_path(
+            show,
+            Path::new("/tmp/qa-isolated/.local/bin/xmatrix"),
+        ));
+
+        let with_spaces = "\
+LoadState=loaded
+ExecStart={ path=/home/my user/.local/bin/xmatrix ; argv[]=/home/my user/.local/bin/xmatrix daemon ; ignore_errors=no }
+";
+        assert!(systemd_service_matches_install_path(
+            with_spaces,
+            Path::new("/home/my user/.local/bin/xmatrix"),
+        ));
+
+        let not_loaded = "\
+LoadState=not-found
+ExecStart={ path=/home/daniel/.local/bin/xmatrix ; argv[]=/home/daniel/.local/bin/xmatrix daemon }
+";
+        assert!(!systemd_service_matches_install_path(
+            not_loaded,
+            Path::new("/home/daniel/.local/bin/xmatrix"),
+        ));
+        assert!(!systemd_service_matches_install_path(
+            "LoadState=loaded\n",
+            Path::new("/home/daniel/.local/bin/xmatrix"),
+        ));
+
+        #[cfg(unix)]
+        {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "xmatrix-update-symlink-test-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let real_bin = dir.join("xmatrix-real");
+            let link_bin = dir.join("xmatrix");
+            std::fs::write(&real_bin, b"bin").unwrap();
+            std::os::unix::fs::symlink(&real_bin, &link_bin).unwrap();
+            let symlink_show = format!(
+                "LoadState=loaded\nExecStart={{ path={} ; argv[]={} daemon }}\n",
+                real_bin.display(),
+                real_bin.display(),
+            );
+            let matched = systemd_service_matches_install_path(&symlink_show, &link_bin);
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(matched);
+        }
+    }
+
+    #[test]
+    fn launchd_manager_matches_only_job_with_matching_program_path() {
+        let print_out = "\
+gui/501/sh.xmatrix.daemon = {
+    active count = 1
+    program = /Users/daniel/.local/bin/xmatrix
+    arguments = {
+        /Users/daniel/.local/bin/xmatrix
+        daemon
+    }
+}
+";
+        assert!(launchd_service_matches_install_path(
+            print_out,
+            Path::new("/Users/daniel/.local/bin/xmatrix"),
+        ));
+        assert!(!launchd_service_matches_install_path(
+            print_out,
+            Path::new("/tmp/qa-isolated/.local/bin/xmatrix"),
+        ));
+
+        let args_only = "\
+gui/501/sh.xmatrix.daemon = {
+    arguments = {
+        /Users/daniel/.local/bin/xmatrix
+        daemon
+    }
+}
+";
+        assert!(launchd_service_matches_install_path(
+            args_only,
+            Path::new("/Users/daniel/.local/bin/xmatrix"),
+        ));
+        assert!(!launchd_service_matches_install_path(
+            "gui/501/sh.xmatrix.daemon = {\n}\n",
+            Path::new("/Users/daniel/.local/bin/xmatrix"),
+        ));
     }
 }
 

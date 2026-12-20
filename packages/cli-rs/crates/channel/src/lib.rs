@@ -97,15 +97,16 @@ pub async fn cmd_channels(
         channels.retain(|channel| channel_holds_words(channel, words));
     }
     if channels.is_empty() {
-        println!("No channels available.");
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!("No channels available."))?;
         return Ok(());
     }
     // Conversations are one list, most recently active first; pages say how work is organized.
     channels.sort_by(|left, right| channel_activity(right).cmp(channel_activity(left)));
+    let mut out = io::stdout().lock();
     if find.is_some() {
-        print_found_channels(&channels);
+        write_found_channels(&mut out, &channels)?;
     } else {
-        print_channel_table(&channels);
+        write_channel_table(&mut out, &channels)?;
     }
     Ok(())
 }
@@ -150,28 +151,44 @@ pub fn channel_holds_words(channel: &protocol::SerializedChannel, words: &str) -
 }
 
 /// Found conversations with what tells them apart: last activity and summary.
-fn print_found_channels(channels: &[protocol::SerializedChannel]) {
+fn write_found_channels(
+    out: &mut impl Write,
+    channels: &[protocol::SerializedChannel],
+) -> io::Result<()> {
     for channel in channels {
-        println!(
-            "{}  {}  {} messages  {}",
-            channel_label(channel).bold(),
-            channel_activity(channel),
-            channel.message_count.unwrap_or(0),
-            channel.id.dimmed()
-        );
+        if !xmatrix_cli_core::stdout::write_line(
+            out,
+            format_args!(
+                "{}  {}  {} messages  {}",
+                channel_label(channel).bold(),
+                channel_activity(channel),
+                channel.message_count.unwrap_or(0),
+                channel.id.dimmed()
+            ),
+        )? {
+            return Ok(());
+        }
         if let Some(summary) = channel
             .summary
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            && !xmatrix_cli_core::stdout::write_line(
+                out,
+                format_args!("  {}", summary.replace('\n', " ")),
+            )?
         {
-            println!("  {}", summary.replace('\n', " "));
+            return Ok(());
         }
     }
-    println!(
-        "{} found. Read one with `xmatrix channel history <ID>`.",
-        channels.len()
-    );
+    xmatrix_cli_core::stdout::write_line(
+        out,
+        format_args!(
+            "{} found. Read one with `xmatrix channel history <ID>`.",
+            channels.len()
+        ),
+    )?;
+    Ok(())
 }
 
 /// A conversation an open project's participant started, for the project's triage.
@@ -188,28 +205,42 @@ fn channel_activity(channel: &protocol::SerializedChannel) -> &str {
     channel.updated_at.as_str()
 }
 
-fn print_channel_table(channels: &[protocol::SerializedChannel]) {
-    println!(
-        "{:<24} {:<8} {:<9} {:<24} {}",
-        "NAME".bold(),
-        "MODE".bold(),
-        "MESSAGES".bold(),
-        "PRESENCE".bold(),
-        "ID".bold()
-    );
+fn write_channel_table(
+    out: &mut impl Write,
+    channels: &[protocol::SerializedChannel],
+) -> io::Result<()> {
+    if !xmatrix_cli_core::stdout::write_line(
+        out,
+        format_args!(
+            "{:<24} {:<8} {:<9} {:<24} {}",
+            "NAME".bold(),
+            "MODE".bold(),
+            "MESSAGES".bold(),
+            "PRESENCE".bold(),
+            "ID".bold()
+        ),
+    )? {
+        return Ok(());
+    }
 
     for channel in channels {
         let label = channel_label(channel);
         let presence = channel_presence_labels(channel);
-        println!(
-            "{:<24} {:<8} {:<9} {:<24} {}",
-            label,
-            channel.mode,
-            channel.message_count.unwrap_or(0),
-            presence,
-            channel.id.dimmed()
-        );
+        if !xmatrix_cli_core::stdout::write_line(
+            out,
+            format_args!(
+                "{:<24} {:<8} {:<9} {:<24} {}",
+                label,
+                channel.mode,
+                channel.message_count.unwrap_or(0),
+                presence,
+                channel.id.dimmed()
+            ),
+        )? {
+            return Ok(());
+        }
     }
+    Ok(())
 }
 
 fn resolve_channel_selector<'a>(
@@ -389,17 +420,23 @@ pub async fn cmd_spaces(hub_url: &str, token: &str) -> error::Result<()> {
     .await?;
 
     if response.spaces.is_empty() {
-        println!("No spaces available.");
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!("No spaces available."))?;
         return Ok(());
     }
 
-    println!(
-        "{:<24} {:<8} {:<24} {}",
-        "NAME".bold(),
-        "ROLE".bold(),
-        "MEMBERS".bold(),
-        "ID".bold()
-    );
+    let mut out = io::stdout().lock();
+    if !xmatrix_cli_core::stdout::write_line(
+        &mut out,
+        format_args!(
+            "{:<24} {:<8} {:<24} {}",
+            "NAME".bold(),
+            "ROLE".bold(),
+            "MEMBERS".bold(),
+            "ID".bold()
+        ),
+    )? {
+        return Ok(());
+    }
 
     let current_user = config::load_session_for_hub(hub_url)
         .await
@@ -415,13 +452,18 @@ pub async fn cmd_spaces(hub_url: &str, token: &str) -> error::Result<()> {
                     .map(|member| member.role.as_str())
             })
             .unwrap_or("-");
-        println!(
-            "{:<24} {:<8} {:<24} {}",
-            space.name,
-            role,
-            space.members.len(),
-            space.id.dimmed()
-        );
+        if !xmatrix_cli_core::stdout::write_line(
+            &mut out,
+            format_args!(
+                "{:<24} {:<8} {:<24} {}",
+                space.name,
+                role,
+                space.members.len(),
+                space.id.dimmed()
+            ),
+        )? {
+            return Ok(());
+        }
     }
 
     Ok(())
@@ -477,7 +519,10 @@ pub async fn cmd_space(hub_url: &str, token: &str, command: SpaceCommand) -> err
             );
             let value: serde_json::Value =
                 http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-            println!("{}", serde_json::to_string_pretty(&value)?);
+            xmatrix_cli_core::stdout::write_stdout_line(format_args!(
+                "{}",
+                serde_json::to_string_pretty(&value)?
+            ))?;
             Ok(())
         }
         SpaceCommand::Create { name } => {
@@ -2985,11 +3030,7 @@ async fn cmd_channel_chat(
 /// A short reader such as head can finish after the context or any message.
 /// Stop rendering further rows in that case, but surface other output errors.
 fn write_history_chunk(out: &mut impl Write, text: std::fmt::Arguments<'_>) -> io::Result<bool> {
-    match out.write_fmt(text).and_then(|()| out.flush()) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(false),
-        Err(err) => Err(err),
-    }
+    xmatrix_cli_core::stdout::write_chunk(out, text)
 }
 
 pub fn format_history_message(message: &protocol::ChannelMessage) -> String {
@@ -4043,6 +4084,36 @@ mod tests {
         let err =
             super::write_history_chunk(&mut &mut short[..], format_args!("row\n")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn channel_list_outputs_stop_cleanly_on_closed_pipe_and_surface_write_errors() {
+        use std::io;
+
+        let mut channel = test_channel("chan-1", "general");
+        channel.summary = Some("team updates".to_string());
+        channel.message_count = Some(3);
+        let channels = vec![channel];
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        drop(reader);
+        super::write_channel_table(&mut writer, &channels).unwrap();
+        super::write_found_channels(&mut writer, &channels).unwrap();
+
+        let mut short = [0; 1];
+        assert_eq!(
+            super::write_channel_table(&mut &mut short[..], &channels)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WriteZero
+        );
+        let mut short = [0; 1];
+        assert_eq!(
+            super::write_found_channels(&mut &mut short[..], &channels)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WriteZero
+        );
     }
 
     #[test]

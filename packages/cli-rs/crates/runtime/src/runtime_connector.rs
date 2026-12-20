@@ -73,7 +73,7 @@ pub(crate) async fn cmd_connector_list(hub_url: &str, token: &str) -> Result<()>
         None,
     )
     .await?;
-    print!("{}", render(&listing));
+    xmatrix_cli_core::stdout::write_stdout_str(&render(&listing))?;
     Ok(())
 }
 
