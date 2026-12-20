@@ -550,9 +550,9 @@ export function useFlowSelectionDelete({
     // Touch handles and keyboard selection deliver native endpoints. Project
     // them through the very same sources as pointer drags, leaving ranges
     // entirely within a nested editor to that editor.
-    const nativeRange = (): CrossBlockSelectionState | null => {
+    const nativeRange = (allowCaret = false): CrossBlockSelectionState | null => {
       const selection = ownerDoc.getSelection();
-      if (!selection?.anchorNode || !selection.focusNode || selection.rangeCount !== 1 || selection.isCollapsed
+      if (!selection?.anchorNode || !selection.focusNode || selection.rangeCount !== 1 || (!allowCaret && selection.isCollapsed)
         || !container.contains(selection.anchorNode) || !container.contains(selection.focusNode)) return null;
       const resolve = (node: Node, offset: number, side: "start" | "end"): CrossBlockEndpoint | null => {
         const el = node instanceof Element ? node : node.parentElement;
@@ -573,7 +573,7 @@ export function useFlowSelectionDelete({
       const backwards = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
       const anchor = resolve(selection.anchorNode, selection.anchorOffset, backwards ? "end" : "start");
       const focus = resolve(selection.focusNode, selection.focusOffset, backwards ? "start" : "end");
-      if (!anchor || !focus || (anchor.blockId === focus.blockId && anchor.projected?.placement === focus.projected?.placement)) return null;
+      if (!anchor || !focus || (!allowCaret && anchor.blockId === focus.blockId && anchor.projected?.placement === focus.projected?.placement)) return null;
       return { anchor, focus };
     };
 
@@ -882,9 +882,62 @@ export function useFlowSelectionDelete({
       }
     };
 
+    // A native editor owns movement inside its own text. Once the moving
+    // end reaches its edge, extend into the adjacent visible paragraph with
+    // the original anchor intact. Never place a caret inside a grapheme.
+    const extendSelection = (forward: boolean) => {
+      if (receiver.input.value || activeCross?.singleRowAttachmentGrid) return false;
+      const selected = activeCross ?? nativeRange(true);
+      if (!selected) return false;
+      const { anchor, focus } = selected;
+      const mounted = readMountedRows();
+      const current = mounted.find(entry => entry.rowIndex === focus.rowIndex);
+      if (!current || current.body !== focus.body || current.item.attachments?.length) return false;
+      const projection = projectsDocument(current.el) ? documentProjection(current.el) : null;
+      if (projection?.snapshot !== focus.projected?.snapshot) return false;
+      const text = projection?.text ?? focus.body;
+      const boundary = forward ? focus.offset === text.length : focus.offset === 0;
+      if (!activeCross && !boundary) return false;
+      const target = boundary
+        ? mounted.find(entry => entry.rowIndex === focus.rowIndex + (forward ? 1 : -1))
+        : current;
+      if (!target || target.item.attachments?.length || !isCoEditableFlowRow(target.item, isRowStreaming)) return false;
+      const projected = target === current ? projection : projectsDocument(target.el) ? documentProjection(target.el) : null;
+      let offset = forward ? 0 : (projected?.text ?? target.body).length;
+      if (!boundary) {
+        const cluster = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+          .segment(text).containing(forward ? focus.offset : focus.offset - 1);
+        if (!cluster) return false;
+        offset = forward ? cluster.index + cluster.segment.length : cluster.index;
+      }
+      const point = projected?.edge(offset, forward);
+      if (projected && !point) return false;
+      const box = target.el.getBoundingClientRect();
+      const next = {
+        blockId: target.blockId, rowIndex: target.rowIndex, body: target.body, offset: point?.offset ?? offset,
+        projected: point ?? undefined, clientX: box.left + box.width / 2, clientY: box.top,
+      };
+      const extended = { anchor, focus: next };
+      if (!buildPlanFromCrossState(extended, "")) return false;
+      activeCross = extended;
+      clearSelectionWithin(container);
+      paintSelection(extended);
+      receiver.focus(next);
+      if (!offerComment(extended, next)) onSelection(null);
+      if (boundary) target.el.scrollIntoView({ block: "nearest" });
+      return true;
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!event.isTrusted || event.defaultPrevented || event.isComposing || event.key === "Process") return;
       if (isEventInExcludedSurface(event.target)) return;
+      if (event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+        && (event.key === "ArrowLeft" || event.key === "ArrowRight")
+        && extendSelection(event.key === "ArrowRight")) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (activeCross && event.key === "Tab") {
         clearCrossSelection();
         return;

@@ -211,6 +211,43 @@ for (const input of ["paste", "IME", "insertText", "typing"] as const) {
   });
 }
 
+test("Shift and arrows extend an editor selection past the paragraph edge and back", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openTwoSources(page, false);
+  await page.locator('[data-live-block-id="range-0"] p').click();
+  await expect(page.locator('[id="message:range-0"] [data-live-block-editor="edit"]')).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(page.getByLabel("Replace selected text")).toBeFocused();
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("\n\nB");
+  expect(await fixtureRequests(page, "apply")).toEqual([]);
+});
+
+test("backward keyboard selection extends over an entire emoji in the previous paragraph", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openFlow(page, ["Keep 👩‍💻", "Bravo"].map((body, i) => ({
+    channelId: E2E_CHANNEL.id, messageId: "key-" + i, sequence: i + 1, entityVersion: 1, body,
+    sentAt: new Date(Date.parse(E2E_NOW) + i * 1000).toISOString(), from: E2E_USER_SENDER,
+  })));
+  const start = await textPoint(page, "key-1", "Bravo", false);
+  await page.mouse.click(start.x, start.y);
+  await expect(page.locator('[id="message:key-1"] [data-live-block-editor="edit"]')).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.focusOffset)).toBe(0);
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(page.getByLabel("Replace selected text")).toBeFocused();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("👩‍💻\n\n");
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Replace selected text")).toHaveCount(0);
+});
+
 test("native selection handles copy only projected prose in DOM order", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await openTwoSources(page, true);

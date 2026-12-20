@@ -119,5 +119,12 @@ export function documentProjection(row: HTMLElement) {
     }
     return result;
   }
-  return { text, snapshot, at, point, ranges, fragments };
+  const edge = (offset: number, forward: boolean) => {
+    // Paragraph breaks are structural. Skip their synthetic characters
+    // together when moving the keyboard selection between text runs.
+    const run = forward ? runs.find(item => item.end >= offset) : runs.slice().reverse().find(item => item.start <= offset);
+    if (!run) return null;
+    return { placement: run.placement, offset: Math.min(run.end, Math.max(run.start, offset)), snapshot };
+  };
+  return { text, snapshot, at, point, edge, ranges, fragments };
 }
