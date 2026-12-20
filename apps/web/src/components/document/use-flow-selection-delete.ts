@@ -14,6 +14,8 @@ import { MESSAGE_BODY_ATTRIBUTE } from "@/components/dashboard/selection-discuss
 import { hasUnplacedAttachments } from "@/components/dashboard/inline-attachments";
 import type { TimelineItem } from "@/components/dashboard/workspace-shell-message-model";
 import { reportClipboardResult, selectionPoint, writeSelectionClipboard } from "./selection-clipboard";
+import { documentProjection, projectsDocument, isProjectedProse, type ProjectionPoint } from "./document-projection";
+import { rangeInput } from "./document-range-input";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "./editor-foreign-ui";
 import { isCoEditableFlowRow } from "./document-flow-continuity";
 import {
@@ -40,6 +42,7 @@ interface CrossBlockEndpoint {
   readonly rowIndex: number;
   readonly body: string;
   readonly offset: number;
+  readonly projected?: ProjectionPoint;
   readonly mediaStartOffset?: number;
   readonly mediaEndOffset?: number;
   readonly inAttachmentGrid?: boolean;
@@ -259,6 +262,13 @@ function paintCrossHighlight(
   for (const entry of mounted) {
     const i = entry.rowIndex;
     if (i < start.rowIndex || i > end.rowIndex) continue;
+    if (projectsDocument(entry.el)) {
+      const projection = documentProjection(entry.el);
+      const from = i === start.rowIndex ? start.projected?.offset : 0;
+      const to = i === end.rowIndex ? end.projected?.offset : projection.text.length;
+      if (from !== undefined && to !== undefined) ranges.push(...projection.ranges(from, to));
+      continue;
+    }
     const view = lookupLiveBlockEditorViewInside(entry.el);
     if (view && !view.isDestroyed && !singleRowAttachmentGrid) {
       const md = editableMarkdownOf(view.state.doc);
@@ -368,6 +378,11 @@ export function useFlowSelectionDelete({
     if (!container) return;
 
     const ownerDoc = container.ownerDocument;
+    const receiver = rangeInput(ownerDoc, text => {
+      if (!activeCross || ownerDoc.activeElement !== receiver.input) return;
+      const plan = buildPlanFromCrossState(activeCross, text);
+      if (plan?.ops.length) applySelectionEdit(plan);
+    });
     const highlightedFlowMedia = new Set<HTMLElement>();
     const rowIndexById = new Map<string, number>();
     for (let i = 0; i < rows.length; i += 1) {
@@ -401,6 +416,7 @@ export function useFlowSelectionDelete({
     const clearCrossSelection = () => {
       dragAnchor = null;
       activeCross = null;
+      receiver.input.remove();
       clearCrossHighlight(highlightedFlowMedia);
     };
 
@@ -423,25 +439,40 @@ export function useFlowSelectionDelete({
       if (activeCross) paintSelection(activeCross);
     };
     repaintSelection.current();
+    if (activeCross && !dragAnchor) receiver.focus(activeCross.focus);
 
     const buildPlanFromCrossState = (
       sel: CrossBlockSelectionState,
       replacement: string,
     ): FlowSelectionDeletePlan | null => {
       const { start, end } = orderedEndpointsOf(sel);
-      if (start.blockId === end.blockId && !sel.singleRowAttachmentGrid) return null;
       const startOff = start.mediaStartOffset ?? start.offset;
       const endOff = end.mediaEndOffset ?? end.offset;
       // Virtuoso can recycle either endpoint and any number of intervening
       // rows during a drag. The timeline owns the interval. Mounted editors
       // contribute live Markdown, never the membership or order of the range.
-      const mounted = new Map(readMountedRows().map(entry => [entry.rowIndex, entry.body]));
+      const mounted = new Map(readMountedRows().map(entry => [entry.rowIndex, entry]));
+      const parts: string[] = [];
+      let projected = false;
       const slices: SelectedFlowBlockSlice[] = [];
       for (let i = start.rowIndex; i <= end.rowIndex; i += 1) {
         const item = rows[i]!;
         const boundary = i === start.rowIndex ? start : i === end.rowIndex ? end : null;
-        const body = mounted.get(i) ?? boundary?.body ?? item.body;
+        const entry = mounted.get(i);
+        const body = entry?.body ?? boundary?.body ?? item.body;
         if (boundary && body !== boundary.body) return null;
+        if (entry && projectsDocument(entry.el)) {
+          const projection = documentProjection(entry.el);
+          if (i === start.rowIndex && start.projected?.snapshot !== projection.snapshot) return null;
+          if (i === end.rowIndex && end.projected?.snapshot !== projection.snapshot) return null;
+          const from = i === start.rowIndex ? startOff : 0;
+          const to = i === end.rowIndex ? endOff : projection.text.length;
+          parts.push(projection.text.slice(from, to));
+          projected = true;
+          continue;
+        }
+        // A recycled or collapsed source must never become host Markdown.
+        if (boundary?.projected || (!entry && body.includes("page:"))) return null;
         const attachmentCount = item.attachments?.length ?? 0;
         const hasAttachments = attachmentCount > 0;
         const coversUnderWords = rowCoversUnderWordsGrid(i, start, end, Boolean(sel.singleRowAttachmentGrid));
@@ -456,6 +487,7 @@ export function useFlowSelectionDelete({
           allInline
           || (coversUnderWords && (body.trim().length === 0 || (sliceStart === 0 && sliceEnd >= body.length)))
         );
+        parts.push(body.slice(sliceStart, sliceEnd));
         slices.push({
           blockId: item.messageId ?? item.id,
           body,
@@ -465,6 +497,9 @@ export function useFlowSelectionDelete({
           startOffset: sliceStart,
           endOffset: sliceEnd,
         });
+      }
+      if (projected || slices.some(slice => !slice.editable)) {
+        return { cutMarkdown: parts.filter(Boolean).join("\n\n"), ops: [], focusBlockId: null, focusCaretOffset: 0 };
       }
       return planFlowSelectionDelete(slices, replacement);
     };
@@ -493,7 +528,7 @@ export function useFlowSelectionDelete({
           return false;
         }
       });
-      if (touched.length === 0) return null;
+      if (touched.length === 0 || touched.some(entry => projectsDocument(entry.el))) return null;
 
       const slices: SelectedFlowBlockSlice[] = touched.map((entry, idx) => {
         let resolvedBody = entry.body;
@@ -541,7 +576,7 @@ export function useFlowSelectionDelete({
 
     const resolveEndpointAtPoint = (clientX: number, clientY: number): CrossBlockEndpoint | null => {
       const hit = ownerDoc.elementFromPoint(clientX, clientY);
-      if (!hit || isExcludedNode(hit)) return null;
+      if (!hit || (isExcludedNode(hit) && !isProjectedProse(hit))) return null;
       const rowEl = hit.closest<HTMLElement>("[data-timeline-row-id]");
       if (!rowEl || !container.contains(rowEl)) return null;
       const blockId = resolveRowMessageId(rowEl);
@@ -551,6 +586,10 @@ export function useFlowSelectionDelete({
       if (!item?.messageId) return null;
       const liveView = lookupLiveBlockEditorViewInside(rowEl);
       const body = liveView && !liveView.isDestroyed ? editableMarkdownOf(liveView.state.doc) : item.body;
+      if (projectsDocument(rowEl)) {
+        const projected = documentProjection(rowEl).at(clientX, clientY);
+        return projected ? { blockId, rowIndex, body, offset: projected.offset, projected, clientX, clientY } : null;
+      }
       const inAttachmentGrid = Boolean(hit.closest("[data-attachment-grid='true']"));
       if (inAttachmentGrid) {
         return {
@@ -596,11 +635,12 @@ export function useFlowSelectionDelete({
     };
 
     const handlePointerDown = (event: PointerEvent) => {
-      if (event.button !== 0 || event.pointerType === "touch") return;
+      if (event.button !== 0) return;
       if (dragAnchor || activeCross || highlightedFlowMedia.size > 0) {
         clearCrossSelection();
       }
-      if (event.target instanceof Node && !container.contains(event.target)) return;
+      // Touch drags normally scroll. Use the browser's native selection handles.
+      if (event.pointerType === "touch" || (event.target instanceof Node && !container.contains(event.target))) return;
       if (isMediaControlHit(event.target, event.clientY)) return;
       const ep = resolveEndpointAtPoint(event.clientX, event.clientY);
       if (ep) dragAnchor = ep;
@@ -610,7 +650,7 @@ export function useFlowSelectionDelete({
       if (!dragAnchor || (event.buttons & 1) === 0) return;
       const current = resolveEndpointAtPoint(event.clientX, event.clientY);
       if (!current) return;
-      if (current.blockId === dragAnchor.blockId) {
+      if (current.blockId === dragAnchor.blockId && current.projected?.placement === dragAnchor.projected?.placement) {
         const startX = dragAnchor.clientX ?? event.clientX;
         const startY = dragAnchor.clientY ?? event.clientY;
         const movedEnough = Math.hypot(event.clientX - startX, event.clientY - startY) > 6;
@@ -677,7 +717,10 @@ export function useFlowSelectionDelete({
     };
 
     const handlePointerUp = () => {
-      if (activeCross) suppressFlowMediaClickAfterDrag();
+      if (activeCross) {
+        suppressFlowMediaClickAfterDrag();
+        receiver.focus(activeCross.focus);
+      }
       dragAnchor = null;
     };
 
@@ -687,7 +730,7 @@ export function useFlowSelectionDelete({
       if (
         target
         && container.contains(target)
-        && target.closest("[data-attachment-src], [data-attachment-grid='true'], .message-image-attachment, .message-video-attachment, .message-markdown-image")
+        && (activeCross || target.closest("[data-attachment-src], [data-attachment-grid='true'], .message-image-attachment, .message-video-attachment, .message-markdown-image"))
       ) {
         event.preventDefault();
         event.stopPropagation();
@@ -695,8 +738,8 @@ export function useFlowSelectionDelete({
     };
 
     const isEventInExcludedSurface = (target: EventTarget | null): boolean =>
-      (target instanceof Node && isExcludedNode(target))
-      || isExcludedNode(ownerDoc.activeElement);
+      (target instanceof Node && target !== receiver.input && isExcludedNode(target))
+      || (ownerDoc.activeElement !== receiver.input && isExcludedNode(ownerDoc.activeElement));
 
     const applySelectionEdit = (plan: FlowSelectionDeletePlan) => {
       clearCrossSelection();
@@ -727,7 +770,7 @@ export function useFlowSelectionDelete({
       }
       const plan = cut && activeCross === selection && !isEventInExcludedSurface(null)
         ? buildPlanFromCrossState(selection, "") : null;
-      if (transferable(plan, cut) && plan.cutMarkdown === original.cutMarkdown) {
+      if (transferable(plan, cut) && plan.ops.length > 0 && plan.cutMarkdown === original.cutMarkdown) {
         applySelectionEdit(plan);
         reportClipboardResult(ownerDoc, "cut", selection.focus);
       } else {
@@ -790,8 +833,9 @@ export function useFlowSelectionDelete({
         reportClipboardResult(ownerDoc, "failed", point);
         return;
       }
-      if (cut) applySelectionEdit(plan);
-      reportClipboardResult(ownerDoc, cut ? "cut" : "copied", point);
+      const applyCut = cut && plan.ops.length > 0;
+      if (applyCut) applySelectionEdit(plan);
+      reportClipboardResult(ownerDoc, applyCut ? "cut" : "copied", point);
     };
 
     ownerDoc.addEventListener("pointerdown", handlePointerDown, true);
@@ -804,6 +848,7 @@ export function useFlowSelectionDelete({
     return () => {
       if (dragAnchor || activeCross) gesture.current = { rows, dragAnchor, activeCross };
       repaintSelection.current = null;
+      receiver.input.remove();
       activeCross = null; // Revoke any outstanding cut owned by this render.
       clearCrossHighlight(highlightedFlowMedia);
       ownerDoc.removeEventListener("pointerdown", handlePointerDown, true);
