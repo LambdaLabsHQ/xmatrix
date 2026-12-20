@@ -334,6 +334,7 @@ export function captureQuery(database, targetName) {
         return {
           ...session,
           transaction: (ctx, fn) => session.transaction(ctx, (tx) => fn(wrapTx(tx))),
+          close: () => session.close(),
         };
       },
       transaction: (ctx, fn) => database.transaction(ctx, (tx) => fn(wrapTx(tx))),
