@@ -720,6 +720,7 @@ export function useDocumentRows(
     resolveRowCommentState,
     renderInlineCommentSlot,
   } = useChannelInlineComments({
+    refreshDocument: openingFrameVersion?.refreshHistory,
     channel,
     token,
     isJoined,

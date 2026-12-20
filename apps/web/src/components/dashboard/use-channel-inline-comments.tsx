@@ -52,6 +52,7 @@ function allocateCommentClientMessageId(): string {
 
 export function useChannelInlineComments(options: {
   readonly channel: LiveChannel | null;
+  readonly refreshDocument?: () => Promise<void>;
   readonly token: string | null;
   readonly isJoined: boolean;
   readonly inPageMargin: boolean;
@@ -156,6 +157,7 @@ export function useChannelInlineComments(options: {
       method: "POST",
       body: payload,
     });
+    void options.refreshDocument?.();
   });
 
   const commitCommentReply = useStableCallback(async (
@@ -188,6 +190,7 @@ export function useChannelInlineComments(options: {
         body: { range: pinned, quote: range.quote, body },
       });
       setActiveReductionComposer(current => current?.documentRange === range ? null : current);
+      void options.refreshDocument?.();
       return;
     }
     const clientMessageId = allocateCommentClientMessageId();

@@ -264,7 +264,7 @@ test("native selection handles copy only projected prose in DOM order", async ({
 });
 
 for (const method of ["native", "pointer"]) test("a reverse " + method + " selection creates a single two-ended document comment", async ({ page }) => {
-  await openTwoSources(page, false);
+  const rows = await openTwoSources(page, false);
   await fixtureJson(page, "comment", docUrl + "/comments", { ok: true }, { method: "POST" });
   if (method === "pointer") {
     await dragAcross(page, await textPoint(page, "range-1", "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
@@ -278,6 +278,15 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
   await page.locator("[data-document-range-toolbar] button").click();
   const draft = page.getByTestId("reduction-request-composer").locator("textarea");
   await draft.fill("Both paragraphs");
+  const annotation = {
+    namespace: "xmatrix.doc_comment.v1", id: "comment-range", version: 1,
+    payload: { charStart: 5, charEnd: 10, endChunkId: "range-1", endCharOffset: 5,
+      quote: "Alpha\n\nBravo", body: "Both paragraphs", authorKind: "user", authorLabel: "Reader",
+      createdAt: E2E_NOW, status: "open", replies: [] },
+  };
+  await fixtureJson(page, "with-comment", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [{ ...rows[0], annotations: [annotation] }, rows[1]], hasMore: false,
+  });
   await draft.press("Enter");
   await expect.poll(() => fixtureRequestBodies(page, "comment")).toEqual([expect.objectContaining({
     body: "Both paragraphs", range: expect.objectContaining({
@@ -285,6 +294,10 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
       anchor: { blockId: "range-1", charOffset: 5 }, focus: { blockId: "range-0", charOffset: 5 }, quote: "Alpha\n\nBravo",
     }),
   })]);
+  await expect.poll(() => fixtureRequests(page, "with-comment")).not.toHaveLength(0);
+  await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
 });
 
 test("a single transaction replaces host and page text and reverses both sources", async ({ page }) => {

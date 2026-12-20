@@ -853,6 +853,8 @@ export interface InlineCommentThread<T extends CommentTimelineLike = CommentTime
   /** Optional Phase 2 character-range span stored outside `channel_messages` in `data.message_annotations`. */
   readonly charStart?: number;
   readonly charEnd?: number;
+  readonly endBlockId?: string;
+  readonly endCharOffset?: number;
   readonly source?: "annotation" | "message";
   readonly parsed: ParsedReductionRequest;
   readonly root: T;
@@ -987,6 +989,9 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
         quote,
         charStart: payload.charStart,
         charEnd: payload.charEnd,
+        ...(payload.endChunkId && payload.endCharOffset !== undefined
+          ? { endBlockId: payload.endChunkId, endCharOffset: payload.endCharOffset }
+          : {}),
         source: "annotation",
         parsed: {
           targetMessageId: target.messageId,
