@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { quotaRetryOfferId } from "@xmatrix/protocol";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
-import { ProblemHistoryContext, type ProblemNoticeContextProps } from "./problem-card";
+import { ProblemDismissContext, ProblemHistoryContext, type ProblemNoticeContextProps } from "./problem-card";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 /** Keep the active action on the slip. Earlier actions belong to their
@@ -17,6 +17,7 @@ export function ProblemHistory({ item, children, standalone, renderAction, space
   const { count, latest } = item.problem!;
   const badge = <span className="rounded-full bg-foreground/5 px-1.5 py-0.5 text-xs tabular-nums">×{count}</span>;
   const history = (
+    <ProblemDismissContext.Provider value={null}>
     <ProblemHistoryContext.Provider value={null}>
       <div className="max-h-72 space-y-2 overflow-y-auto text-xs">
         {item.folded?.map((entry, index, entries) => {
@@ -35,6 +36,7 @@ export function ProblemHistory({ item, children, standalone, renderAction, space
         })}
       </div>
     </ProblemHistoryContext.Provider>
+    </ProblemDismissContext.Provider>
   );
   if (standalone) return <>{children}<details className="mt-1 text-xs text-muted-foreground"
     onToggle={event => setOpen(event.currentTarget.open)}>

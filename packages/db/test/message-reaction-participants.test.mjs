@@ -158,3 +158,51 @@ test("a system guide stays human read-only even under its owner's identity or ad
   await repo.mutationCandidate({ ...base, family: "message-reaction" });
   await repo.mutationCandidate({ ...base, family: "document-comment-annotation" });
 });
+
+test("any human participant may dismiss runtime-failure notices, while edits, agents, and approval cards remain blocked", async () => {
+  const member = { kind: "user", id: "member-1" };
+  const agent = {
+    kind: "agent",
+    id: "channel-1:3",
+    writeProof: { instanceId: "channel-1:3", runId: "run-1", executionKey: "execution-1" },
+  };
+  const failureDb = database(
+    (query) => registeredRunRows(query) ?? (query.name === "agent_channel_registered_run_access_v2"
+      ? [{ owner_user_id: "owner-1", channel_id: "channel-1", instance_channel_id: "channel-1",
+        status: "running", metadata_json: { executionKey: "execution-1" } }] : []),
+    { author_kind: "system", author_id: "system:xmatrix", message_kind: "xmatrix.system.runtime-failure" },
+  );
+  const failureRepo = new PostgresMessageRepository(failureDb);
+  const base = {
+    requestId: "dismiss-problem", spaceId: "space-1", channelId: "channel-1",
+    messageId: "message-1", principal: member,
+  };
+
+  // Non-admin human participant can recall or permanently delete runtime-failure notices.
+  for (const family of ["recall-message", "delete-message"]) {
+    const candidate = await failureRepo.mutationCandidate({ ...base, family });
+    assert.equal(candidate.messageId ?? candidate.message_id, "message-1");
+  }
+  // Humans still cannot edit or attach to runtime-failure notices.
+  for (const family of ["edit-message", "message-attachment", "block-undo"]) {
+    await assert.rejects(
+      failureRepo.mutationCandidate({ ...base, family }),
+      (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable",
+    );
+  }
+  // Agents still cannot delete runtime-failure notices.
+  await assert.rejects(
+    failureRepo.mutationCandidate({ ...base, principal: agent, family: "delete-message" }),
+    (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable",
+  );
+  // Non-problem system blocks (e.g. secret requests / billing notices) stay admin-only.
+  for (const kind of ["xmatrix.system.secret-request", "xmatrix.system.credits", "xmatrix.system.cross-space-read"]) {
+    const protectedRepo = new PostgresMessageRepository(
+      database(() => [], { author_kind: "system", author_id: "system:xmatrix", message_kind: kind }),
+    );
+    await assert.rejects(
+      protectedRepo.mutationCandidate({ ...base, family: "delete-message" }),
+      (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable",
+    );
+  }
+});
