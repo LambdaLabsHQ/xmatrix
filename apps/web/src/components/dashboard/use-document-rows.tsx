@@ -860,7 +860,7 @@ export function useDocumentRows(
     return true;
   });
 
-  const { flowAllSelected, selectAllFlow: selectCurrentFlow } = useFlowAllSelection(rows, channel?.id, () => {
+  const { flowAllSelected, selectAllFlow: selectCurrentFlow } = useFlowAllSelection(rows, channel?.id, timelineScrollRef, () => {
     setActiveLiveEdit(null);
     setFocusedLiveBlockId(null);
     setActiveLiveInsert(null);

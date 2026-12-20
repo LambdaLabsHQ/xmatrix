@@ -174,14 +174,27 @@ for (const mode of ["compact", "expanded", "reverse", "direct"] as const) {
   });
 }
 
-for (const input of ["paste", "IME", "insertText"] as const) {
+test("select all copies the same embedded prose as a drag", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openTwoSources(page, true);
+  await expect(page.getByTestId("memory-live-window-body")).toContainText("Bravo end");
+  await page.locator('[data-live-block-id="range-0"] p').click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.locator('[data-flow-all-selected="true"]')).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Keep Alpha\n\nReview\n\nBravo end");
+});
+
+for (const input of ["paste", "IME", "insertText", "typing"] as const) {
   test(`${input} replaces a document range across authors once`, async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await openTwoSources(page, false);
-    await page.evaluate(() => navigator.clipboard.writeText("pasted"));
+    if (input === "paste") await page.evaluate(() => navigator.clipboard.writeText("pasted"));
     await dragAcross(page, await textPoint(page, "range-0", "Alpha", false), await textPoint(page, "range-1", "Bravo", true));
     await expect(page.getByLabel("Replace selected text")).toBeFocused();
     if (input === "paste") await page.keyboard.press("ControlOrMeta+v");
+    else if (input === "typing") await page.keyboard.type("pasted");
     else {
       if (input === "IME") {
         const session = await context.newCDPSession(page);
@@ -202,6 +215,7 @@ test("native selection handles copy only projected prose in DOM order", async ({
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await openTwoSources(page, true);
   await expect(page.getByTestId("memory-live-window-body")).toContainText("Bravo");
+  await conversationOpened(page);
   await page.evaluate(() => {
     const first = document.querySelector('[data-live-block-id="range-0"] p')!.firstChild!;
     const last = document.querySelector("[data-document-source] p")!.firstChild!;
@@ -212,16 +226,25 @@ test("native selection handles copy only projected prose in DOM order", async ({
   expect(await fixtureRequests(page, "apply")).toEqual([]);
 });
 
-test("a reverse selection creates a single two-ended document comment", async ({ page }) => {
+for (const method of ["native", "pointer"]) test("a reverse " + method + " selection creates a single two-ended document comment", async ({ page }) => {
   await openTwoSources(page, false);
   await fixtureJson(page, "comment", docUrl + "/comments", { ok: true }, { method: "POST" });
-  await dragAcross(page, await textPoint(page, "range-1", "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
+  if (method === "pointer") {
+    await dragAcross(page, await textPoint(page, "range-1", "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
+  } else {
+    await page.evaluate(() => {
+      const first = document.querySelector('[data-live-block-id="range-0"] p')!.firstChild!;
+      const last = document.querySelector('[data-live-block-id="range-1"] p')!.firstChild!;
+      window.getSelection()!.setBaseAndExtent(last, 5, first, 5);
+    });
+  }
   await page.locator("[data-document-range-toolbar] button").click();
   const draft = page.getByTestId("reduction-request-composer").locator("textarea");
   await draft.fill("Both paragraphs");
   await draft.press("Enter");
   await expect.poll(() => fixtureRequestBodies(page, "comment")).toEqual([expect.objectContaining({
     body: "Both paragraphs", range: expect.objectContaining({
+      windowToken: expect.objectContaining({ firstBlockId: "range-0", lastBlockId: "range-1" }),
       anchor: { blockId: "range-1", charOffset: 5 }, focus: { blockId: "range-0", charOffset: 5 }, quote: "Alpha\n\nBravo",
     }),
   })]);

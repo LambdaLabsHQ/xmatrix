@@ -12,6 +12,8 @@ import {
 } from "@xmatrix/protocol";
 import { appAddressOrigin } from "@/lib/app-address";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { pinDocumentRange } from "../document/document-range";
+import { readDocumentWindow } from "../document/use-document-transactions";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
@@ -179,9 +181,11 @@ export function useChannelInlineComments(options: {
       if (!body || !token || !channel?.id || attachments?.length) {
         throw new UserFacingProblem("跨段批注需要纯文本。");
       }
+      const pinned = pinDocumentRange(await readDocumentWindow(channel.id, token), range);
+      if (!pinned) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
       await xmatrixApiRequest({
         url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,
-        body: { range, quote: range.quote, body },
+        body: { range: pinned, quote: range.quote, body },
       });
       setActiveReductionComposer(current => current?.documentRange === range ? null : current);
       return;

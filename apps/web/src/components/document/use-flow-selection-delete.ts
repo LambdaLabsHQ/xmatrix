@@ -441,7 +441,7 @@ export function useFlowSelectionDelete({
     const clearCrossSelection = () => {
       dragAnchor = null;
       activeCross = null;
-      receiver.input.remove();
+      receiver.dispose();
       onSelection(null);
       clearCrossHighlight(highlightedFlowMedia);
     };
@@ -552,7 +552,7 @@ export function useFlowSelectionDelete({
     // entirely within a nested editor to that editor.
     const nativeRange = (): CrossBlockSelectionState | null => {
       const selection = ownerDoc.getSelection();
-      if (!selection?.anchorNode || !selection.focusNode || selection.isCollapsed
+      if (!selection?.anchorNode || !selection.focusNode || selection.rangeCount !== 1 || selection.isCollapsed
         || !container.contains(selection.anchorNode) || !container.contains(selection.focusNode)) return null;
       const resolve = (node: Node, offset: number, side: "start" | "end"): CrossBlockEndpoint | null => {
         const el = node instanceof Element ? node : node.parentElement;
@@ -794,16 +794,31 @@ export function useFlowSelectionDelete({
       paintSelection(activeCross);
     };
 
+    const offerComment = (selection: CrossBlockSelectionState, point?: { clientX?: number; clientY?: number }) => {
+      const selected = buildPlanFromCrossState(selection, "");
+      const range = selected?.kind === "range" ? directedRange(selected.document) : null;
+      if (!range?.quote?.trim()) return false;
+      onSelection({
+        range, x: point?.clientX ?? 0, y: point?.clientY ?? 0,
+        clear: () => {
+          dismiss.current?.();
+          clearSelectionWithin(container);
+        },
+      });
+      return true;
+    };
+
+    const handleNativeSelection = () => {
+      if (activeCross || dragAnchor) return;
+      const selected = nativeRange();
+      if (!selected || !offerComment(selected, selectionPoint(ownerDoc))) onSelection(null);
+    };
+
     const handlePointerUp = () => {
       if (activeCross) {
         suppressFlowMediaClickAfterDrag();
         receiver.focus(activeCross.focus);
-        const selected = buildPlanFromCrossState(activeCross, "");
-        const range = selected?.kind === "range" ? directedRange(selected.document) : null;
-        if (range?.quote?.trim()) onSelection({
-          range, x: activeCross.focus.clientX ?? 0, y: activeCross.focus.clientY ?? 0,
-          clear: () => dismiss.current?.(),
-        });
+        offerComment(activeCross, activeCross.focus);
       }
       dragAnchor = null;
     };
@@ -879,6 +894,8 @@ export function useFlowSelectionDelete({
         clearCrossSelection();
         return;
       }
+      if (activeCross && event.target === receiver.input
+        && (receiver.input.value || (!event.metaKey && !event.ctrlKey && event.key.length === 1))) return;
       if (event.metaKey || event.ctrlKey || event.altKey) {
         if (!activeCross || !event.isTrusted || event.altKey || event.shiftKey || event.metaKey === event.ctrlKey) return;
         const key = event.key.toLowerCase();
@@ -911,6 +928,7 @@ export function useFlowSelectionDelete({
 
     const handleClipboard = (event: ClipboardEvent) => {
       if (event.defaultPrevented || !event.isTrusted || isEventInExcludedSurface(event.target)) return;
+      if (event.target === receiver.input && receiver.input.value) return;
       const cut = event.type === "cut";
       const selected = activeCross ?? nativeRange();
       if (!selected && !cut) return;
@@ -943,6 +961,7 @@ export function useFlowSelectionDelete({
       if (plan?.kind === "range") void applySelectionEdit(plan);
     };
 
+    ownerDoc.addEventListener("selectionchange", handleNativeSelection);
     ownerDoc.addEventListener("paste", handlePaste, true);
     ownerDoc.addEventListener("pointerdown", handlePointerDown, true);
     ownerDoc.addEventListener("pointermove", handlePointerMove, true);
@@ -955,9 +974,10 @@ export function useFlowSelectionDelete({
       if (dragAnchor || activeCross) gesture.current = { rows, dragAnchor, activeCross };
       dismiss.current = null;
       repaintSelection.current = null;
-      receiver.input.remove();
+      receiver.dispose();
       activeCross = null; // Revoke any outstanding cut owned by this render.
       clearCrossHighlight(highlightedFlowMedia);
+      ownerDoc.removeEventListener("selectionchange", handleNativeSelection);
       ownerDoc.removeEventListener("paste", handlePaste, true);
       ownerDoc.removeEventListener("pointerdown", handlePointerDown, true);
       ownerDoc.removeEventListener("pointermove", handlePointerMove, true);

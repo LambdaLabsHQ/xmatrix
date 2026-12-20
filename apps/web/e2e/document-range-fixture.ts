@@ -11,7 +11,9 @@ export async function documentWindow(page: Page, messages: Record<string, unknow
   let start = 0;
   const blocks = messages.map(row => {
     const end = start + String(row.body).length;
-    const block = { blockId: row.messageId, start, end, editable: true, hasAttachments: false };
+    const tokenStart = String(row.body).indexOf("page:" + PAGE_ID);
+    const transclusions = tokenStart < 0 ? [] : [{ pageId: PAGE_ID, tokenStart, tokenEnd: tokenStart + PAGE_ID.length + 11 }];
+    const block = { blockId: row.messageId, start, end, editable: true, hasAttachments: false, transclusions };
     start = end + 2;
     return block;
   });

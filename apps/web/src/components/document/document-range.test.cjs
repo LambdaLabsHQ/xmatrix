@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
-const { documentRequest, directedRange, selectedText } = require("./document-range.ts");
+const { documentRequest, directedRange, selectedText, pinDocumentRange } = require("./document-range.ts");
 const { parseDocumentTransactionRequest } = require("@xmatrix/protocol");
 
 function fixture(parts) {
@@ -15,7 +15,7 @@ function fixture(parts) {
   });
   const text = parts.join("\n\n");
   const windowToken = { firstBlockId: "b0", lastBlockId: blocks.at(-1).blockId, totalChars: text.length, contentRevision: 2 };
-  const view = { text, channelId: "flow-a", blocks, contentRevision: 2, windowToken };
+  const view = { text, totalChars: text.length, channelId: "flow-a", blocks, contentRevision: 2, windowToken };
   return { view, fragments };
 }
 
@@ -60,17 +60,34 @@ test("a changed, omitted, protected or ambiguous source cannot generate a partia
     assert.equal(documentRequest({ ...view, blocks }, data, "!", "op"), null);
   }
   assert.equal(documentRequest(view, { fragments: [fragments[0], fragments[2]] }, "!", "op"), null);
+  for (const mismatch of [{ firstBlockId: "old" }, { lastBlockId: "old" }, { totalChars: 1 }]) {
+    assert.equal(documentRequest({ ...view, windowToken: { ...view.windowToken, ...mismatch } }, data, "!", "op"), null);
+  }
   assert.equal(documentRequest({ ...view, contentRevision: 3 }, data, "!", "op"), null);
   assert.equal(documentRequest({ ...view, text: view.text.replace("B", "D") }, data, "!", "op"), null);
 });
 
+test("only the exact quoted range can be pinned for a directed comment", () => {
+  const { view, fragments } = fixture(["ab", "cd", "ab", "cd"]);
+  const range = directedRange({ fragments: fragments.slice(2), backwards: true });
+  assert.deepEqual(pinDocumentRange(view, range), { ...range, windowToken: view.windowToken });
+  assert.equal(pinDocumentRange({ ...view, text: view.text.slice(0, -1) + "x" }, range), null);
+  assert.equal(pinDocumentRange(view, { ...range, anchor: { blockId: "b2", charOffset: 8 } }), null);
+});
+
 test("the Page remains a distinct source with absolute offsets, including multiple placements", () => {
-  const { view, fragments } = fixture(["Hello"]);
-  const page = { kind: "page", pageId: "page", spaceId: "space", placementId: "one",
+  const hostBody = "Hello page:page";
+  const { view, fragments } = fixture([hostBody]);
+  fragments[0].to = 5;
+  view.blocks[0].transclusions = [{ pageId: "page", tokenStart: 6, tokenEnd: hostBody.length }];
+  const page = { kind: "page", pageId: "page", spaceId: "space", placementId: "one", hostBlockId: "b0", hostBody,
     sourceStart: 18, body: "A😀B", from: 1, to: 3, revision: 7 };
   const data = { fragments: [...fragments, page, { ...page, placementId: "two", from: 3, to: 4 }], backwards: true };
   assert.equal(selectedText(data), "Hello\n\n😀\n\nB");
   assert.equal(directedRange(data), null);
+  for (const changed of [{ hostBlockId: "missing" }, { pageId: "another" }, { hostBody: "Other" }, { sourceStart: -1 }]) {
+    assert.equal(documentRequest(view, { ...data, fragments: [...fragments, { ...page, ...changed }] }, "x", "op"), null);
+  }
   const request = documentRequest(view, data, "x", "op");
   assert.deepEqual(request.spans.map(s => [s.placementId, s.from, s.to, s.expectedText]),
     [[undefined, 0, 5, "Hello"], ["one", 19, 21, "😀"], ["two", 21, 22, "B"]]);

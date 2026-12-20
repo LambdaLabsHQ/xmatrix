@@ -2,6 +2,7 @@ import {
   CHANNEL_DOCUMENT_SEPARATOR,
   type ChannelDocumentView,
   type DirectedDocumentRange,
+  type DocumentEndpoint,
   type DocumentTransactionRequest,
   type DocumentTransactionSpan,
 } from "@xmatrix/protocol";
@@ -19,6 +20,8 @@ export interface PageFragment {
   readonly pageId: string;
   readonly spaceId: string;
   readonly placementId: string;
+  readonly hostBlockId: string;
+  readonly hostBody: string;
   readonly revision: number;
   readonly sourceStart: number;
   readonly body: string;
@@ -60,6 +63,7 @@ export function sameDocumentSelection(a: DocumentSelection, b: DocumentSelection
     return part.kind === "flow"
       ? other.kind === "flow" && other.blockId === part.blockId
       : other.kind === "page" && other.spaceId === part.spaceId && other.pageId === part.pageId
+        && other.hostBlockId === part.hostBlockId && other.hostBody === part.hostBody
         && other.revision === part.revision && other.placementId === part.placementId && other.sourceStart === part.sourceStart;
   });
 }
@@ -79,6 +83,28 @@ export function directedRange(selection: DocumentSelection): DirectedDocumentRan
   return { anchor: backwards ? end : start, focus: backwards ? start : end, quote };
 }
 
+function windowMatches(view: ChannelDocumentView) {
+  const { blocks, windowToken, text } = view;
+  return !!blocks?.length && !!windowToken && windowToken.totalChars === text.length && view.totalChars === text.length
+    && windowToken.firstBlockId === blocks[0]?.blockId && windowToken.lastBlockId === blocks.at(-1)?.blockId
+    && windowToken.contentRevision === view.contentRevision;
+}
+
+/** Check both ends again after the author has finished writing a comment. */
+export function pinDocumentRange(view: ChannelDocumentView, range: DirectedDocumentRange): DirectedDocumentRange | null {
+  if (!windowMatches(view) || !range.quote) return null;
+  const position = ({ blockId, charOffset }: DocumentEndpoint) => {
+    const block = view.blocks?.find(item => item.blockId === blockId);
+    if (!block || charOffset === undefined || !Number.isSafeInteger(charOffset)
+      || charOffset < 0 || charOffset > block.end - block.start) return null;
+    return block.start + charOffset;
+  };
+  const anchor = position(range.anchor);
+  const focus = position(range.focus);
+  if (anchor === null || focus === null || view.text.slice(Math.min(anchor, focus), Math.max(anchor, focus)) !== range.quote) return null;
+  return { ...range, windowToken: view.windowToken };
+}
+
 /** Match each complete selected source against the same server read. Never
  * search by quote or re-interpret a stale offset in a different window. */
 export function documentRequest(
@@ -88,33 +114,44 @@ export function documentRequest(
   opId: string,
 ): DocumentTransactionRequest | null {
   const { blocks, windowToken, channelId, text } = view;
-  if (!blocks || !windowToken || windowToken.totalChars !== text.length
-    || windowToken.contentRevision !== view.contentRevision) return null;
+  if (!blocks || !windowToken || !windowMatches(view)) return null;
   const spans: DocumentTransactionSpan[] = [];
   const { fragments } = selection;
+  const positions = new Map(blocks.map((block, index) => [block.blockId, index]));
+  if (positions.size !== blocks.length) return null;
   let previousBlock = -1;
   for (const part of fragments) {
-    if (part.from < 0 || part.to < part.from || part.to > part.body.length) return null;
+    if (!Number.isSafeInteger(part.from) || !Number.isSafeInteger(part.to)
+      || part.from < 0 || part.to < part.from || part.to > part.body.length) return null;
+    const hostId = part.kind === "page" ? part.hostBlockId : part.blockId;
+    const index = positions.get(hostId);
+    if (index === undefined || (previousBlock >= 0 && index !== previousBlock && index !== previousBlock + 1)) return null;
+    const block = blocks[index]!;
+    const hostBody = part.kind === "page" ? part.hostBody : part.body;
+    if (block.start < 0 || block.end > text.length || block.end - block.start !== hostBody.length
+      || text.slice(block.start, block.end) !== hostBody) return null;
     const expectedText = part.body.slice(part.from, part.to);
     if (part.kind === "page") {
+      // Pin the placement too. A Page can remain unchanged while its
+      // reference was removed or replaced in the containing document.
+      if (!Number.isSafeInteger(part.sourceStart) || part.sourceStart < 0
+        || !block.transclusions?.some(ref => ref.pageId === part.pageId)) return null;
       if (expectedText) spans.push({
         source: { kind: "page", spaceId: part.spaceId, pageId: part.pageId },
         expectedRevision: part.revision, placementId: part.placementId,
         from: part.sourceStart + part.from, to: part.sourceStart + part.to, expectedText,
       });
-      previousBlock = -1;
+      previousBlock = index;
       continue;
     }
-    const index = blocks.findIndex(block => block.blockId === part.blockId);
-    const block = blocks[index];
-    if (!block?.editable || block.hasAttachments || text.slice(block.start, block.end) !== part.body) return null;
+    if (!block.editable || block.hasAttachments) return null;
     if (block.transclusions?.some(ref => ref.tokenStart < part.to && ref.tokenEnd > part.from)) return null;
     const from = block.start + part.from;
     const to = block.start + part.to;
     const previous = spans.at(-1);
     // Only consume an actual separator. An omitted chip, read-only card or
     // missing piece of history must never be folded into a write.
-    if (previousBlock >= 0 && previous?.source.kind === "flow") {
+    if (previousBlock >= 0 && previous?.source.kind === "flow" && index !== previousBlock) {
       if (index !== previousBlock + 1) return null;
       if (text.slice(previous.to, from) === CHANNEL_DOCUMENT_SEPARATOR) {
         spans[spans.length - 1] = {

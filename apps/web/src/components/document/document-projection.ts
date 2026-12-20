@@ -113,7 +113,7 @@ export function documentProjection(row: HTMLElement) {
           || value.length !== Number(meta.documentLength)) return null;
         result.push({
           kind: "page", pageId: meta.documentSource, spaceId: meta.documentSpace, revision,
-          placementId: blockId + "/" + first.placement, sourceStart, body: value, from: begin, to: end,
+          hostBlockId: blockId, hostBody: body, placementId: blockId + "/" + first.placement, sourceStart, body: value, from: begin, to: end,
         });
       }
     }
