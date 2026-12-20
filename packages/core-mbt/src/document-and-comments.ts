@@ -1068,10 +1068,8 @@ export function selectionToolbarCapabilities(i: {
   readonly canEdit: boolean;
   readonly canComment: boolean;
   readonly quoteLen: number;
-  readonly minCommentQuoteLen: number;
 }): SelectionToolbarCapabilitiesResult {
   const quoteLen = Math.min(100_000, Math.max(0, Math.trunc(i.quoteLen)));
-  const minCommentQuoteLen = Math.min(16, Math.max(1, Math.trunc(i.minCommentQuoteLen)));
   const codeContext = i.whollyInCodeBlock ? 2 : i.hasInlineCodeMark ? 1 : 0;
   const raw = mbt.selection_toolbar_capabilities(
     i.hasNonEmptySelection,
@@ -1082,7 +1080,6 @@ export function selectionToolbarCapabilities(i: {
     i.canEdit,
     i.canComment,
     quoteLen,
-    minCommentQuoteLen,
   ) as {
     show_toolbar: boolean;
     show_formatting: boolean;

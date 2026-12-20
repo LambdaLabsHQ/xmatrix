@@ -656,7 +656,7 @@ pub fn selection_bar_vertical_placement(Int32, Int32, Int32, Int32, Int32) -> Se
 
 pub fn selection_normalize_span(Int32, Int32, Bool, Int32) -> NormalizedSelectionSpan
 
-pub fn selection_toolbar_capabilities(Bool, Bool, Bool, Bool, Int32, Bool, Bool, Int32, Int32) -> SelectionToolbarCapabilities
+pub fn selection_toolbar_capabilities(Bool, Bool, Bool, Bool, Int32, Bool, Bool, Int32) -> SelectionToolbarCapabilities
 
 pub fn setup_intent_attach_status(Bool, Bool) -> Int32
 

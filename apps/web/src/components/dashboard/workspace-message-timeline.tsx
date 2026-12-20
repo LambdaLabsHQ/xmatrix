@@ -517,7 +517,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   draftChannelMode?: boolean;
   channelCreating?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
-  renderTailSlot?: (atDocumentEnd: boolean) => ReactNode;
+  renderTailSlot?: (atDocumentEnd: boolean, onStartComment: MountedMessageRowProps["onStartInlineComment"]) => ReactNode;
   onOpenTailDraft?: (files?: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
   onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
@@ -880,9 +880,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnOpenAgentTrace = useStableCallback(onOpenAgentTrace);
   const stableOnOpenHumanProfile = useStableCallback(onOpenHumanProfile);
   const stableOnOpenInternalAppLink = useStableCallback(onOpenInternalAppLink);
-  const handleStartLiveEditorComment = useStableCallback((targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => {
-    setActiveReductionComposer({ targetMessageId, quote: anchor.quote, range: anchor.range });
-  });
   const stableOnMessageExposed = useStableCallback(onMessageExposed);
   const stableOnJumpToMessage = useStableCallback(onJumpToMessage);
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);
@@ -1277,9 +1274,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   // The editor can remain mounted above new rows. Only the actual end of
   // the document owns the attachment control and bottom clearance.
   const rowsFollowEditor = editorIndex >= 0 && editorIndex < rows.length;
+  const canCommentOnRow = Boolean(isJoined && channelId && !inPageMargin && composeContext?.commitInlineBlock);
+  const startInlineComment = canCommentOnRow ? setActiveReductionComposer : undefined;
   const effectiveTailSlot = useMemo(
-    () => activeLiveInsert ? undefined : renderTailSlot?.(!rowsFollowEditor),
-    [activeLiveInsert, rowsFollowEditor, renderTailSlot],
+    () => activeLiveInsert ? undefined : renderTailSlot?.(!rowsFollowEditor, startInlineComment),
+    [activeLiveInsert, rowsFollowEditor, renderTailSlot, startInlineComment],
   );
   const hasSuppressedTailBlock = Boolean(suppressedClientMessageIds && suppressedClientMessageIds.size > 0);
   const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
@@ -3324,7 +3323,6 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
-  const canCommentOnRow = Boolean(isJoined && channelId && !inPageMargin && composeContext?.commitInlineBlock);
   const hasThreadRootMessage = Boolean(threadRootMessage);
   const waitingMessageId = channelWaitingMessageId(catalogChannel);
 
@@ -3489,7 +3487,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onQuickCommentBlock={canCommentOnRow ? handleQuickCommentBlock : undefined}
           openReductionAnchors={openReductionAnchors}
           renderInlineCommentSlot={renderCommentSlot}
-          onStartInlineComment={canCommentOnRow ? handleStartLiveEditorComment : undefined}
+          onStartInlineComment={startInlineComment}
           readingFocus={readingFocus}
           onCursorFlagClick={handleCursorFlagClick}
           onJumpToMessage={stableOnJumpToMessage}
@@ -3589,6 +3587,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 key={activeLiveInsert.draftId}
                 draftId={activeLiveInsert.draftId}
                 mode="insert"
+                onStartComment={startInlineComment}
                 afterBlockId={activeLiveInsert.placement === "after" ? activeLiveInsert.anchorBlockId : undefined}
                 underBlockId={activeLiveInsert.placement === "under" ? activeLiveInsert.anchorBlockId : undefined}
                 initialBody={activeLiveInsert.initialBody ?? ""}
@@ -3690,7 +3689,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     mergeSavedInsert,
     handleNavigateAdjacentBlock,
     handleQuickCommentBlock,
-    handleStartLiveEditorComment,
+    startInlineComment,
     hasThreadRootMessage,
     inPageMargin,
     inlineInsertOwner,
@@ -4903,7 +4902,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               )}
               <ReductionRequestSelectionPopover
                 containerRef={timelineScrollRef}
-                enabled={Boolean(isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock)}
+                enabled={canCommentOnRow}
                 onStartAnnotation={(anchor) => {
                   const message = messageById.get(anchor.targetMessageId);
                   if (!message) return;

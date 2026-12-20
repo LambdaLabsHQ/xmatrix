@@ -110,6 +110,7 @@ import {
   LazyLiveBlockEditor as LiveBlockEditor,
   preloadLiveBlockEditor,
   type LiveBlockCompletionContext,
+  type LiveBlockEditorProps,
   type LiveBlockUploadHandle,
 } from "./lazy-live-block-editor";
 import {
@@ -3318,7 +3319,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       buildBoundEditOptions(meta),
     );
   });
-  const renderTailSlot = useCallback((atDocumentEnd: boolean) => {
+  const renderTailSlot = useCallback((atDocumentEnd: boolean, onStartComment: LiveBlockEditorProps["onStartComment"]) => {
     if (!showTailSlot || mainSurfaceTarget.kind === "empty") return undefined;
     // Exhaustive binding split: in `draft_new_flow` no previous channel id exists
     // in the callback closure, making cross-channel writes/draft-leaks unrepresentable
@@ -3361,6 +3362,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               key={tailDraftKey}
               draftId={tailDraftKey}
               mode="insert"
+              onStartComment={onStartComment}
               showAttachButton={atDocumentEnd ? "touch" : false}
               startsConversation={isDraftTarget}
               ariaLabel={isDraftTarget ? "What should happen" : "Write in document"}

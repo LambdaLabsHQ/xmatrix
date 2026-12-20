@@ -1,4 +1,5 @@
 import { documentNativeKeyProps } from "../document/document-native-input";
+import { editorQuoteRange } from "../dashboard/reduction-request";
 import { markdownCursorOffsetsOf } from "../dashboard/live-block-editor-helpers";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema,
@@ -535,9 +536,10 @@ function rangeAnchor(state: EditorState, fragment: Y.XmlFragment, from: number, 
   const quote = state.doc.textBetween(from, to, " ", " ").trim();
   if (!quote) return null;
   const mdOffsets = markdownCursorOffsetsOf(state.doc, from, to, to);
-  const range = mdOffsets.selectionEnd > mdOffsets.selectionStart
+  const bounds = mdOffsets.selectionEnd > mdOffsets.selectionStart
     ? { start: mdOffsets.selectionStart, end: mdOffsets.selectionEnd }
     : undefined;
+  const range = bounds && (editorQuoteRange(mdOffsets.markdown, quote, bounds) ?? bounds);
   return {
     quote: quote.slice(0, 1000),
     from: Y.relativePositionToJSON(absolutePositionToRelativePosition(from, fragment, mapping as never)),
@@ -668,7 +670,7 @@ export function nodeViews(media: () => PageMediaSource | undefined) {
 export function readEditorSelectionContext(state: EditorState): {
   readonly whollyInCodeBlock: boolean;
   readonly hasInlineCodeMark: boolean;
-  readonly quoteLen: number;
+  readonly quote: string;
 } {
   const { from, to, $from, $to, empty } = state.selection;
   const quote = empty
@@ -684,7 +686,7 @@ export function readEditorSelectionContext(state: EditorState): {
   return {
     whollyInCodeBlock: Boolean($from.parent.type.spec.code && $to.parent.type.spec.code),
     hasInlineCodeMark,
-    quoteLen: quote.length,
+    quote,
   };
 }
 

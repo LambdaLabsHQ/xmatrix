@@ -456,6 +456,66 @@ test("inline comment Resolve sends crystallization to the original channel after
   await expect(card).toHaveCount(0);
 });
 
+test("the formatting toolbar comments on a single closing quote in a heading", async ({ page }) => {
+  const body = "前文“引用”\n\n## “美学”";
+  const message = { messageId: "m-heading", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
+  const host = page.locator("[data-message-body='m-heading']");
+  await dragSelectSnippet(host.locator("h2"), "”");
+  const toolbar = page.getByTestId("live-block-selection-menu");
+  await expect(toolbar.getByRole("button", { name: "Bold" })).toBeVisible();
+  await toolbar.getByRole("button", { name: "评论" }).click();
+  const draft = host.getByTestId("reduction-request-composer").locator("textarea");
+  await expect(draft).toBeFocused();
+  await expect(host.locator("h2 [data-reduction-anchor]")).toHaveText("”");
+  const start = body.lastIndexOf("”");
+  const saved = {
+    ...message, messageId: "c-heading", sequence: 2, parentMessageId: message.messageId,
+    body: ["```comment", "target: m-heading", "quote: ”", `range: ${start}:${start + 1}`, "```", "Remove?"].join("\n"),
+  };
+  await fixtureJson(page, "heading-comment", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    { message: saved }, { method: "POST" });
+  await draft.fill("Remove?");
+  await draft.press("Enter");
+  await expect.poll(async () => (await fixtureRequestBodies(page, "heading-comment"))[0]?.body)
+    .toContain(`quote: ”\nrange: ${start}:${start + 1}`);
+  await expect(host.locator("[data-comment-card-id='c-heading']")).toBeVisible();
+});
+
+for (const placement of ["tail", "under"] as const) {
+  test(`a newly saved ${placement} block can be commented on without reopening it`, async ({ page }) => {
+    const first = { messageId: "m-before", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body: "Before" };
+    await openGeneralChannelWithHistory(page, E2E_CHANNEL, [first]);
+    const message = { ...first, messageId: "m-new", sequence: 2, body: "新段落",
+      ...(placement === "under" ? { parentMessageId: first.messageId } : {}) };
+    await fixtureRule(page, {
+      id: "new-block", pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`, method: "POST",
+      responder: { kind: "deferred", json: { message } },
+    });
+    if (placement === "tail") {
+      await page.getByTestId("document-tail-trigger").click();
+    } else {
+      await page.locator("[data-message-body='m-before']").click({ button: "right" });
+      await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
+    }
+    await expect(page.locator('[data-live-block-editor="insert"]')).toBeFocused();
+    await page.keyboard.insertText(message.body);
+    await expect.poll(() => fixtureRequestBodies(page, "new-block")).toHaveLength(1);
+    // Keep the same selection through the tail's first save. For an inline
+    // insert, select after the block already has its permanent identity.
+    if (placement === "tail") await page.keyboard.press("Shift+ArrowLeft");
+    await releaseFixture(page, "new-block");
+    await expect(page.locator('[data-live-block-id="m-new"]')).toBeFocused();
+    if (placement === "under") await page.keyboard.press("Shift+ArrowLeft");
+    const toolbar = page.getByTestId("live-block-selection-menu");
+    await toolbar.getByRole("button", { name: "评论" }).click();
+    const row = page.locator("[data-message-body='m-new']");
+    await expect(row.getByTestId("reduction-request-composer").locator("textarea")).toBeFocused();
+    await expect(row.locator("[data-reduction-anchor]")).toHaveText("落");
+    expect(await fixtureRequestBodies(page, "new-block")).toHaveLength(1);
+  });
+}
+
 test("table toolbar comments on the active cell even when a one-character value repeats", async ({ page }) => {
   const body = "| Phase | State |\n| --- | --- |\n| A | 是 |\n| B | **是** |\n\nAfter the table.";
   const message = { messageId: "m-cells", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body };

@@ -238,7 +238,7 @@ type ReadingFocusDescriptor,
 } from "./message-row-selection-hooks";
 import {
 commentItemIdentity,
-parseReductionRequestBlock,resolveLiveCommentAnchorRange,type CommentDraftAnchor,
+parseReductionRequestBlock,resolveLiveCommentAnchorRange,
 type ReductionAnchorReference
 } from "./reduction-request";
 import { parsePresentedRoutingDecision,RoutingDecisionBoard } from "./routing-decision-board";
@@ -729,7 +729,7 @@ type FullMessageRowProps = {
   onQuickCommentBlock?: (message: TimelineItem) => void;
   openReductionAnchors?: readonly ReductionAnchorReference[];
   renderInlineCommentSlot?: InlineCommentSlotRenderFn;
-  onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
+  onStartInlineComment?: ComponentProps<typeof LiveBlockEditor>["onStartComment"];
   readingFocus?: ReadingFocusDescriptor;
   onCursorFlagClick?: (
     actor: CursorFlagClickActor,
@@ -3149,11 +3149,7 @@ function FullMessageRow({
               commentAnchors={openReductionAnchors}
               commentPreviousBody={message.previousBody}
               renderCommentSlot={renderInlineCommentSlot}
-              onStartComment={
-                onStartInlineComment && message.messageId
-                  ? (anchor) => onStartInlineComment(message.messageId!, anchor)
-                  : undefined
-              }
+              onStartComment={onStartInlineComment}
               onCaptureTableScrollOffsets={(offsets) => {
                 tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
               }}

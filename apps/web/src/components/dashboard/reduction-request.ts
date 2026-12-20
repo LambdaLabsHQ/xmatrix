@@ -475,7 +475,9 @@ function matchQuoteRanges(body: string, quote: string, minNeedleLength = 2): Anc
     allowEmptyLabel: false,
     replace: (label) => label,
   });
-  const needle = plainQuote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
+  const needle = plainQuote.length === 1
+    ? plainQuote.trim()
+    : plainQuote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
   if (needle.length < minNeedleLength) return [];
 
   const strict = scanNormalizedMarkdownBody(body, {
@@ -514,14 +516,20 @@ function matchQuoteRanges(body: string, quote: string, minNeedleLength = 2): Anc
   return [];
 }
 
-/** Match only within the cell. A formatted single character is unambiguous
- * here even though it is too short for document-wide relocation. */
-export function tableCellCommentAnchor(body: string, quote: string, cell: AnchorTextRange) {
-  const source = body.slice(cell.start, cell.end);
-  if (source === quote) return { quote, range: cell };
+/** A fresh editor selection can include a block prefix or mark delimiters.
+ * Resolve inside its own bounds before considering other occurrences. */
+export function editorQuoteRange(body: string, quote: string, bounds: AnchorTextRange): AnchorTextRange | null {
+  const source = body.slice(bounds.start, bounds.end);
+  if (source === quote) return bounds;
   const [match] = matchQuoteRanges(source, quote, 1);
-  if (!match) return { quote: source, range: cell };
-  return { quote, range: { start: cell.start + match.start, end: cell.start + match.end } };
+  if (!match) return null;
+  return { start: bounds.start + match.start, end: bounds.start + match.end };
+}
+
+/** Whole-cell comments must stay in the cell even when its markup cannot be matched. */
+export function tableCellCommentAnchor(body: string, quote: string, cell: AnchorTextRange) {
+  const range = editorQuoteRange(body, quote, cell);
+  return range ? { quote, range } : { quote: body.slice(cell.start, cell.end), range: cell };
 }
 
 /**
@@ -676,9 +684,11 @@ export function selectedAnchorQuoteRange(
   const savedQuote = sanitizeQuoteLine(quote);
   const start = Math.max(0, Math.min(body.length, passageStart));
   const end = passageEnd < 0 ? body.length : Math.max(start, Math.min(body.length, passageEnd));
-  const occurrence = matchQuoteRanges(textBeforeSelection, savedQuote).length;
-  const passageMatches = matchQuoteRanges(body.slice(start, end), savedQuote);
-  const fullMatches = passageMatches.length === 0 ? matchQuoteRanges(body, savedQuote) : [];
+  // An explicit selection supplies the occurrence even for one character.
+  // Keep the longer minimum when relocating a stale unscoped quote.
+  const occurrence = matchQuoteRanges(textBeforeSelection, savedQuote, 1).length;
+  const passageMatches = matchQuoteRanges(body.slice(start, end), savedQuote, 1);
+  const fullMatches = passageMatches.length === 0 ? matchQuoteRanges(body, savedQuote, 1) : [];
   const choice = resolveCommentAnchorSpan(passageMatches.length, fullMatches.length, occurrence);
   if (choice.sourceKind === "passage") {
     const match = passageMatches[choice.matchIndex]!;
