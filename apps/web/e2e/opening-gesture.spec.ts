@@ -17,10 +17,10 @@ test.use({ ...E2E_DESKTOP_CONTEXT, trace: "off" });
 type OpeningGestureWindow = Window & {
   observations: unknown[];
   first: number;
-  coords: Promise<{ x: number; y: number; endX: number }>;
+  coords: Promise<{ x: number; y: number; endX: number; nextY: number }>;
 };
 
-for (const action of ["select", "type"] as const) {
+for (const action of ["select", "type", "cross-block copy"] as const) {
   test(`first frame ${action} on opening tail survives Virtuoso handoff`, async ({ page }) => {
     const id = "channel-first";
     const messages = Array.from({ length: 26 }, (_, i) => ({
@@ -87,7 +87,8 @@ for (const action of ["select", "type"] as const) {
               && window.getComputedStyle(text.parentElement!).visibility === "visible"
             ) {
               w.first = performance.now();
-              resolve({ x: rect.left + 0.5, y: rect.top + rect.height / 2, endX: rect.right - 0.5 });
+              const next = document.querySelector('[id="message:row-24"] p')?.getBoundingClientRect() ?? rect;
+              resolve({ x: rect.left + 0.5, y: rect.top + rect.height / 2, endX: rect.right - 0.5, nextY: next.top + next.height / 2 });
               post.port1.close();
               post.port2.close();
               return;
@@ -112,13 +113,22 @@ for (const action of ["select", "type"] as const) {
       );
     }, line);
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    const { x, y, endX } = await page.evaluate(() => (window as unknown as OpeningGestureWindow).coords);
+    const { x, y, endX, nextY } = await page.evaluate(() => (window as unknown as OpeningGestureWindow).coords);
     await page.mouse.move(x, y);
     await page.mouse.down();
     if (action === "select") await page.mouse.move(endX, y, { steps: 6 });
+    if (action === "cross-block copy") await page.mouse.move(endX, nextY);
     await page.mouse.up();
     if (action === "type") await page.keyboard.type("X");
     await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
+    if (action === "cross-block copy") {
+      const selected = ["simple prose at line 23", "Some simple"];
+      expect(await page.evaluate(() => Array.from(CSS.highlights.get("flow-cross-select") ?? [], String))).toEqual(selected);
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selected.join("\n\n"));
+      return;
+    }
     const editor = page.locator(`${line} .ProseMirror[contenteditable=true]`);
     await expect(editor).toBeFocused({ timeout: 3000 });
     if (action === "select") {
