@@ -524,6 +524,7 @@ export class CodexVoiceSession implements VoiceSessionTransport {
     if (this.closed) return;
     this.diagnostics.recordEvent("session_started");
     this.callbacks.onStateChange("connecting");
+    let remoteSessionStarted = false;
     try {
       if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
         throw new Error("Microphone access is not available in this browser");
@@ -709,11 +710,13 @@ export class CodexVoiceSession implements VoiceSessionTransport {
         return;
       }
       if (!outcome || outcome.status !== "ready" || !outcome.sdpAnswer) {
+        this.closed = true;
         this.callbacks.onStateChange("error", lastStartError || "Codex machine could not start a live voice session");
         this.cleanupLocal();
         return;
       }
 
+      remoteSessionStarted = true;
       await pc.setRemoteDescription({ type: "answer", sdp: outcome.sdpAnswer });
       if (this.closed) {
         this.cleanupLocal();
@@ -742,9 +745,13 @@ export class CodexVoiceSession implements VoiceSessionTransport {
       void this.runSidebandEventLoop();
     } catch (error) {
       if (this.closed) return;
+      this.closed = true;
       const message = userErrorMessage(error, "Couldn't start Codex Voice") ?? "Couldn't start Codex Voice";
       this.callbacks.onStateChange("error", message);
       this.cleanupLocal();
+      if (remoteSessionStarted) {
+        void this.notifyRemoteStop(false);
+      }
     }
   }
 
