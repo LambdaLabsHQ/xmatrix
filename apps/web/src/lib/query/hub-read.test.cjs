@@ -335,3 +335,55 @@ test("stale JWT closures upgrade in 0 ms and concurrent expired requests share o
   await assert.rejects(abortedReq, (err) => err.name === "AbortError");
   assert.equal(requests.length, 0);
 });
+
+test("a switch checkpoint does not queue behind the stalled edge or retry a lost POST", async (t) => {
+  await admitStandardApp(t);
+  const { xmatrixApiRequest } = require("./api-client.ts");
+  const url = "/api/xmatrix/observable/channel-switch-timing";
+  const request = { url, token: "token-1", method: "POST" };
+  const requests = serve(t, (_url, init) => {
+    if (init.keepalive) throw new TypeError("Network request failed");
+    return new Response(null, { status: 204 });
+  });
+  await assert.rejects(xmatrixApiRequest({ ...request, keepalive: true,
+    body: { device: "desktop_app", cache: "miss", stage: "messages", waitingMs: 1000 } }));
+  assert.deepEqual(requests.map(r => r.url), [HUB + "/api/observable/channel-switch-timing"]);
+  assert.equal(requests[0].credentials, "omit");
+  await xmatrixApiRequest({ ...request, body: { device: "desktop_app", cache: "miss", visibleMs: 30 } });
+  assert.equal(requests[1].url, "/_hub/api/observable/channel-switch-timing");
+});
+
+for (const blocked of ["headers", "body"]) {
+  test(`a pending checkpoint can reach the Hub before a ten-second ${blocked} stall on POST /channels/open recovers`, async t => {
+    await admitStandardApp(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { hubReadResponse } = require("./hub-read.ts");
+    const { xmatrixApiRequest } = require("./api-client.ts");
+    const requests = serve(t, (url, init) => {
+      if (url === HUB + "/api/observable/channel-switch-timing") return new Response(null, { status: 204 });
+      if (url === HUB + "/api/channels/open") return Response.json({ via: "direct" });
+      if (blocked === "headers") return new Promise((resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+        setTimeout(() => resolve(Response.json({ via: "edge" })), 10_000);
+      });
+      return new Response(new ReadableStream({ start(controller) {
+        setTimeout(() => controller.close(), 10_000);
+      } }));
+    });
+    const opening = hubReadResponse({
+      hubPath: "/api/channels/open", webUrl: "/api/xmatrix/channels/open", method: "POST",
+      token: "token-1", body: { channelId: "small", includeOpenBundle: true }, priority: "high",
+    });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(1000);
+    await xmatrixApiRequest({ url: "/api/xmatrix/observable/channel-switch-timing",
+      token: "token-1", method: "POST", keepalive: true,
+      body: { device: "desktop_app", cache: "miss", stage: "messages", waitingMs: 1000 } });
+    assert.deepEqual(requests.map(r => r.url), ["/_hub/api/channels/open", HUB + "/api/observable/channel-switch-timing"]);
+    t.mock.timers.tick(2500);
+    await new Promise(setImmediate);
+    assert.equal(requests[2]?.url, HUB + "/api/channels/open");
+    assert.deepEqual(await (await opening).json(), { via: "direct" });
+    assert.equal(requests.length, 3);
+  });
+}
