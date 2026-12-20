@@ -553,7 +553,7 @@ export function InlineCommentThreadCard({
   };
 
   const actionControls = canEdit ? (
-    <div className="flex max-w-full flex-wrap items-center justify-end gap-1">
+    <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
       {onPromoteToChannel && (
         <CommentPromoteButton
           busy={promoting}
@@ -659,7 +659,7 @@ export function InlineCommentThreadCard({
             className={index > 0 ? "min-w-0 border-t border-foreground/[0.06] pt-2.5" : "min-w-0"}
           >
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <div className="flex min-w-0 flex-auto items-center gap-1.5">
                 <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
                 {entry.sendStatus === "pending" && (
                   <span className="shrink-0 text-[11px] text-muted-foreground">发送中…</span>

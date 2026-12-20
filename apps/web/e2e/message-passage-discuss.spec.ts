@@ -322,6 +322,7 @@ test.describe("touch comment completion", () => {
 });
 
 test("deleting an inline comment confirms the reply count and preserves the highlighted passage", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 810 });
   const host = { messageId: "passage", sequence: 1, sentAt: E2E_NOW, channelId: E2E_CHANNEL.id,
     from: E2E_USER_SENDER, body: "Keep this passage." };
   const root = { ...host, messageId: "thread", sequence: 2, entityVersion: 3, parentMessageId: host.messageId,
@@ -332,6 +333,8 @@ test("deleting an inline comment confirms the reply count and preserves the high
   const card = page.locator("[data-comment-card-id='thread']");
   const remove = card.getByRole("button", { name: "删除评论" });
   await expect(remove).toBeEnabled();
+  const author = card.locator("[data-comment-entry-id='thread']").getByText(E2E_USER_SENDER.label, { exact: true });
+  await expect.poll(() => author.evaluate(el => el.clientWidth >= el.scrollWidth)).toBe(true);
   await fixtureJson(page, "remove-thread", "**/api/xmatrix/channels/channel-general/document/comments/thread",
     { ok: true, removed: true }, { method: "POST" });
   const prompts: string[] = [];
