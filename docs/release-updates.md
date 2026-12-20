@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Comment on a single character
+
+Select even one letter, Chinese character or punctuation mark in Flow or Memory and choose *Comment*. The selection stays on the chosen occurrence. New Flow paragraphs also support comments as soon as their first save completes, without reopening the block.
+
+Ship Web. Verify repeated closing quotes, formatted headings and both tail and inline inserts with the selection tests. No migration. Recover by reverting this change in a CI-validated Web beta.
+
 ## Unreleased — Copy a quote
 
 Use the copy button at the top right of a blockquote in Flow or Memory to copy its text, including line and paragraph breaks. The source caption stays out of the clipboard.
