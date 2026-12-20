@@ -17,13 +17,14 @@ function installGlobal(t, name, value) {
   });
 }
 
-async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
+async function startVoiceSession(t, { playTurns = false, mic = 0.1, setRemoteDescriptionError = null } = {}) {
   const actions = [];
   const capturedConstraints = [];
   const audioElements = [];
   const sentDataChannelFrames = [];
   let createdDataChannel = null;
   let audioContextCreated = false;
+  let peerClosed = false;
   let pollCount = 0;
 
   const localTrack = {
@@ -123,6 +124,7 @@ async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
       this.localDescription = desc;
     }
     async setRemoteDescription(desc) {
+      if (setRemoteDescriptionError) throw setRemoteDescriptionError;
       this.remoteDescription = desc;
     }
     addEventListener() {}
@@ -141,6 +143,7 @@ async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
       ]);
     }
     close() {
+      peerClosed = true;
       this.connectionState = "closed";
     }
   });
@@ -255,7 +258,8 @@ async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
   t.after(() => session.stop({ notifyRemote: false }));
   return {
     session, actions, createdDataChannel, sentDataChannelFrames, capturedConstraints, audioElements,
-    localTrack, audioContextCreated, secondPollReady, assistantTexts, transcripts, states, voiceActivities,
+    localTrack, audioContextCreated, get peerClosed() { return peerClosed; },
+    secondPollReady, assistantTexts, transcripts, states, voiceActivities,
   };
 }
 
@@ -517,4 +521,15 @@ test("sendVoiceMessageToChannel sends top-level clientMessageId and voiceHandoff
   assert.equal(requests[0].url, "/api/xmatrix/channels/ch-1/messages");
   assert.equal(requests[0].method, "POST");
   assert.deepEqual(requests[0].body, payload);
+});
+
+test("notifies remote stop and closes local media if setRemoteDescription fails after ready", async (t) => {
+  const result = await startVoiceSession(t, {
+    setRemoteDescriptionError: new Error("Invalid SDP answer"),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(result.localTrack.readyState, "ended");
+  assert.equal(result.peerClosed, true);
+  assert.equal(result.states.some((entry) => entry.state === "error" && Boolean(entry.detail)), true);
+  assert.equal(result.actions.some((entry) => entry.action === "stop"), true);
 });
