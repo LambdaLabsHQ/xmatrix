@@ -1,0 +1,6 @@
+- Inline comments in Flows stay next to the highlighted line. Page changes, GitHub cards, and other paragraph embeds now render below the full paragraph and its comments—including comments on the final line—in both reading and editing views.
+- Voice Companion keeps spoken tasks, corrections, and replies with their call block while showing live transcription and a single progress summary. Open **Details** to inspect progress or retry, follow active tasks from the header after switching Channels, and expand the call summary after hangup to read the transcript.
+- Opening a Space starts preparing your default Agent’s standby process in the background before you press `Ctrl+N` or `⌘N`, without creating a Flow or sending a model prompt. Opening a draft still checks current availability and lets you switch Agents.
+- Opening a Channel reuses in-flight sidebar Memory preloads instead of starting duplicate requests.
+- When updating an X OAuth 1.0a account connection (for example, renewing an Access Token for X Ads), leave both API Key fields blank to keep the saved app keys.
+- Hardened CSS selector escaping in voice transcripts and the workspace sidebar, and preserved campaign and referrer signup attribution across website navigation and non-social sign-in without adding marketing cookies.
