@@ -8,6 +8,28 @@ import { liveBlockPauseLanding } from "./live-block-editor-helpers";
 
 export type LiveBlockWriteReason = "pause" | "keepup" | "blur" | "shortcut" | "navigate";
 
+export type LiveBlockCrdtSyncedAction = "attach" | "recommit" | "noop";
+
+/**
+ * Pure policy for handling a `ChannelBlockYjsSession` `"synced"` event:
+ * - before CRDT is attached, attempt initial CRDT attach;
+ * - once attached (e.g. after a WebSocket drop and reconnect), if local edits
+ *   remain unconfirmed because auto-commit returned `false` while `synced` was
+ *   false, re-arm auto-commit so the edits flush to Hub and wake Agents.
+ */
+export function resolveLiveBlockCrdtSyncedAction(input: {
+  readonly crdtAttached: boolean;
+  readonly hasUserDocChange: boolean;
+  readonly currentMarkdown: string;
+  readonly lastConfirmedServerBody: string;
+}): LiveBlockCrdtSyncedAction {
+  if (!input.crdtAttached) return "attach";
+  if (input.hasUserDocChange || input.currentMarkdown.trim() !== input.lastConfirmedServerBody.trim()) {
+    return "recommit";
+  }
+  return "noop";
+}
+
 export interface LiveBlockCommitRequest {
   readonly reason: LiveBlockWriteReason;
   readonly closeAfter: boolean;
