@@ -6,7 +6,7 @@ export const PAGE_ID = "44444444-4444-4444-4444-444444444444";
 export const docUrl = "**/api/xmatrix/channels/channel-general/document";
 export const flowSource = { kind: "flow", channelId: E2E_CHANNEL.id };
 
-export async function documentWindow(page: Page, messages: Record<string, unknown>[], revision = 1) {
+export async function documentWindow(page: Page, messages: Record<string, unknown>[], revision = 1, hasOlder = false, before?: string) {
   const text = messages.map(row => row.body).join("\n\n");
   let start = 0;
   const blocks = messages.map(row => {
@@ -20,8 +20,12 @@ export async function documentWindow(page: Page, messages: Record<string, unknow
   const windowToken = {
     firstBlockId: blocks[0]?.blockId, lastBlockId: blocks.at(-1)?.blockId, contentRevision: revision, totalChars: text.length,
   };
-  await fixtureJson(page, "document", docUrl + "?**", {
-    ok: true, document: { channelId: E2E_CHANNEL.id, text, blocks, totalChars: text.length, contentRevision: revision, windowToken },
+  const pattern = before ? docUrl + "?**beforePosition=V&beforeMessageId=" + before : docUrl + "?**";
+  await fixtureJson(page, before ? "earlier-document" : "document", pattern, {
+    ok: true, document: {
+      channelId: E2E_CHANNEL.id, text, blocks, totalChars: text.length, contentRevision: revision, windowToken,
+      hasOlder, ...(hasOlder ? { beforePosition: "V", beforeMessageId: windowToken.firstBlockId } : {}),
+    },
   });
 }
 

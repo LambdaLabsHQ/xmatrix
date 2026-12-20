@@ -5,7 +5,7 @@ import { isTargetOwnedByEditorDom } from "./editor-foreign-ui";
 export const CLIPBOARD_FEEDBACK_EVENT = "xmatrix:selection-clipboard";
 
 export interface ClipboardFeedback {
-  readonly result: "copied" | "cut" | "failed" | "unsupported";
+  readonly result: "copied" | "cut" | "failed" | "unsupported" | "incomplete";
   readonly x: number;
   readonly y: number;
 }

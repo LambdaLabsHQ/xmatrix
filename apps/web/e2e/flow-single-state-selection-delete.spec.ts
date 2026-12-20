@@ -17,10 +17,10 @@ import { docUrl, documentWindow, flowSource, PAGE_ID, transaction } from "./docu
 
 test.use({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false });
 
-async function openFlow(page: Page, messages: Record<string, unknown>[], options?: { pageBody?: string; patchBody?: string; openAtTail?: boolean }) {
+async function openFlow(page: Page, messages: Record<string, unknown>[], options?: { pageBody?: string; patchBody?: string; openAtTail?: boolean; hasOlder?: boolean }) {
   const channel = {
     ...E2E_CHANNEL,
-    messageCount: messages.length,
+    messageCount: messages.length + (options?.hasOlder ? 1 : 0),
     lastMessageSequence: messages.length,
     historyHeadSequence: messages.length,
     updatedAt: E2E_NOW,
@@ -33,7 +33,7 @@ async function openFlow(page: Page, messages: Record<string, unknown>[], options
   await documentWindow(page, messages);
   await fixtureJson(page, "flow-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages,
-    hasMore: false,
+    hasMore: options?.hasOlder ?? false,
   });
 
   if (options?.pageBody) {
@@ -184,6 +184,34 @@ test("select all copies the same embedded prose as a drag", async ({ page, conte
   await expect(page.locator('[data-flow-all-selected="true"]')).toHaveCount(2);
   await page.keyboard.press("ControlOrMeta+c");
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Keep Alpha\n\nReview\n\nBravo end");
+});
+
+test("whole Flow copy reads unloaded prose before the visible history window", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const messages = Array.from({ length: 32 }, (_, i) => ({
+    channelId: E2E_CHANNEL.id, messageId: "visible-" + i, sequence: i + 2, entityVersion: 1,
+    from: E2E_USER_SENDER, sentAt: new Date(Date.parse(E2E_NOW) + i * 1000).toISOString(),
+    body: "Visible paragraph " + i,
+  }));
+  await openFlow(page, messages, { hasOlder: true, openAtTail: true });
+  await documentWindow(page, messages, 7, true);
+  const before = { ...messages[0]!, messageId: "first", sequence: 1, body: "Earlier paragraph" };
+  await documentWindow(page, [before], 7, false, "visible-0");
+  await page.locator('[data-live-block-id="visible-31"] p').click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.locator('[data-flow-all-selected="true"]').first()).toBeAttached();
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe([before, ...messages].map(row => row.body).join("\n\n"));
+  expect(await fixtureRequests(page, "earlier-document")).toHaveLength(1);
+  await expect(page.locator('[data-live-block-id="first"]')).toHaveCount(0);
+
+  await documentWindow(page, [before], 8, false, "visible-0");
+  await page.evaluate(() => navigator.clipboard.writeText("previous clipboard"));
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect(page.getByRole("status").filter({ hasText: /copy the entire document|无法复制完整文档/u })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("previous clipboard");
 });
 
 for (const input of ["paste", "IME", "insertText", "typing"] as const) {

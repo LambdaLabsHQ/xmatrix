@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Copy the beginning of a long Flow
+
+Press Select All twice in a paragraph, then copy. Web now includes earlier prose outside the loaded history window and preserves Markdown indentation. If the revision changes between reads, Web reports that the full copy failed.
+
+Ship Web. Check a long Flow, a mounted Memory excerpt and a revision change in Chromium. No migration. Recover with a CI-validated Web revert.
+
 ## Unreleased — Keep comments on selected text across paragraph merges
 
 Replacing a passage that spans paragraphs keeps its comment on the replacement. Comments on the remaining text move with it. Undo and redo update both endpoints in the same transaction as the text.
