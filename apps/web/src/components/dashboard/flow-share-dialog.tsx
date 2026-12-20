@@ -188,6 +188,8 @@ export function FlowShareDialog({
       publicId={resolvedPublicId}
       publicSlug={resolvedPublicSlug}
       publicHistoryEnabled={publicHistoryEnabled}
+      shareTitle={channel.name}
+      shareKind="channel"
       openTitle="Preview the public flow"
       failureAction="Couldn't change who can read this page"
       onSaveSlug={(slug) => {
