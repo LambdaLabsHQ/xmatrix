@@ -50,7 +50,7 @@ export interface LandingCopy {
   faq: { title: string; questions: readonly Pair[] };
   footer: {
     tagline: string; product: string; getApp: string; legal: string; compare: string; agents: string; language: string;
-    links: Record<"app" | "download" | "pricing" | "docs" | "support" | "console" | "signIn", string>;
+    links: Record<"app" | "download" | "pricing" | "docs" | "models" | "support" | "console" | "signIn", string>;
     legalLinks: Record<"privacy" | "terms" | "cookies" | "subprocessors", string>;
     askAi: string; rights: string;
   };
@@ -129,7 +129,7 @@ const en: LandingCopy = {
   footer: {
     tagline: "The live-document workspace for people and coding agents—Flow for active work, Memory kept current by Space Dream.",
     product: "Product", getApp: "Get the app", legal: "Legal", compare: "Compare xMatrix with", agents: "Agents", language: "Languages",
-    links: { app: "Online App", download: "Download", pricing: "Pricing", docs: "Docs", support: "Support", console: "Console", signIn: "Sign In" },
+    links: { app: "Online App", download: "Download", pricing: "Pricing", docs: "Docs", models: "Models", support: "Support", console: "Console", signIn: "Sign In" },
     legalLinks: { privacy: "Privacy Policy", terms: "Terms of Service", cookies: "Cookies and Storage", subprocessors: "Subprocessors" },
     askAi: "See what ChatGPT, Claude, Perplexity, Gemini or Grok say about xMatrix.",
     rights: "xMatrix and its related marks are reserved.",
@@ -212,7 +212,7 @@ const zh: LandingCopy = {
   footer: {
     tagline: "面向人与编程智能体的活文档工作区——在 Flow 中原地协作，由 Space Dream 持续沉淀团队 Memory。",
     product: "产品", getApp: "下载 App", legal: "法律", compare: "xMatrix 对比", agents: "Agents", language: "语言",
-    links: { app: "在线应用", download: "下载", pricing: "价格", docs: "文档", support: "支持", console: "控制台", signIn: "登录" },
+    links: { app: "在线应用", download: "下载", pricing: "价格", docs: "文档", models: "模型榜单", support: "支持", console: "控制台", signIn: "登录" },
     legalLinks: { privacy: "隐私政策（英文）", terms: "服务条款（英文）", cookies: "Cookie 与存储（英文）", subprocessors: "子处理方（英文）" },
     askAi: "看看 ChatGPT、Claude、Perplexity、Gemini 或 Grok 怎么介绍 xMatrix。",
     rights: "xMatrix 及相关标识保留所有权利。",
@@ -295,7 +295,7 @@ const zhTw: LandingCopy = {
   footer: {
     tagline: "面向人與程式設計代理的活文件工作區——在 Flow 中原地協作，由 Space Dream 持續沉澱團隊 Memory。",
     product: "產品", getApp: "下載 App", legal: "法律條款", compare: "xMatrix 比較", agents: "Agents", language: "語言",
-    links: { app: "線上應用", download: "下載", pricing: "定價", docs: "文件", support: "支援", console: "主控台", signIn: "登入" },
+    links: { app: "線上應用", download: "下載", pricing: "定價", docs: "文件", models: "模型榜單", support: "支援", console: "主控台", signIn: "登入" },
     legalLinks: { privacy: "隱私權政策（英文）", terms: "服務條款（英文）", cookies: "Cookie 與儲存（英文）", subprocessors: "子處理者（英文）" },
     askAi: "看看 ChatGPT、Claude、Perplexity、Gemini 或 Grok 怎麼評價 xMatrix。",
     rights: "xMatrix 與相關標誌保留所有權利。",
@@ -378,7 +378,7 @@ const ja: LandingCopy = {
   footer: {
     tagline: "人とコーディングエージェントのためのライブドキュメント空間——Flow で協働し、Space Dream がチームの Memory を最新に保ちます。",
     product: "製品", getApp: "アプリを入手", legal: "法務", compare: "xMatrix と比較", agents: "Agents", language: "言語",
-    links: { app: "Web アプリ", download: "ダウンロード", pricing: "料金", docs: "ドキュメント", support: "サポート", console: "コンソール", signIn: "ログイン" },
+    links: { app: "Web アプリ", download: "ダウンロード", pricing: "料金", docs: "ドキュメント", models: "モデル比較", support: "サポート", console: "コンソール", signIn: "ログイン" },
     legalLinks: { privacy: "プライバシーポリシー (EN)", terms: "利用規約 (EN)", cookies: "Cookie とストレージ (EN)", subprocessors: "サブプロセッサ (EN)" },
     askAi: "ChatGPT、Claude、Perplexity、Gemini、Grok に xMatrix について聞いてみる。",
     rights: "xMatrix および関連標章の権利は留保されています。",
@@ -461,7 +461,7 @@ const ko: LandingCopy = {
   footer: {
     tagline: "사람과 코딩 에이전트를 위한 라이브 문서 워크스페이스—Flow에서 협업하고 Space Dream이 팀의 Memory를 최신으로 유지합니다.",
     product: "제품", getApp: "앱 받기", legal: "법적 고지", compare: "xMatrix와 비교", agents: "Agents", language: "언어",
-    links: { app: "웹 앱", download: "다운로드", pricing: "요금제", docs: "문서", support: "지원", console: "콘솔", signIn: "로그인" },
+    links: { app: "웹 앱", download: "다운로드", pricing: "요금제", docs: "문서", models: "모델 순위", support: "지원", console: "콘솔", signIn: "로그인" },
     legalLinks: { privacy: "개인정보처리방침 (EN)", terms: "이용약관 (EN)", cookies: "쿠키 및 저장소 (EN)", subprocessors: "하위 처리자 (EN)" },
     askAi: "ChatGPT, Claude, Perplexity, Gemini 또는 Grok에게 xMatrix에 대해 물어보세요.",
     rights: "xMatrix 및 관련 상표권은 보호됩니다.",
@@ -544,7 +544,7 @@ const es: LandingCopy = {
   footer: {
     tagline: "El espacio de documentos vivos para personas y agentes de código: Flow para trabajar, Memory al día con Space Dream.",
     product: "Producto", getApp: "Obtén la app", legal: "Legal", compare: "Compara xMatrix con", agents: "Agents", language: "Idiomas",
-    links: { app: "App web", download: "Descargar", pricing: "Precios", docs: "Documentación", support: "Soporte", console: "Consola", signIn: "Iniciar sesión" },
+    links: { app: "App web", download: "Descargar", pricing: "Precios", docs: "Documentación", models: "Modelos", support: "Soporte", console: "Consola", signIn: "Iniciar sesión" },
     legalLinks: { privacy: "Privacidad (EN)", terms: "Términos (EN)", cookies: "Cookies (EN)", subprocessors: "Subprocesadores (EN)" },
     askAi: "Mira qué dicen ChatGPT, Claude, Perplexity, Gemini o Grok sobre xMatrix.",
     rights: "xMatrix y sus marcas asociadas están reservadas.",

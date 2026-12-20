@@ -15,6 +15,16 @@ const PRODUCT_MEDIA_SANDBOX_PATHS = new Set([
   "/api/xmatrix/relay-v2/message-attachments/product-media/stream",
 ]);
 
+const NOINDEX_NOFOLLOW_PATH_RE = /^\/(?:login(?:\/|$)|reset-password(?:\/|$)|upgrade-required(?:\/|$)|account\/delete(?:\/|$)|billing(?:\/|$)|console(?:\/|$)|oauth(?:\/|$)|connect(?:\/|$)|app(?:\/|$)|workspace(?:\/|$)|spaces(?:\/|$))/u;
+const PRERELEASE_NOTES_PATH_RE = /^\/releases\/[^/]+-[^/]+$/u;
+
+export function pathRobotsTag(pathname) {
+  if (typeof pathname !== "string") return null;
+  if (NOINDEX_NOFOLLOW_PATH_RE.test(pathname)) return "noindex, nofollow";
+  if (PRERELEASE_NOTES_PATH_RE.test(pathname)) return "noindex, follow";
+  return null;
+}
+
 function readEnvValue(env, keys) {
   for (const key of keys) {
     const fromEnv = env?.[key];
@@ -129,8 +139,13 @@ export function applySecurityHeaders(response, pathname, env = {}, options = {})
   if (!headers.has("strict-transport-security")) {
     headers.set("strict-transport-security", "max-age=31536000; includeSubDomains; preload");
   }
-  if (isBetaWebEnvironment(env) && !headers.has("x-robots-tag")) {
-    headers.set("x-robots-tag", "noindex, nofollow");
+  if (!headers.has("x-robots-tag")) {
+    if (isBetaWebEnvironment(env)) {
+      headers.set("x-robots-tag", "noindex, nofollow");
+    } else {
+      const robotsTag = pathRobotsTag(pathname);
+      if (robotsTag) headers.set("x-robots-tag", robotsTag);
+    }
   }
 
   if (isConnectNoStore) {

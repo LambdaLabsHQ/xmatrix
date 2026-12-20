@@ -1,25 +1,27 @@
 import { isAppShellPath } from "@/lib/app-shell-route";
 import type { Metadata } from "./metadata";
 
+const NOINDEX = { index: false, follow: false } as const;
+
 export const documents = {
-  "/login": {},
-  "/login/password": { title: "Sign in with password", referrer: "no-referrer", robots: { index: false, follow: false } },
-  "/reset-password": { title: "Choose a password", referrer: "no-referrer", robots: { index: false, follow: false } },
+  "/login": { title: "Sign in — xMatrix", robots: NOINDEX },
+  "/login/password": { title: "Sign in with password", referrer: "no-referrer", robots: NOINDEX },
+  "/reset-password": { title: "Choose a password", referrer: "no-referrer", robots: NOINDEX },
   "/upgrade-required": {
     title: "Update required — xMatrix",
-    robots: { index: false, follow: false },
+    robots: NOINDEX,
   },
-  "/billing": {},
-  "/console": {},
-  "/account/delete": {},
-  "/oauth/authorize": { title: "Sign in · xMatrix", referrer: "no-referrer" },
-  "/oauth/consent": { title: "Allow access · xMatrix", referrer: "no-referrer" },
-  "/connect/github": { title: "Connect GitHub · xMatrix", referrer: "no-referrer" },
-  "/connect/wecom": { title: "Connect WeCom · xMatrix", referrer: "no-referrer" },
-  "/connect/dingtalk": { title: "Connect DingTalk · xMatrix", referrer: "no-referrer" },
-  "/connect/sentry": { title: "Connect Sentry · xMatrix", referrer: "no-referrer" },
-  "/connect/slack": { title: "Connect Slack · xMatrix", referrer: "no-referrer" },
-  "/connect/oauth": { title: "Connect an app · xMatrix", referrer: "no-referrer" },
+  "/billing": { title: "Billing — xMatrix", robots: NOINDEX },
+  "/console": { title: "Console — xMatrix", robots: NOINDEX },
+  "/account/delete": { title: "Delete account — xMatrix", robots: NOINDEX },
+  "/oauth/authorize": { title: "Sign in · xMatrix", referrer: "no-referrer", robots: NOINDEX },
+  "/oauth/consent": { title: "Allow access · xMatrix", referrer: "no-referrer", robots: NOINDEX },
+  "/connect/github": { title: "Connect GitHub · xMatrix", referrer: "no-referrer", robots: NOINDEX },
+  "/connect/wecom": { title: "Connect WeCom · xMatrix", referrer: "no-referrer", robots: NOINDEX },
+  "/connect/dingtalk": { title: "Connect DingTalk · xMatrix", referrer: "no-referrer", robots: NOINDEX },
+  "/connect/sentry": { title: "Connect Sentry · xMatrix", referrer: "no-referrer", robots: NOINDEX },
+  "/connect/slack": { title: "Connect Slack · xMatrix", referrer: "no-referrer", robots: NOINDEX },
+  "/connect/oauth": { title: "Connect an app · xMatrix", referrer: "no-referrer", robots: NOINDEX },
 } satisfies Record<string, Metadata>;
 
 const publishedRedirects = new Map([
@@ -48,6 +50,6 @@ export function applicationRedirect({ pathname, search }: URL) {
 export function appDocument(pathname: string): Metadata | undefined {
   if (Object.hasOwn(documents, pathname)) return documents[pathname as keyof typeof documents];
   if (isAppShellPath(pathname) || pathname === "/workspace" ||
-    /^\/spaces\/(?:join|invite)\/[^/]+$/u.test(pathname)) return {};
+    /^\/spaces\/(?:join|invite)\/[^/]+$/u.test(pathname)) return { robots: NOINDEX };
   return undefined;
 }

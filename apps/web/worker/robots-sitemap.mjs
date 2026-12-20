@@ -12,6 +12,32 @@ import {
 } from "./site-manifest.mjs";
 
 const DEFAULT_SITE_ORIGIN = "https://xmatrix.page";
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u;
+
+function normalizeLastmod(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (ISO_DATE_RE.test(trimmed)) return `${trimmed}T00:00:00.000Z`;
+  if (ISO_TIMESTAMP_RE.test(trimmed)) return trimmed;
+  return null;
+}
+
+/**
+ * Resolves the `<lastmod>` timestamp used in `/sitemap.xml`:
+ * 1. Explicit `env.XMATRIX_SITEMAP_LASTMOD` (runtime/test override)
+ * 2. Build-time `__SITEMAP_LASTMOD__` injected by `build-worker.mjs` from the
+ *    latest commit touching `apps/web` or `docs/guide`
+ * 3. Static fallback (`ALTERNATIVE_VERIFIED_DATE_ISO`).
+ */
+export function resolveSitemapLastmod(env = {}) {
+  const fromEnv = normalizeLastmod(env?.XMATRIX_SITEMAP_LASTMOD);
+  if (fromEnv) return fromEnv;
+  // eslint-disable-next-line no-undef
+  const baked = typeof __SITEMAP_LASTMOD__ === "string" ? normalizeLastmod(__SITEMAP_LASTMOD__) : null;
+  if (baked) return baked;
+  return `${ALTERNATIVE_VERIFIED_DATE_ISO}T00:00:00.000Z`;
+}
 
 function escapeXml(value) {
   return String(value).replace(/[&"'<>]/gu, (ch) => ({
@@ -60,6 +86,7 @@ export function renderRobotsTxt(env = {}, requestUrl = null) {
   }
   const siteOrigin = resolveSiteOrigin(env, requestUrl);
   const sitemapHref = new URL("/sitemap.xml", siteOrigin).href;
+  const modelsSitemapHref = new URL("/models/sitemap.xml", siteOrigin).href;
   const lines = [];
   for (const agent of BLOCKED_SCRAPER_AGENTS) {
     lines.push(`User-Agent: ${agent}`);
@@ -73,6 +100,7 @@ export function renderRobotsTxt(env = {}, requestUrl = null) {
   }
   lines.push("");
   lines.push(`Sitemap: ${sitemapHref}`);
+  lines.push(`Sitemap: ${modelsSitemapHref}`);
   lines.push("");
   return lines.join("\n");
 }
@@ -82,7 +110,7 @@ export function renderRobotsTxt(env = {}, requestUrl = null) {
  */
 export function renderSitemapXml(env = {}, requestUrl = null) {
   const siteOrigin = resolveSiteOrigin(env, requestUrl);
-  const lastmod = `${ALTERNATIVE_VERIFIED_DATE_ISO}T00:00:00.000Z`;
+  const lastmod = resolveSitemapLastmod(env);
   const localizedBasePaths = [
     "/",
     "/download",

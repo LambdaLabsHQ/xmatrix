@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { readdir, cp, readFile, rm, writeFile } from "node:fs/promises";
@@ -105,11 +106,34 @@ const startup = root + "dist/startup.mjs";
 await build({ ...options, entryPoints: [root + "src/web/startup-frame.tsx"], outfile: startup });
 const { initialFrame } = await import(pathToFileURL(startup).href);
 await rm(startup);
+function resolveBuildSitemapLastmod() {
+  try {
+    const raw = execFileSync(
+      "git",
+      ["log", "-1", "--format=%cI", "--", "apps/web", "docs/guide"],
+      { cwd: root + "../..", encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    ).trim();
+    const parsed = raw ? new Date(raw) : null;
+    if (parsed && !Number.isNaN(parsed.getTime())) {
+      return `${parsed.toISOString().slice(0, 10)}T00:00:00.000Z`;
+    }
+  } catch {
+    // Fall back to current UTC date when git metadata is unavailable.
+  }
+  return `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+}
+
+const sitemapLastmod = resolveBuildSitemapLastmod();
 const digest = createHash("sha256").update(JSON.stringify(entries)).update(initialFrame).digest("hex");
 await build({
   ...options,
   entryPoints: [root + "worker.mjs"],
   outfile: output + "/worker.mjs",
-  define: { ...options.define, __WEB_DIGEST__: JSON.stringify(digest), __STARTUP_FRAME__: JSON.stringify(initialFrame) },
+  define: {
+    ...options.define,
+    __WEB_DIGEST__: JSON.stringify(digest),
+    __STARTUP_FRAME__: JSON.stringify(initialFrame),
+    __SITEMAP_LASTMOD__: JSON.stringify(sitemapLastmod),
+  },
 });
 await writeFile(output + "/BUILD_ID", digest + "\n");

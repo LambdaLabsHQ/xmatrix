@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { renderRobotsTxt, renderSitemapXml } from "./worker/robots-sitemap.mjs";
 import { test } from "node:test";
-import { isSitePath, legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
+import { isLegacyCompatPath, isSitePath, legacyPushServiceWorkerCleanup, siteOriginRedirect } from "./site-host.mjs";
 
 const env = { XMATRIX_SITE_ORIGIN: "https://site.example", XMATRIX_APP_ORIGIN: "https://app.example" };
 
@@ -45,24 +45,56 @@ test("the app origin, and a deployment without a site origin, serve everything w
     { XMATRIX_SITE_ORIGIN: "https://site.example", XMATRIX_APP_ORIGIN: "https://site.example" }), null);
 });
 
-test("legacy origins keep install/API/site paths local and redirect app routes to the new app origin", () => {
+test("legacy origins keep install/API compat paths local and 301-redirect browsing, models, share, and app routes", () => {
   const cutoverEnv = {
     XMATRIX_APP_ORIGIN: "https://xmatrix.page",
     XMATRIX_LEGACY_ORIGINS: "https://xmatrix.sh",
   };
-  for (const path of ["/install.sh", "/install.ps1", "/api/desktop/releases/stable", "/api/cli/install", "/p/roadmap-1s84ff2bfjfv", "/"]) {
+  for (const path of [
+    "/install.sh",
+    "/install.ps1",
+    "/api/desktop/releases/stable",
+    "/api/cli/releases/latest",
+    "/api/cli/install",
+    "/_hub/api/spaces",
+  ]) {
+    assert.equal(isLegacyCompatPath(path), true, path);
     assert.equal(siteOriginRedirect(new URL(`https://xmatrix.sh${path}`), cutoverEnv), null, path);
+  }
+  for (const path of [
+    "/",
+    "/zh",
+    "/docs",
+    "/docs/agents",
+    "/download",
+    "/orca-alternatives",
+    "/models/",
+    "/models/sitemap.xml",
+    "/releases/5.1.5",
+    "/p/roadmap-1s84ff2bfjfv",
+    "/f/launch-1s84ff2bfjfv",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/connect/oauth",
+    "/spaces/invite/tok-1",
+  ]) {
+    const response = siteOriginRedirect(new URL(`https://xmatrix.sh${path}?x=1`), cutoverEnv);
+    assert.equal(response?.status, 301, path);
+    assert.equal(response.headers.get("location"), `https://xmatrix.page${path}?x=1`);
   }
   for (const path of ["/app", "/app/space-1", "/login", "/billing", "/settings"]) {
     const response = siteOriginRedirect(new URL(`https://xmatrix.sh${path}?x=1`), cutoverEnv);
-    assert.equal(response?.status, 302, path);
+    assert.equal(response?.status, 301, path);
     assert.equal(response.headers.get("location"), `https://xmatrix.page${path}?x=1&xmatrix_legacy_host=xmatrix.sh`);
   }
-  for (const path of ["/connect/oauth", "/spaces/invite/tok-1"]) {
-    const response = siteOriginRedirect(new URL(`https://xmatrix.sh${path}?x=1`), cutoverEnv);
-    assert.equal(response?.status, 302, path);
-    assert.equal(response.headers.get("location"), `https://xmatrix.page${path}?x=1`);
-  }
+  const betaCutoverEnv = {
+    XMATRIX_APP_ORIGIN: "https://beta.xmatrix.page",
+    XMATRIX_LEGACY_ORIGINS: "https://beta.xmatrix.sh",
+  };
+  const betaHome = siteOriginRedirect(new URL("https://beta.xmatrix.sh/docs"), betaCutoverEnv);
+  assert.equal(betaHome?.status, 301);
+  assert.equal(betaHome.headers.get("location"), "https://beta.xmatrix.page/docs");
+  assert.equal(siteOriginRedirect(new URL("https://beta.xmatrix.sh/api/cli/releases/dev"), betaCutoverEnv), null);
   assert.equal(siteOriginRedirect(new URL("https://xmatrix.page/app"), cutoverEnv), null);
 });
 
@@ -80,7 +112,7 @@ test("siteOriginRedirect keeps protocol-relative and multi-slash paths pinned to
     ["//app?x=1", "https://xmatrix.page/app?x=1&xmatrix_legacy_host=xmatrix.sh"],
   ]) {
     const response = siteOriginRedirect(new URL(`https://xmatrix.sh${rawPath}`), cutoverEnv);
-    assert.equal(response?.status, 302, rawPath);
+    assert.equal(response?.status, 301, rawPath);
     const location = response.headers.get("location");
     assert.equal(location, expectedLocation, rawPath);
     assert.equal(new URL(location).origin, "https://xmatrix.page", rawPath);
