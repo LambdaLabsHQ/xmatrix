@@ -441,7 +441,8 @@ interface FloatingFlagScopeRegistration {
   readonly destroy: () => void;
 }
 
-const activeFloatingFlagScopes = new Map<HTMLElement, FloatingFlagScopeRegistration>();
+const FLOATING_FLAG_SCOPE_ATTR = "data-floating-cursor-scope";
+const activeFloatingFlagScopes = new WeakMap<HTMLElement, FloatingFlagScopeRegistration>();
 
 function hasEnclosingFloatingFlagScope(scope: HTMLElement): boolean {
   for (let parent = scope.parentElement; parent; parent = parent.parentElement) {
@@ -450,19 +451,12 @@ function hasEnclosingFloatingFlagScope(scope: HTMLElement): boolean {
   return false;
 }
 
-function isDescendantScope(node: HTMLElement, ancestor: HTMLElement): boolean {
-  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-    if (parent === ancestor) return true;
-  }
-  return false;
-}
-
 function syncNestedFloatingFlagScopes(enclosingScope: HTMLElement): void {
-  for (const [childScope, entry] of activeFloatingFlagScopes) {
+  const nested = enclosingScope.querySelectorAll?.<HTMLElement>(`[${FLOATING_FLAG_SCOPE_ATTR}="true"]`);
+  if (!nested) return;
+  for (const childScope of nested) {
     if (childScope === enclosingScope) continue;
-    if (isDescendantScope(childScope, enclosingScope)) {
-      entry.schedule();
-    }
+    activeFloatingFlagScopes.get(childScope)?.schedule();
   }
 }
 
@@ -482,6 +476,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
       if (activeFloatingFlagScopes.get(scope) === entry) {
         activeFloatingFlagScopes.delete(scope);
       }
+      scope.removeAttribute?.(FLOATING_FLAG_SCOPE_ATTR);
       entry.destroy();
       syncNestedFloatingFlagScopes(scope);
     };
@@ -786,6 +781,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
     },
   };
   activeFloatingFlagScopes.set(scope, registration);
+  scope.setAttribute?.(FLOATING_FLAG_SCOPE_ATTR, "true");
   syncNestedFloatingFlagScopes(scope);
   schedule();
   return createRelease(registration);

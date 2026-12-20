@@ -292,8 +292,11 @@ test("observeFloatingCursorFlags shares a refcounted owner on the same scope and
 
   const makeScope = (flagsList) => {
     let rectReads = 0;
+    const attrs = new Map();
+    const children = [];
     const scope = new FakeHTMLElement();
     scope.parentElement = null;
+    scope.children = children;
     scope.offsetWidth = 900;
     scope.offsetHeight = 600;
     scope.clientLeft = 0;
@@ -310,6 +313,21 @@ test("observeFloatingCursorFlags shares a refcounted owner on the same scope and
         if (cur === scope) return true;
       }
       return false;
+    };
+    scope.setAttribute = (k, v) => attrs.set(k, v);
+    scope.removeAttribute = (k) => attrs.delete(k);
+    scope.hasAttribute = (k) => attrs.has(k);
+    scope.querySelectorAll = (selector) => {
+      if (selector !== '[data-floating-cursor-scope="true"]') return [];
+      const found = [];
+      const walk = (node) => {
+        for (const child of node.children ?? []) {
+          if (child.hasAttribute?.("data-floating-cursor-scope")) found.push(child);
+          walk(child);
+        }
+      };
+      walk(scope);
+      return found;
     };
     scope.matches = () => false;
     scope.closest = () => null;
@@ -355,6 +373,7 @@ test("observeFloatingCursorFlags shares a refcounted owner on the same scope and
     // Inner editor starts detached off-DOM (parentElement === null), then mounts inside outer.
     const releaseInner = observeFloatingCursorFlags(inner);
     inner.parentElement = outer;
+    outer.children.push(inner);
     const innerResize = resizeInstances[resizeInstances.length - 1];
     const innerMutation = mutationInstances[mutationInstances.length - 1];
 
