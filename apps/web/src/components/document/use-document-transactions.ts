@@ -8,7 +8,7 @@ import {
   type DocumentTransactionResponse,
   type DocumentTransactionUndoToken,
 } from "@xmatrix/protocol";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { XMatrixApiError, xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { PageDocument } from "@/lib/pages/page-client";
 import { useStableCallback } from "../dashboard/workspace-shell-helpers";
@@ -51,6 +51,7 @@ export function useDocumentTransactions(context: TransactionContext) {
     setError(null);
     const opId = crypto.randomUUID();
     const editing = typeof operation !== "string";
+    let confirmed = false;
     try {
       const body = editing
         ? documentRequest(await readDocumentWindow(channelId, token, signal), operation.selection, operation.insertText, opId)
@@ -67,6 +68,7 @@ export function useDocumentTransactions(context: TransactionContext) {
       });
       signal.throwIfAborted();
       if (!response.ok || response.opId !== opId || !response.results?.length) throw new Error("Unconfirmed edit");
+      confirmed = true;
       const flow = response.results.find(item => item.source.kind === "flow" && item.source.channelId === channelId);
       for (const id of flow?.evictBlockIds ?? []) context.evict(channelId, id);
       for (const result of response.results) {
@@ -97,12 +99,16 @@ export function useDocumentTransactions(context: TransactionContext) {
         }
       }
       return true;
-    } catch {
+    } catch (cause) {
       if (!signal.aborted) {
-        setError("Could not confirm the edit. Check the latest text before trying again.");
-        void context.refresh?.();
+        const status = cause instanceof XMatrixApiError ? cause.status : 0;
+        if (confirmed) setError("Saved. Reload to see the latest text.");
+        else if (status === 403) setError("The selection includes read-only content. No changes were made.");
+        else if (status === 409) setError("The selection changed. Select the text again.");
+        else setError("Could not confirm the edit. Check the latest text before trying again.");
+        void context.refresh?.().catch(() => undefined);
       }
-      return false;
+      return confirmed;
     } finally {
       if (pending.current === abort) pending.current = null;
     }

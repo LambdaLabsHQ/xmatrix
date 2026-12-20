@@ -164,7 +164,7 @@ for (const mode of ["compact", "expanded", "reverse", "direct"] as const) {
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Alpha\n\nReview\n\nBravo");
     await page.keyboard.press("ControlOrMeta+x");
     await expect.poll(() => fixtureRequests(page, "apply")).toHaveLength(1);
-    await expect(page.getByRole("alert").filter({ hasText: "Could not confirm" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "The selection changed" })).toBeVisible();
     await page.keyboard.press("Delete");
     await expect(page.locator('[data-live-block-id="range-0"]')).toHaveText("Keep Alpha");
     await expect(embedded).toContainText("Bravo end");
@@ -709,7 +709,7 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
         await expect(page.locator('[id="message:cross-1"]')).toContainText("Start keep End keep");
         await expect(page.locator('[id="message:cross-3"]')).toHaveCount(0);
       } else {
-        await expect(page.getByRole("alert").filter({ hasText: "Could not confirm" })).toBeVisible();
+        await expect(page.getByRole("alert").filter({ hasText: result === "refused" ? "read-only content" : "The selection changed" })).toBeVisible();
         await expect(page.locator('[id="message:cross-1"]')).toContainText(result === "superseded" ? continued.body : messages[0].body);
         await expect(page.locator('[id="message:cross-2"]')).toContainText(messages[1].body);
         await expect(page.locator('[id="message:cross-3"]')).toContainText(messages[2].body);
