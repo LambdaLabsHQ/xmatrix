@@ -315,15 +315,24 @@ async fn list(
         )
     });
     if json {
-        println!("{}", serde_json::json!({ "registrations": registrations }));
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!(
+            "{}",
+            serde_json::json!({ "registrations": registrations })
+        ))?;
         return Ok(());
     }
     if registrations.is_empty() {
         match machine {
-            Some(machine) => println!("No Agents on Machine {machine} in Space {space}."),
-            None => println!(
-                "No Agents in Space {space}. Add one with `xmatrix agent add <harness> --space {space}`."
-            ),
+            Some(machine) => {
+                xmatrix_cli_core::stdout::write_stdout_line(format_args!(
+                    "No Agents on Machine {machine} in Space {space}."
+                ))?;
+            }
+            None => {
+                xmatrix_cli_core::stdout::write_stdout_line(format_args!(
+                    "No Agents in Space {space}. Add one with `xmatrix agent add <harness> --space {space}`."
+                ))?;
+            }
         }
         return Ok(());
     }
@@ -334,30 +343,41 @@ async fn list(
         .chain([7])
         .max()
         .unwrap_or(7);
-    println!(
-        "{:<width$} {:<8} {:<10} {:<16} {:<22} {:<6} {:<6} {}",
-        "MACHINE".bold(),
-        "ONLINE".bold(),
-        "HARNESS".bold(),
-        "NAME".bold(),
-        "STATE".bold(),
-        "QUOTA".bold(),
-        "ACCESS".bold(),
-        "OWNER".bold()
-    );
-    for registration in &registrations {
-        println!(
+    let mut out = std::io::stdout().lock();
+    if !xmatrix_cli_core::stdout::write_line(
+        &mut out,
+        format_args!(
             "{:<width$} {:<8} {:<10} {:<16} {:<22} {:<6} {:<6} {}",
-            text(&registration["machineName"]),
-            online_label(registration),
-            text(&registration["key"]["harness"]),
-            text(&registration["displayName"]),
-            state_label(registration),
-            quota_label(registration),
-            // What its launches may do on its Machine; `agent show` lists what that adds.
-            text(&registration["access"]["mode"]),
-            text(&registration["ownerName"])
-        );
+            "MACHINE".bold(),
+            "ONLINE".bold(),
+            "HARNESS".bold(),
+            "NAME".bold(),
+            "STATE".bold(),
+            "QUOTA".bold(),
+            "ACCESS".bold(),
+            "OWNER".bold()
+        ),
+    )? {
+        return Ok(());
+    }
+    for registration in &registrations {
+        if !xmatrix_cli_core::stdout::write_line(
+            &mut out,
+            format_args!(
+                "{:<width$} {:<8} {:<10} {:<16} {:<22} {:<6} {:<6} {}",
+                text(&registration["machineName"]),
+                online_label(registration),
+                text(&registration["key"]["harness"]),
+                text(&registration["displayName"]),
+                state_label(registration),
+                quota_label(registration),
+                // What its launches may do on its Machine; `agent show` lists what that adds.
+                text(&registration["access"]["mode"]),
+                text(&registration["ownerName"])
+            ),
+        )? {
+            return Ok(());
+        }
     }
     Ok(())
 }

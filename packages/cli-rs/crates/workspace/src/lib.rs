@@ -438,31 +438,44 @@ pub async fn cmd_workspace(
         WorkspaceCommand::List => {
             let workspaces = list_workspaces(hub_url, token).await?;
             if workspaces.is_empty() {
-                println!("No workspaces registered. Run xmatrix from a project directory.");
+                xmatrix_cli_core::stdout::write_stdout_line(format_args!(
+                    "No workspaces registered. Run xmatrix from a project directory."
+                ))?;
                 return Ok(());
             }
-            println!(
-                "{:<22} {:<18} {:<10} {:<18} {}",
-                "NAME".bold(),
-                "MACHINE".bold(),
-                "VISIBILITY".bold(),
-                "RUNTIMES".bold(),
-                "PATH".bold()
-            );
+            let mut out = std::io::stdout().lock();
+            if !xmatrix_cli_core::stdout::write_line(
+                &mut out,
+                format_args!(
+                    "{:<22} {:<18} {:<10} {:<18} {}",
+                    "NAME".bold(),
+                    "MACHINE".bold(),
+                    "VISIBILITY".bold(),
+                    "RUNTIMES".bold(),
+                    "PATH".bold()
+                ),
+            )? {
+                return Ok(());
+            }
             for workspace in &workspaces {
                 let runtimes = if workspace.runtimes_seen.is_empty() {
                     "-".to_string()
                 } else {
                     workspace.runtimes_seen.join(",")
                 };
-                println!(
-                    "{:<22} {:<18} {:<10} {:<18} {}",
-                    workspace.display_name,
-                    workspace.machine_id,
-                    workspace.visibility,
-                    runtimes,
-                    workspace.canonical_cwd.dimmed()
-                );
+                if !xmatrix_cli_core::stdout::write_line(
+                    &mut out,
+                    format_args!(
+                        "{:<22} {:<18} {:<10} {:<18} {}",
+                        workspace.display_name,
+                        workspace.machine_id,
+                        workspace.visibility,
+                        runtimes,
+                        workspace.canonical_cwd.dimmed()
+                    ),
+                )? {
+                    return Ok(());
+                }
             }
         }
         WorkspaceCommand::Unregister { workspace } => {

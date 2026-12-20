@@ -375,27 +375,41 @@ async fn cmd_secret_list(hub_url: &str, token: &str, space: &str, json: bool) ->
     )
     .await?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&response.secrets)?);
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!(
+            "{}",
+            serde_json::to_string_pretty(&response.secrets)?
+        ))?;
         return Ok(());
     }
     if response.secrets.is_empty() {
-        println!("This Space has no secrets.");
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!("This Space has no secrets."))?;
         return Ok(());
     }
-    println!(
-        "{:<28} {:<28} {:<6} DESCRIPTION",
-        "ALIAS".bold(),
-        "ENV".bold(),
-        "ACCESS".bold()
-    );
+    let mut out = std::io::stdout().lock();
+    if !xmatrix_cli_core::stdout::write_line(
+        &mut out,
+        format_args!(
+            "{:<28} {:<28} {:<6} DESCRIPTION",
+            "ALIAS".bold(),
+            "ENV".bold(),
+            "ACCESS".bold()
+        ),
+    )? {
+        return Ok(());
+    }
     for secret in &response.secrets {
-        println!(
-            "{:<28} {:<28} {:<6} {}",
-            secret.secret_ref,
-            secret.env_name,
-            secret.access,
-            secret.description.as_deref().unwrap_or("")
-        );
+        if !xmatrix_cli_core::stdout::write_line(
+            &mut out,
+            format_args!(
+                "{:<28} {:<28} {:<6} {}",
+                secret.secret_ref,
+                secret.env_name,
+                secret.access,
+                secret.description.as_deref().unwrap_or("")
+            ),
+        )? {
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -489,22 +503,31 @@ async fn cmd_request_secrets(hub_url: &str, token: &str, json: bool) -> error::R
                 })
             })
             .collect::<Vec<_>>();
-        println!("{}", serde_json::json!({ "secrets": secrets }));
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!(
+            "{}",
+            serde_json::json!({ "secrets": secrets })
+        ))?;
         return Ok(());
     }
     if response.secrets.is_empty() {
-        println!(
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!(
             "This Space has no secrets yet. Ask a Space admin for one with `⟦doc card secret-add:<alias> env:<ENV_NAME>⟧<reason>⟦/doc⟧`."
-        );
+        ))?;
         return Ok(());
     }
+    let mut out = std::io::stdout().lock();
     for secret in &response.secrets {
         let state = if secret.readable == Some(true) {
             "readable"
         } else {
             "ask: `xmatrix secret exec --secret <alias>` asks a Space admin on a card"
         };
-        println!("{}\t{}\t{state}", secret.secret_ref, secret.env_name);
+        if !xmatrix_cli_core::stdout::write_line(
+            &mut out,
+            format_args!("{}\t{}\t{state}", secret.secret_ref, secret.env_name),
+        )? {
+            return Ok(());
+        }
     }
     Ok(())
 }

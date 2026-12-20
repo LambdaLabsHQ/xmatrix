@@ -408,28 +408,32 @@ pub async fn cmd_list(hub_url: &str, token: &str, json_output: bool) -> error::R
         // Narrow, read-only view of the same authorized /api/agent-instances
         // response (plus addressable resting peers in the current Channel).
         // Metadata, email, and tokens are omitted.
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&views).map_err(|err| CliError::Launch(format!(
-                "Failed to serialize agent list: {err}"
-            )))?
-        );
+        let rendered = serde_json::to_string_pretty(&views).map_err(|err| {
+            CliError::Launch(format!("Failed to serialize agent list: {err}"))
+        })?;
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!("{rendered}"))?;
         return Ok(());
     }
 
     if agents.is_empty() {
-        println!("No agents connected.");
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!("No agents connected."))?;
         return Ok(());
     }
 
+    let mut out = std::io::stdout().lock();
     for line in format_agent_list_lines(&agents, now, current_channel.as_deref()) {
-        println!("{line}");
+        if !xmatrix_cli_core::stdout::write_line(&mut out, format_args!("{line}"))? {
+            return Ok(());
+        }
     }
     // Who is live is not where work can start: that is per Machine.
-    println!(
-        "{}",
-        "Which harnesses each Machine runs, online and quota: xmatrix agent list".dimmed()
-    );
+    xmatrix_cli_core::stdout::write_line(
+        &mut out,
+        format_args!(
+            "{}",
+            "Which harnesses each Machine runs, online and quota: xmatrix agent list".dimmed()
+        ),
+    )?;
 
     Ok(())
 }

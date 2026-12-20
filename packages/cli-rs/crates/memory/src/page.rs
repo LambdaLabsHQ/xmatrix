@@ -993,10 +993,7 @@ async fn resolve_page_target(
 
 fn write_page_output(mut out: impl Write, text: &str) -> io::Result<()> {
     // A reader such as head can finish before a large Page has drained.
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        result => result,
-    }
+    xmatrix_cli_core::stdout::write_str(&mut out, text).map(|_| ())
 }
 
 pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error::Result<()> {

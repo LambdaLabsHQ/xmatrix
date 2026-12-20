@@ -52,6 +52,7 @@ pub mod quota_access;
 pub mod route_key;
 pub mod run_env;
 pub mod space_ref;
+pub mod stdout;
 pub mod telemetry_consent;
 pub mod text_input;
 pub mod version;
