@@ -214,12 +214,15 @@ avoiding TypeScript 5.9's `isolatedModules` transitive cascade and unrelated
 global-augmentation fallbacks when direct importers' declarations do not change
 or reference the edited module),
 `eslint --cache --cache-strategy content`, and fail-closed watched-file
-`ifc-pass.json` (with export-symbol-level IFC activation, propagating-only
-`importRoots`/`importRootExports`, non-TS asset filtering, scoped
-`packages/protocol/dist/*.d.ts` tracking, and export-gated closed-port
-reachability) via
+`ifc-pass.json` (with enclosing-export-scoped IFC activation, dirty-file
+fixed-point propagation, sound symbol/function non-downstream short-circuits,
+propagating-only `importRoots`/`importRootExports`, non-TS asset filtering,
+scoped `packages/protocol/dist/*.d.ts` tracking resolving `@xmatrix/core-mbt`
+re-exports, and export-gated closed-port reachability) via
 `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
-for pure Web unit tests), Hub fast-tier jobs
+for pure Web unit tests; PR `web-check` and `web-unit` jobs cap their Turbo
+scope at `24 MiB` and skip redundant Turbo cache re-uploads when a
+matching-prefix `beta` cache was already restored), Hub fast-tier jobs
 (`turbo-Linux-hub`, `pg17-seeded`, `test-pass-cache-Linux-hub-{packages,files}`),
 and `rust-clippy` (`kache-Linux-rust-cli-v3-*`) caches on `push: beta` only
 for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
