@@ -238,6 +238,54 @@ test("sharedYjsCursorPlugin ignores local-only awareness updates and skips redun
   ydoc.destroy();
 });
 
+test("buildSharedYjsCursorPlugins skips observeFloatingCursorFlags when observeFloatingFlags is false on detached off-DOM editors", () => {
+  const prevResizeObserver = globalThis.ResizeObserver;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevWindow = globalThis.window;
+  let resizeCreations = 0;
+  let mutationCreations = 0;
+  globalThis.window = {
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  };
+  globalThis.ResizeObserver = class {
+    constructor() { resizeCreations += 1; }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.MutationObserver = class {
+    constructor() { mutationCreations += 1; }
+    observe() {}
+    disconnect() {}
+  };
+
+  const ydoc = new Y.Doc();
+  const fragment = ydoc.getXmlFragment("document");
+  const awareness = new Awareness(ydoc);
+  try {
+    const plugins = buildSharedYjsCursorPlugins(fragment, awareness, {
+      observeFloatingFlags: false,
+    });
+    const glidePlugin = plugins[plugins.length - 1];
+    const fakeView = {
+      dom: {
+        // Detached off-DOM EditorView: closest(".app-message-timeline") returns null.
+        closest: () => null,
+        getElementsByClassName: () => [],
+      },
+    };
+    const pluginView = glidePlugin.spec.view(fakeView);
+    assert.equal(resizeCreations, 0, "cursorGlide must not create a floating-flag ResizeObserver when observeFloatingFlags is false");
+    assert.equal(mutationCreations, 0, "cursorGlide must not create a floating-flag MutationObserver when observeFloatingFlags is false");
+    pluginView.destroy();
+  } finally {
+    awareness.destroy();
+    ydoc.destroy();
+    globalThis.ResizeObserver = prevResizeObserver;
+    globalThis.MutationObserver = prevMutationObserver;
+    globalThis.window = prevWindow;
+  }
+});
+
 test("pageDocBlockAt binary search matches linear scan across headings and boundaries", () => {
   const md = [
     "Preamble text",

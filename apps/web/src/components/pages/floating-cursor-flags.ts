@@ -435,20 +435,42 @@ function placeRow(
   });
 }
 
+const activeFloatingFlagScopes = new WeakSet<HTMLElement>();
+
+function hasEnclosingFloatingFlagScope(scope: HTMLElement): boolean {
+  for (let parent = scope.parentElement; parent; parent = parent.parentElement) {
+    if (activeFloatingFlagScopes.has(parent)) return true;
+  }
+  return false;
+}
+
 /**
  * One read pass per surface, including portal and Yjs widgets. The live
  * collection avoids walking the document when there are no collaborators.
  * Don't observe style writes or schedule work on ordinary vertical scroll.
  */
 export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
+  if (activeFloatingFlagScopes.has(scope)) return () => {};
+  activeFloatingFlagScopes.add(scope);
   const motion = createCursorFlagMotion(scope);
   const flags = scope.getElementsByClassName("ProseMirror-yjs-cursor-label");
   let frame = 0;
   const observed = new Set<HTMLElement>();
   const observedContainers = new Set<Element>();
+  const releaseObserved = () => {
+    motion.clear();
+    for (const flag of observed) resize.unobserve(flag);
+    observed.clear();
+    for (const container of observedContainers) resize.unobserve(container);
+    observedContainers.clear();
+  };
   const layout = () => {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
+    if (hasEnclosingFloatingFlagScope(scope)) {
+      releaseObserved();
+      return;
+    }
     for (const flag of observed) {
       if (scope.contains(flag)) continue;
       resize.unobserve(flag);
@@ -669,6 +691,14 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
     animate();
   };
   const schedule = () => {
+    if (hasEnclosingFloatingFlagScope(scope)) {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      releaseObserved();
+      return;
+    }
     if (!frame && (observed.size || flags.length)) frame = requestAnimationFrame(layout);
   };
   const resize = new ResizeObserver(entries => {
@@ -677,6 +707,14 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
   resize.observe(scope);
   let observing = true;
   const mutations = new MutationObserver(records => {
+    if (hasEnclosingFloatingFlagScope(scope)) {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      releaseObserved();
+      return;
+    }
     // A cross-block move can replace a widget without changing the count.
     const replaced = flags.length !== observed.size || Array.from(observed).some(flag => !scope.contains(flag));
     const changedLabel = flags.length && records.some(({ target }) =>
@@ -693,6 +731,7 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
   scope.addEventListener("scroll", onScroll, { capture: true, passive: true });
   schedule();
   return () => {
+    activeFloatingFlagScopes.delete(scope);
     if (frame) cancelAnimationFrame(frame);
     scope.removeEventListener("scroll", onScroll, true);
     observing = false;

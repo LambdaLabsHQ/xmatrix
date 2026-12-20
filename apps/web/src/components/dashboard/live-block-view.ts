@@ -952,6 +952,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     return [
       ...buildSharedYjsCursorPlugins(session.fragment, session.awareness, {
         defaultActivity: "editing",
+        // `new EditorView` is built off-DOM before appending to `host`, so check `host`
+        // (already inside `.app-message-timeline`) to avoid starting a duplicate inner observer.
+        observeFloatingFlags: !host.closest?.(".app-message-timeline"),
         cursorAppearance: () => (state) => {
           const peerUser = (state as { user?: PageCursorAwarenessUser }).user;
           return peerUser ? propsRef.current.crdtSession?.resolveCursorFace?.(peerUser) : undefined;
