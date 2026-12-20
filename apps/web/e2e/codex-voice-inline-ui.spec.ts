@@ -801,10 +801,7 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await installVoiceApiFixtures(page);
     const { header, strip } = await openLiveDesktopVoice(page);
 
-    await page.evaluate(() => {
-      const change = (window as unknown as { __voiceTransportChange: (s: string) => void }).__voiceTransportChange;
-      change("failed");
-    });
+    await failVoiceTransport(page);
     await expect(strip).toHaveAttribute("data-voice-state", "error");
 
     await strip.getByRole("button", { name: "Dismiss call error" }).click();
@@ -812,6 +809,13 @@ test.describe("In-place Codex Voice UI — desktop", () => {
     await expect(header.getByTestId("codex-voice-button")).toHaveAttribute("data-voice-state", "idle");
   });
 });
+
+async function failVoiceTransport(page: import("@playwright/test").Page) {
+  await page.evaluate(() => {
+    const change = (window as unknown as { __voiceTransportChange: (s: string) => void }).__voiceTransportChange;
+    change("failed");
+  });
+}
 
 async function openLiveDesktopVoice(page: import("@playwright/test").Page) {
   await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
@@ -822,36 +826,39 @@ async function openLiveDesktopVoice(page: import("@playwright/test").Page) {
   return { header, strip };
 }
 
+async function openLiveMobileVoice(page: import("@playwright/test").Page, version = "5.0.4") {
+  await installFakeVoiceWebRtc(page);
+  await installVoiceApiFixtures(page);
+  await page.addInitScript((shellVersion: string) => {
+    const calls: string[] = [];
+    const shell = { client: "ios", platform: "ios", version: shellVersion };
+    const noop = async () => undefined;
+    Object.assign(window, {
+      __voiceCalls: calls,
+      xmatrixDesktop: {
+        ...shell, getContext: async () => shell,
+        setBadge: noop, setTitle: noop, setMobileTabState: noop, openExternal: noop,
+        notify: async () => true, checkCliInstalled: async () => ({ installed: false }),
+        getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
+        setVoiceSessionState: async ({ active }: { active: boolean }) => { calls.push(active ? "active" : "inactive"); },
+        setVoiceCallCue: async (cue: string) => { calls.push(cue); },
+      },
+    });
+  }, version);
+
+  await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
+  const voiceBtn = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
+  await expect(voiceBtn).toBeVisible();
+  await voiceBtn.tap();
+  await expect(voiceBtn).toHaveAttribute("data-voice-state", "live");
+  return voiceBtn;
+}
+
 test.describe("In-place Codex Voice UI — mobile", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
   test("shows live voice state in the mobile top bar and opens a viewport-clamped PaperPopover", async ({ page }) => {
-    await installFakeVoiceWebRtc(page);
-    await installVoiceApiFixtures(page);
-
-    await page.addInitScript(() => {
-      const calls: string[] = [];
-      const shell = { client: "ios", platform: "ios", version: "5.0.4" };
-      const noop = async () => undefined;
-      Object.assign(window, {
-        __voiceCalls: calls,
-        xmatrixDesktop: {
-          ...shell, getContext: async () => shell,
-          setBadge: noop, setTitle: noop, setMobileTabState: noop, openExternal: noop,
-          notify: async () => true, checkCliInstalled: async () => ({ installed: false }),
-          getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
-          setVoiceSessionState: async ({ active }: { active: boolean }) => { calls.push(active ? "active" : "inactive"); },
-          setVoiceCallCue: async (cue: string) => { calls.push(cue); },
-        },
-      });
-    });
-
-    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
-    const voiceBtn = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
-    await expect(voiceBtn).toBeVisible();
-    await voiceBtn.tap();
-
-    await expect(voiceBtn).toHaveAttribute("data-voice-state", "live");
+    const voiceBtn = await openLiveMobileVoice(page);
     await expect(page.getByTestId("codex-voice-dock")).toHaveCount(0);
 
     // Tapping the live top-bar button opens a viewport-clamped PaperPopover with Mute and End.
@@ -875,30 +882,7 @@ test.describe("In-place Codex Voice UI — mobile", () => {
   });
 
   test("dismissing Voice connection ended clears the mobile red alert icon and does not replay end cue", async ({ page }) => {
-    await installFakeVoiceWebRtc(page);
-    await installVoiceApiFixtures(page);
-
-    await page.addInitScript(() => {
-      const calls: string[] = [];
-      const shell = { client: "ios", platform: "ios", version: "5.1.35" };
-      const noop = async () => undefined;
-      Object.assign(window, {
-        __voiceCalls: calls,
-        xmatrixDesktop: {
-          ...shell, getContext: async () => shell,
-          setBadge: noop, setTitle: noop, setMobileTabState: noop, openExternal: noop,
-          notify: async () => true, checkCliInstalled: async () => ({ installed: false }),
-          getUpdateStatus: async () => ({ state: "disabled", enabled: false }),
-          setVoiceSessionState: async ({ active }: { active: boolean }) => { calls.push(active ? "active" : "inactive"); },
-          setVoiceCallCue: async (cue: string) => { calls.push(cue); },
-        },
-      });
-    });
-
-    await page.goto(CHANNEL_PATH, { waitUntil: "domcontentloaded" });
-    const voiceBtn = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
-    await voiceBtn.tap();
-    await expect(voiceBtn).toHaveAttribute("data-voice-state", "live");
+    const voiceBtn = await openLiveMobileVoice(page, "5.1.35");
 
     await emitSidebandVoiceEvents(page, "voice-mobile-disconnect-transcript", 2, [
       { seq: 1, kind: "user_done", text: "你好" },
@@ -908,10 +892,7 @@ test.describe("In-place Codex Voice UI — mobile", () => {
     const popover = page.getByTestId("codex-voice-popover");
     await expect(popover).toContainText("Transcript (2)");
 
-    await page.evaluate(() => {
-      const change = (window as unknown as { __voiceTransportChange: (s: string) => void }).__voiceTransportChange;
-      change("failed");
-    });
+    await failVoiceTransport(page);
     await expect(voiceBtn).toHaveAttribute("data-voice-state", "error");
     await expect(popover).toContainText("Voice connection ended");
     await expect(popover).toContainText("Transcript (2)");

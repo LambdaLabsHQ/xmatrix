@@ -17,13 +17,14 @@ function installGlobal(t, name, value) {
   });
 }
 
-async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
+async function startVoiceSession(t, { playTurns = false, mic = 0.1, setRemoteDescriptionError = null } = {}) {
   const actions = [];
   const capturedConstraints = [];
   const audioElements = [];
   const sentDataChannelFrames = [];
   let createdDataChannel = null;
   let audioContextCreated = false;
+  let peerClosed = false;
   let pollCount = 0;
 
   const localTrack = {
@@ -123,6 +124,7 @@ async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
       this.localDescription = desc;
     }
     async setRemoteDescription(desc) {
+      if (setRemoteDescriptionError) throw setRemoteDescriptionError;
       this.remoteDescription = desc;
     }
     addEventListener() {}
@@ -141,6 +143,7 @@ async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
       ]);
     }
     close() {
+      peerClosed = true;
       this.connectionState = "closed";
     }
   });
@@ -255,7 +258,8 @@ async function startVoiceSession(t, { playTurns = false, mic = 0.1 } = {}) {
   t.after(() => session.stop({ notifyRemote: false }));
   return {
     session, actions, createdDataChannel, sentDataChannelFrames, capturedConstraints, audioElements,
-    localTrack, audioContextCreated, secondPollReady, assistantTexts, transcripts, states, voiceActivities,
+    localTrack, audioContextCreated, get peerClosed() { return peerClosed; },
+    secondPollReady, assistantTexts, transcripts, states, voiceActivities,
   };
 }
 
@@ -520,129 +524,12 @@ test("sendVoiceMessageToChannel sends top-level clientMessageId and voiceHandoff
 });
 
 test("notifies remote stop and closes local media if setRemoteDescription fails after ready", async (t) => {
-  const actions = [];
-  const states = [];
-  let trackStopped = false;
-  let pcClosed = false;
-
-  installGlobal(t, "document", {
-    createElement() {
-      return {
-        autoplay: false,
-        muted: true,
-        volume: 0,
-        dataset: {},
-        style: {},
-        srcObject: null,
-        setAttribute() {},
-        addEventListener() {},
-        removeEventListener() {},
-        play: async () => {},
-        pause() {},
-        remove() {},
-      };
-    },
-    body: { appendChild() {} },
+  const result = await startVoiceSession(t, {
+    setRemoteDescriptionError: new Error("Invalid SDP answer"),
   });
-  installGlobal(t, "navigator", {
-    mediaDevices: {
-      async getUserMedia() {
-        const track = {
-          id: "mic-1",
-          enabled: true,
-          readyState: "live",
-          stop() {
-            trackStopped = true;
-            this.readyState = "ended";
-          },
-        };
-        return { getAudioTracks: () => [track], getTracks: () => [track] };
-      },
-    },
-  });
-  installGlobal(t, "RTCPeerConnection", class FailingAnswerPeerConnection {
-    constructor() {
-      this.iceGatheringState = "complete";
-      this.connectionState = "new";
-      this.iceConnectionState = "new";
-      this.localDescription = null;
-    }
-    addTrack() {}
-    createDataChannel() {
-      return { readyState: "connecting", addEventListener() {}, removeEventListener() {}, close() {} };
-    }
-    async createOffer() {
-      return { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" };
-    }
-    async setLocalDescription(desc) {
-      this.localDescription = desc;
-    }
-    async setRemoteDescription() {
-      throw new Error("Invalid SDP answer");
-    }
-    addEventListener() {}
-    removeEventListener() {}
-    async getStats() {
-      return new Map();
-    }
-    close() {
-      pcClosed = true;
-    }
-  });
-  const actionResults = new Map();
-  let seq = 0;
-  installGlobal(t, "fetch", async (url, init = {}) => {
-    const method = (init.method || "GET").toUpperCase();
-    const urlStr = String(url);
-    if (method === "POST" && urlStr.endsWith("/voice/codex/actions")) {
-      const body = JSON.parse(init.body);
-      actions.push(body);
-      seq += 1;
-      const controlId = `ctrl-${seq}`;
-      actionResults.set(
-        controlId,
-        body.action === "start"
-          ? { status: "ready", sdpAnswer: "v=0\r\n" }
-          : { status: "ok" },
-      );
-      return {
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        async json() { return { controlId }; },
-        async text() { return JSON.stringify({ controlId }); },
-      };
-    }
-    const controlId = urlStr.split("/").pop();
-    const result = actionResults.get(controlId) ?? { status: "ok" };
-    return {
-      ok: true,
-      status: 200,
-      headers: new Headers({ "content-type": "application/json" }),
-      async json() { return result; },
-      async text() { return JSON.stringify(result); },
-    };
-  });
-
-  const session = new CodexVoiceSession({
-    spaceId: "space-1",
-    machineId: "machine-1",
-    token: "tok-1",
-    callbacks: {
-      onStateChange(state, detail) {
-        states.push({ state, detail });
-      },
-      onMicrophoneLevel() {},
-      onTranscript() {},
-      onAssistantText() {},
-      onDelegation() {},
-    },
-  });
-
-  await session.start({});
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(trackStopped, true);
-  assert.equal(pcClosed, true);
-  assert.equal(states.some((entry) => entry.state === "error" && Boolean(entry.detail)), true);
-  assert.equal(actions.some((entry) => entry.action === "stop"), true);
+  assert.equal(result.localTrack.readyState, "ended");
+  assert.equal(result.peerClosed, true);
+  assert.equal(result.states.some((entry) => entry.state === "error" && Boolean(entry.detail)), true);
+  assert.equal(result.actions.some((entry) => entry.action === "stop"), true);
 });
