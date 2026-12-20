@@ -2326,10 +2326,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       { persist: "immediate" },
     );
   });
+  const [endGeneration, setEndGeneration] = useState(0);
   const dismissTailDraft = useStableCallback((channelId?: string) => {
     const id = channelId ?? selectedChannel?.id;
     if (!id) return;
     clearTailDraftText(id);
+    setEndGeneration(value => value + 1);
     setTailDraftState((current) => (current?.channelId === id ? null : current));
   });
   const focusTailLiveEditor = useStableCallback(() => {
@@ -2558,7 +2560,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       channelId: activeSurfaceChannel.id,
       spaceId: activeSurfaceChannel.spaceId,
     });
-    return await uploadDocumentAttachment(scope, token, file, options);
+    return await uploadDocumentAttachment(scope, token, file, { ...options, documentChannelId: activeSurfaceChannel.id });
   });
   const selectedChannelIdForMentions = activeSurfaceChannel?.id ?? null;
   const selectedChannelPresence = selectedChannelIdForMentions
@@ -2895,12 +2897,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainSurfaceTarget.kind === "draft_new_flow"
     || (activeSurfaceChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
   );
+  const continuousEnd = Boolean(activeSurfaceChannel && canUseSelectedChannel && !inlinePopover && (!timelineLoading || desktopTailHasHistory) && !inlineDraftState.insertOpen);
   const showTailSlot = Boolean(
     unifiedDocumentTail
-    && (unifiedTailDraftOpen || mainSurfaceTarget.kind === "draft_new_flow" || mainSurfaceTarget.kind === "adopted_new_flow"),
+    && (continuousEnd || unifiedTailDraftOpen || mainSurfaceTarget.kind === "draft_new_flow" || mainSurfaceTarget.kind === "adopted_new_flow"),
   );
   const activeTailDraft = activeSurfaceChannel && tailDraftState?.channelId === activeSurfaceChannel.id ? tailDraftState : null;
-  const tailDraftKey = surfaceTailDraftKey(mainSurfaceTarget, activeTailDraft?.seed ?? 0);
+  const tailDraftKey = surfaceTailDraftKey(mainSurfaceTarget, activeTailDraft?.seed ?? -endGeneration);
 
   // Clear active-session bound tail tracking when the channel changes or another message arrives below,
   // so selecting text on a webpage after a reply or card reopen always starts a fresh tail block.
@@ -3321,7 +3324,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       buildBoundEditOptions(meta),
     );
   });
-  const renderTailSlot = useCallback((atDocumentEnd: boolean, onStartComment: LiveBlockEditorProps["onStartComment"]) => {
+  const renderTailSlot = useCallback((atDocumentEnd: boolean, onStartComment: LiveBlockEditorProps["onStartComment"], session?: LiveBlockEditorProps["crdtSession"]) => {
     if (!showTailSlot || mainSurfaceTarget.kind === "empty") return undefined;
     // Exhaustive binding split: in `draft_new_flow` no previous channel id exists
     // in the callback closure, making cross-channel writes/draft-leaks unrepresentable
@@ -3333,6 +3336,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const initialDraft = boundChannelId
       ? composerDraftAtom.read(channelKey(boundChannelId))
       : { text: newConversationDraft, invocationDraft: undefined, attachments: undefined };
+    const documentEnd = boundChannelId && session?.channelId === boundChannelId && !inlinePopover
+      && !("replyTarget" in initialDraft && initialDraft.replyTarget) && mainSurfaceTarget.kind !== "adopted_new_flow";
     const activeStagedQuote = inlinePopover ? stagedQuote : null;
     const stagedLeadMarkdown = activeStagedQuote?.position === "before"
       ? discussionHead(activeStagedQuote.text, { label: activeStagedQuote.label, href: activeStagedQuote.href })
@@ -3345,7 +3350,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       && (!inlineEngaged || (stagedLeadMarkdown !== null && tailActiveBoundBlockIdRef.current === null)),
     );
     return (
-      <div className={companion ? undefined : DOCUMENT_COLUMN_CLASS_NAME}>
+      <div className={companion ? undefined : DOCUMENT_COLUMN_CLASS_NAME}
+        data-testid={documentEnd && atDocumentEnd && !unifiedTailDraftOpen ? "document-tail-trigger" : undefined}
+        data-document-section={documentEnd ? "end" : undefined}>
         <div
           data-testid="document-tail-slot"
           data-staged-quote-hidden={activeStagedQuote?.position === "before" ? "true" : undefined}
@@ -3364,6 +3371,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               key={tailDraftKey}
               draftId={tailDraftKey}
               mode="insert"
+              crdtSession={documentEnd && session && boundChannelId ? {
+                ...session,
+                appendAtTail: true,
+                onAppended: blockId => {
+                  rememberBoundTailChannel(blockId, boundChannelId);
+                  clearTailDraftText(boundChannelId);
+                  session.onAppended?.(blockId);
+                },
+              } : undefined}
               onStartComment={onStartComment}
               showAttachButton={atDocumentEnd ? "touch" : false}
               startsConversation={isDraftTarget}
@@ -3674,6 +3690,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     runTailInsertCommit,
     setComposingConversation,
     showTailSlot,
+    unifiedTailDraftOpen,
     stagedQuote,
     tailDraftKey,
     uploadInlineDocumentImage,

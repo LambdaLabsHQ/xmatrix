@@ -1,19 +1,4 @@
-import * as Y from "yjs";
-import * as syncProtocol from "y-protocols/sync";
-import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import { createDecoder, readVarUint } from "lib0/decoding";
-import { createEncoder, length as encoderLength, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
-import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import {
-  CHANNEL_BLOCK_YJS_FRAGMENT,
-  CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
-  CHANNEL_BLOCK_YJS_MSG_FLUSH,
-  CHANNEL_BLOCK_YJS_MSG_NOTICE,
-  CHANNEL_BLOCK_YJS_MSG_SYNC,
-  CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
-  type ChannelBlockYjsNotice,
-} from "@xmatrix/protocol";
-import { encodePageSync } from "../src/lib/pages/page-sync-codec";
+import { stubChannelBlockYjs } from "./channel-block-yjs-fixture";
 import { expect, test } from "./fixtures";
 import { fixtureJson } from "./in-page-api-fixtures";
 import {
@@ -25,13 +10,6 @@ import {
   routeHumanSocket,
 } from "./workspace-fixtures";
 
-function buildBlockNoticeFrame(payload: ChannelBlockYjsNotice): Buffer {
-  const writer = createEncoder();
-  writeVarUint(writer, CHANNEL_BLOCK_YJS_MSG_NOTICE);
-  writeVarString(writer, JSON.stringify(payload));
-  return Buffer.from(toUint8Array(writer));
-}
-
 async function mountBlockCrdtChannel(
   page: import("@playwright/test").Page,
   options: {
@@ -42,10 +20,6 @@ async function mountBlockCrdtChannel(
     readonly crdtEpoch?: string;
   },
 ) {
-  let committedVersion = 1;
-  let lastFlushedBody = options.initialBody;
-  let flushCount = 0;
-
   const channel = {
     ...E2E_CHANNEL,
     messageCount: options.history.length,
@@ -54,62 +28,8 @@ async function mountBlockCrdtChannel(
     updatedAt: E2E_NOW,
   };
 
-  const serverDoc = new Y.Doc();
-  prosemirrorToYXmlFragment(markdownToPageDoc(options.initialBody), serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT));
-
-  const escapedBlockId = options.blockId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  await page.routeWebSocket(new RegExp(`/ws/channels/[^/]+/blocks/${escapedBlockId}/yjs`, "u"), (socket) => {
-    const send = (bytes: Uint8Array) => socket.send(Buffer.from(bytes));
-    socket.send(buildBlockNoticeFrame({
-      type: "session",
-      channelId: E2E_CHANNEL.id,
-      blockId: options.blockId,
-      canEdit: true,
-      entityVersion: committedVersion,
-      ...(options.crdtEpoch ? { crdtEpoch: options.crdtEpoch } : {}),
-    }));
-    send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, serverDoc)));
-    socket.onMessage((message) => {
-      if (typeof message === "string") return;
-      const decoder = createDecoder(new Uint8Array(message));
-      const kind = readVarUint(decoder);
-      if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
-        const reply = createEncoder();
-        writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
-        syncProtocol.readSyncMessage(decoder, reply, serverDoc, "client");
-        if (encoderLength(reply) > 1) send(toUint8Array(reply));
-      } else if (kind === CHANNEL_BLOCK_YJS_MSG_FLUSH) {
-        flushCount += 1;
-        committedVersion += 1;
-        lastFlushedBody = pageDocToMarkdown(
-          yXmlFragmentToProseMirrorRootNode(serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT), pageSchema),
-        ).replace(/\n+$/u, "");
-        socket.send(buildBlockNoticeFrame({
-          type: "committed",
-          blockId: options.blockId,
-          entityVersion: committedVersion,
-          body: lastFlushedBody,
-          editedAt: new Date().toISOString(),
-        }));
-      }
-    });
-  });
-
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
-  await fixtureJson(
-    page,
-    `${options.blockId}-yjs-ticket`,
-    new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/blocks/${escapedBlockId}/yjs$`, "u"),
-    {
-      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}${options.ticketSuffix}`,
-      socketPath: `/ws/channels/${E2E_CHANNEL.id}/blocks/${options.blockId}/yjs`,
-      canEdit: true,
-      entityVersion: 1,
-      fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
-      heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
-    },
-    { method: "POST" },
-  );
+  const { flushedBodies } = await stubChannelBlockYjs(page, { ...options, channelId: E2E_CHANNEL.id });
   await fixtureJson(page, "channel-general-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages: options.history,
     hasMore: false,
@@ -120,8 +40,8 @@ async function mountBlockCrdtChannel(
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   return {
-    getFlushCount: () => flushCount,
-    getLastFlushedBody: () => lastFlushedBody,
+    getFlushCount: () => flushedBodies.length,
+    getLastFlushedBody: () => flushedBodies.at(-1) ?? options.initialBody,
   };
 }
 
@@ -229,7 +149,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
         rowIdx: tr && table ? Array.from(table.querySelectorAll("tr")).indexOf(tr) : -1,
         colIdx: td && tr ? Array.from(tr.children).indexOf(td) : -1,
         cellText: td?.textContent ?? null,
-        hasTailSlot: Boolean(document.querySelector('[data-testid="document-tail-slot"]')),
+        tailFocused: Boolean(document.querySelector('[data-document-section="end"] [contenteditable="true"]:focus')),
       };
     });
 
@@ -241,7 +161,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
 
-    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 1, colIdx: 2, hasTailSlot: false });
+    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 1, colIdx: 2, tailFocused: false });
 
     // 2. Type into that cell and wait past pause auto-commit.
     await page.keyboard.type("已确认");
@@ -250,7 +170,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     expect(afterType.rowIdx).toBe(1);
     expect(afterType.colIdx).toBe(2);
     expect(afterType.cellText).toBe("已确认");
-    expect(afterType.hasTailSlot).toBe(false);
+    expect(afterType.tailFocused).toBe(false);
 
     // 3. Simulate OS voice-dictation HUD stealing window focus briefly and returning.
     await page.evaluate(() => {
@@ -265,7 +185,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
 
     // Editor must remain mounted in place (NOT dismissed to channel tail).
     await expect(editEditor).toBeVisible();
-    await expect(page.locator('[data-testid="document-tail-slot"]')).toHaveCount(0);
+    await expect(page.locator('[data-document-section="end"] [contenteditable="true"]:focus')).toHaveCount(0);
 
     // Return OS window focus (voice finishes) and inject dictated text.
     await page.evaluate(() => {
@@ -280,7 +200,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     expect(afterVoice.rowIdx).toBe(1);
     expect(afterVoice.colIdx).toBe(2);
     expect(afterVoice.cellText).toBe("已确认语音补充");
-    expect(afterVoice.hasTailSlot).toBe(false);
+    expect(afterVoice.tailFocused).toBe(false);
 
     // 4. Blur editor cleanly via Escape, then click into empty row 2 col 1 (| 语音输入 | <empty> | 待定 |).
     await page.keyboard.press("Escape");
@@ -290,7 +210,7 @@ test.describe("Channel table typing and voice-dictation cursor stability", () =>
     await expect(editEditor).toBeVisible();
     await expect(editEditor).toHaveAttribute("data-live-block-crdt", "active");
     await expect(editEditor).toBeFocused();
-    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 2, colIdx: 1, hasTailSlot: false });
+    await expect.poll(readCaret).toMatchObject({ activeEditor: "edit", rowIdx: 2, colIdx: 1, tailFocused: false });
 
     // 5. Unified floating table toolbar (shared with Memory) appears and can add a row in place.
     const tableTools = tableRow.getByTestId("live-block-table-tools");

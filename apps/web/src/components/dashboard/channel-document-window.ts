@@ -1,0 +1,334 @@
+import {
+  CHANNEL_DOC_YJS_FRAGMENT, CHANNEL_DOC_YJS_SECTION_NODE, CHANNEL_DOC_YJS_SECTION_DOC_NODE,
+  CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, HUB_ROUTES, WEB_PROXY_ROUTES, channelDocumentSessionSocketPath,
+  type ChannelDocumentBlockSpan, type ChannelDocumentYjsFlushPayload, type ChannelDocumentYjsNotice,
+  type ChannelDocumentYjsTicketRequest, type ChannelDocumentYjsTicketResponse,
+  type ChannelBlockYjsFlushPayload, type DocumentTransactionFlowBlockUpdate,
+} from "@xmatrix/protocol";
+import * as Y from "yjs";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
+import {
+  ChannelBlockYjsSession, type ChannelBlockYjsEvent, type ChannelBlockYjsSessionInput, type ChannelBlockYjsUser,
+} from "./channel-block-yjs-client";
+
+type Input = ChannelBlockYjsSessionInput;
+type EventListener = (event: ChannelBlockYjsEvent) => void;
+type Request = (body: ChannelDocumentYjsTicketRequest, signal: AbortSignal) => Promise<ChannelDocumentYjsTicketResponse>;
+type Receipt = Extract<ChannelDocumentYjsNotice, { type: "committed" }>;
+type Lease = Pick<ChannelBlockYjsSession, "on" | "onPersistent" | "onEvict" | "fragment" | "awareness" |
+  "start" | "synced" | "fallback" | "entityVersion" | "canPark" | "park" | "resume" | "destroy" |
+  "hasPendingFlush" | "flush" | "flushDelete" | "bindComposingGate" | "bindInboundDeferGate" |
+  "flushPendingIfReady" | "flushDeferredInbound">;
+export type DocumentEditorBinding = Lease & {
+  append?: (launch: boolean, reason: ChannelDocumentYjsFlushPayload["reason"]) => Promise<DocumentTransactionFlowBlockUpdate>;
+};
+
+type Pending = {
+  section: Section;
+  payload: ChannelDocumentYjsFlushPayload;
+  accept?: (notice: Receipt) => void;
+  reject?: (error: Error) => void;
+  deadline?: ReturnType<typeof setTimeout>;
+};
+
+/** A single socket, awareness map and undoable Y.Doc for the current readable
+ * window. A recycled editor leases a child of that root, never a new Y.Doc. */
+class DocumentWindow {
+  readonly wire: ChannelBlockYjsSession;
+  readonly views = new Set<Section>();
+  readonly pending = new Map<string, Pending>();
+  blocks?: readonly ChannelDocumentBlockSpan[];
+  canAppend = false;
+  revision = 0;
+  private scope?: string;
+  private started = false;
+  private ended = false;
+  private historical = false;
+  constructor(readonly input: Input, request?: Request) {
+    this.wire = new ChannelBlockYjsSession({
+      ...input, window: {
+        ticket: signal => this.ticket(signal, request),
+        receive: notice => this.receive(notice),
+      },
+    });
+    this.wire.bindComposingGate(() => [...this.views].some(view => view.composing?.()));
+    this.wire.bindInboundDeferGate(() => [...this.views].some(view => view.deferring?.()));
+    this.wire.onPersistent(event => {
+      if (event.type === "synced") {
+        for (const pending of this.pending.values()) this.wire.flushDocument(pending.payload);
+        for (const view of this.views) view.ready();
+      } else if (event.type === "fallback" || event.type === "closed") this.end(event);
+      else if (event.type === "status") for (const view of this.views) view.emit(event);
+    });
+  }
+
+  private async ticket(signal: AbortSignal, request?: Request) {
+    const { channelId, token, blockId } = this.input;
+    const read: Request = request ?? ((body, signal) => xmatrixHubRead({
+      hubPath: HUB_ROUTES.channel_document_session(channelId),
+      webUrl: WEB_PROXY_ROUTES.channel_document_session(channelId),
+      method: "POST", token, signal, body,
+    }));
+    const base = { document: CHANNEL_DOC_YJS_FRAGMENT, limit: 80 } as const;
+    const readWindow = async (body: ChannelDocumentYjsTicketRequest) => {
+      try { return await read(body, signal); }
+      catch (error) {
+        const status = (error as { status?: number })?.status;
+        if (status === 401 || status === 403) this.end({ type: "closed", reason: "forbidden" });
+        throw error;
+      }
+    };
+    let ticket = await readWindow(base);
+    if (blockId && ticket.hasOlder && !ticket.blocks.some(block => block.blockId === blockId)) {
+      this.historical = true;
+      ticket = await readWindow({ ...base, anchorBlockId: blockId, focusBlockId: blockId });
+    }
+    const path = channelDocumentSessionSocketPath(channelId);
+    if (ticket.fragment !== CHANNEL_DOC_YJS_FRAGMENT || !Array.isArray(ticket.blocks)
+      || (ticket.socketPath !== path && !ticket.socketPath.startsWith(path + "?"))) throw new Error("invalid_document_ticket");
+    const key = JSON.stringify([ticket.socketPath, ticket.blocks.map(block => block.blockId)]);
+    if (this.scope && this.scope !== key) {
+      this.end({ type: "fallback", reason: "lineage_reset" });
+      throw new Error("lineage_reset");
+    }
+    this.scope = key;
+    this.blocks = ticket.blocks;
+    this.canAppend = !this.historical && ticket.canAppend;
+    if (!ticket.canEdit && !this.canAppend) {
+      this.end({ type: "closed", reason: "forbidden" });
+      throw new Error("read_only");
+    }
+    this.revision = ticket.contentRevision;
+    return ticket;
+  }
+
+  start() {
+    if (!this.started) { this.started = true; this.wire.start(); }
+  }
+
+  covers(input: Input) {
+    return !this.ended && this.wire.canPark() && input.channelId === this.input.channelId && input.token === this.input.token
+      && (!this.blocks || (input.blockId ? this.blocks.some(b => b.blockId === input.blockId) : this.canAppend));
+  }
+
+  section(id: string) {
+    const matches = this.wire.fragment.toArray().filter((node): node is Y.XmlElement =>
+      node instanceof Y.XmlElement && node.nodeName === CHANNEL_DOC_YJS_SECTION_NODE && node.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) === id);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  submit(item: Pending) {
+    const id = item.payload.opId!;
+    if (!this.wire.flushDocument(item.payload)) return false;
+    item.deadline = setTimeout(() => {
+      if (!this.pending.delete(id)) return;
+      const message = "The document save was not confirmed. Check the latest revision before retrying.";
+      item.reject?.(new Error(message));
+      item.section.emit({ type: "error", code: "document_unconfirmed", message });
+    }, 30000);
+    this.pending.set(id, item);
+    return true;
+  }
+
+  private receive(notice: ChannelDocumentYjsNotice) {
+    if (notice.type === "closed") {
+      this.end(notice.reason === "lineage_reset" ? { type: "fallback", reason: notice.reason } : { type: "closed", reason: "forbidden" });
+      return;
+    }
+    if (notice.type === "error") {
+      for (const item of this.pending.values()) {
+        clearTimeout(item.deadline);
+        item.reject?.(new Error(notice.message));
+        item.section.emit(notice);
+      }
+      this.pending.clear();
+      return;
+    }
+    if (!Array.isArray(notice.blocks) || !Number.isSafeInteger(notice.contentRevision)) return;
+    if (notice.contentRevision < this.revision && notice.type !== "committed") return;
+    if (notice.contentRevision >= this.revision) {
+      this.revision = notice.contentRevision;
+      this.blocks = notice.blocks;
+    }
+    if (notice.type === "session") {
+      this.canAppend = !this.historical && notice.canAppend;
+      return;
+    }
+    if (notice.type === "external_sync") {
+      for (const view of this.views) {
+        if (view.id && !notice.blocks.some(block => block.blockId === view.id && block.editable)) {
+          view.invalidate({ type: "closed", reason: "forbidden" });
+        }
+      }
+      for (const view of this.views) view.emit({
+        ...notice, blockId: view.id, entityVersion: view.entityVersion,
+      });
+      return;
+    }
+    if (notice.type !== "committed" || !Array.isArray(notice.updatedBlocks) || !Array.isArray(notice.removedBlockIds)) return;
+    const item = notice.opId && this.pending.get(notice.opId);
+    if (item) {
+      clearTimeout(item.deadline);
+      this.pending.delete(notice.opId!);
+      item.accept?.(notice);
+    }
+    for (const view of new Set([...this.views, ...(item ? [item.section] : [])])) {
+      const changed = notice.updatedBlocks.find(block => block.blockId === view.id);
+      if (changed) view.emit({ type: "committed", ...changed, editedAt: notice.editedAt, wokenInstanceIds: notice.wokenInstanceIds });
+      if (notice.removedBlockIds.includes(view.id)) view.invalidate({ type: "closed", reason: "deleted" });
+    }
+  }
+
+  detach(view: Section, drainFlush: boolean) {
+    this.views.delete(view);
+    if (!this.ended && !this.views.size) {
+      this.ended = true;
+      this.wire.destroy({ drainFlush: drainFlush || this.pending.size > 0 });
+    } else this.wire.flushPendingIfReady();
+  }
+
+  end(event: ChannelBlockYjsEvent) {
+    if (this.ended) return;
+    this.ended = true;
+    for (const item of this.pending.values()) {
+      clearTimeout(item.deadline);
+      item.reject?.(new Error("Document changed. Refresh and retry."));
+    }
+    this.pending.clear();
+    for (const view of this.views) view.invalidate(event);
+    this.wire.destroy();
+  }
+}
+
+class Section implements DocumentEditorBinding {
+  private readonly listeners = new Set<EventListener>();
+  private readonly persistent = new Set<EventListener>();
+  private readonly evictions = new Set<() => void>();
+  private element?: Y.XmlElement;
+  private terminal?: ChannelBlockYjsEvent;
+  private parked: boolean;
+  fallback = false;
+  composing: (() => boolean) | null = null;
+  deferring: (() => boolean) | null = null;
+  constructor(private readonly owner: DocumentWindow, private readonly input: Input) {
+    owner.views.add(this);
+    this.parked = !!input.startParked;
+    if (!this.parked) this.resume(input.user);
+  }
+
+  get id() { return this.element?.getAttribute("blockId") ?? this.input.blockId; }
+  get fragment(): Y.XmlFragment {
+    if (!this.element) throw new Error("Document section not synchronized");
+    return this.element.get(0) as Y.XmlElement;
+  }
+  get awareness() { return this.owner.wire.awareness; }
+  get synced() { return this.owner.wire.synced && !!this.element && this.canPark(); }
+  get entityVersion() { return this.owner.blocks?.find(b => b.blockId === this.id)?.entityVersion ?? 0; }
+  get hasPendingFlush() { return [...this.owner.pending.values()].some(item => item.section === this); }
+  start() {
+    this.owner.start();
+    if (this.owner.wire.synced) this.ready();
+  }
+  ready() {
+    if (this.terminal) return;
+    const allowed = this.id ? this.owner.blocks?.some(b => b.blockId === this.id && b.editable) : this.owner.canAppend;
+    const element = this.owner.section(this.id);
+    const doc = element?.get(0);
+    if (!allowed || !element || !(doc instanceof Y.XmlElement) || doc.nodeName !== CHANNEL_DOC_YJS_SECTION_DOC_NODE || (this.element && this.element !== element)) {
+      this.invalidate(allowed
+        ? { type: "fallback", reason: "lineage_reset" }
+        : { type: "closed", reason: "forbidden" });
+      return;
+    }
+    this.element = element;
+    this.emit({ type: "synced" });
+  }
+  on(listener: EventListener) {
+    this.listeners.add(listener);
+    const terminal = this.terminal;
+    if (terminal) queueMicrotask(() => { if (this.listeners.has(listener)) listener(terminal); });
+    return () => { this.listeners.delete(listener); };
+  }
+  onPersistent(listener: EventListener) { this.persistent.add(listener); return () => { this.persistent.delete(listener); }; }
+  onEvict(listener: () => void) { this.evictions.add(listener); return () => { this.evictions.delete(listener); }; }
+  emit(event: ChannelBlockYjsEvent) {
+    for (const listener of this.persistent) listener(event);
+    for (const listener of this.listeners) listener(event);
+  }
+  invalidate(event: ChannelBlockYjsEvent) {
+    if (this.terminal) return;
+    this.terminal = event;
+    this.fallback = true;
+    this.emit(event);
+    for (const listener of this.evictions) listener();
+  }
+  bindComposingGate(gate: (() => boolean) | null) { this.composing = gate; this.flushPendingIfReady(); }
+  bindInboundDeferGate(gate: (() => boolean) | null) { this.deferring = gate; this.flushPendingIfReady(); }
+  flushPendingIfReady() { this.owner.wire.flushPendingIfReady(); }
+  flushDeferredInbound() { this.owner.wire.flushDeferredInbound(); }
+  canPark() { return !this.fallback && this.owner.wire.canPark() && this.owner.views.has(this); }
+  park() {
+    this.parked = true;
+    this.composing = this.deferring = null;
+    this.listeners.clear();
+    this.flushPendingIfReady();
+    if ([...this.owner.views].every(view => view.parked)) this.awareness.setLocalState(null);
+  }
+  resume(user: ChannelBlockYjsUser) {
+    this.parked = false;
+    this.awareness.setLocalState({ user: { ...user, kind: "user" }, blockId: this.id });
+  }
+  destroy(options?: { drainFlush?: boolean }) {
+    this.listeners.clear();
+    this.evictions.clear();
+    this.owner.detach(this, !!options?.drainFlush);
+  }
+  private payload(reason: ChannelBlockYjsFlushPayload["reason"], opId = crypto.randomUUID() as string): ChannelDocumentYjsFlushPayload {
+    return { opId, expectedContentRevision: this.owner.revision, mode: this.id ? "edit" : "append",
+      reason: reason === "split" ? "submit" : reason };
+  }
+  flush(input: ChannelBlockYjsFlushPayload) {
+    return this.synced && this.owner.submit({ section: this,
+      payload: { ...this.payload(input.reason, input.commandId), invocationSelections: input.invocationSelections } });
+  }
+  flushDelete(reason: ChannelBlockYjsFlushPayload["reason"] = "blur") {
+    const commandId = crypto.randomUUID();
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+    const id = this.id;
+    if (!this.synced || !this.owner.submit({ section: this, payload: this.payload(reason, commandId), reject,
+      accept: notice => notice.removedBlockIds.includes(id) ? resolve() : reject(new Error("Deletion not confirmed")),
+    })) return null;
+    return { settled: promise, commandId, expectedEntityVersion: this.entityVersion };
+  }
+  append(launch: boolean, reason: ChannelDocumentYjsFlushPayload["reason"]) {
+    const known = new Set(this.owner.blocks?.map(block => block.blockId));
+    return new Promise<DocumentTransactionFlowBlockUpdate>((resolve, reject) => {
+      if (!this.synced || this.id || !this.owner.submit({ section: this, reject,
+        payload: { ...this.payload("pause"), reason, launch, wait: true },
+        accept: notice => {
+          const added = notice.updatedBlocks.filter(block => !known.has(block.blockId));
+          if (added.length === 1 && (!this.id || this.id === added[0]!.blockId)) resolve(added[0]!);
+          else reject(new Error("Append not confirmed"));
+        },
+      })) reject(new Error("Document is not synchronized"));
+    });
+  }
+}
+
+/** Owned by one timeline. Hovering a distant row must not tear down a live edit. */
+export function documentViewFactory(request?: Request) {
+  let current: DocumentWindow | undefined;
+  return (input: Input): DocumentEditorBinding => {
+    if (!current?.covers(input)) {
+      // Different windows must not disconnect the previous view mid-commit.
+      // Its final lease will drain and close the old connection.
+      if (current && (current.input.channelId !== input.channelId || current.input.token !== input.token)) {
+        current.end({ type: "closed", reason: "forbidden" });
+      }
+      current = new DocumentWindow(input, request);
+    }
+    return new Section(current, input);
+  };
+}

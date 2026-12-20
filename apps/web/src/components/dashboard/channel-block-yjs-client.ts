@@ -9,8 +9,10 @@ import {
   CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
   DEFAULT_HUB_URL,
-  HUB_ROUTES,
-  WEB_PROXY_ROUTES,
+  CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX,
+  type ChannelDocumentYjsFlushPayload,
+  type ChannelDocumentYjsNotice,
+  type ChannelDocumentYjsTicketResponse,
   normalizeHubUrl,
   type ChannelBlockYjsFlushPayload,
   type ChannelBlockYjsNotice,
@@ -28,7 +30,6 @@ import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { ReconnectingSocket, type SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import { createInboundSyncDeferBuffer, encodePageAwareness, encodePageSync, readPageSyncReply } from "@/lib/pages/page-sync-codec";
-import { xmatrixHubRead } from "@/lib/query/hub-read";
 
 const TICKET_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -61,6 +62,10 @@ export interface ChannelBlockYjsSessionInput {
   readonly user: ChannelBlockYjsUser;
   /** When true, connects and syncs Y.Doc silently without publishing local awareness until `resume(user)` is called. */
   readonly startParked?: boolean;
+  readonly window?: {
+    ticket(signal: AbortSignal): Promise<ChannelDocumentYjsTicketResponse>;
+    receive(notice: ChannelDocumentYjsNotice): void;
+  };
   readonly requestTicket?: (input: ChannelBlockYjsTicketRequest) => Promise<ChannelBlockYjsTicketResponse>;
   readonly createSocket?: (url: string, protocol: string) => SocketTransport;
 }
@@ -543,6 +548,7 @@ function collectTransactionRecoveryDeltas(
  * as the edit so all changes and `recoveryOpId` travel atomically in ONE single
  * Yjs `SYNC` frame (#118-1, #152, #173, #175, #177, #179)!
  */
+/** @testonly Historical single-block recovery log compatibility. */
 export function recordYjsRecoveryOp(
   doc: Y.Doc,
   fragment: Y.XmlFragment,
@@ -617,6 +623,7 @@ export function recordYjsRecoveryOp(
 }
 
 /** Marks a revoked/undone recovery operation with a durable CRDT tombstone in `Y.Doc` so neither Yjs nor a late FLUSH can resurrect it (#127-1). */
+/** @testonly Historical single-block recovery log compatibility. */
 export function removeYjsRecoveryOp(doc: Y.Doc, opId: string): void {
   const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
   if (!map.has(opId)) return;
@@ -662,17 +669,6 @@ export function createChannelBlockLocalUndoManager(fragment: Y.XmlFragment): Y.U
   });
 }
 
-function defaultRequestTicket(input: ChannelBlockYjsTicketRequest): Promise<ChannelBlockYjsTicketResponse> {
-  return xmatrixHubRead<ChannelBlockYjsTicketResponse>({
-    hubPath: HUB_ROUTES.channel_block_yjs(input.channelId, input.blockId),
-    webUrl: WEB_PROXY_ROUTES.channel_block_yjs(input.channelId, input.blockId),
-    token: input.token,
-    method: "POST",
-    body: { document: CHANNEL_BLOCK_YJS_FRAGMENT },
-    signal: input.signal,
-  });
-}
-
 function defaultCreateSocket(url: string, protocol: string): WebSocket {
   const socket = new WebSocket(url, protocol);
   socket.binaryType = "arraybuffer";
@@ -692,15 +688,8 @@ function isSocketOpen(socket: SocketTransport | null): socket is SocketTransport
   return Boolean(socket && socket.readyState === 1);
 }
 
-/**
- * Browser-side per-block `Y.Doc` CRDT client for Channel `LiveBlockEditor` (Track D2).
- *
- * Connects directly to Hub's `ChannelBlockSession` DO over ticketed binary WebSocket,
- * speaking `SYNC (0)`, `AWARENESS (1)`, `NOTICE (2)`, `FLUSH (3)` + `"ping"` heartbeat.
- * If the Hub ticket or initial handshake fails (e.g. 404/409/503 or read-only),
- * transitions cleanly to `fallback = true` so `LiveBlockEditor` seamlessly continues on
- * `live_block_draft_v1` + HTTP `PATCH` without blocking or losing user keystrokes.
- */
+/** Shared Yjs framing, IME deferral, reconnect epoch and drain lifetime.
+ * Only injected transports can use the legacy single-fragment wire codec. */
 export class ChannelBlockYjsSession {
   readonly doc = new Y.Doc();
   readonly fragment = this.doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
@@ -956,12 +945,23 @@ export class ChannelBlockYjsSession {
    * session is not active/open or while IME composition or epoch check is in progress.
    */
   flush(payload: ChannelBlockYjsFlushPayload): boolean {
+    return this.sendFlush(encodeChannelBlockFlush(payload));
+  }
+
+  flushDocument(payload: ChannelDocumentYjsFlushPayload): boolean {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_FLUSH);
+    encoding.writeVarString(encoder, JSON.stringify(payload));
+    return this.sendFlush(encoding.toUint8Array(encoder));
+  }
+
+  private sendFlush(frame: Uint8Array): boolean {
     if (!this.canTransmitSync() || !this.synced) return false;
     const socket = this.connection.current;
     if (!isSocketOpen(socket)) return false;
     this.flushPendingLocalUpdates();
     this.pendingFlushCount += 1;
-    socket.send(encodeChannelBlockFlush(payload));
+    socket.send(frame);
     return true;
   }
 
@@ -1105,15 +1105,14 @@ export class ChannelBlockYjsSession {
   }
 
   private async openSocket(): Promise<SocketTransport> {
-    const fetchTicket = this.input.requestTicket ?? defaultRequestTicket;
-    let ticket: ChannelBlockYjsTicketResponse;
+    const signal = AbortSignal.timeout(TICKET_TIMEOUT_MS);
+    let ticket: ChannelBlockYjsTicketResponse | ChannelDocumentYjsTicketResponse;
     try {
-      ticket = await fetchTicket({
-        channelId: this.input.channelId,
-        blockId: this.input.blockId,
-        token: this.input.token,
-        signal: AbortSignal.timeout(TICKET_TIMEOUT_MS),
+      if (this.input.window) ticket = await this.input.window.ticket(signal);
+      else if (this.input.requestTicket) ticket = await this.input.requestTicket({
+        channelId: this.input.channelId, blockId: this.input.blockId, token: this.input.token, signal,
       });
+      else throw new Error("missing_document");
     } catch (error: unknown) {
       if (!this.hasSyncedOnce) {
         this.triggerFallback(fallbackReasonOf(error));
@@ -1125,17 +1124,17 @@ export class ChannelBlockYjsSession {
       throw new Error("session_closed");
     }
 
-    if (!ticket.protocol.startsWith(CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX)) {
+    if (!ticket.protocol.startsWith(this.input.window ? CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX : CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX)) {
       if (!this.hasSyncedOnce) this.triggerFallback("unsupported_protocol");
       throw new Error("unsupported_protocol");
     }
-    if (!ticket.canEdit) {
+    if (!ticket.canEdit && !("canAppend" in ticket && ticket.canAppend)) {
       if (!this.hasSyncedOnce) this.triggerFallback("read_only");
       throw new Error("read_only");
     }
 
-    this.canEdit = ticket.canEdit;
-    this.entityVersion = ticket.entityVersion;
+    this.canEdit = ticket.canEdit || ("canAppend" in ticket && ticket.canAppend);
+    this.entityVersion = "entityVersion" in ticket ? ticket.entityVersion : ticket.contentRevision;
 
     const createSocket = this.input.createSocket ?? defaultCreateSocket;
     const socket = createSocket(channelBlockYjsSocketUrl(ticket.socketPath), ticket.protocol);
@@ -1179,6 +1178,20 @@ export class ChannelBlockYjsSession {
     }
 
     if (kind === CHANNEL_BLOCK_YJS_MSG_NOTICE) {
+      if (this.input.window) {
+        let message: ChannelDocumentYjsNotice;
+        try { message = JSON.parse(decoding.readVarString(decoder)); } catch { return; }
+        if (!message || ("channelId" in message && message.channelId !== this.input.channelId)) return;
+        if (message.type === "session") {
+          if (!this.acceptEpoch(message.crdtEpoch)) return;
+          this.canEdit = message.canEdit || message.canAppend;
+        }
+        if (message.type === "committed" && this.pendingFlushCount > 0) this.pendingFlushCount -= 1;
+        if (message.type === "error" || message.type === "closed") this.pendingFlushCount = 0;
+        this.input.window.receive(message);
+        if (message.type === "closed" || (this.draining && !this.pendingFlushCount)) this.closeNow();
+        return;
+      }
       const notice = decodeChannelBlockNotice(bytes);
       if (!notice) return;
       if (this.draining) {
@@ -1198,33 +1211,9 @@ export class ChannelBlockYjsSession {
         return;
       }
       if (notice.type === "session") {
-        const hasServerEpoch = typeof notice.crdtEpoch === "string" && notice.crdtEpoch.length > 0;
-        const epochMatches = Boolean(
-          hasServerEpoch && this.serverCrdtEpoch && notice.crdtEpoch === this.serverCrdtEpoch,
-        );
-        if (blockSessionCrdtReconnectAction(this.hasSyncedOnce, hasServerEpoch, epochMatches) === "reset_epoch") {
-          this.awaitingEpochCheck = false;
-          this.triggerFallback("crdt_epoch_reset");
-          return;
-        }
-        if (hasServerEpoch) {
-          this.serverCrdtEpoch = notice.crdtEpoch!;
-        }
+        if (!this.acceptEpoch(notice.crdtEpoch)) return;
         this.canEdit = notice.canEdit;
         this.entityVersion = notice.entityVersion;
-        if (this.awaitingEpochCheck) {
-          this.awaitingEpochCheck = false;
-          const socket = this.connection.current;
-          if (isSocketOpen(socket)) {
-            socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-            this.flushPendingLocalUpdates();
-            if (!this.parked) {
-              socket.send(
-                encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
-              );
-            }
-          }
-        }
       } else if (notice.type === "committed" || notice.type === "external_sync") {
         this.entityVersion = notice.entityVersion;
         if (notice.type === "committed" && this.pendingFlushCount > 0) {
@@ -1241,6 +1230,35 @@ export class ChannelBlockYjsSession {
       }
       this.emit(notice);
     }
+  }
+
+  private acceptEpoch(epoch: string | undefined) {
+    const hasServerEpoch = typeof epoch === "string" && epoch.length > 0;
+    const epochMatches = Boolean(
+      hasServerEpoch && this.serverCrdtEpoch && epoch === this.serverCrdtEpoch,
+    );
+    if (blockSessionCrdtReconnectAction(this.hasSyncedOnce, hasServerEpoch, epochMatches) === "reset_epoch") {
+      this.awaitingEpochCheck = false;
+      this.triggerFallback("crdt_epoch_reset");
+      return false;
+    }
+    if (hasServerEpoch) {
+      this.serverCrdtEpoch = epoch!;
+    }
+    if (this.awaitingEpochCheck) {
+      this.awaitingEpochCheck = false;
+      const socket = this.connection.current;
+      if (isSocketOpen(socket)) {
+        socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
+        this.flushPendingLocalUpdates();
+        if (!this.parked) {
+          socket.send(
+            encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
+          );
+        }
+      }
+    }
+    return true;
   }
 
   private closeNow(): void {

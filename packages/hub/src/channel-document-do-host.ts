@@ -1,0 +1,342 @@
+import type { DocumentTransactionSpan } from "@xmatrix/protocol";
+import type { AuthUser } from "./auth";
+import {
+  ChannelDocumentSession,
+  type ChannelDocumentLoadedHead,
+  type ChannelDocumentSessionPrincipal,
+} from "./channel-document-session";
+import {
+  MAX_DOCUMENT_WINDOW_CHUNKS,
+  projectHistoryPayloadWindow,
+  readSelectionHistory,
+} from "./channel-document-window";
+import { executeDocumentSessionChanges, type DocumentWriteActor } from "./document-transactions";
+import { channelDocumentSessionAccess } from "./postgres-message-authority";
+import { channelDocumentSessionId } from "./page-session-id";
+import type { Env } from "./types";
+
+const CHANNEL_DOC_TICKET_TTL_MS = 60_000;
+const CHANNEL_DOC_MAX_CONNECTIONS = 64;
+
+interface ChannelDocumentSocketAttachment {
+  readonly kind: "channel-doc";
+  readonly connectionId: string;
+  readonly channelId: string;
+  readonly windowScopeHash: string;
+  readonly principal: ChannelDocumentSessionPrincipal;
+  readonly canEdit: boolean;
+  readonly canAppend: boolean;
+}
+
+interface ChannelDocumentTicket {
+  readonly channelId: string;
+  readonly windowScopeHash: string;
+  readonly principal: ChannelDocumentSessionPrincipal;
+  readonly canEdit: boolean;
+  readonly canAppend: boolean;
+  readonly head?: ChannelDocumentLoadedHead;
+  readonly expiresAt: number;
+}
+
+export function isChannelDocumentSocket(socket: WebSocket): boolean {
+  const att = socket.deserializeAttachment() as { kind?: unknown } | null;
+  return att?.kind === "channel-doc";
+}
+
+export function channelDocumentSessionStub(
+  env: Env,
+  channelId: string,
+  windowScopeHash: string,
+): DurableObjectStub | null {
+  if (!env.RELAY_PAGE_SESSION) return null;
+  const id = env.RELAY_PAGE_SESSION.idFromName(channelDocumentSessionId(channelId, windowScopeHash));
+  return env.RELAY_PAGE_SESSION.get(id);
+}
+
+function sectionsFromWindow(
+  window: ReturnType<typeof projectHistoryPayloadWindow>,
+) {
+  return window.chunks.map((ch) => ({
+    blockId: ch.chunkId,
+    body: ch.body,
+    editable: ch.editable,
+    ...(ch.entityVersion !== undefined ? { entityVersion: ch.entityVersion } : {}),
+  }));
+}
+
+export class ChannelDocumentDoHost {
+  private readonly tickets = new Map<string, ChannelDocumentTicket>();
+  private identity: { readonly channelId: string; readonly windowScopeHash: string } | null = null;
+  private session: ChannelDocumentSession | null = null;
+
+  constructor(
+    private readonly ctx: DurableObjectState,
+    private readonly env: Env,
+  ) {}
+
+  private async authorized(att: ChannelDocumentSocketAttachment | ChannelDocumentTicket): Promise<boolean> {
+    try {
+      const access = await channelDocumentSessionAccess(this.env, att.channelId, att.principal.id);
+      return access.canWrite === true || (!att.canEdit && !att.canAppend);
+    } catch {
+      return false;
+    }
+  }
+
+  private bind(channelId: string, windowScopeHash: string): ChannelDocumentSession {
+    if (
+      this.identity
+      && (this.identity.channelId !== channelId || this.identity.windowScopeHash !== windowScopeHash)
+    ) {
+      throw new Error("channel document session identity mismatch");
+    }
+    this.identity = { channelId, windowScopeHash };
+    if (!this.session) {
+      this.session = this.createSession(channelId, windowScopeHash);
+    }
+    return this.session;
+  }
+
+  private forEachSocket(fn: (socket: WebSocket, att: ChannelDocumentSocketAttachment) => void): void {
+    for (const socket of this.ctx.getWebSockets()) {
+      const att = socket.deserializeAttachment() as ChannelDocumentSocketAttachment | null;
+      if (!att || att.kind !== "channel-doc") continue;
+      try {
+        fn(socket, att);
+      } catch {
+        /* socket already closed */
+      }
+    }
+  }
+
+  private createSession(channelId: string, windowScopeHash: string): ChannelDocumentSession {
+    return new ChannelDocumentSession({
+      channelId,
+      windowScopeHash,
+      loadHead: async (principal) => {
+        const history = await readSelectionHistory(this.env, {
+          channelId,
+          principal: { kind: "user", id: principal.id },
+          order: "position",
+          limit: MAX_DOCUMENT_WINDOW_CHUNKS,
+        });
+        const window = projectHistoryPayloadWindow(channelId, history);
+        return {
+          contentRevision: window.view.contentRevision ?? 0,
+          hasOlder: window.view.hasOlder,
+          windowToken: window.view.windowToken!,
+          blocks: window.view.blocks ?? [],
+          sections: sectionsFromWindow(window),
+        };
+      },
+      commitChanges: async (input) => {
+        const authUser: AuthUser = {
+          id: input.principal.id,
+          email: "",
+          name: input.principal.label,
+        };
+        const actor: DocumentWriteActor = {
+          principal: { kind: "user", id: input.principal.id },
+          from: (input.principal.actorSnapshot ?? {
+            kind: "user",
+            id: input.principal.id,
+            name: input.principal.label,
+          }) as DocumentWriteActor["from"],
+        };
+
+        const head = this.session?.currentHead;
+        if (!head) throw new Error("Document head unavailable");
+        const blocks = new Map(head.blocks.map(block => [block.blockId, block]));
+        const bodies = new Map(head.sections.map(section => [section.blockId, section.body]));
+        const base = {
+          source: { kind: "flow" as const, channelId },
+          expectedRevision: input.expectedContentRevision, windowToken: input.windowToken,
+        };
+        const changes: { span: DocumentTransactionSpan; insertText: string }[] = input.edits.map(edit => {
+          const block = blocks.get(edit.blockId);
+          const previous = bodies.get(edit.blockId);
+          if (!block || previous === undefined) throw new Error("Document section moved");
+          // Retain source offsets outside the changed text (including comment anchors).
+          let prefix = 0;
+          let suffix = 0;
+          const next = edit.nextBody;
+          while (prefix < previous.length && prefix < next.length && previous[prefix] === next[prefix]) prefix++;
+          while (suffix < Math.min(previous.length, next.length) - prefix
+            && previous.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
+          // A boundary through a UTF-16 pair would make the serialized text invalid.
+          if (prefix && /[\uD800-\uDBFF]/u.test(previous[prefix - 1]!)) prefix--;
+          if (suffix && /[\uDC00-\uDFFF]/u.test(previous.at(-suffix)!)) suffix--;
+          return {
+            span: {
+              ...base, from: block.start + prefix, to: block.end - suffix,
+              startBlockId: edit.blockId, startCharOffset: prefix,
+              endBlockId: edit.blockId, endCharOffset: previous.length - suffix,
+              expectedText: previous.slice(prefix, previous.length - suffix),
+            },
+            insertText: next.slice(prefix, next.length - suffix),
+          };
+        });
+        if (input.tailAppendText) {
+          const at = input.windowToken.totalChars;
+          changes.push({ span: { ...base, from: at, to: at, expectedText: "", appendAtTail: true },
+            insertText: input.tailAppendText });
+        }
+        const { results } = await executeDocumentSessionChanges(this.env, {
+          hostChannelId: channelId, authUser, actor, opId: input.opId, changes,
+          session: {
+            ...(input.launch !== undefined ? { launch: input.launch } : {}),
+            ...(input.wait !== undefined ? { wait: input.wait } : {}),
+            ...(input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
+          },
+        });
+        const latestReceipt = results[0];
+        if (!latestReceipt?.windowToken || !latestReceipt.blocks) throw new Error("Missing document receipt");
+        const appendedBlockId = input.tailAppendText ? latestReceipt.focusBlockId : undefined;
+        for (const update of latestReceipt.updatedBlocks ?? []) bodies.set(update.blockId, update.body);
+        return {
+          contentRevision: latestReceipt.newRevision,
+          windowToken: latestReceipt.windowToken,
+          blocks: latestReceipt.blocks,
+          sections: latestReceipt.blocks.map(block => {
+            const body = bodies.get(block.blockId);
+            if (body === undefined) throw new Error("Unexpected section outside the committed window");
+            return { blockId: block.blockId, body, editable: block.editable, entityVersion: block.entityVersion };
+          }),
+          updatedBlocks: latestReceipt.updatedBlocks ?? [],
+          removedBlockIds: latestReceipt.removedBlockIds ?? [],
+          evictBlockIds: latestReceipt.evictBlockIds ?? [],
+          editedAt: latestReceipt.updatedAt ?? new Date().toISOString(),
+          ...(appendedBlockId ? { appendedBlockId } : {}),
+        };
+      },
+      send: (connectionId, data) => this.dispatchSocket((att) => att.connectionId === connectionId, (ws) => ws.send(data)),
+      broadcast: (data, exceptConnectionId) => this.dispatchSocket((att) => att.connectionId !== exceptConnectionId, (ws) => ws.send(data)),
+      close: (connectionId, code, reason) => this.dispatchSocket((att) => att.connectionId === connectionId, (ws) => ws.close(code, reason)),
+    });
+  }
+
+  private dispatchSocket(
+    match: (att: ChannelDocumentSocketAttachment) => boolean,
+    action: (socket: WebSocket) => void,
+  ): void {
+    this.forEachSocket((socket, att) => {
+      if (this.session?.hasClient(att.connectionId) && match(att)) action(socket);
+    });
+  }
+
+  async onRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/internal/channel-doc/ticket") {
+      const body = (await request.json().catch(() => null)) as
+        | (Omit<ChannelDocumentTicket, "expiresAt"> & { readonly ticket: string })
+        | null;
+      if (!body?.ticket || !body.channelId || !body.windowScopeHash || !body.principal?.id) {
+        return Response.json({ error: "Invalid channel document ticket" }, { status: 400 });
+      }
+      this.bind(body.channelId, body.windowScopeHash);
+      const now = Date.now();
+      for (const [key, item] of this.tickets) {
+        if (item.expiresAt < now) this.tickets.delete(key);
+      }
+      if (this.tickets.size >= CHANNEL_DOC_MAX_CONNECTIONS) {
+        return Response.json({ error: "Too many pending channel document tickets" }, { status: 429 });
+      }
+      this.tickets.set(body.ticket, {
+        channelId: body.channelId,
+        windowScopeHash: body.windowScopeHash,
+        principal: body.principal,
+        canEdit: body.canEdit === true,
+        canAppend: body.canAppend === true,
+        ...(body.head ? { head: body.head } : {}),
+        expiresAt: now + CHANNEL_DOC_TICKET_TTL_MS,
+      });
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-doc/external-sync") {
+      const body = (await request.json().catch(() => null)) as
+        | { readonly head?: ChannelDocumentLoadedHead; readonly authorLabel?: string }
+        | null;
+      if (!body?.head || !this.session) {
+        return Response.json({ applied: false });
+      }
+      const outcome = await this.session.applyExternalSync({
+        head: body.head,
+        authorLabel: body.authorLabel || "external",
+      });
+      return Response.json(outcome);
+    }
+
+    if (url.pathname === "/ws-channel-doc") {
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+        return new Response("Expected WebSocket upgrade", { status: 426 });
+      }
+      const ticketValue = request.headers.get("x-xmatrix-channel-doc-ticket") ?? "";
+      const ticket = this.tickets.get(ticketValue);
+      this.tickets.delete(ticketValue);
+      if (!ticket || ticket.expiresAt < Date.now()) {
+        return new Response("Invalid or expired channel document ticket", { status: 401 });
+      }
+      if (!await this.authorized(ticket)) return new Response("Channel access changed", { status: 403 });
+      const session = this.bind(ticket.channelId, ticket.windowScopeHash);
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+      const connectionId = crypto.randomUUID();
+      const attachment: ChannelDocumentSocketAttachment = {
+        kind: "channel-doc",
+        connectionId,
+        channelId: ticket.channelId,
+        windowScopeHash: ticket.windowScopeHash,
+        principal: ticket.principal,
+        canEdit: ticket.canEdit,
+        canAppend: ticket.canAppend,
+      };
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment(attachment);
+      await session.connect(
+        {
+          id: connectionId,
+          principal: ticket.principal,
+          canEdit: ticket.canEdit,
+          canAppend: ticket.canAppend,
+        },
+        ticket.head,
+      );
+      const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
+      return new Response(null, {
+        status: 101,
+        webSocket: client,
+        ...(protocol ? { headers: { "sec-websocket-protocol": protocol } } : {}),
+      });
+    }
+
+    return new Response("Not found", { status: 404 });
+  }
+
+  async onSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const att = socket.deserializeAttachment() as ChannelDocumentSocketAttachment | null;
+    if (!att || att.kind !== "channel-doc") return;
+    const session = this.session;
+    if (!session?.hasClient(att.connectionId)) {
+      socket.close(4009, "lineage_reset");
+      return;
+    }
+    if (typeof message === "string") {
+      if (!await this.authorized(att)) socket.close(4003, "forbidden");
+      else if (message === "ping") socket.send("pong");
+      return;
+    }
+    try {
+      await session.receive(att.connectionId, new Uint8Array(message));
+    } catch {
+      socket.close(1003, "Invalid channel document session frame");
+    }
+  }
+
+  async onSocketClose(socket: WebSocket): Promise<void> {
+    const att = socket.deserializeAttachment() as ChannelDocumentSocketAttachment | null;
+    if (!att || att.kind !== "channel-doc" || !this.session) return;
+    await this.session.disconnect(att.connectionId);
+  }
+}

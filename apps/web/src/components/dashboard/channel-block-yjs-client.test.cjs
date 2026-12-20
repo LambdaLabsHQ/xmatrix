@@ -674,9 +674,15 @@ test("ChannelBlockYjsPool prewarms silently without phantom awareness, reuses sy
     assert.equal(ticketCalls, 1);
     pool.release("ch-1", "blk-1", "tok-1", reacquired1.session);
 
-    // 5. LRU eviction (maxParked = 2): prewarming blk-2 and blk-3 evicts oldest blk-1.
+    // 5. Hovering neighbors cannot replace the current document. Leasing
+    // two additional sections still exercises LRU eviction of the first.
     pool.prewarm({ channelId: "ch-1", blockId: "blk-2", token: "tok-1", user });
-    pool.prewarm({ channelId: "ch-1", blockId: "blk-3", token: "tok-1", user });
+    await flushMicrotasks();
+    assert.equal(ticketCalls, 1);
+    for (const blockId of ["blk-2", "blk-3"]) {
+      const { session } = pool.acquire({ channelId: "ch-1", blockId, token: "tok-1", user });
+      pool.release("ch-1", blockId, "tok-1", session);
+    }
     await flushMicrotasks();
     assert.equal(pool.parkedSize, 2);
     assert.equal(sock1.readyState, 3, "LRU-evicted oldest parked socket must close immediately when no flush is pending");
@@ -1218,5 +1224,69 @@ test("ChannelBlockYjsSession.bindInboundDeferGate defers remote AI sync and awar
     aiAwarenessDoc.destroy();
     session.destroy({ drainFlush: false });
     serverDoc.destroy();
+  }
+});
+
+test("one authorized document socket backs two editable sections and a new paragraph after a protected end", async () => {
+  const { documentViewFactory } = require("./channel-document-window.ts");
+  const { parseChannelDocumentYjsFlushPayload } = require("@xmatrix/protocol");
+  const channelId = "c1";
+  const blocks = ["a", "b", "protected"].map((blockId, i) => ({ blockId, entityVersion: i + 1, editable: i < 2 }));
+  const ticket = { channelId, blocks, fragment: "prosemirror", heartbeat: "ping", contentRevision: 42,
+    canEdit: true, canAppend: true, protocol: "xmatrix-channel-doc-yjs-v1.test",
+    socketPath: "/ws/channels/c1/document/session?scope=test" };
+  const socket = createFakeSocket();
+  let ticketCalls = 0;
+  const acquire = documentViewFactory(async () => { ticketCalls++; return ticket; });
+  const bind = blockId => acquire({ channelId, blockId, token: "test", user: { name: "Alice", color: "red" },
+    createSocket: () => socket });
+  const views = [bind("a"), bind("b"), bind("protected"), bind("")];
+  const [first, second, locked, tail] = views;
+  const server = new Y.Doc();
+  try {
+    const fragment = server.getXmlFragment("prosemirror");
+    for (const blockId of ["a", "b", "protected", ""]) {
+      const section = new Y.XmlElement("section");
+      section.setAttribute("blockId", blockId);
+      fragment.push([section]);
+      const doc = new Y.XmlElement("doc");
+      section.push([doc]);
+      prosemirrorToYXmlFragment(markdownToPageDoc(blockId), doc);
+    }
+    for (const view of views) view.start();
+    await flushMicrotasks();
+    assert.equal(ticketCalls, 1);
+    socket.open();
+    socket.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "A" }));
+    exchangeServerSync(socket, server);
+    assert.equal(locked.synced, false);
+    assert.equal(locked.flush({}), false);
+    assert.equal(first.fragment.doc, second.fragment.doc);
+    assert.equal(second.fragment.doc, tail.fragment.doc);
+    assert.equal(first.awareness, tail.awareness);
+    assert.equal(fragmentToMarkdown(first.fragment), "a");
+    assert.equal(fragmentToMarkdown(second.fragment), "b");
+    first.bindComposingGate(() => true);
+    assert.equal(second.flush({}), false);
+    first.bindComposingGate(null);
+    prosemirrorToYXmlFragment(markdownToPageDoc("new text"), tail.fragment);
+    const result = tail.append(false, "pause");
+    const dec = decoding.createDecoder(socket.sent.at(-1));
+    assert.equal(decoding.readVarUint(dec), 3);
+    const payload = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
+    assert.equal(payload.mode, "append");
+    assert.equal(payload.expectedContentRevision, 42);
+    socket.receiveBinary(encodeNotice({ type: "committed", opId: payload.opId, channelId, contentRevision: 43,
+      blocks: [...blocks, { blockId: "fresh", entityVersion: 1 }], removedBlockIds: [],
+      updatedBlocks: [{ blockId: "fresh", body: "new text", entityVersion: 1 }] }));
+    assert.equal((await result).blockId, "fresh");
+    first.destroy();
+    assert.equal(socket.closed, false);
+    socket.receiveBinary(encodeNotice({ type: "closed", reason: "forbidden" }));
+    assert.equal(second.synced, false);
+    assert.equal(socket.closed, true);
+  } finally {
+    for (const view of views) view.destroy();
+    server.destroy();
   }
 });

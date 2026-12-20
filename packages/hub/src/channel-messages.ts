@@ -3,6 +3,9 @@ import {
   PostgresNornProgramRepository,
   XMATRIX_SYSTEM_AUTHOR_ID,
   type MessageLiveRouting,
+  type AuthorityDatabase,
+  type DatabaseTransaction,
+  type PostgresMessagePlacement,
   type ResolvedMessageWorkTarget,
 } from "@xmatrix/db";
 import {
@@ -1379,6 +1382,45 @@ export async function channelMessageAnnotations(
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageAnnotations(env, input, scope));
 }
 
+function bindAppendRouting(committed: Record<string, unknown>, liveRouting: unknown, workTarget: unknown) {
+  const committedWork = isCommittedWorkTarget(workTarget) ? workTarget : undefined;
+  if (isLiveRouting(liveRouting)) {
+    committedRouting.set(committed, committedWork ? { ...liveRouting, workTarget: committedWork } : liveRouting);
+  }
+  if (committedWork) committedWorkTargets.set(committed, committedWork);
+}
+
+// The enclosing document command holds the shard fence and revision lock.
+// Keep admission, reservations, accounting and the append in that same tx.
+export async function appendDocumentSectionInTx(
+  env: Env, db: AuthorityDatabase, tx: DatabaseTransaction, placement: PostgresMessagePlacement,
+  channelId: string, command: Record<string, unknown>,
+) {
+  const { spaceId } = placement;
+  const database: AuthorityDatabase = {
+    cacheMode: "disabled",
+    placementHints: db.placementHints,
+    // Repository session lifetimes end here. Only the outer command may commit or roll back.
+    openSession: () => ({ ...database, close: async () => {} }),
+    health: context => db.health(context),
+    transaction: (context, run) => {
+      const target = context.placement;
+      if (target && (target.spaceId !== spaceId || target.shardId !== placement.shardId ||
+        target.placementEpoch !== placement.placementEpoch)) throw new Error("Document placement changed");
+      return run(tx);
+    },
+  };
+  const { liveRouting, workTarget, billingNotice, ...committed } = await postgresMessageAppend(
+    env, channelId, command, { database, spaceId, placement },
+  );
+  bindAppendRouting(committed, liveRouting, workTarget);
+  return { committed, afterCommit: async () => {
+    await mirrorAgentInboxWake(env, { spaceId, channelId, command, placement }, { database: db })
+      .catch(error => console.warn("Document wake mirror failed", error instanceof Error ? error.name : "unknown"));
+    await postBillingNotice(env, channelId, billingNotice);
+  } };
+}
+
 export async function appendChannelMessage(
   env: Env,
   channelId: string,
@@ -1400,11 +1442,7 @@ export async function appendChannelMessage(
       env, channelId, routedCommand, { ...scope, spaceId, placement,
         agentSendFingerprint: httpEvidence?.agentSendFingerprint },
     );
-    const committedWork = isCommittedWorkTarget(workTarget) ? workTarget : undefined;
-    if (isLiveRouting(liveRouting)) {
-      committedRouting.set(committed, committedWork ? { ...liveRouting, workTarget: committedWork } : liveRouting);
-    }
-    if (committedWork) committedWorkTargets.set(committed, committedWork);
+    bindAppendRouting(committed, liveRouting, workTarget);
     await mirrorAgentInboxWake(
       env,
       { spaceId, channelId, command, placement },

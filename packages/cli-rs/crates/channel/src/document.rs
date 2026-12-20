@@ -36,6 +36,19 @@ pub struct ChannelDocumentTransclusionRef {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct ChannelDocumentBlockAttachment {
+    pub id: String,
+    pub slot: usize,
+    pub content_hash: String,
+    pub mime_type: String,
+    pub name: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelDocumentBlockSpan {
     pub block_id: String,
     pub start: usize,
@@ -44,6 +57,8 @@ pub struct ChannelDocumentBlockSpan {
     pub entity_version: Option<u64>,
     pub editable: bool,
     pub has_attachments: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ChannelDocumentBlockAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transclusions: Vec<ChannelDocumentTransclusionRef>,
 }
@@ -154,6 +169,10 @@ pub struct ChannelDocumentCommentView {
     pub resolved_at: Option<String>,
     #[serde(default)]
     pub resolved_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_source: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_spans: Vec<serde_json::Value>,
     #[serde(default)]
     pub replies: Vec<ChannelDocumentCommentReply>,
 }
@@ -488,17 +507,33 @@ async fn cmd_channel_doc_comment(
             end_block,
             end_char,
             window_token,
+            source_spans_json,
             body: text,
             json,
         } => {
-            if quote.is_none() && start.is_none() && start_block.is_none() {
+            if quote.is_none()
+                && start.is_none()
+                && start_block.is_none()
+                && source_spans_json.is_none()
+            {
                 return Err(CliError::Http(
-                    "Pass --quote <text>, --start <N> --window-token '<JSON>', or --start-block <ID> --start-char <N> to anchor the comment"
+                    "Pass --quote <text>, --start <N> --window-token '<JSON>', --start-block <ID> --start-char <N>, or --source-spans-json '<JSON>' to anchor the comment"
                         .into(),
                 ));
             }
             let mut body = serde_json::Map::new();
             body.insert("body".into(), serde_json::Value::String(text));
+            if let Some(raw_spans) = source_spans_json {
+                let parsed: serde_json::Value = serde_json::from_str(&raw_spans).map_err(|err| {
+                    CliError::Http(format!("Invalid --source-spans-json payload: {err}"))
+                })?;
+                if !parsed.as_array().is_some_and(|arr| !arr.is_empty()) {
+                    return Err(CliError::Http(
+                        "--source-spans-json must be a non-empty JSON array".into(),
+                    ));
+                }
+                body.insert("sourceSpans".into(), parsed);
+            }
             insert_anchor_fields(
                 &mut body,
                 AnchorSpec {
@@ -645,14 +680,75 @@ pub async fn cmd_channel_doc(
             window_token,
             expected_revision,
             op_id,
+            remove_attachments,
+            append_at_tail,
             json,
         } => {
+            let op_id = document_operation_id(op_id)?;
+            if append_at_tail || !remove_attachments.is_empty() {
+                let wt = require_window_token_for_offsets(
+                    window_token.as_deref(),
+                    if append_at_tail { "--append-at-tail" } else { "--remove-attachment" },
+                )?;
+                let resolved_channel_id =
+                    resolve_channel_reference(hub_url, token, &channel_id).await?;
+                let (from, to, expected_text) = if append_at_tail {
+                    (wt.total_chars as u64, wt.total_chars as u64, String::new())
+                } else {
+                    let (Some(f), Some(t)) = (range_start, range_end) else {
+                        return Err(CliError::Http(
+                            "--remove-attachment requires --range-start <N> --range-end <N> --window-token '<JSON>'"
+                                .into(),
+                        ));
+                    };
+                    (f.min(t), f.max(t), old_text.unwrap_or_default())
+                };
+                let mut span = serde_json::Map::new();
+                span.insert(
+                    "source".into(),
+                    serde_json::json!({ "kind": "flow", "channelId": resolved_channel_id }),
+                );
+                span.insert(
+                    "expectedRevision".into(),
+                    serde_json::Value::Number(expected_revision.unwrap_or(wt.content_revision).into()),
+                );
+                span.insert("from".into(), serde_json::Value::Number(from.into()));
+                span.insert("to".into(), serde_json::Value::Number(to.into()));
+                span.insert("windowToken".into(), serde_json::to_value(&wt)?);
+                span.insert("expectedText".into(), serde_json::Value::String(expected_text));
+                if !remove_attachments.is_empty() {
+                    span.insert("removeAttachmentIds".into(), serde_json::json!(remove_attachments));
+                }
+                if append_at_tail {
+                    span.insert("appendAtTail".into(), serde_json::Value::Bool(true));
+                }
+                let mut tx_body = serde_json::Map::new();
+                tx_body.insert("opId".into(), serde_json::Value::String(op_id));
+                tx_body.insert("insertText".into(), serde_json::Value::String(new_text));
+                tx_body.insert(
+                    "spans".into(),
+                    serde_json::Value::Array(vec![serde_json::Value::Object(span)]),
+                );
+                let res: serde_json::Value = post_channel_doc_resolved(
+                    hub_url,
+                    token,
+                    &resolved_channel_id,
+                    "transactions",
+                    tx_body,
+                )
+                .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!("Committed document transaction.");
+                }
+                return Ok(());
+            }
             check_target_form(
                 start_block.is_some(),
                 start_char.is_some() || end_block.is_some() || end_char.is_some(),
                 range_start.is_some() || range_end.is_some(),
             )?;
-            let op_id = document_operation_id(op_id)?;
             let mut body = serde_json::Map::new();
             body.insert("opId".into(), serde_json::Value::String(op_id.clone()));
             if let Some(expected_rev) = expected_revision {
@@ -1251,6 +1347,8 @@ mod tests {
                     end_char: None,
                     window_token: None,
                     expected_revision: None,
+                    remove_attachments: vec![],
+                    append_at_tail: false,
                     json: true,
                 },
             ),
@@ -1286,6 +1384,7 @@ mod tests {
                         end_block: None,
                         end_char: None,
                         window_token: None,
+                        source_spans_json: None,
                         body: "Tighten wording".into(),
                         json: true,
                     },
@@ -1334,6 +1433,8 @@ mod tests {
                 end_char: None,
                 window_token: None,
                 expected_revision: None,
+                remove_attachments: vec![],
+                append_at_tail: false,
                 json: true,
             },
         )
@@ -1385,6 +1486,7 @@ mod tests {
                     end_block: None,
                     end_char: None,
                     window_token: None,
+                    source_spans_json: None,
                     body: "Note".into(),
                     json: true,
                 },
@@ -1506,6 +1608,8 @@ mod tests {
                     end_char: None,
                     window_token: Some(older_window_token_json.into()),
                     expected_revision: Some(55),
+                    remove_attachments: vec![],
+                    append_at_tail: false,
                     json: true,
                 },
             ),
@@ -1541,6 +1645,7 @@ mod tests {
                         end_block: Some("b-1".into()),
                         end_char: Some(0),
                         window_token: None,
+                        source_spans_json: None,
                         body: "Reverse cross-block comment".into(),
                         json: true,
                     },
@@ -1561,6 +1666,135 @@ mod tests {
         cursor_res.expect("older-window cursor");
         comment_res.expect("two-endpoint comment");
         undo_res.expect("doc transaction undo");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn channel_doc_supports_media_removal_tail_append_and_cross_source_comments() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let wt_json = r#"{"contentRevision":8,"firstBlockId":"m1","lastBlockId":"m2","totalChars":40}"#;
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(3, "application/json", |headers, body| {
+                if headers.starts_with("POST /api/channels/ch-1/document/transactions ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    let span = &parsed["spans"][0];
+                    if span.get("appendAtTail") == Some(&json!(true)) {
+                        assert_eq!(span["from"], 40);
+                        assert_eq!(span["to"], 40);
+                        assert_eq!(parsed["insertText"], "Tail note");
+                    } else {
+                        assert_eq!(span["removeAttachmentIds"], json!(["att-vid"]));
+                        assert_eq!(span["from"], 5);
+                        assert_eq!(span["to"], 18);
+                    }
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "transactionGroupId": "grp-m1",
+                        "opId": parsed["opId"],
+                        "results": [{ "source": { "kind": "flow", "channelId": "ch-1" }, "newRevision": 9 }],
+                        "undo": { "transactionGroupId": "grp-m1", "inverseSpans": [] }
+                    }))
+                    .unwrap();
+                }
+                if headers.starts_with("POST /api/channels/ch-1/document/comments ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["sourceSpans"].as_array().unwrap().len(), 2);
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "comment": {
+                            "id": "cmt-cross",
+                            "docStart": 0,
+                            "docEnd": 9,
+                            "quote": "FlowAlpha",
+                            "body": "Cross-source check",
+                            "status": "open",
+                            "authorLabel": "Alice",
+                            "authorKind": "user",
+                            "createdAt": "2026-12-20T22:00:00Z",
+                            "crossSource": true,
+                            "sourceSpans": parsed["sourceSpans"],
+                            "replies": []
+                        }
+                    }))
+                    .unwrap();
+                }
+                panic!("unexpected request: {headers}");
+            });
+
+        let (media_res, tail_res, cross_res) = tokio::join!(
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Patch {
+                    op_id: Some("op-media-1".into()),
+                    channel_id: "ch-1".into(),
+                    old_text: Some("old".into()),
+                    new_text: " ".into(),
+                    before_context: None,
+                    after_context: None,
+                    range_start: Some(5),
+                    range_end: Some(18),
+                    start_block: None,
+                    start_char: None,
+                    end_block: None,
+                    end_char: None,
+                    window_token: Some(wt_json.into()),
+                    expected_revision: Some(8),
+                    remove_attachments: vec!["att-vid".into()],
+                    append_at_tail: false,
+                    json: true,
+                },
+            ),
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Patch {
+                    op_id: Some("op-tail-1".into()),
+                    channel_id: "ch-1".into(),
+                    old_text: None,
+                    new_text: "Tail note".into(),
+                    before_context: None,
+                    after_context: None,
+                    range_start: None,
+                    range_end: None,
+                    start_block: None,
+                    start_char: None,
+                    end_block: None,
+                    end_char: None,
+                    window_token: Some(wt_json.into()),
+                    expected_revision: Some(8),
+                    remove_attachments: vec![],
+                    append_at_tail: true,
+                    json: true,
+                },
+            ),
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Comment {
+                    command: ChannelDocCommentCommand::Add {
+                        channel_id: "ch-1".into(),
+                        quote: None,
+                        start: None,
+                        end: None,
+                        start_block: None,
+                        start_char: None,
+                        end_block: None,
+                        end_char: None,
+                        window_token: Some(wt_json.into()),
+                        source_spans_json: Some(
+                            r#"[{"source":{"kind":"flow","channelId":"ch-1"},"expectedRevision":8,"startBlockId":"m1","startCharOffset":0,"endBlockId":"m1","endCharOffset":9,"quote":"FlowAlpha"},{"source":{"kind":"page","spaceId":"sp-1","pageId":"pg-1"},"expectedRevision":1,"startCharOffset":0,"endCharOffset":5,"quote":"Bravo"}]"#
+                                .into(),
+                        ),
+                        body: "Cross-source check".into(),
+                        json: true,
+                    },
+                },
+            ),
+        );
+        media_res.expect("media-bearing transaction");
+        tail_res.expect("tail-append transaction");
+        cross_res.expect("cross-source comment");
         server.join().unwrap();
     }
 }

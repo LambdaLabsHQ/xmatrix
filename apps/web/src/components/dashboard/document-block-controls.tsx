@@ -25,7 +25,7 @@ import type {
 import { DraftStandbyCollaboratorSection } from "./draft-standby-collaborator";
 import type { SpaceAgentCatalogSnapshot } from "./draft-standby-state";
 import { DetailBlock } from "./workspace-admin-views";
-import { sentPictures } from "./inline-attachments";
+import { channelMediaUrl, sentPictures } from "./inline-attachments";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
@@ -77,7 +77,7 @@ export function buildNewConversationSendSnapshotSync(input: {
         { body: input.body, selections: [] },
         (ref) => {
           const at = attachments.findIndex((item) => item.id === ref);
-          return at < 0 ? undefined : at + 1;
+          return at < 0 ? undefined : channelMediaUrl(attachments[at]) ?? at + 1;
         },
       )
     : { body: input.body };
