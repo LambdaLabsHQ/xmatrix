@@ -58,7 +58,8 @@ import {
   CONNECTOR_EMBED_SCHEME,
   parseConnectorEmbedHref,
 } from "./flow-inline-embeds-model";
-import { MessagePicture } from "./inline-pictures";
+import { parseChannelFile } from "@xmatrix/protocol";
+import { DocumentFile, MessagePicture } from "./inline-pictures";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
 import { MediaLink } from "./media-player";
 import { MentionRichText, NonOperationalMentions, useMarkdownSourceBaseOffset } from "./mention-read-chip";
@@ -1134,6 +1135,7 @@ function renderHastNode(
     case "a": {
       const href = typeof props.href === "string" ? props.href : "";
       const children = renderHastChildren(node.children, options, false);
+      if (parseChannelFile(href)) return <DocumentFile key={key} src={href}>{children}</DocumentFile>;
       if (href.startsWith(GITHUB_FILE_REFERENCE_SCHEME)) {
         const reference = parseGitHubFileReference(href);
         if (reference) {

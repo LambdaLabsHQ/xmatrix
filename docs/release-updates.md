@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Edit Flow and its embedded pages together
+
+Type in an existing paragraph or at the end of Flow in one live document. Selections can include images, files and text on embedded Memory pages. Undo restores removed attachments. Replies to a discussion across sources are visible only to readers with access to every cited page.
+
+Ship migrations 0337 and 0338 before Hub, then Web and CLI. The first writable session verifies all legacy blocks before switching reads. Keep compatibility writes and old links during rollout. Verify an old window, concurrent edits, image retrieval, cross-source replies and undo. Recover by reverting the services through CI and keeping the additive tables.
+
 ## Unreleased — Read problem titles separately from their controls
 
 Screen readers announce the problem heading separately from the repeat count and Dismiss button.

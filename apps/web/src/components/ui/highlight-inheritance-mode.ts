@@ -10,6 +10,7 @@ const HIGHLIGHT_FALLBACK_CSS = [
   ".light .xmatrix-app :not(:where(.identity-avatar, .identity-avatar *))::selection{background:var(--local-human-selection-bg,oklch(0.3 0 0 / 0.18))}",
   "::highlight(page-find){background-color:color-mix(in oklch,var(--app-wood-panel-base,oklch(0.83 0.07 76)) 45%,transparent)}",
   "::highlight(page-find-current){background-color:color-mix(in oklch,var(--app-wood-panel-base,oklch(0.83 0.07 76)) 100%,var(--foreground) 12%)}",
+  "::highlight(flow-discussion){background-color:color-mix(in oklch,var(--accent,oklch(0.62 0.16 250)) 26%,transparent)}",
   "::highlight(flow-cross-select){background-color:color-mix(in oklch,var(--accent,oklch(0.62 0.16 250)) 26%,transparent)}",
   ".site-page ::selection{color:var(--site-ink);background:oklch(0.82 0.085 75 / 0.34)}",
 ].join("");

@@ -13,7 +13,7 @@ import {
 } from "@xmatrix/protocol";
 import { appAddressOrigin } from "@/lib/app-address";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
-import { pinDocumentRange } from "../document/document-range";
+import { pinDocumentRange, pinSourceComment } from "../document/document-range";
 import { readDocumentWindow } from "../document/use-document-transactions";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
@@ -53,6 +53,7 @@ function allocateCommentClientMessageId(): string {
 
 export function useChannelInlineComments(options: {
   readonly channel: LiveChannel | null;
+  readonly refreshSourceComments: () => void;
   readonly refreshDocument?: () => Promise<void>;
   readonly token: string | null;
   readonly isJoined: boolean;
@@ -158,7 +159,8 @@ export function useChannelInlineComments(options: {
       method: "POST",
       body: payload,
     });
-    await options.refreshDocument?.();
+    if (thread.sourceSpans) options.refreshSourceComments();
+    else await options.refreshDocument?.();
   });
 
   const deleteComment = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
@@ -199,14 +201,17 @@ export function useChannelInlineComments(options: {
       if (!body || !token || !channel?.id || attachments?.length) {
         throw new UserFacingProblem("跨段批注需要纯文本。");
       }
-      const pinned = pinDocumentRange(await readDocumentWindow(channel.id, token, range.anchor.blockId, range.focus.blockId), range);
-      if (!pinned) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
+      const view = await readDocumentWindow(channel.id, token, range.anchor.blockId, range.focus.blockId);
+      const sources = activeReductionComposer.documentSources;
+      const pinned = sources ? null : pinDocumentRange(view, range);
+      const request = sources ? pinSourceComment(view, sources, body) : pinned ? { range: pinned, quote: range.quote, body } : null;
+      if (!request) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
       await xmatrixApiRequest({
-        url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,
-        body: { range: pinned, quote: range.quote, body },
+        url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token, body: request,
       });
       setActiveReductionComposer(current => current?.documentRange === range ? null : current);
-      void options.refreshDocument?.();
+      if (sources) options.refreshSourceComments();
+      else void options.refreshDocument?.();
       return;
     }
     const clientMessageId = allocateCommentClientMessageId();
@@ -294,7 +299,7 @@ export function useChannelInlineComments(options: {
   });
 
   const promoteThreadToChannel = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
-    if (!channel?.id || !onPromoteCommentToChannel) return;
+    if (thread.sourceSpans || !channel?.id || !onPromoteCommentToChannel) return;
     const share = effectiveChannelShareState(channel);
     const sourceMessageUrl = share.publicId
       ? absoluteChannelDocumentUrl(channel, [], { kind: "block", blockId: thread.targetMessageId })

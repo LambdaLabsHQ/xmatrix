@@ -476,7 +476,7 @@ const AGENT_RUN_PATTERN_ROUTES: readonly AgentRunRouteRule[] = [
   [["GET"], /^\/api\/spaces\/[^/]+\/cross-space-read-grants\/[^/]+$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+(?:\/(?:messages|diagnostics|logs))?$/u],
   [["GET"], /^\/api\/machine-daemons\/harness-actions\/[^/]+$/u],
-  [["POST"], /^\/api\/channels\/[^/]+\/(?:metadata-restore|join|leave|messages|messages\/receipt|page-output|pre-review|page-writeback|pull-requests|workflow-runs|space-flows|collaborators\/reconcile|inline-comments(?:\/[^/]+\/(?:replies|crystallize))?|document\/(?:patch|cursor|transactions\/undo|comments(?:\/[^/]+)?))$/u],
+  [["POST"], /^\/api\/channels\/[^/]+\/(?:metadata-restore|join|leave|messages|messages\/receipt|page-output|pre-review|page-writeback|pull-requests|workflow-runs|space-flows|collaborators\/reconcile|inline-comments(?:\/[^/]+\/(?:replies|crystallize))?|document\/(?:append(?:\/receipt)?|patch|cursor|transactions(?:\/undo)?|comments(?:\/[^/]+)?))$/u],
   [["DELETE"], /^\/api\/channels\/[^/]+\/(?:space-flows|pull-requests|workflow-runs|subscriptions(?:\/[^/]+)?)$/u],
   [["POST"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/(?:reactions|move(?:\/revert)?)$/u],
   [["POST"], /^\/api\/admin\/email-campaigns\/[^/]+\/send$/u],

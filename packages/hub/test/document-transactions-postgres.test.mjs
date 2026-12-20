@@ -5,6 +5,8 @@ import * as protocol from "@xmatrix/protocol";
 import * as shared from "../src/index-shared.ts";
 import * as messages from "../src/channel-messages.ts";
 import * as adapter from "../src/channel-document-adapter.ts";
+import * as commentsStore from "../src/channel-document-comments-store.ts";
+import * as storageCutover from "../src/channel-document-storage-cutover.ts";
 import * as windows from "../src/channel-document-window.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { PostgresPageRepository } from "@xmatrix/db";
@@ -14,13 +16,17 @@ import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
 import {
   DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
+  executeDocumentSessionChanges,
   executeUnifiedDocumentPatch,
   undoUnifiedDocumentTransaction,
 } from "../src/document-transactions.ts";
 import {
+  postgresCachedMessageRoute,
   postgresMessageAppend,
   postgresMessageErrorResponse,
   postgresMessageHistory,
+  postgresMessageMove,
+  postgresMessageMutation,
   postgresMessageOutline,
 } from "../src/postgres-message-authority.ts";
 import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
@@ -33,13 +39,16 @@ const { projectChannelDocumentComments, projectChannelDocumentWindow } = adapter
 async function commentClient(env, channelId, user) {
   const modules = {
     "@xmatrix/protocol": protocol,
+    "@xmatrix/db": await import("@xmatrix/db"),
+    "./channel-document-storage-cutover": storageCutover,
     "./index-shared": { ...shared, requireAuth: async () => user },
     "./agent-run-channel-delegation": { messageMutationActor },
     "./channel-messages": messages,
     "./delete-inline-comment": { deleteInlineComment },
     "./channel-document-window": windows,
     "./channel-document-adapter": adapter,
-    "./postgres-message-authority": { postgresMessageErrorResponse },
+    "./channel-document-comments-store": commentsStore,
+    "./postgres-message-authority": { postgresCachedMessageRoute, postgresMessageErrorResponse },
   };
   const routes = await loadCommonJsSourceModule(new URL("../src/index-routes-channel-document.ts", import.meta.url),
     name => modules[name] ?? {});
@@ -76,6 +85,36 @@ async function readProjectedFlow(env, channelId, principal) {
   });
 }
 
+function makeIsolatedEnv(f) {
+  return {
+    RELAY_POSTGRES: { connectionString: f.url.toString() },
+    RELAY_POSTGRES_SHARD_ID: "shard-0",
+    RELAY_RUNTIME: recordingRuntimeNamespace([], async () => Response.json({ delivered: 1 })),
+  };
+}
+
+async function seedIsolatedChannel(f, { spaceId, channelId, members }) {
+  await seedMessageSpace(f.client, {
+    space: spaceId,
+    channel: channelId,
+    at: new Date().toISOString(),
+    tables: [],
+  });
+  await f.run("INSERT INTO data.space_control_heads VALUES ($1, 0, now()) ON CONFLICT DO NOTHING", [spaceId]);
+  await f.run(
+    `INSERT INTO control.channel_space_directory (channel_id, space_id, updated_at)
+     VALUES ($1, $2, now())`,
+    [channelId, spaceId],
+  );
+  for (const m of members) {
+    await f.run(
+      `INSERT INTO data.space_members (space_id, user_id, role, version, email, display_name, created_at, updated_at)
+       VALUES ($1, $2, $3, 1, $4, $5, now(), now())`,
+      [spaceId, m.id, m.role, m.email, m.name],
+    );
+  }
+}
+
 integration(
   "unified document transactions commit and undo Flow + embedded Memory Page atomically, replay idempotently, and roll back on 403/409",
   async () => {
@@ -84,35 +123,21 @@ integration(
     const channelId = "ch-doc";
     const ownerId = "owner";
     const viewerId = "viewer-page";
-    const env = {
-      RELAY_POSTGRES: { connectionString: f.url.toString() },
-      RELAY_POSTGRES_SHARD_ID: "shard-0",
-      RELAY_RUNTIME: recordingRuntimeNamespace([], async () => Response.json({ delivered: 1 })),
-    };
+    const env = makeIsolatedEnv(f);
     const placement = { spaceId, shardId: "shard-0", placementEpoch: 1 };
     const deps = { database: f.session, placement };
     const ownerAuth = makeAuthUser(ownerId, "Owner");
     const viewerAuth = makeAuthUser(viewerId, "Viewer");
 
     try {
-      await seedMessageSpace(f.client, {
-        space: spaceId,
-        channel: channelId,
-        at: new Date().toISOString(),
-        tables: [],
+      await seedIsolatedChannel(f, {
+        spaceId,
+        channelId,
+        members: [
+          { id: ownerId, role: "owner", email: "owner@example.test", name: "Owner" },
+          { id: viewerId, role: "member", email: "viewer@example.test", name: "Viewer" },
+        ],
       });
-      await f.run("INSERT INTO data.space_control_heads VALUES ($1, 0, now()) ON CONFLICT DO NOTHING", [spaceId]);
-      await f.run(
-        `INSERT INTO control.channel_space_directory (channel_id, space_id, updated_at)
-         VALUES ($1, $2, now())`,
-        [channelId, spaceId],
-      );
-      await f.run(
-        `INSERT INTO data.space_members (space_id, user_id, role, version, email, display_name, created_at, updated_at)
-         VALUES ($1, $2, 'owner', 1, 'owner@example.test', 'Owner', now(), now()),
-                ($1, $3, 'member', 1, 'viewer@example.test', 'Viewer', now(), now())`,
-        [spaceId, ownerId, viewerId],
-      );
 
       const ownerActor = await messageMutationActor(env, ownerAuth, channelId);
       assert.equal(ownerActor instanceof Response, false);
@@ -682,6 +707,732 @@ integration(
       assert.equal(projectChannelDocumentComments(await readComments()).length, 0);
       await undoUnifiedDocumentTransaction(env, { ...channel, request: { opId: randomUUID(), undo: cleared.undo } });
       checkThreads(await readComments(), "new words");
+
+      // Phase 2 real-PG checks:
+      // 1) Unified document storage mirrors live blocks & content revision into data.channel_documents + data.channel_document_blocks.
+      const docHeadRows = await f.run(
+        `SELECT content_revision FROM data.channel_documents WHERE space_id = $1 AND channel_id = $2`,
+        [spaceId, fenceChannel],
+      );
+      assert.equal(docHeadRows.length, 1);
+      assert.ok(Number(docHeadRows[0].content_revision) >= 1);
+      const docBlockRows = await f.run(
+        `SELECT block_id, body, archived_at FROM data.channel_document_blocks
+         WHERE space_id = $1 AND channel_id = $2 ORDER BY block_id`,
+        [spaceId, fenceChannel],
+      );
+      assert.ok(docBlockRows.some((row) => row.archived_at === null && row.body.includes("new words")));
+
+      // 2) Cross-source (Flow <-> Restricted Memory Page) comments enforce dual-reader permissions
+      //    and never leak restricted Page text into data.messages.annotations_json.
+      const secretPage = await pageRepo.create({
+        requestId: randomUUID(),
+        spaceId,
+        principal: { kind: "user", id: ownerId, label: "Owner" },
+        title: "Secret Design",
+        body: "# Secret Design\n\nConfidentialBravo",
+        accessMode: "restricted",
+      });
+      const seedTestChannel = async (cid, name) => {
+        await f.run(
+          `INSERT INTO data.channels (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
+           VALUES ($1, $2, $3, $1, 'open', $1, 1, '{}', now(), now())`,
+          [cid, spaceId, name],
+        );
+        await f.run(
+          `INSERT INTO control.channel_space_directory (channel_id, space_id, updated_at)
+           VALUES ($1, $2, now())`,
+          [cid, spaceId],
+        );
+      };
+      const crossChannel = `cross-${randomUUID().slice(0, 8)}`;
+      const outsiderAuth = viewerAuth;
+      await seedTestChannel(crossChannel, "Cross Comment");
+      const c1Body = `FlowAlpha page:${secretPage.page.pageId}`;
+      await postgresMessageAppend(env, crossChannel, {
+        commandId: `cmd-${randomUUID()}`,
+        messageId: "xc-1",
+        channelId: crossChannel,
+        body: c1Body,
+        sender: { kind: "user", id: ownerId, name: "Owner" },
+        principal: { kind: "user", id: ownerId },
+      }, deps);
+      const crossWin = await readProjectedFlow(env, crossChannel, { kind: "user", id: ownerId });
+      const ownerCrossActor = await messageMutationActor(env, ownerAuth, crossChannel);
+      const outsiderCrossActor = await messageMutationActor(env, outsiderAuth, crossChannel);
+      const tokenStart = c1Body.indexOf(`page:${secretPage.page.pageId}`);
+      const createdCross = await commentsStore.createCrossSourceDocumentComment(env, {
+        channelId: crossChannel,
+        authUser: ownerAuth,
+        actor: ownerCrossActor,
+        authorLabel: "Owner",
+        window: crossWin,
+        request: {
+          body: "Review secret alignment",
+          windowToken: crossWin.view.windowToken,
+          sourceSpans: [
+            {
+              source: { kind: "flow", channelId: crossChannel },
+              expectedRevision: crossWin.view.contentRevision,
+              startBlockId: "xc-1",
+              startCharOffset: 0,
+              endBlockId: "xc-1",
+              endCharOffset: 9,
+              quote: "FlowAlpha",
+            },
+            {
+              source: { kind: "page", spaceId, pageId: secretPage.page.pageId },
+              expectedRevision: secretPage.page.headRevision,
+              startCharOffset: 17,
+              endCharOffset: 34,
+              quote: "ConfidentialBravo",
+              placement: { blockId: "xc-1", tokenStart },
+            },
+          ],
+        },
+      });
+      assert.equal(createdCross.crossSource, true);
+      assert.equal(createdCross.sourceSpans?.length, 2);
+
+      // Owner sees the cross-source comment and can reply; outsider (Channel reader without Page access) sees 0 comments & gets 404!
+      const ownerVisible = await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
+        channelId: crossChannel,
+        authUser: ownerAuth,
+        window: crossWin,
+      });
+      assert.equal(ownerVisible.length, 1);
+      const outsiderVisible = await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
+        channelId: crossChannel,
+        authUser: outsiderAuth,
+        window: crossWin,
+      });
+      assert.equal(outsiderVisible.length, 0);
+      await assert.rejects(
+        commentsStore.updateCrossSourceDocumentComment(env, {
+          channelId: crossChannel,
+          commentId: createdCross.id,
+          authUser: outsiderAuth,
+          actor: outsiderCrossActor,
+          authorLabel: "Outsider",
+          window: crossWin,
+          update: { action: "reply", body: "Snooping" },
+        }),
+        (err) => err instanceof DocumentTransactionHttpError && err.status === 404,
+      );
+      const ownerReplied = await commentsStore.updateCrossSourceDocumentComment(env, {
+        channelId: crossChannel,
+        commentId: createdCross.id,
+        authUser: ownerAuth,
+        actor: ownerCrossActor,
+        authorLabel: "Owner",
+        window: crossWin,
+        update: { action: "reply", body: "Aligned" },
+      });
+      assert.equal(ownerReplied?.replies.length, 1);
+      const removeCross = await commentClient(env, crossChannel, ownerAuth);
+      const deletion = { action: "delete", source: "annotation", version: createdCross.version };
+      await removeCross(createdCross.id, deletion, 409);
+      await removeCross(createdCross.id, { ...deletion, version: ownerReplied.version });
+      assert.deepEqual(await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
+        channelId: crossChannel, authUser: ownerAuth, window: crossWin,
+      }), []);
+      // Confirm zero restricted Page text leaked into legacy data.messages.annotations_json!
+      const legacyAnnotRows = await f.run(
+        `SELECT annotations_json::text AS raw FROM data.messages WHERE space_id = $1 AND channel_id = $2`,
+        [spaceId, crossChannel],
+      );
+      assert.equal(legacyAnnotRows.some((r) => String(r.raw).includes("ConfidentialBravo")), false);
+
+      // 3) Media-bearing cross-block merge deletes ONLY removeAttachmentIds, migrates surviving attachments
+      //    atomically, and restores deleted attachments on grouped undo.
+      const mediaChannel = `media-${randomUUID().slice(0, 8)}`;
+      await seedTestChannel(mediaChannel, "Media Tx");
+      const h1 = "1".repeat(64);
+      const h2 = "2".repeat(64);
+      const h3 = "3".repeat(64);
+      const attImg = { id: "att-img", objectKey: `objects/${h1}`, contentHash: h1, size: 1024, mimeType: "image/png", name: "a.png" };
+      const attVid = { id: "att-vid", objectKey: `objects/${h2}`, contentHash: h2, size: 4096, mimeType: "video/mp4", name: "b.mp4" };
+      const attKeep = { id: "att-keep", objectKey: `objects/${h3}`, contentHash: h3, size: 512, mimeType: "image/jpeg", name: "c.jpg" };
+      const appendMediaBlock = (messageId, body, sealedAttachments) =>
+        postgresMessageAppend(env, mediaChannel, {
+          commandId: `cmd-${randomUUID()}`,
+          messageId,
+          channelId: mediaChannel,
+          body,
+          sealedAttachments,
+          authorityRootUserId: ownerId,
+          sender: { kind: "user", id: ownerId, name: "Owner" },
+          principal: { kind: "user", id: ownerId },
+        }, deps);
+      await appendMediaBlock("med-1", "Alpha ![a](attachment:1) cut", [attImg]);
+      await appendMediaBlock("med-2", "Bravo ![c](attachment:1) end", [attKeep, attVid]);
+      const mediaWin = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
+      const mediaActor = await messageMutationActor(env, ownerAuth, mediaChannel);
+      const mFrom = mediaWin.view.text.indexOf("cut");
+      const mTo = mediaWin.view.text.indexOf("![c]");
+      const mediaCommit = await executeUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel,
+        authUser: ownerAuth,
+        actor: mediaActor,
+        request: {
+          opId: `media-merge-${randomUUID()}`,
+          insertText: " ",
+          spans: [
+            {
+              source: { kind: "flow", channelId: mediaChannel },
+              expectedRevision: mediaWin.view.contentRevision,
+              windowToken: mediaWin.view.windowToken,
+              from: mFrom,
+              to: mTo,
+              expectedText: mediaWin.view.text.slice(mFrom, mTo),
+              removeAttachmentIds: ["att-vid"],
+            },
+          ],
+        },
+      });
+      assert.deepEqual(mediaCommit.results[0].removedBlockIds, ["med-2"]);
+      const refsAfterMerge = await f.run(
+        `SELECT message_id, attachment_id FROM data.message_attachment_refs
+         WHERE space_id = $1 AND channel_id = $2 ORDER BY message_id, attachment_id`,
+        [spaceId, mediaChannel],
+      );
+      assert.deepEqual(
+        refsAfterMerge.map((r) => `${r.message_id}:${r.attachment_id}`),
+        ["med-1:att-img", "med-1:att-keep"],
+      );
+      const mediaText = async () => (await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId })).view.text;
+      const mergedText = await mediaText();
+      assert.equal(mergedText, "Alpha ![a](attachment:1)  ![c](attachment:2) end");
+      const forged = structuredClone(mediaCommit.undo);
+      forged.inverseSpans[0].restoreAttachments[0].objectKey = "objects/unrelated";
+      await assert.rejects(undoUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel, authUser: ownerAuth, actor: mediaActor,
+        request: { opId: randomUUID(), undo: forged },
+      }), (err) => err.code === "invalid_undo");
+      assert.equal(await mediaText(), mergedText);
+      const restoredMedia = await undoUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel,
+        authUser: ownerAuth,
+        actor: mediaActor,
+        request: { opId: `media-undo-${randomUUID()}`, undo: mediaCommit.undo },
+      });
+      const refsAfterUndo = await f.run(
+        `SELECT attachment_id FROM data.message_attachment_refs
+         WHERE space_id = $1 AND channel_id = $2 ORDER BY attachment_id`,
+        [spaceId, mediaChannel],
+      );
+      assert.deepEqual(refsAfterUndo.map((r) => r.attachment_id), ["att-img", "att-keep", "att-vid"]);
+
+      assert.equal(await mediaText(), "Alpha ![a](attachment:1) cut\n\nBravo ![c](attachment:2) end");
+      await undoUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel, authUser: ownerAuth, actor: mediaActor,
+        request: { opId: randomUUID(), undo: restoredMedia.undo },
+      });
+      assert.equal(await mediaText(), mergedText);
+      assert.equal((await f.run(
+        "SELECT attachment_id FROM data.message_attachment_refs WHERE space_id = $1 AND channel_id = $2",
+        [spaceId, mediaChannel],
+      )).length, 2);
+
+      // 4) Pure tail append (`appendAtTail: true`) succeeds when tail is a read-only system block without touching it.
+      const tailWin = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
+      const appendedTail = await executeUnifiedDocumentTransaction(env, {
+        hostChannelId: mediaChannel,
+        authUser: ownerAuth,
+        actor: mediaActor,
+        request: {
+          opId: `tail-append-${randomUUID()}`,
+          insertText: "\n\nAppended tail block",
+          spans: [
+            {
+              source: { kind: "flow", channelId: mediaChannel },
+              expectedRevision: tailWin.view.contentRevision,
+              windowToken: tailWin.view.windowToken,
+              from: tailWin.view.totalChars,
+              to: tailWin.view.totalChars,
+              expectedText: "",
+              appendAtTail: true,
+            },
+          ],
+        },
+      });
+      assert.equal(appendedTail.results[0].updatedBlocks?.length, 1);
+      assert.equal(appendedTail.results[0].updatedBlocks?.[0]?.body, "Appended tail block");
+
+
+      const sessionId = `flush-${randomUUID().slice(0, 8)}`;
+      await seedTestChannel(sessionId, "Section flush");
+      const sessionActor = await messageMutationActor(env, ownerAuth, sessionId);
+      for (const body of ["First", "Second"]) {
+        await postgresMessageAppend(env, sessionId, {
+          commandId: randomUUID(), messageId: randomUUID(), channelId: sessionId, body,
+          principal: sessionActor.principal, sender: sessionActor.from,
+        }, deps);
+      }
+      const readSession = async () => (await readProjectedFlow(env, sessionId, sessionActor.principal)).view;
+      const initial = await readSession();
+      const { windowToken, contentRevision: expectedRevision, totalChars } = initial;
+      const base = { source: { kind: "flow", channelId: sessionId }, windowToken, expectedRevision };
+      const flush = {
+        hostChannelId: sessionId, authUser: ownerAuth, actor: sessionActor, opId: randomUUID(), session: {},
+        changes: [
+          { span: { ...base, from: 0, to: 5, expectedText: "First" }, insertText: "A" },
+          { span: { ...base, from: 7, to: 13, expectedText: "Second" }, insertText: "B" },
+          { span: { ...base, from: totalChars, to: totalChars, appendAtTail: true, expectedText: "" }, insertText: "C" },
+        ],
+      };
+      // Fail after both mutations, at receipt persistence. A retry must see the old head.
+      await f.run(`CREATE FUNCTION reject_session_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.idempotency_key = 'doc-tx:${flush.opId}' THEN RAISE EXCEPTION 'flush injection'; END IF; RETURN NEW; END $$`);
+      await f.run(`CREATE TRIGGER reject_flush BEFORE INSERT ON data.idempotency_keys
+        FOR EACH ROW EXECUTE FUNCTION reject_session_receipt()`);
+      await assert.rejects(executeDocumentSessionChanges(env, flush), /flush injection/u);
+      await f.run("DROP TRIGGER reject_flush ON data.idempotency_keys");
+      assert.deepEqual((await readSession()).windowToken, windowToken);
+      assert.equal((await readSession()).text, initial.text);
+      const saved = await executeDocumentSessionChanges(env, flush);
+      assert.equal((await readSession()).text, "A\n\nB\n\nC");
+      assert.equal(saved.results[0].updatedBlocks.length, 3);
+      assert.equal((await executeDocumentSessionChanges(env, flush)).reused, true);
+      assert.deepEqual((await readSession()).windowToken, saved.results[0].windowToken);
+      await undoUnifiedDocumentTransaction(env, {
+        hostChannelId: sessionId, authUser: ownerAuth, actor: sessionActor,
+        request: { opId: randomUUID(), undo: saved.undo },
+      });
+      assert.equal((await readSession()).text, initial.text);
+
+      // 5) Full storage cutover proof: backfill legacy channel rows -> switch storage_mode='document'
+      //    -> read independently from data.channel_document_blocks (ZERO data.messages reads!)
+      //    -> verify byte-for-byte text/windowToken/attachment parity, legacy #doc:<id> & #seq links,
+      //    and fail-closed read permission enforcement!
+      const beforeCutover = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
+      const cutover = await storageCutover.cutoverChannelToDocumentStorage(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+      });
+      assert.ok(cutover.backfilledBlocks >= 2);
+      assert.equal(cutover.verifiedChars, beforeCutover.view.totalChars);
+
+      const cutoverRead = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+        limit: 80,
+      });
+      assert.equal(cutoverRead.cutover, true);
+      const independentWindow = projectChannelDocumentWindow(
+        mediaChannel,
+        cutoverRead.payload.messages ?? [],
+        Boolean(cutoverRead.payload.hasMore),
+        { contentRevision: cutoverRead.payload.contentAuthority?.contentRevision ?? 0 },
+      );
+      assert.equal(independentWindow.view.text, beforeCutover.view.text);
+      assert.deepEqual(independentWindow.view.windowToken, beforeCutover.view.windowToken);
+      assert.equal(independentWindow.view.blocks?.some((b) => (b.attachments?.length ?? 0) > 0), true);
+
+      // Legacy #doc:<blockId> and #<seq> links resolve strictly from data.channel_document_blocks!
+      const byBlockId = await storageCutover.resolveChannelDocumentLegacyLink(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+        blockId: "med-1",
+      });
+      assert.equal(byBlockId?.blockId, "med-1");
+      assert.ok(byBlockId?.legacySequence && byBlockId.legacySequence >= 1);
+      const byLegacySeq = await storageCutover.resolveChannelDocumentLegacyLink(env, {
+        channelId: mediaChannel,
+        principal: { kind: "user", id: ownerId },
+        legacySequence: byBlockId.legacySequence,
+      });
+      assert.equal(byLegacySeq?.blockId, "med-1");
+
+      // Non-member reader is refused fail-closed on data.channel_document_blocks read!
+      const rogueId = `rogue-${randomUUID().slice(0, 8)}`;
+      await assert.rejects(
+        storageCutover.readChannelDocumentWindowFromBlocks(env, {
+          channelId: mediaChannel,
+          principal: { kind: "user", id: rogueId },
+          limit: 80,
+        }),
+        (err) => err?.status === 404 || err?.status === 403 || err?.code === "channel_not_found",
+      );
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+integration(
+  "Storage cutover verifies >200 blocks inside the locked tx, serializes concurrent writes, serves old windows, and mirrors post-cutover legacy client writes",
+  async () => {
+    const f = await isolatedPostgres("document_storage_cutover_v2", { shard: true });
+    const spaceId = "space-cutover";
+    const channelId = "ch-cutover";
+    const ownerId = "owner-cutover";
+    const env = makeIsolatedEnv(f);
+    const principal = { kind: "user", id: ownerId };
+    const ownerSnapshot = { id: ownerId, kind: "user", name: "Owner" };
+    try {
+      await seedIsolatedChannel(f, {
+        spaceId,
+        channelId,
+        members: [{ id: ownerId, role: "owner", email: "owner-cutover@example.test", name: "Owner" }],
+      });
+
+      // 1) Seed 240 blocks (>200!) into a hybrid channel, including an attachment-bearing block at #235.
+      const TOTAL_BLOCKS = 240;
+      for (let i = 1; i <= TOTAL_BLOCKS; i += 1) {
+        const blockId = `bulk-${String(i).padStart(3, "0")}`;
+        await postgresMessageAppend(env, channelId, {
+          commandId: `seed-${blockId}-${randomUUID()}`,
+          messageId: blockId,
+          principal,
+          senderKind: "user",
+          senderId: ownerId,
+          senderSnapshot: ownerSnapshot,
+          body: `Paragraph ${String(i).padStart(3, "0")} body text`,
+          ...(i === 235
+            ? {
+                authorityRootUserId: ownerId,
+                sealedAttachments: [
+                  {
+                    id: "att-235",
+                    objectKey: `spaces/${spaceId}/channels/${channelId}/att-235.png`,
+                    contentHash: "e".repeat(64),
+                    size: 1234,
+                    mimeType: "image/png",
+                    name: "shot-235.png",
+                  },
+                ],
+              }
+            : {}),
+        });
+      }
+
+      // 2) Concurrent writes while cutover runs: cutover holds channel + revision + move locks
+      //    so concurrent append, legacy edit, and move serialize cleanly with ZERO lost writes or deadlocks!
+      const [cutoverRes, concurrentAppend, concurrentEdit, concurrentMove] = await Promise.all([
+        storageCutover.cutoverChannelToDocumentStorage(env, {
+          channelId,
+          principal,
+        }),
+        postgresMessageAppend(env, channelId, {
+          commandId: `conc-append-${randomUUID()}`,
+          messageId: "bulk-241",
+          principal,
+          senderKind: "user",
+          senderId: ownerId,
+          senderSnapshot: ownerSnapshot,
+          body: "Paragraph 241 concurrent append",
+        }),
+        postgresMessageMutation(env, "edit-message", {
+          channelId,
+          messageId: "bulk-010",
+          commandId: `conc-edit-${randomUUID()}`,
+          principal,
+          body: "Paragraph 010 concurrently edited",
+          baseBody: "Paragraph 010 body text",
+        }),
+        postgresMessageMove(env, "move-message", {
+          channelId,
+          messageId: "bulk-020",
+          commandId: `conc-move-${randomUUID()}`,
+          principal,
+          afterMessageId: "bulk-005",
+        }),
+      ]);
+      assert.ok(cutoverRes.backfilledBlocks >= TOTAL_BLOCKS);
+      assert.ok(cutoverRes.verifiedChars > 4000);
+      assert.equal(concurrentAppend.messageId, "bulk-241");
+      assert.equal(concurrentEdit.messageId, "bulk-010");
+      assert.equal(concurrentMove.messageId, "bulk-020");
+
+      // Verify full-document parity unit check catches a 1-char mismatch at block #235 (>200!).
+      const allCutoverBlocks = await f.run(
+        `SELECT * FROM data.channel_document_blocks
+         WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+         ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC`,
+        [spaceId, channelId],
+      );
+      assert.equal(allCutoverBlocks.length, TOTAL_BLOCKS + 1);
+      const mappedActual = allCutoverBlocks.map((r) => ({
+        blockId: String(r.block_id),
+        position: String(r.position),
+        legacySequence: Number(r.legacy_sequence),
+        blockKind: String(r.block_kind),
+        body: String(r.body),
+        entityVersion: Number(r.entity_version),
+        authorKind: String(r.author_kind),
+        authorId: String(r.author_id),
+        attachments: Array.isArray(r.attachments_json) ? r.attachments_json : [],
+        metadata: r.metadata_json ?? {},
+        archivedAt: null,
+        createdAt: new Date(r.created_at).toISOString(),
+        updatedAt: new Date(r.updated_at).toISOString(),
+      }));
+      const corrupted = mappedActual.map((b) =>
+        b.blockId === "bulk-235" ? { ...b, body: `${b.body}!` } : b,
+      );
+      assert.throws(
+        () =>
+          storageCutover.verifyFullCutoverParity({
+            channelId,
+            contentRevision: cutoverRes.cutoverRevision,
+            expectedBlocks: mappedActual,
+            legacyMessages: mappedActual.map((b) => ({
+              messageId: b.blockId,
+              sequence: b.legacySequence,
+              position: b.position,
+              entityVersion: b.entityVersion,
+              authorKind: b.authorKind,
+              messageKind: "xmatrix.message.text",
+              body: b.body,
+              attachments: b.attachments,
+              hasAttachments: b.attachments.length > 0,
+            })),
+            verifiedBlocks: corrupted,
+          }),
+        /parity mismatch/u,
+      );
+
+      // 3) Old windows read strictly from data.channel_document_blocks (ZERO data.messages reads!)
+      //    match postgresMessageHistory / readSelectionHistory byte-for-byte!
+      // 3a) Tail window (80 blocks)
+      const tailFromBlocks = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 80,
+      });
+      const tailFromMessages = await postgresMessageHistory(env, {
+        channelId,
+        principal,
+        order: "position",
+        limit: 80,
+      });
+      assert.equal(tailFromBlocks.cutover, true);
+      assert.equal(tailFromBlocks.payload.hasMore, tailFromMessages.hasMore);
+      assert.equal(tailFromBlocks.payload.historyHeadSequence, tailFromMessages.historyHeadSequence);
+      assert.equal(
+        tailFromBlocks.payload.contentAuthority?.contentRevision,
+        tailFromMessages.contentAuthority?.contentRevision,
+      );
+      const tailProjBlocks = projectChannelDocumentWindow(
+        channelId,
+        tailFromBlocks.payload.messages ?? [],
+        Boolean(tailFromBlocks.payload.hasMore),
+        { contentRevision: tailFromBlocks.payload.contentAuthority?.contentRevision ?? 0 },
+      );
+      const tailProjMessages = projectChannelDocumentWindow(
+        channelId,
+        tailFromMessages.messages ?? [],
+        Boolean(tailFromMessages.hasMore),
+        { contentRevision: tailFromMessages.contentAuthority?.contentRevision ?? 0 },
+      );
+      assert.equal(tailProjBlocks.view.text, tailProjMessages.view.text);
+      assert.deepEqual(tailProjBlocks.view.windowToken, tailProjMessages.view.windowToken);
+      assert.ok(tailProjBlocks.view.text.includes("Paragraph 241 concurrent append"));
+
+      // 3b) Older paginated window via beforePosition + beforeMessageId
+      const oldestInTail = tailFromBlocks.payload.messages[0];
+      const olderFromBlocks = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 80,
+        beforePosition: oldestInTail.position,
+        beforeMessageId: oldestInTail.messageId,
+      });
+      const olderFromMessages = await postgresMessageHistory(env, {
+        channelId,
+        principal,
+        order: "position",
+        limit: 80,
+        beforePosition: oldestInTail.position,
+        beforeMessageId: oldestInTail.messageId,
+      });
+      assert.equal(olderFromBlocks.cutover, true);
+      assert.equal(
+        projectChannelDocumentWindow(channelId, olderFromBlocks.payload.messages ?? [], Boolean(olderFromBlocks.payload.hasMore)).view.text,
+        projectChannelDocumentWindow(channelId, olderFromMessages.messages ?? [], Boolean(olderFromMessages.hasMore)).view.text,
+      );
+
+      // 3c) Legacy beforeSequence cursor
+      const seqFromBlocks = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 50,
+        beforeSequence: 120,
+      });
+      const seqFromMessages = await postgresMessageHistory(env, {
+        channelId,
+        principal,
+        order: "sequence",
+        limit: 50,
+        beforeSequence: 120,
+      });
+      assert.equal(seqFromBlocks.cutover, true);
+      assert.deepEqual(
+        seqFromBlocks.payload.messages.map((m) => m.messageId),
+        seqFromMessages.messages.map((m) => m.messageId),
+      );
+
+      // 3d) Reverse cross-page documentEndpoints spanning >200 blocks (bulk-230 .. bulk-010)!
+      const endpointsFromBlocks = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 200,
+        documentEndpoints: ["bulk-230", "bulk-010"],
+      });
+      const endpointsFromMessages = await windows.readLegacySelectionHistory(env, {
+        channelId,
+        principal,
+        order: "position",
+        limit: 200,
+        documentEndpoints: ["bulk-230", "bulk-010"],
+      });
+      assert.equal(endpointsFromBlocks.cutover, true);
+      const epProjBlocks = projectChannelDocumentWindow(
+        channelId,
+        endpointsFromBlocks.payload.messages ?? [],
+        Boolean(endpointsFromBlocks.payload.hasMore),
+        { contentRevision: endpointsFromBlocks.payload.contentAuthority?.contentRevision ?? 0 },
+      );
+      const epProjMessages = projectChannelDocumentWindow(
+        channelId,
+        endpointsFromMessages.messages ?? [],
+        Boolean(endpointsFromMessages.hasMore),
+        { contentRevision: endpointsFromMessages.contentAuthority?.contentRevision ?? 0 },
+      );
+      assert.equal(epProjBlocks.view.text, epProjMessages.view.text);
+      assert.deepEqual(epProjBlocks.view.windowToken, epProjMessages.view.windowToken);
+      assert.ok(epProjBlocks.view.text.includes("Paragraph 010 concurrently edited"));
+      // Verify moved block bulk-020 now sorts right after bulk-005 in data.channel_document_blocks!
+      const epIds = endpointsFromBlocks.payload.messages.map((m) => m.messageId);
+      assert.equal(epIds.indexOf("bulk-020"), epIds.indexOf("bulk-005") + 1);
+
+      // Nonexistent documentEndpoints fail closed with window_mismatch (409).
+      await assert.rejects(
+        storageCutover.readChannelDocumentWindowFromBlocks(env, {
+          channelId,
+          principal,
+          limit: 80,
+          documentEndpoints: ["missing-a", "missing-b"],
+        }),
+        (err) => err?.code === "window_mismatch" && err?.status === 409,
+      );
+
+      // 4) Post-cutover legacy client writes are immediately reflected in data.channel_document_blocks reads!
+      // 4a) Legacy append
+      await postgresMessageAppend(env, channelId, {
+        commandId: `post-append-${randomUUID()}`,
+        messageId: "bulk-242",
+        principal,
+        senderKind: "user",
+        senderId: ownerId,
+        senderSnapshot: ownerSnapshot,
+        body: "Post-cutover legacy append",
+      });
+      // 4b) Legacy edit-message
+      await postgresMessageMutation(env, "edit-message", {
+        channelId,
+        messageId: "bulk-242",
+        commandId: `post-edit-${randomUUID()}`,
+        principal,
+        body: "Post-cutover legacy edited body",
+        baseBody: "Post-cutover legacy append",
+      });
+      // 4c) Legacy message-attachment add
+      await postgresMessageMutation(env, "message-attachment", {
+        channelId,
+        messageId: "bulk-242",
+        commandId: `post-att-add-${randomUUID()}`,
+        action: "add",
+        principal,
+        actorUserId: ownerId,
+        sealedAttachments: [
+          {
+            id: "att-post-242",
+            objectKey: `spaces/${spaceId}/channels/${channelId}/att-post-242.png`,
+            contentHash: "f".repeat(64),
+            size: 512,
+            mimeType: "image/png",
+            name: "post-242.png",
+          },
+        ],
+      });
+      // 4d) Legacy move (move bulk-242 before bulk-241 -> after bulk-240)
+      await postgresMessageMove(env, "move-message", {
+        channelId,
+        messageId: "bulk-242",
+        commandId: `post-move-${randomUUID()}`,
+        principal,
+        afterMessageId: "bulk-240",
+      });
+
+      const afterLegacyWrites = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 10,
+      });
+      assert.equal(afterLegacyWrites.cutover, true);
+      const tailIdsAfterLegacy = afterLegacyWrites.payload.messages.map((m) => m.messageId);
+      assert.deepEqual(tailIdsAfterLegacy.slice(-3), ["bulk-240", "bulk-242", "bulk-241"]);
+      const row242 = afterLegacyWrites.payload.messages.find((m) => m.messageId === "bulk-242");
+      assert.equal(row242.body, "Post-cutover legacy edited body");
+      assert.deepEqual(row242.attachments.map((a) => a.id), ["att-post-242"]);
+
+      // 4e) Legacy move revert + attachment remove + recall-message + delete-message
+      await postgresMessageMove(env, "revert-message-move", {
+        channelId,
+        messageId: "bulk-242",
+        commandId: `post-move-revert-${randomUUID()}`,
+        principal,
+      });
+      const afterMoveRevert = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 10,
+      });
+      assert.deepEqual(
+        afterMoveRevert.payload.messages.map((m) => m.messageId).slice(-3),
+        ["bulk-240", "bulk-241", "bulk-242"],
+      );
+      await postgresMessageMutation(env, "message-attachment", {
+        channelId,
+        messageId: "bulk-242",
+        commandId: `post-att-rm-${randomUUID()}`,
+        action: "remove",
+        principal,
+        attachmentId: "att-post-242",
+      });
+      const afterAttRemove = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 10,
+      });
+      assert.equal(
+        afterAttRemove.payload.messages.find((m) => m.messageId === "bulk-242")?.attachments.length,
+        0,
+      );
+
+      await postgresMessageMutation(env, "recall-message", {
+        channelId,
+        messageId: "bulk-242",
+        commandId: `post-recall-${randomUUID()}`,
+        principal,
+      });
+      await postgresMessageMutation(env, "delete-message", {
+        channelId,
+        messageId: "bulk-241",
+        commandId: `post-delete-${randomUUID()}`,
+        principal,
+      });
+      const afterTombstones = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
+        channelId,
+        principal,
+        limit: 10,
+      });
+      const tailIdsAfterTombstones = afterTombstones.payload.messages.map((m) => m.messageId);
+      assert.equal(tailIdsAfterTombstones.includes("bulk-242"), false);
+      assert.equal(tailIdsAfterTombstones.includes("bulk-241"), false);
+      assert.equal(tailIdsAfterTombstones.at(-1), "bulk-240");
     } finally {
       await f.close();
     }

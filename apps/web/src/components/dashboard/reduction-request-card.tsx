@@ -1,5 +1,6 @@
 "use client";
 
+import { mediaPlace } from "./inline-attachments";
 import {
   useCallback,
   useEffect,
@@ -633,8 +634,8 @@ export function InlineCommentThreadCard({
         const inlinePlaces = collectInlineCommentAttachmentPlaces(entry.body, entry.attachments?.length ?? 0);
         const footerAttachments = unplacedCommentAttachments(entry.attachments, inlinePlaces);
         const drawPicture = entry.attachments && entry.attachments.length > 0
-          ? (place: number) => {
-              const attachment = entry.attachments?.[place - 1];
+          ? (place: number | string) => {
+              const attachment = mediaPlace(entry.attachments, place);
               if (!attachment) return null;
               const originKey = commentAttachmentOriginKey(entry.id, attachment.id);
               return (
@@ -996,7 +997,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
           await options.onDismissThread(thread.root, markReductionRequestResolved(thread.root.body));
         }}
         onPromoteToChannel={
-          options.onPromoteThreadToChannel
+          !thread.sourceSpans && options.onPromoteThreadToChannel
             ? async () => {
                 await options.onPromoteThreadToChannel!(thread);
               }

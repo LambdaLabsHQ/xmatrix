@@ -81,7 +81,7 @@ pub(super) async fn recover_with_policy(
             &format!("{}/receipt", authorization.append_url),
             "POST",
             Some(&token),
-            Some(json!({"messageId": scope.message_id})),
+            Some(json!({"opId": scope.message_id})),
         ),
     )
     .await

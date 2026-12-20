@@ -24,7 +24,9 @@ import { describeError } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import type { PageCursorAwarenessUser } from "../pages/page-cursor-dom";
 import { referencesKey } from "../pages/page-reference-chips";
-import { ChannelBlockYjsSession, createChannelBlockLocalUndoManager } from "./channel-block-yjs-client";
+import { channelMediaUrl, documentFileReference, documentMediaUrl } from "./inline-attachments";
+import { documentViewFactory, type DocumentEditorBinding } from "./channel-document-window";
+import { createChannelBlockLocalUndoManager } from "./channel-block-yjs-client";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { readNativeClipboardImageFiles, shouldQueryNativeClipboardImages } from "./native-clipboard-images";
@@ -254,8 +256,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           };
         }
         const uploadedKind = detectLiveMediaKind(mergedUploaded);
+        const ref = propsRef.current.crdtSession && documentFileReference(mergedUploaded);
         if (uploadedKind === "image" || uploadedKind === "video") {
-          knownUploadedImagesRef.current.set(mergedUploaded.id, mergedUploaded);
+          knownUploadedImagesRef.current.set(ref || mergedUploaded.id, mergedUploaded);
         }
         selectionOrder.set(mergedUploaded, order);
         const nextAttached = [...attachedFilesRef.current, mergedUploaded].sort(bySelection);
@@ -267,7 +270,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           if (found) {
             const tr = view.state.tr.setNodeMarkup(found.pos, undefined, {
               ...found.node.attrs,
-              src: `attachment:${mergedUploaded.id}`,
+              src: ref || `attachment:${mergedUploaded.id}`,
               alt: mergedUploaded.name || found.node.attrs.alt || (uploadedKind === "video" ? "video" : "image"),
             });
             tr.setMeta("liveBlockSync", true);
@@ -275,10 +278,15 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
             updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
           } else {
             insertInlineImageAtCaret(
-              `attachment:${mergedUploaded.id}`,
+              ref || `attachment:${mergedUploaded.id}`,
               mergedUploaded.name || (uploadedKind === "video" ? "video" : "image"),
             );
           }
+        } else if (ref && !view.isDestroyed) {
+          const link = pageSchema.marks.link.create({ href: ref });
+          const label = pageSchema.text(mergedUploaded.name || "Download", [link]);
+          const tr = view.state.tr.replaceSelectionWith(pageSchema.nodes.paragraph.create(null, label), false);
+          view.dispatch(sealKernelTransaction(tr.scrollIntoView()));
         }
         session.hasUserDocChange = true;
         scheduleAutoCommit();
@@ -948,7 +956,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     }),
   ];
 
-  const buildCrdtPlugins = (session: ChannelBlockYjsSession): Plugin[] => {
+  const buildCrdtPlugins = (session: DocumentEditorBinding): Plugin[] => {
     const undoManager = createChannelBlockLocalUndoManager(session.fragment);
     return [
       ...buildSharedYjsCursorPlugins(session.fragment, session.awareness, {
@@ -1154,9 +1162,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   let mountDoc = initialDoc;
   let mountPlugins = buildBasePlugins();
 
-  const acquireCrdtSession = (): ChannelBlockYjsSession | null => {
+  const acquireCrdtSession = (): DocumentEditorBinding | null => {
     if (session.crdtSession) return session.crdtSession;
-    if (session.dismissed || propsRef.current.mode !== "edit" || !propsRef.current.blockId) return null;
+    if (session.dismissed) return null;
+    const blockId = propsRef.current.blockId ?? session.boundBlockId ?? "";
+    if (!propsRef.current.crdtSession?.appendAtTail && (propsRef.current.mode !== "edit" || !blockId)) return null;
     const crdtConfig = propsRef.current.crdtSession;
     if (!crdtConfig || !crdtConfig.channelId || !crdtConfig.token) return null;
     const currentUser = authUserRef.current;
@@ -1171,7 +1181,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       });
     const sessionInput = {
       channelId: crdtConfig.channelId,
-      blockId: propsRef.current.blockId,
+      blockId,
       token: crdtConfig.token,
       user: {
         ...(currentUser?.id ? { id: currentUser.id } : {}),
@@ -1180,16 +1190,16 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       },
     };
     crdtChannelId = crdtConfig.channelId;
-    crdtBlockId = propsRef.current.blockId;
+    crdtBlockId = blockId;
     crdtToken = crdtConfig.token;
     if (crdtConfig.sessionPool) {
       crdtPoolRef = crdtConfig.sessionPool;
       session.crdtSession = crdtConfig.sessionPool.acquire(
         sessionInput,
-        (input) => new ChannelBlockYjsSession(input),
+        documentViewFactory(),
       ).session;
     } else {
-      session.crdtSession = new ChannelBlockYjsSession(sessionInput);
+      session.crdtSession = documentViewFactory()(sessionInput);
       session.crdtSession.start();
     }
     // The transport checks immediately, even before the EditorView mounts.
@@ -1394,6 +1404,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           return false;
         }
         const target = event.target instanceof Element ? event.target : null;
+        const href = target?.closest("a")?.getAttribute("href");
+        const download = href?.startsWith("xmatrix:channel-file/") && documentMediaUrl(propsRef.current.crdtSession?.channelId, href);
+        if (download) {
+          event.preventDefault();
+          window.open(download, "_blank", "noopener,noreferrer");
+          return true;
+        }
         if (isPersistentEdit() && isCrossDocumentPointerIntent(propsRef.current.draftId, clickedView.dom.ownerDocument)) {
           event.preventDefault();
           event.stopPropagation();
@@ -1425,7 +1442,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         setEditorView((prev) => (prev === focusedView ? prev : focusedView));
         focusedView.dom.dataset.liveBlockFocused = "true";
         propsRef.current.onFocusChange?.(true);
-        if (isPersistentEdit()) {
+        if (isPersistentEdit() || propsRef.current.crdtSession?.appendAtTail) {
           // If focus came from an active pointer click, wait for pointerup/mouseup so
           // Chromium & ProseMirror finish placing the click caret before Yjs attaches.
           if (!session.crdtSession) acquireCrdtSession();
@@ -1590,13 +1607,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         const removedImageIds = new Set<string>();
         for (const item of currentAttached) {
           const kind = detectLiveMediaKind(item);
-          if ((kind === "image" || kind === "video") && !nextInlineImageIds.has(item.id)) {
+          if ((kind === "image" || kind === "video") && !nextInlineImageIds.has(item.id) && !nextInlineImageIds.has(channelMediaUrl(item) ?? "")) {
             removedImageIds.add(item.id);
           }
         }
         const restoredImages: ChannelAttachment[] = [];
         for (const id of nextInlineImageIds) {
-          if (!currentAttached.some((item) => item.id === id)) {
+          if (!currentAttached.some((item) => item.id === id || channelMediaUrl(item) === id)) {
             const cached = knownUploadedImagesRef.current.get(id);
             if (cached) restoredImages.push(cached);
           }
@@ -1907,6 +1924,18 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           }
         }
         view.dom.dataset.liveBlockCrdt = "fallback";
+        if (event.reason === "lineage_reset" || event.reason === "crdt_epoch_reset") {
+          const stale = session.crdtSession;
+          session.crdtUnsubscribe?.();
+          session.crdtUnsubscribe = null;
+          session.crdtSession = null;
+          stale?.destroy();
+          if (crdtPoolRef && crdtChannelId && crdtBlockId !== null) crdtPoolRef.evict(crdtChannelId, crdtBlockId);
+          if (wasAttached && (view.hasFocus() || session.hasUserDocChange)) {
+            session.crdtFallback = false;
+            queueMicrotask(() => session.ensureCrdtSession());
+          }
+        }
         return;
       }
       if (event.type === "committed") {
@@ -1966,6 +1995,16 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "closed") {
+        if (event.reason === "forbidden") {
+          // Preserve the local draft for copying but never retry as a legacy write.
+          session.dismissed = true;
+          clearTimers();
+          writeLoop.stop();
+          view.setProps({ editable: () => false });
+          view.dom.dataset.liveBlockCrdt = "read-only";
+          setCommitError(plainLiveBlockCommitError("You no longer have permission to edit this document."));
+          return;
+        }
         if (isPersistentEdit()) {
           session.detachCrdtIfIdle();
           return;
@@ -1995,6 +2034,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     if (!session.crdtSession) {
       acquireCrdtSession();
     }
+    if (session.crdtSession?.fallback) session.crdtFallback = true;
     bindCrdtEvents();
   };
 

@@ -1377,10 +1377,12 @@ test("coalesced persist serializes concurrent updates without losing dirty state
 const summarySessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));
 const summarySessionRequire = createRequire(new URL("../src/page-session-do.ts", import.meta.url));
 const pageOnlyChannelBlockHostStub = { ChannelBlockDoHost: class {}, isChannelBlockSocket: () => false };
+const pageOnlyDocumentHostStub = { ChannelDocumentDoHost: class {}, isChannelDocumentSocket: () => false };
 let activeStartPageSummary = null;
 const { RelayPageSession: SummarySession } = summarySessionModule(name => name === "./page-summary" ? {
   startPageSummary: (env, input) => activeStartPageSummary(env, input),
 } : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
+    : name === "./channel-document-do-host" ? pageOnlyDocumentHostStub
   : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
 function summaryGateFixture({ sockets, stored, beforeStart } = {}) {
   const data = new Map(stored ? [["summary", stored]] : []);
@@ -2294,6 +2296,7 @@ function coWritingFixture({ sockets = [], rows = [] } = {}) {
       async coWritersToWake() { return rows; }
       async reopenCoWriting(input) { reopened.push(input); return { reopened: true }; } } }
     : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
+    : name === "./channel-document-do-host" ? pageOnlyDocumentHostStub
     : name === "./postgres-authority-fleet" ? { createPostgresAuthorityDatabase: () => ({}) }
     : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
   const connected = sockets.map((attachment) => ({ deserializeAttachment: () => ({ spaceId: "space", pageId: "page",

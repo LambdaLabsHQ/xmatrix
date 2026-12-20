@@ -52,6 +52,7 @@ export { PostgresBillingGrantRepository, BILLING_GRANT_DAILY_LIMIT, type Billing
 export {
   ContentControlError,
   PostgresContentRepository,
+  copySelectedDocumentMediaInTx,
   type ContentPrincipal,
 } from "./content-control.js";
 export type {
@@ -72,6 +73,25 @@ export {
   type DatabaseRequestContext,
 } from "./context.js";
 export type { MessagePreview } from "./message-preview.js";
+export {
+  cutoverChannelDocumentBlocksInTx,
+  listChannelDocumentCommentsInTx,
+  requireDocumentMutationInTx,
+  deleteSourceCommentInTx,
+  lockAndReadLegacyChannelMessagesForCutoverInTx,
+  mirrorLegacyDocumentCommentInTx,
+  readChannelDocumentCommentInTx,
+  readChannelDocumentFromBlocksInTx,
+  resolveChannelDocumentLegacyLinkInTx,
+  syncBlockAttachmentsInTx,
+  syncChannelDocumentBlockInTx,
+  syncChannelDocumentHeadInTx,
+  upsertDocumentCommentInTx,
+  type ChannelDocumentBlockSyncInput,
+  type DocumentBlockAttachmentReplacement,
+  type StoredChannelDocumentBlockRow,
+  type StoredDocumentCommentRow,
+} from "./document-comment-control.js";
 export {
   listTargetInlineCommentCandidates,
   moveDocumentCommentsInTx,

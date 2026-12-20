@@ -9,11 +9,11 @@ import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreig
 import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
 import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
 import { describeError, UserFacingProblem } from "@/lib/user-facing-error";
-import { ChannelBlockYjsSession } from "./channel-block-yjs-client";
+import type { DocumentEditorBinding } from "./channel-document-window";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
 import { type ComposerField } from "./composer-editor";
 import { composerSendDraft, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
-import { countUnplacedAttachments, sentPictures, withoutPendingPictures } from "./inline-attachments";
+import { documentFileReference, channelMediaUrl, countUnplacedAttachments, sentPictures, withoutPendingPictures } from "./inline-attachments";
 import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_AUTOCOMMIT_MS, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS, LIVE_BLOCK_BROADCAST_THROTTLE_MS, LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS, LIVE_BLOCK_KEEPALIVE_MS, planReferenceBindingRewrites, proseMirrorPosOfMarkdownOffset, liveBlockPauseLanding, shouldBufferLiveBlockAutoCommit, shouldKeepLiveBlockOpenOnBlur } from "./live-block-editor-helpers";
 import { createLiveBlockWriteLoop, planLiveBlockCommit, type LiveBlockCommitRequest } from "./live-block-write-pipeline";
 import { BlockHistory, buildInitialDoc, docHasTable, isInsideCompletionSurface } from "./live-block-editor-utils";
@@ -136,7 +136,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   let restoreFocusOnWindowReturn = false;
   let lastBroadcastAt = 0;
   let lastUserInputAt = 0;
-  let crdtSession: ChannelBlockYjsSession | null = null;
+  let crdtSession: DocumentEditorBinding | null = null;
   let crdtUnsubscribe: (() => void) | null = null;
   let crdtAttached = false;
   let pendingCrdtAttach = false;
@@ -668,11 +668,12 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     return sentPictures(
       { body: markdown, selections: [] },
       (ref) => {
-        if (/^[1-9][0-9]*$/u.test(ref)) {
-          const idx = Number(ref);
-          return idx >= 1 && idx <= totalCount ? idx : undefined;
-        }
-        return placeById.get(ref);
+        const place = /^[1-9][0-9]*$/u.test(ref) ? Number(ref) : placeById.get(ref);
+        if (!place || place > totalCount) return undefined;
+        const file = propsRef.current.existingAttachments?.[place - 1]
+          ?? committedAttachmentsByPlaceRef.current.get(place)
+          ?? newAttachments.find(item => item.id === ref);
+        return channelMediaUrl(file) ?? place;
       },
     ).body;
   };
@@ -690,7 +691,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         pos,
         attrs: {
           ...node.attrs,
-          src: `attachment:${place}`,
+          src: channelMediaUrl(committedAttachmentsByPlaceRef.current.get(place)) ?? `attachment:${place}`,
         },
       });
       return true;
@@ -848,7 +849,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       ? allAttachments.filter((item) => !committedAttachmentIds.has(item.id))
       : allAttachments;
     const remainingExistingAttachments = (propsRef.current.existingAttachments ?? []).length;
-    const unplacedExistingAttachments = countUnplacedAttachments(baselineMarkdown, remainingExistingAttachments);
+    const unplacedExistingAttachments = countUnplacedAttachments(baselineMarkdown, propsRef.current.existingAttachments ?? []);
     const canDeleteEmpty = Boolean(
       (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
       || (isBoundInsert && propsRef.current.onDeleteBoundBlock),
@@ -964,8 +965,19 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     // (prose, #channel/[[page]] references, attachments, and declarative `@` summons)
     // flow strictly through Y.Doc + FLUSH — never a racing HTTP body PATCH.
     const hasReferenceBindings = Boolean(picksRef.current?.bindings.length);
-    const canAttachViaCrdt = attachments.length === 0 || Boolean(propsRef.current.crdtSession?.onAttachAttachments);
-    if (isCrdtActive() && canAttachViaCrdt) {
+    const addressed = attachments.every(file => {
+      const ref = documentFileReference(file);
+      return ref && rawMd.includes(ref);
+    });
+    const canAttachViaCrdt = addressed || Boolean(propsRef.current.crdtSession?.onAttachAttachments);
+    const firstAppend = propsRef.current.crdtSession?.appendAtTail && !isBoundInsert && propsRef.current.mode === "insert";
+    const appendThroughDocument = firstAppend && addressed && crdtSession?.append && !crdtFallback && !crdtSession.fallback;
+    if (appendThroughDocument && !isCrdtActive()) {
+      scheduleAutoCommit(view);
+      return false;
+    }
+    if (appendThroughDocument && hasReferenceBindings) canonicalizeReferenceBindingsInDoc();
+    if (!firstAppend && isCrdtActive() && canAttachViaCrdt) {
       if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush && attachments.length === 0) {
         if (shouldCloseAfter || shouldSettlePersistentAfter) dismissAndClose();
         return false;
@@ -978,6 +990,13 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         flushMd = refreshedPlan.action === "commit" ? refreshedPlan.body : canonicalDocMd;
       }
       const finalizeCrdtFlush = (committedBody: string, meta: LiveBlockCommitMeta) => {
+        if (isBoundInsert) {
+          if (shouldCloseAfter) {
+            flushedBeforeDestroy = true;
+            dismissAndClose();
+          } else if (deferAutoSummon) scheduleAutoSummonSettle();
+          return;
+        }
         if (shouldCloseAfter) {
           flushedBeforeDestroy = true;
           dismissed = true;
@@ -1032,7 +1051,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         setCommitError(null);
         return (async () => {
           try {
-            await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
+            if (!addressed) await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
             recordCommittedAttachments(
               attachments,
               attachmentPlaceMap,
@@ -1059,7 +1078,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
     // Single-writer invariant: if CRDT is attached (not in explicit fallback) and temporarily
     // reconnecting (`synced === false`), never fall through to a dual-writer HTTP PATCH.
-    if (crdtAttached && !crdtFallback && canAttachViaCrdt) {
+    if (!firstAppend && crdtAttached && !crdtFallback && canAttachViaCrdt) {
       return false;
     }
 
@@ -1122,7 +1141,13 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       setAttachedFiles((prev) => prev.filter((item) => !committedIds.has(item.id)));
     }
     const activeBoundId = isBoundInsert ? boundBlockId : null;
-    const commitPromise = activeBoundId && propsRef.current.onEditBoundBlock
+    const onAppended = propsRef.current.crdtSession?.onAppended;
+    const commitPromise = appendThroughDocument
+      ? crdtSession!.append!(commitMeta.launch !== false, reason === "keepup" ? "pause" : reason).then(update => {
+          onAppended?.(update.blockId);
+          return update.blockId;
+        })
+      : activeBoundId && propsRef.current.onEditBoundBlock
       ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then((res) => res ?? activeBoundId)
       : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
     if (shouldCloseAfter && activeBoundId) {
@@ -1549,10 +1574,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const unsentOnUnmount = isBoundOrEdit
       ? attachedFilesRef.current.filter((item) => !committedAttachmentIds.has(item.id))
       : attachedFilesRef.current;
-    const remainingExistingAttachmentsOnUnmount = (propsRef.current.existingAttachments ?? []).length;
     const unplacedExistingAttachmentsOnUnmount = countUnplacedAttachments(
       baselineMarkdown,
-      remainingExistingAttachmentsOnUnmount,
+      propsRef.current.existingAttachments ?? [],
     );
     const canDeleteEmptyOnUnmount = Boolean(
       (propsRef.current.mode === "edit" && propsRef.current.onDeleteEmptyBlock)
@@ -1699,7 +1723,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           drainFlush: shouldDrainFlush,
         });
       } else {
-        if (crdtPoolRef && crdtChannelId && crdtBlockId) {
+        if (crdtPoolRef && crdtChannelId && crdtBlockId !== null) {
           crdtPoolRef.evict(crdtChannelId, crdtBlockId);
         }
         crdtSession.destroy({ drainFlush: shouldDrainFlush });

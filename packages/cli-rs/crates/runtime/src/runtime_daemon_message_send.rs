@@ -138,7 +138,7 @@ pub(super) async fn submit_reply(
             &authorization.append_url,
             "POST",
             Some(&token),
-            Some(payload),
+            Some(http::document_append_payload(payload)),
         ),
     )
     .await
@@ -183,10 +183,10 @@ fn message_channel(url: &str, method: &str) -> Result<String> {
     let segments: Vec<_> = url.path().split('/').collect();
     if method != "POST"
         || url.query().is_some()
-        || segments.len() != 5
-        || segments[1] != "api"
-        || segments[2] != "channels"
-        || segments[4] != "messages"
+        || !matches!(
+            segments.as_slice(),
+            ["", "api", "channels", _, "messages"] | ["", "api", "channels", _, "document", "append"]
+        )
     {
         return Err(failure(
             "Journaled send requires the Channel message append route",
@@ -223,10 +223,16 @@ mod tests {
     #[test]
     fn routes_do_not_expand_journaling_to_other_writes() {
         assert_eq!(
+            message_channel("https://hub.test/api/channels/channel%3A1/document/append", "POST").unwrap(),
+            "channel:1"
+        );
+        assert_eq!(
             message_channel("https://hub.test/api/channels/channel%3A1/messages", "POST").unwrap(),
             "channel:1"
         );
         for path in [
+            "/api/channels/c/document/append/receipt",
+            "/api/channels/c/document/patch",
             "/api/channels/c/messages/receipt",
             "/api/channels/c/messages?x=1",
             "/api/channels/%2F/messages",

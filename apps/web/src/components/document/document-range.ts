@@ -1,6 +1,7 @@
 import {
   CHANNEL_DOCUMENT_SEPARATOR,
   type ChannelDocumentView,
+  type ChannelDocumentCommentCreateRequest,
   type DirectedDocumentRange,
   type DocumentEndpoint,
   type DocumentTransactionRequest,
@@ -9,6 +10,7 @@ import {
 
 export interface FlowFragment {
   readonly kind: "flow";
+  readonly removeAttachmentIds?: readonly string[];
   readonly blockId: string;
   readonly body: string;
   readonly from: number;
@@ -17,6 +19,7 @@ export interface FlowFragment {
 
 export interface PageFragment {
   readonly kind: "page";
+  readonly readOnly?: boolean;
   readonly pageId: string;
   readonly spaceId: string;
   readonly placementId: string;
@@ -64,6 +67,7 @@ export function sameDocumentSelection(a: DocumentSelection, b: DocumentSelection
     if (part.from !== other.from || part.to !== other.to || part.body !== other.body) return false;
     return part.kind === "flow"
       ? other.kind === "flow" && other.blockId === part.blockId
+        && JSON.stringify(part.removeAttachmentIds) === JSON.stringify(other.removeAttachmentIds)
       : other.kind === "page" && other.spaceId === part.spaceId && other.pageId === part.pageId
         && other.section === part.section && other.occurrence === part.occurrence
         && other.hostBlockId === part.hostBlockId && other.hostBody === part.hostBody
@@ -110,12 +114,11 @@ export function pinDocumentRange(view: ChannelDocumentView, range: DirectedDocum
 
 /** Match each complete selected source against the same server read. Never
  * search by quote or re-interpret a stale offset in a different window. */
-export function documentRequest(
+function matchSpans(
   view: ChannelDocumentView,
   selection: DocumentSelection,
-  insertText: string,
-  opId: string,
-): DocumentTransactionRequest | null {
+  editing: boolean,
+): DocumentTransactionSpan[] | null {
   const { blocks, windowToken, channelId, text } = view;
   if (!blocks || !windowToken || !windowMatches(view)) return null;
   const spans: DocumentTransactionSpan[] = [];
@@ -139,7 +142,7 @@ export function documentRequest(
       // reference was removed or replaced in the containing document.
       const placement = block.transclusions?.filter(ref =>
         ref.pageId === part.pageId && ref.sectionSlug === part.section)[part.occurrence ?? 0];
-      if (!placement || !Number.isSafeInteger(part.sourceStart) || part.sourceStart < 0) return null;
+      if (!placement || (editing && part.readOnly) || !Number.isSafeInteger(part.sourceStart) || part.sourceStart < 0) return null;
       if (expectedText) spans.push({
         source: { kind: "page", spaceId: part.spaceId, pageId: part.pageId },
         expectedRevision: part.revision, placementId: part.placementId,
@@ -149,7 +152,10 @@ export function documentRequest(
       previousBlock = index;
       continue;
     }
-    if (!block.editable || block.hasAttachments) return null;
+    const files = block.attachments;
+    const removed = part.removeAttachmentIds ?? [];
+    if (editing && (!block.editable || (block.hasAttachments && !files?.length)
+      || removed.some(id => !files?.some(file => file.id === id)))) return null;
     if (block.transclusions?.some(ref => ref.tokenStart < part.to && ref.tokenEnd > part.from)) return null;
     const from = block.start + part.from;
     const to = block.start + part.to;
@@ -161,6 +167,7 @@ export function documentRequest(
       if (text.slice(previous.to, from) === CHANNEL_DOCUMENT_SEPARATOR) {
         spans[spans.length - 1] = {
           ...previous, to, expectedText: text.slice(previous.from, to),
+          ...(removed.length ? { removeAttachmentIds: [...previous.removeAttachmentIds ?? [], ...removed] } : {}),
           endBlockId: part.blockId, endCharOffset: part.to,
         };
         previousBlock = index;
@@ -170,9 +177,43 @@ export function documentRequest(
     spans.push({
       source: { kind: "flow", channelId }, expectedRevision: windowToken.contentRevision,
       windowToken, from, to, expectedText,
+      ...(removed.length ? { removeAttachmentIds: removed } : {}),
       startBlockId: part.blockId, startCharOffset: part.from, endBlockId: part.blockId, endCharOffset: part.to,
     });
     previousBlock = index;
   }
-  return spans.length && spans.some(span => span.expectedText) ? { opId, spans, insertText } : null;
+  return spans.length && spans.some(span => span.expectedText || span.removeAttachmentIds?.length) ? spans : null;
+}
+
+export function documentRequest(
+  view: ChannelDocumentView, selection: DocumentSelection, insertText: string, opId: string,
+): DocumentTransactionRequest | null {
+  const spans = matchSpans(view, selection, true);
+  return spans ? { opId, spans, insertText } : null;
+}
+
+/** For a transclusion the host only places the composer. Its offsets must
+ * never be sent in place of the selected source's revision and coordinates. */
+export function commentAnchor(selection: DocumentSelection): DirectedDocumentRange | null {
+  if (!selection.fragments.some(part => part.kind === "page")) return directedRange(selection);
+  const first = selection.fragments[0]!;
+  const last = selection.fragments.at(-1)!;
+  const start = first.kind === "flow" ? { blockId: first.blockId, charOffset: first.from } : { blockId: first.hostBlockId };
+  const end = last.kind === "flow" ? { blockId: last.blockId, charOffset: last.to } : { blockId: last.hostBlockId };
+  return { anchor: selection.backwards ? end : start, focus: selection.backwards ? start : end, quote: selectedText(selection) };
+}
+
+export function pinSourceComment(
+  view: ChannelDocumentView, selection: DocumentSelection, body: string,
+): ChannelDocumentCommentCreateRequest | null {
+  const spans = matchSpans(view, selection, false);
+  if (!spans?.some(span => span.source.kind === "page")) return null;
+  const sourceSpans = spans.filter(span => span.expectedText).map(span => ({
+    source: span.source, expectedRevision: span.expectedRevision, quote: span.expectedText,
+    startCharOffset: span.startCharOffset ?? span.from, endCharOffset: span.endCharOffset ?? span.to,
+    ...(span.placement
+      ? { placement: { blockId: span.placement.blockId, tokenStart: span.placement.tokenStart } }
+      : { startBlockId: span.startBlockId, endBlockId: span.endBlockId }),
+  }));
+  return { body, windowToken: view.windowToken, sourceSpans };
 }

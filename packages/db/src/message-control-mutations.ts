@@ -1,5 +1,9 @@
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { singleReadStatements } from "./single-read-statements.js";
+import {
+  syncChannelDocumentBlockInTx,
+  syncChannelDocumentHeadInTx,
+} from "./document-comment-control.js";
 import { recordMessageAskAtAppend } from "./message-asks.js";
 import { authorizeDingTalkEffect, finishDingTalkEffect, type DingTalkEffectAuthority } from "./dingtalk-effect-authority.js";
 import { agentRunForbiddenReason, lockAgentRunChannels } from "./agent-channel-access.js";
@@ -475,6 +479,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     }, async (transaction) => {
       // Every attempt rechecks authority and resolves its own reply/mention
       // recipients; abandoned work must not leak targets into the fresh snapshot.
+      if (afterMessageId !== undefined || underMessageId !== undefined) {
+        // All operations that need both locks take the move lock first.
+        await lockChannelMoves(transaction, spaceId, channelId);
+      }
       let targets = new Map(initialTargets);
       if (dingtalkEffect) {
         if (principal.kind!=="user" || senderKind!=="app" || senderId!=="dingtalk" || input.runProof ||
@@ -880,10 +888,6 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       let storedPosition: string | null = null;
       let storedParentMessageId: string | null = null;
       if (afterMessageId !== undefined || underMessageId !== undefined) {
-        // Serialize positioned appends against channel moves so concurrent
-        // `under:X` appends and `move X under:P` cannot create two-level nesting.
-        // Plain tail appends do not acquire this lock.
-        await lockChannelMoves(transaction, spaceId, channelId);
         const mode = underMessageId !== undefined ? "under" : "after";
         const targetId = (underMessageId ?? afterMessageId)!;
         const anchor = await resolveBlockPlacement(transaction, {
@@ -1012,6 +1016,27 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           (Boolean(input.attentionBody.trim()) || attachmentViews.length > 0)) {
         await recordMessageAskAtAppend(transaction, { spaceId, channelId, messageId, actorUserId: senderId, body: input.attentionBody });
       }
+      await syncChannelDocumentBlockInTx(transaction, {
+        spaceId,
+        channelId,
+        blockId: messageId,
+        position: storedPosition ?? defaultMessagePosition(sequence),
+        legacySequence: sequence,
+        blockKind: messageKind === "xmatrix.message.text" ? "prose" : messageKind,
+        body: typeof input.attentionBody === "string" ? input.attentionBody : "",
+        entityVersion: 1,
+        authorKind: senderKind as "user" | "agent" | "app" | "system",
+        authorId: senderId,
+        attachments: attachmentViews as Record<string, unknown>[],
+        archivedAt: null,
+        now: sentAt,
+      });
+      await syncChannelDocumentHeadInTx(transaction, {
+        spaceId,
+        channelId,
+        contentRevision: Number(committedFacts.content_revision),
+        now: sentAt,
+      });
       const result = {
         messageId, channelId, spaceId, sequence,
         position: storedPosition ?? defaultMessagePosition(sequence),
@@ -1457,6 +1482,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       await applyMessageEditRowUpdate(transaction, {
         spaceId, channelId, messageId, expectedVersion, entityVersion,
         bodyHash, senderSnapshotDigest, recordDigest, now, prepared: input.prepared,
+        nextBody: input.nextBody,
         ...(agentInvocationTargetsJson !== undefined ? { agentInvocationTargetsJson } : {}),
       });
       if (input.recordBlockRevision === true) {
@@ -1592,12 +1618,23 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       });
       const updatedRow = (await transaction.query<StoredMessageRow>({
         name: "message_move_update_v2",
-        text: `UPDATE data.messages
-          SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
-              invocation_input_version = COALESCE(invocation_input_version, entity_version),
-              entity_version = entity_version + 1
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-          RETURNING *`,
+        text: `WITH updated AS (
+          UPDATE data.messages
+            SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
+                invocation_input_version = COALESCE(invocation_input_version, entity_version),
+                entity_version = entity_version + 1
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+            RETURNING *
+        ), doc_block AS (
+          UPDATE data.channel_document_blocks
+            SET position = COALESCE(updated.position, lpad(updated.timeline_sequence::text, 19, '0')),
+                entity_version = updated.entity_version,
+                updated_at = GREATEST(data.channel_document_blocks.updated_at, updated.updated_at)
+            FROM updated
+            WHERE data.channel_document_blocks.space_id = updated.space_id
+              AND data.channel_document_blocks.channel_id = updated.channel_id
+              AND data.channel_document_blocks.block_id = updated.message_id
+        ) SELECT * FROM updated`,
         values: [spaceId, channelId, messageId, newPosition, placement.resolvedParentId, now],
         maxRows: 1,
       }))[0]!;
@@ -1610,12 +1647,23 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         });
         const updatedChild = (await transaction.query<StoredMessageRow>({
           name: "message_move_child_update_v2",
-          text: `UPDATE data.messages
-            SET position = $4, moved_at = $5, updated_at = $5,
-                invocation_input_version = COALESCE(invocation_input_version, entity_version),
-                entity_version = entity_version + 1
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            RETURNING *`,
+          text: `WITH updated AS (
+            UPDATE data.messages
+              SET position = $4, moved_at = $5, updated_at = $5,
+                  invocation_input_version = COALESCE(invocation_input_version, entity_version),
+                  entity_version = entity_version + 1
+              WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              RETURNING *
+          ), doc_block AS (
+            UPDATE data.channel_document_blocks
+              SET position = COALESCE(updated.position, lpad(updated.timeline_sequence::text, 19, '0')),
+                  entity_version = updated.entity_version,
+                  updated_at = GREATEST(data.channel_document_blocks.updated_at, updated.updated_at)
+              FROM updated
+              WHERE data.channel_document_blocks.space_id = updated.space_id
+                AND data.channel_document_blocks.channel_id = updated.channel_id
+                AND data.channel_document_blocks.block_id = updated.message_id
+          ) SELECT * FROM updated`,
           values: [spaceId, channelId, child.message_id, nextChildPos, now],
           maxRows: 1,
         }))[0]!;
@@ -1711,12 +1759,23 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       }
       const updatedRow = (await transaction.query<StoredMessageRow>({
         name: "message_move_revert_update_v2",
-        text: `UPDATE data.messages
-          SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
-              invocation_input_version = COALESCE(invocation_input_version, entity_version),
-              entity_version = entity_version + 1
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-          RETURNING *`,
+        text: `WITH updated AS (
+          UPDATE data.messages
+            SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
+                invocation_input_version = COALESCE(invocation_input_version, entity_version),
+                entity_version = entity_version + 1
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+            RETURNING *
+        ), doc_block AS (
+          UPDATE data.channel_document_blocks
+            SET position = COALESCE(updated.position, lpad(updated.timeline_sequence::text, 19, '0')),
+                entity_version = updated.entity_version,
+                updated_at = GREATEST(data.channel_document_blocks.updated_at, updated.updated_at)
+            FROM updated
+            WHERE data.channel_document_blocks.space_id = updated.space_id
+              AND data.channel_document_blocks.channel_id = updated.channel_id
+              AND data.channel_document_blocks.block_id = updated.message_id
+        ) SELECT * FROM updated`,
         values: [spaceId, channelId, messageId, latest.from_position, restoredParentId, now],
         maxRows: 1,
       }))[0]!;
@@ -1739,12 +1798,23 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         if (await hasMoveAtOrAfter(childEntry.messageId)) continue;
         const restoredChild = (await transaction.query<StoredMessageRow>({
           name: "message_move_revert_child_update_v2",
-          text: `UPDATE data.messages
-            SET position = $4, moved_at = $5, updated_at = $5,
-                invocation_input_version = COALESCE(invocation_input_version, entity_version),
-                entity_version = entity_version + 1
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            RETURNING *`,
+          text: `WITH updated AS (
+            UPDATE data.messages
+              SET position = $4, moved_at = $5, updated_at = $5,
+                  invocation_input_version = COALESCE(invocation_input_version, entity_version),
+                  entity_version = entity_version + 1
+              WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              RETURNING *
+          ), doc_block AS (
+            UPDATE data.channel_document_blocks
+              SET position = COALESCE(updated.position, lpad(updated.timeline_sequence::text, 19, '0')),
+                  entity_version = updated.entity_version,
+                  updated_at = GREATEST(data.channel_document_blocks.updated_at, updated.updated_at)
+              FROM updated
+              WHERE data.channel_document_blocks.space_id = updated.space_id
+                AND data.channel_document_blocks.channel_id = updated.channel_id
+                AND data.channel_document_blocks.block_id = updated.message_id
+          ) SELECT * FROM updated`,
           values: [spaceId, channelId, childEntry.messageId, childEntry.fromPosition ?? null, now],
           maxRows: 1,
         }))[0]!;
