@@ -2322,6 +2322,28 @@ test("link text can still be selected and its address edited, and unsafe links n
   expect(opened).toHaveLength(0);
 });
 
+test("table toolbar comments on the whole header and keeps the composer below the table", async ({ page: browser }) => {
+  await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
+  await fixtureJson(browser, "page-links", "**/page-links?*", { links: [] });
+  const server = pageDocument("# Relay\n\n## Status\n\n| Item | Release date |\n| --- | --- |\n| Search |  |\n\nNotes.\n");
+  const editor = await openLivePage(browser, server);
+  const comment = browser.getByTestId("page-table-tools").getByRole("button", { name: "Comment on cell" });
+  await editor.locator("td").last().click();
+  await expect(comment).toBeDisabled();
+  const header = editor.locator("th").last();
+  await header.click();
+  await expect(comment).toBeEnabled();
+  await editor.locator("th").first().click({ modifiers: ["Shift"] });
+  await expect(comment).toBeDisabled();
+  await header.click();
+  await comment.click();
+  const box = browser.getByTestId("page-comment-box");
+  await expect(box.getByRole("textbox", { name: "Comment" })).toBeFocused();
+  await expect(header.locator(".page-discussion")).toHaveText("Release date");
+  const table = (await editor.locator("table").boundingBox())!;
+  expect((await box.boundingBox())!.y).toBeGreaterThanOrEqual(table.y + table.height - 4);
+});
+
 test("everyday editing works as in Google Docs: rename the page, grow a table, links from typed URLs", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1280, height: 800 });
   // A page is named by its document's first top-level heading; one without such a heading reads "Untitled"

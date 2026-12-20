@@ -24,7 +24,7 @@ import { isInTable, linkAt, setLink, taskPlanLiveKey } from "@/components/docume
 import { isTargetOwnedByEditorDom } from "@/components/document/editor-foreign-ui";
 import { type DocumentImeGuard } from "@/components/document/document-ime-guard";
 import { DocumentLinkPopover, DocumentSelectionToolbar, type DocumentSelectionAnchor } from "@/components/document/document-selection-toolbar";
-import { DocumentTableToolbar, measureTableToolbarPosition, type TableToolbarCoords } from "@/components/document/document-table-toolbar";
+import { commentableTableCell, DocumentTableToolbar, measureTableToolbarPosition, type TableToolbarCoords } from "@/components/document/document-table-toolbar";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import type { SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
@@ -38,7 +38,7 @@ import { readEditorSelectionContext, readEditorSelectionViewportCoords } from ".
 import { ImageGalleryLightbox, type GalleryImage } from "./attachment-lightbox";
 import { useLiveBlockComments } from "./live-block-comments";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
-import { findAnchorQuoteRange, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
+import { findAnchorQuoteRange, tableCellCommentAnchor, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
 import { referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
@@ -419,11 +419,11 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     readonly link: string | null;
     readonly selectedText: string;
   } | null>(null);
-  const [tableToolbarPos, setTableToolbarPos] = useState<TableToolbarCoords | null>(null);
+  const [tableToolbarPos, setTableToolbarPos] = useState<(TableToolbarCoords & { canCommentOnCell: boolean }) | null>(null);
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const linkDraftRef = useRef<string | null>(null);
   linkDraftRef.current = linkDraft;
-  const lastTableToolbarRef = useRef<{ readonly doc: DocNode; readonly tablePos: number } | null>(null);
+  const lastTableToolbarRef = useRef<{ readonly doc: DocNode; readonly tablePos: number; readonly coords: TableToolbarCoords | null } | null>(null);
   const syncSelectionBarRef = useRef<(view: EditorView) => void>(() => {});
   syncSelectionBarRef.current = (current: EditorView) => {
     if (current.isDestroyed || !editorHostWrapRef.current) {
@@ -445,15 +445,17 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
         }
       }
       const prevTable = lastTableToolbarRef.current;
-      if (!prevTable || prevTable.doc !== state.doc || prevTable.tablePos !== tablePos) {
-        lastTableToolbarRef.current = { doc: state.doc, tablePos };
-        const nextTablePos = measureTableToolbarPosition(current, editorHostWrapRef.current, state.selection.$from);
-        setTableToolbarPos((prev) =>
-          prev && nextTablePos && prev.left === nextTablePos.left && prev.top === nextTablePos.top
-            ? prev
-            : nextTablePos,
-        );
-      }
+      const coords = prevTable?.doc === state.doc && prevTable.tablePos === tablePos
+        ? prevTable.coords
+        : measureTableToolbarPosition(current, editorHostWrapRef.current, $from);
+      lastTableToolbarRef.current = { doc: state.doc, tablePos, coords };
+      // Moving between cells can change the action without moving the table.
+      const canCommentOnCell = commentableTableCell(state.selection);
+      setTableToolbarPos((prev) =>
+        prev && coords && prev.left === coords.left && prev.top === coords.top && prev.canCommentOnCell === canCommentOnCell
+          ? prev
+          : coords && { ...coords, canCommentOnCell },
+      );
     } else {
       lastTableToolbarRef.current = null;
       setTableToolbarPos((prev) => (prev === null ? prev : null));
@@ -1464,6 +1466,32 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     return { label: displayName, color, face };
   }, [user?.id, user?.name, user?.email, props.crdtSession?.userColor, props.localCursorColor]);
 
+  function startComment(target: "selection" | "cell") {
+    const current = viewRef.current;
+    if (!current || current.isDestroyed || !props.onStartComment) return;
+    const { doc, selection } = current.state;
+    if (target === "cell" && !commentableTableCell(selection)) return;
+    const { from, to } = target === "cell"
+      ? { from: selection.$from.start(), to: selection.$from.end() }
+      : selection;
+    const quote = doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
+    if (quote.length < (target === "cell" ? 1 : 2)) return;
+    const offsets = markdownCursorOffsetsOf(doc, from, to, selection.head);
+    const rawRange = offsets.selectionEnd > offsets.selectionStart
+      ? { start: offsets.selectionStart, end: offsets.selectionEnd }
+      : undefined;
+    if (target === "cell") {
+      if (!rawRange) return;
+      setSelectionBar(null);
+      props.onStartComment(tableCellCommentAnchor(offsets.markdown, quote, rawRange));
+      return;
+    }
+    const range = findAnchorQuoteRange(offsets.markdown, quote, rawRange) ?? rawRange;
+    if (!range) return;
+    setSelectionBar(null);
+    props.onStartComment({ quote, range });
+  }
+
   const showRotatingHint = Boolean(props.rotatingHint?.active && isEmptyDoc && !imeComposing);
   const showStaticPlaceholder = Boolean(!showRotatingHint && props.placeholder && isEmptyDoc && !imeComposing);
   const isSoloDraftCaret = Boolean(
@@ -1533,6 +1561,10 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           <DocumentTableToolbar
             position={tableToolbarPos}
             testId="live-block-table-tools"
+            cellComment={props.onStartComment ? {
+              enabled: tableToolbarPos.canCommentOnCell && linkDraft === null,
+              onClick: () => startComment("cell"),
+            } : undefined}
             onRun={(command) => {
               const current = viewRef.current;
               if (!current || current.isDestroyed) return;
@@ -1592,21 +1624,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
               ariaLabel: "评论",
               title: "评论",
               dataAction: "start-reduction-request",
-              onClick: () => {
-                const current = viewRef.current;
-                if (!current || current.isDestroyed) return;
-                const { from, to, head } = current.state.selection;
-                const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
-                if (quote.length < 2) return;
-                const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
-                const rawRange = offsets.selectionEnd > offsets.selectionStart
-                  ? { start: offsets.selectionStart, end: offsets.selectionEnd }
-                  : undefined;
-                const range = findAnchorQuoteRange(offsets.markdown, quote, rawRange) ?? rawRange;
-                if (!range) return;
-                setSelectionBar(null);
-                props.onStartComment?.({ quote, range });
-              },
+              onClick: () => startComment("selection"),
             } : null}
           />
         )}

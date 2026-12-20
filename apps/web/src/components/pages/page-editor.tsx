@@ -47,7 +47,7 @@ import {
   type DocumentImeGuard,
 } from "@/components/document/document-ime-guard";
 import { DocumentLinkPopover, DocumentSelectionToolbar } from "@/components/document/document-selection-toolbar";
-import { DocumentTableToolbar, measureTableToolbarPosition } from "@/components/document/document-table-toolbar";
+import { commentableTableCell, DocumentTableToolbar, measureTableToolbarPosition } from "@/components/document/document-table-toolbar";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
@@ -153,6 +153,7 @@ interface Toolbar {
   quoteLen: number;
   /** The selection is in a table, which shows its row and column controls. */
   inTable: boolean;
+  canCommentOnCell: boolean;
   /** Start position of the enclosing table node (`-1` outside tables) so moving inside one table avoids re-rendering. */
   tablePos: number;
   trigger: PageTrigger | null;
@@ -174,6 +175,7 @@ function readToolbar(view: EditorView, composing = view.composing, needLink = fa
       link: null,
       empty: true,
       inTable: tablePos >= 0,
+      canCommentOnCell: commentableTableCell(state.selection),
       tablePos,
       focused,
       composing,
@@ -192,6 +194,7 @@ function readToolbar(view: EditorView, composing = view.composing, needLink = fa
     link: linkAt(state),
     empty,
     inTable: tablePos >= 0,
+    canCommentOnCell: commentableTableCell(state.selection),
     tablePos,
     focused,
     composing,
@@ -819,13 +822,14 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   }, []);
 
   /** Opens the inline comment box directly below the selection (or caret's paragraph). */
-  const openComment = useCallback((current: EditorView, caretBlock: boolean) => {
+  const openComment = useCallback((current: EditorView, target: "selection" | "cell" | "shortcut") => {
     if (!passageActions.current?.comment) return false;
     const { selection } = current.state;
-    const anchor = selectionAnchor(current.state, session.fragment)
-      ?? (caretBlock ? caretBlockAnchor(current.state, session.fragment) : null);
+    if (target === "cell" && !commentableTableCell(selection)) return false;
+    const selected = target === "cell" ? null : selectionAnchor(current.state, session.fragment);
+    const anchor = selected ?? (target !== "selection" ? caretBlockAnchor(current.state, session.fragment) : null);
     if (!anchor) return false;
-    const from = selection.empty ? selection.$from.start() : selection.from;
+    const from = selected ? selection.from : selection.$from.start();
     const blockId = pageDocBlockAt(current.state.doc, from);
     const anchorKey = commentAnchorKey(blockId, anchor);
     // If another passage's draft is currently open with text, stash it before switching passages.
@@ -1055,7 +1059,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const handleKeyDown = (_view: EditorView, event: KeyboardEvent) => {
       if (imeGuard.isBusy(_view)) return false;
       // As in Google Docs: ⌘⌥M comments on the selection, or on the caret's paragraph.
-      if (event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && openComment(_view, true)) return true;
+      if (event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && openComment(_view, "shortcut")) return true;
       const trigger = menu.current.trigger;
       if (!trigger && pageComposerCompletionRef.current.isCompletionOpen) {
         if (pageComposerCompletionRef.current.handleCompletionKeyDown(keyEvent(event))) return true;
@@ -1589,7 +1593,14 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       {/* Surfaces are slips of the page's paper (PaperPopover); the wrappers place them. */}
       {/* Over the page, above the table: taking room in the page would move the text under the pointer. */}
       {canEdit && toolbar?.inTable && tableAt && (
-        <DocumentTableToolbar position={tableAt} onRun={run} testId="page-table-tools" />
+        <DocumentTableToolbar
+          position={tableAt}
+          onRun={run}
+          cellComment={actions?.comment && current ? {
+            enabled: toolbar.canCommentOnCell && toolbar.focused && !toolbar.composing && !commentDraft && linkDraft === null,
+            onClick: () => { openComment(current, "cell"); },
+          } : undefined}
+        />
       )}
       {linkDraft !== null && (
         <DocumentLinkPopover
@@ -1672,7 +1683,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           ? (actions?.comment
               ? {
                   label: "Comment",
-                  onClick: () => { openComment(current, false); },
+                  onClick: () => { openComment(current, "selection"); },
                 }
               : actions?.discuss
                 ? {
