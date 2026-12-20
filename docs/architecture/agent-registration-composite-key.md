@@ -479,6 +479,15 @@ policy and the physical environment, compared literally.
 - Declared models that the grant, policy or environment leave empty make the
   registration ineligible; they never widen into the runtime default.
 
+When the owner declares no models and the daemon supports native switching,
+a fresh runtime catalog can supply a preferred model on the default authority.
+Preview and dispatch resolve the exact selected ID in the candidate's catalog.
+Dispatch checks the written name against that entry once. Both staging and
+commit compare the source to the verified name without querying another
+Instance's catalog. An exact retry uses the admitted intent's model and
+launch conditions. New selections still require current evidence. The source
+revision, access grants, environment and daemon capabilities remain fenced.
+
 Admission compares the requested model resource literally with the grant and
 policy limits.
 

@@ -1758,6 +1758,36 @@ integration("launch survives a hostname change with stale Workspace metadata and
       "runtime-default backfill must resolve the isDefault model, never an earlier switched parameterModel",
     );
 
+    // A resumed instance reports effort-specific IDs while the fresh default
+    // catalog names the base model. Launch the exact name the preview emitted.
+    const baseModel = "gemini-4-neon";
+    await sql(`UPDATE data.instances SET presentation_json=$2::jsonb WHERE instance_id=$1`,
+      [editedV2Launch.prepared[0].instanceId, { ...freshDefaultPresentation, model: baseModel,
+        models: [{ model: baseModel, isDefault: true }] }]);
+    const chooseNativeDefault = async ({ candidates }) => {
+      const candidate = candidates.find(c => c.key.harness === "codex");
+      return { key: candidate.key, model: "", useRuntimeDefaultModel: true,
+        preferredModel: candidate.modelCatalog.find(option => option.isDefault).model };
+    };
+    const nativePreview = await launches.previewLaunch({ actorUserId: "caller", body: "check", tags: {} }, chooseNativeDefault);
+    assert.equal(nativePreview.model, baseModel);
+    await assert.rejects(launches.previewLaunch({ actorUserId: "caller", body: "check", tags: {} },
+      prefer("gemini-4-neon-high")), { code: "registration_selection_invalid" });
+    const generated = await managedMessage("native-default", "@codex", target, " model:" + nativePreview.model);
+    const started = await launches.dispatchFromMessage(generated, async input => {
+      const choice = await chooseNativeDefault(input);
+      // Even the winning report can change before the launch transaction.
+      await sql(`UPDATE data.instances SET presentation_json='{}'::jsonb WHERE instance_id=$1`,
+        [editedV2Launch.prepared[0].instanceId]);
+      return choice;
+    });
+    assert.deepEqual(started.rejected, []);
+    const nativePayload = (await sql(`SELECT spawn_payload_json FROM data.agent_launches WHERE launch_id=$1`,
+      [started.prepared[0].launchId])).rows[0].spawn_payload_json;
+    assert.equal(nativePayload.context.preferredModel, baseModel);
+    const recoveredNative = await launches.dispatchFromMessage(generated, () => assert.fail("must reuse the admitted model"));
+    assert.equal(recoveredNative.prepared[0].runId, started.prepared[0].runId);
+
     // When a multi-model harness has no authoritative isDefault row at all, runtime-default
     // preview/backfill must leave model unset rather than fabricating another instance's parameterModel.
     await sql(`UPDATE data.instances SET presentation_json='{}'::jsonb`);

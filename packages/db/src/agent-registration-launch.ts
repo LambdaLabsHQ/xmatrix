@@ -1,4 +1,4 @@
-import { RECENT_MODEL_RANK_SQL, beforeOpenCodeSignIn, inventoryModelCatalog, inventoryPreferredModel, type InventorySelection } from "./registration-model-catalog.js";
+import { RECENT_MODEL_RANK_SQL, beforeOpenCodeSignIn, inventoryModelCatalog } from "./registration-model-catalog.js";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { assertQuotaRetryAdmission } from "./agent-quota-retry.js";
 import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
@@ -334,18 +334,22 @@ const text = (value: string, maximum = 300) => {
     hasControlCharacter(value)) throw new RegistrationAccessError("invalid_registration_launch", 400);
   return value;
 };
-/** A Jev choice becomes launch parameters; the chosen registration fixes the harness. */
 /** The runtime default names no model and requests no model resource. Any
  * named model must be one of the candidate's allowed models, compared
  * literally; an empty list allows none. A preferred model rides only on the
  * runtime default of a registration that declares no models, and must be in
  * the runtime's own fresh catalog on a daemon that applies it. */
-function selectedModelGranted(candidate: RegistrationLaunchCandidate,
-  selected: { model: string; modelResource?: string; useRuntimeDefaultModel?: true; preferredModel?: string }) {
+function requireSelectedModel(candidate: RegistrationLaunchCandidate,
+  selected: { model: string; modelResource?: string; useRuntimeDefaultModel?: true; preferredModel?: string }): RoutingModelOption | undefined {
+  const native = selected.preferredModel === undefined ? undefined
+    : candidate.modelCatalog?.find(option => option.model === selected.preferredModel);
   if (selected.preferredModel !== undefined && (!selected.useRuntimeDefaultModel || candidate.models.length ||
-    !candidate.supportsNativeModel || !candidate.modelCatalog?.some(option => option.model === selected.preferredModel))) return false;
-  if (selected.useRuntimeDefaultModel) return selected.model === "" && !selected.modelResource;
-  return candidate.models.includes(selected.modelResource ?? selected.model);
+    !candidate.supportsNativeModel || !native)) throw new RegistrationAccessError("registration_selection_invalid", 409);
+  if (selected.useRuntimeDefaultModel ? selected.model !== "" || selected.modelResource
+    : !candidate.models.includes(selected.modelResource ?? selected.model)) {
+    throw new RegistrationAccessError("registration_selection_invalid", 409);
+  }
+  return native;
 }
 
 function sameHarnessParameterValues(left: Record<string, string>, right: Record<string, string>): boolean {
@@ -427,7 +431,9 @@ function repositoryCatalogRead(read: RepositoryCatalogRead): RepositoryCatalogRe
 
 export class PostgresRegistrationLaunchRepository extends RegistrationPreparationAuthority {
 
-  async prepare(raw: LaunchRequest) {
+  // Only dispatch can supply a catalog row. Recovery reuses the spelling
+  // already checked against that row and saved in the immutable intent.
+  private async prepare(raw: LaunchRequest, nativeModel?: RoutingModelOption | "replay") {
     const key = parseSpaceAgentRegistrationKey(raw.key), requirements = parseAgentRoutingRequirements(raw.requirements);
     if (refusedAgentHarness(key.harness) || refusedAgentHarness(requirements.harness)) {
       throw new RegistrationAccessError("registration_harness_refused", 409);
@@ -504,10 +510,15 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
         await this.machineName(key.ownerUserId, key.machineId, activeDir);
       }
-      const inventoryModel = await inventoryPreferredModel(activeDir, key, input.preferredModel);
+      // Bind the exact authored name once. Stage and commit still re-read the
+      // source and check their fences, even if another Instance reports models.
+      const written = input.launchConditions?.model;
+      const verifiedModelName = written && input.preferredModel && (nativeModel === "replay" ||
+        (nativeModel?.model === input.preferredModel && routingModelOptionNamed(nativeModel, written)))
+        ? written : undefined;
       const intent = await runSpaceWrite({ requestId: input.commandId, operation: "registration.launch.stage",
         placement: this.placement }, async tx => {
-        const source = await this.source(tx, input, activeDir, inventoryModel);
+        const source = await this.source(tx, input, activeDir, verifiedModelName);
       await tx.query({ name: "registration_launch_command_lock_v1", text: `SELECT pg_advisory_xact_lock(
         hashtextextended(jsonb_build_array('registration-launch',$1::text,$2::text)::text,0))`,
       values: [input.actorUserId,input.commandId], maxRows: 1 });
@@ -605,7 +616,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           ? registrationAccessAskCapability(launch.backend ?? launchPreset?.backend)
           : null;
         const workspace = await this.workspace(input, askCapability, activeDir);
-        return await this.commit(runSpaceWrite, () => activeDir, input, intent, allocation, workspace, launch, inventoryModel);
+        return await this.commit(runSpaceWrite, () => activeDir, input, intent, allocation, workspace, launch, verifiedModelName);
       } catch (error) {
         // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
         // Only a definite domain rejection can abort, and only while no Run exists.
@@ -687,10 +698,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   /** Undefined when no message carries the invocation. */
-  private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase, inventoryModel?: InventorySelection) {
+  private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase, verifiedModelName?: string) {
     if (input.sourceMessageId === undefined) {
-      if (input.launchConditions) await this.validateConditions(tx, input,
-        parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory, inventoryModel);
+      if (input.launchConditions) await this.validateConditions(input,
+        parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory, verifiedModelName);
       return undefined;
     }
     const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: input.key.spaceId, channelId: input.channelId,
@@ -727,57 +738,16 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       throw new RegistrationAccessError("registration_invocation_target_mismatch", 403);
     }
     const options = selectionLaunchConditions(input.body, selection);
-    await this.validateConditions(tx, input, options, directory, inventoryModel);
+    await this.validateConditions(input, options, directory, verifiedModelName);
     return source;
   }
 
-  /** Whether the author's `model:` names the preferred model in the runtime's
-   * catalog this registration last reported. Selection already required a fresh
-   * catalog; this only proves the launch is the model the author wrote, so a
-   * replay after the catalog aged still matches. */
-  private async preferredModelNamed(tx: DatabaseTransaction, input: LaunchRequest, written: string, inventoryModel?: InventorySelection): Promise<boolean> {
-    const keyValues = [input.key.spaceId, input.key.ownerUserId, input.key.machineId, input.key.harness];
-    // Writing `modelsObservedAt` stamps `instances.updated_at`, so probing the
-    // last 48 hours via `instances_updated_at_idx` avoids detoasting every
-    // historical Instance for busy registrations while keeping the unbounded
-    // fallback for replays after the catalog aged.
-    const recent = await tx.query({ name: "registration_launch_preferred_model_recent_v1", text: `SELECT i.presentation_json->'models' AS models,
-        i.presentation_json->>'modelsObservedAt' AS observed_at
-      FROM data.instances i JOIN data.run_agent_registrations r ON r.run_id=i.run_id
-      WHERE i.updated_at>=statement_timestamp()-interval '48 hours'
-        AND r.space_id=$1 AND r.owner_user_id=$2 AND r.machine_id=$3 AND r.harness=$4
-        AND jsonb_typeof(i.presentation_json->'models')='array'
-        AND pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
-      ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1`,
-    values: keyValues, maxRows: 1 });
-    if (beforeOpenCodeSignIn(input.key.harness, recent[0]?.observed_at, inventoryModel?.signedInAt)) {
-      return Boolean(inventoryModel?.model && routingModelOptionNamed(inventoryModel.model, written));
-    }
-    if (inventoryModel?.model && !routingModelCatalogObservation(recent[0]?.models, recent[0]?.observed_at, Date.now())) {
-      return routingModelOptionNamed(inventoryModel.model, written);
-    }
-    const rows = recent.length ? recent : await tx.query({ name: "registration_launch_preferred_model_v1", text: `SELECT i.presentation_json->'models' AS models,
-        i.presentation_json->>'modelsObservedAt' AS observed_at
-      FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
-      WHERE r.space_id=$1 AND r.owner_user_id=$2 AND r.machine_id=$3 AND r.harness=$4
-        AND jsonb_typeof(i.presentation_json->'models')='array'
-        AND pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
-      ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1`,
-    values: keyValues, maxRows: 1 });
-    const observedAt = typeof rows[0]?.observed_at === "string" ? Date.parse(rows[0].observed_at) : NaN;
-    // Read as of its own time: the catalog's age bounds selection, not this check.
-    const catalog = Number.isFinite(observedAt)
-      ? routingModelCatalogObservation(rows[0]!.models, rows[0]!.observed_at, observedAt)?.value : undefined;
-    return catalog?.some(option => option.model === input.preferredModel && routingModelOptionNamed(option, written)) === true;
-  }
-
-  private async validateConditions(tx: DatabaseTransaction, input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string },
-    directory: AuthorityDatabase, inventoryModel?: InventorySelection) {
+  private async validateConditions(input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string },
+    directory: AuthorityDatabase, verifiedModelName?: string) {
     const tags = options.tags;
     const machineOk = !tags.machine || await this.machineKnownAs(input.key.ownerUserId, input.key.machineId, tags.machine, directory);
     // A written model rides on the runtime default only as the catalog model it named.
-    const writtenModelPreferred = tags.model !== undefined && input.preferredModel !== undefined &&
-      await this.preferredModelNamed(tx, input, tags.model, inventoryModel);
+    const writtenModelPreferred = tags.model !== undefined && tags.model === verifiedModelName;
     if (options.error || (input.useRuntimeDefaultModel && tags.model && !writtenModelPreferred) || (tags.repo && input.workspaceReference !== `repo:${repoSummonReference(tags.repo)}`) ||
         (tags.pwd && input.workspaceReference === undefined) ||
         (tags.machine && !machineOk) ||
@@ -882,9 +852,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     input: LaunchRequest,
     staged: QueryResultRow,
     allocation: { allocationId: string; environmentVersion: number; runtimeModel?: string }, workspace: QueryResultRow,
-    launch: AgentRegistrationLaunch | undefined, inventoryModel?: InventorySelection) {
+    launch: AgentRegistrationLaunch | undefined, verifiedModelName?: string) {
     return runTransaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
-      const source = await this.source(tx, input, getDirectory(), inventoryModel);
+      const source = await this.source(tx, input, getDirectory(), verifiedModelName);
       // Workspace values are checked against the selected registered reference,
       // never resolved from a caller-supplied path or repository name.
       const tags = source ? selectionLaunchConditions(input.body, source.selections[input.selectionIndex]!).tags : {} as AutoLaunchTags;
@@ -1043,7 +1013,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     // these source fields may overlay the immutable persisted launch request.
     return this.prepare({ ...row.launch_request_json, commandId: String(row.command_id), actorUserId: input.actorUserId,
       channelId: input.channelId, sourceMessageId: input.sourceMessageId,
-      selectionIndex: input.selectionIndex, body: input.body });
+      selectionIndex: input.selectionIndex, body: input.body }, "replay");
   }
 
   /** Consume stored invocation intent. Capability selections pick among currently
@@ -1264,10 +1234,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           continue;
         }
         const candidate = candidates.find(item => sameAgentRegistration(item.key, selected.key) && item.key.spaceId === selected.key.spaceId);
-        if (!candidate || !selectedModelGranted(candidate, selected) || (selected.workspaceReference === undefined
+        if (!candidate || (selected.workspaceReference === undefined
             ? !managedWorkspace : !candidate.workspaceReferences.includes(selected.workspaceReference))) {
           throw new RegistrationAccessError("registration_selection_invalid", 409);
         }
+        const nativeModel = requireSelectedModel(candidate, selected);
         validateSelectedHarnessParameters(candidate, selected, options.tags);
         const preparedLaunch = await this.prepare({ commandId: `${commandId}:${selectionIndex}`, actorUserId, channelId,
           ...(input.quotaRetry ? { quotaRetry: input.quotaRetry } : {}),
@@ -1276,13 +1247,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           runMetadata: { sourceMention: summonText(selection) },
           ...(Object.keys(options.tags).length ? { launchConditions: options.tags } : {}),
           ...(candidate.machineName ? { machineName: candidate.machineName } : {}),
-          ...selectedParameters(selected, candidate.key.harness) });
+          ...selectedParameters(selected, candidate.key.harness) }, nativeModel);
         const catalog = candidate.modelCatalog ?? [];
-        const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
-        const observedModel = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
-        const writtenModel = rawModel
-          ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
-          : undefined;
+        const writtenModel = nativeModel ? routingModelWrittenName(nativeModel, catalog) : selected.model || undefined;
         const resolvedModel = routingLaunchBackfillModel({
           hasExplicitTag: Boolean(options.tags.model),
           useRuntimeDefault: selected.useRuntimeDefaultModel === true,
@@ -1476,7 +1443,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           await digestCanonicalCloneCborV1(input.tags ?? {})) {
         throw new RegistrationAccessError("idempotency_mismatch", 409);
       }
-      return this.withHost(commandId, await this.prepare({ ...request, body: input.body }));
+      return this.withHost(commandId, await this.prepare({ ...request, body: input.body }, "replay"));
     }
     const { candidates, listed, requiredHostCapabilities } = await this.inputCandidates(input, actorUserId, excluded);
     // A caller may constrain the directory or repository it states.
@@ -1484,11 +1451,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const selected = await choose({ message: input.body, tags, candidates, blocked: listed.blocked, managedWorkspace: true,
       automaticHarness: !tags.harness });
     const candidate = candidates.find(item => sameAgentRegistration(item.key, selected.key) && item.key.spaceId === selected.key.spaceId);
-    if (!candidate || !selectedModelGranted(candidate, selected) || (selected.workspaceReference !== undefined &&
+    if (!candidate || (selected.workspaceReference !== undefined &&
         !candidate.workspaceReferences.includes(selected.workspaceReference)) ||
         (input.tags?.pwd || input.tags?.repo) && selected.workspaceReference === undefined) {
       throw new RegistrationAccessError("registration_selection_invalid", 409);
     }
+    const nativeModel = requireSelectedModel(candidate, selected);
     validateSelectedHarnessParameters(candidate, selected, tags);
     const request = { commandId, actorUserId, channelId, selectionIndex: 0, body: input.body, key: candidate.key,
       ...(Object.keys(tags).length ? { launchConditions: tags } : {}),
@@ -1503,7 +1471,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       ...(input.handoffContext ? { handoffContext: input.handoffContext } : {}),
       ...(input.handoffPackage ? { handoffPackage: input.handoffPackage } : {}),
       ...selectedParameters(selected, candidate.key.harness) };
-    return this.withHost(commandId, await this.prepare(request));
+    return this.withHost(commandId, await this.prepare(request, nativeModel));
   }
 
   /**
@@ -1768,25 +1736,23 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       ...(input.preferFastReply ? { preferFastReply: true } : {}),
       ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}),
     });
-    const matched = candidates.find(candidate => sameAgentRegistration(candidate.key, selected.key));
-    const machine = boundMachine(selected.key.machineId, matched?.machineName);
-    const catalog = matched?.modelCatalog ?? [];
-    const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
-    const observed = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
-    const writtenModel = rawModel
-      ? (selected.useRuntimeDefaultModel && observed ? routingModelWrittenName(observed, catalog) : rawModel)
-      : undefined;
+    const matched = candidates.find(candidate => sameAgentRegistration(candidate.key, selected.key) && candidate.key.spaceId === selected.key.spaceId);
+    if (!matched) throw new RegistrationAccessError("registration_selection_invalid", 409);
+    const nativeModel = requireSelectedModel(matched, selected);
+    const machine = boundMachine(matched.key.machineId, matched.machineName);
+    const catalog = matched.modelCatalog ?? [];
+    const writtenModel = nativeModel ? routingModelWrittenName(nativeModel, catalog) : selected.model || undefined;
     const defaultModel = !writtenModel
       ? routingLaunchBackfillModel({
           hasExplicitTag: false,
           useRuntimeDefault: selected.useRuntimeDefaultModel === true,
           supportsNativeModel: true,
           catalog,
-          ...(matched?.parameterModel ? { parameterModel: matched.parameterModel } : {}),
+          ...(matched.parameterModel ? { parameterModel: matched.parameterModel } : {}),
         })
       : undefined;
     const workspace = selected.workspaceReference
-      ? matched?.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
+      ? matched.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
       : undefined;
     return {
       harness: selected.key.harness,
