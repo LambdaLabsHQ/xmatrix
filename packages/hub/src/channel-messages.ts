@@ -1370,6 +1370,7 @@ export async function channelMessageAnnotations(
   input: {
     channelId: string;
     namespace?: string;
+    annotationId?: string;
     messageId?: string;
     afterCreatedAt?: string;
     principal: AuthorityPrincipal;
