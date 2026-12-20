@@ -11,6 +11,7 @@ import {
 import { handleBrowserAuthRoute } from "./api/browser-auth.mjs";
 import { handleNativeAuthRoute } from "./api/native-auth.mjs";
 import { handleNativeSessionRoute } from "./api/native-session.mjs";
+import { tryHandlePublicEngagementRoute } from "./api/public-engagement.mjs";
 import { tryHandleReleaseApiRoute } from "./api/releases.mjs";
 import { tryHandlePrivateR2UploadRoute } from "./api/uploads.mjs";
 import { dispatchXMatrixProxyRoute } from "./api/xmatrix-routes.mjs";
@@ -72,6 +73,9 @@ export async function handleWorkerApiRequest(request, url, env = {}, ctx = {}, o
   // Release manifests and release asset download fallbacks
   const releaseResponse = await tryHandleReleaseApiRoute(request, url, env, options);
   if (releaseResponse) return releaseResponse;
+
+  const engagementResponse = await tryHandlePublicEngagementRoute(request, url, env, options);
+  if (engagementResponse) return engagementResponse;
 
   if (pathname.startsWith("/api/xmatrix/browser-auth/")) {
     const segments = decodeSegments(pathname.slice("/api/xmatrix/browser-auth/".length));
