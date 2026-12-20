@@ -435,20 +435,78 @@ function placeRow(
   });
 }
 
+interface FloatingFlagScopeRegistration {
+  count: number;
+  readonly schedule: () => void;
+  readonly destroy: () => void;
+}
+
+const FLOATING_FLAG_SCOPE_ATTR = "data-floating-cursor-scope";
+const activeFloatingFlagScopes = new WeakMap<HTMLElement, FloatingFlagScopeRegistration>();
+
+function hasEnclosingFloatingFlagScope(scope: HTMLElement): boolean {
+  for (let parent = scope.parentElement; parent; parent = parent.parentElement) {
+    if (activeFloatingFlagScopes.has(parent)) return true;
+  }
+  return false;
+}
+
+function syncNestedFloatingFlagScopes(enclosingScope: HTMLElement): void {
+  const nested = enclosingScope.querySelectorAll?.<HTMLElement>(`[${FLOATING_FLAG_SCOPE_ATTR}="true"]`);
+  if (!nested) return;
+  for (const childScope of nested) {
+    if (childScope === enclosingScope) continue;
+    activeFloatingFlagScopes.get(childScope)?.schedule();
+  }
+}
+
 /**
  * One read pass per surface, including portal and Yjs widgets. The live
  * collection avoids walking the document when there are no collaborators.
  * Don't observe style writes or schedule work on ordinary vertical scroll.
  */
 export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
+  const createRelease = (entry: FloatingFlagScopeRegistration) => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.count -= 1;
+      if (entry.count > 0) return;
+      if (activeFloatingFlagScopes.get(scope) === entry) {
+        activeFloatingFlagScopes.delete(scope);
+      }
+      scope.removeAttribute?.(FLOATING_FLAG_SCOPE_ATTR);
+      entry.destroy();
+      syncNestedFloatingFlagScopes(scope);
+    };
+  };
+
+  const existing = activeFloatingFlagScopes.get(scope);
+  if (existing) {
+    existing.count += 1;
+    return createRelease(existing);
+  }
+
   const motion = createCursorFlagMotion(scope);
   const flags = scope.getElementsByClassName("ProseMirror-yjs-cursor-label");
   let frame = 0;
   const observed = new Set<HTMLElement>();
   const observedContainers = new Set<Element>();
+  const releaseObserved = () => {
+    motion.clear();
+    for (const flag of observed) resize.unobserve(flag);
+    observed.clear();
+    for (const container of observedContainers) resize.unobserve(container);
+    observedContainers.clear();
+  };
   const layout = () => {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
+    if (hasEnclosingFloatingFlagScope(scope)) {
+      releaseObserved();
+      return;
+    }
     for (const flag of observed) {
       if (scope.contains(flag)) continue;
       resize.unobserve(flag);
@@ -669,6 +727,14 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
     animate();
   };
   const schedule = () => {
+    if (hasEnclosingFloatingFlagScope(scope)) {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      releaseObserved();
+      return;
+    }
     if (!frame && (observed.size || flags.length)) frame = requestAnimationFrame(layout);
   };
   const resize = new ResizeObserver(entries => {
@@ -677,6 +743,14 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
   resize.observe(scope);
   let observing = true;
   const mutations = new MutationObserver(records => {
+    if (hasEnclosingFloatingFlagScope(scope)) {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      releaseObserved();
+      return;
+    }
     // A cross-block move can replace a widget without changing the count.
     const replaced = flags.length !== observed.size || Array.from(observed).some(flag => !scope.contains(flag));
     const changedLabel = flags.length && records.some(({ target }) =>
@@ -691,13 +765,24 @@ export function observeFloatingCursorFlags(scope: HTMLElement): () => void {
     if (event.target instanceof Element && event.target.matches(SCROLL_CLIP_SELECTOR)) schedule();
   };
   scope.addEventListener("scroll", onScroll, { capture: true, passive: true });
-  schedule();
-  return () => {
-    if (frame) cancelAnimationFrame(frame);
-    scope.removeEventListener("scroll", onScroll, true);
-    observing = false;
-    motion.destroy();
-    mutations.disconnect();
-    resize.disconnect();
+  const registration: FloatingFlagScopeRegistration = {
+    count: 1,
+    schedule,
+    destroy: () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      scope.removeEventListener("scroll", onScroll, true);
+      observing = false;
+      motion.destroy();
+      mutations.disconnect();
+      resize.disconnect();
+    },
   };
+  activeFloatingFlagScopes.set(scope, registration);
+  scope.setAttribute?.(FLOATING_FLAG_SCOPE_ATTR, "true");
+  syncNestedFloatingFlagScopes(scope);
+  schedule();
+  return createRelease(registration);
 }
