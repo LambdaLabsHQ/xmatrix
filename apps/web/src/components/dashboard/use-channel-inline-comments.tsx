@@ -183,7 +183,7 @@ export function useChannelInlineComments(options: {
       if (!body || !token || !channel?.id || attachments?.length) {
         throw new UserFacingProblem("跨段批注需要纯文本。");
       }
-      const pinned = pinDocumentRange(await readDocumentWindow(channel.id, token), range);
+      const pinned = pinDocumentRange(await readDocumentWindow(channel.id, token, range.anchor.blockId, range.focus.blockId), range);
       if (!pinned) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
       await xmatrixApiRequest({
         url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,

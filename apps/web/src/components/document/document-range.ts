@@ -20,6 +20,8 @@ export interface PageFragment {
   readonly pageId: string;
   readonly spaceId: string;
   readonly placementId: string;
+  readonly section?: string;
+  readonly occurrence?: number;
   readonly hostBlockId: string;
   readonly hostBody: string;
   readonly revision: number;
@@ -63,6 +65,7 @@ export function sameDocumentSelection(a: DocumentSelection, b: DocumentSelection
     return part.kind === "flow"
       ? other.kind === "flow" && other.blockId === part.blockId
       : other.kind === "page" && other.spaceId === part.spaceId && other.pageId === part.pageId
+        && other.section === part.section && other.occurrence === part.occurrence
         && other.hostBlockId === part.hostBlockId && other.hostBody === part.hostBody
         && other.revision === part.revision && other.placementId === part.placementId && other.sourceStart === part.sourceStart;
   });
@@ -134,11 +137,13 @@ export function documentRequest(
     if (part.kind === "page") {
       // Pin the placement too. A Page can remain unchanged while its
       // reference was removed or replaced in the containing document.
-      if (!Number.isSafeInteger(part.sourceStart) || part.sourceStart < 0
-        || !block.transclusions?.some(ref => ref.pageId === part.pageId)) return null;
+      const placement = block.transclusions?.filter(ref =>
+        ref.pageId === part.pageId && ref.sectionSlug === part.section)[part.occurrence ?? 0];
+      if (!placement || !Number.isSafeInteger(part.sourceStart) || part.sourceStart < 0) return null;
       if (expectedText) spans.push({
         source: { kind: "page", spaceId: part.spaceId, pageId: part.pageId },
         expectedRevision: part.revision, placementId: part.placementId,
+        placement: { windowToken, blockId: hostId, tokenStart: placement.tokenStart },
         from: part.sourceStart + part.from, to: part.sourceStart + part.to, expectedText,
       });
       previousBlock = index;

@@ -25,9 +25,16 @@ interface TransactionContext {
   readonly focus: (id: string, offset: number, body?: string) => void;
 }
 
-export async function readDocumentWindow(channelId: string, token: string, signal?: AbortSignal) {
+export async function readDocumentWindow(
+  channelId: string, token: string, anchorBlockId?: string, focusBlockId?: string, signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ limit: "200" });
+  if (anchorBlockId && focusBlockId) {
+    query.set("anchorBlockId", anchorBlockId);
+    query.set("focusBlockId", focusBlockId);
+  }
   const { document } = await xmatrixApiRequest<{ document: ChannelDocumentView }>({
-    url: WEB_PROXY_ROUTES.channel_document(channelId) + "?limit=200", token, signal,
+    url: WEB_PROXY_ROUTES.channel_document(channelId) + "?" + query, token, signal,
   });
   if (document.channelId !== channelId) throw new Error("Document changed");
   return document;
@@ -57,8 +64,14 @@ export function useDocumentTransactions(context: TransactionContext) {
     const editing = typeof operation !== "string";
     let confirmed = false;
     try {
+      const ends = editing ? operation.selection.fragments : [];
+      const first = ends[0];
+      const last = ends.at(-1);
       const body = editing
-        ? documentRequest(await readDocumentWindow(channelId, token, signal), operation.selection, operation.insertText, opId)
+        ? documentRequest(await readDocumentWindow(channelId, token,
+            first?.kind === "page" ? first.hostBlockId : first?.blockId,
+            last?.kind === "page" ? last.hostBlockId : last?.blockId, signal),
+            operation.selection, operation.insertText, opId)
         : { opId, undo: operation === "undo" ? undo.current : redo.current };
       if (!body || ("undo" in body && !body.undo)) {
         setError("The selection changed. Select the text again.");

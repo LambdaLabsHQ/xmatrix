@@ -1023,6 +1023,7 @@ export function MemoryLiveBlockWindow({
     ? slice.sliceStart + slice.editableMarkdown.length - displayMarkdown.length : undefined;
   const sourceAttributes = {
     "data-document-source": pageId,
+    "data-document-section": targetSectionId ?? "",
     "data-document-space": spaceId,
     "data-document-revision": incomingRevision,
     "data-document-start": exactSource,

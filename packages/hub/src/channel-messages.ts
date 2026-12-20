@@ -1850,6 +1850,7 @@ export async function channelMessageHistory(
   input: {
     channelId: string;
     messageId?: string;
+    documentEndpoints?: readonly [string, string];
     before?: string;
     beforeSequence?: number;
     afterSequence?: number;

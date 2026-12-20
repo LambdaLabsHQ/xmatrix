@@ -238,6 +238,12 @@ export interface DocumentTransactionSpanBase extends DocumentBlockEndpointPair {
 
 export interface DocumentTransactionSpan extends DocumentTransactionSpanBase {
   readonly placementId?: string;
+  /** The reference we actually selected through, independent of the Page offset. */
+  readonly placement?: {
+    readonly windowToken: DocumentWindowToken;
+    readonly blockId: string;
+    readonly tokenStart: number;
+  };
 }
 
 export interface DocumentTransactionRequest {
@@ -713,6 +719,15 @@ function parseTransactionSpanCommon(value: unknown): DocumentTransactionSpan | u
   }
   const placementId = value.placementId === undefined ? undefined : parseBoundedText(value.placementId, MAX_ID_LEN)?.trim();
   if (value.placementId !== undefined && !placementId) return undefined;
+  let placement: DocumentTransactionSpan["placement"];
+  if (value.placement !== undefined) {
+    if (source.kind !== "page" || !isPlainRecord(value.placement)) return undefined;
+    const blockId = parseNullableId(value.placement.blockId);
+    const tokenStart = parseNonNegInt(value.placement.tokenStart);
+    const host = parseDocumentWindowToken(value.placement.windowToken);
+    if (!blockId || tokenStart === undefined || !host?.firstBlockId) return undefined;
+    placement = { windowToken: host, blockId, tokenStart };
+  }
   const windowToken = value.windowToken === undefined ? undefined : parseDocumentWindowToken(value.windowToken);
   if (value.windowToken !== undefined && !windowToken) return undefined;
   const blockEndpoints = parseOptionalBlockEndpoints(value);
@@ -720,6 +735,7 @@ function parseTransactionSpanCommon(value: unknown): DocumentTransactionSpan | u
   return {
     source,
     ...(placementId ? { placementId } : {}),
+    ...(placement ? { placement } : {}),
     expectedRevision,
     from,
     to,

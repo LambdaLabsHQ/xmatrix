@@ -36,10 +36,10 @@ import {
 } from "./channel-document-adapter";
 import {
   appendChannelMessage,
-  channelMessageHistory,
   deliverDocumentPatchBatchSideEffects,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
+import { documentEnds, MAX_DOCUMENT_WINDOW_CHUNKS, projectHistoryPayloadWindow, readSelectionHistory } from "./channel-document-window";
 import { scheduleChannelAbout } from "./channel-about-schedule";
 import { sessionCall, sessionPrincipal } from "./index-routes-pages";
 import { guardRunningNornBlocks, nornBlocks } from "./norn-host";
@@ -55,7 +55,6 @@ import { canonicalJson } from "./relay-v2-primitives";
 import { runPrincipalOf } from "./run-principal";
 import type { Env } from "./types";
 
-const MAX_DOCUMENT_WINDOW_CHUNKS = 200;
 const TRANSACTION_REPLAY_TTL_MS = 24 * 60 * 60 * 1_000;
 
 export type DocumentWriteActor = Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>;
@@ -140,30 +139,18 @@ async function loadFlowSnapshot(
   env: Env,
   channelId: string,
   principal: DocumentWriteActor["principal"],
+  span: Pick<DocumentTransactionSpan, "windowToken" | "startBlockId" | "endBlockId">,
 ): Promise<LoadedFlowSnapshot> {
-  const history = await channelMessageHistory(env, {
-    channelId,
-    principal,
-    order: "position",
-    limit: MAX_DOCUMENT_WINDOW_CHUNKS,
+  const restore = span.windowToken?.firstBlockId === null && span.startBlockId;
+  const history = await readSelectionHistory(env, {
+    channelId, principal, order: "position", documentEndpoints: documentEnds(span),
+    limit: restore ? 1 : MAX_DOCUMENT_WINDOW_CHUNKS,
   });
-  const rawMessages = Array.isArray(history.messages)
-    ? (history.messages as unknown as StorageChunkInput[])
-    : [];
-  const contentAuthority =
-    history.contentAuthority && typeof history.contentAuthority === "object" && !Array.isArray(history.contentAuthority)
-      ? (history.contentAuthority as { readonly contentRevision?: number })
-      : undefined;
-  const historyHeadSequence =
-    typeof history.historyHeadSequence === "number" ? history.historyHeadSequence : undefined;
-  const hasOlder = Boolean(history.hasMore);
-  const window = projectChannelDocumentWindow(channelId, rawMessages, hasOlder, {
-    ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
-    ...(typeof contentAuthority?.contentRevision === "number"
-      ? { contentRevision: contentAuthority.contentRevision }
-      : {}),
-  });
-  return { rawMessages, hasOlder, window };
+  const window = projectHistoryPayloadWindow(channelId, history);
+  if (restore && window.recalledCarrierBlockId !== restore) {
+    throw new DocumentTransactionHttpError("window_mismatch", 409, "The cleared document range is no longer available.");
+  }
+  return { rawMessages: history.messages ?? [], hasOlder: Boolean(history.hasMore), window };
 }
 
 function resolveFlowSpanOffsets(
@@ -313,14 +300,8 @@ async function runUnifiedTransactionCore(
       opId,
       hostChannelId,
       principal: { kind: actor.principal.kind, id: actor.principal.id },
-      spans: spans.map((s) => ({
-        source: s.span.source,
-        expectedRevision: s.span.expectedRevision,
-        from: s.span.from,
-        to: s.span.to,
-        expectedText: s.span.expectedText,
-        insertText: s.insertText,
-      })),
+      spans: spans.map(({ span, insertText }) => ({ ...span, insertText })),
+      ...(input.incomingClearProofPrefix ? { undo: input.incomingClearProofPrefix } : {}),
     }),
   );
 
@@ -348,7 +329,7 @@ async function runUnifiedTransactionCore(
       for (const key of orderedSourceKeys) {
         const group = groupsByKey.get(key)!;
         if (group.source.kind === "flow") {
-          loadedFlow = await loadFlowSnapshot(env, group.source.channelId, actor.principal);
+          loadedFlow = await loadFlowSnapshot(env, group.source.channelId, actor.principal, group.edits[0]!.span);
         } else {
           // An unavailable program registry cannot establish that editing is safe.
           const running = await runningPageNornPrograms(env, {
@@ -358,6 +339,11 @@ async function runUnifiedTransactionCore(
           nornRunningByPage.set(group.source.pageId, running);
         }
       }
+
+      const placements = spans.flatMap(({ span }) =>
+        span.placement && span.source.kind === "page" ? [{ ...span.placement, pageId: span.source.pageId }] : []);
+      const host = placements[0];
+      if (!loadedFlow && host) loadedFlow = await loadFlowSnapshot(env, hostChannelId, actor.principal, host);
 
       // Special single-Flow append into empty window when no recalled carrier exists:
       let pendingEmptyFlowAppend: {
@@ -407,6 +393,22 @@ async function runUnifiedTransactionCore(
             };
           }
 
+          if (host) {
+            const window = loadedFlow!.window;
+            for (const placement of placements) {
+              const aligned = alignDocumentWindowToToken(window, placement.windowToken);
+              const index = window.chunks.findIndex(chunk => chunk.chunkId === placement.blockId);
+              if (!aligned.ok || index < aligned.firstChunkIndex || index > aligned.lastChunkIndex ||
+                  !window.chunks[index]?.transclusions?.some(ref =>
+                    ref.tokenStart === placement.tokenStart && ref.pageId === placement.pageId)) {
+                throw new DocumentTransactionHttpError("window_mismatch", 409, "Embedded document reference changed.");
+              }
+            }
+            // A Page-only selection has no Flow patch to acquire this lock.
+            if (!spans.some(({ span }) => span.source.kind === "flow")) {
+              await messagesRepo.lockDocumentRevisionInTx(tx, spaceId, hostChannelId, host.windowToken.contentRevision);
+            }
+          }
           const receiptByKey = new Map<string, DocumentTransactionSourceReceipt>();
           const inverseBySpanIndex = new Map<number, DocumentInverseSpan>();
 
@@ -477,7 +479,7 @@ async function runUnifiedTransactionCore(
               );
 
               if (batchOps.length === 0) {
-                // Zero-length replacement of empty range (no-op): still validate revision lock!
+                await messagesRepo.lockDocumentRevisionInTx(tx, spaceId, group.source.channelId, expectedRevision);
                 const currentWindowToken = flowWindow.view.windowToken!;
                 receiptByKey.set(key, {
                   source: group.source,
@@ -635,6 +637,8 @@ async function runUnifiedTransactionCore(
                   from: inv.from,
                   to: inv.to,
                   windowToken: nextWindowToken,
+                  ...(plan.clearsEntireWindow && plan.clearedAnchorBlockId
+                    ? { startBlockId: plan.clearedAnchorBlockId, startCharOffset: 0 } : {}),
                   expectedText: inv.expectedText,
                   restoreText: inv.restoreText,
                 });

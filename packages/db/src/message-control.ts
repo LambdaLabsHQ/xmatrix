@@ -129,6 +129,39 @@ export type {
 } from "./message-control-shared.js";
 
 export class PostgresMessageRepository extends PostgresMessageMutationRepository {
+  /** Pin the host even when the selected text belongs entirely to embedded Pages. */
+  async lockDocumentRevisionInTx(
+    transaction: DatabaseTransaction, spaceId: string, channelId: string, expectedRevision: number,
+  ): Promise<void> {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new MessageAuthorityError("invalid_command", 400, "expectedContentRevision is invalid");
+    }
+    await transaction.query({
+      name: "message_document_patch_channel_lock_v1",
+      text: `SELECT channel_id FROM data.channels WHERE space_id = $1 AND channel_id = $2 FOR UPDATE`,
+      values: [spaceId, channelId],
+      maxRows: 1,
+    });
+    const revRows = await transaction.query<QueryResultRow & { content_revision: string | number }>({
+      name: "message_document_patch_revision_read_v1",
+      text: `SELECT COALESCE((SELECT content_revision FROM data.channel_content_counters
+        WHERE space_id = $1 AND channel_id = $2 FOR UPDATE), 0) AS content_revision`,
+      values: [spaceId, channelId],
+      maxRows: 1,
+    });
+    const currentRevision = Number(revRows[0]?.content_revision ?? 0);
+    if (currentRevision !== expectedRevision) {
+      throw new MessageAuthorityError(
+        "revision_conflict",
+        409,
+        "Document revision changed since you read it",
+        false,
+        "revision_conflict",
+        { currentRevision, expectedRevision },
+      );
+    }
+  }
+
   async applyDocumentPatchBatchInTx(
     transaction: DatabaseTransaction,
     input: Omit<PostgresDocumentPatchBatchInput, "requestId">,
@@ -166,33 +199,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     }
 
     if (input.expectedContentRevision !== undefined) {
-      if (!Number.isSafeInteger(input.expectedContentRevision) || input.expectedContentRevision < 0) {
-        throw new MessageAuthorityError("invalid_command", 400, "expectedContentRevision is invalid");
-      }
-      await transaction.query({
-        name: "message_document_patch_channel_lock_v1",
-        text: `SELECT channel_id FROM data.channels WHERE space_id = $1 AND channel_id = $2 FOR UPDATE`,
-        values: [spaceId, channelId],
-        maxRows: 1,
-      });
-      const revRows = await transaction.query<QueryResultRow & { content_revision: string | number }>({
-        name: "message_document_patch_revision_read_v1",
-        text: `SELECT COALESCE((SELECT content_revision FROM data.channel_content_counters
-          WHERE space_id = $1 AND channel_id = $2 FOR UPDATE), 0) AS content_revision`,
-        values: [spaceId, channelId],
-        maxRows: 1,
-      });
-      const currentRevision = Number(revRows[0]?.content_revision ?? 0);
-      if (currentRevision !== input.expectedContentRevision) {
-        throw new MessageAuthorityError(
-          "revision_conflict",
-          409,
-          "Document revision changed since you read it",
-          false,
-          "revision_conflict",
-          { currentRevision, expectedRevision: input.expectedContentRevision },
-        );
-      }
+      await this.lockDocumentRevisionInTx(transaction, spaceId, channelId, input.expectedContentRevision);
     }
 
     const lockedCandidates = new Map<string, MutableMessageRow>();
@@ -1515,7 +1522,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     }
     const selectedBounds = [
       input.before, input.beforeSequence, input.afterSequence,
-      input.beforePosition, input.afterPosition, input.messageId,
+      input.beforePosition, input.afterPosition, input.messageId, input.documentEndpoints,
     ].filter((value) => value !== undefined).length;
     if (!Number.isSafeInteger(limit) || limit < 1 || selectedBounds > 1) {
       throw new MessageAuthorityError("invalid_request", 400, "History bounds are invalid");
@@ -1523,7 +1530,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     if (order === "position" && (input.before !== undefined || input.beforeSequence !== undefined || input.afterSequence !== undefined)) {
       throw new MessageAuthorityError("invalid_request", 400, "Position order requires position cursors");
     }
-    if (order === "sequence" && (input.beforePosition !== undefined || input.afterPosition !== undefined ||
+    if (order === "sequence" && (input.documentEndpoints !== undefined || input.beforePosition !== undefined || input.afterPosition !== undefined ||
         input.beforeMessageId !== undefined || input.afterMessageId !== undefined)) {
       throw new MessageAuthorityError("invalid_request", 400, "Position cursors require order=position");
     }
@@ -1589,7 +1596,19 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     let outerOrderSql: string;
     let pageOrderSql: string;
     if (order === "position") {
-      if (beforePosition !== null && beforeMessageId !== null) {
+      if (input.documentEndpoints) {
+        // Resolve both ends within the same authorized snapshot as the page.
+        // The caller may have dragged backwards. Never guess at the tail.
+        const first = pushParam(bounded(input.documentEndpoints[0], "documentAnchor"));
+        const last = pushParam(bounded(input.documentEndpoints[1], "documentFocus"));
+        extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") <= (
+          SELECT ${effectivePositionSql}, message_id COLLATE "C" FROM data.messages
+          WHERE space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
+            AND message_id IN (${first}::text, ${last}::text)
+          ORDER BY ${effectivePositionSql} DESC, message_id COLLATE "C" DESC LIMIT 1
+        )`);
+        queryName = `message_history_document_ends${authorSuffix}_v1`;
+      } else if (beforePosition !== null && beforeMessageId !== null) {
         const posParam = pushParam(beforePosition);
         const idParam = pushParam(beforeMessageId);
         extraPredicates.push(`AND (${effectivePositionSql}, message_id COLLATE "C") < (${posParam}::text COLLATE "C", ${idParam}::text COLLATE "C")`);

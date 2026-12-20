@@ -62,7 +62,7 @@ export function documentProjection(row: HTMLElement) {
     runs.push({ node, start, end: text.length, placement });
   }
   const snapshot = JSON.stringify([text, sources.slice(1).map(source => [
-    source.dataset.documentSource, source.dataset.documentRevision, source.closest("[data-block-id]")?.getAttribute("data-block-id"),
+    source.dataset.documentSource, source.dataset.documentSection, source.dataset.documentRevision, source.closest("[data-block-id]")?.getAttribute("data-block-id"),
   ])]);
 
   const point = (node: Node, offset: number): ProjectionPoint | null => {
@@ -113,6 +113,9 @@ export function documentProjection(row: HTMLElement) {
           || value.length !== Number(meta.documentLength)) return null;
         result.push({
           kind: "page", pageId: meta.documentSource, spaceId: meta.documentSpace, revision,
+          section: meta.documentSection || undefined,
+          occurrence: sources.slice(1, first.placement).filter(other =>
+            other.dataset.documentSource === meta.documentSource && other.dataset.documentSection === meta.documentSection).length,
           hostBlockId: blockId, hostBody: body, placementId: blockId + "/" + first.placement, sourceStart, body: value, from: begin, to: end,
         });
       }

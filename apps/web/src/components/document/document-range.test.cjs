@@ -76,19 +76,23 @@ test("only the exact quoted range can be pinned for a directed comment", () => {
 });
 
 test("the Page remains a distinct source with absolute offsets, including multiple placements", () => {
-  const hostBody = "Hello page:page";
+  const hostBody = "Hello page:page page:page";
   const { view, fragments } = fixture([hostBody]);
   fragments[0].to = 5;
-  view.blocks[0].transclusions = [{ pageId: "page", tokenStart: 6, tokenEnd: hostBody.length }];
+  view.blocks[0].transclusions = [
+    { pageId: "page", tokenStart: 6, tokenEnd: 15 }, { pageId: "page", tokenStart: 16, tokenEnd: hostBody.length },
+  ];
   const page = { kind: "page", pageId: "page", spaceId: "space", placementId: "one", hostBlockId: "b0", hostBody,
     sourceStart: 18, body: "A😀B", from: 1, to: 3, revision: 7 };
-  const data = { fragments: [...fragments, page, { ...page, placementId: "two", from: 3, to: 4 }], backwards: true };
+  const data = { fragments: [...fragments, page, { ...page, occurrence: 1, placementId: "two", from: 3, to: 4 }], backwards: true };
   assert.equal(selectedText(data), "Hello\n\n😀\n\nB");
   assert.equal(directedRange(data), null);
-  for (const changed of [{ hostBlockId: "missing" }, { pageId: "another" }, { hostBody: "Other" }, { sourceStart: -1 }]) {
+  for (const changed of [{ hostBlockId: "missing" }, { pageId: "another" }, { occurrence: 2 }, { section: "other" }, { hostBody: "Other" }, { sourceStart: -1 }]) {
     assert.equal(documentRequest(view, { ...data, fragments: [...fragments, { ...page, ...changed }] }, "x", "op"), null);
   }
   const request = documentRequest(view, data, "x", "op");
+  assert.deepEqual(parseDocumentTransactionRequest(request), request);
+  assert.deepEqual(request.spans.slice(1).map(s => s.placement.tokenStart), [6, 16]);
   assert.deepEqual(request.spans.map(s => [s.placementId, s.from, s.to, s.expectedText]),
     [[undefined, 0, 5, "Hello"], ["one", 19, 21, "😀"], ["two", 21, 22, "B"]]);
 });

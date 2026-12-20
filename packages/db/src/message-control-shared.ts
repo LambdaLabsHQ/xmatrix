@@ -1459,6 +1459,8 @@ export interface MessageOutlineCandidate {
 }
 
 export interface MessageHistoryInput {
+  /** Position-ordered window ending at the later of the two selected boundaries. */
+  documentEndpoints?: readonly [string, string];
   messageId?: string;
   requestId: string;
   spaceId: string;

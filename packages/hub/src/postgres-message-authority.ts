@@ -946,6 +946,7 @@ export async function postgresMessageExists(
 }
 
 type PostgresMessageHistoryInput = {
+  documentEndpoints?: readonly [string, string];
   messageId?: string;
   channelId: string;
   before?: string;
@@ -1079,6 +1080,7 @@ export async function postgresMessageHistory(
         requestId, spaceId: route.spaceId, channelId: scopedChannelId, principal: actor, resolvedPlacement: route.placement,
         messageId: input.messageId,
         before: input.before,
+        documentEndpoints: input.documentEndpoints,
         beforeSequence: input.beforeSequence,
         afterSequence: input.afterSequence,
         order: input.order,
@@ -1132,6 +1134,7 @@ export async function postgresMessageHistory(
         messageId: input.messageId,
         before: input.before,
         beforeSequence: input.beforeSequence,
+        documentEndpoints: input.documentEndpoints,
         order: "position",
         beforePosition: input.beforePosition,
         beforeMessageId: input.beforeMessageId,

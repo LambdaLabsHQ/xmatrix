@@ -23,7 +23,6 @@ import {
 import {
   buildChannelDocumentHistory,
   type ChannelBlockRevisionInput,
-  type ChannelDocumentHistoryMessage,
 } from "./channel-document-history";
 import {
   appendChannelMessage,
@@ -31,12 +30,19 @@ import {
   channelBlockHistory,
   channelEvaluationTraces,
   channelMessageCommand,
-  channelMessageHistory,
   channelMessageOutline,
   channelMessageResponse,
   channelMessageResult,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
+import {
+  documentEnds,
+  MAX_DOCUMENT_WINDOW_CHUNKS,
+  projectHistoryPayloadWindow,
+  readSelectionHistory,
+  type DocumentEnds,
+  type HistoryPayload,
+} from "./channel-document-window";
 import { scheduleChannelAbout } from "./channel-about-schedule";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import {
@@ -56,15 +62,6 @@ import type { Env } from "./types";
 
 const NO_STORE = { "cache-control": "private, no-store" };
 const DEFAULT_DOCUMENT_WINDOW_CHUNKS = 80;
-const MAX_DOCUMENT_WINDOW_CHUNKS = 200;
-
-interface HistoryPayload {
-  readonly messages?: readonly ChannelDocumentHistoryMessage[];
-  readonly hasMore?: boolean;
-  readonly historyHeadSequence?: number;
-  readonly contentAuthority?: { readonly contentRevision?: number };
-}
-
 interface DocumentReadPrincipal {
   readonly kind: "user" | "agent";
   readonly id: string;
@@ -72,6 +69,7 @@ interface DocumentReadPrincipal {
 }
 
 interface DocumentWindowOptions {
+  readonly documentEndpoints?: DocumentEnds;
   readonly limit?: number;
   readonly beforePosition?: string;
   readonly beforeMessageId?: string;
@@ -87,8 +85,9 @@ async function readOrderedWindow(
   const limit = Math.max(1, Math.min(MAX_DOCUMENT_WINDOW_CHUNKS, Math.trunc(options.limit ?? DEFAULT_DOCUMENT_WINDOW_CHUNKS)));
   const useLegacySequenceCursor = options.beforePosition === undefined && options.beforeCursor !== undefined;
   return channelMessageResponse(() =>
-    channelMessageHistory(env, {
+    readSelectionHistory(env, {
       channelId,
+      documentEndpoints: options.documentEndpoints,
       principal,
       order: useLegacySequenceCursor ? "sequence" : "position",
       limit,
@@ -98,20 +97,6 @@ async function readOrderedWindow(
         : {}),
       ...(useLegacySequenceCursor ? { beforeSequence: options.beforeCursor } : {}),
     }),
-  );
-}
-
-function projectHistoryPayloadWindow(channelId: string, payload: HistoryPayload) {
-  return projectChannelDocumentWindow(
-    channelId,
-    Array.isArray(payload.messages) ? (payload.messages as unknown as StorageChunkInput[]) : [],
-    Boolean(payload.hasMore),
-    {
-      ...(typeof payload.historyHeadSequence === "number" ? { historyHeadSequence: payload.historyHeadSequence } : {}),
-      ...(typeof payload.contentAuthority?.contentRevision === "number"
-        ? { contentRevision: payload.contentAuthority.contentRevision }
-        : {}),
-    },
   );
 }
 
@@ -138,8 +123,8 @@ function documentReadPrincipal(authUser: Awaited<ReturnType<typeof requireAuth>>
     : { kind: "user" as const, id: authUser.id };
 }
 
-function readMaxDocumentWindow(env: Env, channelId: string, principal: DocumentReadPrincipal) {
-  return readDocumentWindow(env, channelId, principal, { limit: MAX_DOCUMENT_WINDOW_CHUNKS });
+function readMaxDocumentWindow(env: Env, channelId: string, principal: DocumentReadPrincipal, documentEndpoints?: DocumentEnds) {
+  return readDocumentWindow(env, channelId, principal, { limit: MAX_DOCUMENT_WINDOW_CHUNKS, documentEndpoints });
 }
 
 function documentActorLabel(actor: DocumentWriteActor): string {
@@ -154,6 +139,7 @@ async function loadDocumentWriteContext<T>(
   c: DocumentRouteContext,
   parseBody: (raw: unknown) => T | undefined,
   invalidMessage: string,
+  ends?: (request: T) => DocumentEnds | undefined,
 ): Promise<
   | {
       readonly ok: true;
@@ -179,7 +165,7 @@ async function loadDocumentWriteContext<T>(
       response: c.json({ error: invalidMessage, code: "invalid_request" }, 400),
     };
   }
-  const loaded = await readMaxDocumentWindow(c.env, channelId, actor.principal);
+  const loaded = await readMaxDocumentWindow(c.env, channelId, actor.principal, ends?.(input));
   if (!loaded.ok) return { ok: false, response: loaded.response };
   return {
     ok: true,
@@ -333,7 +319,14 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     }
     const limit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
     const beforeCursor = beforeCursorParam ? Number.parseInt(beforeCursorParam, 10) : undefined;
+    const anchor = c.req.query("anchorBlockId")?.trim();
+    const focus = c.req.query("focusBlockId")?.trim();
+    if ((anchor !== undefined || focus !== undefined) &&
+        (!anchor || !focus || beforePositionParam || beforeCursorParam)) {
+      return c.json({ error: "Supply both document endpoints without a paging cursor.", code: "invalid_request" }, 400);
+    }
     const opts: DocumentWindowOptions = {
+      ...(anchor && focus ? { documentEndpoints: [anchor, focus] as const } : {}),
       ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
       ...(beforePositionParam ? { beforePosition: beforePositionParam } : {}),
       ...(beforePositionParam && beforeMessageIdParam ? { beforeMessageId: beforeMessageIdParam } : {}),
@@ -384,7 +377,8 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
   );
 
   app.post("/api/channels/:channelId/document/patch", (c) => jsonErrors(c, async () => {
-    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentPatchRequest, "Invalid document patch request");
+    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentPatchRequest, "Invalid document patch request",
+      request => request.mode === "append" ? undefined : documentEnds(request));
     if (!ctx.ok) return ctx.response;
     const { channelId, actor, input: patchRequest, rawMessages, hasOlder, window } = ctx;
     const plan = planChannelDocumentPatch(window, patchRequest);
@@ -476,9 +470,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
           operations: batchOps,
           actorSnapshot: snapshot,
           principal: actor.principal,
-          ...(patchRequest.expectedRevision !== undefined
-            ? { expectedContentRevision: patchRequest.expectedRevision }
-            : {}),
+          expectedContentRevision: patchRequest.expectedRevision ?? window.view.contentRevision,
           ...(settledClearProofOpIds ? { settledClearProofOpIds } : {}),
           forceRecordBlockRevision: plan.clearsEntireWindow === true,
         }),
@@ -574,6 +566,8 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
             inverseSpans: plan.inverseEdits.map((inv) => ({
               source: { kind: "flow" as const, channelId },
               expectedRevision: nextContentRevision!,
+              ...(plan.clearsEntireWindow && plan.clearedAnchorBlockId
+                ? { startBlockId: plan.clearedAnchorBlockId, startCharOffset: 0 } : {}),
               from: inv.from,
               to: inv.to,
               ...(nextWindow.view.windowToken ? { windowToken: nextWindow.view.windowToken } : {}),
@@ -615,7 +609,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       return c.json({ error: "Invalid document cursor request", code: "invalid_request" }, 400);
     }
 
-    const loaded = await readMaxDocumentWindow(c.env, channelId, documentReadPrincipal(authUser));
+    const loaded = await readMaxDocumentWindow(c.env, channelId, documentReadPrincipal(authUser), documentEnds(cursorReq));
     if (!loaded.ok) return loaded.response;
     const located = resolveAnchorOrResponse(c, loaded.window, {
       ...(cursorReq.quote !== undefined ? { quote: cursorReq.quote } : {}),
@@ -663,7 +657,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
   }));
 
   app.post("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
-    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentCreateRequest, "Invalid document comment request");
+    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentCreateRequest, "Invalid document comment request", request => documentEnds(request));
     if (!ctx.ok) return ctx.response;
     const { channelId, actor, input: createReq, window } = ctx;
     const located = resolveAnchorOrResponse(c, window, {

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { PostgresPageRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
+import { readSelectionHistory, projectHistoryPayloadWindow } from "../src/channel-document-window.ts";
 import { projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
 import {
   DocumentTransactionHttpError,
@@ -144,6 +145,10 @@ integration(
           },
           {
             source: { kind: "page", spaceId, pageId },
+            placement: {
+              windowToken: initialFlow.view.windowToken,
+              blockId: "m-alpha", tokenStart: initialFlow.view.blocks[0].transclusions[0].tokenStart,
+            },
             expectedRevision: createdPage.page.headRevision,
             from: pageBravoStart,
             to: pageBravoEnd,
@@ -152,6 +157,16 @@ integration(
         ],
       };
 
+      const embedded = txRequest.spans[1];
+      const byOwner = { hostChannelId: channelId, authUser: ownerAuth, actor: ownerActor };
+      for (const [spans, code] of [
+        [[{ ...embedded, placement: { ...embedded.placement, blockId: "m-tail" } }], "window_mismatch"],
+        [[txRequest.spans[0], embedded, { ...embedded, placementId: "second" }], "overlapping_spans"],
+      ]) {
+        await assert.rejects(executeUnifiedDocumentTransaction(env, {
+          ...byOwner, request: { ...txRequest, opId: randomUUID(), spans },
+        }), err => err.status === 409 && err.code === code);
+      }
       const committed = await executeUnifiedDocumentTransaction(env, {
         hostChannelId: channelId,
         authUser: ownerAuth,
@@ -338,6 +353,41 @@ integration(
       assert.equal(restoredFromClear.ok, true);
       const afterClearUndo = await readProjectedFlow(env, channelId, { kind: "user", id: viewerId });
       assert.equal(afterClearUndo.view.text, flowAfterStale.view.text);
+
+      // Place an identical paragraph on both sides of a physical page boundary.
+      // Use the real payload so history decodes every copy through the product codec.
+      const original = afterClearUndo.view.blocks[0].blockId;
+      await f.run(`INSERT INTO data.messages
+        SELECT (jsonb_populate_record(seed, jsonb_build_object(
+          'message_id', 'copy-' || g, 'timeline_sequence', g, 'position', lpad(g::text, 19, '0'),
+          'search_rank_sequence', g + 1000, 'payload_ref', 'copy-' || g
+        ))).* FROM data.messages seed CROSS JOIN generate_series(10, 426) g
+        WHERE seed.space_id=$1 AND seed.channel_id=$2 AND seed.message_id=$3`, [spaceId, channelId, original]);
+      const historyInput = { channelId, principal: ownerActor.principal, order: "position", limit: 200 };
+      const latest = await readProjectedFlow(env, channelId, ownerActor.principal);
+      assert.equal(latest.view.blocks.length, 200);
+      assert.ok(!latest.view.blocks.some(b => b.blockId === "copy-11"));
+      const readBetween = async (a, b) => projectHistoryPayloadWindow(channelId,
+        await readSelectionHistory(env, { ...historyInput, documentEndpoints: [a, b] }));
+      const reverse = await readBetween("copy-219", "copy-11");
+      assert.equal(reverse.view.windowToken.lastBlockId, "copy-219");
+      assert.ok(reverse.view.blocks.some(b => b.blockId === "copy-11"));
+      assert.deepEqual(reverse.view, (await readBetween("copy-11", "copy-219")).view);
+      await assert.rejects(readBetween("unknown-id", "copy-219"), e => e.code === "window_mismatch");
+      const oldTarget = reverse.view.blocks.find(b => b.blockId === "copy-11");
+      const from = oldTarget.start;
+      const oldRequest = { opId: randomUUID(), insertText: "OLD", spans: [{
+        source: { kind: "flow", channelId },
+        expectedRevision: reverse.view.contentRevision, windowToken: reverse.view.windowToken,
+        from, to: from + 3, expectedText: reverse.view.text.slice(from, from + 3),
+      }] };
+      const mutate = { hostChannelId: channelId, authUser: ownerAuth, actor: ownerActor };
+      const oldChange = await executeUnifiedDocumentTransaction(env, { ...mutate, request: oldRequest });
+      assert.equal((await readProjectedFlow(env, channelId, ownerActor.principal)).view.text, latest.view.text);
+      const changed = await readBetween("copy-219", "copy-11");
+      assert.equal(changed.view.text, reverse.view.text.slice(0, from) + "OLD" + reverse.view.text.slice(from + 3));
+      await undoUnifiedDocumentTransaction(env, { ...mutate, request: { opId: randomUUID(), undo: oldChange.undo } });
+      assert.equal((await readBetween("copy-219", "copy-11")).view.text, reverse.view.text);
 
       // 7. Cross-row Markdown code-fence state in postgresMessageOutline ignores headings inside split fences.
       const fenceChannel = "ch-fence";
