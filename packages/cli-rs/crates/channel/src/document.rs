@@ -94,6 +94,12 @@ pub struct ChannelDocumentPatchResponse {
     pub total_chars: usize,
     pub mutated_chunks: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_token: Option<DocumentWindowToken>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_revision: Option<u64>,
 }
 
@@ -104,6 +110,14 @@ pub struct ChannelDocumentCursorResponse {
     pub doc_offset: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_end: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_block_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_char_offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_block_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_char_offset: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -185,6 +199,36 @@ fn document_read_route(
     }
 }
 
+fn document_operation_id(id: Option<String>) -> error::Result<String> {
+    match id {
+        Some(s) if s.trim().is_empty() || s.trim().encode_utf16().count() > 200 => Err(
+            CliError::Http("Provide a nonempty --op-id of at most 200 UTF-16 units".into()),
+        ),
+        Some(s) => Ok(s.trim().to_owned()),
+        None => Ok(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
+// Only forward the opaque inverse. A full receipt may include other material
+// such as a page body, which has no place in an undo request.
+fn extract_document_undo(mut receipt: serde_json::Value) -> error::Result<serde_json::Value> {
+    if let Some(undo) = receipt.get_mut("undo") {
+        receipt = undo.take();
+    }
+    if receipt["transactionGroupId"]
+        .as_str()
+        .is_none_or(|s| s.is_empty())
+        || receipt["inverseSpans"]
+            .as_array()
+            .is_none_or(|a| a.is_empty())
+    {
+        return Err(CliError::Http(
+            "No undo token in this document receipt".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
 fn parse_window_token_arg(raw: Option<&str>) -> error::Result<Option<DocumentWindowToken>> {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -204,6 +248,24 @@ fn require_window_token_for_offsets(
             "{flag_label} requires --window-token '<JSON>' from the `xmatrix channel doc read --json` window those offsets came from"
         ))
     })
+}
+
+fn check_target_form(
+    block: bool,
+    local_offsets: bool,
+    window_offsets: bool,
+) -> error::Result<()> {
+    if block && window_offsets {
+        return Err(CliError::Http(
+            "Choose either block endpoints or window offsets".into(),
+        ));
+    }
+    if !block && local_offsets {
+        return Err(CliError::Http(
+            "Block endpoint flags require --start-block".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn build_block_directed_range(
@@ -282,15 +344,34 @@ fn insert_anchor_fields(
     body: &mut serde_json::Map<String, serde_json::Value>,
     spec: AnchorSpec<'_>,
 ) -> error::Result<()> {
+    check_target_form(
+        spec.start_block.is_some(),
+        spec.start_char.is_some() || spec.end_block.is_some() || spec.end_char.is_some(),
+        spec.offset.is_some() || spec.end.is_some(),
+    )?;
     if let Some(q) = spec.quote {
         body.insert("quote".into(), serde_json::Value::String(q));
     }
     if let Some(sb) = spec.start_block {
-        let range =
-            build_block_directed_range(sb, spec.start_char, spec.end_block, spec.end_char)?;
+        let range = build_block_directed_range(sb, spec.start_char, spec.end_block, spec.end_char)?;
         bind_range_window_token(body, range, parse_window_token_arg(spec.window_token)?)?;
     } else if let Some(doc_start) = spec.offset {
         let wt = require_window_token_for_offsets(spec.window_token, spec.offset_flag_label)?;
+        let focus = spec.end.unwrap_or(doc_start);
+        if doc_start.max(focus) > wt.total_chars as u64 {
+            return Err(CliError::Http(
+                "Offset exceeds the original document window".into(),
+            ));
+        }
+        if focus < doc_start {
+            let mut range = serde_json::Map::new();
+            range.insert(
+                "anchor".into(),
+                serde_json::json!({ "docOffset": doc_start }),
+            );
+            range.insert("focus".into(), serde_json::json!({ "docOffset": focus }));
+            return bind_range_window_token(body, range, Some(wt));
+        }
         body.insert(
             spec.offset_key.into(),
             serde_json::Value::Number(doc_start.into()),
@@ -563,9 +644,17 @@ pub async fn cmd_channel_doc(
             end_char,
             window_token,
             expected_revision,
+            op_id,
             json,
         } => {
+            check_target_form(
+                start_block.is_some(),
+                start_char.is_some() || end_block.is_some() || end_char.is_some(),
+                range_start.is_some() || range_end.is_some(),
+            )?;
+            let op_id = document_operation_id(op_id)?;
             let mut body = serde_json::Map::new();
+            body.insert("opId".into(), serde_json::Value::String(op_id.clone()));
             if let Some(expected_rev) = expected_revision {
                 body.insert(
                     "expectedRevision".into(),
@@ -583,9 +672,6 @@ pub async fn cmd_channel_doc(
                     parse_window_token_arg(window_token.as_deref())?,
                 )?;
             } else if let (Some(from), Some(to)) = (range_start, range_end) {
-                if to < from {
-                    return Err(CliError::Http("--range-end must be >= --range-start".into()));
-                }
                 let wt = require_window_token_for_offsets(
                     window_token.as_deref(),
                     "--range-start/--range-end",
@@ -598,7 +684,7 @@ pub async fn cmd_channel_doc(
                         wt.content_revision
                     )));
                 }
-                if usize::try_from(to).unwrap_or(usize::MAX) > wt.total_chars {
+                if usize::try_from(from.max(to)).unwrap_or(usize::MAX) > wt.total_chars {
                     return Err(CliError::Http(format!(
                         "Range {from}..{to} exceeds --window-token totalChars ({})",
                         wt.total_chars
@@ -633,8 +719,9 @@ pub async fn cmd_channel_doc(
                 }
             }
             let resolved_channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            let res: ChannelDocumentPatchResponse =
+            let mut res: ChannelDocumentPatchResponse =
                 post_channel_doc_resolved(hub_url, token, &resolved_channel_id, "patch", body).await?;
+            res.op_id = Some(op_id);
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
@@ -705,13 +792,14 @@ pub async fn cmd_channel_doc(
             op_id,
             json,
         } => {
-            let undo_val: serde_json::Value = serde_json::from_str(&undo_json).map_err(|err| {
-                CliError::Http(format!("Invalid --undo JSON token: {err}"))
-            })?;
-            let resolved_op_id = op_id
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("cli-undo-{}", uuid::Uuid::new_v4()));
+            let receipt = if undo_json == "-" {
+                serde_json::from_reader(std::io::stdin().lock())
+            } else {
+                serde_json::from_str(&undo_json)
+            }
+            .map_err(|err| CliError::Http(format!("Invalid --undo JSON: {err}")))?;
+            let undo_val = extract_document_undo(receipt)?;
+            let resolved_op_id = document_operation_id(op_id)?;
             let mut body = serde_json::Map::new();
             body.insert("opId".into(), serde_json::Value::String(resolved_op_id));
             body.insert("undo".into(), undo_val);
@@ -941,6 +1029,78 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn patch_json_round_trips_the_exact_undo_and_cursor_endpoints() {
+        let token = json!({
+            "transactionGroupId": "group", "inverseSpans": [{
+                "source": {"kind": "flow", "channelId": "one"},
+                "expectedRevision": 8, "from": 2, "to": 3,
+                "expectedText": "Q", "restoreText": "乙\n\n丙"
+            }]
+        });
+        let patch = json!({
+            "ok": true, "mode": "replace_range", "opId": "edit-1",
+            "appliedStart": 2, "appliedEnd": 3, "totalChars": 5, "mutatedChunks": 2,
+            "windowToken": {"contentRevision": 8, "firstBlockId":"a", "lastBlockId":"a", "totalChars":5},
+            "undo": token
+        });
+        let output = serde_json::to_value(
+            serde_json::from_value::<ChannelDocumentPatchResponse>(patch.clone()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(output, patch);
+        assert_eq!(extract_document_undo(output).unwrap(), token);
+        assert_eq!(extract_document_undo(token.clone()).unwrap(), token);
+        assert_eq!(
+            extract_document_undo(json!({"undo":token, "results":[{"pageBody":"other"}]})).unwrap(),
+            token
+        );
+        assert!(extract_document_undo(json!({"ok": true})).is_err());
+        assert!(document_operation_id(Some(" ".into())).is_err());
+        assert!(document_operation_id(Some("🎵".repeat(101))).is_err());
+        let cursor = json!({
+            "ok":true, "docOffset":2, "docEnd":6, "startBlockId":"a","startCharOffset":2,
+            "endBlockId":"b","endCharOffset":1
+        });
+        assert_eq!(
+            serde_json::to_value(
+                serde_json::from_value::<ChannelDocumentCursorResponse>(cursor.clone()).unwrap()
+            )
+            .unwrap(),
+            cursor
+        );
+    }
+
+    #[test]
+    fn numeric_cursor_and_comment_preserve_backwards_selection() {
+        let token = r#"{"contentRevision":9,"firstBlockId":"a","lastBlockId":"b","totalChars":12}"#;
+        for key in ["docOffset", "docStart"] {
+            let mut body = serde_json::Map::new();
+            insert_anchor_fields(
+                &mut body,
+                AnchorSpec {
+                    quote: Some("beta".into()),
+                    offset_key: key,
+                    offset_flag_label: "--start",
+                    offset: Some(7),
+                    end: Some(3),
+                    start_block: None,
+                    end_block: None,
+                    start_char: None,
+                    end_char: None,
+                    window_token: Some(token),
+                },
+            )
+            .unwrap();
+            assert_eq!(body["range"]["anchor"]["docOffset"], 7);
+            assert_eq!(body["range"]["focus"]["docOffset"], 3);
+            assert_eq!(body["range"]["windowToken"], body["windowToken"]);
+            assert!(!body.contains_key(key));
+        }
+        assert!(check_target_form(true, true, true).is_err());
+        assert!(check_target_form(false, true, false).is_err());
+    }
+
+    #[test]
     fn document_read_route_builds_clean_query() {
         assert_eq!(
             document_read_route("ch-1", None, None, None, None),
@@ -991,6 +1151,7 @@ mod tests {
                 if headers.starts_with("POST /api/channels/ch-1/document/patch ") {
                     let parsed: Value = serde_json::from_slice(body).unwrap();
                     assert_eq!(parsed["mode"], "patch");
+                    assert!(uuid::Uuid::parse_str(parsed["opId"].as_str().unwrap()).is_ok());
                     assert_eq!(parsed["oldText"], "blockless");
                     assert_eq!(parsed["newText"], "continuous");
                     return serde_json::to_vec(&json!({
@@ -1076,6 +1237,7 @@ mod tests {
                 &hub_url,
                 "tok",
                 ChannelDocCommand::Patch {
+                    op_id: None,
                     channel_id: "ch-1".into(),
                     old_text: Some("blockless".into()),
                     new_text: "continuous".into(),
@@ -1158,6 +1320,7 @@ mod tests {
             "http://127.0.0.1:9",
             "tok",
             ChannelDocCommand::Patch {
+                op_id: None,
                 channel_id: "ch-1".into(),
                 old_text: None,
                 new_text: "-".into(),
@@ -1249,9 +1412,10 @@ mod tests {
                 if headers.starts_with("POST /api/channels/ch-1/document/patch ") {
                     let parsed: Value = serde_json::from_slice(body).unwrap();
                     assert_eq!(parsed["mode"], "replace_range");
+                    assert_eq!(parsed["opId"], "replay-121");
                     assert_eq!(parsed["text"], "Edited 121");
-                    assert_eq!(parsed["range"]["anchor"]["docOffset"], 0);
-                    assert_eq!(parsed["range"]["focus"]["docOffset"], 13);
+                    assert_eq!(parsed["range"]["anchor"]["docOffset"], 13);
+                    assert_eq!(parsed["range"]["focus"]["docOffset"], 0);
                     assert_eq!(parsed["range"]["quote"], "Paragraph 121");
                     assert_eq!(parsed["range"]["windowToken"]["contentRevision"], 55);
                     assert_eq!(parsed["range"]["windowToken"]["firstBlockId"], "m-121");
@@ -1312,6 +1476,7 @@ mod tests {
                     let parsed: Value = serde_json::from_slice(body).unwrap();
                     assert_eq!(parsed["opId"], "op-undo-1");
                     assert_eq!(parsed["undo"]["transactionGroupId"], "grp-1");
+                    assert_eq!(parsed["undo"]["inverseSpans"][0]["restoreText"], "Paragraph 121");
                     return serde_json::to_vec(&json!({
                         "ok": true,
                         "opId": "op-undo-1",
@@ -1327,13 +1492,14 @@ mod tests {
                 &hub_url,
                 "tok",
                 ChannelDocCommand::Patch {
+                    op_id: Some("replay-121".into()),
                     channel_id: "ch-1".into(),
                     old_text: Some("Paragraph 121".into()),
                     new_text: "Edited 121".into(),
                     before_context: None,
                     after_context: None,
-                    range_start: Some(0),
-                    range_end: Some(13),
+                    range_start: Some(13),
+                    range_end: Some(0),
                     start_block: None,
                     start_char: None,
                     end_block: None,
@@ -1385,7 +1551,7 @@ mod tests {
                 "tok",
                 ChannelDocCommand::Undo {
                     channel_id: "ch-1".into(),
-                    undo_json: r#"{"transactionGroupId":"grp-1","inverseSpans":[]}"#.into(),
+                    undo_json: r#"{"undo":{"transactionGroupId":"grp-1","inverseSpans":[{"restoreText":"Paragraph 121"}]}}"#.into(),
                     op_id: Some("op-undo-1".into()),
                     json: true,
                 },

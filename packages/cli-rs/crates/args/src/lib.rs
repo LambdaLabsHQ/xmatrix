@@ -1670,10 +1670,10 @@ pub enum ChannelDocCommand {
         /// Optional disambiguating text immediately after `--old`
         #[arg(long = "after")]
         after_context: Option<String>,
-        /// Continuous document UTF-16 start offset for `replace_range` (requires `--window-token`)
+        /// UTF-16 anchor in the original read window (requires `--window-token`)
         #[arg(long)]
         range_start: Option<u64>,
-        /// Continuous document UTF-16 end offset for `replace_range` (requires `--window-token`)
+        /// UTF-16 focus in the original read window, in either direction
         #[arg(long)]
         range_end: Option<u64>,
         /// Optional anchor block ID for block-anchored `replace_range`
@@ -1694,7 +1694,10 @@ pub enum ChannelDocCommand {
         /// Optional expected Flow `contentRevision` guard
         #[arg(long)]
         expected_revision: Option<u64>,
-        /// Print the JSON patch receipt
+        /// Use the same operation ID only to retry the identical edit
+        #[arg(long)]
+        op_id: Option<String>,
+        /// Print the JSON patch receipt including its undo token
         #[arg(long)]
         json: bool,
     },
@@ -1740,7 +1743,7 @@ pub enum ChannelDocCommand {
     Undo {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
-        /// Serialized JSON of the `DocumentTransactionUndoToken` returned by a transaction
+        /// Undo token or full patch or undo receipt as JSON. Use - to read it from stdin
         #[arg(long = "undo")]
         undo_json: String,
         /// Optional explicit idempotency operation ID (defaults to a fresh UUID)
