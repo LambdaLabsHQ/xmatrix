@@ -102,6 +102,13 @@ test("a return with independently loaded Memory paints a cache hit on the first 
   await routeHumanSocket(page);
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [general, quiet] });
   await recordSwitchTiming(page);
+  // Keep background tails pending throughout. The catch-all {} simulates
+  // a legacy Hub without batch support, which starts independent sidebar
+  // /open reads of 25 rows while general is off screen.
+  await fixtureRule(page, {
+    id: "pending-sidebar-tails", pattern: "**/api/xmatrix/channels/tails",
+    responder: { kind: "deferred", json: { tails: [] } },
+  });
   await fixtureJson(page, "initial-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages: channelHistoryFixture(1, "return"), hasMore: false,
     historyHeadSequence: 1, contentAuthority: general.contentAuthority,
