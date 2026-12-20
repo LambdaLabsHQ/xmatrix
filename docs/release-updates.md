@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Undo a document edit from its CLI receipt
+
+`xmatrix channel doc patch <id> --json` returns the operation ID, updated window token and undo data when available. Pass a private receipt through stdin to `xmatrix channel doc undo <id> --undo - --json`. The next receipt can redo the change. Pick a unique `--op-id` before editing and reuse it only for an identical retry. Keep receipts private because they contain selected text.
+
+New Agent sessions read Channel prose in document order by default. History remains available for attribution and activity. Ship Hub and CLI. Verify an older window, a reverse range, a repeated request and a patch-to-undo round trip. No migration. Recover via a CI-validated revert.
+
 ## Unreleased — Copy the beginning of a long Flow
 
 Press Select All twice in a paragraph, then copy. Web now includes earlier prose outside the loaded history window and preserves Markdown indentation. If the revision changes between reads, Web reports that the full copy failed.

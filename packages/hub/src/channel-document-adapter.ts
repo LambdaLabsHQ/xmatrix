@@ -484,21 +484,26 @@ export function locateUniqueTextSpan(
 function resolveEndpointToDocOffset(
   window: ChannelDocumentWindow,
   endpoint: DocumentEndpoint,
-  offsetShift: number,
-  hasValidatedWindowToken: boolean,
+  slice: Extract<ReturnType<typeof resolveWindowTokenSlice>, { ok: true }>,
 ):
   | { readonly ok: true; readonly docOffset: number }
   | { readonly ok: false; readonly code: "target_not_found" | "window_mismatch"; readonly error: string } {
+  const { offsetShift, hasValidatedToken, searchSliceStart, searchSliceEnd } = slice;
+  const mismatch = { ok: false, code: "window_mismatch", error: "Endpoint disagrees with the read window." } as const;
   if (endpoint.blockId !== undefined) {
     const chunk = window.chunks.find((c) => c.chunkId === endpoint.blockId);
     if (!chunk) {
       return { ok: false, code: "target_not_found", error: `Block ${endpoint.blockId} is not in the active document window.` };
     }
-    const local = channelDocClampCharSpan(chunk.body.length, endpoint.charOffset ?? 0, endpoint.charOffset ?? 0);
-    return { ok: true, docOffset: chunk.start + local.start };
+    const local = endpoint.charOffset ?? 0;
+    if (!Number.isSafeInteger(local) || local < 0 || local > chunk.body.length
+      || chunk.start < searchSliceStart || chunk.end > searchSliceEnd) return mismatch;
+    const docOffset = chunk.start + local;
+    if (endpoint.docOffset !== undefined && offsetShift + endpoint.docOffset !== docOffset) return mismatch;
+    return { ok: true, docOffset };
   }
   if (endpoint.docOffset !== undefined) {
-    if (window.view.hasOlder && !hasValidatedWindowToken) {
+    if (window.view.hasOlder && !hasValidatedToken) {
       return {
         ok: false,
         code: "window_mismatch",
@@ -506,13 +511,7 @@ function resolveEndpointToDocOffset(
       };
     }
     const shifted = offsetShift + endpoint.docOffset;
-    if (shifted < 0 || shifted > window.view.totalChars) {
-      return {
-        ok: false,
-        code: "window_mismatch",
-        error: "Document offset is outside the target window.",
-      };
-    }
+    if (!Number.isSafeInteger(shifted) || shifted < searchSliceStart || shifted > searchSliceEnd) return mismatch;
     return { ok: true, docOffset: shifted };
   }
   return { ok: false, code: "target_not_found", error: "Document endpoint is missing blockId or docOffset." };
@@ -649,43 +648,20 @@ export function locateDocumentAnchor(
   if (!slice.ok) return slice;
   const { offsetShift, hasValidatedToken, searchSliceStart, searchSliceEnd } = slice;
 
-  if (query.range) {
-    const anchorResolved = resolveEndpointToDocOffset(window, query.range.anchor, offsetShift, hasValidatedToken);
-    if (!anchorResolved.ok) return anchorResolved;
-    const focusResolved = resolveEndpointToDocOffset(window, query.range.focus, offsetShift, hasValidatedToken);
-    if (!focusResolved.ok) return focusResolved;
-    const resolved = buildResolvedAnchorFromDocSpan(window, anchorResolved.docOffset, focusResolved.docOffset);
-    if (query.range.quote !== undefined && resolved.text !== query.range.quote) {
-      return {
-        ok: false,
-        code: "revision_conflict",
-        error: "Selected passage changed since it was read.",
-      };
+  const range = query.range ?? (query.startBlockId !== undefined ? {
+    anchor: { blockId: query.startBlockId, charOffset: query.startCharOffset ?? 0 },
+    focus: { blockId: query.endBlockId ?? query.startBlockId, charOffset: query.endCharOffset ?? query.startCharOffset ?? 0 },
+  } : undefined);
+  if (range) {
+    const a = resolveEndpointToDocOffset(window, range.anchor, slice);
+    if (!a.ok) return a;
+    const b = resolveEndpointToDocOffset(window, range.focus, slice);
+    if (!b.ok) return b;
+    const anchor = buildResolvedAnchorFromDocSpan(window, a.docOffset, b.docOffset);
+    if ([query.range?.quote, query.quote].some(quote => quote !== undefined && quote !== anchor.text)) {
+      return { ok: false, code: "revision_conflict", error: "Selected passage changed since it was read." };
     }
-    return { ok: true, anchor: resolved };
-  }
-
-  if (query.startBlockId !== undefined) {
-    const startPt = resolveEndpointToDocOffset(
-      window,
-      { blockId: query.startBlockId, charOffset: query.startCharOffset ?? 0 },
-      offsetShift,
-      true,
-    );
-    if (!startPt.ok) return startPt;
-    const endPt = query.endBlockId !== undefined
-      ? resolveEndpointToDocOffset(
-          window,
-          { blockId: query.endBlockId, charOffset: query.endCharOffset ?? 0 },
-          offsetShift,
-          true,
-        )
-      : startPt;
-    if (!endPt.ok) return endPt;
-    return {
-      ok: true,
-      anchor: buildResolvedAnchorFromDocSpan(window, startPt.docOffset, endPt.docOffset),
-    };
+    return { ok: true, anchor };
   }
 
   if (query.quote !== undefined && query.docOffset === undefined) {

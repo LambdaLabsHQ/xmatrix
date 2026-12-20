@@ -562,3 +562,19 @@ test("document comments follow revision-relative edits through repeated quotes a
     { from: 4, to: 7, expectedText: "dog", restoreText: "" },
   ], true), []);
 });
+
+test("both directed endpoints stay inside the exact read window even in a larger snapshot", () => {
+  const rows = ["aa", "bb", "cc"].map((body, i) => ({ messageId: body, body, sequence: i + 1 }));
+  const whole = projectChannelDocumentWindow("flow", rows, false);
+  const { windowToken } = projectChannelDocumentWindow("flow", rows.slice(1, 2), true).view;
+  const locate = (anchor, focus, quote) => locateDocumentAnchor(whole, { range: { anchor, focus, windowToken }, quote });
+  const focus = { docOffset: 0 };
+  const exact = locate({ docOffset: 2 }, focus, "bb");
+  assert.equal(exact.anchor.text, "bb");
+  assert.equal(exact.anchor.backwards, true);
+  assert.equal(locate({ docOffset: 3 }, focus).code, "window_mismatch");
+  assert.equal(locate(focus, { blockId: "aa", charOffset: 2 }).code, "window_mismatch");
+  assert.equal(locate(focus, { blockId: "bb", charOffset: 3 }).code, "window_mismatch");
+  assert.equal(locate(focus, { blockId: "bb", charOffset: 2, docOffset: 0 }).code, "window_mismatch");
+  assert.equal(locate({ docOffset: 2 }, focus, "aa").code, "revision_conflict");
+});
