@@ -55,11 +55,52 @@ export type PublicPageLoaded = {
   etag?: string | null;
 };
 
-/** The first paragraph of prose, for search results and link previews. */
+/** The first paragraph of prose, cleaned and truncated on a clean boundary for link previews and SEO. */
 export function publicPageSummary(body: string): string {
-  const paragraph = body.split(/\n{2,}/u).map((part) => part.trim())
-    .find((part) => part && !part.startsWith("#") && !part.startsWith("|") && !part.startsWith("```"));
-  return (paragraph ?? "").replace(/[*_`>[\]]/gu, "").slice(0, 200);
+  const parts = body.split(/\n{2,}/u).map((part) => part.trim());
+  for (const part of parts) {
+    if (!part) continue;
+    if (
+      part.startsWith("#")
+      || part.startsWith("|")
+      || part.startsWith("```")
+      || part.startsWith("~~~")
+      || part.startsWith("<!--")
+      || /^[-*_]{3,}$/u.test(part)
+      || /^!\[[^\]]*\]\([^)]+\)$/u.test(part)
+    ) {
+      continue;
+    }
+    const cleaned = part
+      .replace(/!\[[^\]]*\]\([^)]+\)/gu, " ")
+      .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/gu, "$1")
+      .replace(/^>\s?/gmu, "")
+      .replace(/[*_`~]/gu, "")
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (!cleaned) continue;
+    if (cleaned.length <= 180) return cleaned;
+    const sliced = cleaned.slice(0, 179);
+    const sentenceEnd = Math.max(
+      sliced.lastIndexOf("。"),
+      sliced.lastIndexOf("！"),
+      sliced.lastIndexOf("？"),
+      sliced.lastIndexOf(". "),
+    );
+    if (sentenceEnd >= 90) {
+      return sliced.slice(0, sentenceEnd + 1).trim();
+    }
+    const spaceBreak = sliced.lastIndexOf(" ");
+    const cut = spaceBreak >= 120 ? sliced.slice(0, spaceBreak) : sliced;
+    return `${cut.replace(/[，,、；;：:\-–—]+$/u, "").trim()}…`;
+  }
+  return "";
+}
+
+/** Prefers an author-written summary when present, falling back to the first clean paragraph of prose. */
+export function publicPageDescription(page: Pick<PublicPage, "body" | "summary">): string {
+  const explicit = typeof page.summary === "string" ? page.summary.replace(/\s+/gu, " ").trim() : "";
+  return explicit ? explicit.slice(0, 200) : publicPageSummary(page.body);
 }
 
 /** Detects Chinese vs English content for `<main lang>`, `og:locale`, and JSON-LD `inLanguage`. */
@@ -102,22 +143,44 @@ export function publicPageMediaUrl(
   return withRoute(getXMatrixHubUrl(), route);
 }
 
-/** Extracts the first non-video image from Markdown for `og:image`, falling back to the 1200x630 brand share card. */
+function ogVersionToken(page: Pick<PublicPage, "headRevision" | "updatedAt">): string {
+  const stamp = Date.parse(page.updatedAt);
+  const rev = Number.isFinite(page.headRevision) ? Math.max(0, Math.floor(page.headRevision)) : 0;
+  return Number.isFinite(stamp) ? `${rev}-${Math.floor(stamp / 1000).toString(36)}` : String(rev);
+}
+
+/**
+ * Extracts the first non-video image from Markdown for `og:image`, falling back to the dynamic
+ * 1200x630 editorial OG card (`/og/{p|f}/<publicId>.png`) when a `publicId` exists, or the static
+ * 1200x630 brand share card for legacy routes without a `publicId`.
+ */
 export function publicPageOgImage(
-  page: Pick<PublicPage, "spaceId" | "pageId" | "publicId" | "title" | "body">,
-): { url: string; width?: number; height?: number; alt: string } {
+  page: Pick<PublicPage, "spaceId" | "pageId" | "publicId" | "title" | "body" | "headRevision" | "updatedAt">,
+  kind: PublicShareKind = "page",
+): { url: string; width?: number; height?: number; alt: string; type?: string } {
   const imageRe = /!\[([^[\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu;
   for (const match of page.body.matchAll(imageRe)) {
     const alt = match[1]?.trim() || page.title;
     const rawUrl = match[2]?.trim() ?? "";
     const media = parsePageMedia(rawUrl);
     if (media) {
-      if (pageMediaFile(media.file)?.video) continue;
+      if (kind !== "page" || pageMediaFile(media.file)?.video) continue;
       return { url: publicPageMediaUrl(page, media.file), alt };
     }
     if (/^https:\/\//iu.test(rawUrl) && !/\.(?:mp4|webm|mov|svg)(?:[?#]|$)/iu.test(rawUrl)) {
       return { url: rawUrl, alt };
     }
+  }
+  if (page.publicId) {
+    const prefix = kind === "channel" ? "f" : "p";
+    const version = ogVersionToken(page);
+    return {
+      url: new URL(`/og/${prefix}/${encodeURIComponent(page.publicId)}.png?v=${encodeURIComponent(version)}`, siteUrl).href,
+      width: 1200,
+      height: 630,
+      type: "image/png",
+      alt: `${page.title} — xMatrix`,
+    };
   }
   return {
     url: new URL(shareImage.url, siteUrl).href,
@@ -131,18 +194,19 @@ export function publicPageOgImage(
 export function buildPublicPageMetadata(page: PublicPage, kind: PublicShareKind = "page"): Metadata {
   const canonicalPath = publicPageCanonicalPath(page, kind) as `/${string}`;
   const canonical = publicPageCanonicalUrl(page, kind);
+  const description = publicPageDescription(page);
   const base = publicReaderMetadata(
     canonicalPath,
     { page },
-    publicPageSummary,
+    () => description,
     kind === "channel" ? "Shared flow · xMatrix" : "Shared page · xMatrix",
   );
   const title = typeof base.title === "string" ? base.title : `${page.title} · ${page.spaceName}`;
-  const description = base.description ?? publicPageSummary(page.body);
   const language = publicPageLanguage(page);
-  const ogImage = publicPageOgImage(page);
+  const ogImage = publicPageOgImage(page, kind);
   return {
     ...base,
+    description,
     alternates: { canonical },
     openGraph: {
       ...base.openGraph,
@@ -152,14 +216,17 @@ export function buildPublicPageMetadata(page: PublicPage, kind: PublicShareKind 
       type: "article",
       siteName: "xMatrix",
       locale: language === "zh-CN" ? "zh_CN" : "en_US",
+      ...(page.publishedAt ? { publishedTime: page.publishedAt } : {}),
       modifiedTime: page.updatedAt,
       images: [ogImage],
     },
     twitter: {
       card: "summary_large_image",
+      site: "@xMatrix_hq",
       title,
       description,
       images: [ogImage.url],
+      imageAlt: ogImage.alt,
     },
   };
 }
@@ -167,15 +234,16 @@ export function buildPublicPageMetadata(page: PublicPage, kind: PublicShareKind 
 /** Escaped `schema.org/Article` JSON-LD for search engines and AI search crawlers. */
 export function buildPublicPageJsonLd(page: PublicPage, kind: PublicShareKind = "page"): string {
   const canonical = publicPageCanonicalUrl(page, kind);
-  const description = publicPageSummary(page.body);
+  const description = publicPageDescription(page);
   const language = publicPageLanguage(page);
-  const ogImage = publicPageOgImage(page);
+  const ogImage = publicPageOgImage(page, kind);
   const payload = {
     "@context": "https://schema.org",
     "@type": "Article",
     headline: page.title,
     description,
     url: canonical,
+    datePublished: page.publishedAt ?? page.updatedAt,
     dateModified: page.updatedAt,
     inLanguage: language,
     image: ogImage.url,

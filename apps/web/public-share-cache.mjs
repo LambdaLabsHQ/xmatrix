@@ -96,15 +96,49 @@ function normalizedOrigin(value) {
 const SESSION_COOKIE_RE = /(?:^|;\s*)(?:xmatrix_native_access_token|__Secure-better-auth\.session_token|better-auth\.session_token|xmatrix-auth[^=]*)=/u;
 
 /**
+ * Pure marketing/social attribution query parameters that never alter the server-rendered
+ * HTML of a public Page or Flow (read client-side for signup attribution only).
+ * Stripping these from the cache lookup lets X (`?ref=x&utm_*&twclid=...&s=...&t=...`)
+ * and other social clicks hit the Cloudflare Edge HTML cache instead of bypassing to SSR.
+ */
+const PUBLIC_SHARE_TRACKING_QUERY_PARAMS = new Set([
+  "ref",
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_content",
+  "utm_term",
+  "utm_id",
+  "twclid",
+  "gclid",
+  "fbclid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "s",
+  "t",
+]);
+
+export function hasOnlyTrackingQueryParams(searchParams) {
+  let sawAny = false;
+  for (const key of searchParams.keys()) {
+    sawAny = true;
+    if (!PUBLIC_SHARE_TRACKING_QUERY_PARAMS.has(key.toLowerCase())) return false;
+  }
+  return sawAny;
+}
+
+/**
  * Identifies canonical single-segment public share HTML navigations eligible for
  * strict-consistency edge HTML caching. Returns `null` for non-public paths, RSC
- * requests, query-parameterized requests (such as `?preview=1`), signed-in same-origin
- * requests, legacy 2-segment URLs, or app-origin requests that redirect to site origin.
+ * requests, functional query-parameterized requests (such as `?preview=1`), signed-in
+ * same-origin requests, legacy 2-segment URLs, or app-origin requests that redirect to site origin.
  */
 export function matchPublicShareCacheTarget(request, url, env) {
   if (!isPlainHtmlNavigation(request)) return null;
-  // Query-parameterized requests (e.g. `?preview=1`) must never share the anonymous canonical cache key.
-  if (url.search) return null;
+  // Functional query params (e.g. `?preview=1`) must never share the anonymous canonical cache key,
+  // while known social/UTM tracking params render identical SSR HTML and share the canonical key.
+  if (url.search && !hasOnlyTrackingQueryParams(url.searchParams)) return null;
   const match = CANONICAL_PUBLIC_SHARE_PATH_RE.exec(url.pathname);
   if (!match) return null;
   const prefix = match[1];

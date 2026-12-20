@@ -69,8 +69,10 @@ test("buildPublicPageMetadata and JSON-LD emit canonical short URLs, OG cards, a
     publicId: "k8x4m2n9q7p2",
     publicSlug: "delaware-llc-2026",
     title: "2026 美国公司注册指南 </script>",
+    summary: "面向独立开发者的美国特拉华州 LLC 注册与合规实操指南。",
     body: "# 2026 美国公司注册指南\n\n一份面向独立开发者的教程。\n\n![cover](xmatrix:page-media/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789.png)\n",
     headRevision: 2,
+    publishedAt: "2026-12-01T08:00:00.000Z",
     updatedAt: "2026-12-10T08:00:00.000Z",
     authors: [{ kind: "agent", label: "antigravity" }],
     children: [],
@@ -79,9 +81,13 @@ test("buildPublicPageMetadata and JSON-LD emit canonical short URLs, OG cards, a
   assert.equal(publicPageCanonicalPath(zhPage, "page"), "/p/delaware-llc-2026-k8x4m2n9q7p2");
   const meta = buildPublicPageMetadata(zhPage, "page");
   assert.match(String(meta.alternates?.canonical), /\/p\/delaware-llc-2026-k8x4m2n9q7p2$/u);
+  assert.equal(meta.description, zhPage.summary);
   assert.equal(meta.openGraph?.locale, "zh_CN");
+  assert.equal(meta.openGraph?.publishedTime, "2026-12-01T08:00:00.000Z");
   assert.equal(meta.twitter?.card, "summary_large_image");
-  const ogImg = publicPageOgImage(zhPage);
+  assert.equal(meta.twitter?.site, "@xMatrix_hq");
+  assert.equal(meta.twitter?.imageAlt, "cover");
+  const ogImg = publicPageOgImage(zhPage, "page");
   assert.match(ogImg.url, /\/api\/public\/pages\/k8x4m2n9q7p2\/media\/[0-9a-f]{64}\.png$/u);
 
   const jsonLd = buildPublicPageJsonLd(zhPage, "page");
@@ -89,15 +95,33 @@ test("buildPublicPageMetadata and JSON-LD emit canonical short URLs, OG cards, a
   const parsed = JSON.parse(jsonLd);
   assert.equal(parsed["@type"], "Article");
   assert.equal(parsed.inLanguage, "zh-CN");
+  assert.equal(parsed.datePublished, "2026-12-01T08:00:00.000Z");
+  assert.equal(parsed.dateModified, "2026-12-10T08:00:00.000Z");
   assert.equal(parsed.author[0].name, "antigravity");
 
-  const fallbackImg = publicPageOgImage({
+  // Text-only or video-only pages with a `publicId` use the dynamic 1200x630 PNG OG card.
+  const dynamicOgImg = publicPageOgImage({
     ...zhPage,
     body: "# Plain\n\nNo images here.\n![clip](xmatrix:page-media/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789.mp4)",
-  });
-  assert.match(fallbackImg.url, /\/brand\/xmatrix-share-card\.jpg$/u);
-  assert.equal(fallbackImg.width, 1200);
-  assert.equal(fallbackImg.height, 630);
+  }, "page");
+  assert.match(dynamicOgImg.url, /\/og\/p\/k8x4m2n9q7p2\.png\?v=2-/u);
+  assert.equal(dynamicOgImg.width, 1200);
+  assert.equal(dynamicOgImg.height, 630);
+  assert.equal(dynamicOgImg.type, "image/png");
+
+  // Public Flows never point `xmatrix:page-media/` to the Pages media route (falls back to dynamic Flow OG PNG).
+  const flowOgImg = publicPageOgImage(zhPage, "channel");
+  assert.match(flowOgImg.url, /\/og\/f\/k8x4m2n9q7p2\.png\?v=2-/u);
+
+  // Legacy pages without a `publicId` keep the static 1200x630 brand share card fallback.
+  const legacyFallbackImg = publicPageOgImage({
+    ...zhPage,
+    publicId: null,
+    body: "# Plain\n\nNo images here.",
+  }, "page");
+  assert.match(legacyFallbackImg.url, /\/brand\/xmatrix-share-card\.jpg$/u);
+  assert.equal(legacyFallbackImg.width, 1200);
+  assert.equal(legacyFallbackImg.height, 630);
 });
 
 test("requestHost prefers first x-forwarded-host value", () => {

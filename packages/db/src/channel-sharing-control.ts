@@ -499,7 +499,7 @@ export class PostgresChannelSharingRepository {
       input.publicSlug,
       (message) => new SpaceControlError("invalid_public_slug", 400, message),
     );
-    const state = await this.run(input.requestId, "channel-sharing.publish", input.spaceId, async (tx) => {
+    const { state, channelName, updatedAt } = await this.run(input.requestId, "channel-sharing.publish", input.spaceId, async (tx) => {
       await requireSharingAdmin(tx, input.spaceId, input.actorUserId);
       const row = await loadChannelRow(tx, input.spaceId, input.channelId, true);
       const nextPublished = input.published ?? (row.mode === "open" && row.published_at !== null);
@@ -542,9 +542,34 @@ export class PostgresChannelSharingRepository {
         maxRows: 1,
       });
       const guests = await listGuests(tx, input.spaceId, input.channelId);
-      return serializeSharing(updated!, guests);
+      return {
+        state: serializeSharing(updated!, guests),
+        channelName: updated!.name,
+        updatedAt: toIsoString(updated!.updated_at),
+      };
     });
-    return this.withEnsuredPublicId(input.requestId, state);
+    const ensured = await this.withEnsuredPublicId(input.requestId, state);
+    if (ensured.publicId) {
+      await this.publicShareRoutes.syncPublication(
+        { requestId: input.requestId, operation: "channel-sharing.publish.sitemap_sync" },
+        {
+          kind: "channel",
+          publicId: ensured.publicId,
+          spaceId: input.spaceId,
+          targetId: input.channelId,
+          publishedAt: ensured.published ? ensured.publishedAt : null,
+          canonicalSegment: ensured.published && ensured.publishedAt
+            ? canonicalPublicShareSegment({
+                publicId: ensured.publicId,
+                publicSlug: ensured.publicSlug ?? null,
+                title: channelName,
+              })
+            : null,
+          contentUpdatedAt: updatedAt,
+        },
+      ).catch(() => {});
+    }
+    return ensured;
   }
 
   async setAgentSuggestOnly(input: {
@@ -760,6 +785,20 @@ export class PostgresChannelSharingRepository {
       publicSlug: loaded.meta.publicSlug ?? null,
       title: loaded.meta.title,
     });
+    if (loaded.meta.publishedAt && canonicalSegment) {
+      await this.publicShareRoutes.syncPublication(
+        { requestId: input.requestId, operation: "channel-sharing.public-read.sitemap_sync" },
+        {
+          kind: "channel",
+          publicId,
+          spaceId: input.spaceId,
+          targetId: input.channelId,
+          publishedAt: loaded.meta.publishedAt,
+          canonicalSegment,
+          contentUpdatedAt: loaded.meta.updatedAt,
+        },
+      ).catch(() => {});
+    }
     return { ...loaded.meta, publicId, ...(etag ? { etag } : {}), canonicalSegment };
   }
 

@@ -28,6 +28,7 @@ export function Head({ meta }: { meta: Metadata }) {
     {Object.entries({
       "og:title": og.title, "og:description": og.description, "og:site_name": og.siteName,
       "og:url": og.url && absolute(og.url), "og:type": og.type, "og:locale": og.locale,
+      "article:published_time": og.publishedTime,
       "article:modified_time": og.modifiedTime,
     }).map(([property, value]) => value && <meta key={property} property={property} content={value} />)}
     {og.images?.map(image => {
@@ -38,12 +39,15 @@ export function Head({ meta }: { meta: Metadata }) {
     })}
     {twitter && <>
       <meta name="twitter:card" content={twitter.card} />
+      {twitter.site && <meta name="twitter:site" content={twitter.site} />}
+      {twitter.creator && <meta name="twitter:creator" content={twitter.creator} />}
       <meta name="twitter:title" content={twitter.title} />
       <meta name="twitter:description" content={twitter.description} />
       {twitter.images?.map(image => {
         const url = typeof image === "string" ? image : image.url;
         return <meta name="twitter:image" key={url} content={absolute(url)} />;
       })}
+      {twitter.imageAlt && <meta name="twitter:image:alt" content={twitter.imageAlt} />}
     </>}
   </>;
 }
