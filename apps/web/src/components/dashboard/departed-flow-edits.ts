@@ -17,7 +17,7 @@ import {
   retryPageEdits,
   type VersionedPageEditsResult,
 } from "./page-message-edits-hold";
-import { expandPageEditsScope } from "./timeline-view-model";
+import { openingEditIds } from "./channel-opening-context";
 
 export const MAX_HOT_DEPARTED_FLOWS = 6;
 const DEPARTED_EDIT_SETTLE_MS = 150;
@@ -30,8 +30,7 @@ export interface WatchDepartedFlowEditsOptions {
 function openingScope(book: HistoryBook, userId: string, channelId: string) {
   const held = book.get(channelId);
   if (held?.contentRevision === undefined) return;
-  const ids = expandPageEditsScope(held.messages.map(({ messageId, from }) =>
-    ({ messageId, senderKind: from.kind })), undefined, undefined);
+  const ids = openingEditIds(held);
   if (!ids.length) return;
   const revision = held.contentRevision;
   return { revision, ids, queryKey: pageEditsQueryKey(userId, channelId, revision, ids) };

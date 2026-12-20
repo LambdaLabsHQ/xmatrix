@@ -160,6 +160,13 @@ export async function assertSwitchVisible(page: Page, channelId: string, expecte
   await conversationOpened(page);
 }
 
+export async function recordSwitchTiming(page: Page) {
+  await fixtureJson(page, "allow-diagnostics", /\/me\/diagnostics(?:\?|$)/u, {
+    accountRegime: "consent-required", requestRegime: "consent-required", choice: "opted-in",
+  }, { method: "GET" });
+  await fixtureJson(page, "sample-timing", "**/api/xmatrix/observable/channel-switch-timing", null, { method: "POST", status: 204 });
+}
+
 export type SwitchShape = { count: number; lengths: number[] };
 
 export async function openWithPendingMemory(page: Page, shape?: SwitchShape, cold = false) {
@@ -183,12 +190,7 @@ export async function openWithPendingMemory(page: Page, shape?: SwitchShape, col
     ],
   };
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [current, target] });
-  if (shape) {
-    await fixtureJson(page, "allow-diagnostics", /\/me\/diagnostics(?:\?|$)/u, {
-      accountRegime: "consent-required", requestRegime: "consent-required", choice: "opted-in",
-    }, { method: "GET" });
-    await fixtureJson(page, "sample-timing", "**/api/xmatrix/observable/channel-switch-timing", null, { method: "POST", status: 204 });
-  }
+  if (shape) await recordSwitchTiming(page);
   // A cold selection has no local tail. Otherwise only the messages are ready.
   await fixtureRule(page, {
     id: "tails-half-warmed", pattern: "**/api/xmatrix/channels/tails",

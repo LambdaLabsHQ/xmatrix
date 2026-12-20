@@ -14,7 +14,10 @@ if (
   verifyChannelLoadPlanBudget("switch_hit", "switchP50", { workload: { openingRows: 18 } }).verdict !== "verified" ||
   verifyChannelLoadPlanBudget("switch_hit", "switchP95").verdict !== "verified" ||
   verifyChannelLoadPlanBudget("startup_warm_list", "startupListP95").verdict !== "verified" ||
-  verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95").verdict !== "verified"
+  verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95", {
+    workload: { startupSnapshot: "complete" },
+  }).verdict !== "verified" ||
+  verifyChannelLoadPlanBudget("startup_warm_visible", "startupVisibleP95").verdict === "verified"
 ) {
   throw new Error("Declared channel-load-plan budget invariant violated");
 }

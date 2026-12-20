@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "envelope": {
     "maxDocuments": 16,
     "maxBlocksPerPage": 2000,
@@ -160,6 +160,17 @@
       "wireDim": "historyWireKib",
       "tailViolBps": 150
     },
+    "client_bundle_grace": {
+      "kind": "wait_for_open_bundle",
+      "minFixedUs": 0,
+      "baseUpperUs": 50000,
+      "queueWaitUs": 0,
+      "perItemUs": 0,
+      "itemDim": "none",
+      "perKibUs": 0,
+      "wireDim": "none",
+      "tailViolBps": 0
+    },
     "client_sidecar_waterfall_fallback": {
       "kind": "client_sidecar_waterfall",
       "minFixedUs": 54000,
@@ -259,7 +270,13 @@
         {
           "op": "asymmetric_race",
           "incomplete": { "op": "stage", "stage": "ws_focus_bare_messages" },
-          "fallback": { "op": "stage", "stage": "client_sidecar_waterfall_fallback" },
+          "fallback": {
+            "op": "serial",
+            "nodes": [
+              { "op": "stage", "stage": "client_bundle_grace" },
+              { "op": "stage", "stage": "client_sidecar_waterfall_fallback" }
+            ]
+          },
           "complete": {
             "op": "serial",
             "nodes": [
@@ -286,7 +303,7 @@
         { "op": "stage", "stage": "startup_sync_catalog_mirror" },
         {
           "op": "parallel_race",
-          "left": { "op": "stage", "stage": "startup_idb_tail_hydrate" },
+          "left": { "op": "startup_snapshot" },
           "right": {
             "op": "serial",
             "nodes": [

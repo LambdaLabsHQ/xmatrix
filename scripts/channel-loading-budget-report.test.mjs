@@ -440,3 +440,19 @@ test("loadingBudgetQueries scopes startup and switch SQL to a specific appVersio
   assert.match(formatted, /Client channel_switch_timing \[appVersion=5\.1\.29-beta\.25\]/u);
   assert.match(formatted, /Server PostgreSQL sessions & wire bytes \[all versions in window\]/u);
 });
+
+test("a single one-second switch survives the sample floor and a fast weighted p95", () => {
+  const switches = replay(loadingBudgetQueries(1).switches, `
+    CREATE TABLE xmatrix_diagnostics (
+      timestamp INTEGER DEFAULT 1, blob1 TEXT DEFAULT 'channel', blob3 TEXT DEFAULT 'channel_switch_timing',
+      blob4 TEXT, _sample_interval INTEGER, double3 REAL, double4 REAL
+    );
+    INSERT INTO xmatrix_diagnostics (blob4,_sample_interval,double3,double4) VALUES
+      ('hit', 8, 1000, -1), ('preload', 1, 999, 0), ('miss', 1, 2400, 1000),
+      ('miss', 50, 25, 0), ('miss', 5, 30, 0), ('miss', 1, 26, 0), ('miss', 1, 27, 0);`);
+  const report = assessLoadingReport({ startup: [], switches, operations: [] });
+  assert.equal(report.failures.length, 2);
+  assert.match(report.failures[0], /hit.*1 stall.*1000 ms/u);
+  assert.match(report.failures[1], /miss.*1 stall.*2400 ms/u);
+  assert.match(report.insufficientSamples.join(" "), /channel_switch_timing\(hit\)/u);
+});
