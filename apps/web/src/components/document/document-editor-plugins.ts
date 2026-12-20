@@ -1079,10 +1079,10 @@ const REMOTE_CURSOR_TYPING_SETTLE_MS = 450;
  * `.ProseMirror-yjs-cursor` smoothly via Web Animations API FLIP whenever a
  * collaborator moves across characters, lines, or sections.
  */
-function cursorGlide(awareness: Awareness): Plugin {
+function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin {
   return new Plugin({
     view: (initialView) => {
-      const releaseFlags = initialView.dom.closest(".app-message-timeline")
+      const releaseFlags = !observeFloatingFlags || initialView.dom.closest(".app-message-timeline")
         ? undefined : observeFloatingCursorFlags(initialView.dom);
       const liveCursors = initialView.dom.getElementsByClassName("ProseMirror-yjs-cursor");
       const anchors = new Map<number, {
@@ -1321,6 +1321,8 @@ export function buildSharedYjsCursorPlugins(
     readonly cursorAppearance?: () => CursorAppearanceResolver | undefined;
     readonly defaultActivity?: string;
     readonly openCommentIds?: () => ReadonlySet<string>;
+    /** Set false when an enclosing surface (such as Flow's `.app-message-timeline`) already owns floating cursor flags. */
+    readonly observeFloatingFlags?: boolean;
   } = {},
 ): Plugin[] {
   const presenceOf = (clientId: number): "active" | "idle" | null => {
@@ -1366,7 +1368,7 @@ export function buildSharedYjsCursorPlugins(
     cursorActivity(awareness),
     cursorIdle(presenceOf),
     cursorStatus(awareness, options.defaultActivity),
-    cursorGlide(awareness),
+    cursorGlide(awareness, options.observeFloatingFlags ?? true),
   ];
 }
 
