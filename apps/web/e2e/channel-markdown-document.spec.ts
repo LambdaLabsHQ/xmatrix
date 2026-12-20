@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import {
   codexInstanceRecord,
+  conversationOpened,
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
   E2E_NOW,
@@ -56,6 +57,9 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   const prose = page.locator(".app-message-row .rich-message").first();
   await expect(prose.getByRole("heading", { level: 1, name: "Channel Document Parity" })).toBeVisible();
 
+  // The opening tail is replaced by the virtual list. A detached node
+  // returns empty computed styles even if its heading was just visible.
+  await conversationOpened(page);
   const typography = await prose.evaluate((root) => {
     const size = (selector: string) => Number.parseFloat(getComputedStyle(root.querySelector(selector)!).fontSize);
     const th = getComputedStyle(root.querySelector("th")!);
