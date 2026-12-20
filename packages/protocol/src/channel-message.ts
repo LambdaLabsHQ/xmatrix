@@ -30,8 +30,6 @@ export interface ChannelMessageThreadSummary {
 }
 
 export interface ChannelMessage {
-  /** Included in authoritative history reads. A live frame may omit annotations. */
-  annotations?: readonly Record<string, unknown>[];
   messageId: string;
   channelId: string;
   /** Monotonic per-channel sequence. Older persisted messages may not have one. */

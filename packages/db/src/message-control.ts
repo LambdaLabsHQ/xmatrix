@@ -159,10 +159,10 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       spaceId, commandId, commandKind: "message-document-patch", requestDigest,
     });
     if (replay) {
-      return {
-        ...(replay as unknown as PostgresDocumentPatchBatchResult),
-        reused: true,
-      };
+      // Replay markers belong to delivery metadata. Repository callers
+      // without live routing recover the same durable receipt byte for byte.
+      const receipt = replay as unknown as PostgresDocumentPatchBatchResult;
+      return input.includeLiveRouting ? { ...receipt, reused: true } : receipt;
     }
 
     if (input.expectedContentRevision !== undefined) {

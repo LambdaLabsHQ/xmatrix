@@ -1,4 +1,5 @@
 import {
+  DetailedControlError,
   MessageAuthorityError,
   PageControlError,
   PostgresMessageRepository,
@@ -59,14 +60,14 @@ const TRANSACTION_REPLAY_TTL_MS = 24 * 60 * 60 * 1_000;
 
 export type DocumentWriteActor = Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>;
 
-export class DocumentTransactionHttpError extends Error {
+export class DocumentTransactionHttpError extends DetailedControlError {
   constructor(
-    readonly code: string,
-    readonly status: 400 | 403 | 404 | 409 | 503,
+    code: string,
+    status: 400 | 403 | 404 | 409 | 503,
     message: string,
-    readonly detail?: Record<string, unknown>,
+    details?: Record<string, unknown>,
   ) {
-    super(message);
+    super(code, status, message, status === 503, details);
     this.name = "DocumentTransactionHttpError";
   }
 }
@@ -349,10 +350,11 @@ async function runUnifiedTransactionCore(
         if (group.source.kind === "flow") {
           loadedFlow = await loadFlowSnapshot(env, group.source.channelId, actor.principal);
         } else {
+          // An unavailable program registry cannot establish that editing is safe.
           const running = await runningPageNornPrograms(env, {
             spaceId,
             pageId: group.source.pageId,
-          }).catch(() => [] as { readonly name: string }[]);
+          });
           nornRunningByPage.set(group.source.pageId, running);
         }
       }

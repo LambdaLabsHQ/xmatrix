@@ -41,7 +41,6 @@ import { scheduleChannelAbout } from "./channel-about-schedule";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import {
   documentActorSnapshot,
-  DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
   statusForAnchorError,
   undoUnifiedDocumentTransaction,
@@ -299,23 +298,8 @@ async function handleDocumentTransactionPost<T>(
   if (!request) {
     return c.json({ error: invalidMessage, code: "invalid_request" }, 400);
   }
-  try {
-    const result = await run({ hostChannelId, authUser, actor, request });
-    return c.json(result, 200, NO_STORE);
-  } catch (error) {
-    if (error instanceof DocumentTransactionHttpError) {
-      return c.json(
-        {
-          error: error.message,
-          code: error.code,
-          ...(error.detail ? { detail: error.detail } : {}),
-        },
-        error.status,
-        NO_STORE,
-      );
-    }
-    throw error;
-  }
+  const result = await run({ hostChannelId, authUser, actor, request });
+  return c.json(result, 200, NO_STORE);
 }
 
 export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): void {

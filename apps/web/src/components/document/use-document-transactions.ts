@@ -40,11 +40,15 @@ export function useDocumentTransactions(context: TransactionContext) {
   const undo = useRef<DocumentTransactionUndoToken | null>(null);
   const redo = useRef<DocumentTransactionUndoToken | null>(null);
   const pending = useRef<AbortController | null>(null);
+  const refreshing = useRef<AbortController | null>(null);
+  const historyRead = useRef<Promise<void> | undefined>(undefined);
 
   const execute = useStableCallback(async (
     operation: { readonly selection: DocumentSelection; readonly insertText: string } | "undo" | "redo",
   ): Promise<boolean> => {
     if (!channelId || !token || pending.current) return false;
+    refreshing.current?.abort();
+    refreshing.current = null;
     const abort = new AbortController();
     const { signal } = abort;
     pending.current = abort;
@@ -89,7 +93,21 @@ export function useDocumentTransactions(context: TransactionContext) {
       // Use the existing authoritative history reader. A receipt is a delta,
       // never proof of an entire contiguous position window.
       if (flow) {
-        await context.refresh?.();
+        // The document has committed. Ctrl+Z can arrive while the new
+        // history window is still loading. A newer edit owns focus then.
+        pending.current = null;
+        refreshing.current = abort;
+        // Concurrent reads of the same history key share a response. Wait
+        // for the previous read before asking for the revision we just wrote.
+        await historyRead.current?.catch(() => undefined);
+        if (signal.aborted) return true;
+        const read = context.refresh?.();
+        historyRead.current = read;
+        try {
+          await read;
+        } finally {
+          if (historyRead.current === read) historyRead.current = undefined;
+        }
         if (signal.aborted) return true;
         const target = flow.updatedBlocks?.find(block => block.blockId === flow.focusBlockId);
         const focused = document.activeElement?.closest("[data-live-block-id]")?.getAttribute("data-live-block-id");
@@ -111,6 +129,7 @@ export function useDocumentTransactions(context: TransactionContext) {
       return confirmed;
     } finally {
       if (pending.current === abort) pending.current = null;
+      if (refreshing.current === abort) refreshing.current = null;
     }
   });
 
@@ -137,6 +156,9 @@ export function useDocumentTransactions(context: TransactionContext) {
     doc.addEventListener("beforeinput", invalidate, true);
     doc.addEventListener("keydown", onKey, true);
     return () => {
+      refreshing.current?.abort();
+      refreshing.current = null;
+      historyRead.current = undefined;
       pending.current?.abort();
       pending.current = null;
       reset();

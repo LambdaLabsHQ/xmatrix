@@ -269,6 +269,7 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
   if (method === "pointer") {
     await dragAcross(page, await textPoint(page, "range-1", "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
   } else {
+    await conversationOpened(page);
     await page.evaluate(() => {
       const first = document.querySelector('[data-live-block-id="range-0"] p')!.firstChild!;
       const last = document.querySelector('[data-live-block-id="range-1"] p')!.firstChild!;
@@ -329,6 +330,24 @@ test("a single transaction replaces host and page text and reverses both sources
   const diff = region.locator('button[aria-pressed="true"]').filter({ hasText: "Diff" });
   if (await diff.isVisible()) await diff.click();
   await expect(inner).toContainText("Bravo end");
+});
+
+test("undo remains available during the first history refresh after a committed replacement", async ({ page }) => {
+  const rows = await openTwoSources(page, false);
+  const changed = [{ ...rows[0], body: "Keep pasted end", entityVersion: 2 }];
+  await fixtureRule(page, {
+    id: "pending-history", method: "GET", pattern: "**/api/xmatrix/channels/channel-general/history**",
+    responder: { kind: "deferred", json: { messages: changed, hasMore: false, contentAuthority: { protocolVersion: 1, contentRevision: 2 } } },
+  });
+  await dragAcross(page, await textPoint(page, "range-0", "Alpha", false), await textPoint(page, "range-1", "Bravo", true));
+  await page.keyboard.insertText("pasted");
+  await expect.poll(() => fixtureRequests(page, "pending-history")).not.toHaveLength(0);
+  await transaction(page, { undo: true, messages: rows });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => fixtureRequests(page, "reverse")).toHaveLength(1);
+  await releaseFixture(page, "pending-history");
+  await expect(page.locator('[data-message-body="range-0"]')).toContainText("Keep Alpha");
+  await expect(page.locator('[data-message-body="range-1"]')).toContainText("Bravo end");
 });
 
 async function expectMediaCutRefused(page: Page, id: string) {

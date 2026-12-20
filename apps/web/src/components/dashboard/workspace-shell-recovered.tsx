@@ -6,7 +6,7 @@ import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
 import { mobilePlatform } from "@/lib/mobile-power";
-import { agentProblemOf, attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isDocumentBlockRecord, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
+import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE, agentProblemOf, attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isDocumentBlockRecord, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
 import { isValidChannelMessage, isValidMessageSender } from "./channel-message-shape";
@@ -576,6 +576,13 @@ interface CachedBuiltChannelTimeline {
 const builtTimelineCacheByTailMessage = new WeakMap<ChannelMessage, CachedBuiltChannelTimeline>();
 const builtTimelineCacheByUser = new WeakMap<object, Map<string, CachedBuiltChannelTimeline>>();
 
+/** History carries annotations separately from the live frame contract.
+ * Only document comments are relevant to the editor. */
+function historyAnnotations(message: ChannelMessage): readonly Record<string, unknown>[] | undefined {
+  return "annotations" in message && Array.isArray(message.annotations) && message.annotations.length
+    ? message.annotations : undefined;
+}
+
 function sameHistoryMessages(a: readonly ChannelMessage[], b: readonly ChannelMessage[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -598,7 +605,7 @@ function sameHistoryMessages(a: readonly ChannelMessage[], b: readonly ChannelMe
       || m.thread?.updatedAt !== o.thread?.updatedAt
       || (m.attachments?.length ?? 0) !== (o.attachments?.length ?? 0)
       || (m.mentionReadStatuses?.length ?? 0) !== (o.mentionReadStatuses?.length ?? 0)
-      || (m.annotations !== o.annotations && Boolean(m.annotations?.length || o.annotations?.length))
+      || historyAnnotations(m) !== historyAnnotations(o)
       || m.questionnaireState !== o.questionnaireState
       || m.commandResult !== o.commandResult
     ) {
@@ -869,7 +876,7 @@ export function buildTimeline(
       replyToMessageId: message.replyToMessageId,
       replyTo,
       attachments: displayAttachments,
-      annotations: message.annotations,
+      annotations: historyAnnotations(message)?.filter(item => item?.namespace === CHANNEL_DOCUMENT_COMMENT_NAMESPACE),
       metadata: messageRichMetadata(message),
       ...(message.metadata?.xmatrixSystemNotice === true && !relayedReply && !message.recalledAt ? {
         problemIdentity: agentProblemOf({ metadata: message.metadata, body: message.body, senderId: senderIdentityId, senderInstanceId, senderModelId }),

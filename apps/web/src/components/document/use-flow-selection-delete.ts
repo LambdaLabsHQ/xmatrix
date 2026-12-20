@@ -1014,6 +1014,9 @@ export function useFlowSelectionDelete({
       if (plan?.kind === "range") void applySelectionEdit(plan);
     };
 
+    // A live history update may remount the listeners without firing a
+    // selectionchange when the selected DOM nodes themselves survived.
+    if (!ownerDoc.getSelection()?.isCollapsed) handleNativeSelection();
     ownerDoc.addEventListener("selectionchange", handleNativeSelection);
     ownerDoc.addEventListener("paste", handlePaste, true);
     ownerDoc.addEventListener("pointerdown", handlePointerDown, true);
