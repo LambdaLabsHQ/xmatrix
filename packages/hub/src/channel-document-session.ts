@@ -417,10 +417,7 @@ export class ChannelDocumentSession {
     client: ChannelDocumentSessionClient,
     options: ChannelDocumentYjsFlushPayload = {},
   ): Promise<void> {
-    if (this.flushing) {
-      await this.flushing;
-      return;
-    }
+    while (this.flushing) await this.flushing;
     const task = this.runFlush(client, options).finally(() => {
       this.flushing = null;
     });
@@ -490,7 +487,14 @@ export class ChannelDocumentSession {
       return;
     }
 
-    if (edits.length === 0 && !wantTailAppend) return;
+    if (edits.length === 0 && !wantTailAppend) {
+      if (options.opId) this.ports.send(client.id, encodeNoticeFrame({
+        type: "committed", channelId: this.ports.channelId, opId: options.opId,
+        contentRevision: this.head.contentRevision, windowToken: this.head.windowToken, blocks: this.head.blocks,
+        updatedBlocks: [], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString(),
+      }));
+      return;
+    }
 
     const opId = options.opId ?? `doc-yjs:${this.ports.channelId}:${crypto.randomUUID()}`;
     try {
@@ -499,7 +503,7 @@ export class ChannelDocumentSession {
         opId,
         expectedContentRevision: this.head.contentRevision,
         windowToken: this.head.windowToken,
-        edits: options.mode === "append" ? [] : edits,
+        edits,
         ...(wantTailAppend ? { tailAppendText: tailBody } : {}),
         ...(options.launch !== undefined ? { launch: options.launch } : {}),
         ...(options.wait !== undefined ? { wait: options.wait } : {}),

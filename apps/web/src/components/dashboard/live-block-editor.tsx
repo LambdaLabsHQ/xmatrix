@@ -1,5 +1,7 @@
 "use client";
 
+import { parseChannelMedia } from "@xmatrix/protocol";
+import { mediaPlace, documentFileReference, documentMediaUrl } from "./inline-attachments";
 import { DOCUMENT_EDITOR_PLACEHOLDER_CLASS } from "@/components/document/document-layout-contract";
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./live-block-view";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
@@ -130,6 +132,8 @@ export interface LiveBlockOpeningReceipt {
 }
 
 export interface LiveBlockCrdtSessionConfig {
+  readonly appendAtTail?: boolean;
+  readonly onAppended?: (blockId: string) => void;
   readonly channelId: string;
   readonly token: string;
   /** Authoritative persisted entityVersion already known for this block; a lagging CRDT session with a lower version may NEVER overwrite it. */
@@ -184,6 +188,7 @@ export interface LiveBlockEditorProps {
   readonly initialFiles?: readonly File[];
   /** Existing block attachments (1-based `attachment:<n>`) resolved to renderable URLs and live state for WYSIWYG edit parity. */
   readonly existingAttachments?: readonly {
+    readonly contentHash?: string;
     readonly id: string;
     readonly name: string;
     readonly kind?: string;
@@ -808,7 +813,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     canRenderViaPortal: (refId: string) => {
       if (!propsRef.current.renderExistingAttachment) return false;
       if (pendingUploadsRef.current.has(refId)) return false;
-      if (attachedFilesRef.current.some((item) => item.id === refId)) return false;
+      if (mediaPlace(attachedFilesRef.current, refId)) return false;
       if (/^[1-9][0-9]*$/u.test(refId)) {
         const place = Number(refId);
         // Keep media pasted/uploaded and committed in this editor session on
@@ -818,7 +823,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
         if (committed && typeof committed.url === "string" && committed.url) return false;
         return Boolean(propsRef.current.existingAttachments?.[place - 1]);
       }
-      return Boolean(propsRef.current.existingAttachments?.some((item) => item.id === refId));
+      return Boolean(mediaPlace(propsRef.current.existingAttachments, refId));
     },
     canRenderMarkdownImageViaPortal: (src: string) => isSafeMessageImageSrc(src),
     resolve: (src: string) => {
@@ -842,7 +847,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
           },
         };
       }
-      const fresh = attachedFilesRef.current.find((item) => item.id === refId)
+      const fresh = mediaPlace(attachedFilesRef.current, refId)
+        ?? mediaPlace([...committedAttachmentsByPlaceRef.current.values()], refId)
         ?? knownUploadedImagesRef.current.get(refId);
       if (fresh) {
         const kind = detectLiveMediaKind(fresh);
@@ -879,7 +885,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
           };
         }
       }
-      const existingById = propsRef.current.existingAttachments?.find((item) => item.id === refId);
+      const existingById = mediaPlace(propsRef.current.existingAttachments, refId);
       if (existingById) {
         const kind = detectLiveMediaKind(existingById);
         return {
@@ -894,6 +900,9 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
           removable: false,
         };
       }
+      const media = parseChannelMedia(src);
+      const url = media && documentMediaUrl(propsRef.current.crdtSession?.channelId, src);
+      if (media && url) return { url, name: media.file, kind: media.video ? "video" : "image", removable: false };
       return null;
     },
     onOpen: (src: string) => {
@@ -1661,7 +1670,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
       </div>
       {/* Images/videos render only as inline document nodes (same as read). Non-media files stay as chips. */}
       {(
-        attachedFiles.some((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id))
+        attachedFiles.some((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id) && !inlineImageIds.has(documentFileReference(file) ?? ""))
         || pendingUploads.some((item) => item.kind === "file")
       ) && (
         <div
@@ -1669,7 +1678,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
           data-testid="live-block-attachments"
         >
           {attachedFiles
-            .filter((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id))
+            .filter((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id) && !inlineImageIds.has(documentFileReference(file) ?? ""))
             .map((file) => (
               <span
                 key={file.id}

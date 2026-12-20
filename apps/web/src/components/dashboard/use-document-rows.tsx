@@ -43,7 +43,6 @@ import {
   resolveBoundTimelineItem
 } from "./document-block-controls";
 import { FlowTimelineMemoryHeader } from "./flow-linked-memory";
-import { hasUnplacedAttachments } from "./inline-attachments";
 import {
   remoteEditDraftForBlock
 } from "./live-block-draft-state";
@@ -721,6 +720,7 @@ export function useDocumentRows(
     renderInlineCommentSlot,
   } = useChannelInlineComments({
     refreshDocument: openingFrameVersion?.refreshHistory,
+    refreshSourceComments: model.refreshSourceComments,
     channel,
     token,
     isJoined,
@@ -762,39 +762,14 @@ export function useDocumentRows(
     return true;
   });
 
-  // A merge moves unselected text between two blocks. The local operations
-  // publish together. Only proof that the destination holds the moved text
-  // allows its source to be removed on the server.
-  const saveMergedText = useStableCallback((target: TimelineItem, body: string, baseBody: string) =>
-    Promise.resolve(stableOnEdit(target, body, { baseBody }))
-      .then(receipt => Boolean(receipt && receipt.blockId === target.messageId && receipt.body === body), () => false));
-
-  const removeMergedSource = useStableCallback((source: TimelineItem, afterMerge?: Promise<boolean>) => {
-    if (hasUnplacedAttachments(source.body, source.attachments?.length ?? 0)) {
-      void Promise.resolve(stableOnEdit(source, "", { baseBody: source.body, afterMerge })).catch(() => undefined);
-    } else {
-      stableOnRecall(source, { expectedEntityVersion: source.entityVersion, afterMerge });
-    }
-  });
-
   // A bound insert is hidden from rendered rows but is still in the timeline.
   // Resolve its actual predecessor, even if another message arrived meanwhile.
   const mergeSavedInsert = useStableCallback((blockId: string, body: string): boolean => {
     const source = timelineRef.current.find((item) => item.messageId === blockId);
-    if (!source?.own || source.recalledAt || source.attachments?.length || source.body !== body) return false;
+    if (!source?.own || source.recalledAt || source.body !== body) return false;
     const previous = findAdjacentCoEditableRow(timelineRef.current, blockId, "up", isRowStreaming);
     if (!previous?.messageId || !channelId) return false;
-    if (!previous.attachments?.length) return joinParagraphs(previous, previous.body, source, body);
-    const { merged, joinOffset } = computeMergedBlockBody(previous.body, body);
-    crdtSessionPool.evict(channelId, previous.messageId);
-    crdtSessionPool.evict(channelId, blockId);
-    // Keep the saved source on a refusal or a conflicting edit. The shell
-    // reports write failures and the original row reappears on release.
-    void saveMergedText(previous, merged, previous.body).then(saved => {
-      if (saved) removeMergedSource(source);
-    });
-    focusSubmittedEdit(previous.messageId, joinOffset, merged);
-    return true;
+    return joinParagraphs(previous, previous.body, source, body);
   });
 
   const handleMergeBlockWithPrevious = useStableCallback((message: TimelineItem, currentBody: string): boolean => {
@@ -802,49 +777,19 @@ export function useDocumentRows(
     if (message.recalledAt) return false;
     const prev = findAdjacentCoEditableRow(rows, message.messageId, "up", isRowStreaming);
     if (!prev?.messageId) {
-      if (currentBody.trim().length > 0) return false;
+      if (currentBody.trim().length > 0 || message.attachments?.length) return false;
       if (channel?.id) crdtSessionPool.evict(channel.id, message.messageId);
       closeLiveEditBlock(message.messageId);
       stableOnRecall(message);
       return true;
     }
-    if (!message.attachments?.length && !prev.attachments?.length) {
-      return joinParagraphs(prev, prev.body, message, currentBody);
-    }
-    const hasCurrentText = currentBody.trim().length > 0;
-    const { merged, joinOffset } = computeMergedBlockBody(prev.body, currentBody);
-    if (channel?.id) {
-      if (hasCurrentText) crdtSessionPool.evict(channel.id, prev.messageId);
-      crdtSessionPool.evict(channel.id, message.messageId);
-    }
-    removeMergedSource(message, hasCurrentText ? saveMergedText(prev, merged, prev.body) : undefined);
-    if (hasCurrentText) {
-      focusSubmittedEdit(prev.messageId, joinOffset, merged);
-    } else {
-      openLiveEditBlock(prev.messageId, { kind: "end" });
-    }
-    return true;
+    return joinParagraphs(prev, prev.body, message, currentBody);
   });
   const handleMergeBlockWithNext = useStableCallback((message: TimelineItem, currentBody: string): boolean => {
     if (!message.messageId) return false;
     const next = findAdjacentCoEditableRow(rows, message.messageId, "down", isRowStreaming);
     if (!next?.messageId || next.recalledAt || (!next.own && !isCoEditableFlowRow(next, isRowStreaming))) return false;
-    if (!message.attachments?.length && !next.attachments?.length) {
-      return joinParagraphs(message, currentBody, next, next.body);
-    }
-    const hasNextText = next.body.trim().length > 0;
-    const { merged, joinOffset } = computeMergedBlockBody(currentBody, next.body);
-    if (channel?.id) {
-      if (hasNextText) crdtSessionPool.evict(channel.id, message.messageId);
-      crdtSessionPool.evict(channel.id, next.messageId);
-    }
-    removeMergedSource(next, hasNextText ? saveMergedText(message, merged, message.body) : undefined);
-    if (hasNextText) {
-      focusSubmittedEdit(message.messageId, joinOffset, merged);
-    } else {
-      openLiveEditBlock(message.messageId, { kind: "end" });
-    }
-    return true;
+    return joinParagraphs(message, currentBody, next, next.body);
   });
   const handleNavigateAdjacentBlock = useStableCallback((message: TimelineItem, direction: "up" | "down", goalX: number): boolean => {
     if (!message.messageId) return false;
@@ -1566,7 +1511,7 @@ export function useDocumentRows(
     mentionReadScope, channelBlockInvocationSource, pageReferenceScope, timelineFooterClassName,
     documentHeader, timelineHeader, handleCursorFlagClick, cursorPartition, aboveOffscreenItems,
     belowOffscreenItems, inspectedMobileActorKey, mobileCursorRailItems, handleMobileRailJump,
-    handleMobileRailInspect, transactions, saveMergedText, removeMergedSource, mergeSavedInsert,
+    handleMobileRailInspect, transactions, mergeSavedInsert,
     renderTimelineRow,
   };
 }

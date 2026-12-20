@@ -105,3 +105,24 @@ test("countUnplacedAttachments and hasUnplacedAttachments distinguish inline med
   // Code blocks do not count as placed inline attachments
   assert.equal(countUnplacedAttachments("```md\n![clip.mp4](attachment:1)\n```", 1), 1);
 });
+
+test("selection removes only the last use of a file and treats legacy slots as local aliases", () => {
+  const { documentFileReference, documentMediaUrl, removedInlineAttachments, mediaEdge, unplacedAttachments } = require("./inline-attachments.ts");
+  const image = { id: "i", mimeType: "image/png", contentHash: "a".repeat(64) };
+  const pdf = { id: "f", name: "read.pdf", mimeType: "application/pdf", contentHash: "b".repeat(64) };
+  const src = documentFileReference(image);
+  const href = documentFileReference(pdf);
+  const files = [image, pdf, { id: "grid" }];
+  const one = `![one](attachment:1)`;
+  const rest = `![two](${src}) [read](${href})`;
+  const body = one + " " + rest;
+  assert.deepEqual(removedInlineAttachments(body, files, 0, one.length), []);
+  assert.deepEqual(removedInlineAttachments(body, files, one.length, body.length), ["f"]);
+  assert.deepEqual(removedInlineAttachments(body, files, 0, body.length), ["i", "f"]);
+  assert.deepEqual(removedInlineAttachments("    " + rest, files, 0, rest.length + 4), []);
+  assert.deepEqual(unplacedAttachments(rest, files), [files[2]]);
+  assert.equal(mediaEdge(body, body.length - 3, true), body.length);
+  assert.ok(documentMediaUrl("c", src).endsWith("/document/media/" + image.contentHash + ".png"));
+  assert.ok(documentMediaUrl("c", href).endsWith("/document/files/" + pdf.contentHash + ".pdf"));
+  assert.equal(documentMediaUrl("c", href + "/more"), undefined);
+});

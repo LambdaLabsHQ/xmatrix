@@ -15,6 +15,7 @@ import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
 import {
   DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
+  executeDocumentSessionChanges,
   executeUnifiedDocumentPatch,
   undoUnifiedDocumentTransaction,
 } from "../src/document-transactions.ts";
@@ -872,6 +873,48 @@ integration(
       });
       assert.equal(appendedTail.results[0].updatedBlocks?.length, 1);
       assert.equal(appendedTail.results[0].updatedBlocks?.[0]?.body, "Appended tail block");
+
+
+      const sessionId = `flush-${randomUUID().slice(0, 8)}`;
+      await seedTestChannel(sessionId, "Section flush");
+      const sessionActor = await messageMutationActor(env, ownerAuth, sessionId);
+      for (const body of ["First", "Second"]) {
+        await postgresMessageAppend(env, sessionId, {
+          commandId: randomUUID(), messageId: randomUUID(), channelId: sessionId, body,
+          principal: sessionActor.principal, sender: sessionActor.from,
+        }, deps);
+      }
+      const readSession = async () => (await readProjectedFlow(env, sessionId, sessionActor.principal)).view;
+      const initial = await readSession();
+      const { windowToken, contentRevision: expectedRevision, totalChars } = initial;
+      const base = { source: { kind: "flow", channelId: sessionId }, windowToken, expectedRevision };
+      const flush = {
+        hostChannelId: sessionId, authUser: ownerAuth, actor: sessionActor, opId: randomUUID(), session: {},
+        changes: [
+          { span: { ...base, from: 0, to: 5, expectedText: "First" }, insertText: "A" },
+          { span: { ...base, from: 7, to: 13, expectedText: "Second" }, insertText: "B" },
+          { span: { ...base, from: totalChars, to: totalChars, appendAtTail: true, expectedText: "" }, insertText: "C" },
+        ],
+      };
+      // Fail after both mutations, at receipt persistence. A retry must see the old head.
+      await f.run(`CREATE FUNCTION reject_session_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.idempotency_key = 'doc-tx:${flush.opId}' THEN RAISE EXCEPTION 'flush injection'; END IF; RETURN NEW; END $$`);
+      await f.run(`CREATE TRIGGER reject_flush BEFORE INSERT ON data.idempotency_keys
+        FOR EACH ROW EXECUTE FUNCTION reject_session_receipt()`);
+      await assert.rejects(executeDocumentSessionChanges(env, flush), /flush injection/u);
+      await f.run("DROP TRIGGER reject_flush ON data.idempotency_keys");
+      assert.deepEqual((await readSession()).windowToken, windowToken);
+      assert.equal((await readSession()).text, initial.text);
+      const saved = await executeDocumentSessionChanges(env, flush);
+      assert.equal((await readSession()).text, "A\n\nB\n\nC");
+      assert.equal(saved.results[0].updatedBlocks.length, 3);
+      assert.equal((await executeDocumentSessionChanges(env, flush)).reused, true);
+      assert.deepEqual((await readSession()).windowToken, saved.results[0].windowToken);
+      await undoUnifiedDocumentTransaction(env, {
+        hostChannelId: sessionId, authUser: ownerAuth, actor: sessionActor,
+        request: { opId: randomUUID(), undo: saved.undo },
+      });
+      assert.equal((await readSession()).text, initial.text);
 
       // 5) Full storage cutover proof: backfill legacy channel rows -> switch storage_mode='document'
       //    -> read independently from data.channel_document_blocks (ZERO data.messages reads!)

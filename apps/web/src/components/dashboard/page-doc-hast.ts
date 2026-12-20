@@ -1,3 +1,4 @@
+import { channelMediaHash } from "./inline-attachments";
 import {
   GITHUB_FILE_REFERENCE_SCHEME,
   loneMessageReference,
@@ -72,15 +73,16 @@ const RENDERED_PAGE_SCHEMA_MARKS = [
 ] as const;
 
 /** Extracts the 1-based attachment slot index from an `attachment:<n>` image src, or null. */
-export function attachmentPlaceFromSrc(src: unknown): number | null {
+export function attachmentPlaceFromSrc(src: unknown): number | string | null {
   if (typeof src !== "string") return null;
+  if (channelMediaHash(src)) return src;
   const match = PLACE.exec(src);
   return match ? Number(match[1]) : null;
 }
 
 /** Links and images keep the default safety, and a picture keeps its place among the message's attachments. */
 export function messageUrlTransform(url: string): string {
-  if (PLACE.test(url)) return url;
+  if (PLACE.test(url) || channelMediaHash(url)) return url;
   if (url.startsWith(GITHUB_FILE_REFERENCE_SCHEME) && parseGitHubFileReference(url)) return url;
   if (CONNECTOR_EMBED_URL.test(url)) return url;
   const colon = url.indexOf(":");
@@ -176,7 +178,7 @@ function nodeChangeProp(node: AnyPageJsonNode): Record<string, string> {
 }
 
 interface HastConvertContext {
-  readonly picturedPlaces: Set<number>;
+  readonly picturedPlaces: Set<number | string>;
   readonly nornRunBlocks: { count: number };
   readonly allowPendingStreamingLink: boolean;
 }
@@ -247,7 +249,7 @@ function convertInlineNodes(
         append({ type: "text", value: `![${alt}](${rawSrc})`, ...(pos ? { position: pos } : {}) });
         continue;
       }
-      if (place !== null) ctx.picturedPlaces.add(place);
+      if (place !== null) ctx.picturedPlaces.add(typeof place === "string" ? channelMediaHash(place)! : place);
       append({
         type: "element",
         tagName: "img",
@@ -434,7 +436,7 @@ function convertBlockNodes(
  */
 export function pageJsonToHast(
   doc: AnyPageJsonNode,
-  picturedPlaces: Set<number>,
+  picturedPlaces: Set<number | string>,
   nornRunBlocks: { count: number },
   options?: PageJsonToHastOptions,
 ): SelectionHastNode {

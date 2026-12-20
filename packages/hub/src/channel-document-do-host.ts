@@ -10,7 +10,7 @@ import {
   projectHistoryPayloadWindow,
   readSelectionHistory,
 } from "./channel-document-window";
-import { executeUnifiedDocumentTransaction, type DocumentWriteActor } from "./document-transactions";
+import { executeDocumentSessionChanges, type DocumentWriteActor } from "./document-transactions";
 import { channelDocumentSessionId } from "./page-session-id";
 import type { Env } from "./types";
 
@@ -134,96 +134,64 @@ export class ChannelDocumentDoHost {
           }) as DocumentWriteActor["from"],
         };
 
-        let latestReceipt: Awaited<ReturnType<typeof executeUnifiedDocumentTransaction>>["results"][number] | undefined;
-        let appendedBlockId: string | undefined;
-
-        if (input.edits.length > 0) {
-          const currentHead = this.session?.currentHead;
-          const blockById = new Map((currentHead?.blocks ?? []).map((b) => [b.blockId, b]));
-          const spans: DocumentTransactionSpan[] = [];
-          for (const edit of input.edits) {
-            const spanMeta = blockById.get(edit.blockId);
-            if (!spanMeta) continue;
-            spans.push({
-              source: { kind: "flow", channelId },
-              expectedRevision: input.expectedContentRevision,
-              from: spanMeta.start,
-              to: spanMeta.end,
-              windowToken: input.windowToken,
-              startBlockId: edit.blockId,
-              startCharOffset: 0,
-              endBlockId: edit.blockId,
-              endCharOffset: edit.previousBody.length,
-              expectedText: edit.previousBody,
-            });
-          }
-          // Apply each section edit atomically in document order.
-          for (let i = 0; i < spans.length; i += 1) {
-            const tx = await executeUnifiedDocumentTransaction(this.env, {
-              hostChannelId: channelId,
-              authUser,
-              actor,
-              request: {
-                opId: spans.length === 1 ? input.opId : `${input.opId}:s${i}`,
-                spans: [
-                  i === 0 || !latestReceipt
-                    ? spans[i]!
-                    : {
-                        ...spans[i]!,
-                        expectedRevision: latestReceipt.newRevision,
-                        ...(latestReceipt.windowToken ? { windowToken: latestReceipt.windowToken } : {}),
-                      },
-                ],
-                insertText: input.edits[i]!.nextBody,
-              },
-            });
-            latestReceipt = tx.results[0];
-          }
-        }
-
-        if (input.tailAppendText && input.tailAppendText.trim().length > 0) {
-          const baseRev = latestReceipt?.newRevision ?? input.expectedContentRevision;
-          const baseToken = latestReceipt?.windowToken ?? input.windowToken;
-          const totalChars = baseToken.totalChars;
-          const tx = await executeUnifiedDocumentTransaction(this.env, {
-            hostChannelId: channelId,
-            authUser,
-            actor,
-            request: {
-              opId: `${input.opId}:tail`,
-              spans: [
-                {
-                  source: { kind: "flow", channelId },
-                  expectedRevision: baseRev,
-                  from: totalChars,
-                  to: totalChars,
-                  windowToken: baseToken,
-                  expectedText: "",
-                  appendAtTail: true,
-                },
-              ],
-              insertText: input.tailAppendText,
+        const head = this.session?.currentHead;
+        if (!head) throw new Error("Document head unavailable");
+        const blocks = new Map(head.blocks.map(block => [block.blockId, block]));
+        const bodies = new Map(head.sections.map(section => [section.blockId, section.body]));
+        const base = {
+          source: { kind: "flow" as const, channelId },
+          expectedRevision: input.expectedContentRevision, windowToken: input.windowToken,
+        };
+        const changes: { span: DocumentTransactionSpan; insertText: string }[] = input.edits.map(edit => {
+          const block = blocks.get(edit.blockId);
+          const previous = bodies.get(edit.blockId);
+          if (!block || previous === undefined) throw new Error("Document section moved");
+          // Retain source offsets outside the changed text (including comment anchors).
+          let prefix = 0;
+          let suffix = 0;
+          const next = edit.nextBody;
+          while (prefix < previous.length && prefix < next.length && previous[prefix] === next[prefix]) prefix++;
+          while (suffix < Math.min(previous.length, next.length) - prefix
+            && previous.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
+          // A boundary through a UTF-16 pair would make the serialized text invalid.
+          if (prefix && /[\uD800-\uDBFF]/u.test(previous[prefix - 1]!)) prefix--;
+          if (suffix && /[\uDC00-\uDFFF]/u.test(previous.at(-suffix)!)) suffix--;
+          return {
+            span: {
+              ...base, from: block.start + prefix, to: block.end - suffix,
+              startBlockId: edit.blockId, startCharOffset: prefix,
+              endBlockId: edit.blockId, endCharOffset: previous.length - suffix,
+              expectedText: previous.slice(prefix, previous.length - suffix),
             },
-          });
-          latestReceipt = tx.results[0];
-          appendedBlockId = latestReceipt?.focusBlockId;
-        }
-
-        if (!latestReceipt) {
-          throw new Error("No document changes were committed");
-        }
-        const refreshedHistory = await readSelectionHistory(this.env, {
-          channelId,
-          principal: actor.principal,
-          order: "position",
-          limit: MAX_DOCUMENT_WINDOW_CHUNKS,
+            insertText: next.slice(prefix, next.length - suffix),
+          };
         });
-        const refreshedWindow = projectHistoryPayloadWindow(channelId, refreshedHistory);
+        if (input.tailAppendText) {
+          const at = input.windowToken.totalChars;
+          changes.push({ span: { ...base, from: at, to: at, expectedText: "", appendAtTail: true },
+            insertText: input.tailAppendText });
+        }
+        const { results } = await executeDocumentSessionChanges(this.env, {
+          hostChannelId: channelId, authUser, actor, opId: input.opId, changes,
+          session: {
+            ...(input.launch !== undefined ? { launch: input.launch } : {}),
+            ...(input.wait !== undefined ? { wait: input.wait } : {}),
+            ...(input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
+          },
+        });
+        const latestReceipt = results[0];
+        if (!latestReceipt?.windowToken || !latestReceipt.blocks) throw new Error("Missing document receipt");
+        const appendedBlockId = input.tailAppendText ? latestReceipt.focusBlockId : undefined;
+        for (const update of latestReceipt.updatedBlocks ?? []) bodies.set(update.blockId, update.body);
         return {
           contentRevision: latestReceipt.newRevision,
-          windowToken: latestReceipt.windowToken ?? refreshedWindow.view.windowToken!,
-          blocks: latestReceipt.blocks ?? refreshedWindow.view.blocks ?? [],
-          sections: sectionsFromWindow(refreshedWindow),
+          windowToken: latestReceipt.windowToken,
+          blocks: latestReceipt.blocks,
+          sections: latestReceipt.blocks.map(block => {
+            const body = bodies.get(block.blockId);
+            if (body === undefined) throw new Error("Unexpected section outside the committed window");
+            return { blockId: block.blockId, body, editable: block.editable, entityVersion: block.entityVersion };
+          }),
           updatedBlocks: latestReceipt.updatedBlocks ?? [],
           removedBlockIds: latestReceipt.removedBlockIds ?? [],
           evictBlockIds: latestReceipt.evictBlockIds ?? [],

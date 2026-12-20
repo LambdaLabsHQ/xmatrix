@@ -161,13 +161,15 @@ import {
 import { requireAcceptedAppCompatibilityIdentity } from "@/lib/app-client-compatibility";
 
 import {
+  commitBlobRef,
   commitMessageAttachmentRefs,
   prepareMessageAttachmentUpload,
 } from "@/lib/relay-v2/message-attachment-upload-client";
 
 import { cn } from "@/lib/utils";
 
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { WEB_PROXY_ROUTES, CHANNEL_MEDIA_OWNER_KIND, channelMediaRefId } from "@xmatrix/protocol";
+import { documentFileReference } from "./inline-attachments";
 
 import type {
   AgentGoalStatus,
@@ -320,6 +322,7 @@ export interface DocumentAttachmentUploadProgress {
 }
 
 export interface DocumentAttachmentUploadOptions {
+  readonly documentChannelId?: string;
   readonly signal?: AbortSignal;
   readonly onProgress?: (update: DocumentAttachmentUploadProgress) => void;
   readonly onRequest?: (request: XMLHttpRequest) => boolean | void;
@@ -359,6 +362,20 @@ export async function uploadDocumentAttachment(
   if (options?.signal?.aborted) {
     if (uploaded.url) URL.revokeObjectURL(uploaded.url);
     throw new DOMException("Upload cancelled.", "AbortError");
+  }
+  const channelId = options?.documentChannelId;
+  const intent = (uploaded as ComposerChannelAttachment).relayV2Upload;
+  if (channelId && intent && documentFileReference(uploaded)) {
+    try {
+      await commitBlobRef({
+        token, intentId: intent.intentId, refId: channelMediaRefId(channelId, intent.contentHash),
+        ownerKind: CHANNEL_MEDIA_OWNER_KIND, ownerId: channelId, visibilityScopeId,
+      });
+      if (options.signal?.aborted) throw new DOMException("Upload cancelled.", "AbortError");
+    } catch (error) {
+      if (uploaded.url) URL.revokeObjectURL(uploaded.url);
+      throw error;
+    }
   }
   return isVideo ? await attachVideoMetadata(prepared, uploaded) : uploaded;
 }

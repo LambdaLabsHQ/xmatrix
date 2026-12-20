@@ -1,5 +1,6 @@
 "use client";
 
+import { mediaPlace, shownInline } from "./inline-attachments";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "@/components/document/editor-foreign-ui";
 import { isFlowMediaDragClickSuppressed } from "@/components/document/flow-media-selection";
 import {
@@ -147,7 +148,9 @@ import { CrossSpaceReadCard,crossSpaceReadMetadata } from "./cross-space-read-ca
 import { EventCard } from "./event-card";
 import { Face } from "./face";
 import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
-import { MessagePicturesContext } from "./inline-pictures";
+import { parseChannelMedia } from "@xmatrix/protocol";
+import { documentMediaUrl } from "./inline-attachments";
+import { DocumentChannelContext, MessagePicturesContext } from "./inline-pictures";
 import { LaunchRejectionNotice } from "./launch-rejection-notice";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import {
@@ -2706,16 +2709,22 @@ function FullMessageRow({
   const mediaProse = usePreparedRowProse(message.attachments?.length ? prose : undefined);
   const renderAttachmentRef = useRef(renderAttachment);
   renderAttachmentRef.current = renderAttachment;
-  const drawPicture = useCallback((place: number) => {
-    const attachment = message.attachments?.[place - 1];
-    return attachment ? renderAttachmentRef.current(attachment) : null;
-  }, [message.attachments]);
+  const drawPicture = useCallback((place: number | string) => {
+    const attachment = mediaPlace(message.attachments, place);
+    if (attachment) return renderAttachmentRef.current(attachment);
+    if (typeof place !== "string") return null;
+    const media = parseChannelMedia(place);
+    const url = media && documentMediaUrl(channel?.id ?? message.channelId, place);
+    if (!media || !url) return null;
+    return media.video
+      ? <video controls preload="metadata" className="max-w-full" src={url} />
+      : <img loading="lazy" className="max-w-full" src={url} alt={media.file} />;
+  }, [message.attachments, channel?.id, message.channelId]);
   const renderInlineAttachment = (refId: string): ReactNode => {
     if (/^[1-9][0-9]*$/u.test(refId)) {
       return drawPicture(Number(refId));
     }
-    const byId = message.attachments?.find((item) => item.id === refId);
-    return byId ? renderAttachment(byId) : null;
+    return drawPicture(refId);
   };
   const readGitHubFile = useMemo(
     () => (channel?.id && token && message.messageId
@@ -2846,6 +2855,7 @@ function FullMessageRow({
         <DocumentBlockFoldProvider value={blockFoldStore}>
         <FlowGitHubFileContext.Provider value={readGitHubFile}>
         <FlowInlineEmbedsProvider value={inlineEmbedsContextValue}>
+        <DocumentChannelContext.Provider value={channel?.id ?? message.channelId}>
         <MessagePicturesContext.Provider value={drawPicture}>
           <InlineCommentSlotProvider value={readInlineComments.slotContextValue}>
             <RowProse input={prose} prepared={mediaProse}>{(richMessage) => (
@@ -2861,6 +2871,7 @@ function FullMessageRow({
             )}</RowProse>
           </InlineCommentSlotProvider>
         </MessagePicturesContext.Provider>
+        </DocumentChannelContext.Provider>
         </FlowInlineEmbedsProvider>
         </FlowGitHubFileContext.Provider>
         </DocumentBlockFoldProvider>
@@ -2975,7 +2986,7 @@ function FullMessageRow({
     && browserPage
     && (foldsDiscussionHead || !hasAttributedQuoteForHref(displayBody, browserPage.href)),
   );
-  const underWords = (message.attachments ?? []).filter((_a, i) => !mediaProse?.picturedPlaces.has(i + 1));
+  const underWords = (message.attachments ?? []).filter((file, i) => !shownInline(mediaProse?.picturedPlaces, file, i));
   const { authors: gutterAuthors, meta: gutterMeta } = useRowAuthorGutterData(message);
 
   const onAuthorClick = writing

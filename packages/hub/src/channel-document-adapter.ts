@@ -809,40 +809,37 @@ export function planChannelDocumentRangeEdits(
   const docText = window.view.text;
   const totalChars = window.view.totalChars;
 
-  // Pure tail append (`appendAtTail: true`): creates a brand-new trailing block
-  // authored by the caller without touching the previous tail block (even if
-  // that tail block belongs to another author or is read-only).
-  if (
-    sorted.length === 1
-    && sorted[0]!.appendAtTail === true
-    && sorted[0]!.from === totalChars
-    && sorted[0]!.to === totalChars
-  ) {
-    const only = sorted[0]!;
-    if (only.expectedText !== undefined && only.expectedText !== "") {
+  // An append always allocates a new section. Plan earlier edits against the
+  // original coordinates, then anchor the inverse to their resulting tail.
+  const tail = sorted.find(edit => edit.appendAtTail);
+  if (tail) {
+    if (tail !== sorted.at(-1) || tail.from !== totalChars || tail.to !== totalChars
+      || tail.removeAttachmentIds?.length || tail.restoreAttachments?.length) {
+      return { ok: false, code: "window_mismatch", error: "Append requires a single insertion at the document end.", matchCount: 0 };
+    }
+    if (tail.expectedText !== undefined && tail.expectedText !== "") {
       return { ok: false, code: "revision_conflict", error: "Tail append expectedText must be empty.", matchCount: 0 };
     }
-    const appendedBody = only.insertText.replace(/^\n+/u, "");
+    const appendedBody = tail.insertText.replace(/^\n+/u, "");
     if (!appendedBody.trim()) {
       return { ok: false, code: "target_not_found", error: "Tail append requires non-empty text.", matchCount: 0 };
     }
-    const sepLen = window.chunks.length > 0 ? CHANNEL_DOCUMENT_SEPARATOR.length : 0;
-    const appliedStart = totalChars + sepLen;
+    const prefix = sorted.length > 1 ? planChannelDocumentRangeEdits(window, sorted.slice(0, -1)) : undefined;
+    if (prefix && !prefix.ok) return prefix;
+    const before = prefix?.totalChars ?? totalChars;
+    const separator = (prefix ? !prefix.clearsEntireWindow : window.chunks.length > 0) ? CHANNEL_DOCUMENT_SEPARATOR : "";
+    const appliedStart = before + separator.length;
     const appliedEnd = appliedStart + appendedBody.length;
     return {
       ok: true,
-      mode: "append",
-      operations: [{ kind: "append", body: appendedBody }],
-      appliedStart,
+      mode: prefix ? "replace_range" : "append",
+      operations: [...(prefix?.operations ?? []), { kind: "append", body: appendedBody }],
+      appliedStart: prefix?.appliedStart ?? appliedStart,
       appliedEnd,
       totalChars: appliedEnd,
       inverseEdits: [
-        {
-          from: totalChars,
-          to: appliedEnd,
-          expectedText: `${sepLen > 0 ? CHANNEL_DOCUMENT_SEPARATOR : ""}${appendedBody}`,
-          restoreText: "",
-        },
+        ...(prefix?.inverseEdits ?? []),
+        { from: before, to: appliedEnd, expectedText: separator + appendedBody, restoreText: "" },
       ],
     };
   }
