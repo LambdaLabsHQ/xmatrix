@@ -1289,6 +1289,8 @@ export function MemoryLiveBlockWindow({
                 >
                   <div
                     data-testid="memory-live-window-body"
+                    data-document-source={pageId}
+                    data-document-revision={incomingRevision}
                     data-memory-compact="true"
                     data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
                     onPointerDown={handleBodyPointerDown}
@@ -1304,6 +1306,8 @@ export function MemoryLiveBlockWindow({
               ) : showLiveEditor ? (
                 <div
                   data-testid="memory-live-window-body"
+                  data-document-source={pageId}
+                  data-document-revision={incomingRevision}
                   data-coeditable-block="true"
                   className={cn(
                     "overflow-x-clip overflow-y-visible pt-1",
@@ -1337,6 +1341,8 @@ export function MemoryLiveBlockWindow({
               ) : (
                 <div
                   data-testid="memory-live-window-body"
+                  data-document-source={pageId}
+                  data-document-revision={incomingRevision}
                   data-coeditable-block={editAuthority === "direct_edit" ? "true" : undefined}
                   onPointerDown={handleBodyPointerDown}
                   onClick={handleBodyClick}
