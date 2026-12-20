@@ -2,7 +2,7 @@
 
 ## Unreleased — Cut and copy selected text
 
-Use ⌘C or ⌘X in Flow and Memory, or Ctrl+C and Ctrl+X on Windows and Linux. A brief confirmation appears beside the selection. A failed clipboard write leaves the text intact. Cross-block highlights in Flow follow the selected words at both ends.
+Use ⌘C or ⌘X in Flow and Memory, or Ctrl+C and Ctrl+X on Windows and Linux. A brief confirmation appears beside the selection. A failed clipboard write leaves the text intact. Cross-block highlights in Flow follow the selected words at both ends, even when you drag as the Flow opens.
 
 Ship Web. Verify native and cross-block selections, refused writes, concurrent edits and attachment preservation with the selection browser tests. No migration. Recover with a CI-validated Web beta revert.
 

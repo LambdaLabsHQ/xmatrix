@@ -338,17 +338,28 @@ function paintCrossHighlight(
 export function useFlowSelectionDelete({
   containerRef,
   enabled,
+  openingTailMounted,
   rows,
   isRowStreaming,
   onApplyPlan,
 }: {
   readonly containerRef: RefObject<HTMLElement | null>;
   readonly enabled: boolean;
+  readonly openingTailMounted: boolean;
   readonly rows: readonly TimelineItem[];
   readonly isRowStreaming: (item: TimelineItem) => boolean;
   readonly onApplyPlan: (plan: FlowSelectionDeletePlan) => void;
 }) {
   const gesture = useRef<FlowGesture | null>(null);
+  const repaintSelection = useRef<(() => void) | null>(null);
+
+  // Moving the opening rows into Virtuoso can collapse DOM ranges in the
+  // vacated slots. Repaint after the new refs attach, keeping the gesture
+  // and any pending clipboard write owned by the same selection.
+  useLayoutEffect(() => {
+    if (!openingTailMounted) repaintSelection.current?.();
+  }, [openingTailMounted]);
+
   useLayoutEffect(() => {
     const previous = gesture.current;
     gesture.current = null;
@@ -408,7 +419,10 @@ export function useFlowSelectionDelete({
       const { start, end } = orderedEndpointsOf(selection);
       paintCrossHighlight(container, readMountedRows(), start, end, highlightedFlowMedia, Boolean(selection.singleRowAttachmentGrid));
     };
-    if (activeCross) paintSelection(activeCross);
+    repaintSelection.current = () => {
+      if (activeCross) paintSelection(activeCross);
+    };
+    repaintSelection.current();
 
     const buildPlanFromCrossState = (
       sel: CrossBlockSelectionState,
@@ -789,6 +803,7 @@ export function useFlowSelectionDelete({
     ownerDoc.addEventListener("cut", handleClipboard, true);
     return () => {
       if (dragAnchor || activeCross) gesture.current = { rows, dragAnchor, activeCross };
+      repaintSelection.current = null;
       activeCross = null; // Revoke any outstanding cut owned by this render.
       clearCrossHighlight(highlightedFlowMedia);
       ownerDoc.removeEventListener("pointerdown", handlePointerDown, true);

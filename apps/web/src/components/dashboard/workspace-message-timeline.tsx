@@ -4291,6 +4291,7 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   useFlowSelectionDelete({
     containerRef: timelineScrollRef,
+    openingTailMounted: tailMounted,
     enabled: Boolean(isJoined && !inPageMargin && channel?.id),
     rows,
     isRowStreaming,
