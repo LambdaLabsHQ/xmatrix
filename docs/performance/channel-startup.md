@@ -212,6 +212,13 @@ The cold median must include the delay. The test prints each distribution
 summary as `[channel-visible-ms]`. The separate socket test counts actual
 open and legacy history requests while only socket focus supplies the text.
 These measurements cover switching within an authenticated workspace.
+
+A separate return visit loads links and the cursor trail independently.
+Even an empty trail includes the Channel's Space ID and an empty entries
+array. A missing or unscoped response cannot prove the layout is ready.
+With later reads held, every active frame must show the cached message,
+including the first. The switch must report a hit with zero message wait.
+
 The same spec holds the foreground read while releasing a current batch
 after selection. The winning batch must supply a positive message arrival
 time no later than the visible frame. A separate race selects a Channel
@@ -772,8 +779,9 @@ text lengths with a known dependency race. It does not recreate original
 content, network conditions or arbitrary Channel features.
 
 The same test harness serves two freshly built local release trees with fixture
-auth and intercepted diagnostics. Each gets the fixed in-flight regression
-and a complete hit, pending bundle and cold open for each shape. Check
+auth and intercepted diagnostics. Each gets the fixed in-flight and return
+cases plus a complete hit, pending bundle and cold open for each shape.
+For hits, check the first active frame even if it contains no rows. Check
 the reported path, first painted body, Memory and edit visibility, movement
 above one pixel, disappearing rows, overlap and duplicate initial reads.
 Separate older-page and cursor reads. The synthetic ceiling is 250 ms plus

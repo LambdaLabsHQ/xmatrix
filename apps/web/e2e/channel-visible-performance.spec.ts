@@ -3,7 +3,8 @@ import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory, recor
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
-  channelHistoryFixture, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, installWorkspaceStubs, releaseFixture, routeHumanSocket,
+  channelHistoryFixture, conversationOpened, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule,
+  installWorkspaceStubs, releaseFixture, routeHumanSocket,
 } from "./workspace-fixtures";
 
 test.use({ ...E2E_DESKTOP_CONTEXT, trace: "off" });
@@ -87,6 +88,43 @@ test("sidebar click to visible message stays within the warm, partial and cold b
     expect.soft(p50, kind).toBeLessThan(network + 120);
     expect.soft(p95, kind).toBeLessThan(network + 250);
   }
+});
+
+// Unlike a batch with emptyMemoryContext, the first visit learns the
+// empty links and cursor trail from separate requests. A return must use
+// those answers immediately, even when the next read cannot complete.
+test("a return with independently loaded Memory paints a cache hit on the first active frame", async ({ page }) => {
+  const general = {
+    ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, historyHeadSequence: 1,
+    contentAuthority: { protocolVersion: 1, contentRevision: 1 },
+  };
+  const quiet = { ...E2E_CHANNEL, id: "channel-quiet", name: "quiet" };
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [general, quiet] });
+  await recordSwitchTiming(page);
+  await fixtureJson(page, "initial-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: channelHistoryFixture(1, "return"), hasMore: false,
+    historyHeadSequence: 1, contentAuthority: general.contentAuthority,
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const message = page.locator('[id="message:return-1"]');
+  await expect(message).toBeInViewport();
+  await conversationOpened(page);
+  await page.locator('[data-channel-row-id="channel-quiet"]').click();
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await deferAllChannelReads(page, general.id);
+  const row = '[data-channel-row-id="channel-general"]';
+  await recordPaintedTimelineFrames(page, row + ".app-channel-row-active");
+  await page.locator(row).click();
+  await expect(message).toBeInViewport();
+  await conversationOpened(page);
+  const active = (await paintedTimelineFrames(page)).filter(frame => frame.open);
+  expect(active.length).toBeGreaterThan(0);
+  expect(active.filter(frame => frame.tops["message:return-1"] === undefined)).toEqual([]);
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+  await assertNoReplacementOpen(page, general.id);
 });
 
 test("a current batch arriving after selection fills an unopened Flow while its foreground read is pending", async ({ page }) => {

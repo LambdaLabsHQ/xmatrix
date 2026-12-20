@@ -317,7 +317,15 @@ export async function installWorkspaceStubs(
     hasMore: false,
   });
   for (const channel of channels) {
-    if (typeof channel.id !== "string" || !channel.contentAuthority) continue;
+    if (typeof channel.id !== "string") continue;
+    // A verified empty cursor trail still names its Space. The catch-all {}
+    // leaves the opening context incomplete on every return to this Channel.
+    if (typeof channel.spaceId === "string") {
+      await fixtureJson(page, `channel-trail-${channel.id}`,
+        `**/api/xmatrix/channels/${encodeURIComponent(channel.id)}/memory-cursor-trail**`,
+        { spaceId: channel.spaceId, entries: [] }, { method: "GET" });
+    }
+    if (!channel.contentAuthority) continue;
     await fixtureJson(
       page,
       `channel-page-edits-${channel.id}`,
