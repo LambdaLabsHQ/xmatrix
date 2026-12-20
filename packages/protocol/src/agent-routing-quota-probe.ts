@@ -307,7 +307,9 @@ export function routingQuotaRecordWithWindows(
     ...(scoped ? { scopedQuotaUsages: routingQuotaUsageWindows(scoped) } : {}),
     ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
   };
-  const account = routingQuotaObservation(usage, now);
+  // An account-only observation already carries its own headroom and expiry.
+  // Only changed metered windows need to derive them again.
+  const account = windows.length ? routingQuotaObservation(usage, now) : record.account;
   const expiresAt = scoped ? routingScopedQuotaExpiry(usage, now) : undefined;
   if (!account && !expiresAt) return undefined;
   return { observedAt: record.observedAt, windows, ...(account ? { account } : {}),
