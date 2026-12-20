@@ -514,7 +514,7 @@ function acknowledgeDatabase() {
         }];
         if (query.name === "message_ack_head_v1") return [{ sequence: 9 }];
         if (query.name === "message_ack_target_v1") return [{ sequence: 4 }];
-        if (query.name === "message_ack_idempotency_write_v1") writes.push(query);
+        if (query.name === "message_ack_idempotency_write_v2") writes.push(query);
         return [];
       } });
     },

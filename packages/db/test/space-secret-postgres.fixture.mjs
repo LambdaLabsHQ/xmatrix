@@ -4,6 +4,32 @@ import { createAuthorityDatabase, PostgresSpaceSecretRepository } from "../dist/
 
 export const connectionString = process.env.XMATRIX_TEST_POSTGRES_URL;
 
+/** Real PostgreSQL database wrapper that drops the first COMMIT reply after committing (or rolling back). */
+export function failingCommitDatabase({ applicationName, writePattern }) {
+  const state = { commits: 0, writes: 0, rollback: false };
+  const database = createAuthorityDatabase({
+    connectionString, shardId: "shard-0", applicationName,
+    clientFactory(config) {
+      const client = new Client(config);
+      const query = client.query.bind(client);
+      client.query = async (sql, ...args) => {
+        const text = typeof sql === "string" ? sql : sql?.text;
+        if (text === "COMMIT") {
+          state.commits += 1;
+          const first = state.commits === 1;
+          await query(first && state.rollback ? "ROLLBACK" : "COMMIT");
+          if (first) throw Object.assign(new Error("connection lost during COMMIT"), { code: "08006" });
+          return;
+        }
+        if (typeof text === "string" && writePattern.test(text)) state.writes += 1;
+        return query(sql, ...args);
+      };
+      return client;
+    },
+  });
+  return { database, state };
+}
+
 /** A Space with its owner, an admin, and one live registered Run of the owner's. */
 export async function spaceSecretFixture({ sessionObserver } = {}) {
   assert.ok(connectionString, "XMATRIX_TEST_POSTGRES_URL is required");
