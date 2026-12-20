@@ -353,6 +353,7 @@ test("standalone API handlers have a transport or a Web-owned responsibility", (
     integration: ["apps/github/setup", "client-defects"],
     submission: ["secret-requests/fulfill"],
     upload: ["xmatrix/relay-v2/private-r2/uploads/[intentId]"],
+    publicEngagement: ["public/engagement", "public/engagement/react", "public/engagement/vote", "public/engagement/comments"],
   };
   for (const handler of handlers) {
     if (handler === "xmatrix/[...path]" || /^(android|cli|desktop)\/releases\//u.test(handler)) continue;
