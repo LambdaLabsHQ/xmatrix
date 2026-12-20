@@ -5,7 +5,7 @@ import { footerAlternativePages } from "@/lib/alternatives";
 import { landingCopy, type LandingCopy, type Locale } from "@/lib/landing-copy";
 import { SITE_LOCALE_IDS, SITE_LOCALES, localizedPath } from "@/lib/site-locales";
 import { REPOSITORY_URL } from "@/lib/star-prompt";
-import { appHref } from "@/lib/site-url";
+import { appHref, shareSiteUrl } from "@/lib/site-url";
 
 // X verifies the organization by this link back to its account.
 export const X_ACCOUNT_URL = "https://x.com/xMatrix_hq";
@@ -15,7 +15,9 @@ const STORE_MARKS = "Apple, the Apple logo, iPhone, iPad and Mac are trademarks 
   + "Google Play, the Google Play logo and Chrome Web Store are trademarks of Google LLC.";
 
 function modelsHref(locale: Locale) {
-  return locale === "zh" || locale === "zh-tw" ? "/models/zh/" : "/models/";
+  // The leaderboard Worker is mounted only on the production site.
+  const path = locale === "zh" || locale === "zh-tw" ? "/models/zh/" : "/models/";
+  return new URL(path, shareSiteUrl).href;
 }
 
 function footerColumns(copy: LandingCopy, locale: Locale) {

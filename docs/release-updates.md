@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Open the model leaderboard from Beta
+
+The website footer now opens the leaderboard on the public site, including the Chinese edition for both Chinese locales.
+
+Ship Web. Verify the links from the Beta homepage in English and Chinese. No migration. Recover with a CI-validated Web revert.
+
 ## Unreleased — Reply to comments in earlier passages
 
 Replies and changes to comment status follow the selected passage even after a paragraph merge or more than 200 later paragraphs. If another edit changes the thread while saving, refresh before retrying. Replies to cross-paragraph annotations accept text only.
