@@ -43,6 +43,7 @@ import {
   type DocumentEnds,
   type HistoryPayload,
 } from "./channel-document-window";
+import { deleteInlineComment } from "./delete-inline-comment";
 import { scheduleChannelAbout } from "./channel-about-schedule";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import {
@@ -601,14 +602,33 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
   }));
 
   app.post("/api/channels/:channelId/document/comments/:commentId", (c) => jsonErrors(c, async () => {
+    const commentId = c.req.param("commentId");
     const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update",
-      (_, actor, channelId) => readDocumentCommentEnds(c.env, channelId, actor.principal, c.req.param("commentId")));
+      (request, actor, channelId) => request.action === "delete" && request.source === "message"
+        ? [commentId, commentId] : readDocumentCommentEnds(c.env, channelId, actor.principal, commentId));
     if (!ctx.ok) return ctx.response;
     const { channelId, actor, input: updateReq, window } = ctx;
-    const commentId = c.req.param("commentId");
+    if (updateReq.action === "delete") {
+      if (actor.principal.kind !== "user") return c.json({ error: "A person must delete the comment" }, 403);
+      if (updateReq.source === "message") {
+        return channelMessageResponse(() => deleteInlineComment(c.env, {
+          channelId, commentId, commandId: productCommandId(c.req.raw, "doc-comment-delete"), actor, entries: updateReq.entries,
+          before: ctx.rawMessages, revision: window.view.contentRevision,
+        }));
+      }
+    }
     const existing = findDocumentCommentById(window, commentId);
     if (!existing) {
       return c.json({ error: "Document comment not found", code: "comment_not_found" }, 404);
+    }
+
+    if (updateReq.action === "delete") {
+      return channelMessageResponse(() => channelMessageCommand(c.env, channelId, "document-comment-annotation", {
+        commandId: productCommandId(c.req.raw, "doc-comment-delete"), channelId, messageId: existing.chunkId,
+        annotationId: commentId, expectedAnnotationVersion: updateReq.version, action: "remove",
+        expectedEntityVersion: window.chunks.find(chunk => chunk.chunkId === existing.chunkId)?.entityVersion,
+        principal: actor.principal,
+      }));
     }
 
     const now = new Date().toISOString();

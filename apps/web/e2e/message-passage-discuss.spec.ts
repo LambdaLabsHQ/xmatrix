@@ -321,6 +321,40 @@ test.describe("touch comment completion", () => {
   });
 });
 
+test("deleting an inline comment confirms the reply count and preserves the highlighted passage", async ({ page }) => {
+  const host = { messageId: "passage", sequence: 1, sentAt: E2E_NOW, channelId: E2E_CHANNEL.id,
+    from: E2E_USER_SENDER, body: "Keep this passage." };
+  const root = { ...host, messageId: "thread", sequence: 2, entityVersion: 3, parentMessageId: host.messageId,
+    body: ["```comment", "target: passage", "quote: passage", "```", "Review this"].join("\n") };
+  const reply = { ...host, messageId: "follow-up", sequence: 3, entityVersion: 1,
+    afterMessageId: root.messageId, body: "Reply to review", from: E2E_ANTIGRAVITY_SENDER };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [host, root, reply]);
+  const card = page.locator("[data-comment-card-id='thread']");
+  const remove = card.getByRole("button", { name: "删除评论" });
+  await expect(remove).toBeEnabled();
+  await fixtureJson(page, "remove-thread", "**/api/xmatrix/channels/channel-general/document/comments/thread",
+    { ok: true, removed: true }, { method: "POST" });
+  const prompts: string[] = [];
+  page.on("dialog", async dialog => {
+    prompts.push(dialog.message());
+    if (prompts.length === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await remove.click();
+  expect(prompts).toEqual(["删除这条评论和全部 1 条回复？"]);
+  expect(await fixtureRequestBodies(page, "remove-thread")).toEqual([]);
+  await expect(card).toContainText(reply.body);
+  await fixtureJson(page, "removed-history", "**/api/xmatrix/channels/channel-general/history**",
+    { messages: [host], hasMore: false });
+  await remove.click();
+  await expect.poll(() => fixtureRequestBodies(page, "remove-thread")).toEqual([{
+    action: "delete", source: "message", entries: [{ id: "thread", version: 3 }, { id: "follow-up", version: 1 }],
+  }]);
+  await expect(card).toHaveCount(0);
+  await expect(page.getByText(reply.body)).toHaveCount(0);
+  await expect(page.locator("[data-message-body='passage']")).toContainText(host.body);
+});
+
 test("inline comment Resolve sends crystallization to the original channel after switching away", async ({ page }) => {
   const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
   const openCommentBody = [
@@ -1600,6 +1634,7 @@ test("inline comment bodies span full card width without right-column action squ
   await expect(headerBar.locator("[data-action='expand-comment-thread']")).toBeVisible();
   await expect(headerBar.locator("[data-action='initiate-reduction-resolve']")).toBeVisible();
 
+  await expect(headerBar.getByRole("button", { name: "删除评论" })).toBeVisible();
   const firstVisibleEntry = foldedCard.locator("[data-comment-entry-id='c-folded-r1']");
   const firstEntryBody = firstVisibleEntry.locator("[data-comment-body-clamped]");
   const [foldedCardBox, headerBarBox, firstEntryBox, firstBodyBox] = await Promise.all([

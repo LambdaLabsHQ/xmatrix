@@ -856,6 +856,7 @@ export interface InlineCommentThread<T extends CommentTimelineLike = CommentTime
   readonly endBlockId?: string;
   readonly endCharOffset?: number;
   readonly source?: "annotation" | "message";
+  readonly annotationVersion?: number;
   readonly parsed: ParsedReductionRequest;
   readonly root: T;
   readonly replies: readonly T[];
@@ -993,6 +994,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
           ? { endBlockId: payload.endChunkId, endCharOffset: payload.endCharOffset }
           : {}),
         source: "annotation",
+        ...(typeof raw.version === "number" ? { annotationVersion: raw.version } : {}),
         parsed: {
           targetMessageId: target.messageId,
           quote,

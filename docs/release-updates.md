@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Delete a Flow comment and its replies
+
+The trash icon beside Resolve confirms the reply count before deleting an inline discussion. The Hub checks the thread and versions again and keeps the original passage intact. Deletion skips AI resolution.
+
+Ship Hub before Web. Verify cancellation, a concurrent reply and deletion across paragraphs. No migration. Recover with a CI-validated revert.
+
 ## Unreleased — Open the model leaderboard from Beta
 
 The website footer now opens the leaderboard on the public site, including the Chinese edition for both Chinese locales.
