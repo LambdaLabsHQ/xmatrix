@@ -1,0 +1,1 @@
+- Piping `xmatrix channel history` into commands that stop reading early, such as `head`, now exits cleanly instead of failing with a broken-pipe error. Other output write errors still return a non-zero exit status.
