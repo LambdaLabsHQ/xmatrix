@@ -723,7 +723,7 @@ export function useDocumentRows(
     refreshSourceComments: model.refreshSourceComments,
     channel,
     token,
-    isJoined,
+    isJoined: isJoined && !provisional,
     inPageMargin,
     mediaStore,
     composeContext,

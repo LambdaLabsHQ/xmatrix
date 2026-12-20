@@ -108,6 +108,7 @@ export type ChunkMutationOp =
       readonly kind: "recall";
       readonly chunkId: string;
       readonly clearAttachments?: boolean;
+      readonly expectedEntityVersion?: number;
     }
   | {
       readonly kind: "restore";

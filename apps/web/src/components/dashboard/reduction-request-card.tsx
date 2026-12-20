@@ -11,7 +11,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Loader2, Trash2 } from "lucide-react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
 import type { ChannelAttachment, FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
@@ -19,6 +19,7 @@ import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor
 import { LocalHumanInputCursor } from "@/components/pages/local-human-input-cursor";
 import { actionClass } from "@/components/ui/action-tone";
 import {
+  COMMENT_PILL_BUTTON_CLASS,
   CollapsibleCommentBody,
   CommentAuthorMeta,
   CommentBubbleIcon,
@@ -465,6 +466,7 @@ export function InlineCommentThreadCard({
   resolveAttachment,
   onInitiateResolve,
   onDismiss,
+  onDelete,
   onPromoteToChannel,
   onReply,
 }: CommentCardSharedProps & {
@@ -481,6 +483,7 @@ export function InlineCommentThreadCard({
   readonly replySubmitEnabled?: boolean;
   readonly onInitiateResolve?: () => Promise<void>;
   readonly onDismiss?: () => Promise<void>;
+  readonly onDelete?: () => Promise<void>;
   readonly onPromoteToChannel?: () => Promise<void>;
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
@@ -520,14 +523,15 @@ export function InlineCommentThreadCard({
     };
   }, []);
 
-  const submitting = actions.busyAction === "reply";
+  const deleting = actions.busyAction === "delete";
+  const submitting = actions.busyAction === "reply" || deleting;
   const resolving = actions.busyAction === "resolve" || actions.busyAction === "dismiss";
   const promoting = actions.busyAction === "promote";
   const canReply = Boolean(
     onReply
     && replySubmitEnabled
     && (replyText.trim() || paste.attachments.length > 0)
-    && !submitting
+    && !actions.busyAction
     && paste.uploadingCount === 0,
   );
 
@@ -550,11 +554,11 @@ export function InlineCommentThreadCard({
   };
 
   const actionControls = canEdit ? (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
       {onPromoteToChannel && (
         <CommentPromoteButton
           busy={promoting}
-          disabled={resolving || !serverActionsEnabled}
+          disabled={resolving || submitting || !serverActionsEnabled}
           onPromote={() => {
             if (!serverActionsEnabled) return;
             void actions.run("promote", onPromoteToChannel, "拆出频道失败，请重试。");
@@ -573,6 +577,25 @@ export function InlineCommentThreadCard({
           void actions.run("dismiss", onDismiss, "操作失败，请重试。");
         } : undefined}
       />
+      {onDelete && (
+        <button
+          type="button"
+          data-action="delete-comment"
+          aria-label="删除评论"
+          title="删除评论"
+          className={`${COMMENT_PILL_BUTTON_CLASS} hover:text-destructive`}
+          disabled={!serverActionsEnabled || !!actions.busyAction || paste.uploadingCount > 0
+            || entries.some(entry => entry.writing || entry.sendStatus || !entry.messageId)}
+          onClick={() => {
+            const replies = entries.length - 1;
+            const prompt = replies > 0 ? `删除这条评论和全部 ${replies} 条回复？` : "删除这条评论？";
+            const draft = replyText.trim() || paste.attachments.length ? "未发送的回复也会丢失。" : "";
+            if (window.confirm(prompt + draft)) void actions.run("delete", onDelete, "删除评论失败，请重试。");
+          }}
+        >
+          {deleting ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <Trash2 aria-hidden="true" className="size-3.5" />}
+        </button>
+      )}
     </div>
   ) : null;
 
@@ -637,7 +660,7 @@ export function InlineCommentThreadCard({
             className={index > 0 ? "min-w-0 border-t border-foreground/[0.06] pt-2.5" : "min-w-0"}
           >
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <div className="flex min-w-0 flex-auto items-center gap-1.5">
                 <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
                 {entry.sendStatus === "pending" && (
                   <span className="shrink-0 text-[11px] text-muted-foreground">发送中…</span>
@@ -877,6 +900,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
     attachments?: readonly ChannelAttachment[],
   ) => Promise<void>;
   readonly onInitiateResolveThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
+  readonly onDeleteThread?: (thread: InlineCommentThread<T>) => Promise<void>;
   readonly onDismissThread: (root: T, nextBody: string) => void | Promise<void>;
   readonly onPromoteThreadToChannel?: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly onUnsentAction?: (message: T, action: "retry" | "discard") => void;
@@ -968,6 +992,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         onInitiateResolve={async () => {
           await options.onInitiateResolveThread(thread);
         }}
+        onDelete={options.onDeleteThread ? () => options.onDeleteThread!(thread) : undefined}
         onDismiss={async () => {
           await options.onDismissThread(thread.root, markReductionRequestResolved(thread.root.body));
         }}

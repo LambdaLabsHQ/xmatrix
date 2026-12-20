@@ -8,6 +8,7 @@ import {
   parseChannelDocumentHash,
   WEB_PROXY_ROUTES,
   type ChannelAttachment,
+  type ChannelDocumentCommentUpdateRequest,
   type LiveChannel,
 } from "@xmatrix/protocol";
 import { appAddressOrigin } from "@/lib/app-address";
@@ -145,9 +146,9 @@ export function useChannelInlineComments(options: {
     return await commitCommentPlacement(placementForReductionRequest(anchor), body, attachments, clientMessageId);
   });
 
-  const mutateAnnotationComment = useStableCallback(async (
+  const mutateComment = useStableCallback(async (
     thread: InlineCommentThread<TimelineItem>,
-    payload: { readonly action: "reply" | "resolving" | "resolve" | "reopen"; readonly body?: string },
+    payload: ChannelDocumentCommentUpdateRequest,
   ) => {
     if (!channel?.id || !token) {
       throw new UserFacingProblem("当前频道暂不支持更新此批注。");
@@ -159,7 +160,21 @@ export function useChannelInlineComments(options: {
       body: payload,
     });
     if (thread.sourceSpans) options.refreshSourceComments();
-    else void options.refreshDocument?.();
+    else await options.refreshDocument?.();
+  });
+
+  const deleteComment = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
+    if (thread.source === "annotation") {
+      if (!thread.annotationVersion) throw new UserFacingProblem("请刷新后再删除评论。");
+      return mutateComment(thread, { action: "delete", source: "annotation", version: thread.annotationVersion });
+    }
+    const entries = [thread.root, ...thread.replies].map(item => {
+      if (!item.messageId || item.writing || item.sendStatus) {
+        throw new UserFacingProblem("请等待评论发送完成后再删除。");
+      }
+      return { id: item.messageId, version: item.entityVersion ?? 1 };
+    });
+    await mutateComment(thread, { action: "delete", source: "message", entries });
   });
 
   const commitCommentReply = useStableCallback(async (
@@ -169,7 +184,7 @@ export function useChannelInlineComments(options: {
   ) => {
     if (thread.source === "annotation") {
       if (attachments?.length) throw new UserFacingProblem("跨段批注需要纯文本。");
-      await mutateAnnotationComment(thread, { action: "reply", body });
+      await mutateComment(thread, { action: "reply", body });
       return;
     }
     await commitCommentPlacement(placementForCommentReply(thread), body, attachments);
@@ -268,7 +283,7 @@ export function useChannelInlineComments(options: {
 
   const initiateCommentResolve = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
     if (thread.source === "annotation") {
-      await mutateAnnotationComment(thread, { action: "resolve" });
+      await mutateComment(thread, { action: "resolve" });
       return;
     }
     await initiateChannelCommentResolve({
@@ -409,10 +424,11 @@ export function useChannelInlineComments(options: {
       onCommitComposerDraft: commitComposerDraft,
       onReplyToThread: commitCommentReply,
       onInitiateResolveThread: initiateCommentResolve,
+      onDeleteThread: token && channel?.id ? deleteComment : undefined,
       onDismissThread: (root, nextBody) => {
         const thread = root.messageId ? threadById.get(root.messageId) : undefined;
         if (thread?.source === "annotation") {
-          return mutateAnnotationComment(thread, { action: "resolve" });
+          return mutateComment(thread, { action: "resolve" });
         }
         return Promise.resolve(onEdit(root, nextBody, { baseBody: root.body })).then(() => undefined);
       },
@@ -430,9 +446,12 @@ export function useChannelInlineComments(options: {
     handleCommentPresenceChange,
     inPageMargin,
     initiateCommentResolve,
+    deleteComment,
+    channel?.id,
+    token,
     isJoined,
     localCursor,
-    mutateAnnotationComment,
+    mutateComment,
     onCursorClick,
     onEdit,
     onPromoteCommentToChannel,

@@ -11,6 +11,7 @@ import * as windows from "../src/channel-document-window.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { PostgresPageRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
+import { deleteInlineComment } from "../src/delete-inline-comment.ts";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
 import {
   DocumentTransactionHttpError,
@@ -39,6 +40,7 @@ async function commentClient(env, channelId, user) {
     "./index-shared": { ...shared, requireAuth: async () => user },
     "./agent-run-channel-delegation": { messageMutationActor },
     "./channel-messages": messages,
+    "./delete-inline-comment": { deleteInlineComment },
     "./channel-document-window": windows,
     "./channel-document-adapter": adapter,
     "./channel-document-comments-store": commentsStore,
@@ -508,6 +510,42 @@ integration(
         assert.equal(updated.status, status);
         assert.equal(updated.replies.length, 3);
       }
+
+      // A stale delete must preserve intervening replies. Removing the annotation
+      // must leave both its host and the passage at the far end intact.
+      const passageBeforeDelete = (await readBetween(...ends)).view.text;
+      const annotationDelete = { action: "delete", source: "annotation", version: 7 };
+      await update(historicId, { ...annotationDelete, version: 6 }, 409);
+      assert.deepEqual(await lookup(historicId), ends);
+      await update(historicId, annotationDelete);
+      await assert.rejects(lookup(historicId), e => e.code === "comment_not_found");
+      assert.equal((await readBetween(...ends)).view.text, passageBeforeDelete);
+
+      // The client cannot substitute the host, omit a reply or delete stale content.
+      const commentId = randomUUID();
+      const replyId = randomUUID();
+      const appendCommentBlock = (messageId, body, placement) => postgresMessageAppend(env, channelId, {
+        commandId: randomUUID(), messageId, channelId, principal: ownerActor.principal, body, ...placement,
+      }, deps);
+      await appendCommentBlock(commentId, protocol.formatInlineCommentBlock({
+        targetMessageId: "copy-11", quote: "copy", content: "Remove this comment",
+      }), { underMessageId: "copy-11" });
+      await appendCommentBlock(replyId, "And this reply", { afterMessageId: commentId });
+      const remove = (...entries) => ({ action: "delete", source: "message", entries });
+      const rootEntry = { id: commentId, version: 1 };
+      const replyEntry = { id: replyId, version: 1 };
+      await update(commentId, remove(rootEntry), 409);
+      await update(commentId, remove(rootEntry, { id: "copy-11", version: 1 }), 409);
+      await update(commentId, remove(rootEntry, { ...replyEntry, version: 2 }), 409);
+      const readBlock = async messageId => (await postgresMessageHistory(env, {
+        channelId, principal: ownerActor.principal, messageId,
+      })).messages[0];
+      assert.equal((await readBlock(replyId)).body, "And this reply");
+      const hostBefore = await readBlock("copy-11");
+      await update(commentId, remove(rootEntry, replyEntry));
+      assert.ok((await readBlock(commentId)).recalledAt);
+      assert.ok((await readBlock(replyId)).recalledAt);
+      assert.equal((await readBlock("copy-11")).body, hostBefore.body);
 
       // 7. Cross-row Markdown code-fence state in postgresMessageOutline ignores headings inside split fences.
       const fenceChannel = "ch-fence";

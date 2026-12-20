@@ -173,7 +173,9 @@ export type ChannelDocumentCommentUpdateRequest =
   | { readonly action: "reply"; readonly body: string }
   | { readonly action: "resolving" }
   | { readonly action: "resolve" }
-  | { readonly action: "reopen" };
+  | { readonly action: "reopen" }
+  | { readonly action: "delete"; readonly source: "annotation"; readonly version: number }
+  | { readonly action: "delete"; readonly source: "message"; readonly entries: readonly { id: string; version: number }[] };
 
 export type ChannelOutlineHeadingLevel = 1 | 2 | 3;
 
@@ -831,6 +833,23 @@ export function parseChannelDocumentCommentUpdateRequest(
   if (!isPlainRecord(value) || typeof value.action !== "string") return undefined;
   if (value.action === "resolve" || value.action === "resolving" || value.action === "reopen") {
     return { action: value.action };
+  }
+  if (value.action === "delete") {
+    if (value.source === "annotation") {
+      const version = parseNonNegInt(value.version);
+      return version ? { action: "delete", source: "annotation", version } : undefined;
+    }
+    if (value.source !== "message" || !Array.isArray(value.entries) ||
+        !value.entries.length || value.entries.length > MAX_DOC_COMMENT_REPLIES + 1) return undefined;
+    const entries = [];
+    for (const entry of value.entries) {
+      if (!isPlainRecord(entry)) return undefined;
+      const id = parseNullableId(entry.id);
+      const version = parseNonNegInt(entry.version);
+      if (!id || !version) return undefined;
+      entries.push({ id, version });
+    }
+    return { action: "delete", source: "message", entries };
   }
   if (value.action === "reply") {
     const body = parseBoundedText(value.body, MAX_DOC_COMMENT_BODY_CHARS);

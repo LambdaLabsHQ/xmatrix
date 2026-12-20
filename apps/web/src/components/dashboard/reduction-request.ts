@@ -858,6 +858,7 @@ export interface InlineCommentThread<T extends CommentTimelineLike = CommentTime
   readonly endCharOffset?: number;
   readonly source?: "annotation" | "message";
   readonly sourceSpans?: readonly import("@xmatrix/protocol").CrossSourceCommentSpan[];
+  readonly annotationVersion?: number;
   readonly parsed: ParsedReductionRequest;
   readonly root: T;
   readonly replies: readonly T[];
@@ -996,6 +997,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
           : {}),
         source: "annotation",
         ...(payload.sourceSpans ? { sourceSpans: payload.sourceSpans } : {}),
+        ...(typeof raw.version === "number" ? { annotationVersion: raw.version } : {}),
         parsed: {
           targetMessageId: target.messageId,
           quote,
