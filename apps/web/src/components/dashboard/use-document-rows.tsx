@@ -723,7 +723,7 @@ export function useDocumentRows(
     refreshDocument: openingFrameVersion?.refreshHistory,
     channel,
     token,
-    isJoined,
+    isJoined: isJoined && !provisional,
     inPageMargin,
     mediaStore,
     composeContext,

@@ -1,7 +1,7 @@
 import { enqueueQuestionnaireAnswer, type QuestionnaireAnswerRoute, type QuestionnaireWake } from "./questionnaire-wake.js";
 import { writeWithCommitCheck } from "./transaction-recovery.js";
 import type { QueryResultRow } from "pg";
-import { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, type ChannelMemberPresence } from "@xmatrix/protocol";
+import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, type ChannelMemberPresence } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import { isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
 import {
@@ -580,7 +580,8 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     const commandKind = input.kind === "document-comment"
       ? ("document-comment-annotation" as const)
       : (`message-${input.kind}` as const);
-    const access = MESSAGE_MUTATION_ACCESS[commandKind];
+    const access = input.kind === "document-comment" && input.action === "remove"
+      ? MESSAGE_MUTATION_ACCESS["recall-message"] : MESSAGE_MUTATION_ACCESS[commandKind];
     return this.mutateMessage(mutation, commandKind, commandKind, access, async (transaction, candidate) => {
       const now = new Date().toISOString();
       const entityVersion = expectedVersion + 1;
@@ -647,8 +648,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         const annotationId = bounded(input.annotationId, "annotationId");
         const index = collection.findIndex((entry) => entry.id === annotationId);
         if (input.kind === "document-comment") {
-          const docCommentNamespace = "xmatrix.doc_comment.v1";
-          if (index >= 0 && String(collection[index]!.namespace ?? "") !== docCommentNamespace) {
+          if (index >= 0 && String(collection[index]!.namespace ?? "") !== CHANNEL_DOCUMENT_COMMENT_NAMESPACE) {
             throw new MessageAuthorityError("forbidden", 403, "Annotation belongs to another namespace");
           }
           // A range edit may have moved this thread to a different paragraph.
@@ -657,11 +657,9 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           if (version !== input.expectedAnnotationVersion) {
             throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed. Refresh and retry.");
           }
-          const authorLabel = bounded(input.authorLabel, "authorLabel");
-          result = await putMessageAnnotation(transaction, "message_annotation_upsert_v1", {
-            spaceId, channelId, messageId, annotationId, namespace: docCommentNamespace, collection, index,
-            authorUserId: principal.id, authorLabel, payload: input.payload, now,
-          });
+          if (input.action === "remove" && (principal.kind !== "user" || version < 1)) {
+            throw new MessageAuthorityError("forbidden", 403, "Cannot delete this document comment");
+          }
         } else {
           if (principal.kind !== "user") throw new MessageAuthorityError(
             "forbidden", 403, "Annotation actor is invalid",
@@ -673,26 +671,26 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
                 isReservedAnnotationNamespace(input.namespace))) {
             throw new MessageAuthorityError("forbidden", 403, "Annotation namespace is reserved");
           }
-          if (input.action === "remove") {
-            if (index < 0) throw new MessageAuthorityError(
-              "annotation_not_found", 404, "Annotation not found",
-            );
-            collection.splice(index, 1);
-            await transaction.query({
-              name: "message_annotation_remove_v1",
-              text: "DELETE FROM data.message_annotations WHERE space_id = $1 AND annotation_id = $2",
-              values: [spaceId, annotationId], maxRows: 0,
-            });
-            result = { annotationId, messageId, channelId, removed: true };
-          } else {
-            const namespace = bounded(input.namespace, "namespace", 160);
-            const authorLabel = bounded(input.authorLabel ?? principal.id, "authorLabel");
-            const payload = input.payload ?? {};
-            result = await putMessageAnnotation(transaction, "message_annotation_upsert_v1", {
-              spaceId, channelId, messageId, annotationId, namespace, collection, index,
-              authorUserId: principal.id, authorLabel, payload, now,
-            });
-          }
+        }
+        if (input.action === "remove") {
+          if (index < 0) throw new MessageAuthorityError(
+            "annotation_not_found", 404, "Annotation not found",
+          );
+          collection.splice(index, 1);
+          await transaction.query({
+            name: "message_annotation_remove_v1",
+            text: "DELETE FROM data.message_annotations WHERE space_id = $1 AND annotation_id = $2",
+            values: [spaceId, annotationId], maxRows: 0,
+          });
+          result = { annotationId, messageId, channelId, removed: true };
+        } else {
+          const namespace = input.kind === "document-comment"
+            ? CHANNEL_DOCUMENT_COMMENT_NAMESPACE : bounded(input.namespace, "namespace", 160);
+          const authorLabel = bounded(input.authorLabel ?? principal.id, "authorLabel");
+          result = await putMessageAnnotation(transaction, "message_annotation_upsert_v1", {
+            spaceId, channelId, messageId, annotationId, namespace, collection, index,
+            authorUserId: principal.id, authorLabel, payload: input.payload ?? {}, now,
+          });
         }
       } else {
         column = "attachments_json";

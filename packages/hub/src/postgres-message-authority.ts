@@ -2481,6 +2481,7 @@ export async function postgresMessageMutation(
         return await messages.mutateCollection({
           ...base,
           kind: "document-comment",
+          ...(input.action === "remove" ? { action: "remove" as const } : {}),
           expectedAnnotationVersion: typeof input.expectedAnnotationVersion === "number" ? input.expectedAnnotationVersion : 0,
           annotationId: bounded(input.annotationId, "annotationId"),
           payload: record(input.payload ?? {}, "payload"),
@@ -2646,6 +2647,9 @@ async function prepareDocumentPatchOperations(
         previousBody: "",
       });
     } else {
+      if (op.expectedEntityVersion !== undefined && op.expectedEntityVersion !== expectedEntityVersion) {
+        throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
+      }
       const preparedRecall = prepareTombstoneCandidate(env, spaceId, actor, candidate, messageId);
       let recallPreviousBody = preparedRecall.previousBody;
       if (!recallPreviousBody && typeof candidate.payloadBundleBase64 === "string" && candidate.payloadBundleBase64) {

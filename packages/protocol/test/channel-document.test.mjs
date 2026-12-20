@@ -118,6 +118,11 @@ test("Phase 2 character-range document comment payloads and requests validate fa
   assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "resolve" }), { action: "resolve" });
   assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: " ok " }), { action: "reply", body: "ok" });
   assert.equal(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: "   " }), undefined);
+  for (const bad of [
+    { action: "delete" }, { action: "delete", source: "annotation", version: 0 },
+    { action: "delete", source: "message", entries: [] },
+    { action: "delete", source: "message", entries: [{ id: "c" }] },
+  ]) assert.equal(parseChannelDocumentCommentUpdateRequest(bad), undefined);
   const resolvingPayload = parseChannelDocumentCommentPayload({
     charStart: 0,
     charEnd: 4,
