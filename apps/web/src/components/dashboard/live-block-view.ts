@@ -49,6 +49,7 @@ import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
 import { plainLiveBlockCommitError, type LiveBlockBindings, type PendingLiveUpload, type LiveBlockUploadHandle, type LiveBlockCaretTarget } from "./live-block-editor";
 import { buildLiveBlockMediaInsertTransaction } from "./live-block-media-insert";
+import { resolveLiveBlockCrdtSyncedAction } from "./live-block-write-pipeline";
 import type { LiveBlockSession } from "./live-block-session";
 
 // Markdown soft breaks are literal LF characters in Flow text nodes. The default
@@ -1863,7 +1864,18 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     session.crdtUnsubscribe = session.crdtSession.on((event) => {
       if (session.dismissed || view.isDestroyed) return;
       if (event.type === "synced") {
-        scheduleCrdtAttach();
+        const syncedAction = resolveLiveBlockCrdtSyncedAction({
+          crdtAttached: session.crdtAttached,
+          hasUserDocChange: session.hasUserDocChange,
+          currentMarkdown: currentMarkdown(),
+          lastConfirmedServerBody: session.lastConfirmedServerBody,
+        });
+        if (syncedAction === "attach") {
+          scheduleCrdtAttach();
+        } else if (syncedAction === "recommit") {
+          session.hasUserDocChange = true;
+          scheduleAutoCommit();
+        }
         return;
       }
       if (event.type === "fallback") {
