@@ -865,7 +865,7 @@ export function useDocumentRows(
     setActiveLiveEdit(null);
     setFocusedLiveBlockId(null);
     setActiveLiveInsert(null);
-  });
+  }, { hasOlder: hasOlderMessages && !threadRootMessage, token: isJoined && !provisional ? token : null });
 
   // All mounted blocks share this key binding. Read the latest rows on
   // Mod-A without sending a new handler through the whole list on arrival.

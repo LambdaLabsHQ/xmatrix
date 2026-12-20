@@ -1,3 +1,4 @@
+import { CHANNEL_DOCUMENT_SEPARATOR, type ChannelDocumentView } from "@xmatrix/protocol";
 import { Selection, type EditorState } from "prosemirror-state";
 import { timelineItemActivity } from "@/components/dashboard/conversation-activity-rows";
 import type { LiveBlockCaretTarget } from "@/components/dashboard/live-block-editor";
@@ -130,8 +131,63 @@ export function serializeFlowBlocksForCopy(
   const parts: string[] = [];
   for (const block of blocks) {
     if (block.recalledAt) continue;
-    const trimmed = block.body.trim();
-    if (trimmed) parts.push(trimmed);
+    if (block.body.trim()) parts.push(block.body);
   }
-  return parts.join("\n\n");
+  return parts.join(CHANNEL_DOCUMENT_SEPARATOR);
+}
+
+/** Read one revision in document order. No history mutation, scrolling or
+ * editor mounts are needed to include the beginning of a long document. */
+export async function readWholeFlowForCopy(
+  read: (before?: { beforePosition: string; beforeMessageId: string }) => Promise<ChannelDocumentView>,
+  rows: readonly TimelineItem[],
+  projected: ReadonlyMap<string, string>,
+): Promise<string> {
+  const loaded = new Map(rows.filter(r => r.messageId).map(row => [row.messageId!, row]));
+  const missing = new Set(rows.filter(row => isCoEditableFlowRow(row) && row.body.trim()).map(row => row.messageId));
+  const seen = new Set<string>();
+  const cursors = new Set<string>();
+  const pages: string[] = [];
+  const head = await read();
+  const mismatch = () => new Error("Could not copy one complete revision of the document.");
+  let page = head;
+  let bytes = 0;
+  for (;;) {
+    const { blocks, text, windowToken: token, beforePosition, beforeMessageId } = page;
+    if (!blocks || !token || page.channelId !== head.channelId || page.contentRevision === undefined
+      || page.contentRevision !== head.contentRevision || page.historyHeadSequence !== head.historyHeadSequence
+      || token.contentRevision !== page.contentRevision || token.totalChars !== text.length || page.totalChars !== text.length
+      || token.firstBlockId !== (blocks[0]?.blockId ?? null) || token.lastBlockId !== (blocks.at(-1)?.blockId ?? null)) {
+      throw mismatch();
+    }
+    bytes += new TextEncoder().encode(text).byteLength;
+    if (bytes > 4 * 1024 * 1024) throw mismatch();
+    const parts: { body: string }[] = [];
+    let offset = 0;
+    for (const block of blocks) {
+      if ((offset && text.slice(offset - CHANNEL_DOCUMENT_SEPARATOR.length, offset) !== CHANNEL_DOCUMENT_SEPARATOR)
+          || block.start !== offset || !Number.isSafeInteger(block.end) || block.end < offset || block.end > text.length
+          || seen.has(block.blockId)) throw mismatch();
+      seen.add(block.blockId);
+      const body = text.slice(block.start, block.end);
+      offset = block.end + CHANNEL_DOCUMENT_SEPARATOR.length;
+      const row = loaded.get(block.blockId);
+      if (row && isCoEditableFlowRow(row)) {
+        if (!block.editable || row.body !== body) throw mismatch();
+        missing.delete(block.blockId);
+        parts.push({ body: projected.get(row.id) ?? body });
+      } else if (!row && block.editable && !parseGoalCommandStatement(body)) {
+        parts.push({ body });
+      }
+    }
+    if ((blocks.at(-1)?.end ?? 0) !== text.length) throw mismatch();
+    const part = serializeFlowBlocksForCopy(parts);
+    if (part) pages.push(part);
+    if (!page.hasOlder) break;
+    if (!beforePosition || !beforeMessageId || cursors.has(beforeMessageId)) throw mismatch();
+    cursors.add(beforeMessageId);
+    page = await read({ beforePosition, beforeMessageId });
+  }
+  if (missing.size || !pages.length) throw mismatch();
+  return pages.reverse().join(CHANNEL_DOCUMENT_SEPARATOR);
 }
