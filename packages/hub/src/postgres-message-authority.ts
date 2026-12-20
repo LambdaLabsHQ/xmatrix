@@ -2481,6 +2481,7 @@ export async function postgresMessageMutation(
         return await messages.mutateCollection({
           ...base,
           kind: "document-comment",
+          expectedAnnotationVersion: typeof input.expectedAnnotationVersion === "number" ? input.expectedAnnotationVersion : 0,
           annotationId: bounded(input.annotationId, "annotationId"),
           payload: record(input.payload ?? {}, "payload"),
           authorLabel: bounded(input.authorLabel ?? actor.id, "authorLabel"),
@@ -3366,6 +3367,7 @@ export async function postgresMessageAnnotations(
   input: {
     channelId: string;
     namespace?: string;
+    annotationId?: string;
     messageId?: string;
     afterCreatedAt?: string;
     principal: AuthorityPrincipal;
@@ -3379,6 +3381,7 @@ export async function postgresMessageAnnotations(
   return messages.listAnnotations({
     requestId, spaceId, channelId, principal: actor,
     namespace: input.namespace,
+    annotationId: input.annotationId,
     messageId: input.messageId,
     afterCreatedAt: input.afterCreatedAt,
   });

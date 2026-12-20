@@ -962,7 +962,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         renderBody={options.renderBody}
         serverActionsEnabled={cardState.enableServerActions}
         replySubmitEnabled={cardState.enableReplySubmit}
-        onUploadImage={options.onUploadImage}
+        onUploadImage={thread.source === "annotation" ? undefined : options.onUploadImage}
         resolveAttachment={options.resolveAttachment}
         onInitiateResolve={async () => {
           await options.onInitiateResolveThread(thread);
