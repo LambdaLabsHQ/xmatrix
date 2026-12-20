@@ -138,6 +138,7 @@ async function readDocumentWindow(
     ok: true as const,
     rawMessages: Array.isArray(payload.messages) ? (payload.messages as unknown as StorageChunkInput[]) : [],
     hasOlder: Boolean(payload.hasMore),
+    documentStorage: payload.documentStorage === true,
     window: projectHistoryPayloadWindow(channelId, payload),
   };
 }
@@ -435,6 +436,14 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     const canWrite = !(actor instanceof Response)
       && (await channelDocumentSessionAccess(c.env, channelId, authUser.id)).canWrite === true;
     const canAppend = canWrite && !req.anchorBlockId && req.beforePosition === undefined;
+    // A writable document session is the migration boundary. Do not migrate
+    // from GET, from a read-only ticket or from an unverified partial page.
+    if (canWrite && !loaded.documentStorage) {
+      const migrated = await cutoverChannelToDocumentStorage(c.env, { channelId, principal: reader });
+      if (migrated.cutoverRevision !== loaded.window.view.contentRevision) {
+        return c.json({ code: "revision_conflict", error: "The document changed while opening. Reconnect." }, 409, NO_STORE);
+      }
+    }
     const window = loaded.window;
     const windowScopeHash = await computeChannelDocumentWindowScopeHash(
       window.chunks.map((ch) => ch.chunkId),

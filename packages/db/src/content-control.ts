@@ -1694,17 +1694,22 @@ export async function copySelectedDocumentMediaInTx(tx: DatabaseTransaction, inp
   const rows = await tx.query<QueryResultRow>({
     name: "content_document_media_copy_v1",
     text: `WITH held AS (
-      SELECT * FROM data.content_refs WHERE space_id=$1 AND root_set_id=$2 AND generation=0
+      SELECT * FROM data.content_refs WHERE space_id=$1 AND generation=0
+        AND (root_set_id=$2 OR ($10 AND root_set_id=$11))
         AND child_object_id=$3 AND owner_kind=$4 AND owner_id=$5 AND ref_id=$6 FOR SHARE
     ), acquired AS (
       INSERT INTO data.content_refs (space_id,root_set_id,generation,ref_id,owner_kind,owner_id,
         child_object_id,child_checksum,child_bytes,logical_bytes,created_at)
-      SELECT space_id,root_set_id,0,$9,$7,$8,child_object_id,child_checksum,child_bytes,logical_bytes,now()
+      SELECT space_id, CASE WHEN $10 OR NOT EXISTS (
+        SELECT 1 FROM data.channels WHERE space_id=$1 AND channel_id=$8 AND mode='closed'
+      ) THEN $2 ELSE $11 END,0,$9,$7,$8,child_object_id,child_checksum,child_bytes,logical_bytes,now()
       FROM held ON CONFLICT DO NOTHING RETURNING ref_id
     ) SELECT ref_id FROM acquired UNION ALL
-      SELECT ref_id FROM data.content_refs WHERE space_id=$1 AND root_set_id=$2 AND generation=0
+      SELECT ref_id FROM data.content_refs WHERE space_id=$1 AND generation=0
+        AND (root_set_id=$2 OR (NOT $10 AND root_set_id=$11))
         AND child_object_id=$3 AND owner_kind=$7 AND owner_id=$8 AND ref_id=$9 AND EXISTS (SELECT 1 FROM held)`,
-    values: [spaceId, `space:${spaceId}`, `sha256:${hash}`, ...toPage ? flow : page, ...toPage ? page : flow],
+    values: [spaceId, `space:${spaceId}`, `sha256:${hash}`, ...(toPage ? flow : page), ...(toPage ? page : flow),
+      toPage, `channel:${channelId}`],
     maxRows: 1,
   });
   return rows.length === 1;

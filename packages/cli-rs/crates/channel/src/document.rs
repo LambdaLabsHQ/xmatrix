@@ -527,7 +527,7 @@ async fn cmd_channel_doc_comment(
                 let parsed: serde_json::Value = serde_json::from_str(&raw_spans).map_err(|err| {
                     CliError::Http(format!("Invalid --source-spans-json payload: {err}"))
                 })?;
-                if !parsed.as_array().is_some_and(|arr| !arr.is_empty()) {
+                if parsed.as_array().is_none_or(|arr| arr.is_empty()) {
                     return Err(CliError::Http(
                         "--source-spans-json must be a non-empty JSON array".into(),
                     ));

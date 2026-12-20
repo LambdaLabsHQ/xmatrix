@@ -16,6 +16,7 @@ export const MAX_DOCUMENT_WINDOW_CHUNKS = 200;
 export type DocumentEnds = readonly [string, string];
 
 export interface HistoryPayload {
+  readonly documentStorage?: boolean;
   readonly messages?: readonly ChannelDocumentHistoryMessage[];
   readonly hasMore?: boolean;
   readonly historyHeadSequence?: number;
@@ -72,7 +73,7 @@ export async function readSelectionHistory(
   const stored = await readChannelDocumentWindowFromBlocks(env, {
     ...input, limit: input.limit ?? MAX_DOCUMENT_WINDOW_CHUNKS,
   });
-  if (stored.cutover) return { ...stored.payload };
+  if (stored.cutover) return { ...stored.payload, documentStorage: true };
   return readLegacySelectionHistory(env, input);
 }
 

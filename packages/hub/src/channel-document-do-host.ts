@@ -77,7 +77,7 @@ export class ChannelDocumentDoHost {
   private async authorized(att: ChannelDocumentSocketAttachment | ChannelDocumentTicket): Promise<boolean> {
     try {
       const access = await channelDocumentSessionAccess(this.env, att.channelId, att.principal.id);
-      return access.canWrite === true || (!att.canEdit && !att.canAppend);
+      return access.canRead !== false && (access.canWrite === true || (!att.canEdit && !att.canAppend));
     } catch {
       return false;
     }
@@ -312,6 +312,20 @@ export class ChannelDocumentDoHost {
     }
 
     return new Response("Not found", { status: 404 });
+  }
+
+  async revalidate(): Promise<void> {
+    const checks: Promise<void>[] = [];
+    this.forEachSocket((socket, att) => {
+      if (!this.session?.hasClient(att.connectionId)) {
+        socket.close(4009, "lineage_reset");
+        return;
+      }
+      checks.push(this.authorized(att).then(ok => {
+        if (!ok) socket.close(4003, "forbidden");
+      }));
+    });
+    await Promise.allSettled(checks);
   }
 
   async onSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {

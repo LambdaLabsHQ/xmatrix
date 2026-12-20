@@ -42,7 +42,7 @@ CREATE TABLE data.channel_document_blocks (
   CHECK (length(space_id) BETWEEN 1 AND 300),
   CHECK (length(channel_id) BETWEEN 1 AND 300),
   CHECK (length(block_id) BETWEEN 1 AND 300),
-  CHECK (length(position) BETWEEN 1 AND 256),
+  CHECK (length(position) BETWEEN 1 AND 512),
   CHECK (length(block_kind) BETWEEN 1 AND 80),
   CHECK (length(author_id) BETWEEN 1 AND 300),
   CHECK (updated_at >= created_at)

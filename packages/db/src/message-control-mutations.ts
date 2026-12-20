@@ -479,6 +479,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     }, async (transaction) => {
       // Every attempt rechecks authority and resolves its own reply/mention
       // recipients; abandoned work must not leak targets into the fresh snapshot.
+      if (afterMessageId !== undefined || underMessageId !== undefined) {
+        // All operations that need both locks take the move lock first.
+        await lockChannelMoves(transaction, spaceId, channelId);
+      }
       let targets = new Map(initialTargets);
       if (dingtalkEffect) {
         if (principal.kind!=="user" || senderKind!=="app" || senderId!=="dingtalk" || input.runProof ||
@@ -884,10 +888,6 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       let storedPosition: string | null = null;
       let storedParentMessageId: string | null = null;
       if (afterMessageId !== undefined || underMessageId !== undefined) {
-        // Serialize positioned appends against channel moves so concurrent
-        // `under:X` appends and `move X under:P` cannot create two-level nesting.
-        // Plain tail appends do not acquire this lock.
-        await lockChannelMoves(transaction, spaceId, channelId);
         const mode = underMessageId !== undefined ? "under" : "after";
         const targetId = (underMessageId ?? afterMessageId)!;
         const anchor = await resolveBlockPlacement(transaction, {

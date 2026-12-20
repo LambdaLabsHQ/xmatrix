@@ -555,7 +555,9 @@ export class RelayPageSession extends DurableObject<Env> {
         return await this.getChannelBlockHost().onRequest(request);
       }
       if (url.pathname.startsWith("/internal/channel-doc/") || url.pathname === "/ws-channel-doc") {
-        return await this.getChannelDocumentHost().onRequest(request);
+        const response = await this.getChannelDocumentHost().onRequest(request);
+        if (response.status === 101) await this.scheduleAlarm(REVALIDATE_MS);
+        return response;
       }
       if (request.method === "POST" && url.pathname === "/internal/block-view-frame") {
         // Read-only cross-container block view update (`block_updated` / `block_placement_changed`).
@@ -1125,6 +1127,11 @@ export class RelayPageSession extends DurableObject<Env> {
   }
 
   private async onAlarm(): Promise<void> {
+    if (this.ctx.getWebSockets().some(isChannelDocumentSocket)) {
+      await this.getChannelDocumentHost().revalidate();
+      if (this.ctx.getWebSockets().some(isChannelDocumentSocket)) await this.scheduleAlarm(REVALIDATE_MS);
+      return;
+    }
     if (await this.getChannelBlockHost().isChannelBlockAlarm()) {
       await this.getChannelBlockHost().onAlarm();
       return;

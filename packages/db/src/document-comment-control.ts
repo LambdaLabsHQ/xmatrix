@@ -220,11 +220,14 @@ export async function lockAndReadLegacyChannelMessagesForCutoverInTx(
   readonly contentRevision: number;
   readonly rows: readonly Record<string, unknown>[];
 }> {
+  // Match the order used by moves and positioned appends: advisory lock
+  // before channel row before content counter. Never upgrade a shared lock.
+  await lockChannelMoves(tx, input.spaceId, input.channelId);
   await requireChannelCapability(tx, {
     spaceId: input.spaceId,
     channelId: input.channelId,
     principal: input.principal,
-    capability: "message_active_command",
+    capability: "message_append",
     error: (f) => new MessageAuthorityError(f.code, f.status, f.message),
   });
   await tx.query({
@@ -247,7 +250,6 @@ export async function lockAndReadLegacyChannelMessagesForCutoverInTx(
     maxRows: 1,
   });
   const contentRevision = Number(counterRows[0]?.content_revision ?? 0);
-  await lockChannelMoves(tx, input.spaceId, input.channelId);
 
   const rawRows = await scanKeysetQuery<MessageRow>(tx, {
     spaceId: input.spaceId,
@@ -301,17 +303,29 @@ export async function cutoverChannelDocumentBlocksInTx(
   readonly cutoverRevision: number;
   readonly verifiedBlocks: readonly StoredChannelDocumentBlockRow[];
 }> {
-  const activeBlockIds: string[] = [];
-  for (const block of input.blocks) {
-    await syncChannelDocumentBlockInTx(tx, {
-      ...block,
-      spaceId: input.spaceId,
-      channelId: input.channelId,
-      now: input.now,
+  const activeBlockIds = input.blocks.filter(b => b.archivedAt === null).map(b => b.blockId);
+  // Bound both statement count and payload size on the first writable open.
+  // The serialized rows here are the same snapshots checked before commit.
+  for (let i = 0; i < input.blocks.length; i += CUTOVER_SCAN_BATCH) {
+    await tx.query({
+      name: "channel_document_cutover_backfill_v1",
+      text: `INSERT INTO data.channel_document_blocks (
+          space_id, channel_id, block_id, position, legacy_sequence, block_kind, body, entity_version,
+          author_kind, author_id, attachments_json, metadata_json, media_refs_json, archived_at, created_at, updated_at)
+        SELECT $1, $2, b->>'blockId', b->>'position', (b->>'legacySequence')::bigint,
+          COALESCE(b->>'blockKind','prose'), COALESCE(b->>'body',''), (b->>'entityVersion')::bigint,
+          b->>'authorKind', b->>'authorId', COALESCE(b->'attachments','[]'), COALESCE(b->'metadata','{}'),
+          COALESCE(b->'mediaRefs','[]'), (b->>'archivedAt')::timestamptz, $3, $3
+        FROM jsonb_array_elements($4::jsonb) AS b
+        ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
+          position=EXCLUDED.position, legacy_sequence=EXCLUDED.legacy_sequence, block_kind=EXCLUDED.block_kind,
+          body=EXCLUDED.body, entity_version=EXCLUDED.entity_version, author_kind=EXCLUDED.author_kind,
+          author_id=EXCLUDED.author_id, attachments_json=EXCLUDED.attachments_json, metadata_json=EXCLUDED.metadata_json,
+          media_refs_json=EXCLUDED.media_refs_json, archived_at=EXCLUDED.archived_at,
+          updated_at=GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)`,
+      values: [input.spaceId, input.channelId, input.now, JSON.stringify(input.blocks.slice(i, i + CUTOVER_SCAN_BATCH))],
+      maxRows: 0,
     });
-    if (block.archivedAt === null) {
-      activeBlockIds.push(block.blockId);
-    }
   }
   await tx.query({
     name: "channel_document_cutover_archive_orphans_v1",
