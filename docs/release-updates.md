@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Read problem titles separately from their controls
+
+Screen readers announce the problem heading separately from the repeat count and Dismiss button.
+
+Ship Web. Verify heading names, dismissal, and copying a Flow after a live reply in Chromium. No migration. Recover with a CI-validated Web revert.
+
 ## Unreleased — Open the model leaderboard from Beta
 
 The website footer now opens the leaderboard on the public site, including the Chinese edition for both Chinese locales.

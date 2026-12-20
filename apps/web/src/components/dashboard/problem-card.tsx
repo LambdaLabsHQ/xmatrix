@@ -86,11 +86,11 @@ export function ProblemCard({
       role="group"
       aria-label={typeof title === "string" ? title : undefined}
     >
-      <h3 className="flex items-start gap-2 text-[14px] font-semibold leading-[1.4] tracking-[-0.005em] [overflow-wrap:anywhere]">
+      <div className="flex items-start gap-2 text-[14px] font-semibold leading-[1.4] tracking-[-0.005em] [overflow-wrap:anywhere]">
         <span className="app-problem-card-icon mt-[2.5px] shrink-0 text-[var(--app-problem-ink)] [&>svg]:size-[15px]" aria-hidden="true">
           {icon}
         </span>
-        <span className="min-w-0 flex-1">{title}</span>
+        <h3 className="min-w-0 flex-1">{title}</h3>
         {badge || repeats || dismiss ? (
           <span className="ml-auto flex shrink-0 items-center gap-1 self-center">
             {badge ?? repeats?.badge}
@@ -112,7 +112,7 @@ export function ProblemCard({
             ) : null}
           </span>
         ) : null}
-      </h3>
+      </div>
       <div className="pl-[23px]">
         {explanation ? <p className="mt-0.5 text-[13px] leading-[1.5] text-muted-foreground">{explanation}</p> : null}
         {inlineSteps && steps!.length === 1 ? (
