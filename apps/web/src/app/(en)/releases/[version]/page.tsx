@@ -13,8 +13,12 @@ import { REPOSITORY_URL } from "@/lib/star-prompt";
 export function releaseMetadata(version: string): Metadata {
   const path = releaseNotesPath(version);
   if (!path) return {};
-  return sitePageMetadata(path, `xMatrix ${version} release notes`,
+  const meta = sitePageMetadata(path, `xMatrix ${version} release notes`,
     `Changes and fixes in xMatrix ${version} for the Web, Hub and published clients.`);
+  if (version.includes("-")) {
+    return { ...meta, robots: { index: false, follow: true } };
+  }
+  return meta;
 }
 
 export interface ReleaseProps {
