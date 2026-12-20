@@ -1697,6 +1697,12 @@ pub enum ChannelDocCommand {
         /// Use the same operation ID only to retry the identical edit
         #[arg(long)]
         op_id: Option<String>,
+        /// Legacy non-inline attachment IDs explicitly selected for deletion in this range transaction
+        #[arg(long = "remove-attachment")]
+        remove_attachments: Vec<String>,
+        /// Append `--new` as a brand-new trailing block without touching the previous tail block
+        #[arg(long)]
+        append_at_tail: bool,
         /// Print the JSON patch receipt including its undo token
         #[arg(long)]
         json: bool,
@@ -1812,6 +1818,9 @@ pub enum ChannelDocCommentCommand {
         /// Exact `windowToken` JSON from the `channel doc read --json` window `--start`/`--end` were read from
         #[arg(long)]
         window_token: Option<String>,
+        /// Optional JSON array of cross-source (Flow + embedded Memory Page) spans for dual-reader comments
+        #[arg(long)]
+        source_spans_json: Option<String>,
         /// Comment body text
         #[arg(long)]
         body: String,

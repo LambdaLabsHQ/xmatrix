@@ -573,6 +573,25 @@ pub async fn request_json_direct<T: DeserializeOwned>(
     Ok(JsonReply::Accepted(payload))
 }
 
+/// Keep on-disk v1 journals stable. Translate only at submission, including a
+/// retry from an older journal. Both paths retain the original operation ID.
+pub fn document_append_payload(mut input: serde_json::Value) -> serde_json::Value {
+    if let Some(fields) = input.as_object_mut() {
+        for (old, new) in [
+            ("clientMessageId", "opId"),
+            ("body", "insertText"),
+            ("afterMessageId", "afterBlockId"),
+            ("underMessageId", "underBlockId"),
+            ("replyToMessageId", "replyToBlockId"),
+        ] {
+            if let Some(value) = fields.remove(old) {
+                fields.insert(new.to_owned(), value);
+            }
+        }
+    }
+    input
+}
+
 /// Explicit Agent sends use the daemon's private recovery journal when present.
 /// Older daemons ignore the optional flag and retain their existing behavior.
 pub async fn request_journaled_message<T: DeserializeOwned>(
@@ -582,10 +601,16 @@ pub async fn request_journaled_message<T: DeserializeOwned>(
     agent_send: bool,
 ) -> Result<T> {
     if agent_send && let Some((broker_url, capability)) = crate::access::daemon_request_broker() {
+        // A running v1 broker still expects the legacy envelope, including
+        // its path. The current daemon selects the document route itself
+        // after authorizing the Run and saving the journal.
+        let broker_target = url
+            .strip_suffix("/document/append")
+            .map(|base| format!("{base}/messages"));
         match request_json_via_daemon(
             &broker_url,
             &capability,
-            url,
+            broker_target.as_deref().unwrap_or(url),
             "POST",
             Some(token),
             Some(body.clone()),
@@ -602,6 +627,9 @@ pub async fn request_journaled_message<T: DeserializeOwned>(
             }
             Err(err) => return Err(err),
         }
+    }
+    if agent_send {
+        return request_json(url, "POST", Some(token), Some(document_append_payload(body))).await;
     }
     request_json(url, "POST", Some(token), Some(body)).await
 }

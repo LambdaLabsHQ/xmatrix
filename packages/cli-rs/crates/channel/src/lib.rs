@@ -887,9 +887,14 @@ async fn append_message(
     if has_agent_sender_identity {
         xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
     }
+    let route = if has_agent_sender_identity {
+        "document/append"
+    } else {
+        "messages"
+    };
     let append_url = with_route(
         hub_url,
-        &format!("/api/channels/{}/messages", urlencoding::encode(channel_id)),
+        &format!("/api/channels/{}/{route}", urlencoding::encode(channel_id)),
     );
     let response = match http::request_journaled_message::<SendResponse>(
         &append_url,
@@ -1945,67 +1950,6 @@ fn channel_create_body(
         }
     }
     body
-}
-
-pub(crate) fn edit_message_payload(
-    body: &str,
-    options: EditMessageOptions<'_>,
-) -> serde_json::Map<String, serde_json::Value> {
-    let mut payload = serde_json::Map::new();
-    payload.insert("body".into(), serde_json::Value::String(body.to_string()));
-    if let Some(base_body) = options.base_body {
-        payload.insert(
-            "baseBody".into(),
-            serde_json::Value::String(base_body.to_string()),
-        );
-    }
-    payload
-}
-
-pub(crate) async fn edit_channel_message(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    message_id: &str,
-    body: &str,
-    options: EditMessageOptions<'_>,
-) -> error::Result<EditMessageOutcome> {
-    let body = body.trim();
-    if body.is_empty() {
-        return Err(CliError::Launch("a new message body is required".into()));
-    }
-    let message_id = message_receipt::validated_message_id(message_id.trim())?;
-    let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
-    let payload = edit_message_payload(body, options);
-    let response = http::request_json::<serde_json::Value>(
-        &with_route(
-            hub_url,
-            &format!(
-                "/api/channels/{}/messages/{}",
-                urlencoding::encode(&resolved_channel_id),
-                urlencoding::encode(message_id)
-            ),
-        ),
-        "PATCH",
-        Some(token),
-        Some(serde_json::Value::Object(payload)),
-    )
-    .await?;
-    let message = response.get("message").unwrap_or(&response);
-    let committed_body = message
-        .get("body")
-        .or_else(|| response.get("body"))
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
-    let sequence = message
-        .get("sequence")
-        .or_else(|| response.get("sequence"))
-        .and_then(|value| value.as_u64())
-        .filter(|seq| *seq > 0);
-    Ok(EditMessageOutcome {
-        body: committed_body,
-        sequence,
-    })
 }
 
 /// The Hub answers once it is decided, so the caller knows whether the pull

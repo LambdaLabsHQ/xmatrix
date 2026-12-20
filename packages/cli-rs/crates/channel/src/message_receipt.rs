@@ -94,13 +94,13 @@ pub async fn cmd_message_receipt(
             &with_route(
                 hub_url,
                 &format!(
-                    "/api/channels/{}/messages/receipt",
+                    "/api/channels/{}/document/append/receipt",
                     urlencoding::encode(&channel_id)
                 ),
             ),
             "POST",
             Some(token),
-            Some(serde_json::json!({ "messageId": message_id })),
+            Some(serde_json::json!({ "opId": message_id })),
         )
         .await?;
         receipt.validate(&channel_id, message_id)?;
