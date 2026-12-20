@@ -22,6 +22,7 @@ import {
   commentThreadMountKey,
   formatPromotedCommentOpeningMessage,
   initiateChannelCommentResolve,
+  parseReductionRequestBlock,
   placementForCommentReply,
   placementForReductionRequest,
   type CommentDraftAnchor,
@@ -172,6 +173,19 @@ export function useChannelInlineComments(options: {
     formattedBody: string,
     attachments?: readonly ChannelAttachment[],
   ) => {
+    if (activeReductionComposer?.documentRange) {
+      const range = activeReductionComposer.documentRange;
+      const body = parseReductionRequestBlock(formattedBody)?.content;
+      if (!body || !token || !channel?.id || attachments?.length) {
+        throw new UserFacingProblem("跨段批注需要纯文本。");
+      }
+      await xmatrixApiRequest({
+        url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,
+        body: { range, quote: range.quote, body },
+      });
+      setActiveReductionComposer(current => current?.documentRange === range ? null : current);
+      return;
+    }
     const clientMessageId = allocateCommentClientMessageId();
     setActiveReductionComposer((current) =>
       current && current.targetMessageId === anchor.messageId

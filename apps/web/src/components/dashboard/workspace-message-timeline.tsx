@@ -110,7 +110,9 @@ isCoEditableFlowRow,
 type TimelineEditBridge,
 } from "@/components/document/document-flow-continuity";
 import { useFlowAllSelection } from "@/components/document/use-flow-all-selection";
-import { useFlowSelectionDelete } from "@/components/document/use-flow-selection-delete";
+import { SelectionToolbarPopover } from "@/components/ui/selection-toolbar-popover";
+import { useDocumentTransactions } from "@/components/document/use-document-transactions";
+import { useFlowSelectionDelete, type RangeComment } from "@/components/document/use-flow-selection-delete";
 import type { FlowSelectionDeletePlan } from "@/components/document/flow-selection-delete-plan";
 import { hasUnplacedAttachments } from "./inline-attachments";
 import { channelMentionCandidates,type MentionLocalContext } from "./mention-complete";
@@ -4295,10 +4297,24 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
   });
 
+  const [rangeComment, setRangeComment] = useState<RangeComment | null>(null);
+  const transactions = useDocumentTransactions({
+    channelId, userId: viewerUserId, token: isJoined && !provisional && !inPageMargin ? token : null,
+    container: timelineScrollRef,
+    refresh: openingFrameVersion?.refreshHistory,
+    evict: (id, blockId) => {
+      closeLiveEditBlock(blockId);
+      crdtSessionPool.evict(id, blockId);
+    },
+    focus: focusSubmittedEdit,
+  });
+
   useFlowSelectionDelete({
     containerRef: timelineScrollRef,
     openingTailMounted: tailMounted,
-    enabled: Boolean(isJoined && !inPageMargin && channel?.id),
+    enabled: Boolean(isJoined && !provisional && !inPageMargin && channel?.id),
+    onReplace: transactions.replace,
+    onSelection: setRangeComment,
     rows,
     isRowStreaming,
     onApplyPlan: applyFlowSelectionDeletePlan,
@@ -4906,6 +4922,35 @@ export const MessageTimeline = memo(function MessageTimeline({
                   onJump={handleMobileRailJump}
                   onInspect={handleMobileRailInspect}
                 />
+              )}
+              {transactions.error && createPortal(
+                <div role="alert" className="xmatrix-app fixed bottom-6 left-1/2 z-[var(--z-toast)] -translate-x-1/2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md">
+                  {transactions.error}
+                  <button type="button" className="ml-3 underline" onClick={transactions.dismiss}>Dismiss</button>
+                </div>, document.body,
+              )}
+              {canCommentOnRow && rangeComment && createPortal(
+                <div data-document-range-toolbar="" data-testid="reduction-selection-popover"
+                  className="xmatrix-app fixed z-[var(--z-popover)] -translate-x-1/2"
+                  style={{ left: "clamp(64px, " + rangeComment.x + "px, 100vw - 64px)", top: Math.max(8, rangeComment.y - 52) }}>
+                  <SelectionToolbarPopover primaryAction={{
+                    label: "Comment", ariaLabel: "评论", dataAction: "start-reduction-request",
+                    onMouseDown: event => event.preventDefault(),
+                    onClick: () => {
+                      const { anchor, focus, quote } = rangeComment.range;
+                      const first = rows.find(row => row.messageId && (row.messageId === anchor.blockId || row.messageId === focus.blockId));
+                      if (!first?.messageId || !quote) return;
+                      const start = (first.messageId === anchor.blockId ? anchor : focus).charOffset ?? 0;
+                      rangeComment.clear();
+                      setActiveLiveEdit(null);
+                      setActiveLiveInsert(null);
+                      setActiveReductionComposer({
+                        targetMessageId: first.messageId, quote, range: { start, end: first.body.length },
+                        documentRange: rangeComment.range,
+                      });
+                    },
+                  }} />
+                </div>, document.body,
               )}
               <ReductionRequestSelectionPopover
                 containerRef={timelineScrollRef}
