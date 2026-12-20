@@ -1954,6 +1954,7 @@ export async function reanchorTargetInlineComments(
     readonly targetParentMessageId?: string | null;
     readonly previousBody: string;
     readonly nextBody: string;
+    readonly documentRangesCommitted?: boolean;
     readonly editedAt: string;
   },
 ): Promise<Record<string, unknown>[]> {
@@ -1965,20 +1966,22 @@ export async function reanchorTargetInlineComments(
   ) {
     return [];
   }
-  await reanchorDocumentCommentAnnotations(authorityDatabase, {
-    requestId: `${input.requestId}:doc-comments`.slice(0, 200),
-    spaceId: input.spaceId,
-    channelId: input.channelId,
-    messageId: input.targetMessageId,
-    previousBody: input.previousBody,
-    nextBody: input.nextBody,
-    now: input.editedAt,
-  }).catch((error: unknown) => {
-    captureServerErrorDiagnostic("message_edit.doc_comment_reanchor", error, {
+  if (!input.documentRangesCommitted) {
+    await reanchorDocumentCommentAnnotations(authorityDatabase, {
+      requestId: `${input.requestId}:doc-comments`.slice(0, 200),
+      spaceId: input.spaceId,
       channelId: input.channelId,
-      targetMessageId: input.targetMessageId,
+      messageId: input.targetMessageId,
+      previousBody: input.previousBody,
+      nextBody: input.nextBody,
+      now: input.editedAt,
+    }).catch((error: unknown) => {
+      captureServerErrorDiagnostic("message_edit.doc_comment_reanchor", error, {
+        channelId: input.channelId,
+        targetMessageId: input.targetMessageId,
+      });
     });
-  });
+  }
 
   const candidates = await listTargetInlineCommentCandidates(authorityDatabase, {
     requestId: `${input.requestId}:comment-scan`.slice(0, 200),

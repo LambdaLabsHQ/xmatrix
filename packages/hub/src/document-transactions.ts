@@ -4,6 +4,7 @@ import {
   PageControlError,
   PostgresMessageRepository,
   PostgresPageRepository,
+  moveDocumentCommentsInTx,
   readSpaceCommandReplay,
   storeSpaceCommandReplay,
   type AuthorityDatabase,
@@ -30,6 +31,7 @@ import {
   locateDocumentAnchor,
   planChannelDocumentPatch,
   planChannelDocumentRangeEdits,
+  planDocumentCommentMoves,
   projectChannelDocumentWindow,
   type ChannelDocumentWindow,
   type ChunkMutationOp,
@@ -622,6 +624,18 @@ async function runUnifiedTransactionCore(
                   contentRevision: newRevision,
                 },
               );
+              const collections = await moveDocumentCommentsInTx(tx, {
+                spaceId, channelId: group.source.channelId,
+                now: String(flowCommit.committedAt ?? new Date().toISOString()),
+                changes: planDocumentCommentMoves(
+                  flowWindow, nextFlowWindow, plan.inverseEdits ?? [], Boolean(input.incomingClearProofPrefix),
+                ),
+              });
+              // The receipt and live delivery share these committed message records.
+              for (const [id, annotations] of collections) {
+                const message = editedById.get(id);
+                if (message) message.annotations = annotations;
+              }
               const nextWindowToken = nextFlowWindow.view.windowToken!;
               const evictBlockIds = [
                 ...new Set([...updatedBlocks.map((b) => b.blockId), ...removedBlockIds]),
@@ -922,6 +936,7 @@ async function runUnifiedTransactionCore(
           if (typeof message.body !== "string" || previousBody === message.body) continue;
           reanchoredCommentMessages.push(...await reanchorTargetInlineComments(db, {
             requestId, spaceId, channelId: effects.flowChannelId,
+            documentRangesCommitted: true,
             targetMessageId: message.messageId, targetParentMessageId: message.parentMessageId,
             previousBody, nextBody: message.body, editedAt: message.editedAt,
           }));
