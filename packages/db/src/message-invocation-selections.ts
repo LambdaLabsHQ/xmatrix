@@ -64,6 +64,52 @@ export function messageSummons(body: string): boolean {
   return summonMentions(body).length > 0;
 }
 
+/** Authorizes edit-time invocation selections/summons and builds the persisted
+ * `agent_invocation_targets_json` envelope shared by single-block and document-patch edits. */
+export async function prepareEditInvocationTargetsJson(
+  tx: DatabaseTransaction,
+  input: {
+    spaceId: string;
+    channelId: string;
+    principal: { kind: "user" | "agent"; id: string };
+    entityVersion: number;
+    bodyHash: string;
+    nextBodyText: string;
+    launch?: boolean;
+    invocationSelections?: unknown;
+  },
+): Promise<string | undefined> {
+  const { spaceId, channelId, principal, entityVersion, bodyHash, nextBodyText } = input;
+  let authorizedSelections: AgentInvocationSelections | undefined;
+  if (input.invocationSelections !== undefined) {
+    const normalizedSelections = input.invocationSelections && typeof input.invocationSelections === "object" && !Array.isArray(input.invocationSelections)
+      ? { ...(input.invocationSelections as Record<string, unknown>), sourceRevision: entityVersion }
+      : input.invocationSelections;
+    authorizedSelections = await authorizeMessageInvocationSelections(tx, {
+      spaceId, channelId, principal, body: nextBodyText, bodyHash,
+      revision: entityVersion, selections: normalizedSelections,
+    });
+  }
+  const wantsLaunch = principal.kind === "user" && input.launch === true && (
+    authorizedSelections !== undefined || messageSummons(nextBodyText)
+  );
+  if (wantsLaunch && authorizedSelections === undefined) {
+    await requireChannelCapability(tx, {
+      spaceId, channelId, principal, capability: "runtime_new_work",
+      error: (failure) => new MessageAuthorityError(failure.code, failure.status, failure.message),
+    });
+  }
+  if (!wantsLaunch) return undefined;
+  return JSON.stringify({
+    entityVersion,
+    bodyHash,
+    targets: [],
+    ...(authorizedSelections ? { selections: authorizedSelections } : {}),
+    launch: true,
+    editorUserId: principal.id,
+  });
+}
+
 /** xMatrix's own `@<harness>` reply summoning the harness decided for a new
  * conversation's first message. Only the Hub writes `system:xmatrix` messages. */
 export const XMATRIX_SYSTEM_AUTHOR_ID = "xmatrix";

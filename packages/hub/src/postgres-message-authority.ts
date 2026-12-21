@@ -2561,6 +2561,8 @@ export interface PostgresApplyDocumentPatchBatchInput {
   readonly expectedContentRevision?: number;
   readonly settledClearProofOpIds?: readonly string[];
   readonly forceRecordBlockRevision?: boolean;
+  readonly launch?: boolean;
+  readonly invocationSelections?: unknown;
 }
 
 interface PreparedPatchCandidateEntry {
@@ -2578,6 +2580,8 @@ async function prepareDocumentPatchOperations(
     readonly operations: readonly PostgresDocumentPatchPlannedOperation[];
     readonly actorSnapshot?: Record<string, unknown>;
     readonly forceRecordBlockRevision?: boolean;
+    readonly launch?: boolean;
+    readonly invocationSelections?: unknown;
     readonly loadCandidate: (
       messageId: string,
       family: "edit-message" | "block-undo" | "recall-message",
@@ -2608,6 +2612,20 @@ async function prepareDocumentPatchOperations(
         baseBody: op.previousBody,
         ...(actorSnapshot ? { actorSnapshot } : {}),
       });
+      const bodyChanged = preparedEdit.body !== preparedEdit.bundle.body;
+      const editInvocationSelections =
+        input.operations.length === 1 &&
+        input.invocationSelections !== undefined &&
+        preparedEdit.body === preparedEdit.incomingBody
+          ? input.invocationSelections
+          : undefined;
+      const launchOnEdit =
+        actor.kind === "user" &&
+        input.launch !== false &&
+        (
+          (bodyChanged && addedSummonTexts(preparedEdit.bundle.body, preparedEdit.body).length > 0) ||
+          editInvocationSelections !== undefined
+        );
       preparedOps.push({
         kind: "edit",
         messageId,
@@ -2618,9 +2636,13 @@ async function prepareDocumentPatchOperations(
         previousBody: preparedEdit.bundle.body,
         nextBody: preparedEdit.body,
         ...(op.nextAttachments !== undefined ? { nextAttachments: op.nextAttachments } : {}),
-        wakeMentionScope: preparedEdit.body === preparedEdit.bundle.body ? null : canonicalEditWakeMentionScope(
+        // Record catch-up wake scope for every body edit regardless of whether
+        // the edit also introduces a new-instance summon: push and launch are independent.
+        wakeMentionScope: !bodyChanged ? null : canonicalEditWakeMentionScope(
           effectiveEditMentionScope({ body: preparedEdit.body, from: { kind: candidate.senderKind } }, preparedEdit.bundle.body),
         ),
+        ...(launchOnEdit ? { launch: true } : {}),
+        ...(launchOnEdit && editInvocationSelections !== undefined ? { invocationSelections: editInvocationSelections } : {}),
       });
       candidateByMessageId.set(messageId, {
         candidate,
@@ -2722,6 +2744,8 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
     operations: input.operations,
     ...(actorSnapshot ? { actorSnapshot } : {}),
     forceRecordBlockRevision: input.forceRecordBlockRevision,
+    ...(input.launch !== undefined ? { launch: input.launch } : {}),
+    ...(input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
     loadCandidate: (messageId, family) =>
       messages.mutationCandidateInTx(transaction, {
         spaceId, channelId, messageId, principal: actor, family, lock: true, includeDeleted: false,

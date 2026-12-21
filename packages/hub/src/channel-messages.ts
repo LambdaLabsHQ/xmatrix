@@ -386,6 +386,86 @@ export function selectEditRestingWakePlan(
   });
 }
 
+async function dispatchEditAddedSummons(
+  env: Env,
+  input: {
+    readonly channelId: string;
+    readonly messageId: string;
+    readonly entityVersion: number;
+    readonly prevBody: string;
+    readonly editedBody: string;
+    readonly actorUserId: string;
+    readonly newSummons: readonly string[];
+    readonly ensurePresence: () => Promise<Awaited<ReturnType<typeof resolveEditPresence>>>;
+  },
+): Promise<MessageLaunchRejection[]> {
+  let launchableSummons: readonly string[] = input.newSummons;
+  if (hasBirthplaceDeclarationCandidates(input.prevBody)) {
+    const born = await runtimeRepository(env).listBirthplaceInstances({
+      requestId: `edit-birthplace-check:${input.messageId}:${input.entityVersion}`.slice(0, 200),
+      channelId: input.channelId,
+      sourceMessageId: input.messageId,
+    }).catch(() => []);
+    if (born.length > 0) {
+      const resolvedPresence = await input.ensurePresence();
+      const liveById = new Map(
+        (resolvedPresence?.instanceRecords ?? [])
+          .filter((record) => isChannelResidentInstance(record))
+          .map((record) => [record.id, record] as const),
+      );
+      const liveBorn: BirthplaceLiveInstance[] = [];
+      for (const entry of born) {
+        const live = liveById.get(entry.instanceId);
+        if (!live || entry.ordinal === undefined) continue;
+        liveBorn.push({
+          instanceId: entry.instanceId,
+          ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
+          agent: entry.agentName || live.label || "agent",
+          ordinal: entry.ordinal,
+        });
+      }
+      if (liveBorn.length > 0) {
+        const { modifiedSummonTexts } = diffBirthplaceSummonDelta(input.prevBody, input.editedBody, liveBorn);
+        if (modifiedSummonTexts.length > 0) {
+          const modifiedCounts = new Map<string, number>();
+          for (const text of modifiedSummonTexts) {
+            const key = text.trim().toLowerCase();
+            if (key) modifiedCounts.set(key, (modifiedCounts.get(key) ?? 0) + 1);
+          }
+          const remaining: string[] = [];
+          for (const summonText of input.newSummons) {
+            const key = summonText.trim().toLowerCase();
+            const skip = modifiedCounts.get(key) ?? 0;
+            if (skip > 0) {
+              modifiedCounts.set(key, skip - 1);
+            } else {
+              remaining.push(summonText);
+            }
+          }
+          launchableSummons = remaining;
+        }
+      }
+    }
+  }
+  if (launchableSummons.length === 0) return [];
+  const dispatched = await dispatchRegistrationLaunchesAfterMessage({
+    env,
+    channelId: input.channelId,
+    messageId: input.messageId,
+    body: input.editedBody,
+    actorUserId: input.actorUserId,
+    sourceRevision: input.entityVersion,
+    allowedSummonTexts: [...launchableSummons],
+  }).catch((error: unknown) => {
+    captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+    });
+    return undefined;
+  });
+  return dispatched?.rejected ? [...dispatched.rejected] : [];
+}
+
 async function resolveEditPresence(
   env: Env,
   channelId: string,
@@ -596,75 +676,20 @@ export async function channelMessageCommand(
       if (input.skipLaunchDispatch !== true && newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
-        postWakeTasks.push((async () => {
-          let launchableSummons = newSummons;
-          if (hasBirthplaceDeclarationCandidates(prevBody)) {
-            const born = await runtimeRepository(env).listBirthplaceInstances({
-              requestId: `edit-birthplace-check:${editedMessageId}:${entityVersion}`.slice(0, 200),
-              channelId,
-              sourceMessageId: editedMessageId,
-            }).catch(() => []);
-            if (born.length > 0) {
-              const resolvedPresence = await ensurePresence();
-              const liveById = new Map(
-                (resolvedPresence?.instanceRecords ?? [])
-                  .filter((record) => isChannelResidentInstance(record))
-                  .map((record) => [record.id, record] as const),
-              );
-              const liveBorn: BirthplaceLiveInstance[] = [];
-              for (const entry of born) {
-                const live = liveById.get(entry.instanceId);
-                if (!live || entry.ordinal === undefined) continue;
-                liveBorn.push({
-                  instanceId: entry.instanceId,
-                  ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
-                  agent: entry.agentName || live.label || "agent",
-                  ordinal: entry.ordinal,
-                });
-              }
-              if (liveBorn.length > 0) {
-                const { modifiedSummonTexts } = diffBirthplaceSummonDelta(prevBody, editedBody, liveBorn);
-                if (modifiedSummonTexts.length > 0) {
-                  const modifiedCounts = new Map<string, number>();
-                  for (const text of modifiedSummonTexts) {
-                    const key = text.trim().toLowerCase();
-                    if (key) modifiedCounts.set(key, (modifiedCounts.get(key) ?? 0) + 1);
-                  }
-                  launchableSummons = [];
-                  for (const summonText of newSummons) {
-                    const key = summonText.trim().toLowerCase();
-                    const skip = modifiedCounts.get(key) ?? 0;
-                    if (skip > 0) {
-                      modifiedCounts.set(key, skip - 1);
-                    } else {
-                      launchableSummons.push(summonText);
-                    }
-                  }
-                }
-              }
-            }
-          }
-          if (launchableSummons.length > 0) {
-            const dispatched = await dispatchRegistrationLaunchesAfterMessage({
-              env,
-              channelId,
-              messageId: editedMessageId,
-              body: editedBody,
-              actorUserId,
-              sourceRevision: entityVersion,
-              allowedSummonTexts: launchableSummons,
-            }).catch((error: unknown) => {
-              captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
-                channelId,
-                messageId: editedMessageId,
-              });
-              return undefined;
-            });
-            // Unidirectional document integrity: runtime launch conditions project from
-            // invocation/runtime records rather than mutating user-authored message bodies.
-            if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
-          }
-        })());
+        postWakeTasks.push(
+          dispatchEditAddedSummons(env, {
+            channelId,
+            messageId: editedMessageId,
+            entityVersion,
+            prevBody,
+            editedBody,
+            actorUserId,
+            newSummons,
+            ensurePresence,
+          }).then((rejected) => {
+            if (rejected.length > 0) launchRejections.push(...rejected);
+          }),
+        );
       }
       postWakeTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited));
       const editedSequence = typeof edited.sequence === "number" ? edited.sequence : undefined;
@@ -799,10 +824,13 @@ export async function deliverDocumentPatchBatchSideEffects(
   result: Record<string, unknown>,
   principal: AuthorityPrincipal,
   scope: Parameters<typeof resolveEditPresence>[2],
+  options?: { readonly skipLaunchDispatch?: boolean },
 ): Promise<{
   readonly receipt: Record<string, unknown>;
   readonly editedMessages: { message: Record<string, unknown>; previousBody: string }[];
   readonly tombstoneMessages: Record<string, unknown>[];
+  readonly wokenInstanceIds: string[];
+  readonly editPostCommits: CommittedEditPostCommit[];
 }> {
   const { editedMessages, tombstoneMessages, reanchoredCommentMessages, fanoutSpaceId, liveRouting, ...receipt } = result;
   const edits = Array.isArray(editedMessages)
@@ -814,6 +842,7 @@ export async function deliverDocumentPatchBatchSideEffects(
   const reanchoredComments = Array.isArray(reanchoredCommentMessages)
     ? reanchoredCommentMessages as Record<string, unknown>[]
     : [];
+  const actorUserId = principal.kind === "user" ? principal.id : undefined;
   // A multi-block patch can mix directed edits, broadcast edits and
   // context-only updates. Only the final frame advances the content cursor.
   const precomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
@@ -827,28 +856,56 @@ export async function deliverDocumentPatchBatchSideEffects(
     }),
     ...[...tombstones, ...reanchoredComments].map((message) => ({ message, routing: undefined })),
   ];
-  const presence = updates.some(({ routing }) => routing?.hasExact && !routing.hasBroadcast)
+  let presence = updates.some(({ routing }) => routing?.hasExact && !routing.hasBroadcast)
     ? await resolveEditPresence(env, channelId, scope) : undefined;
+  let presencePromise: Promise<typeof presence> | null = null;
+  const ensurePresence = () => {
+    if (presence !== undefined) return Promise.resolve(presence);
+    presencePromise ??= resolveEditPresence(env, channelId, scope).then((resolved) => {
+      presence = resolved;
+      return resolved;
+    });
+    return presencePromise;
+  };
+  const wokenByMessageId = new Map<string, Set<string>>();
+  const allWoken = new Set<string>();
+  const recordWoken = (messageId: unknown, ids: readonly string[]) => {
+    if (typeof messageId !== "string" || ids.length === 0) return;
+    let bucket = wokenByMessageId.get(messageId);
+    if (!bucket) {
+      bucket = new Set<string>();
+      wokenByMessageId.set(messageId, bucket);
+    }
+    for (const id of ids) {
+      bucket.add(id);
+      allWoken.add(id);
+    }
+  };
   for (const [idx, { message, routing }] of updates.entries()) {
     const targets = routing?.hasExact && !routing.hasBroadcast && presence
       ? selectEditNotifyInstanceIds(message, presence.instanceRecords, { previousBody: String(message.previousBody) })
       : [];
+    // Push every committed edit to existing live and resting Agents independent of
+    // whether the edit also introduces a new-instance summon.
     const delivered = await broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
       wakeAllLiveAgents: Boolean(routing && (routing.hasBroadcast || !routing.hasExact)),
       ...(routing?.hasBroadcast ? {} : { attentionTargetInstanceIds: targets }),
       ...(idx === updates.length - 1 ? { contentAuthority: contentAuthorityFromReceipt(receipt) } : {}),
       ...(precomputedRouting ? { precomputedRouting } : {}),
     });
+    recordWoken(message.messageId, delivered);
     if (routing && typeof message.messageId === "string" && typeof message.body === "string") {
-      await wakeRestingAgentsForBlockChange(env, {
+      const wokenResting = await wakeRestingAgentsForBlockChange(env, {
         channelId, messageId: message.messageId, entityVersion: Number(message.entityVersion), body: message.body,
+        ...(actorUserId ? { actorUserId } : {}),
         plan: selectEditRestingWakePlan(message, presence?.instanceRecords ?? [], { previousBody: String(message.previousBody) }),
         wokenLiveInstanceIds: delivered,
       });
+      recordWoken(message.messageId, wokenResting);
     }
   }
-  const actorUserId = principal.kind === "user" ? principal.id : undefined;
   const postTasks: Promise<unknown>[] = [];
+  const editPostCommits: CommittedEditPostCommit[] = [];
   let substantivePatchEdit: "first_message_edit" | "edit" | undefined;
   for (const { message, previousBody } of edits) {
     postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, message));
@@ -857,6 +914,40 @@ export async function deliverDocumentPatchBatchSideEffects(
     const body = typeof message.body === "string" ? message.body : "";
     if (isSubstantiveChannelEdit({ previousBody, nextBody: body, sequence: seq })) {
       substantivePatchEdit = seq === 1 ? "first_message_edit" : (substantivePatchEdit ?? "edit");
+    }
+    if (actorUserId && typeof message.messageId === "string" && body !== previousBody) {
+      const editedMessageId = message.messageId;
+      const entityVersion = typeof message.entityVersion === "number" ? message.entityVersion : 1;
+      const editedAt = typeof message.editedAt === "string" ? message.editedAt : new Date().toISOString();
+      const newSummons = addedSummonTexts(previousBody, body);
+      const entry: CommittedEditPostCommit = {
+        channelId,
+        messageId: editedMessageId,
+        entityVersion,
+        previousBody,
+        body,
+        actorUserId,
+        editedAt,
+        launchRejections: [],
+        wokenInstanceCount: wokenByMessageId.get(editedMessageId)?.size ?? 0,
+      };
+      editPostCommits.push(entry);
+      if (options?.skipLaunchDispatch !== true && newSummons.length > 0) {
+        postTasks.push(
+          dispatchEditAddedSummons(env, {
+            channelId,
+            messageId: editedMessageId,
+            entityVersion,
+            prevBody: previousBody,
+            editedBody: body,
+            actorUserId,
+            newSummons,
+            ensurePresence,
+          }).then((rejected) => {
+            if (rejected.length > 0) entry.launchRejections.push(...rejected);
+          }),
+        );
+      }
     }
   }
   if (substantivePatchEdit) {
@@ -881,7 +972,7 @@ export async function deliverDocumentPatchBatchSideEffects(
     }
   }
   if (postTasks.length > 0) await Promise.all(postTasks);
-  return { receipt, editedMessages: edits, tombstoneMessages: tombstones };
+  return { receipt, editedMessages: edits, tombstoneMessages: tombstones, wokenInstanceIds: [...allWoken], editPostCommits };
 }
 
 export async function channelMessageMove(

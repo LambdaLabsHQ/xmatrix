@@ -607,6 +607,16 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
       }));
   };
 
+  // Two plain edits to one block while offline. The second adds only punctuation.
+  const successive = [
+    { version: 2, mentionScope: "", occurredAt: "2026-12-14T15:00:36.000Z", body: "continue" },
+    { version: 3, mentionScope: "", occurredAt: editedAt, body: "continue." },
+  ];
+  const replay = await runCase(antigravitySession(), "continue.", 3, successive);
+  assert.deepEqual(replay.map(({ version, message }) => [version, message.body]), [[2, "continue"], [3, "continue."]]);
+  const seen = await runCase(antigravitySession(), "continue.", 3, successive, { editedVersions: { "m-multi": 2 } });
+  assert.deepEqual(seen.map(({ version }) => version), [3]);
+
   const appendEdits = [
     { version: 2, mentionScope: "@antigravity:1", occurredAt: "2026-12-14T15:00:36.000Z", body: aBody, bodyHash: "hash-v2" },
     { version: 3, mentionScope: "@codex:2", occurredAt: editedAt, body: bothBody, bodyHash: "hash-v3-both" },

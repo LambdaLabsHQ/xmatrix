@@ -543,7 +543,7 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
 
       frames.push({ type: "channel_message_updated", channelId, message });
 
-      const resolvedWake = resolveCatchupEditWake(
+      const resolvedWakes = resolveCatchupEditWakes(
         entry,
         message,
         recipient,
@@ -552,7 +552,7 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
         hasExplicitSnapshot,
         snapshotFromSeq,
       );
-      if (resolvedWake) {
+      for (const resolvedWake of resolvedWakes) {
         const wakeMessage = resolvedWake.version !== currentVersion && resolvedWake.body !== null
           ? {
               ...message,
@@ -828,7 +828,7 @@ function parseValidEditCatchupCursor(
   return { editedAt: new Date(editedMs).toISOString(), sequence: value.sequence };
 }
 
-function resolveCatchupEditWake(
+function resolveCatchupEditWakes(
   entry: AgentChannelEditedMessageEntry,
   message: ChannelMessage,
   recipient: {
@@ -841,7 +841,7 @@ function resolveCatchupEditWake(
   exactSinceMs: number,
   hasExplicitSnapshot: boolean,
   snapshotFromSeq: number | undefined,
-): { version: number; steerAllowed: boolean; body: string | null; bodyHash: string | null; editedAt: string | null } | null {
+): Array<{ version: number; steerAllowed: boolean; body: string | null; bodyHash: string | null; editedAt: string | null }> {
   if (entry.notifyingEdits !== undefined) {
     const useStrictOccurredCutoff = seenVersion === undefined && (!hasExplicitSnapshot || snapshotFromSeq !== undefined);
     const latestNotifying = entry.notifyingEdits[entry.notifyingEdits.length - 1];
@@ -850,8 +850,8 @@ function resolveCatchupEditWake(
     const latestNotifyingMessage = latestNotifyingBody !== message.body
       ? { ...message, body: latestNotifyingBody }
       : message;
-    for (let i = entry.notifyingEdits.length - 1; i >= 0; i -= 1) {
-      const candidate = entry.notifyingEdits[i]!;
+    const wakes: Array<{ version: number; steerAllowed: boolean; body: string | null; bodyHash: string | null; editedAt: string | null }> = [];
+    for (const candidate of entry.notifyingEdits) {
       if (seenVersion !== undefined && candidate.version <= seenVersion) continue;
       if (useStrictOccurredCutoff) {
         const occurredMs = Date.parse(candidate.occurredAt);
@@ -869,27 +869,27 @@ function resolveCatchupEditWake(
           !agentEditedMessageShouldWake(latestNotifyingMessage, recipient, latestNotifyingBody)) {
         continue;
       }
-      return {
+      wakes.push({
         version: candidate.version,
         steerAllowed: agentEditedMessageMaySteer(candidateMessage, recipient, candidate.mentionScope),
         body: candidateBody,
         bodyHash: typeof candidate.bodyHash === "string" ? candidate.bodyHash : null,
         editedAt: typeof candidate.occurredAt === "string" && candidate.occurredAt ? candidate.occurredAt : null,
-      };
+      });
     }
-    return null;
+    return wakes;
   }
   const wakeVersion = entry.notifyAgentsMaxVersion;
-  if (wakeVersion === null) return null;
-  if (seenVersion !== undefined && wakeVersion <= seenVersion) return null;
-  if (!agentEditedMessageShouldWake(message, recipient, entry.notifyMentionScope)) return null;
-  return {
+  if (wakeVersion === null) return [];
+  if (seenVersion !== undefined && wakeVersion <= seenVersion) return [];
+  if (!agentEditedMessageShouldWake(message, recipient, entry.notifyMentionScope)) return [];
+  return [{
     version: wakeVersion,
     steerAllowed: agentEditedMessageMaySteer(message, recipient, entry.notifyMentionScope),
     body: null,
     bodyHash: null,
     editedAt: null,
-  };
+  }];
 }
 
 function historyLimit(value: number, allowZero: boolean): number {

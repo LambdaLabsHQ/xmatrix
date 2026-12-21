@@ -61,7 +61,11 @@ import {
   postgresPrepareAndCommitDocumentPatchInTx,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
-import { dispatchProductMessagePostCommit, dispatchProductMessageTombstonePostCommit } from "./product-message-post-commit";
+import {
+  dispatchProductMessageEditPostCommit,
+  dispatchProductMessagePostCommit,
+  dispatchProductMessageTombstonePostCommit,
+} from "./product-message-post-commit";
 import { canonicalJson } from "./relay-v2-primitives";
 import { runPrincipalOf } from "./run-principal";
 import type { Env } from "./types";
@@ -585,6 +589,10 @@ async function runUnifiedTransactionCore(
                     expectedContentRevision: expectedRevision,
                     ...(settledClearProofOpIds ? { settledClearProofOpIds } : {}),
                     forceRecordBlockRevision: plan.clearsEntireWindow === true,
+                    ...(input.session?.launch !== undefined ? { launch: input.session.launch } : {}),
+                    ...(input.session?.invocationSelections !== undefined
+                      ? { invocationSelections: input.session.invocationSelections }
+                      : {}),
                   },
                 );
 
@@ -953,7 +961,16 @@ async function runUnifiedTransactionCore(
             { ...effects.flowCommitResult, reanchoredCommentMessages },
             actor.principal,
             scope,
-          ),
+            ...(input.session?.launch === false ? [{ skipLaunchDispatch: true }] : []),
+          ).then(async ({ editPostCommits }) => {
+            if (editPostCommits.length > 0) {
+              await Promise.all(
+                editPostCommits.map((editPostCommit) =>
+                  dispatchProductMessageEditPostCommit({ env, ...editPostCommit }).catch(() => undefined),
+                ),
+              );
+            }
+          }),
         );
         if (actor.principal.kind === "user" && effects.flowRecalledChunkIds && effects.flowRecalledChunkIds.length > 0) {
           const committedAt =

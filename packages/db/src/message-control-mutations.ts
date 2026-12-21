@@ -13,14 +13,14 @@ import { channelStopScope, fenceChannelRunsForStop } from "./channel-stop-fence.
 import { messageIsSpeech, messageSpeechSql } from "./message-attention-wait.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
-import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
+import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons, prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
 import { CHANNEL_QUIET_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { defaultMessagePosition, channelVisibilityScope } from "@xmatrix/protocol";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
 import { resolveMessageWorkTarget } from "./message-work-target.js";
 
 import type { DatabaseTransaction } from "./contracts.js";
-import { channelCapabilityCte, channelCapabilityPredicate, requireChannelCapability, requireAuthorizedChannel } from "./channel-capability-policy.js";
+import { channelCapabilityCte, channelCapabilityPredicate, requireAuthorizedChannel } from "./channel-capability-policy.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { assertNoDuplicateSettledRecoveryOps, normalizeDocumentRecoveryOpIds, settleDocumentRecoveryOpsInTx } from "./document-settled-ops.js";
 import { storedMessagePreview } from "./message-preview.js";
@@ -1460,35 +1460,16 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const entityVersion = expectedVersion + 1;
       const { bodyHash, recordDigest, senderSnapshotDigest } = preparedDigests(input.prepared);
       const nextBodyText = typeof input.nextBody === "string" ? input.nextBody : "";
-      let authorizedSelections: Awaited<ReturnType<typeof authorizeMessageInvocationSelections>> | undefined;
-      if (input.invocationSelections !== undefined) {
-        const normalizedSelections = input.invocationSelections && typeof input.invocationSelections === "object" && !Array.isArray(input.invocationSelections)
-          ? { ...(input.invocationSelections as Record<string, unknown>), sourceRevision: entityVersion }
-          : input.invocationSelections;
-        authorizedSelections = await authorizeMessageInvocationSelections(transaction, {
-          spaceId, channelId, principal, body: nextBodyText, bodyHash,
-          revision: entityVersion, selections: normalizedSelections,
-        });
-      }
-      const wantsLaunch = principal.kind === "user" && input.launch === true && (
-        authorizedSelections !== undefined || messageSummons(nextBodyText)
-      );
-      if (wantsLaunch && authorizedSelections === undefined) {
-        await requireChannelCapability(transaction, {
-          spaceId, channelId, principal, capability: "runtime_new_work",
-          error: (failure) => new MessageAuthorityError(failure.code, failure.status, failure.message),
-        });
-      }
-      const agentInvocationTargetsJson = wantsLaunch
-        ? JSON.stringify({
-            entityVersion,
-            bodyHash,
-            targets: [],
-            ...(authorizedSelections ? { selections: authorizedSelections } : {}),
-            launch: true,
-            editorUserId: principal.id,
-          })
-        : undefined;
+      const agentInvocationTargetsJson = await prepareEditInvocationTargetsJson(transaction, {
+        spaceId,
+        channelId,
+        principal,
+        entityVersion,
+        bodyHash,
+        nextBodyText,
+        ...(input.launch !== undefined ? { launch: input.launch } : {}),
+        ...(input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
+      });
       if (normalizedRecoveryOpIds.length > 0) {
         await assertNoDuplicateSettledRecoveryOps(transaction, { spaceId, docId: messageId, opIds: normalizedRecoveryOpIds });
       }
