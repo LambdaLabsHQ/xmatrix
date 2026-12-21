@@ -100,6 +100,10 @@ const exactOrLifecycleOwnerAuthorities = [
   // Lazily backfills immutable `public_id` on exact `(space_id, channel_id)` keys
   // already returned by an authorized Channel catalog or Space control reader.
   "public-share-routes.ts",
+  // System app-retention expiry (`expireAppAuthoredMessages`, called from
+  // `content-control.ts`) joins `data.channels` only to derive `visibilityScopeId`
+  // for redaction tombstones of expired app-authored messages in one Space.
+  "message-maintenance-sql.ts",
 ];
 
 test("every PostgreSQL Channel reader is shared-policy backed or an explicit exact boundary", () => {

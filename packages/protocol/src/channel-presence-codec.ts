@@ -1,7 +1,8 @@
 import { parseAgentRegistrationKey } from "./agent-registration.js";
 import { agentInstanceMemberPresence } from "./channel-presence-selectors.js";
 import type { SerializedAgentInstance } from "./authority-foundation.js";
-import { withRegistrationQuota, type ChannelMemberPresence, type SerializedChannel } from "./authority-runtime.js";
+import type { ChannelMemberPresence, SerializedChannel } from "./authority-runtime.js";
+import { withRegistrationQuota } from "./llm-quota-helpers.js";
 import { emptyChannelPresence, presenceInstanceId, reduceChannelPresence,
   type AgentInstancePresence, type ChannelPresence, type LiveChannel, type HumanPresence } from "./channel-presence.js";
 

@@ -1,6 +1,6 @@
 import type { AuthorityDatabase } from "./contracts.js";
 import { BillingControlError, type BillingProvider, type PostgresBillingRepository } from "./billing-control.js";
-import { accountRevokedSql } from "./account-deletion.js";
+import { accountRevokedSql } from "./account-revoked.js";
 
 const STORE_TOKEN_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
