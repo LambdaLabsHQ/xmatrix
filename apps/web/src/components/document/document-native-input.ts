@@ -129,6 +129,14 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
         // with no compositionstart. Do not cancel the browser's keydown.
         if (event.keyCode === 229 || event.isComposing || view.composing) return event.key === "Enter";
         hardwareKey = event;
+        // ProseMirror's DOMObserver treats a move to the start just after
+        // focus as a browser reset. A real navigation key ends that heuristic
+        // before either selectionchange or a following deletion can flush it.
+        if (/^(?:Home|End|Arrow(?:Left|Right|Up|Down)|Page(?:Up|Down))$/u.test(event.key)
+          && !event.defaultPrevented && view.editable && view.hasFocus()) {
+          const input = (view as EditorView & { input?: { lastFocus?: number } }).input;
+          if (input?.lastFocus) input.lastFocus = 0;
+        }
         if (event.key === "Backspace" || event.key === "Delete") syncSelection(view, event);
         if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !handlers.isBusy?.(view)) {
           captureEnter(view, event);
