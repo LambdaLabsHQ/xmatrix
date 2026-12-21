@@ -1,0 +1,9 @@
+id: no-direct-postgres-message-write
+valid:
+  - 'const rows = await new PostgresMessageRepository(db).history(input);'
+invalid:
+  - 'await new PostgresMessageRepository(db).append(input);'
+  - |
+    await new PostgresMessageRepository(
+      db,
+    ).edit(input);

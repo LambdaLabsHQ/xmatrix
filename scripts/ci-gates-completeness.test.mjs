@@ -17,6 +17,7 @@ test("every root check:* and *:check script in package.json is wired into script
   // Local/release-only scripts that intentionally do not run as standalone PR CI lanes.
   const exempt = new Set([
     "check",
+    "check:ast-grep:test", // sub-step already executed inside check:ast-grep
     "check:unidirectional-ifc", // runs inside apps/web/scripts/run-check-ci.mjs (web-check job)
     "version:check-order", // runs on release train tags
     "lint:check", // runs via oxlint in ci.mjs

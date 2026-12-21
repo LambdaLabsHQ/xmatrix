@@ -52,8 +52,6 @@ import {
   parseChannelContentRevision,
 } from "@/lib/relay-v2/channel-content-revision";
 import {
-} from "@/components/dashboard/human-profile-editor";
-import {
   isValidChannelMessage,
 } from "./workspace-shell-recovered";
 

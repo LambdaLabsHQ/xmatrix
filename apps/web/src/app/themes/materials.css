@@ -26,7 +26,7 @@ html[data-app-theme] .xmatrix-app .app-empty-state p {
 }
 
 /* ---- controls inside panels: glass troughs ---- */
-html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.hidden):not([hidden]):not([type="file"]):not(.app-paper-inline-field), textarea:not(.app-paper-inline-field), select) {
+html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.hidden):not([hidden]):not([type="file"]), textarea, select) {
   background: var(--m-trough-bg) !important;
   border-color: transparent !important;
   box-shadow: var(--m-trough-shadow) !important;
@@ -34,7 +34,7 @@ html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input
   backdrop-filter: blur(2px) saturate(1.08);
 }
 
-html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.app-paper-inline-field), textarea:not(.app-paper-inline-field)):focus {
+html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input, textarea):focus {
   box-shadow: var(--m-trough-focus) !important;
 }
 
@@ -100,10 +100,6 @@ html[data-app-theme] .xmatrix-app .app-message-surface {
   }
 }
 
-html[data-app-theme] .xmatrix-app .app-message-surface :is(.app-panel-header, .app-composer) {
-  background: transparent !important;
-}
-
 /* Message goal chips are status labels, not glass controls. Keep them readable
    even when a material theme overrides utility backgrounds inside the timeline. */
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-goal-status-badge,
@@ -152,24 +148,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-goal-status-badge-neutral {
    composer rules paint their own fill and backdrop, so this block pins the
    shared tokens: the blur softens the backdrop, the lens bends it, then
    saturation lifts it. */
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-box:not(.app-agent-work-card).app-material-liquid-pill {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-box.app-material-liquid-pill {
   background: var(--app-liquid-surface-bg) !important;
   background-color: var(--app-liquid-surface-bg) !important;
   --app-liquid-backdrop-filter: var(--app-liquid-material) var(--app-liquid-lens,) var(--app-liquid-vibrancy) !important;
   -webkit-backdrop-filter: var(--app-liquid-backdrop-filter) !important;
   backdrop-filter: var(--app-liquid-backdrop-filter) !important;
-}
-
-@media (max-width: 767px) {
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-shell {
-    background: transparent !important;
-    background-color: transparent !important;
-    background-image: none !important;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-    box-shadow: none !important;
-    filter: none !important;
-  }
 }
 
 /* the slab-level glass tokens (consumed by LiquidGlassSurface panes) */

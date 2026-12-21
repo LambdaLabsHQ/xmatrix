@@ -80,7 +80,6 @@ import {
 import {
   channelKey,
   commitSent,
-  insertMention,
   patchDraft,
 } from "@/components/dashboard/composer-draft-algebra";
 import { useAgentTraceHistorySync } from "@/components/dashboard/use-agent-trace-history-sync";
@@ -529,18 +528,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   const handleTimelineOpenThread = useStableCallback((message: TimelineItem) => {
     void openMessageThread(message);
-  });
-
-  const handleTimelineMentionSender = useStableCallback((message: TimelineItem) => {
-    insertMentionIntoComposer(message.senderMention || message.author);
-  });
-
-  const handleTimelineComposeMention = useStableCallback((mention: string) => {
-    insertMentionIntoComposer(mention);
-  });
-
-  const handlePrefillChannelCommand = useStableCallback((commandPrefix: string) => {
-    prefillCommandIntoComposer(commandPrefix);
   });
 
   const handleTimelineRebornSender = useStableCallback((message: TimelineItem) => {
@@ -2061,17 +2048,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.viewRef.current = "messages";
       s.selectedChannelIdRef.current = channelId;
       setWorkspaceSearchOpen(false);
-      if (!hasDocumentTarget && !s.isMobileViewportRef.current) {
-        const existingDraft = composerDraftAtom.read(channelKey(channelId));
-        if (
-          existingDraft.text.length > 0 ||
-          existingDraft.attachments.length > 0 ||
-          existingDraft.replyTarget !== null ||
-          existingDraft.discussionQuote !== null
-        ) {
-          composerDraftAtom.focusChannel(channelKey(channelId));
-        }
-      }
       // No eager mark-read here: the timeline reports rendered rows through
       // handleTimelineMessageExposed once the navigation lands, so the cursor
       // only clears for messages the user actually got on screen.
@@ -2334,7 +2310,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     token: s.token, user: s.user, view: s.view, beginConversation, selectedPageId: s.selectedPageId, selectedChannelId: s.selectedChannelId, currentSpaceId: s.currentSpaceId, spaces: s.spaces, setView,
     setSelectedPageId: s.setSelectedPageId, setSelectedChannelId, setBrowserPath, setBrowserHash,
     setWorkingSpaceId, setPendingExplicitSpaceId,
-    focusComposer: (channelId: string) => composerDraftAtom.focusChannel(channelKey(channelId)),
+    focusComposer: () => {},
     seedComposer,
     jumpToMessage: queueMessageJump,
     runMobileScreenTransition: s.runMobileScreenTransition,
@@ -2417,7 +2393,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         ...(start.launch === false ? { launch: false } : {}),
         invocationSelections: start.invocationSelections,
       }, start.clientMessageId ? { clientMessageId: start.clientMessageId } : undefined);
-      composerDraftAtom.focusChannel(channelKey(channel.id));
     } catch (err) {
       if (start.clientMessageId && isPermanentOutboxRefusal(err)) {
         announceEmbedOutboxAck(start.clientMessageId);
@@ -3737,54 +3712,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }
 
-  function updateSelectedChannelDraft(
-    channelId: string,
-    updater: (draft: ReturnType<typeof composerDraftAtom.read>) => ReturnType<typeof composerDraftAtom.read>,
-    completion: "reopen" | "dismiss",
-  ) {
-    const key = channelKey(channelId);
-    const next = composerDraftAtom.updateChannel(key, updater, { persist: "debounced" });
-    composerDraftAtom.syncSurfaceAfterInsert(key, {
-      cursor: next.cursor,
-      text: next.text,
-      completion,
-      focus: true,
-    });
-  }
-
-  function insertMentionIntoComposer(mention: string) {
-    const channelId = s.selectedChannelIdRef.current;
-    const normalized = mention.trim().replace(/^[@＠]/, "");
-    if (!channelId || !normalized) return;
-    const liveCursor = composerDraftAtom.readLiveCursor(channelKey(channelId));
-    updateSelectedChannelDraft(
-      channelId,
-      (draft) =>
-        insertMention(
-          liveCursor !== undefined ? patchDraft(draft, { cursor: liveCursor }) : draft,
-          normalized,
-        ),
-      "dismiss",
-    );
-  }
-
-  function prefillCommandIntoComposer(commandPrefix: string) {
-    const channelId = s.selectedChannelIdRef.current;
-    if (!channelId || !commandPrefix.trim()) return;
-    updateSelectedChannelDraft(
-      channelId,
-      (draft) => {
-        const nextText = draft.text.trim().length === 0
-          ? commandPrefix
-          : draft.text.endsWith("\n")
-            ? `${draft.text}${commandPrefix}`
-            : `${draft.text}\n${commandPrefix}`;
-        return patchDraft(draft, { text: nextText, cursor: nextText.length });
-      },
-      "reopen",
-    );
-  }
-
   async function sendChannelMessage(
     summon?: { body?: string },
     composerSnapshot?: ComposerSendSnapshot
@@ -4547,9 +4474,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
     desktopFrameClass,
-    handleTimelineMentionSender,
-    handleTimelineComposeMention,
-    handlePrefillChannelCommand,
     handleTimelineRebornSender,
     handleTimelineQuestionnaireAnswer,
     handleTimelineOpenInternalAppLink,

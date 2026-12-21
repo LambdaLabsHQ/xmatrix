@@ -154,6 +154,13 @@ const hubTypecheck = {
   parallelGroup: "hub-checks",
   parallelLane: "typecheck",
 };
+const hubWritePorts = {
+  label: "Check Hub/DB single-writer capability ports",
+  command: pnpm,
+  args: ["run", "check:hub-db-write-ports"],
+  parallelGroup: "hub-checks",
+  parallelLane: "write-ports",
+};
 const hubBundle = {
   label: "Bundle hub for deploy",
   command: pnpm,
@@ -386,13 +393,6 @@ const nodeSetupStages = [
 ];
 const nodeTestLanes = [
   {
-    label: "Check Oxlint (--type-aware --deny-warnings)",
-    command: pnpm,
-    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
-    parallelGroup: nodeTestParallelGroup,
-    parallelLane: "oxlint",
-  },
-  {
     // Content-addressed Turbo cache replays unchanged MoonBit Z3 proofs in
     // <0.2s while re-verifying automatically on any core-mbt or prover change.
     label: "Verify MoonBit core (check, test, Z3 moon prove, zero-drift ESM)",
@@ -456,6 +456,15 @@ const nodeTestLanes = [
 ];
 const nodeStaticParallelGroup = nodeTestParallelGroup;
 const nodeStaticStages = [
+  {
+    // Runs on the static runner so multi-threaded type-aware oxlint never
+    // starves CPU-timing-sensitive protocol/db unit tests in `node-checks`.
+    label: "Check Oxlint (--type-aware --deny-warnings)",
+    command: pnpm,
+    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "oxlint",
+  },
   {
     label: "Check pinned Apple API types and operation catalog",
     command: process.execPath,
@@ -555,6 +564,34 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "agent-catalogs-check",
   },
+  {
+    label: "Check structural AST guardrails (ast-grep)",
+    command: pnpm,
+    args: ["run", "check:ast-grep"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "ast-grep-check",
+  },
+  {
+    label: "Check module boundaries & acyclicity",
+    command: pnpm,
+    args: ["run", "check:module-boundaries"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "module-boundaries-check",
+  },
+  {
+    label: "Check PostgreSQL migration DDL safety (squawk)",
+    command: pnpm,
+    args: ["run", "check:sql-migrations"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "sql-migrations-check",
+  },
+  {
+    label: "Check offline PostgreSQL SQL schema integrity",
+    command: pnpm,
+    args: ["run", "check:db-sql-schema"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "db-sql-schema-check",
+  },
 ];
 
 const partitions = {
@@ -612,6 +649,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     hubTest,
     hubBundle,
   ],
@@ -623,6 +661,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     {
       ...hubTest,
       label: "Test PostgreSQL workspace packages",
@@ -634,6 +673,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     hubBundle,
   ],
   "hub-packages": [
