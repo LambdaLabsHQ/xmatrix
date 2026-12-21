@@ -142,8 +142,9 @@ test("a dismissed draft never replays across channels after composer remount or 
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const composer = page.locator('[data-live-block-editor="insert"]').first();
   await composer.click();
-  await page.keyboard.type("This draft belongs only to general.");
-  await expectDraft(composer, "This draft belongs only to general.");
+  // A pending mention stays local. Ordinary prose commits on the first confirmed character.
+  await page.keyboard.type("@only-in-general");
+  await expectDraft(composer, "@only-in-general");
 
   // Clear and dismiss the draft in #general, then visit New conversation and switch to #other.
   await composer.fill("");

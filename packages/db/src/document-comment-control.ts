@@ -1,3 +1,4 @@
+import { openDocumentCrdt } from "./document-crdt.js";
 import type { QueryResultRow } from "pg";
 import type { ChannelDocumentCommentPayload, CrossSourceCommentSpan } from "@xmatrix/protocol";
 import {
@@ -128,9 +129,10 @@ export async function syncChannelDocumentBlockInTx(
     name: "channel_document_block_upsert_v3",
     text: `INSERT INTO data.channel_document_blocks
       (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body, entity_version,
-       author_kind, author_id, attachments_json, metadata_json, media_refs_json, archived_at, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $15)
+       author_kind, author_id, attachments_json, metadata_json, media_refs_json, archived_at, created_at, updated_at, crdt_state)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $15, $19)
       ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
+        crdt_state = CASE WHEN EXCLUDED.archived_at IS NOT NULL THEN NULL ELSE data.channel_document_blocks.crdt_state END,
         position = EXCLUDED.position,
         legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
         block_kind = EXCLUDED.block_kind,
@@ -169,6 +171,7 @@ export async function syncChannelDocumentBlockInTx(
       input.attachments !== undefined,
       input.metadata !== undefined,
       input.body !== undefined,
+      input.entityVersion === 1 && input.body && (input.blockKind ?? "prose") === "prose" ? openDocumentCrdt(input.body).encode() : null,
     ],
     maxRows: 0,
   });
@@ -530,7 +533,7 @@ export async function finalizeChannelDocumentCutoverInTx(
   await tx.query({
     name: "channel_document_cutover_archive_orphans_v2",
     text: `UPDATE data.channel_document_blocks b
-      SET archived_at = COALESCE(b.archived_at, $3),
+      SET crdt_state = NULL, archived_at = COALESCE(b.archived_at, $3),
           updated_at = GREATEST(b.updated_at, $3)
       WHERE b.space_id = $1 AND b.channel_id = $2 AND b.archived_at IS NULL
         AND NOT EXISTS (
@@ -1323,7 +1326,7 @@ export async function moveFlowCommentAnchorInTx(tx: DatabaseTransaction, input: 
   const updated = await tx.query({
     name: "document_flow_comment_move_v1",
     text: `UPDATE data.document_comments SET anchor_block_id=$4, end_block_id=$5,
-      payload_json=(payload_json - 'endChunkId' - 'endCharOffset') || $6::jsonb,
+      payload_json=(payload_json - 'endChunkId' - 'endCharOffset' - 'passage') || $6::jsonb,
       version=version+1, updated_at=GREATEST(updated_at,$7::timestamptz)
       WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND version=$8
         AND NOT cross_source AND payload_json->>'anchorKind'='document' RETURNING comment_id`,

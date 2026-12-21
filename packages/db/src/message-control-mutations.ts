@@ -1,3 +1,6 @@
+import { openDocumentCrdt } from "./document-crdt.js";
+import { reanchorDocumentCommentAnnotationsInTx } from "./message-comment-reanchor.js";
+import { commitFlowBlockInTx } from "./document-comment-write.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { singleReadStatements } from "./single-read-statements.js";
 import {
@@ -1286,6 +1289,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
   }
 
   async mutationCandidate(input: {
+    loadDocument?: boolean;
     requestId: string;
     spaceId: string;
     channelId: string;
@@ -1312,10 +1316,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
       });
       const row = await mutableMessage(
-        read, { spaceId, channelId, messageId, principal }, false, access, input.includeDeleted,
+        read, { spaceId, channelId, messageId, principal }, false, access, input.includeDeleted, input.loadDocument,
       );
       await hydrateTombstoneSenders(read, spaceId, [row]);
-      return serializeMessage(row);
+      return input.loadDocument && row.crdt_state ? { ...serializeMessage(row), crdtState: row.crdt_state } : serializeMessage(row);
     } finally {
       await session?.close();
     }
@@ -1430,6 +1434,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
   }
 
   async updatePrepared(input: PostgresMessageMutationBase & {
+    treeEdits?: readonly import("./document-crdt.js").TreeEdit[];
     prepared: PreparedPostgresMessageRecord;
     editedAt: string;
     family?: MessageEditFamily;
@@ -1474,9 +1479,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       if (normalizedRecoveryOpIds.length > 0) {
         await assertNoDuplicateSettledRecoveryOps(transaction, { spaceId, docId: messageId, opIds: normalizedRecoveryOpIds });
       }
+      const document = typeof input.previousBody === "string" && typeof input.nextBody === "string"
+        && input.previousBody !== input.nextBody
+        ? openDocumentCrdt(input.previousBody, candidate.crdt_state).advance(input.nextBody, input.treeEdits) : undefined;
       await applyMessageEditRowUpdate(transaction, {
         spaceId, channelId, messageId, expectedVersion, entityVersion,
         bodyHash, senderSnapshotDigest, recordDigest, now, prepared: input.prepared,
+        crdtState: document?.encode(),
         nextBody: input.nextBody,
         ...(agentInvocationTargetsJson !== undefined ? { agentInvocationTargetsJson } : {}),
       });
@@ -1497,6 +1506,18 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const settledRecoveryOpIds = await settleDocumentRecoveryOpsInTx(transaction, {
         spaceId, docId: messageId, opIds: normalizedRecoveryOpIds, appliedVersion: entityVersion, allowInsert,
       });
+      if (document && Array.isArray(candidate.annotations_json) && candidate.annotations_json.length
+        && typeof input.previousBody === "string" && typeof input.nextBody === "string") {
+        await reanchorDocumentCommentAnnotationsInTx(transaction, {
+          spaceId, channelId, messageId, now, document, previousBody: input.previousBody, nextBody: input.nextBody,
+          exact: Boolean(input.treeEdits?.length),
+        });
+      }
+      const movedComments = document && candidate.has_document_comments && typeof input.previousBody === "string" && typeof input.nextBody === "string"
+        && input.previousBody !== input.nextBody && await commitFlowBlockInTx(transaction, {
+          spaceId, channelId, blockId: messageId, now, document, previousBody: input.previousBody, nextBody: input.nextBody,
+          edits: input.treeEdits,
+        });
       const result = {
         messageId, channelId, sequence: Number(candidate.timeline_sequence), entityVersion,
         editedAt: now, committedAt: now, bodyHash, senderSnapshotDigest, recordDigest,
@@ -1513,6 +1534,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         transaction, spaceId, channelId, principal, input.includeLiveRouting,
       );
       return {
+        ...(movedComments ? { movedComments: true } : {}),
         ...result,
         ...(contentRevision !== undefined ? { contentRevision } : {}),
         ...(liveRouting !== undefined ? { liveRouting } : {}),

@@ -318,10 +318,11 @@ export class RelayPageSession extends DurableObject<Env> {
           .then((point) => sink.writeDataPoint(point)).catch(() => { /* never block the page on diagnostics */ }));
       },
       loadHead: async (principal) => {
-        const { page, storageMode, blocks } = await pages(this.env).read({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
+        const { page, storageMode, blocks, crdtState } = await pages(this.env).read({ loadDocument: true, requestId: crypto.randomUUID(), spaceId: this.need("space"),
           pageId: this.need("page"), principal: pagePrincipalFromSession(principal) });
         return {
           revision: page.headRevision,
+          ...(crdtState ? { crdtState } : {}),
           body: page.body,
           agentSuggestOnly: page.agentSuggestOnly,
           storageMode,

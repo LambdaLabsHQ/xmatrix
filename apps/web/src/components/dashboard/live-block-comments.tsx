@@ -40,6 +40,7 @@ function resolveCommentRange(
   source: CommentSource, anchor: ReductionAnchorReference,
   tracker?: Map<string, TrackedCommentAnchorState>, previousBody?: string,
 ) {
+  if (anchor.detached) return null;
   const { body } = source;
   const { commentMessageId: id, quote, range } = anchor;
   const resolved = tracker

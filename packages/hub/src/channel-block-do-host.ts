@@ -1,3 +1,4 @@
+import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { resolveVoiceFinal } from "./voice-handoff-authority";
 import type { AuthorityPrincipal } from "./product-message-command";
 import {
@@ -164,6 +165,7 @@ export class ChannelBlockDoHost {
     });
     return {
       body: snapshot.body,
+      ...(snapshot.crdtState ? { crdtState: snapshot.crdtState } : {}),
       entityVersion: snapshot.entityVersion,
       ...(snapshot.hasAttachments ? { hasAttachments: true } : {}),
     };
@@ -174,12 +176,13 @@ export class ChannelBlockDoHost {
       channelId,
       blockId,
       loadBlock: (principal) => this.loadAuthoritativeHead(channelId, blockId, principal),
-      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, invocationSelections, recoveryOpIds }) => {
+      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, invocationSelections, recoveryOpIds, liveEdits }) => {
         const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
           commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`,
           messageId: blockId,
           channelId,
           body,
+          ...(liveEdits ? { liveEdits } : {}),
           ...(baseBody !== undefined ? { baseBody } : {}),
           ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
           ...(principal.actorSnapshot ? { actorSnapshot: principal.actorSnapshot } : {}),
@@ -509,7 +512,7 @@ export class ChannelBlockDoHost {
         blockId?: string;
         principal?: ChannelBlockSessionPrincipal;
         canEdit?: boolean;
-        head?: { body?: unknown; entityVersion?: unknown; hasAttachments?: unknown };
+        head?: { body?: unknown; entityVersion?: unknown; hasAttachments?: unknown; document?: unknown };
       }>();
       if (!body.ticket || !body.channelId || !body.blockId || !body.principal?.id) {
         return Response.json({ error: "Invalid channel block ticket request" }, { status: 400 });
@@ -527,6 +530,7 @@ export class ChannelBlockDoHost {
           ? {
               body: body.head.body,
               entityVersion: body.head.entityVersion,
+              ...(typeof body.head.document === "string" ? { crdtState: base64UrlDecodeBytes(body.head.document) } : {}),
               ...(body.head.hasAttachments === true ? { hasAttachments: true } : {}),
             }
           : undefined;

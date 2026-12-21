@@ -1,0 +1,75 @@
+import type { Node as DocNode } from "prosemirror-model";
+import type { InlineCommentRange } from "./channel-inline-comment.js";
+import { createCommentTransform } from "./comment-anchor-reanchor.js";
+import { markdownToPageDocSources } from "./page-document.js";
+import type { DocumentPassage } from "./pages.js";
+import { sha256Hex } from "./hex.js";
+
+export type TreePassage = Extract<DocumentPassage, { kind: "tree" }>;
+type Source = ReturnType<typeof markdownToPageDocSources>;
+
+/** Structural slots occupy their own positions. Marks, Markdown delimiters and
+ * table padding occupy none. Offsets in this string are ProseMirror positions. */
+function documentText(doc: DocNode): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  doc.descendants((node, pos) => {
+    if (!node.isInline) return true;
+    parts.push("\n".repeat(pos - cursor), node.text ?? "\uFFFC");
+    cursor = pos + node.nodeSize;
+    return false;
+  });
+  return parts.join("");
+}
+
+/** Bind an in-flight editor selection to a tree, even across equivalent source rewrites. */
+export function passageBasis(doc: DocNode): Promise<string> {
+  return sha256Hex(documentText(doc));
+}
+
+export function sourceRangeOfPassage({ sources, ends }: Source, from: number, to: number): InlineCommentRange | null {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to >= sources.length) return null;
+  while (from < to && sources[from]! < 0) from++;
+  while (to > from && ends[to - 1]! < 0) to--;
+  if (from >= to) return null;
+  const start = sources[from]!;
+  const end = ends[to - 1]!;
+  return end > start ? { start, end } : null;
+}
+
+export function passageOfSourceRange({ sources, ends }: Source, { start, end }: InlineCommentRange): TreePassage | null {
+  if (end <= start || start < 0) return null;
+  const from = sources.findIndex(offset => offset >= start && offset < end);
+  if (from < 0 || ends[from]! > end) return null;
+  let to = from + 1;
+  for (let pos = to; pos < sources.length && sources[pos]! < end; pos++) {
+    if (sources[pos]! >= start && ends[pos]! <= end) to = pos + 1;
+  }
+  return { kind: "tree", from, to };
+}
+
+/** Share parsing and the verified edit sequence across every discussion on
+ * this revision. An absent projection is distinct from a deleted passage. */
+export function documentPassageTransform(previous: string, next: string) {
+  const before = markdownToPageDocSources(previous);
+  const after = markdownToPageDocSources(next);
+  const transform = createCommentTransform(documentText(before.doc), documentText(after.doc));
+  return (range: InlineCommentRange, saved?: DocumentPassage) => {
+    if (saved?.kind === "detached") return null;
+    const original = saved ?? passageOfSourceRange(before, range);
+    if (!original) return undefined;
+    const base = sourceRangeOfPassage(before, original.from, original.to);
+    if (!base || base.start !== range.start || base.end !== range.end) return undefined;
+    const result = transform({ start: original.from, end: original.to });
+    if (!result.range) return null;
+    const { start: from, end: to } = result.range;
+    const projected = sourceRangeOfPassage(after, from, to);
+    if (!projected) return null;
+    const passage: TreePassage = { kind: "tree", from, to };
+    return {
+      passage, range: projected, text: after.doc.textBetween(from, to, " ", " ").trim(),
+      originalText: before.doc.textBetween(original.from, original.to, " ", " ").trim(),
+      preserved: result.status === "preserved",
+    };
+  };
+}
