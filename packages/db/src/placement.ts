@@ -346,13 +346,15 @@ export class PostgresChannelSpaceDirectory {
   async resolve(
     context: Omit<DatabaseRequestContext, "placement">,
     channelIdValue: string,
+    options?: { fresh?: boolean },
   ): Promise<ChannelSpaceRoute | null> {
     const channelId = boundedDatabaseIdentifier(channelIdValue, "channelId");
-    const cached = this.directoryDatabase.placementHints?.getChannelRoute(channelId);
+    const cached = options?.fresh ? undefined : this.directoryDatabase.placementHints?.getChannelRoute(channelId);
     if (cached) return cached;
     const read = await this.readRoute<ChannelSpaceRouteRow>(context, channelId,
       "channel_space_directory_resolve_v2", CHANNEL_ROUTE_SQL);
     if (read) this.directoryDatabase.placementHints?.rememberChannelRoute(read.route);
+    else this.directoryDatabase.placementHints?.forgetChannelRoute(channelId);
     return read && read.route;
   }
 
@@ -366,10 +368,11 @@ export class PostgresChannelSpaceDirectory {
   async resolveWithPlacement(
     context: Omit<DatabaseRequestContext, "placement">,
     channelIdValue: string,
+    options?: { fresh?: boolean },
   ): Promise<{ route: ChannelSpaceRoute; placement: SpacePlacement | null } | null> {
     const channelId = boundedDatabaseIdentifier(channelIdValue, "channelId");
     const hints = this.directoryDatabase.placementHints;
-    const cachedRoute = hints?.getChannelRoute(channelId);
+    const cachedRoute = options?.fresh ? undefined : hints?.getChannelRoute(channelId);
     const cachedPlacement = cachedRoute ? hints?.get(cachedRoute.spaceId) : undefined;
     if (cachedRoute && cachedPlacement) {
       return { route: cachedRoute, placement: cachedPlacement };
@@ -391,7 +394,10 @@ export class PostgresChannelSpaceDirectory {
           placement.plan_class AS placement_plan_class
         FROM (${CHANNEL_ROUTE_SQL}) route
         LEFT JOIN control.space_placement placement ON placement.space_id = route.space_id`);
-    if (!read) return null;
+    if (!read) {
+      hints?.forgetChannelRoute(channelId);
+      return null;
+    }
     const { route, row } = read;
     if (row.placement_space_id === null) return { route, placement: null };
     const current = placement({

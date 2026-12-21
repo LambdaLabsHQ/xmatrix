@@ -18,6 +18,7 @@ test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, 
 
   const updates = [];
   let syncedAnnotationsJson = null;
+  let bumpedRevision = false;
   const fakeTx = {
     async query(q) {
       if (q.name === "message_doc_comment_annotations_lock_v1") {
@@ -70,8 +71,8 @@ test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, 
         updates.push({ id: q.values[2], payload: JSON.parse(q.values[3]) });
         return [{ version: 2, updated_at: "2026-12-15T20:50:00Z" }];
       }
-      if (q.name === "message_doc_comment_annotations_json_lock_v1") {
-        assert.match(q.text, /container_kind\s*=\s*'channel'/);
+      if (q.name === "message_doc_comment_annotations_json_lock_v2") {
+        assert.match(q.text, /container_kind\s*,\s*'channel'\)\s*=\s*'channel'/);
         return [{
           annotations_json: [
             { id: "ann-open", namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, version: 1, payload: { charStart: openStart, charEnd: openEnd } },
@@ -80,10 +81,14 @@ test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, 
           ],
         }];
       }
-      if (q.name === "message_doc_comment_annotations_json_sync_v1") {
-        assert.match(q.text, /container_kind\s*=\s*'channel'/);
+      if (q.name === "message_doc_comment_annotations_json_sync_v2") {
+        assert.match(q.text, /container_kind\s*,\s*'channel'\)\s*=\s*'channel'/);
         syncedAnnotationsJson = JSON.parse(q.values[3]);
         return [];
+      }
+      if (q.name === "message_doc_comment_reanchor_revision_v1" || q.name.endsWith("_doc")) {
+        bumpedRevision = true;
+        return [{ content_revision: 2 }];
       }
       throw new Error(`Unexpected query: ${q.name}`);
     },
@@ -116,6 +121,7 @@ test("reanchorDocumentCommentAnnotationsInTx updates open doc comments on edit, 
   assert.equal(syncedOpen.payload.quote, "夜调 1 次 'claude-fable-5-2'");
   const syncedOther = syncedAnnotationsJson.find((entry) => entry.id === "ann-other");
   assert.deepEqual(syncedOther.payload, { keep: true });
+  assert.equal(bumpedRevision, true, "reanchoring comments must advance channel content_revision");
 });
 
 test("listTargetInlineCommentCandidates queries canonical data.messages columns without metadata_json", async () => {

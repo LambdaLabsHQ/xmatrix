@@ -2,7 +2,7 @@ import { passageTransition, type DocumentCrdt } from "./document-crdt.js";
 import { passageBasis, passageOfSourceRange, sourceRangeOfPassage } from "@xmatrix/protocol/page-document";
 import type { QueryResultRow } from "pg";
 import {
-  locateQuoteRangeForReanchor, pageBlockAt, pageSection,
+  locateQuoteRangeForReanchor, pageBlockAt, pageBlocks, pageSection,
   pageCommentTransition,
   type PageComment,
   type PageCommentReply,
@@ -325,11 +325,19 @@ export async function reanchorPageCommentsInTx(
     if (!anchor || anchor.passage?.kind === "detached") continue;
     let initial = anchor.range;
     // Pre-range CLI comments stored empty Yjs endpoints and section-local
-    // evidence. Migrate only a unique exact occurrence in that same section.
+    // evidence. Try the flat heading block first before widening to its
+    // hierarchical subtree so duplicate quotes in deeper subsections do not
+    // cause spurious ambiguity or teleportation.
     if (!initial && !anchor.passage && anchor.quote && !Object.keys(anchor.from ?? {}).length && !Object.keys(anchor.to ?? {}).length) {
-      const section = pageSection(input.previousBody, row.block_id);
-      const match = section && locateQuoteRangeForReanchor(input.previousBody.slice(section.start, section.end), anchor.quote);
-      if (section && match) initial = { start: section.start + match.start, end: section.start + match.end };
+      const flat = pageBlocks(input.previousBody).find((item) => item.id === row.block_id);
+      const flatMatch = flat && locateQuoteRangeForReanchor(input.previousBody.slice(flat.start, flat.end), anchor.quote);
+      if (flat && flatMatch) {
+        initial = { start: flat.start + flatMatch.start, end: flat.start + flatMatch.end };
+      } else {
+        const section = pageSection(input.previousBody, row.block_id);
+        const match = section && locateQuoteRangeForReanchor(input.previousBody.slice(section.start, section.end), anchor.quote);
+        if (section && match) initial = { start: section.start + match.start, end: section.start + match.end };
+      }
     }
     if (!initial) continue;
     const moved = project(initial, anchor.passage);

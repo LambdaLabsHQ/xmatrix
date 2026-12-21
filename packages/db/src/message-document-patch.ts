@@ -103,7 +103,7 @@ const DOC_BLOCK_EDIT_CTE_TAIL = `, doc_block AS (
     updated.attachments_json, COALESCE($17::jsonb, '{}'::jsonb), '[]'::jsonb, NULL,
     LEAST(updated.created_at, $6::timestamptz), $6::timestamptz, $18::bytea
   FROM updated
-  WHERE updated.container_kind = 'channel'
+  WHERE COALESCE(updated.container_kind, 'channel') = 'channel'
   ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
     position = EXCLUDED.position,
     legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
@@ -142,7 +142,7 @@ export async function runMessageEditRowUpdate(
     name: hasLaunchTargets ? "message_edit_update_with_launch_v1" : "message_edit_update_v1",
     text: `WITH updated AS (
       UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, content_hash = $5, edited_at = $6,
-        updated_at = $6, codec_id = $7, payload_schema_version = $8,
+        updated_at = GREATEST(created_at, updated_at, $6::timestamptz), codec_id = $7, payload_schema_version = $8,
         field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
         sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
         preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $19::jsonb" : ""}
@@ -175,7 +175,8 @@ export async function runMessageTombstoneRowUpdate(
   const updated = await transaction.query({
     name: input.kind === "recall" ? "message_recall_update_v1" : "message_delete_update_v1",
     text: `WITH updated AS (
-      UPDATE data.messages SET ${field} = $4, entity_version = $5, invocation_input_version = $5, updated_at = $4,
+      UPDATE data.messages SET ${field} = $4, entity_version = $5, invocation_input_version = $5,
+        updated_at = GREATEST(created_at, updated_at, $4::timestamptz),
         content_hash = $6, payload_kind = 'redacted', payload_ref = $8,
         attachments_json = CASE WHEN $9::boolean THEN '[]'::jsonb ELSE attachments_json END,
         archive_source_json = NULL, field_presence_base64 = NULL,
@@ -233,12 +234,12 @@ export async function runMessageRestoreRowUpdate(
     text: `WITH updated AS (
       UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
           content_hash = $5, payload_kind = 'hot-inline', payload_ref = $19,
-          edited_at = $6, recalled_at = NULL, updated_at = $6, codec_id = $7,
+          edited_at = $6, recalled_at = NULL, updated_at = GREATEST(created_at, updated_at, $6::timestamptz), codec_id = $7,
           payload_schema_version = $8, field_presence_base64 = $9, payload_bundle_base64 = $10,
           body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
           record_encoded_bytes = $13, preview_json = $15::jsonb
         WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-          AND container_kind = 'channel'
+          AND COALESCE(container_kind, 'channel') = 'channel'
           AND entity_version = $14
         ${UPDATED_MESSAGE_RETURNING}
     )${DOC_BLOCK_EDIT_CTE_TAIL}`,

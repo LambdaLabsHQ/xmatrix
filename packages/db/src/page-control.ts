@@ -1640,6 +1640,42 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         await tx.query({ name: `page_remove_${table.slice(5)}_v1`,
           text: `DELETE FROM ${table} WHERE space_id=$1 AND page_id=$2`, values: [spaceId, pageId], maxRows: 0 });
       }
+      // Detach or remove cross-source document_comments referencing the deleted Page so
+      // restricted_page_ids does not fail-close surviving Flow comments permanently.
+      await tx.query({ name: "page_remove_document_comments_detach_v1",
+        text: `UPDATE data.document_comments
+          SET restricted_page_ids = array_remove(restricted_page_ids, $2),
+              source_spans_json = COALESCE(
+                (SELECT jsonb_agg(span) FROM jsonb_array_elements(source_spans_json) AS span
+                 WHERE NOT (span->'source'->>'kind' = 'page' AND span->'source'->>'pageId' = $2)),
+                '[]'::jsonb
+              ),
+              cross_source = EXISTS (
+                SELECT 1 FROM jsonb_array_elements(source_spans_json) AS span
+                WHERE span->'source'->>'kind' = 'page' AND span->'source'->>'pageId' IS DISTINCT FROM $2
+              ),
+              version = version + 1,
+              updated_at = clock_timestamp()
+          WHERE space_id = $1
+            AND (restricted_page_ids @> ARRAY[$2::text]
+              OR source_spans_json @> jsonb_build_array(jsonb_build_object('source', jsonb_build_object('kind', 'page', 'pageId', $2::text))))`,
+        values: [spaceId, pageId], maxRows: 0 });
+      await tx.query({ name: "page_remove_document_comments_orphan_v1",
+        text: `DELETE FROM data.document_comments
+          WHERE space_id = $1 AND anchor_block_id IS NULL AND source_spans_json = '[]'::jsonb`,
+        values: [spaceId], maxRows: 0 });
+      await tx.query({ name: "page_remove_document_settled_ops_v1",
+        text: `DELETE FROM data.document_settled_ops
+          WHERE space_id = $1 AND (doc_id = $2 OR doc_id IN (
+            SELECT message_id FROM data.messages WHERE space_id = $1 AND container_kind = 'page' AND home_container_id = $2
+          ))`,
+        values: [spaceId, pageId], maxRows: 0 });
+      await tx.query({ name: "page_remove_container_block_events_v1",
+        text: `DELETE FROM data.container_block_events
+          WHERE space_id = $1 AND (container_id = $2 OR block_id IN (
+            SELECT message_id FROM data.messages WHERE space_id = $1 AND container_kind = 'page' AND home_container_id = $2
+          ))`,
+        values: [spaceId, pageId], maxRows: 0 });
       await removePageBlocks(tx, spaceId, pageId);
       const removed = await tx.query({ name: "page_remove_v1",
         text: "DELETE FROM data.pages WHERE space_id=$1 AND page_id=$2 RETURNING page_id",
@@ -1652,8 +1688,8 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       return { removed: removed.length === 1, programChannels };
     });
     if (result.removed) {
-      await this.publicShareRoutes.clearPublications(
-        { requestId, operation: "page.remove.sitemap_clear" },
+      await this.publicShareRoutes.deleteRoutesAndEngagement(
+        { requestId, operation: "page.remove.public_routes_purge" },
         { kind: "page", spaceId, targetIds: [pageId] },
       );
     }
@@ -2046,10 +2082,12 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
           SELECT DISTINCT ON (src.page_id, src.conversation_id) src.page_id, src.conversation_id, src.block_id,
             src.last_seen_at, src.source
           FROM (
-            SELECT pl.page_id, pl.conversation_id, pl.block_id, pl.last_seen_at, pl.source
+            SELECT pl.page_id, pl.conversation_id, pl.block_id, pl.last_seen_at,
+                CASE WHEN pl.source='edit' OR pl.last_edited_at IS NOT NULL THEN 'edit' ELSE pl.source END AS source
               FROM live_channels lc
               JOIN data.page_links pl ON pl.space_id=$1 AND pl.conversation_id=lc.channel_id
-              WHERE pl.source IN ('read','edit') AND pl.last_seen_at>=lc.earliest_live_created_at
+              WHERE (pl.source IN ('read','edit') OR pl.last_edited_at IS NOT NULL)
+                AND pl.last_seen_at>=lc.earliest_live_created_at
             UNION ALL
             SELECT t.page_id, t.conversation_id, t.block_id, t.created_at AS last_seen_at,
                 CASE WHEN t.verb='editing' THEN 'edit' ELSE 'read' END AS source
