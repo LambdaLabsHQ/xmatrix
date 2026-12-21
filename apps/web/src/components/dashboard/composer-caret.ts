@@ -1,7 +1,5 @@
 import { isImeKeyDown } from "../../lib/ime-keydown";
 
-export const EMPTY_COMPOSER_PASTE_SENTINEL = "\u200B";
-
 export type ComposerSelectionRange = {
   start: number;
   end: number;
@@ -33,10 +31,6 @@ export function scheduleTextareaSelection(
     textarea.focus(focusOptions);
     textarea.setSelectionRange(selection.start, selection.end);
   });
-}
-
-export function stripEmptyPasteSentinel(value: string): string {
-  return value.replaceAll(EMPTY_COMPOSER_PASTE_SENTINEL, "");
 }
 
 /**

@@ -43,7 +43,7 @@ import {
   type ComposerSelectionTarget,
   type DismissedCompletion,
 } from "@/components/dashboard/composer-caret";
-import type { ComposerField, ComposerKeyEvent } from "@/components/dashboard/composer-editor";
+import type { ComposerField, ComposerKeyEvent } from "@/components/dashboard/editor-mention-decorations";
 import {
   CompletionOptionButton,
   stopTouchPropagation,

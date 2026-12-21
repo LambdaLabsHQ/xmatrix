@@ -47,7 +47,7 @@ import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { COMPLETION_PORTAL_CLASS, CompletionPopover, useComposerCompletion } from "./composer-completion";
-import { type ComposerField } from "./composer-editor";
+import { type ComposerField } from "./editor-mention-decorations";
 import { RotatingComposerHint } from "./composer-hint-display";
 import { updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
