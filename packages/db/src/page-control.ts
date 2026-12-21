@@ -1,3 +1,4 @@
+import { openDocumentCrdt } from "./document-crdt.js";
 import { storedIso as iso } from "./stored-values.js";
 import type { QueryResultRow } from "pg";
 import { LIVE_AGENT_STATUS_SQL, PAGE_RESULT_KINDS, canonicalPublicShareSegment, listPageNornRunNames, pageBlocks, pageChangeGist, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash } from "@xmatrix/protocol";
@@ -19,7 +20,7 @@ import {
   startSpaceDreamInTx,
   type SpaceDreamSnapshotPage,
 } from "./space-dream-control.js";
-import { createPageCommentInTx, listPageCommentsInTx, replyPageCommentInTx, updatePageCommentInTx } from "./page-comments.js";
+import { bindPageComment, createPageCommentInTx, listPageCommentsInTx, replyPageCommentInTx, updatePageCommentInTx } from "./page-comments.js";
 
 import {
   BRIEFING_ATTEMPTS,
@@ -1679,7 +1680,8 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       // One count row: query results are capped at 10000 rows and a page may have more revisions.
       const rows = await tx.query<QueryResultRow & { n: number }>({
         name: "page_purge_v2",
-        text: `WITH redacted AS (UPDATE data.page_revisions SET body=replace(body,$3,$4)
+        text: `WITH invalidate AS (UPDATE data.pages SET crdt_state=NULL WHERE space_id=$1 AND page_id=$2),
+          redacted AS (UPDATE data.page_revisions SET body=replace(body,$3,$4)
           WHERE space_id=$1 AND page_id=$2 AND strpos(body,$3) > 0 RETURNING 1) SELECT count(*)::int AS n FROM redacted`,
         values: [spaceId, pageId, needle, replacement], maxRows: 1,
       });
@@ -1751,6 +1753,21 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   }
 
   /** Creates an in-place comment anchored directly on a Page passage. */
+  async pageCommentDocumentInTx(tx: DatabaseTransaction, input: Pick<PageScopeInput, "spaceId" | "pageId" | "principal">) {
+    const { spaceId, pageId, principal } = input;
+    const actor = await pageActor(tx, spaceId, principal, false);
+    await this.page(tx, spaceId, actor, pageId, "read");
+    const { locked, headBody } = await this.lockPageHead(tx, spaceId, pageId);
+    if (!locked || headBody === null) throw new PageControlError("revision_conflict", 409);
+    const document = openDocumentCrdt(headBody, locked.crdt_state);
+    if (!locked.crdt_state) await tx.query({
+      name: "page_comment_bind_document_v1",
+      text: "UPDATE data.pages SET crdt_state=$3 WHERE space_id=$1 AND page_id=$2",
+      values: [spaceId, pageId, document.encode()], maxRows: 0,
+    });
+    return { body: headBody, revision: Number(locked.head_revision), document };
+  }
+
   async createComment(input: PageScopeInput & {
     blockId?: string;
     anchor?: PageLinkAnchor | null;
@@ -1761,9 +1778,13 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     const anchor = input.anchor ? linkAnchor(input.anchor) : null;
     return this.inSpace(bounded(input.requestId, "requestId"), "page.comment.create", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
-      await this.page(tx, spaceId, actor, pageId, "read");
+      let bound = anchor;
+      if (anchor && (anchor.range || input.anchor?.passage)) {
+        const { body, document } = await this.pageCommentDocumentInTx(tx, { spaceId, pageId, principal: input.principal });
+        bound = await bindPageComment(body, anchor, input.anchor!, document);
+      } else await this.page(tx, spaceId, actor, pageId, "read");
       const comment = await createPageCommentInTx(tx, {
-        spaceId, pageId, blockId: blockId(input.blockId), anchor, body: input.body, author: actor.author,
+        spaceId, pageId, blockId: blockId(input.blockId), anchor: bound, body: input.body, author: actor.author,
       });
       return { comment };
     });

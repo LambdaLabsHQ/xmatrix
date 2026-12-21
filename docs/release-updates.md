@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep discussions on the selected occurrence after reopening
+
+Flow and Memory remember which occurrence you selected through edits and reformatting. Removing the selection keeps the discussion without highlighting another copy. Embedded comments keep their original Page access checks.
+
+Apply expand migration 0339 before Hub, then ship Web. Verify a cold load after deleting either adjacent copy, a restricted embed and a cross-block undo. Recover through a CI-validated service revert. Keep the nullable CRDT columns and the existing Markdown projections.
+
 ## Unreleased — Wake Agents on the first character
 
 A Flow sends confirmed text immediately, including a single character in a new conversation and a complete mention of an existing Agent. Continuous typing no longer postpones the first save. Further edits follow the receipt for the same paragraph. Input method candidates and unconfirmed launch commands stay in the editor.

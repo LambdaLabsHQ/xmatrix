@@ -477,3 +477,10 @@ test("a draft keeps its tree selection through a formatting-only save, never ano
   assert.deepEqual(createCommentSource(normalized)(doc).editorRange(saved.range), { from, to: from + 1 });
   assert.equal(draft.projectSelection(compact.replace("字字", "字乙")), null);
 });
+
+test("a detached comment mounts its card without highlighting a surviving duplicate", () => {
+  const doc = markdownToPageDoc("second cat");
+  const { highlight, widget } = buildCommentDecorations(doc, { commentMessageId: "c", quote: "cat", detached: true });
+  assert.ok(widget);
+  assert.equal(highlight, undefined);
+});

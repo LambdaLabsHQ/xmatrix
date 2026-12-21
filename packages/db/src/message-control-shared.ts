@@ -228,6 +228,8 @@ export interface ThreadSummaryRow extends QueryResultRow {
 }
 
 export interface MutableMessageRow extends MessageRow {
+  crdt_state?: Uint8Array | null;
+  has_document_comments?: boolean;
   space_id: string;
   channel_mode: string;
 }
@@ -773,6 +775,7 @@ export async function mutableMessage(
   lock: boolean,
   access: MessageMutationAccess,
   includeDeleted = false,
+  loadDocument = false,
 ): Promise<MutableMessageRow> {
   // Admission at the HTTP boundary precedes content preparation and may be
   // stale by the time a writer acquires its locks. Fence the exact execution
@@ -785,9 +788,15 @@ export async function mutableMessage(
   const channel = await messageChannelCapability(transaction, input,
     lock ? "message_active_command" : "message_active_command_preflight");
   const rows = await transaction.query<MutableMessageRow>({
-    name: lock ? "message_mutation_candidate_lock_v1" : includeDeleted
+    name: lock ? "message_mutation_candidate_lock_v1" : loadDocument ? "message_mutation_document_read_v1" : includeDeleted
       ? "message_mutation_candidate_read_deleted_v1" : "message_mutation_candidate_read_v1",
-    text: `SELECT m.* FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
+    text: `SELECT m.*${lock || loadDocument ? `,
+        (SELECT b.crdt_state FROM data.channel_document_blocks b
+          WHERE b.space_id=m.space_id AND b.channel_id=m.channel_id AND b.block_id=m.message_id
+            AND b.archived_at IS NULL) AS crdt_state,
+        EXISTS (SELECT 1 FROM data.document_comments c WHERE c.space_id=m.space_id
+          AND c.channel_id=m.channel_id AND (c.anchor_block_id=m.message_id OR c.cross_source)) AS has_document_comments` : ""}
+      FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
       AND m.message_id = $3 ${includeDeleted && !lock ? "" : "AND m.deleted_at IS NULL"} LIMIT 1${lock ? " FOR UPDATE" : ""}`,
     values: [input.spaceId, input.channelId, input.messageId], maxRows: 1,
   });

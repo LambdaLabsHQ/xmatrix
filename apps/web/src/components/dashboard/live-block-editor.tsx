@@ -1471,7 +1471,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     const { from, to } = target === "cell"
       ? { from: selection.$from.start(), to: selection.$from.end() }
       : selection;
-    const draft = bindings.commentSource(doc).draft(targetMessageId, from, to, target === "cell");
+    const draft = bindings.commentSource(doc).draft(targetMessageId, from, to, target === "cell", current);
     if (!draft) return;
     setSelectionBar(null);
     // A saved insert still owns the block until blur hands it back to the

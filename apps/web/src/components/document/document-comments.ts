@@ -56,10 +56,12 @@ export function projectDocumentComments(
     const prefix = range && endBlockId !== blockId && end === host.body.length
       ? host.body.slice(range.start) : undefined;
     const anchorQuote = prefix && hostQuote.startsWith(prefix + CHANNEL_DOCUMENT_SEPARATOR) ? prefix : hostQuote;
+    const detached = first?.passage?.kind === "detached" || comment.passage?.kind === "detached"
+      || (!first && start !== undefined && start === end && (!endBlockId || endBlockId === blockId));
     const thread: InlineCommentThread<TimelineItem> = {
       id: comment.id, blockId, quote, endBlockId, endCharOffset, annotationVersion: comment.version,
       startCharOffset: start, sourceSpans: comment.sourceSpans,
-      parsed: { quote: anchorQuote, range, status: comment.status, content: comment.body },
+      parsed: { ...(detached ? { detached: true } : {}), quote: anchorQuote, range: detached ? undefined : range, status: comment.status, content: comment.body },
       root: entry(comment), replies: comment.replies.map(entry),
     };
     threadById.set(thread.id, thread);

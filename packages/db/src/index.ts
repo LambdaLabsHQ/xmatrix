@@ -1,3 +1,5 @@
+export { reanchorSourceSpansInTx } from "./document-source-spans.js";
+export { openDocumentCrdt, flowDocumentInTx, saveFlowDocumentInTx, sourceEdit, type DocumentCrdt, type TreeEdit } from "./document-crdt.js";
 export {
   capacityRejectedAtStart,
   createAuthorityDatabase,

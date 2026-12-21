@@ -7,6 +7,7 @@ import {
   PostgresPageRepository,
   copySelectedDocumentMediaInTx,
   moveDocumentCommentsInTx, lockFlowCommentAnchorsInTx, moveFlowCommentAnchorInTx,
+  flowDocumentInTx, saveFlowDocumentInTx, reanchorSourceSpansInTx, sourceEdit, type DocumentCrdt, type TreeEdit,
   readSpaceCommandReplay,
   retryTransactionBeforeCommit,
   storeSpaceCommandReplay,
@@ -285,6 +286,7 @@ interface UnifiedTransactionExecutionInput {
   readonly opId: string;
   readonly spans: readonly NormalizedSourceEdit[];
   readonly session?: { readonly launch?: boolean; readonly wait?: boolean; readonly invocationSelections?: unknown };
+  readonly treeEdits?: ReadonlyMap<string, readonly TreeEdit[]>;
   readonly incomingClearProofPrefix?: string;
   /** Optional database injection for isolated tests. */
   readonly authorityDatabase?: AuthorityDatabase;
@@ -726,13 +728,31 @@ async function runUnifiedTransactionCore(
               const commentScope = { spaceId, channelId: group.source.channelId,
                 now: String(flowCommit.committedAt ?? new Date().toISOString()) };
               const byBlock = new Map(flowWindow.chunks.map(chunk => [chunk.chunkId, chunk]));
+              const documents = new Map<string, DocumentCrdt>();
+              for (const chunk of nextFlowWindow.chunks) {
+                const blockId = chunk.chunkId;
+                const prior = byBlock.get(blockId);
+                if (!prior || prior.body === chunk.body) continue;
+                const key = { ...commentScope, blockId };
+                const previous = await flowDocumentInTx(tx, key, prior.body);
+                const edits = input.treeEdits?.get(blockId) ?? sortedFlowEdits.flatMap(edit => {
+                  if (edit.from < prior.start || edit.to > prior.end) return [];
+                  const op = sourceEdit(previous, edit.from - prior.start, edit.to - prior.start, edit.insertText);
+                  return op ? [op] : [];
+                });
+                const document = previous.advance(chunk.body, edits);
+                await saveFlowDocumentInTx(tx, key, document);
+                documents.set(blockId, document);
+                if (await reanchorSourceSpansInTx(tx, { ...key, previousBody: prior.body, nextBody: chunk.body,
+                  document, exact: Boolean(edits.length), revision: newRevision })) effects.movedComments = true;
+              }
               const anchors = await lockFlowCommentAnchorsInTx(tx, { ...commentScope, blockIds: [...byBlock.keys()] });
               const entries = anchors.map(entry => {
                 const chunk = byBlock.get(entry.chunkId)!;
                 return { ...entry, chunkStart: chunk.start, chunkLength: chunk.body.length };
               });
               for (const change of planDocumentCommentMoves(flowWindow, nextFlowWindow, plan.inverseEdits ?? [],
-                Boolean(input.incomingClearProofPrefix), entries)) {
+                Boolean(input.incomingClearProofPrefix), entries, documents, input.treeEdits)) {
                 effects.movedComments = true;
                 await moveFlowCommentAnchorInTx(tx, { ...commentScope, change });
               }
@@ -740,7 +760,7 @@ async function runUnifiedTransactionCore(
                 spaceId, channelId: group.source.channelId,
                 now: String(flowCommit.committedAt ?? new Date().toISOString()),
                 changes: planDocumentCommentMoves(
-                  flowWindow, nextFlowWindow, plan.inverseEdits ?? [], Boolean(input.incomingClearProofPrefix),
+                  flowWindow, nextFlowWindow, plan.inverseEdits ?? [], Boolean(input.incomingClearProofPrefix), undefined, documents,
                 ),
               });
               // The receipt and live delivery share these committed message records.
@@ -883,6 +903,9 @@ async function runUnifiedTransactionCore(
                 principal: pagePrincipal,
                 baseRevision: expectedRevision,
                 body: nextPageBody,
+                sourceEdits: sortedPageEdits.map(({ span, insertText }) => ({
+                  from: span.from, to: span.to, insert: insertText,
+                })),
                 conversationIds: [hostChannelId],
                 forbidSuggestion: true,
               });
@@ -976,7 +999,6 @@ async function runUnifiedTransactionCore(
           if (typeof message.body !== "string" || previousBody === message.body) continue;
           reanchoredCommentMessages.push(...await reanchorTargetInlineComments(db, {
             requestId, spaceId, channelId: effects.flowChannelId,
-            documentRangesCommitted: true,
             targetMessageId: message.messageId, targetParentMessageId: message.parentMessageId,
             previousBody, nextBody: message.body, editedAt: message.editedAt,
           }));
@@ -1060,7 +1082,7 @@ export async function executeUnifiedDocumentPatch(
  * Public range transactions still insert just once, at their first span. */
 export function executeDocumentSessionChanges(
   env: Env,
-  input: Pick<UnifiedTransactionExecutionInput, "hostChannelId" | "authUser" | "actor" | "opId" | "session" | "authorityDatabase">
+  input: Pick<UnifiedTransactionExecutionInput, "hostChannelId" | "authUser" | "actor" | "opId" | "session" | "authorityDatabase" | "treeEdits">
     & { changes: readonly { span: DocumentTransactionSpan; insertText: string }[] },
 ) {
   if (!input.changes.length) throw new Error("Empty document flush");

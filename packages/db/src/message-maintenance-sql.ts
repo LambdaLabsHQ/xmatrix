@@ -71,7 +71,7 @@ export async function expireAppAuthoredMessages(transaction: DatabaseTransaction
           due.timeline_sequence,due.channel_mode
       ), redacted_blocks AS (
         UPDATE data.channel_document_blocks b SET
-          body = '', metadata_json = '{}', attachments_json = '[]', media_refs_json = '[]',
+          body = '', crdt_state = NULL, metadata_json = '{}', attachments_json = '[]', media_refs_json = '[]',
           archived_at = $5, entity_version = d.entity_version, updated_at = GREATEST(b.updated_at, $5)
         FROM deleted d
         WHERE b.space_id = $1 AND b.channel_id = d.channel_id AND b.block_id = d.message_id

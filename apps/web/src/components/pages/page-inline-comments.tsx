@@ -7,7 +7,7 @@ import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { unwrapMarkdownLinks } from "@xmatrix/protocol";
+import { unwrapMarkdownLinks, type PageLinkAnchor } from "@xmatrix/protocol";
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { PageComment } from "@/lib/pages/page-client";
 import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
@@ -28,7 +28,6 @@ import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "@/components
 import {
   advanceTrackedCommentAnchorRange,
   findAnchorQuoteRange,
-  type AnchorTextRange,
   type TrackedCommentAnchorState,
 } from "@/components/dashboard/reduction-request";
 import type { CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
@@ -49,12 +48,7 @@ const DRAFT_COMMENT_ID = "__page_comment_draft__";
 export interface PageInlineCommentDraft {
   readonly draftId?: number;
   readonly blockId: string;
-  readonly anchor: {
-    readonly quote: string;
-    readonly from: unknown;
-    readonly to: unknown;
-    readonly range?: AnchorTextRange;
-  };
+  readonly anchor: PageLinkAnchor;
   readonly text: string;
 }
 
@@ -77,7 +71,7 @@ interface InlineSlotEntry {
   readonly isDraft: boolean;
   readonly blockId: string;
   readonly quote: string;
-  readonly anchor: { readonly from: unknown; readonly to: unknown; readonly range?: AnchorTextRange } | null;
+  readonly anchor: PageLinkAnchor | null;
   readonly comment?: PageComment;
 }
 
@@ -170,10 +164,17 @@ function resolveInlineEntryRange(
     }
     return editableMarkdownOf(doc);
   };
+  const passage = entry.anchor?.passage;
+  if (passage?.kind === "detached") return null;
   const anchorSignature = `${entry.quote}\u0000${entry.anchor?.range?.start ?? ""}:${entry.anchor?.range?.end ?? ""}`;
-  const rawFrom = entry.anchor ? anchorPosition(state, fragment, entry.anchor.from) : null;
-  const rawTo = entry.anchor ? anchorPosition(state, fragment, entry.anchor.to) : null;
+  const relative = passage?.relative;
+  const endpoints = relative && fragment.doc?.getMap("document").get("epoch") === relative.epoch
+    ? relative : entry.anchor;
+  const rawFrom = endpoints ? anchorPosition(state, fragment, endpoints.from) : null;
+  const rawTo = endpoints ? anchorPosition(state, fragment, endpoints.to) : null;
+  if (rawFrom !== null && rawTo !== null && rawFrom === rawTo && (passage || entry.isDraft)) return null;
   if (rawFrom !== null && rawTo !== null && rawFrom < rawTo && rawTo <= doc.content.size) {
+    if (passage) return { from: rawFrom, to: rawTo };
     if (anchorTracker) {
       const body = readBody();
       const liveText = doc.textBetween(rawFrom, rawTo, "\n", " ").trim();
@@ -183,6 +184,13 @@ function resolveInlineEntryRange(
       }
     }
     return { from: rawFrom, to: rawTo };
+  }
+  if (passage) {
+    // The Y.Doc may have been rebuilt. A structural position belongs to the
+    // committed text only. Never search the page for an identical quotation.
+    const { from, to } = passage;
+    return from >= 0 && to > from && to <= doc.content.size
+      && doc.textBetween(from, to, " ", " ").trim().slice(0, 1000) === entry.quote ? { from, to } : null;
   }
   const quote = entry.quote.trim();
   const body = readBody();
@@ -352,13 +360,7 @@ export function usePageInlineComments(input: {
         isDraft: false,
         blockId: item.blockId,
         quote: item.anchor?.quote ?? "",
-        anchor: item.anchor
-          ? {
-              from: item.anchor.from,
-              to: item.anchor.to,
-              ...(item.anchor.range ? { range: item.anchor.range } : {}),
-            }
-          : null,
+        anchor: item.anchor,
         comment: item,
       }));
     if (!draft) return openComments;
@@ -370,11 +372,7 @@ export function usePageInlineComments(input: {
         isDraft: true,
         blockId: draft.blockId,
         quote: draft.anchor.quote,
-        anchor: {
-          from: draft.anchor.from,
-          to: draft.anchor.to,
-          ...(draft.anchor.range ? { range: draft.anchor.range } : {}),
-        },
+        anchor: draft.anchor,
       },
     ];
   }, [draft, handlers?.comments]);

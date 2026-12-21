@@ -164,7 +164,7 @@ integration(
   async () => {
     const spaceId = "space-cutover-media";
     const mediaChannel = "ch-cutover-media";
-    const ctx = await openDocumentChannelFixture("document_storage_cutover_media", {
+    const ctx = await openDocumentChannelFixture("doc_cutover_media", {
       spaceId,
       channelId: mediaChannel,
       ownerId: "owner",

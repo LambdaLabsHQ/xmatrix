@@ -18,6 +18,7 @@ import {
 export type ReductionRequestStatus = "open" | "resolving" | "resolved";
 
 export interface ParsedReductionRequest {
+  readonly detached?: boolean;
   readonly targetMessageId: string;
   readonly quote: string;
   readonly range?: AnchorTextRange;
@@ -26,6 +27,7 @@ export interface ParsedReductionRequest {
 }
 
 export interface ReductionAnchorReference {
+  readonly detached?: boolean;
   readonly commentMessageId: string;
   /** Stable DOM/React key across pending (`client:<uuid>`) -> confirmed (`messageId`) transitions. */
   readonly stableKey?: string;
