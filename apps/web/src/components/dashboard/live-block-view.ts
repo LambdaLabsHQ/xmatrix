@@ -431,9 +431,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       return true;
     }
-    // Hold Enter only while an incomplete command displays its error or an
-    // in-flight commit queued this landing; never swallow Enter when nothing landed.
-    return hasIncompleteAgentDeclaration(text) || writeLoop.isInFlight();
+    // An unsent confirmation waiting for the document binding still owns Enter.
+    return session.awaitingConfirmationSync || hasIncompleteAgentDeclaration(text) || writeLoop.isInFlight();
   };
 
   const handleSplitEnter = (): boolean => {
@@ -752,7 +751,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           && propsRef.current.onEditBoundBlock === undefined;
         committed = commitIfDirty("shortcut", sendsMessage);
       }
-      if (committed && !view.isDestroyed) {
+      if (committed && !session.awaitingConfirmationSync && !view.isDestroyed) {
         view.dom.blur();
         const active = view.dom.ownerDocument.activeElement;
         if (active instanceof HTMLElement && wrapRef.current?.contains(active)) {
@@ -844,13 +843,19 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     composingMentions,
     createTcbInputGuardPlugin({
       isBusy: isImeBusy,
-      onKeyDown: (_view, event) => {
+      onKeyDown: (keyView, event) => {
         if (imeGuard.handleKeyDown(event)) return false;
-        if (isImeBusy()) return false;
+        const plainEnter = event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+        if (isImeBusy()) {
+          // Only a new desktop keydown can finish the settle window. Never
+          // accept a stale completion or promote a native paragraph replay.
+          if (!plainEnter || !event.isTrusted || event.eventPhase === Event.NONE) return false;
+          imeGuard.settleForShortcut(keyView);
+          return !isImeBusy() && landCommandOnEnter();
+        }
         if (propsRef.current.completion?.enabled && completionRef.current.isCompletionOpen
           && completionRef.current.handleCompletionKeyDown(keyEvent(event))) return true;
-        return event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
-          && confirmOnEnter();
+        return plainEnter && confirmOnEnter();
       },
     }),
     createTcbTokenPinPlugin(),
@@ -1091,6 +1096,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       view.focus();
     }
+    session.resumeConfirmation(preSyncDoc);
   };
 
   const scheduleCrdtAttach = () => {
@@ -1523,6 +1529,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         if (host.closest?.(`[${TIMELINE_HOST_REPARENTING_ATTR}="true"]`)) {
           return false;
         }
+        session.cancelConfirmation();
         const nextFocus = (event as FocusEvent).relatedTarget;
         if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) {
           return false;
@@ -1887,12 +1894,13 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         });
         if (syncedAction === "attach") {
           scheduleCrdtAttach();
-        } else if (syncedAction === "recommit") {
+        } else if (!session.resumeConfirmation(view.state.doc) && syncedAction === "recommit") {
           session.hasUserDocChange = true;
           scheduleAutoCommit();
         }
         return;
       }
+      if (event.type === "fallback" || event.type === "closed") session.cancelConfirmation();
       if (event.type === "fallback") {
         const wasAttached = session.crdtAttached;
         session.crdtFallback = true;

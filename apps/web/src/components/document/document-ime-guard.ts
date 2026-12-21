@@ -86,6 +86,8 @@ export interface DocumentImeGuard {
    * composition or voice-dictation state when focus genuinely leaves the editor.
    */
   settleNow(view?: EditorView | null): void;
+  /** Finish only the post-composition timer for an independent desktop shortcut. */
+  settleForShortcut(view: EditorView): void;
   /**
    * Handle an IME keydown event. Returns true if it was an IME key event (so caller
    * knows to return `false` to ProseMirror and skip shortcuts/completion navigation).
@@ -476,6 +478,10 @@ export function createDocumentImeGuard(options: DocumentImeGuardOptions): Docume
     enterComposition,
     scheduleSettle,
     settleNow,
+    settleForShortcut(view) {
+      if (phase === "settling" && keyGraceTimer === null && !view.composing && !isComposing()
+        && options.getCandidatePhase?.() !== "uncertain_candidate") settleNow(view);
+    },
     handleKeyDown,
     deferTransaction,
     domEvents,
