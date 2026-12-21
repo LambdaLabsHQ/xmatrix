@@ -2,7 +2,7 @@ import type { Context, Hono } from "hono";
 import {
   classifyCrystallizeTarget,
   formatChannelCommentResolveMessage,
-  formatInlineCommentBlock,
+  type ChannelDocumentCommentUpdateRequest,
   messagePublicationEvidence,
   parseChannelInlineCommentCreateRequest,
   parseChannelInlineCommentCrystallizeRequest,
@@ -34,6 +34,11 @@ import {
   committedWorkTarget,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
+import { loadChannelResolverInstances, notifyDocumentCommentAgents, updateDocumentThread } from "./document-comment-delivery";
+import { createFlowDocumentComment, readAuthorizedDocumentComment } from "./channel-document-comments-store";
+import { projectHistoryPayloadWindow, readSelectionHistory } from "./channel-document-window";
+import { publishDocumentCommentsChanged } from "./channel-live-judgment";
+import { DocumentTransactionHttpError } from "./document-transactions";
 import { readStoredProfile } from "./human-profile-store";
 import {
   actorUserId,
@@ -42,7 +47,6 @@ import {
   requireAuth,
 } from "./index-shared";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
-import { postgresReadChannelBlockText } from "./postgres-message-authority";
 import { crossChannelReplyOrigin } from "./product-cross-channel-reply";
 import {
   dispatchProductMessagePostCommit,
@@ -57,6 +61,8 @@ import {
 } from "./runtime-transport/agent-presence-snapshot";
 import { getChannel } from "./spaces";
 import type { Env } from "./types";
+
+export { loadChannelResolverInstances };
 
 const NO_STORE = { "cache-control": "private, no-store" };
 const MAX_INLINE_COMMENT_WINDOW = 200;
@@ -100,18 +106,6 @@ async function readChannelCommentRows(
   return { ok: true, rows: [...raw] };
 }
 
-export async function loadChannelResolverInstances(
-  env: Env,
-  channelId: string,
-  principal: MutationActor["principal"],
-): Promise<readonly InstanceRecord[]> {
-  return await getChannel(env, { channelId, principal, purpose: "comment-crystallize-resolver" })
-    .then((result) => {
-      const records = (result.channel as { instanceRecords?: InstanceRecord[] }).instanceRecords;
-      return Array.isArray(records) ? records : [];
-    })
-    .catch(() => []);
-}
 
 export async function commitChannelInlineMessage(
   c: RouteContext,
@@ -386,23 +380,72 @@ async function resolveInlineCommentRequest<T>(
   }
   const actor = await messageMutationActor(c.env, authUser, channelId);
   if (actor instanceof Response) return { ok: false as const, response: actor };
-  const loaded = await readChannelCommentRows(c.env, channelId, actor.principal);
-  if (!loaded.ok) return loaded;
-  return { ok: true as const, authUser, actor, channelId, input, rows: loaded.rows };
+  return { ok: true as const, authUser, actor, channelId, input };
 }
 
-async function resolveInlineCommentThreadRequest<T>(
+interface InlineOptions {
+  finalForExecutionId?: string;
+  wait?: boolean;
+  launch?: boolean;
+  note?: string;
+  body?: string;
+}
+
+function inlineCommand(c: RouteContext, actor: MutationActor, input: InlineOptions) {
+  if (input.finalForExecutionId && (!actor.run || !CANONICAL_UUID_RE.test(input.finalForExecutionId))) {
+    throw new DocumentTransactionHttpError("invalid_final_reply", 403, "Final reply requires an authenticated Run execution");
+  }
+  if (actor.run && containsRawSayMarker(input.body ?? input.note ?? "")) {
+    throw new DocumentTransactionHttpError("invalid_request", 400, "Raw reply markers cannot be embedded in comments");
+  }
+  const key = productCommandId(c.req.raw, "inline-comment");
+  return { key, input: [c.req.method, c.req.path, input], finalForExecutionId: input.finalForExecutionId, wait: input.wait };
+}
+
+async function inlineWindow(env: Env, channelId: string, actor: MutationActor, first?: string, last?: string) {
+  const history = await readSelectionHistory(env, {
+    channelId, principal: actor.principal, limit: MAX_INLINE_COMMENT_WINDOW, order: "position",
+    ...(first ? { documentEndpoints: [first, last ?? first] as const } : {}),
+  });
+  return projectHistoryPayloadWindow(channelId, history);
+}
+
+async function resolveInlineCommentThreadRequest<T extends InlineOptions>(
   c: RouteContext,
   parseBody: (raw: unknown) => T | undefined,
   invalidMessage: string,
+  action: (input: T) => ChannelDocumentCommentUpdateRequest,
 ) {
   const ctx = await resolveInlineCommentRequest(c, parseBody, invalidMessage);
   if (!ctx.ok) return ctx;
-  const thread = resolveInlineCommentThread(ctx.rows, c.req.param("commentId") ?? "");
+  const { authUser, channelId, actor, input } = ctx;
+  const commentId = c.req.param("commentId") ?? "";
+  const row = await readAuthorizedDocumentComment(c.env, { channelId, commentId, authUser, principal: actor.principal });
+  if (row) {
+    const window = await inlineWindow(c.env, channelId, actor, row.anchorBlockId ?? undefined, row.endBlockId ?? undefined);
+    const update = action(input);
+    const result = await updateDocumentThread(c.env, {
+      channelId, commentId, authUser, actor, window, update, note: input.note, launch: input.launch,
+      command: inlineCommand(c, actor, input), authorLabel: String(actor.from.label || actor.principal.id),
+    });
+    if (!result) throw new DocumentTransactionHttpError("comment_not_found", 404, "Discussion was removed");
+    const { comment } = result;
+    const reply = comment.replies.find(entry => entry.id === comment.replyId);
+    const reference = reply ? { messageId: reply.id, commentMessageId: comment.id, targetMessageId: comment.startBlockId, body: reply.body } : undefined;
+    const response = c.json({
+      ok: true, ...result, comment: { ...comment, messageId: comment.id, targetMessageId: comment.startBlockId },
+      ...(update.action === "reply" ? { reply: reference } : { noteReply: reference }),
+      ...(update.action === "crystallize" ? { mode: update.to === "self" ? "self" : "delegated", resolver: update.to } : {}),
+    }, update.action === "reply" ? 201 : 200, NO_STORE);
+    return { ok: false as const, response };
+  }
+  const loaded = await readChannelCommentRows(c.env, channelId, actor.principal);
+  if (!loaded.ok) return loaded;
+  const thread = resolveInlineCommentThread(loaded.rows, commentId);
   if (!thread.ok) {
     return { ok: false as const, response: c.json({ error: thread.error, code: thread.code }, thread.status) };
   }
-  return { ...ctx, thread };
+  return { ...ctx, thread, rows: loaded.rows };
 }
 
 export async function commitCrystallizeTriggerMessage(
@@ -475,12 +518,7 @@ async function editCommentRootBody(
   );
 }
 
-/**
- * Registers authoritative Channel inline-comment endpoints (`/inline-comments`)
- * backed by the exact same ` ```comment ` block representation Humans use in Web,
- * guaranteeing real-time WebSocket sync, warm-gold highlighting, in-card nesting,
- * `@mention` wakeups, and live cursors with zero split-brain storage.
- */
+/** Translate old CLI addressing and receipts at the edge. Fenced threads remain readable and actionable. */
 export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post("/api/channels/:channelId/inline-comments", (c) => jsonErrors(c, async () => {
     const ctx = await resolveInlineCommentRequest(
@@ -489,23 +527,9 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       "Invalid inline comment request (quote and body are required)",
     );
     if (!ctx.ok) return ctx.response;
-    const { authUser, actor, channelId, input, rows } = ctx;
-    if (input.targetMessageId && !rows.some((row) => row.messageId === input.targetMessageId)) {
-      const fallback = await channelMessageResult(() =>
-        postgresReadChannelBlockText(c.env, {
-          channelId,
-          blockId: input.targetMessageId!,
-          principal: actor.principal,
-        }),
-      );
-      if (fallback.ok) {
-        rows.push({
-          messageId: String(fallback.payload.blockId),
-          body: String(fallback.payload.body),
-        });
-      }
-    }
-
+    const { authUser, actor, channelId, input } = ctx;
+    const window = await inlineWindow(c.env, channelId, actor, input.targetMessageId);
+    const rows = window.chunks.map(chunk => ({ messageId: chunk.chunkId, body: chunk.body, sequence: chunk.sequence }));
     const target = resolveInlineCommentTarget(rows, {
       ...(input.targetMessageId ? { targetMessageId: input.targetMessageId } : {}),
       quote: input.quote,
@@ -523,43 +547,21 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       );
     }
 
-    const formattedBody = formatInlineCommentBlock({
-      targetMessageId: target.targetMessageId,
-      quote: target.quote,
-      range: target.range,
-      status: "open",
-      content: input.body,
-    });
-    const committed = await commitChannelInlineMessage(c, {
-      authUser,
-      actor,
-      channelId,
-      body: formattedBody,
-      ...target.placement,
-      ...(input.launch !== undefined ? { launch: input.launch } : {}),
-      ...(input.wait !== undefined ? { wait: input.wait } : {}),
-      ...(input.finalForExecutionId ? { finalForExecutionId: input.finalForExecutionId } : {}),
-      commandPrefix: "inline-comment-create",
-      existingRows: rows,
-    });
-    if (!committed.ok) return committed.response;
-
-    return c.json(
-      {
-        ok: true,
-        comment: {
-          messageId: committed.messageId,
-          sequence: committed.sequence,
-          targetMessageId: target.targetMessageId,
-          quote: target.quote,
-          range: target.range,
-          status: "open",
-          body: input.body,
-        },
+    const { range, targetMessageId } = target;
+    const body = rows.find(row => row.messageId === targetMessageId)!.body;
+    const comment = await createFlowDocumentComment(c.env, {
+      channelId, actor, window, anchorBlockId: targetMessageId, command: inlineCommand(c, actor, input),
+      payload: {
+        charStart: range.start, charEnd: range.end, quote: body.slice(range.start, range.end),
+        body: input.body, authorLabel: String(actor.from.label || actor.principal.id), authorKind: actor.principal.kind,
+        status: "open", createdAt: new Date().toISOString(), replies: [],
       },
-      201,
-      NO_STORE,
-    );
+    });
+    if (!comment.reused) await publishDocumentCommentsChanged(c.env, channelId);
+    const delivery = comment.reused ? {} : await notifyDocumentCommentAgents(c.env, {
+      channelId, actor, authUser, window, comment, body: input.body, launch: input.launch,
+    });
+    return c.json({ ok: true, comment: { ...comment, messageId: comment.id, targetMessageId, range }, ...delivery }, 201, NO_STORE);
   }));
 
   app.post("/api/channels/:channelId/inline-comments/:commentId/replies", (c) => jsonErrors(c, async () => {
@@ -567,6 +569,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       c,
       parseChannelInlineCommentReplyRequest,
       "Invalid inline comment reply request (body is required)",
+      input => ({ action: "reply", body: input.body }),
     );
     if (!ctx.ok) return ctx.response;
     const { authUser, actor, channelId, input, rows, thread } = ctx;
@@ -606,6 +609,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       c,
       parseChannelInlineCommentUpdateRequest,
       "Invalid inline comment status update",
+      input => ({ action: input.status === "open" ? "reopen" : input.status === "resolved" ? "resolve" : "resolving" }),
     );
     if (!ctx.ok) return ctx.response;
     const { authUser, actor, channelId, input, rows, thread } = ctx;
@@ -665,6 +669,7 @@ export function registerChannelInlineCommentRoutes(app: Hono<{ Bindings: Env }>)
       c,
       parseChannelInlineCommentCrystallizeRequest,
       "Invalid inline comment crystallize request",
+      input => ({ action: "crystallize", to: input.to }),
     );
     if (!ctx.ok) return ctx.response;
     const { authUser, actor, channelId, input, rows, thread } = ctx;

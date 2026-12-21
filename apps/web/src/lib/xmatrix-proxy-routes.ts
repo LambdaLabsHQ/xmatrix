@@ -246,6 +246,8 @@ export const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/document/comments", GP, (p) => HUB_ROUTES.channel_document_comments(p.channelId)],
   ["channels/:channelId/document/transactions", P, (p) => HUB_ROUTES.channel_document_transactions(p.channelId)],
   ["channels/:channelId/document/transactions/undo", P, (p) => HUB_ROUTES.channel_document_transactions_undo(p.channelId)],
+  ["channels/:channelId/document/comments/:commentId/attachments/:attachmentId", { GET: { streamResponse: true, responseHeaders: PRODUCT_MEDIA_HEADERS } },
+    p => HUB_ROUTES.channel_document_comment_attachment(p.channelId, p.commentId, p.attachmentId)],
   ["channels/:channelId/document/comments/:commentId", P, (p) => HUB_ROUTES.channel_document_comment(p.channelId, p.commentId)],
   ["channels/:channelId/norn-requests/:requestRef/answer", P, (p) => HUB_ROUTES.channel_norn_request_answer(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/delegate", P, (p) => HUB_ROUTES.channel_norn_request_delegate(p.channelId, p.requestRef), WEB_POST],
