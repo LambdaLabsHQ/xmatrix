@@ -5,7 +5,7 @@ import {
   PostgresMessageRepository,
   PostgresPageRepository,
   copySelectedDocumentMediaInTx,
-  moveDocumentCommentsInTx,
+  moveDocumentCommentsInTx, lockFlowCommentAnchorsInTx, moveFlowCommentAnchorInTx,
   readSpaceCommandReplay,
   storeSpaceCommandReplay,
   type AuthorityDatabase,
@@ -27,6 +27,7 @@ import {
   type DocumentTransactionUndoRequest,
   type UnifiedDocumentRef,
 } from "@xmatrix/protocol";
+import { publishDocumentCommentsChanged } from "./channel-live-judgment";
 import type { AuthUser } from "./auth";
 import type { messageMutationActor } from "./agent-run-channel-delegation";
 import {
@@ -400,6 +401,7 @@ async function runUnifiedTransactionCore(
       const pageRepo = new PostgresPageRepository(db, pageRepositoryOptions(env));
 
       interface PostCommitEffects {
+        movedComments?: boolean;
         publishAppend?: () => Promise<void>;
         flowCommitResult?: Record<string, unknown>;
         flowChannelId?: string;
@@ -686,6 +688,19 @@ async function runUnifiedTransactionCore(
                   contentRevision: newRevision,
                 },
               );
+              const commentScope = { spaceId, channelId: group.source.channelId,
+                now: String(flowCommit.committedAt ?? new Date().toISOString()) };
+              const byBlock = new Map(flowWindow.chunks.map(chunk => [chunk.chunkId, chunk]));
+              const anchors = await lockFlowCommentAnchorsInTx(tx, { ...commentScope, blockIds: [...byBlock.keys()] });
+              const entries = anchors.map(entry => {
+                const chunk = byBlock.get(entry.chunkId)!;
+                return { ...entry, chunkStart: chunk.start, chunkLength: chunk.body.length };
+              });
+              for (const change of planDocumentCommentMoves(flowWindow, nextFlowWindow, plan.inverseEdits ?? [],
+                Boolean(input.incomingClearProofPrefix), entries)) {
+                effects.movedComments = true;
+                await moveFlowCommentAnchorInTx(tx, { ...commentScope, change });
+              }
               const collections = await moveDocumentCommentsInTx(tx, {
                 spaceId, channelId: group.source.channelId,
                 now: String(flowCommit.committedAt ?? new Date().toISOString()),
@@ -919,6 +934,7 @@ async function runUnifiedTransactionCore(
       // Post-commit live Yjs DO sync & WebSocket delivery for all mutated Flow blocks and Pages!
       const sideEffects: Promise<unknown>[] = [];
       if (effects.flowCommitResult && effects.flowChannelId) {
+        if (effects.movedComments) sideEffects.push(publishDocumentCommentsChanged(env, effects.flowChannelId));
         const edits = effects.flowCommitResult.editedMessages;
         const reanchoredCommentMessages: Record<string, unknown>[] = [];
         for (const { message, previousBody } of Array.isArray(edits) ? edits : []) {

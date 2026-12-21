@@ -1451,10 +1451,11 @@ export function planDocumentCommentMoves(
   after: ChannelDocumentWindow,
   edits: readonly PlannedRangeInverseEdit[],
   undo = false,
+  entries = iterateDocumentCommentEntries(before),
 ) {
   if (!edits.length || !before.chunks.length) return [];
   const byId = new Map(before.chunks.map(chunk => [chunk.chunkId, chunk]));
-  return iterateDocumentCommentEntries(before).flatMap(({ id, version, chunkId, chunkStart, payload }) => {
+  return entries.flatMap(({ id, version, chunkId, chunkStart, payload }) => {
     const tail = payload.endChunkId ? byId.get(payload.endChunkId) : undefined;
     if (payload.endChunkId && (!tail || payload.endCharOffset === undefined)) return [];
     let start = chunkStart + payload.charStart;
@@ -1545,9 +1546,10 @@ export function projectChannelDocumentComments(
 ): ChannelDocumentCommentView[] {
   const includeResolved = options?.includeResolved === true;
   return iterateDocumentCommentEntries(window)
-    .filter((entry) => includeResolved || entry.payload.status === "open")
-    .map((entry) =>
-      buildDocumentCommentView(
+    .filter((entry) => includeResolved || entry.payload.status !== "resolved")
+    .map((entry) => ({
+      ...(entry.version === undefined ? {} : { version: entry.version }),
+      ...buildDocumentCommentView(
         entry.id,
         entry.chunkStart,
         entry.chunkLength,
@@ -1555,7 +1557,7 @@ export function projectChannelDocumentComments(
         window,
         entry.chunkId,
       ),
-    );
+    }));
 }
 
 /** Locates an existing Phase 2 document comment by its annotation ID inside the current window. */
