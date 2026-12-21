@@ -40,19 +40,19 @@ export function openingWarmupCandidates<T extends WarmupChannel>(input: {
   search: readonly T[];
   limit: number;
 }): T[] {
-  const ordered = new Map<string, T>();
   const priorityLimit = Math.min(OPEN_BUNDLE_WARMUP_MAX_CHANNELS, input.limit);
-  for (const [rows, start, limit] of [
+  const groups = [
     [input.search, 0, priorityLimit],
     [input.sidebar, input.first, priorityLimit],
     [input.channels, 0, input.limit],
-  ] as const) {
-    for (let i = start; i < rows.length && ordered.size < limit; i++) {
-      const row = rows[i]!;
-      if (row.spaceId === input.spaceId && !ordered.has(row.id)) ordered.set(row.id, row);
-    }
-  }
-  return [...ordered.values()];
+  ] as const;
+  return groups.reduce<T[]>((selected, [rows, start, limit]) => {
+    if (selected.length >= limit) return selected;
+    return rows.reduce<T[]>((ordered, row, index) => {
+      if (index < start || ordered.length >= limit || row.spaceId !== input.spaceId) return ordered;
+      return ordered.some(peer => peer.id === row.id) ? ordered : [...ordered, row];
+    }, selected);
+  }, []);
 }
 
 /** Highest authoritative sequence known for a Channel in the catalog. */
