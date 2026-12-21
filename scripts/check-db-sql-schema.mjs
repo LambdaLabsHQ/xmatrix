@@ -14,13 +14,15 @@
  *
  * Runs offline in <500ms with zero live PostgreSQL instance required.
  */
-import fs from "node:fs";
-import path from "node:path";
-import process from "node:process";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { argv, exit } from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-const defaultRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { walkFiles } from "./check-declarative-control-invariants.mjs";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CONSTRAINT_KW = /^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE)\b/iu;
 const SKIP_DIRS = new Set(["vendor", "dist", "test", "tests", "node_modules"]);
 
@@ -79,10 +81,10 @@ function extractCreateBody(sql, openParenIdx) {
 
 export function buildSchemaFromMigrations(migrationsDir) {
   const schema = new Map(); // tableName -> Set<string> | null (null = view)
-  const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
+  const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
 
   for (const file of files) {
-    const raw = stripSqlComments(fs.readFileSync(path.join(migrationsDir, file), "utf8"));
+    const raw = stripSqlComments(readFileSync(join(migrationsDir, file), "utf8"));
 
     for (const m of raw.matchAll(
       /\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:control|data)\.[a-z_][a-z0-9_]*)\s*\(/giu,
@@ -151,36 +153,24 @@ export function buildSchemaFromMigrations(migrationsDir) {
   return schema;
 }
 
-function walkTsFiles(dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walkTsFiles(full, out);
-    } else if (entry.isFile() && /\.(?:ts|tsx)$/u.test(entry.name) && !/\.(?:test|spec|d)\./u.test(entry.name)) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
 export function checkDbSqlSchema({
-  rootDir = defaultRootDir,
-  migrationsDir = path.join(rootDir, "packages", "db", "migrations"),
+  rootDir = REPO_ROOT,
+  migrationsDir = join(rootDir, "packages", "db", "migrations"),
   sourceDirs = [
-    path.join(rootDir, "packages", "db", "src"),
-    path.join(rootDir, "packages", "hub", "src"),
+    join(rootDir, "packages", "db", "src"),
+    join(rootDir, "packages", "hub", "src"),
   ],
 } = {}) {
   const schema = buildSchemaFromMigrations(migrationsDir);
-  const files = sourceDirs.flatMap((dir) => walkTsFiles(dir));
+  const isProdTs = (name) => /\.(?:ts|tsx)$/u.test(name) && !/\.(?:test|spec|d)\./u.test(name);
+  const files = sourceDirs.flatMap((dir) => walkFiles(dir, isProdTs, SKIP_DIRS));
   const violations = [];
   let tableRefsChecked = 0;
   let insertColumnsChecked = 0;
 
   for (const full of files) {
-    const rel = path.relative(rootDir, full).replaceAll("\\", "/");
-    const sf = ts.createSourceFile(full, fs.readFileSync(full, "utf8"), ts.ScriptTarget.Latest, true);
+    const rel = relative(rootDir, full).replaceAll("\\", "/");
+    const sf = ts.createSourceFile(full, readFileSync(full, "utf8"), ts.ScriptTarget.Latest, true);
 
     function visit(node) {
       let text = null;
@@ -252,14 +242,15 @@ export function checkDbSqlSchema({
   };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const t0 = performance.now();
-  const res = checkDbSqlSchema();
-  for (const v of res.violations) {
-    console.error(`[${v.rule}] ${v.file}:${v.line}: ${v.message}`);
+const invokedDirectly = argv[1] && resolve(argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  const startMs = Date.now();
+  const report = checkDbSqlSchema();
+  if (report.violations.length) {
+    report.violations.forEach((item) => console.error(`[${item.rule}] ${item.file}:${item.line}: ${item.message}`));
+    exit(1);
   }
-  if (res.violations.length > 0) process.exit(1);
   console.log(
-    `OK: SQL schema verified (${res.liveTables} tables/views, ${res.tableRefsChecked} table refs, ${res.insertColumnsChecked} INSERT cols) in ${Math.round(performance.now() - t0)}ms`,
+    `OK: SQL schema verified (${report.liveTables} tables/views, ${report.tableRefsChecked} table refs, ${report.insertColumnsChecked} INSERT cols) in ${Date.now() - startMs}ms`,
   );
 }
