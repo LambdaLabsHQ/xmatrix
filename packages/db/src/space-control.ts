@@ -1308,70 +1308,114 @@ export class PostgresSpaceControlRepository {
       throw error;
     });
     const requestDigest = await digest(input);
-    return this.transaction({
-      isolation: "serializable",
-      requestId,
-      operation: "space.space_restore",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
-      await assertAccountSpaceActionAdmitted(transaction,actorUserId);
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "space_restore", requestDigest,
+    const placementContext = { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch };
+    const collectCandidateUserIds = (ownerUserId: string, membersJson: readonly { userId: string }[] | null | undefined): string[] =>
+      [...new Set([ownerUserId, ...(membersJson ?? []).map((member) => member.userId)])].sort();
+    const loadDeletedAccounts = async (userIds: readonly string[]): Promise<string[]> => {
+      if (userIds.length === 0) return [];
+      const rows = await this.database.transaction(
+        { requestId, operation: "space.restore-account-status", statement: "single_read" },
+        (tx) => tx.query<{ user_id: string }>({
+          name: "space_restore_deleted_accounts_v2",
+          text: `SELECT member.user_id FROM unnest($1::text[]) AS member(user_id)
+            WHERE ${accountRevokedSql("member.user_id")}`,
+          values: [userIds],
+          maxRows: 10_000,
+        }),
       );
-      if (replay) return replay;
-      const deletion = await lockSpaceDeletion(transaction, spaceId);
-      // Only the owner learns that a deleted Space exists.
-      if (!deletion || deletion.owner_user_id !== actorUserId) {
-        throw new SpaceControlError("not_found", 404, "Space not found");
-      }
-      if (deletion.state !== "scheduled") {
-        throw new SpaceControlError("space_purge_started", 409, "Space deletion has already started");
-      }
-      const spaces = await transaction.query<QueryResultRow & {
-        version: string | number; search_rank_sequence: string;
-      }>({
-        name: "space_restore_lock_v1",
-        text: "SELECT version,search_rank_sequence FROM data.spaces WHERE space_id=$1 FOR UPDATE",
-        values: [spaceId], maxRows: 1,
+      return rows.map((row) => row.user_id);
+    };
+    const preRead = await this.transaction(
+      { requestId, operation: "space.space_restore_preread", statement: "single_read", placement: placementContext },
+      (tx) => tx.query<{ owner_user_id: string; members_json: readonly { userId: string }[] | null }>({
+        name: "space_restore_preread_members_v1",
+        text: "SELECT owner_user_id, members_json FROM data.space_deletions WHERE space_id=$1",
+        values: [spaceId],
+        maxRows: 1,
+      }),
+    );
+    let prefetchedUserIds = preRead[0]
+      ? collectCandidateUserIds(preRead[0].owner_user_id, preRead[0].members_json)
+      : [actorUserId];
+    let deletedAccountIds = await loadDeletedAccounts(prefetchedUserIds);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const outcome = await this.transaction({
+        isolation: "serializable",
+        requestId,
+        operation: "space.space_restore",
+        placement: placementContext,
+      }, async (transaction): Promise<
+        | { readonly status: "committed"; readonly result: Record<string, unknown> }
+        | { readonly status: "refresh_accounts"; readonly nextUserIds: readonly string[] }
+      > => {
+        await assertAccountSpaceActionAdmitted(transaction, actorUserId);
+        const replay = await idempotentReplay(
+          transaction, spaceId, commandId, "space_restore", requestDigest,
+        );
+        if (replay) return { status: "committed", result: replay };
+        const deletion = await lockSpaceDeletion(transaction, spaceId);
+        // Only the owner learns that a deleted Space exists.
+        if (!deletion || deletion.owner_user_id !== actorUserId) {
+          throw new SpaceControlError("not_found", 404, "Space not found");
+        }
+        if (deletion.state !== "scheduled") {
+          throw new SpaceControlError("space_purge_started", 409, "Space deletion has already started");
+        }
+        const requiredUserIds = collectCandidateUserIds(deletion.owner_user_id, deletion.members_json);
+        if (
+          requiredUserIds.length !== prefetchedUserIds.length
+          || requiredUserIds.some((userId, index) => userId !== prefetchedUserIds[index])
+        ) {
+          return { status: "refresh_accounts", nextUserIds: requiredUserIds };
+        }
+        if (deletedAccountIds.includes(actorUserId)) {
+          throw new SpaceControlError("forbidden", 403, "Deleted accounts cannot restore Spaces");
+        }
+        const spaces = await transaction.query<QueryResultRow & {
+          version: string | number; search_rank_sequence: string;
+        }>({
+          name: "space_restore_lock_v1",
+          text: "SELECT version,search_rank_sequence FROM data.spaces WHERE space_id=$1 FOR UPDATE",
+          values: [spaceId], maxRows: 1,
+        });
+        const current = requireSpaceRow(spaces);
+        const nextVersion = Number(current.version) + 1;
+        await transaction.query({
+          name: "space_restore_advance_v1",
+          text: "UPDATE data.spaces SET version=$2, updated_at=$3 WHERE space_id=$1",
+          values: [spaceId, nextVersion, at], maxRows: 0,
+        });
+        const commitSequence = await requiredControlHead(transaction, {
+          name: "space_restore_head_v1", spaceId, at,
+        });
+        const members = await restoreSpaceDeletion(transaction, {
+          deletedUserIds: deletedAccountIds,
+          deletion, at, commitSequence,
+          placement: { shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+        });
+        const result: Record<string, unknown> = {
+          commandId, kind: "space_restore", entityId: spaceId, entityVersion: nextVersion,
+          reused: false,
+          projectionMutations: [{
+            entityKind: "space", entityId: spaceId, entityVersion: nextVersion,
+            visibilityScopeId: `space:${spaceId}`, operation: "upsert",
+            searchRankSeq: current.search_rank_sequence,
+          }],
+          recipientChanges: members.map((member) => ({
+            userId: member.userId, visibilityScopeId: `space:${spaceId}`, change: "granted",
+          })),
+        };
+        await commitSpaceCommand(transaction, {
+          name: "space_mutation_outbox_v1", spaceId, commitSequence, aggregateKind: "space",
+          aggregateId: spaceId, commandId, commandKind: "space_restore", requestDigest, result, at,
+        });
+        return { status: "committed", result };
       });
-      const current = requireSpaceRow(spaces);
-      const nextVersion = Number(current.version) + 1;
-      await transaction.query({
-        name: "space_restore_advance_v1",
-        text: "UPDATE data.spaces SET version=$2, updated_at=$3 WHERE space_id=$1",
-        values: [spaceId, nextVersion, at], maxRows: 0,
-      });
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_restore_head_v1", spaceId, at,
-      });
-      const deletedAccounts = await this.database.transaction({requestId,operation:"space.restore-account-status"}, tx => tx.query<{user_id:string}>({
-        name:"space_restore_deleted_accounts_v2",text:`SELECT member.user_id FROM unnest($1::text[]) AS member(user_id)
-          WHERE ${accountRevokedSql("member.user_id")}`,
-        values:[[...new Set([deletion.owner_user_id,...(deletion.members_json ?? []).map(member=>member.userId)])]],maxRows:10_000}));
-      if(deletedAccounts.some(row=>row.user_id===actorUserId)) throw new SpaceControlError("forbidden",403,"Deleted accounts cannot restore Spaces");
-      const members = await restoreSpaceDeletion(transaction, {
-        deletedUserIds: deletedAccounts.map(row=>row.user_id),
-        deletion, at, commitSequence,
-        placement: { shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-      });
-      const result: Record<string, unknown> = {
-        commandId, kind: "space_restore", entityId: spaceId, entityVersion: nextVersion,
-        reused: false,
-        projectionMutations: [{
-          entityKind: "space", entityId: spaceId, entityVersion: nextVersion,
-          visibilityScopeId: `space:${spaceId}`, operation: "upsert",
-          searchRankSeq: current.search_rank_sequence,
-        }],
-        recipientChanges: members.map((member) => ({
-          userId: member.userId, visibilityScopeId: `space:${spaceId}`, change: "granted",
-        })),
-      };
-      await commitSpaceCommand(transaction, {
-        name: "space_mutation_outbox_v1", spaceId, commitSequence, aggregateKind: "space",
-        aggregateId: spaceId, commandId, commandKind: "space_restore", requestDigest, result, at,
-      });
-      return result;
-    });
+      if (outcome.status === "committed") return outcome.result;
+      prefetchedUserIds = [...outcome.nextUserIds];
+      deletedAccountIds = await loadDeletedAccounts(prefetchedUserIds);
+    }
+    throw new SpaceControlError("space_restore_conflict", 409, "Space deletion changed during restore; retry");
   }
 
   /** Spaces this user deleted that they can still restore. */

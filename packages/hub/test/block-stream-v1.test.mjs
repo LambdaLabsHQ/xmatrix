@@ -1200,3 +1200,49 @@ test("buildBlockStreamCreateCommand persists placement.afterMessageId in both co
   assert.equal(underCmd.afterMessageId, undefined);
   assert.equal(underCmd.residual, undefined);
 });
+
+test("PostgresAgentInstancePort block_stream_close attaches Run writeProof to editCommand.principal", async () => {
+  const closePayloads = [];
+  const port = createAgentStreamTestPort({
+    blockStream: {
+      open: async (req) => ({
+        ok: true,
+        stateFrame: buildStateFrame(req, { entityVersion: 1, liveRev: 1, status: "streaming", body: req.initialText ?? "" }),
+      }),
+      delta: async () => ({ ok: true }),
+      close: async (req) => {
+        closePayloads.push(req);
+        return {
+          ok: true,
+          entityVersion: 2,
+          sequence: 5,
+          body: req.finalBody ?? "updated",
+          stateFrame: buildStateFrame(req, { entityVersion: 2, liveRev: 0, status: "persisted", body: req.finalBody ?? "updated" }),
+        };
+      },
+      abort: async () => ({ ok: true }),
+    },
+  });
+  const session = createAgentStreamTestSession("codex");
+  await port.execute(session, {
+    type: "block_stream_open",
+    channelId: "ch-1",
+    blockId: "b-edit-proof",
+    mode: "replace",
+    initialText: "updated",
+  });
+  const res = await port.execute(session, {
+    type: "block_stream_close",
+    requestId: "req-edit-proof",
+    channelId: "ch-1",
+    blockId: "b-edit-proof",
+    finalBody: "updated",
+  });
+  assert.equal(res?.ok, true);
+  assert.equal(closePayloads.length, 1);
+  assert.deepEqual(closePayloads[0].editCommand.principal.writeProof, {
+    runId: session.principal.runId,
+    instanceId: session.run.instanceId,
+    executionKey: session.principal.executionKey,
+  });
+});

@@ -131,10 +131,16 @@ export function scanWholeRepoDeclarativeInvariants(repoRoot) {
     const contract = JSON.parse(contractRaw);
     const grammar = JSON.parse(read("packages/protocol/src/message-interaction-grammar.json") || "{\"rules\":[]}");
     const grammarById = new Map((grammar.rules || []).map((r) => [r.id, r]));
-    for (const ruleId of contract.retiredChatControlRuleIds || []) {
+    const contractRetired = new Set(contract.retiredChatControlRuleIds || []);
+    for (const ruleId of contractRetired) {
       const rule = grammarById.get(ruleId);
       if (!rule || rule.retired !== true) {
         violations.push(`packages/protocol/src/message-interaction-grammar.json: rule \`${ruleId}\` listed in channel-control-contract.json must have \`"retired": true\``);
+      }
+    }
+    for (const rule of grammar.rules || []) {
+      if (rule.retired === true && !contractRetired.has(rule.id)) {
+        violations.push(`packages/protocol/src/channel-control-contract.json: missing retired grammar rule \`${rule.id}\` from retiredChatControlRuleIds`);
       }
     }
     const boundaryFile = contract.singleMessageWriteBoundary?.file || "packages/hub/src/postgres-message-authority.ts";

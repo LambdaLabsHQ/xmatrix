@@ -1,23 +1,12 @@
-import { databaseFailureEvidence } from "@xmatrix/db";
-
-const RETRYABLE_NETWORK_CODES = new Set([
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "EHOSTUNREACH",
-  "ENETDOWN",
-  "ENETUNREACH",
-  "ENOTFOUND",
-  "EPIPE",
-  "ETIMEDOUT",
-  "DATABASE_COMMIT_UNKNOWN",
-  // The shard's connectivity breaker refused before any PostgreSQL work.
-  "DATABASE_CIRCUIT_OPEN",
-  // The db client's names for the code-less driver failures above.
-  "CONNECT_TIMEOUT",
-  "QUERY_READ_TIMEOUT",
-  "CONNECTION_UNUSABLE",
-  "CONNECTION_TERMINATED",
-]);
+import {
+  DATABASE_CAPACITY_ERROR_CODES,
+  DATABASE_RETRYABLE_NETWORK_CODES,
+  DATABASE_TRANSACTION_CONFLICT_CODES,
+  databaseFailureEvidence,
+  isDatabaseRetryableEvidenceCode,
+  isRetryablePlainDatabaseDriverMessage,
+  isSqlstateClass08,
+} from "@xmatrix/db";
 
 /** Seconds a client should wait before replaying a retryable PostgreSQL failure. */
 const DEFAULT_RETRY_AFTER_SECONDS = 2;
@@ -35,8 +24,6 @@ export function postgresRetryAfterSeconds(error: unknown): number {
   return Math.min(Math.max(Math.ceil(retryAfterMs / 1_000), 1), MAX_RETRY_AFTER_SECONDS);
 }
 
-const RETRYABLE_TRANSACTION_CODES = new Set(["40001", "40P01"]);
-const RETRYABLE_CAPACITY_CODES = new Set(["53300", "57P03"]);
 const TIMEOUT_MESSAGE = /(?:statement|lock|query|connection|transaction).*timeout|timeout.*(?:statement|lock|query|connection|transaction)/iu;
 
 function errorField(error: unknown, field: "code" | "message"): string {
@@ -56,7 +43,7 @@ export const TRANSACTION_CONFLICT = {
  * succeed, so it is a conflict, never an outage.
  */
 export function postgresTransactionConflict(error: unknown): boolean {
-  return RETRYABLE_TRANSACTION_CODES.has(errorField(error, "code").toUpperCase());
+  return DATABASE_TRANSACTION_CONFLICT_CODES.has(errorField(error, "code").toUpperCase());
 }
 
 /**
@@ -71,28 +58,16 @@ export function retryablePostgresFailure(error: unknown): boolean {
   // arbitrary text with no database provenance or an explicit SQL rejection.
   if (!code || code === "58000") {
     // A refused retry rethrows the original transport error (HUB-FS). The
-    // last attempt still records the breaker that refused the fresh checkout.
+    // last attempt still records the breaker or canonical transport code.
     const last = databaseFailureEvidence(error).at(-1);
-    if (last?.code === "DATABASE_CIRCUIT_OPEN" || last?.code === "CONNECTION_TERMINATED" ||
-        last?.code === "CONNECT_TIMEOUT") return true;
+    if (last && isDatabaseRetryableEvidenceCode(last.code)) return true;
   }
-  // pg emits these exact transport failures as plain Error objects, without a
+  // pg emits exact transport failures as plain Error objects, without a
   // SQLSTATE. Never let message matching override an explicit database code.
-  // pg-pool wraps a checkout that hit connectionTimeoutMillis as
-  // "Connection terminated due to connection timeout" (cause: the socket
-  // "Connection terminated unexpectedly") or, when the pool is already full,
-  // "timeout exceeded when trying to connect".
-  if (!code && [
-    "Connection terminated unexpectedly",
-    "Client has encountered a connection error and is not queryable",
-    "Client was closed and is not queryable",
-    "Connection terminated due to connection timeout",
-    "timeout exceeded when trying to connect",
-    "Query read timeout",
-  ].includes(errorField(error, "message"))) return true;
-  if (RETRYABLE_NETWORK_CODES.has(code)) return true;
-  if (/^08[0-9A-Z]{3}$/u.test(code)) return true;
-  if (RETRYABLE_TRANSACTION_CODES.has(code) || RETRYABLE_CAPACITY_CODES.has(code)) return true;
+  if (!code && isRetryablePlainDatabaseDriverMessage(errorField(error, "message"))) return true;
+  if (DATABASE_RETRYABLE_NETWORK_CODES.has(code)) return true;
+  if (isSqlstateClass08(code)) return true;
+  if (DATABASE_TRANSACTION_CONFLICT_CODES.has(code) || DATABASE_CAPACITY_ERROR_CODES.has(code)) return true;
   if ((code === "57014" || code === "55P03") &&
       TIMEOUT_MESSAGE.test(errorField(error, "message"))) return true;
   return false;
