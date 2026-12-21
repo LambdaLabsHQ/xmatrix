@@ -139,6 +139,8 @@ pub struct ChannelDocumentCursorResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ChannelDocumentCommentReply {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<serde_json::Value>,
     pub body: String,
     pub author_label: String,
     pub author_kind: String,
@@ -152,6 +154,10 @@ pub struct ChannelDocumentCommentView {
     pub doc_start: usize,
     pub doc_end: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_window: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_block_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_char_offset: Option<usize>,
@@ -160,6 +166,8 @@ pub struct ChannelDocumentCommentView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_char_offset: Option<usize>,
     pub quote: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<serde_json::Value>,
     pub body: String,
     pub status: String,
     pub author_label: String,
@@ -188,6 +196,8 @@ struct ChannelDocumentCommentListEnvelope {
 #[serde(rename_all = "camelCase")]
 struct ChannelDocumentCommentEnvelope {
     ok: bool,
+    #[serde(default)]
+    delivery_failed: bool,
     comment: ChannelDocumentCommentView,
 }
 
@@ -444,19 +454,49 @@ async fn post_channel_doc<T: for<'de> Deserialize<'de>>(
     post_channel_doc_resolved(hub_url, token, &resolved, suffix, body).await
 }
 
+fn comment_location(comment: &ChannelDocumentCommentView) -> String {
+    if comment.outside_window != Some(true) {
+        return format!("{}..{}", comment.doc_start, comment.doc_end);
+    }
+    match (
+        &comment.start_block_id,
+        comment.start_char_offset,
+        &comment.end_block_id,
+        comment.end_char_offset,
+    ) {
+        (Some(start), Some(from), Some(end), Some(to)) => format!("{start}:{from}..{end}:{to}"),
+        _ => "outside window".into(),
+    }
+}
+
+fn warn_on_delivery_failure(failed: bool) {
+    if failed {
+        eprintln!("Comment saved. At least one requested agent could not be reached.");
+    }
+}
+
+fn print_comment_files(files: &[serde_json::Value]) {
+    for file in files {
+        if let Some(name) = file["name"].as_str() {
+            println!("      [attachment] {name}");
+        }
+    }
+}
+
 fn print_comment_summary(comment: &ChannelDocumentCommentView) {
     println!(
-        "[{}] {} ({}..{}, {}): \"{}\"\n  {}",
+        "[{}] {} ({}, {}): \"{}\"\n  {}",
         comment.status,
         comment.id,
-        comment.doc_start,
-        comment.doc_end,
+        comment_location(comment),
         comment.author_label,
         comment.quote,
         comment.body
     );
+    print_comment_files(&comment.attachments);
     for reply in &comment.replies {
         println!("    - {}: {}", reply.author_label, reply.body);
+        print_comment_files(&reply.attachments);
     }
 }
 
@@ -552,6 +592,7 @@ async fn cmd_channel_doc_comment(
             let resolved_channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             let res: ChannelDocumentCommentEnvelope =
                 post_channel_doc_resolved(hub_url, token, &resolved_channel_id, "comments", body).await?;
+            warn_on_delivery_failure(res.delivery_failed);
             if json {
                 println!("{}", serde_json::to_string_pretty(&res.comment)?);
             } else {
@@ -604,6 +645,7 @@ async fn update_document_comment(
     let suffix = format!("comments/{}", urlencoding::encode(comment_id));
     let res: ChannelDocumentCommentEnvelope =
         post_channel_doc(hub_url, token, channel_id, &suffix, body).await?;
+    warn_on_delivery_failure(res.delivery_failed);
     if json {
         println!("{}", serde_json::to_string_pretty(&res.comment)?);
     } else if action == "resolve" {
@@ -976,21 +1018,29 @@ async fn send_inline_comment_json(
             urlencoding::encode(&channel_id)
         ),
     );
-    http::request_json(
+    let receipt: serde_json::Value = http::request_json(
         &url,
         method,
         Some(token),
         Some(serde_json::Value::Object(body)),
     )
-    .await
+    .await?;
+    warn_on_delivery_failure(receipt["deliveryFailed"] == true);
+    Ok(receipt)
+}
+
+fn comment_reference(node: &serde_json::Value) -> String {
+    let Some(id) = node["messageId"].as_str().or_else(|| node["id"].as_str()) else {
+        return String::new();
+    };
+    match node["sequence"].as_u64().filter(|seq| *seq > 0) {
+        Some(seq) => format!(" [#{seq} ({id})]"),
+        None => format!(" [{id}]"),
+    }
 }
 
 fn print_comment_message_ref(prefix: &str, node: &serde_json::Value) {
-    println!(
-        "{prefix} [#{} ({})]",
-        node["sequence"].as_u64().unwrap_or(0),
-        node["messageId"].as_str().unwrap_or("")
-    );
+    println!("{prefix}{}", comment_reference(node));
 }
 
 pub async fn cmd_channel_inline_comment(
@@ -1123,6 +1173,28 @@ pub async fn cmd_channel_inline_comment(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn document_receipts_preserve_endpoints_and_never_invent_a_sequence() {
+        let comment: ChannelDocumentCommentView = serde_json::from_value(json!({
+            "id": "c", "docStart": 0, "docEnd": 0, "outsideWindow": true, "version": 7,
+            "startBlockId": "a", "startCharOffset": 4, "endBlockId": "b", "endCharOffset": 8,
+            "quote": "quote", "body": "", "status": "resolving", "attachments": [{"id": "file"}],
+            "authorLabel": "A", "authorKind": "user", "createdAt": "now",
+            "replies": [{"id": "r", "body": "", "authorLabel": "B", "authorKind": "user",
+                         "createdAt": "now", "attachments": [{"id": "second"}]}]
+        })).unwrap();
+        assert_eq!(comment_location(&comment), "a:4..b:8");
+        let value = serde_json::to_value(comment).unwrap();
+        assert_eq!(value["outsideWindow"], true);
+        assert_eq!(value["version"], 7);
+        assert_eq!(value["attachments"][0]["id"], "file");
+        assert_eq!(value["replies"][0]["attachments"][0]["id"], "second");
+        assert_eq!(comment_reference(&value), " [c]");
+        assert_eq!(comment_reference(&json!({"messageId": "r"})), " [r]");
+        assert_eq!(comment_reference(&json!({"messageId": "old", "sequence": 42})), " [#42 (old)]");
+        assert_eq!(comment_reference(&Value::Null), "");
+    }
 
     #[test]
     fn patch_json_round_trips_the_exact_undo_and_cursor_endpoints() {
