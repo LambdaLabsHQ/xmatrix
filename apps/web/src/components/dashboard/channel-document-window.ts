@@ -6,10 +6,56 @@ import {
   type ChannelBlockYjsFlushPayload, type DocumentTransactionFlowBlockUpdate,
 } from "@xmatrix/protocol";
 import * as Y from "yjs";
+import { XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { UserFacingProblem } from "@/lib/user-facing-error";
 import {
   ChannelBlockYjsSession, type ChannelBlockYjsEvent, type ChannelBlockYjsSessionInput, type ChannelBlockYjsUser,
 } from "./channel-block-yjs-client";
+
+/**
+ * Translates Hub-authoritative document session error notices into typed
+ * `XMatrixApiError` instances so `describeError` renders the Hub reason
+ * instead of reporting expected 4xx/5xx rejections as browser defects
+ * (XMATRIX-WEB-1T). Unknown or client-protocol codes remain plain Errors with
+ * `.code` attached so genuine client bugs still report with structured codes.
+ */
+function errorFromDocumentNotice(
+  notice: Extract<ChannelDocumentYjsNotice, { type: "error" }>,
+): Error {
+  const message = notice.message || "Document update failed.";
+  switch (notice.code) {
+    case "not_authenticated":
+      return new XMatrixApiError({ status: 401, message, code: notice.code });
+    case "document_readonly":
+    case "forbidden":
+    case "page_agent_suggest_only":
+    case "cross_space_atomic_write_unsupported":
+      return new XMatrixApiError({ status: 403, message, code: notice.code });
+    case "target_not_found":
+    case "not_found":
+    case "comment_not_found":
+      return new XMatrixApiError({ status: 404, message, code: notice.code });
+    case "revision_conflict":
+    case "window_mismatch":
+    case "idempotency_conflict":
+    case "idempotency_mismatch":
+    case "overlapping_spans":
+    case "invalid_undo":
+      return new XMatrixApiError({ status: 409, message, code: notice.code, retryable: true });
+    case "document_range_too_large":
+      return new XMatrixApiError({ status: 413, message, code: notice.code });
+    case "service_unavailable":
+    case "service_restarting":
+    case "channel_document_session_unavailable":
+      return new XMatrixApiError({ status: 503, message, code: notice.code, retryable: true });
+    case "commit_failed":
+    case "internal_error":
+      return new XMatrixApiError({ status: 500, message, code: notice.code, retryable: true });
+    default:
+      return Object.assign(new Error(message), { code: notice.code });
+  }
+}
 
 type Input = ChannelBlockYjsSessionInput;
 type EventListener = (event: ChannelBlockYjsEvent) => void;
@@ -123,7 +169,7 @@ class DocumentWindow {
     item.deadline = setTimeout(() => {
       if (!this.pending.delete(id)) return;
       const message = "The document save was not confirmed. Check the latest revision before retrying.";
-      item.reject?.(new Error(message));
+      item.reject?.(new UserFacingProblem(message, true));
       item.section.emit({ type: "error", code: "document_unconfirmed", message });
     }, 30000);
     this.pending.set(id, item);
@@ -136,12 +182,16 @@ class DocumentWindow {
       return;
     }
     if (notice.type === "error") {
+      const error = errorFromDocumentNotice(notice);
       for (const item of this.pending.values()) {
         clearTimeout(item.deadline);
-        item.reject?.(new Error(notice.message));
+        item.reject?.(error);
         item.section.emit(notice);
       }
       this.pending.clear();
+      if (notice.code === "revision_conflict" || notice.code === "window_mismatch") {
+        this.end({ type: "fallback", reason: "lineage_reset" });
+      }
       return;
     }
     if (!Array.isArray(notice.blocks) || !Number.isSafeInteger(notice.contentRevision)) return;
@@ -190,9 +240,12 @@ class DocumentWindow {
   end(event: ChannelBlockYjsEvent) {
     if (this.ended) return;
     this.ended = true;
+    const pendingError = event.type === "closed" && event.reason === "forbidden"
+      ? new XMatrixApiError({ status: 403, message: "You no longer have permission to edit this document.", code: "forbidden" })
+      : new XMatrixApiError({ status: 409, message: "Document changed. Refresh and retry.", code: "lineage_reset", retryable: true });
     for (const item of this.pending.values()) {
       clearTimeout(item.deadline);
-      item.reject?.(new Error("Document changed. Refresh and retry."));
+      item.reject?.(pendingError);
     }
     this.pending.clear();
     for (const view of this.views) view.invalidate(event);
@@ -266,7 +319,7 @@ class Section implements DocumentEditorBinding {
   bindInboundDeferGate(gate: (() => boolean) | null) { this.deferring = gate; this.flushPendingIfReady(); }
   flushPendingIfReady() { this.owner.wire.flushPendingIfReady(); }
   flushDeferredInbound() { this.owner.wire.flushDeferredInbound(); }
-  canPark() { return !this.fallback && this.owner.wire.canPark() && this.owner.views.has(this); }
+  canPark() { return !this.fallback && this.owner.wire.canPark() && this.owner.views.has(this) && this.id === this.input.blockId; }
   park() {
     this.parked = true;
     this.composing = this.deferring = null;
@@ -283,7 +336,10 @@ class Section implements DocumentEditorBinding {
     this.evictions.clear();
     this.owner.detach(this, !!options?.drainFlush);
   }
-  private payload(reason: ChannelBlockYjsFlushPayload["reason"], opId = crypto.randomUUID() as string): ChannelDocumentYjsFlushPayload {
+  private payload(
+    reason: ChannelBlockYjsFlushPayload["reason"] | ChannelDocumentYjsFlushPayload["reason"],
+    opId = crypto.randomUUID() as string,
+  ): ChannelDocumentYjsFlushPayload {
     return { opId, expectedContentRevision: this.owner.revision, mode: this.id ? "edit" : "append",
       reason: reason === "split" ? "submit" : reason };
   }
@@ -306,13 +362,13 @@ class Section implements DocumentEditorBinding {
     const known = new Set(this.owner.blocks?.map(block => block.blockId));
     return new Promise<DocumentTransactionFlowBlockUpdate>((resolve, reject) => {
       if (!this.synced || this.id || !this.owner.submit({ section: this, reject,
-        payload: { ...this.payload("pause"), reason, launch, wait: true },
+        payload: { ...this.payload(reason), launch, wait: true },
         accept: notice => {
           const added = notice.updatedBlocks.filter(block => !known.has(block.blockId));
           if (added.length === 1 && (!this.id || this.id === added[0]!.blockId)) resolve(added[0]!);
-          else reject(new Error("Append not confirmed"));
+          else reject(Object.assign(new Error("Append not confirmed"), { code: "append_not_confirmed" }));
         },
-      })) reject(new Error("Document is not synchronized"));
+      })) reject(new UserFacingProblem("The live editing connection is not ready yet. Try again.", true));
     });
   }
 }

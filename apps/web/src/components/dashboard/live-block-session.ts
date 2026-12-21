@@ -8,6 +8,7 @@ import { EditorView } from "prosemirror-view";
 import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
 import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
 import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
+import { XMatrixApiError } from "@/lib/query/api-client";
 import { describeError, UserFacingProblem } from "@/lib/user-facing-error";
 import type { DocumentEditorBinding } from "./channel-document-window";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
@@ -1146,6 +1147,18 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       ? crdtSession!.append!(commitMeta.launch !== false, reason === "keepup" ? "pause" : reason).then(update => {
           onAppended?.(update.blockId);
           return update.blockId;
+        }, (error: unknown) => {
+          // A stale document window rejects a pure tail append before writing
+          // anything to PostgreSQL; fall back once to the idempotent HTTP tail
+          // append instead of failing the user's send (XMATRIX-WEB-1T).
+          if (
+            error instanceof XMatrixApiError
+            && error.status === 409
+            && (error.code === "revision_conflict" || error.code === "window_mismatch")
+          ) {
+            return Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
+          }
+          throw error;
         })
       : activeBoundId && propsRef.current.onEditBoundBlock
       ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then((res) => res ?? activeBoundId)
