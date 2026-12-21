@@ -9,7 +9,7 @@ import * as commentsStore from "../src/channel-document-comments-store.ts";
 import * as storageCutover from "../src/channel-document-storage-cutover.ts";
 import * as windows from "../src/channel-document-window.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-import { PostgresContentRepository, PostgresPageRepository, PostgresSpaceControlRepository } from "@xmatrix/db";
+import { lockFlowCommentAnchorsInTx, PostgresContentRepository, PostgresPageRepository, PostgresSpaceControlRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { deleteInlineComment } from "../src/delete-inline-comment.ts";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
@@ -543,7 +543,22 @@ integration(
       const archivedThread = await update("", {
         startBlockId: "copy-11", startCharOffset: 0, endBlockId: "copy-11", endCharOffset: 1, body: "Outside tail",
       }, 201);
-      const offscreen = (await update("")).find(c => c.id === archivedThread.id);
+      // Same microsecond, more threads than one read or lock batch, with the real thread last.
+      await f.run(`INSERT INTO data.document_comments
+        (space_id, comment_id, channel_id, anchor_block_id, end_block_id, payload_json, author_user_id, author_label,
+          version, created_at, updated_at)
+        SELECT space_id, 'bulk-' || i, channel_id, anchor_block_id, end_block_id, payload_json, author_user_id, author_label,
+          version, created_at - interval '1 microsecond', updated_at
+        FROM data.document_comments CROSS JOIN generate_series(1,500) AS i WHERE space_id=$1 AND comment_id=$2`,
+        [spaceId, archivedThread.id]);
+      const allThreads = await update("");
+      assert.equal(new Set(allThreads.filter(c => c.id.startsWith("bulk-")).map(c => c.id)).size, 500);
+      const locked = await f.session.transaction({ requestId: randomUUID(), operation: "document.comment.lock", placement },
+        tx => lockFlowCommentAnchorsInTx(tx, { spaceId, channelId, blockIds: ["copy-11"] }));
+      assert.equal(locked.length, 501);
+      await f.run("DELETE FROM data.document_comments WHERE space_id=$1 AND channel_id=$2 AND comment_id LIKE 'bulk-%'",
+        [spaceId, channelId]);
+      const offscreen = allThreads.find(c => c.id === archivedThread.id);
       assert.equal(offscreen.outsideWindow, true);
       assert.deepEqual([offscreen.startBlockId, offscreen.startCharOffset, offscreen.endBlockId, offscreen.endCharOffset],
         ["copy-11", 0, "copy-11", 1]);

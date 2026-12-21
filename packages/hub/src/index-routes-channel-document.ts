@@ -794,7 +794,8 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
         request: { ...createReq, sourceSpans: createReq.sourceSpans },
       });
       await publishDocumentCommentsChanged(c.env, channelId);
-      return c.json({ ok: true, comment }, 201, NO_STORE);
+      const delivery = await notifyDocumentCommentAgents(c.env, { channelId, authUser, actor, comment, window, body: createReq.body });
+      return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
     }
     const located = resolveAnchorOrResponse(c, window, {
       ...(createReq.quote !== undefined ? { quote: createReq.quote } : {}),

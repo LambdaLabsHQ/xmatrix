@@ -43,5 +43,9 @@ test("document work uses only new operational mentions and keeps embedded text o
   assert.equal(live[1].instanceId, "c:1");
   assert.doesNotMatch(live[1].body, /secret|old/);
   assert.match(live[1].body, /thread/);
+  await notify({ body: "@codex:1 private reply", comment: { ...comment, crossSource: true } });
+  assert.equal(live[2].instanceId, "c:1");
+  assert.match(live[2].body, /thread/);
+  assert.doesNotMatch(live[2].body, /secret|old|private reply/);
   assert.equal(launches.length, 1);
 });

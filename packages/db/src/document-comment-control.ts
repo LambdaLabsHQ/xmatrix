@@ -787,16 +787,26 @@ export async function listChannelDocumentCommentsInTx(
     readonly nativeOnly?: boolean;
   },
 ): Promise<StoredDocumentCommentRow[]> {
-  const rows = await tx.query<QueryResultRow>({
-    name: "document_comments_list_v2",
-    text: `SELECT * FROM data.document_comments
-      WHERE space_id = $1 AND channel_id = $2 AND ($3 OR status <> 'resolved')
-        AND (NOT $4 OR cross_source OR payload_json->>'anchorKind'='document')
-      ORDER BY created_at ASC, comment_id ASC LIMIT 500`,
-    values: [input.spaceId, input.channelId, Boolean(input.includeResolved), Boolean(input.nativeOnly)],
-    maxRows: 500,
-  });
-  return rows.map(mapDocumentCommentRow);
+  const comments: StoredDocumentCommentRow[] = [];
+  // Keep the database timestamp's full precision at the page boundary.
+  let cursor: readonly [string, string] | undefined;
+  for (;;) {
+    const rows: readonly QueryResultRow[] = await tx.query<QueryResultRow>({
+      name: "document_comments_list_v3",
+      text: `SELECT *, created_at::text AS cursor_at FROM data.document_comments
+        WHERE space_id = $1 AND channel_id = $2 AND ($3 OR status <> 'resolved')
+          AND (NOT $4 OR cross_source OR payload_json->>'anchorKind'='document')
+          AND (created_at, comment_id) > ($5::timestamptz, $6::text)
+        ORDER BY created_at ASC, comment_id ASC LIMIT 500`,
+      values: [input.spaceId, input.channelId, Boolean(input.includeResolved), Boolean(input.nativeOnly),
+        cursor?.[0] ?? "-infinity", cursor?.[1] ?? ""],
+      maxRows: 500,
+    });
+    comments.push(...rows.map(mapDocumentCommentRow));
+    if (rows.length < 500) return comments;
+    const last = rows[rows.length - 1]!;
+    cursor = [String(last.cursor_at), String(last.comment_id)];
+  }
 }
 
 export async function readChannelDocumentCommentInTx(
@@ -895,14 +905,20 @@ export async function syncBlockAttachmentsInTx(
 export async function lockFlowCommentAnchorsInTx(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; blockIds: readonly string[];
 }) {
-  const rows = await tx.query<QueryResultRow>({
-    name: "document_flow_comment_lock_v1",
-    text: `SELECT comment_id, anchor_block_id, version, payload_json
-      FROM data.document_comments WHERE space_id=$1 AND channel_id=$2
-        AND NOT cross_source AND payload_json->>'anchorKind'='document'
-        AND anchor_block_id=ANY($3::text[]) ORDER BY comment_id FOR UPDATE`,
-    values: [input.spaceId, input.channelId, input.blockIds], maxRows: 500,
-  });
+  const rows: QueryResultRow[] = [];
+  for (;;) {
+    const batch: readonly QueryResultRow[] = await tx.query<QueryResultRow>({
+      name: "document_flow_comment_lock_v2",
+      text: `SELECT comment_id, anchor_block_id, version, payload_json
+        FROM data.document_comments WHERE space_id=$1 AND channel_id=$2
+          AND NOT cross_source AND payload_json->>'anchorKind'='document'
+          AND anchor_block_id=ANY($3::text[]) AND comment_id > $4
+        ORDER BY comment_id LIMIT 500 FOR UPDATE`,
+      values: [input.spaceId, input.channelId, input.blockIds, rows.at(-1)?.comment_id ?? ""], maxRows: 500,
+    });
+    rows.push(...batch);
+    if (batch.length < 500) break;
+  }
   return rows.map(row => ({
     id: String(row.comment_id), chunkId: String(row.anchor_block_id), version: Number(row.version),
     payload: row.payload_json as ChannelDocumentCommentPayload,
