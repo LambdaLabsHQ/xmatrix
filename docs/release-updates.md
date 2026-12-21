@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Delete media at the current caret
+
+Pressing End and then Backspace in quick succession removes the adjacent inline image or video on the first try.
+
+Ship Web. Verify immediate hardware deletion and delayed selection notifications. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Keep new paragraphs independent of pending edits
 
 You can send a paragraph while a previous edit saves. An older save error no longer flags a newer submission. If a receipt is missing, you can compare your draft with the last known saved text.
