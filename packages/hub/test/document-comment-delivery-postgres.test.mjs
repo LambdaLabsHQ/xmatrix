@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { integration } from "../../db/test/postgres-database.fixture.mjs";
+import { acknowledgeAgentInboxWake, agentInboxFrame, listPendingAgentInboxWakes } from "../src/agent-inbox.ts";
+import { inboxDelivery, legacyInboxAck } from "../src/runtime-transport/inbox-delivery.ts";
 import { commentClient } from "./support/document-comments-client.fixture.mjs";
 import { appendOwnerBlock, openDocumentChannelFixture } from "./support/document-transactions-postgres.fixture.mjs";
 import { cellWithAgents } from "./support/live-agent-cell.mjs";
 import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
 
-integration("a saved discussion wakes live sockets once, with attention only for a new address", async () => {
+integration("a saved discussion wakes live sockets once, persists durable agent_inbox wakes, and replays on reconnect", async () => {
   const spaceId = "sp-1", channelId = "ch-1", ownerId = "owner-1";
   const ctx = await openDocumentChannelFixture("comment_delivery", { spaceId, channelId, ownerId });
   const { f, env, ownerAuth } = ctx;
@@ -40,6 +42,7 @@ integration("a saved discussion wakes live sockets once, with attention only for
       assert.equal(work(instanceId).length, 1);
       assert.equal(work(instanceId)[0].steerAllowed, true, "the quote cannot interrupt the addressed peer");
       assert.match(work(instanceId)[0].prompt, /Why\?/);
+      assert.equal(legacyInboxAck(work(instanceId)[0].message), true);
     }
     const id = root.comment.id;
     const reply = await post(id, { action: "reply", body: "@antigravity:3" }, 200, true);
@@ -60,5 +63,41 @@ integration("a saved discussion wakes live sockets once, with attention only for
     assert.equal(miss.deliveryFailed, true);
     assert.equal(work("ch-1:3").length, 3);
     assert.equal((await f.run("SELECT count(*) AS n FROM data.messages WHERE channel_id=$1", [channelId]))[0].n, "1");
+
+    // Durable offline replay: every delivered comment is persisted in data.agent_inbox
+    // and replays cleanly on reconnect until acknowledged via legacy/inbox ack.
+    const pendingBeforeAck = await listPendingAgentInboxWakes(env, {
+      requestId: "replay-check-1",
+      spaceId,
+      channelId,
+      instanceId: "ch-1:3",
+      placement: ctx.placement,
+    }, { database: ctx.deps.database });
+    assert.equal(pendingBeforeAck.length, 3);
+    const targetedEntry = pendingBeforeAck.find(
+      entry => entry.payload?.xmatrixDocumentCommentDelivery?.interruptRequested === true,
+    );
+    assert.ok(targetedEntry, "expected durable inbox wake for targeted @antigravity:3 reply");
+    const replayedFrame = inboxDelivery(agentInboxFrame(targetedEntry), ["agent_inbox_frame", "agent_inbox_instructions_v1"]);
+    assert.equal(replayedFrame?.type, "channel_message_received");
+    assert.equal(replayedFrame?.interruptRequested, true);
+    for (const entry of pendingBeforeAck) {
+      assert.equal(await acknowledgeAgentInboxWake(env, {
+        requestId: `ack-${entry.inboxId}`.slice(0, 200),
+        spaceId,
+        channelId,
+        inboxId: entry.inboxId,
+        instanceId: "ch-1:3",
+        placement: ctx.placement,
+      }, { database: ctx.deps.database }), true);
+    }
+    const pendingAfterAck = await listPendingAgentInboxWakes(env, {
+      requestId: "replay-check-2",
+      spaceId,
+      channelId,
+      instanceId: "ch-1:3",
+      placement: ctx.placement,
+    }, { database: ctx.deps.database });
+    assert.equal(pendingAfterAck.length, 0);
   } finally { await f.close(); }
 });
