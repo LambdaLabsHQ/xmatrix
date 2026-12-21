@@ -22,7 +22,7 @@ async function withSecretSpace(work) {
         return receipt;
       }, env);
   } finally {
-    for (const table of ["message_attention", "message_attention_revisions", "delivery_cursors",
+    for (const table of ["agent_inbox", "message_attention", "message_attention_revisions", "delivery_cursors",
       "idempotency_keys", "outbox", "message_mutations", "messages", "channel_content_counters",
       "message_sequence_reservations", "channel_message_sequences", "space_billing_usage", "space_storage_usage"]) {
       await f.client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [f.ids.space]);
@@ -141,6 +141,9 @@ test("a settings card reads back from history as the Hub wrote it, and is answer
   assert.equal(await answerSettingsCard(env, written, satisfied), answer, "a card read again is not answered again");
   const rows = (await f.client.query("SELECT message_id, author_kind FROM data.messages WHERE space_id=$1 AND message_id=$2",
     [f.ids.space, answer])).rows;
-  assert.deepEqual(rows.map((row) => [row.message_id, row.author_kind]), [[answer, "system"]]);
+  assert.deepEqual(rows, []);
+  assert.deepEqual((await f.client.query(`SELECT target_instance_id,source_block_id FROM data.agent_inbox
+    WHERE channel_id=$1 AND wake_kind='settings-ready'`, [f.ids.channel])).rows,
+    [{ target_instance_id: f.ids.instance, source_block_id: card.messageId }]);
 }));
 });

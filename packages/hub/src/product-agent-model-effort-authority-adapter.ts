@@ -1,3 +1,4 @@
+import { issueAgentInstruction } from "./agent-inbox";
 import { plainRecord as record } from "@xmatrix/protocol";
 import type { ChannelSwitchContinuation } from "@xmatrix/protocol/connections/agent-instance";
 import {
@@ -17,7 +18,6 @@ import {
 import { verifyRegistrationQuota } from "./quota-waits";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { postgresMessageLiveAudience, withPostgresMessageRequestScope } from "./postgres-message-authority";
-import { dispatchProductMessageAppend } from "./product-message-append";
 import type { Env } from "./types";
 
 /** The cells holding the Channel's Agent Instances: its active Runs' owners' own cells. */
@@ -94,7 +94,6 @@ export function createProductAgentControlAuthorityPort(input: {
   actorUserId: string;
   sourceMessageId: string;
 }): ProductAgentControlPort {
-  const principal = { kind: "user" as const, id: input.actorUserId };
 
   const askRuntime = async ({ channelId, target, kind, value, reportedModels, awaitStarting, includeSwitchReceipt }: {
     channelId: string; target: string; kind: "model" | "effort"; value?: string; reportedModels?: unknown[]; awaitStarting?: boolean; includeSwitchReceipt?: boolean;
@@ -198,8 +197,7 @@ export function createProductAgentControlAuthorityPort(input: {
     /* The continuation is an instruction to one Instance, not something
        anyone says in the Channel: its own socket carries it, and the Instance,
        still waiting on one of these switches, runs it unless newer input
-       waits. A runtime that predates the frame reads it as a committed
-       Channel instruction instead. */
+       waits. The inbox covers disconnected or older runtimes. */
     async continueTurn(channelId, { instanceId, requestIds, body, frameOnly }) {
       const cells = await channelInstanceCells(input.env, channelId);
       const delivered = await Promise.all(cells.map(async (runtime) => {
@@ -213,25 +211,13 @@ export function createProductAgentControlAuthorityPort(input: {
         return response?.ok === true && record(await response.json().catch(() => undefined))?.delivered === true;
       }));
       if (delivered.some(Boolean) || frameOnly) return;
-      const messageId = `system:${input.sourceMessageId}:switch-continuation:${instanceId}`.slice(0, 200);
-      const response = await dispatchProductMessageAppend(input.env, channelId, {
-        commandId: `product:switch-continuation:${messageId}`.slice(0, 200),
-        messageId,
-        channelId,
-        body,
-        messageKind: "xmatrix.switch-continuation",
-        principal,
-        xmatrixAuthor: true,
-        residual: {
-          appMetadata: {
-            xmatrixProvenance: "system_fact",
-            xmatrixSystemNotice: true,
-            sourceMessageId: input.sourceMessageId,
-            xmatrixSwitchContinuation: { version: 1, instanceId, requestIds } satisfies ChannelSwitchContinuation,
-          },
+      await issueAgentInstruction(input.env, {
+        actorUserId: input.actorUserId, channelId, body, key: JSON.stringify([input.sourceMessageId, instanceId, requestIds]),
+        metadata: {
+          xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, sourceMessageId: input.sourceMessageId,
+          xmatrixSwitchContinuation: { version: 1, instanceId, requestIds } satisfies ChannelSwitchContinuation,
         },
       });
-      if (!response.ok) throw new Error(`switch continuation failed (${response.status})`);
     },
   };
 }

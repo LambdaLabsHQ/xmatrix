@@ -25,7 +25,9 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("packages/db/src/message-control.ts", "enqueueQuestionnaireAnswer(transaction, input);");
     write("packages/hub/src/questionnaire-answer-inbox.ts", "deliverAgentInboxWake(x);");
     write("packages/hub/src/agent-inbox.ts", "export const ok = new PostgresAgentInboxRepository(db);");
-    write("packages/hub/src/channel-messages.ts", "mirrorAgentInboxWake(); isNonDocumentRuntimeRecord(x);");
+    write("packages/hub/src/channel-messages.ts", "isNonDocumentRuntimeRecord(x);");
+    write("packages/hub/src/postgres-message-authority.ts", "AGENT_INBOX_INSTRUCTIONS.idPrefix; extractAgentInboxWakeSpec(x);");
+    write("packages/db/src/norn-programs.ts", "INSERT INTO data.agent_inbox");
     write("packages/hub/src/runtime-transport/human-port.ts", "isNonDocumentRuntimeRecord(x);");
     write("packages/hub/src/channel-document-adapter.ts", "isDocumentBlockRecord(x);");
     write("packages/db/src/channel-deletion.ts", "const t = [\"data.agent_inbox\"];");
@@ -38,7 +40,9 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("apps/web/src/components/dashboard/bad.ts", "function isSettledSystemTransitionLog(m) { return isNornAskProgramMessage(m.id); } const k = 'xmatrix.questionnaire_answer.v1';");
 
     write("packages/hub/src/questionnaire-answer-inbox.ts", "deliverAgentInboxWake(x); dispatchProductMessageAppend(x);");
+    write("packages/hub/src/channel-messages.ts", "mirrorAgentInboxWake(); isNonDocumentRuntimeRecord(x);");
     const violations = scanLiveDocumentBoundaries(tmp);
+    assert.ok(violations.some(v => v.includes("append-time Agent Inbox mirror")));
     assert.ok(violations.some(v => v.includes("an answer cannot append")));
     assert.equal(violations.some((v) => v.includes("appendHubNotice")), true);
     assert.equal(violations.some((v) => v.includes("xmatrix.questionnaire.withdrawn")), true);

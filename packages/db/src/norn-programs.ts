@@ -1,3 +1,4 @@
+import { authorizeInstruction } from "./agent-inbox.js";
 import { MAX_MESSAGE_NORN_PROGRAMS, NORN_ASK_MESSAGE_PREFIX, NORN_HARNESS_PREFIX, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
@@ -462,6 +463,46 @@ export class PostgresNornProgramRepository {
     });
   }
 
+  /** The program itself consumes the ask in this transaction. Replaying its
+   * source to the author would start an extra turn. Only the result is work. */
+  async startAgentQuestion<T>(input: Scope & {
+    authorId: string; authorityUserId: string; source: string; ledger: (nowMs: number) => unknown;
+  }, step: NornStep<T>): Promise<T | undefined> {
+    if (!input.programId.startsWith(NORN_ASK_MESSAGE_PREFIX)) throw new ControlError("invalid_program_id", 400, "Invalid question id");
+    return this.transaction(input.requestId, "start-agent-question", async tx => {
+      await authorizeInstruction(tx, this.spaceId, input.channelId, input.authorityUserId);
+      const [ask] = await tx.query({
+        name: "agent_inbox_norn_ask_v1",
+        text: `INSERT INTO data.agent_inbox
+          (space_id,channel_id,inbox_id,target_instance_id,wake_kind,body,created_at,acknowledged_at)
+          SELECT $1,$2,$3,i.instance_id,'norn-ask',$6,now(),now()
+          FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+          WHERE i.channel_id=$2 AND i.instance_id=$4 AND r.owner_user_id=$5
+          ON CONFLICT (space_id,channel_id,inbox_id) DO NOTHING RETURNING inbox_id`,
+        values: [this.spaceId, input.channelId, input.programId, input.authorId, input.authorityUserId, input.source],
+        maxRows: 1,
+      });
+      if (!ask) return undefined;
+      const created = await this.createAgentProgram(tx, input);
+      if (!created) throw new ControlError("norn_program_conflict", 409, "The program already exists");
+      return this.pass(tx, { ...created, ledger_json: input.ledger(Number(created.now_millis)) }, step);
+    });
+  }
+
+  private async createAgentProgram(tx: DatabaseTransaction, input: Scope & {
+    authorId: string; authorityUserId: string; source: string;
+  }) {
+    const [created] = await tx.query<QueryResultRow>({ name: "norn_agent_program_start_v1", text: `INSERT INTO data.norn_programs
+        (space_id,channel_id,program_id,author_kind,author_id,authority_user_id,source,ledger_json,state)
+      SELECT c.space_id,c.channel_id,$3,'agent',$4,$5,$6,'{}'::jsonb,'running'
+      FROM data.channels c WHERE c.space_id=$1 AND c.channel_id=$2
+      ON CONFLICT (space_id,program_id) DO NOTHING
+      RETURNING *,floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis`,
+      values: [this.placement.spaceId, input.channelId, input.programId, input.authorId,
+        input.authorityUserId, input.source], maxRows: 1 });
+    return created;
+  }
+
   /**
    * Starts a Norn program for a harness question (Claude AskUserQuestion,
    * Codex request_user_input, ACP elicitation) whose card message `cardMessageId`
@@ -473,14 +514,7 @@ export class PostgresNornProgramRepository {
     authorId: string; authorityUserId: string; holderUserId: string; cardMessageId: string; source: string;
     ledger: (nowMs: number) => unknown }, step: NornStep<T>): Promise<{ result: T; requestRef: string; ledgerRequestId: string } | undefined> {
     return this.transaction(input.requestId, "start-harness-question", async tx => {
-      const [created] = await tx.query<QueryResultRow>({ name: "norn_harness_program_start_v1", text: `INSERT INTO data.norn_programs
-          (space_id,channel_id,program_id,author_kind,author_id,authority_user_id,source,ledger_json,state)
-        SELECT c.space_id,c.channel_id,$3,'agent',$4,$5,$6,'{}'::jsonb,'running'
-        FROM data.channels c WHERE c.space_id=$1 AND c.channel_id=$2
-        ON CONFLICT (space_id,program_id) DO NOTHING
-        RETURNING *,floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis`,
-        values: [this.placement.spaceId, input.channelId, input.programId, input.authorId,
-          input.authorityUserId, input.source], maxRows: 1 });
+      const created = await this.createAgentProgram(tx, input);
       if (!created) return undefined;
       const result = await this.pass(tx, { ...created, ledger_json: input.ledger(Number(created.now_millis)) }, step);
       const [req] = await tx.query<QueryResultRow>({ name: "norn_harness_request_deliver_v1", text: `UPDATE data.norn_requests

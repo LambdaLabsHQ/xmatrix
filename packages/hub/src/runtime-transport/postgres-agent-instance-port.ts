@@ -36,7 +36,7 @@ import {
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
 import { inboxDelivery, legacyInboxAck } from "./inbox-delivery";
-import { acknowledgeAgentInboxWake, listPendingAgentInboxWakes } from "../agent-inbox";
+import { acknowledgeAgentInboxWake, agentInboxFrame, listPendingAgentInboxWakes } from "../agent-inbox";
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import {
   appendNoticeWithReplyFallback,
@@ -252,9 +252,10 @@ export interface PostgresAgentInstancePortDependencies {
   /** Durable Agent Inbox wakes: replay pending on connect and ack consumed wakes. */
   agentInbox?: {
     listPending(input: {
+      limit: number; afterInboxId?: string;
       spaceId: string; channelId: string; instanceId: string; requestId: string;
     }): Promise<readonly {
-      channelId: string; inboxId: string; wakeKind: string;
+      channelId: string; inboxId: string; wakeKind: string; body: string; createdAt: string;
       sourceBlockId: string | null; payload: Record<string, unknown>;
     }[]>;
     acknowledge(input: {
@@ -810,23 +811,25 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     await this.dependencies.signals.connected?.(session, deliver);
     if (!this.dependencies.agentInbox) return;
     try {
-      const pending = await this.dependencies.agentInbox.listPending({
-        spaceId: session.principal.spaceId,
-        channelId: session.run.channelId,
-        instanceId: session.run.instanceId,
-        requestId: `agent-inbox-replay:${session.run.instanceId}`.slice(0, 200),
-      });
-      for (const entry of pending) {
-        if (entry.channelId !== session.run.channelId) continue;
-        const frame = inboxDelivery({
-          type: "agent_inbox_wake",
-          channelId: entry.channelId,
-          inboxId: entry.inboxId,
-          wakeKind: entry.wakeKind,
-          ...(entry.sourceBlockId ? { sourceBlockId: entry.sourceBlockId } : {}),
-          payload: entry.payload,
-        }, session.clientCapabilities);
-        if (frame) await deliver(frame);
+      // Acks can arrive while replaying. Keyset pagination keeps later work
+      // and questionnaire answers reachable even after a long disconnect.
+      const limit = 100;
+      let afterInboxId: string | undefined;
+      for (;;) {
+        const pending = await this.dependencies.agentInbox.listPending({
+          spaceId: session.principal.spaceId,
+          channelId: session.run.channelId,
+          instanceId: session.run.instanceId,
+          requestId: `agent-inbox-replay:${session.run.instanceId}`.slice(0, 200),
+          limit, afterInboxId,
+        });
+        for (const entry of pending) {
+          if (entry.channelId !== session.run.channelId) continue;
+          const frame = inboxDelivery(agentInboxFrame(entry), session.clientCapabilities, session);
+          if (frame) await deliver(frame);
+        }
+        if (pending.length < limit || pending.at(-1)?.inboxId === afterInboxId) break;
+        afterInboxId = pending.at(-1)?.inboxId;
       }
     } catch (error) {
       console.warn("Agent Inbox pending wake replay on connect failed", {
@@ -2172,7 +2175,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   ): Promise<undefined> {
     if (!this.dependencies.agentInbox) throw new Error("Agent inbox authority is unavailable");
     const inboxId = typeof message.inboxId === "string" ? message.inboxId.trim() : "";
-    if (!inboxId || inboxId.length > 300) throw new RuntimeClientOperationError("invalid_agent_message_fields");
+    if (message.channelId !== session.run.channelId || !inboxId || inboxId.length > 300) throw new RuntimeClientOperationError("invalid_agent_message_fields");
     await this.dependencies.agentInbox.acknowledge({
       spaceId: session.principal.spaceId,
       channelId: session.run.channelId,

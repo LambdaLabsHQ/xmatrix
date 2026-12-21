@@ -4,7 +4,8 @@ import { utf8ByteLength } from "@xmatrix/protocol";
 
 import type { AuthUser } from "./auth";
 
-import { channelPeerInstances, readLaunchContext, type LaunchContext } from "./agent-launch-context";
+import { currentInboxCoWrite } from "./agent-inbox";
+import { channelPeerInstances, parseLaunchCoWrite, readLaunchContext, type LaunchContext } from "./agent-launch-context";
 import { channelMessageHistory, channelMessageResult } from "./channel-messages";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import { linkedPages } from "./index-routes-pages";
@@ -131,7 +132,11 @@ export async function readChannelLaunchContextForCaller(
         return channelPeerInstances(records, run?.instanceId ?? undefined);
       },
     }) }));
-    return result.ok ? { ok: true, context: result.payload as LaunchContext } : { ok: false, response: result.response };
+    if (!result.ok) return { ok: false, response: result.response };
+    const context = result.payload as LaunchContext;
+    // Also covers a live co-writing session started before its first Instance.
+    const coWrite = parseLaunchCoWrite(await currentInboxCoWrite(env, channelId));
+    return { ok: true, context: coWrite ? { ...context, coWrite } : context };
   };
   const initial = await read(run
     ? { kind: "agent", id: run.agentId, agentSpaceId: run.spaceId }

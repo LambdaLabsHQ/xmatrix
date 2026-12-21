@@ -1,3 +1,4 @@
+import { listPendingAgentInboxWakes } from "./agent-inbox";
 import { recordCommandResult } from "./command-result";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
@@ -5,7 +6,7 @@ import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
 import { registrationLaunchContextReader, registrationLaunchPreviewContextReader } from "./registration-launch-context";
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
-import { asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody, utf8ByteLength } from "@xmatrix/protocol";
+import { AGENT_INBOX_INSTRUCTIONS, asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
 import type { AutoLaunchTags, ChannelStandbyCollaboratorHint, HarnessTooOld, LaunchReusePolicy, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
 import {
@@ -599,6 +600,14 @@ async function newestMessageFor(env: Env, input: { channelId: string; instanceId
     principal: { kind: "user" as const, id: input.ownerUserId }, channelId: input.channelId };
   // An edited subscription block keeps its original sequence, potentially
   // far behind the most recent conversation.
+  if (input.awaitingMessageId?.startsWith(AGENT_INBOX_INSTRUCTIONS.idPrefix)) {
+    const pending = await listPendingAgentInboxWakes(env, {
+      ...scope, placement, instanceId: input.instanceId, inboxId: input.awaitingMessageId,
+    }, { database });
+    const entry = pending[0];
+    if (!entry) return undefined;
+    return { messageId: entry.inboxId, body: entry.body, entityVersion: 1 };
+  }
   if (input.awaitingMessageId) {
     const awaited = await repository.history({ ...scope, messageId: input.awaitingMessageId, limit: 1 });
     const prompt = machineWakePrompt(awaited.messages, input);

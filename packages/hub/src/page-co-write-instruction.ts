@@ -1,4 +1,4 @@
-import { dispatchProductMessageAppend } from "./product-message-append";
+import { issueAgentInstruction } from "./agent-inbox";
 import type { Env } from "./types";
 
 /**
@@ -10,22 +10,12 @@ import type { Env } from "./types";
 export async function tellPageCoWriter(env: Env, input: {
   spaceId: string; pageId: string; conversationId: string; userId: string; active: boolean;
 }): Promise<void> {
-  const messageId = `system:page-co-write:${crypto.randomUUID()}`;
-  const response = await dispatchProductMessageAppend(env, input.conversationId, {
-    commandId: `product:page-co-write:${messageId}`.slice(0, 200),
-    messageId,
-    channelId: input.conversationId,
+  await issueAgentInstruction(env, {
+    actorUserId: input.userId, channelId: input.conversationId, key: crypto.randomUUID(),
     body: input.active ? `Co-writing page:${input.pageId} live.` : `Co-writing page:${input.pageId} ended.`,
-    messageKind: "xmatrix.system.page-co-write",
-    principal: { kind: "user", id: input.userId },
-    xmatrixAuthor: true,
-    residual: {
-      appMetadata: {
-        xmatrixProvenance: "system_fact",
-        xmatrixSystemNotice: true,
-        xmatrixPageCoWrite: { version: 1, spaceId: input.spaceId, pageId: input.pageId, active: input.active },
-      },
+    metadata: {
+      xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
+      xmatrixPageCoWrite: { version: 1, spaceId: input.spaceId, pageId: input.pageId, active: input.active },
     },
   });
-  if (!response.ok) throw new Error(`page co-write instruction failed (${response.status})`);
 }

@@ -1,4 +1,5 @@
 import {
+  attachmentKind, mediaTypeOf, spaceVisibilityScope,
   CHANNEL_MEDIA_OWNER_KIND,
   channelMediaRefId,
   immutableContentObjectKey,
@@ -487,7 +488,7 @@ export async function handleRelayR2BlobRefCommit(input: {
   exactFields(value, ["requestId", "intentId", "refId", "ownerKind", "ownerId", "visibilityScopeId"]);
   const refId = id(value.refId, "refId");
   const ownerKind = bounded(value.ownerKind, "ownerKind", 80);
-  if (["summon_decision", "connector_result"].includes(ownerKind)) fail("not_authorized", 403, "private records are server-authored");
+  if (["summon_decision", "connector_result", "document_comment"].includes(ownerKind)) fail("not_authorized", 403, "private records are server-authored");
   const ownerId = bounded(value.ownerId, "ownerId");
   const visibilityScopeId = bounded(value.visibilityScopeId, "visibilityScopeId");
   if (input.expectedScopeId !== undefined && visibilityScopeId !== input.expectedScopeId) {
@@ -572,4 +573,40 @@ export async function handleRelayR2BlobRefRelease(input: {
     principal: principal(input.principal),
   }));
   return Response.json(released, { headers: { "cache-control": "private, no-store" } });
+}
+
+/** Verify pending uploads before the caller takes document locks. */
+export async function prepareDocumentCommentUploads(
+  env: import("./types").Env,
+  input: {
+    spaceId: string; channelId: string; principal: RelayR2UploadPrincipal;
+    uploads?: readonly import("@xmatrix/protocol").DocumentCommentUpload[];
+  },
+) {
+  if (!input.uploads?.length) return [];
+  if (input.principal.kind !== "user") fail("forbidden", 403, "Comment uploads require a person");
+  const bucket = env.RELAY_PAYLOAD_BUCKET;
+  if (!bucket) throw new ServiceUnavailable("private_storage_unavailable", "Private media storage unavailable");
+  const content = relayContentRepository(env);
+  const scopeId = `channel:${input.channelId}`;
+  return Promise.all(input.uploads.map(async upload => {
+    const intent = await readIntent(content, input.principal, upload.intentId);
+    if ((intent.visibilityScopeId !== scopeId && intent.visibilityScopeId !== spaceVisibilityScope(input.spaceId))
+      || intent.contentHash !== upload.contentHash || intent.encodedSize !== upload.encodedBytes) {
+      fail("attachment_authority_conflict", 409, "The upload does not match this document attachment");
+    }
+    await verifyIntentObject(bucket, intent);
+    const refId = crypto.randomUUID();
+    const commit = await content.prepareCommentRef({
+      requestId: refId, commandId: `comment-file:${refId}`, refId, ownerId: refId, scopeId,
+      principal: input.principal, intentId: intent.intentId, expectedIntentVersion: intent.version,
+      objectKey: intent.finalKey, checksum: intent.contentHash, encodedBytes: intent.encodedSize,
+      verifiedAt: new Date().toISOString(),
+    }, input.spaceId);
+    const mimeType = mediaTypeOf(upload.mimeType, upload.name);
+    return { commit, attachment: {
+      id: refId, name: upload.name, mimeType, kind: attachmentKind(mimeType, upload.name),
+      size: intent.encodedSize, contentHash: intent.contentHash,
+    } };
+  }));
 }

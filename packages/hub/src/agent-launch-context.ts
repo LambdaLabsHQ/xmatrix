@@ -104,7 +104,11 @@ function launchCoWrite(message: ChannelMessage): LaunchCoWrite | undefined {
   if (message.from.kind !== "system" || !metadata || metadata.xmatrixProvenance !== "system_fact" ||
       metadata.xmatrixSystemNotice !== true || !(Number(message.sequence) > 0) || !message.body ||
       message.editedAt || message.recalledAt || message.deletedAt) return undefined;
-  const value = metadata.xmatrixPageCoWrite as Partial<LaunchCoWrite> | undefined;
+  return parseLaunchCoWrite(metadata.xmatrixPageCoWrite);
+}
+
+export function parseLaunchCoWrite(instruction: unknown): LaunchCoWrite | undefined {
+  const value = instruction as Partial<LaunchCoWrite> | undefined;
   if (!value || value.version !== 1 || typeof value.spaceId !== "string" || !value.spaceId ||
       typeof value.pageId !== "string" || !value.pageId || typeof value.active !== "boolean") return undefined;
   return { version: 1, spaceId: value.spaceId, pageId: value.pageId, active: value.active };

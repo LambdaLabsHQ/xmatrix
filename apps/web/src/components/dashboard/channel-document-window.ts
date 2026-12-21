@@ -400,11 +400,9 @@ export function documentViewFactory(request?: Request) {
   let current: DocumentWindow | undefined;
   return (input: Input): DocumentEditorBinding => {
     if (!current?.covers(input)) {
-      // Different windows must not disconnect the previous view mid-commit.
-      // Its final lease will drain and close the old connection.
-      if (current && (current.input.channelId !== input.channelId || current.input.token !== input.token)) {
-        current.end({ type: "closed", reason: "scope_changed" });
-      }
+      // Different windows, tokens or channels get their own connection. A rotated
+      // session token is not a reason to end the previous editor: its final lease
+      // drains and closes the old connection.
       current = new DocumentWindow(input, request);
     }
     return new Section(current, input);

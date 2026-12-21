@@ -1,3 +1,4 @@
+import instructionContract from "./agent-inbox-instructions.json" with { type: "json" };
 import { voiceHandoffOf } from "./voice-handoff.js";
 import { activityIsAgentContext, activityWorkDiffAdmits } from "@xmatrix/core-mbt";
 import { CHANNEL_QUIET_MESSAGE_KIND, isQuietMessage } from "./block-fold.js";
@@ -204,8 +205,11 @@ export function isDocumentBlockRecord(entry: RuntimeRecordClassificationInput): 
   return !isNonDocumentRuntimeRecord(entry);
 }
 
+export const AGENT_INBOX_INSTRUCTIONS = instructionContract;
+export type AgentInstructionKind = keyof typeof instructionContract.kinds;
+
 export interface AgentInboxWakeSpec {
-  readonly wakeKind: string;
+  readonly wakeKind: AgentInstructionKind;
   readonly targetInstanceId: string | null;
   readonly sourceBlockId: string | null;
 }
@@ -221,7 +225,7 @@ export function extractAgentInboxWakeSpec(input: {
   const metadata = input.metadata ?? undefined;
   const str = (value: unknown): string | null =>
     typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-  // Card edits enqueue directly. Never mirror an old answer envelope.
+  // Card edits enqueue directly. An answer envelope is never an instruction.
   if (isQuestionnaireAnswerMetadata(metadata)) return undefined;
   if (!isAgentInstruction(metadata) || !metadata) return undefined;
   const switchCont = metadata.xmatrixSwitchContinuation as { instanceId?: unknown } | undefined;
@@ -252,7 +256,8 @@ export function extractAgentInboxWakeSpec(input: {
     return {
       wakeKind: "norn-end-wake",
       targetInstanceId: str(metadata.xmatrixOnlyInstanceId) ?? str(metadata.xmatrixRequesterInstanceId),
-      sourceBlockId: str(input.replyToMessageId) ?? str(nornWake?.programId),
+      // The program id can identify a private ask or a subprogram, not a document block.
+      sourceBlockId: str(input.replyToMessageId),
     };
   }
   const receiptWake = metadata.xmatrixConnectorReceiptWake as { commandMessageId?: unknown } | undefined;
@@ -267,14 +272,14 @@ export function extractAgentInboxWakeSpec(input: {
   if (settingsReady !== undefined) {
     return {
       wakeKind: "settings-ready",
-      targetInstanceId: str(metadata.xmatrixConnectorRequesterInstanceId),
+      targetInstanceId: str(metadata.xmatrixRequesterInstanceId) ?? str(metadata.xmatrixConnectorRequesterInstanceId),
       sourceBlockId: str(settingsReady?.cardMessageId) ?? str(input.replyToMessageId),
     };
   }
   if (metadata.xmatrixCollaboratorGoalSync === true) {
     return {
       wakeKind: "collaborator-goal-sync",
-      targetInstanceId: str(metadata.target),
+      targetInstanceId: str(metadata.xmatrixRequesterInstanceId),
       sourceBlockId: str(input.replyToMessageId),
     };
   }
