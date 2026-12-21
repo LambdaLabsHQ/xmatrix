@@ -83,26 +83,34 @@ const spaceLifecycleAuthorities = [
 ];
 
 const blockRevisionAuthorities = new Set([
+  "account-message-profile-erasure.ts",
   "block-placement-control.ts",
   "block-revision-control.ts",
+  "channel-deletion.ts",
   "message-control.ts",
   "page-block-storage.ts",
+  "space-control.ts",
 ]);
 
 const containerBlockAuthorities = new Set([
   "block-placement-control.ts",
   "channel-deletion.ts",
   "page-block-storage.ts",
+  "space-control.ts",
 ]);
 
 const containerRevisionAuthorities = new Set([
+  "channel-deletion.ts",
   "page-block-storage.ts",
+  "space-control.ts",
 ]);
 
 const containerBlockEventAuthorities = new Set([
   "block-placement-control.ts",
   "channel-deletion.ts",
   "page-block-storage.ts",
+  "page-control.ts",
+  "space-control.ts",
 ]);
 
 test("every PostgreSQL data.messages reader is audited for container_kind isolation", () => {

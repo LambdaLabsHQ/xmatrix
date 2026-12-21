@@ -43,6 +43,13 @@ export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[
     `ARRAY[CASE WHEN scope_kind='channel' THEN scope_id END, ${REPLAY_CHANNEL_IDS}] @> ARRAY[$2]` },
   // A refused summon's wait on quota names only the Channel to wake.
   { table: "control.registration_quota_waiters", predicate: "channel_id=$2" },
+  ...["control.public_page_reactions", "control.public_page_poll_votes", "control.public_page_comments"]
+    .map(table => ({ table, predicate: "kind='channel' AND public_id IN (SELECT public_id FROM data.channels WHERE space_id=$1 AND channel_id=$2 AND public_id IS NOT NULL)" })),
+  { table: "control.public_share_routes", predicate: "kind='channel' AND space_id=$1 AND target_id=$2" },
+  { table: "data.block_revisions", predicate:
+    "space_id=$1 AND block_id IN (SELECT message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND COALESCE(container_kind,'channel')='channel' AND (home_container_id IS NULL OR home_container_id=$2))" },
+  { table: "data.document_settled_ops", predicate:
+    "space_id=$1 AND (doc_id=$2 OR doc_id IN (SELECT message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND COALESCE(container_kind,'channel')='channel'))" },
   { table: "data.content_refs", predicate: `space_id=$1 AND ${CONTENT_SCOPE}` },
   { table: "data.blob_upload_intents", predicate: `space_id=$1 AND ${UPLOAD_SCOPE}` },
   ...["data.content_objects", "data.content_gc_candidates"]
@@ -66,9 +73,10 @@ export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[
   ].map(table => ({
     table,
     predicate: table === "data.messages"
-      ? "space_id=$1 AND channel_id=$2 AND container_kind='channel' AND (home_container_id IS NULL OR home_container_id=$2)"
+      ? "space_id=$1 AND channel_id=$2 AND COALESCE(container_kind,'channel')='channel' AND (home_container_id IS NULL OR home_container_id=$2)"
       : SPACE_SCOPED_CHANNEL_TABLES.has(table) ? "space_id=$1 AND channel_id=$2" : "channel_id=$2",
   })),
+  { table: "data.container_revisions", predicate: "space_id=$1 AND container_id=$2 AND container_kind='channel'" },
   { table: "data.container_block_events", predicate: "space_id=$1 AND container_id=$2" },
   { table: "data.container_blocks", predicate: "space_id=$1 AND (container_id=$2 OR home_container_id=$2)" },
   // Message receipts and outbox rows may contain replay copies of erased bytes.
@@ -86,13 +94,20 @@ export interface ChannelDeletionRow extends QueryResultRow {
 
 export async function retireChannel(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; actorUserId: string; name: string; at: string;
-}): Promise<{ state: "purging" | "completed" }> {
+}): Promise<{ state: "purging" | "completed"; entityVersion?: number }> {
   const prior = await tx.query<ChannelDeletionRow>({ name: "channel_deletion_existing_v1",
     text: "SELECT state FROM data.channel_deletions WHERE space_id=$1 AND channel_id=$2",
     values: [input.spaceId, input.channelId], maxRows: 1 });
-  if (prior[0]) return { state: prior[0].state };
-  const [channel] = await tx.query<{ name: string; mode: string }>({
-    name: "channel_deletion_lock_v1", text: `SELECT name,mode FROM data.channels
+  if (prior[0]) {
+    const [existing] = await tx.query<{ version: string | number }>({
+      name: "channel_deletion_existing_version_v1",
+      text: "SELECT version FROM data.channels WHERE space_id=$1 AND channel_id=$2",
+      values: [input.spaceId, input.channelId], maxRows: 1,
+    });
+    return { state: prior[0].state, ...(existing ? { entityVersion: Number(existing.version) } : {}) };
+  }
+  const [channel] = await tx.query<{ name: string; mode: string; version: string | number }>({
+    name: "channel_deletion_lock_v2", text: `SELECT name,mode,version FROM data.channels
       WHERE space_id=$1 AND channel_id=$2 FOR UPDATE`, values: [input.spaceId, input.channelId], maxRows: 1 });
   if (!channel || channel.mode === "deleted") throw new SpaceControlError("channel_not_found", 404, "Channel not found");
   if (channel.name !== input.name)
@@ -104,13 +119,15 @@ export async function retireChannel(tx: DatabaseTransaction, input: {
     values: [input.spaceId, input.channelId], maxRows: 1 });
   if (busy.length) throw new SpaceControlError("channel_deletion_active_work", 409,
     "Stop the Agents in this Channel and wait for them to finish before deleting it.");
-  await tx.query({ name: "channel_deletion_retire_v1", text: `UPDATE data.channels SET mode='deleted',
-      version=version+1,metadata_json=NULL,updated_at=$3 WHERE space_id=$1 AND channel_id=$2`,
-    values: [input.spaceId, input.channelId, input.at], maxRows: 0 });
+  const nextVersion = Number(channel.version) + 1;
+  await tx.query({ name: "channel_deletion_retire_v2", text: `UPDATE data.channels SET mode='deleted',
+      published_at=NULL,public_history_enabled=FALSE,
+      version=$4,metadata_json=NULL,updated_at=$3 WHERE space_id=$1 AND channel_id=$2`,
+    values: [input.spaceId, input.channelId, input.at, nextVersion], maxRows: 0 });
   await tx.query({ name: "channel_deletion_record_v1", text: `INSERT INTO data.channel_deletions
       (space_id,channel_id,requested_by,requested_at,updated_at,state) VALUES ($1,$2,$3,$4,$4,'purging')`,
     values: [input.spaceId, input.channelId, input.actorUserId, input.at], maxRows: 0 });
-  return { state: "purging" };
+  return { state: "purging", entityVersion: nextVersion };
 }
 
 /** A restart or concurrent worker repeats only an exact bounded batch. */
@@ -151,6 +168,10 @@ export async function purgeChannelRows(tx: DatabaseTransaction, input: {
   }
   const complete = step === CHANNEL_PURGE_STEPS.length && pins.length < 500;
   if (complete) {
+    await tx.query({ name: "channel_purge_page_comment_links_v1",
+      text: `UPDATE data.page_comments SET promoted_conversation_id=NULL, updated_at=GREATEST(updated_at, $3::timestamptz)
+        WHERE space_id=$1 AND promoted_conversation_id=$2`,
+      values: [input.spaceId, input.channelId, input.at], maxRows: 0 });
     await tx.query({ name: "channel_purge_channel_v1",
       text: "DELETE FROM data.channels WHERE space_id=$1 AND channel_id=$2 AND mode='deleted'",
       values: [input.spaceId, input.channelId], maxRows: 0 });
@@ -196,6 +217,24 @@ async function assertRetiredChannel(tx: DatabaseTransaction, spaceId: string, ch
     text: "SELECT 1 FROM data.channels WHERE channel_id=$1 AND (space_id<>$2 OR mode<>'deleted') LIMIT 1",
     values: [channelId, spaceId], maxRows: 1 });
   if (live.length) throw new Error("Channel purge requires its exact retired identity");
+}
+
+export async function channelPurgeLiveBlockIds(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  limit = 500,
+): Promise<string[]> {
+  const capped = Math.max(1, Math.min(500, Math.trunc(limit)));
+  const rows = await tx.query<{ block_id: string }>({
+    name: "channel_purge_live_block_ids_v1",
+    text: `SELECT block_id FROM data.channel_document_blocks
+      WHERE space_id=$1 AND channel_id=$2 AND crdt_state IS NOT NULL
+      ORDER BY block_id LIMIT $3`,
+    values: [spaceId, channelId, capped],
+    maxRows: capped,
+  });
+  return rows.map((row) => String(row.block_id));
 }
 
 export async function recordChannelPurgeObjects(tx: DatabaseTransaction, input: {

@@ -10,6 +10,7 @@ import {
 import { appRepository } from "./apps";
 
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { purgeLiveChannelDocumentSessions } from "./channel-block-session-sync";
 import { wakeRegistrationChannels } from "./registration-authority-wake";
 import { relayChannelCatalogPublishCommittedChanges } from "./relay-channel-catalog-notification-delivery";
 import { fanoutSpaceFlowCatalogEvent, type SpaceFlowCatalogEvent } from "./space-flow-subscription";
@@ -142,6 +143,10 @@ export async function deleteChannel(env: SpacesEnv, input: {
   const { repository, requestId } = spaces(env, dependencies, input.commandId);
   const result = await repository.deleteChannel({ ...input, requestId });
   await publishCatalogChanges(env, dependencies, repository, requestId, [input.spaceId]);
+  const liveEnv = env as Partial<Pick<Env, "RELAY_PAGE_SESSION" | "XMATRIX_RUNTIME_LOCATION_HINT">>;
+  if (liveEnv.RELAY_PAGE_SESSION) {
+    await purgeLiveChannelDocumentSessions(liveEnv, input.channelId, []).catch(() => undefined);
+  }
   return result;
 }
 

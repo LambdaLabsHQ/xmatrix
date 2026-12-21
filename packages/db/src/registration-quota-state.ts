@@ -1,4 +1,4 @@
-import { currentRoutingQuotaWindows, routingQuotaRecord, routingQuotaUsageWindows,
+import { currentRoutingQuotaWindows, routingQuotaRecord, routingQuotaUsageWindows, routingQuotaVerdict,
   type LlmUsage } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
@@ -101,9 +101,10 @@ function presentedQuotaReading(row: QueryResultRow): RegistrationQuotaReading {
       ? { quotaObservedAt: new Date(observed).toISOString() } : {}) } };
   }
   const hold = row.source === "daemon" && new Date(row.expires_at as string).getTime() > now;
+  const exhausted = hold || routingQuotaVerdict(usage, now).state === "usedUp";
   const shown = hold ? routingQuotaUsageWindows(currentRoutingQuotaWindows(row.windows_json, now)) : [];
   const quotaUsages = shown.length ? shown : usage.quotaUsages ?? [];
   const { scopedQuotaObservedAt: _scopedAt, scopedQuotaUsages, billingHolds: _holds, ...presented } = usage;
   return { registration, usage: { ...presented, quotaUsages, ...(scopedQuotaUsages ? { scopedQuotaUsages } : {}),
-    quotaState: hold ? "exhausted" : "observed" } };
+    quotaState: exhausted ? "exhausted" : "observed" } };
 }

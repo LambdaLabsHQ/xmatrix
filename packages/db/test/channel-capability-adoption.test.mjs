@@ -125,6 +125,7 @@ const containerBlocksHomeOnlyAuthorities = [
 
 const containerBlocksLifecycleOnlyAuthorities = [
   "channel-deletion.ts",
+  "space-control.ts",
   "space-deletion.ts",
 ];
 

@@ -560,9 +560,9 @@ function channelMutationDatabase(respond) {
       return [{ commit_sequence: 2 }];
     }
     if (query.name === "channel_mutation_recipients_v1") return [{ user_id: "u" }];
-    if (query.name === "channel_space_directory_source_v2") {
+    if (query.name === "channel_space_directory_source_v3") {
       return [{ channel_id: "c", space_id: query.values?.[0]?.includes?.("target") ? "target" : "s",
-        version: 2, updated_at: at }];
+        version: 2, updated_at: at, public_id: null, published_at: null }];
     }
     if (query.name === "channel_space_directory_placement_fence_v1") {
       return (query.values[0] ?? ["s"]).map((spaceId) => ({ ...placementRow, space_id: spaceId }));
@@ -581,8 +581,8 @@ function mutation(kind, extra = {}) {
 
 test("Cross-Space Channel moves reassign Space-scoped message facts", async () => {
   const db = channelMutationDatabase((query) => {
-    if (query.name === "channel_space_directory_source_v2") {
-      return [{ channel_id: "c", space_id: "target", version: 2, updated_at: at }];
+    if (query.name === "channel_space_directory_source_v3") {
+      return [{ channel_id: "c", space_id: "target", version: 2, updated_at: at, public_id: null, published_at: null }];
     }
   });
   await new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(mutation("channel_configure", {
@@ -599,11 +599,28 @@ test("Cross-Space Channel moves reassign Space-scoped message facts", async () =
     "channel_move_agent_message_executions_v1", "channel_move_norn_programs_v1", "channel_move_norn_requests_v1", "channel_move_norn_notices_v1",
     "channel_move_norn_event_deliveries_v1",
     "channel_move_message_sequence_reservations_v1",
+    "channel_move_channel_guests_v1",
+    "channel_move_first_message_launch_choices_v1",
     "channel_move_reborn_intents_v1",
+    "channel_move_block_revisions_v1",
+    "channel_move_document_settled_ops_v1",
+    "channel_move_container_blocks_v1",
+    "channel_move_container_revisions_v1",
+    "channel_move_container_block_events_v1",
   ]) {
     const query = db.calls.find((call) => call.name === name);
     assert.equal(Boolean(query), true, name);
     assert.deepEqual(query.values.slice(0, 2), ["s", "target"]);
+  }
+  for (const name of [
+    "channel_move_detach_page_links_v1",
+    "channel_move_detach_page_unlinks_v1",
+    "channel_move_detach_page_co_writing_v1",
+    "channel_move_detach_page_cursor_trail_v1",
+    "channel_move_detach_cross_source_comments_v1",
+  ]) {
+    const query = db.calls.find((call) => call.name === name);
+    assert.equal(Boolean(query), true, name);
   }
   for (const name of [
     "channel_move_expire_trace_access_v1",
@@ -697,8 +714,8 @@ test("same-Space channel_configure uses READ COMMITTED while cross-Space moves k
 
   contexts.length = 0;
   const moveDb = channelMutationDatabase((query) =>
-    query.name === "channel_space_directory_source_v2"
-      ? [{ channel_id: "c", space_id: "target", version: 2, updated_at: at }]
+    query.name === "channel_space_directory_source_v3"
+      ? [{ channel_id: "c", space_id: "target", version: 2, updated_at: at, public_id: null, published_at: null }]
       : undefined);
   await new PostgresSpaceControlRepository(wrap(moveDb), "shard-0").mutateChannel(
     mutation("channel_configure", { spaceId: "target" }), transferTestRef);

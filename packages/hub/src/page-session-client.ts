@@ -83,3 +83,23 @@ export async function sessionCall(env: Env, spaceId: string, pageId: string, pat
     body: JSON.stringify({ spaceId, pageId, ...body }),
   }));
 }
+
+/**
+ * Purges persisted Durable Object storage for Pages owned by a Space being
+ * permanently erased (best-effort, bounded concurrency).
+ */
+export async function purgeLivePageSessions(
+  env: Pick<Env, "RELAY_PAGE_SESSION" | "XMATRIX_RUNTIME_LOCATION_HINT">,
+  spaceId: string,
+  pageIds: readonly string[],
+): Promise<void> {
+  if (!env.RELAY_PAGE_SESSION || pageIds.length === 0) return;
+  const batchSize = 16;
+  for (let i = 0; i < pageIds.length; i += batchSize) {
+    const slice = pageIds.slice(i, i + batchSize);
+    await Promise.allSettled(slice.map((pageId) =>
+      pageSessionStub(env as Env, spaceId, pageId).fetch(
+        new Request("https://page-session/internal/purge", { method: "POST" }),
+      )));
+  }
+}
