@@ -12,7 +12,7 @@ import { resolveTestPostgresTools } from "./test-postgres-tools.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
 import { partitionCachedTests, writeTestContentCachePlan } from "./test-content-cache.mjs";
 import { postgresSuitePlan } from "../packages/db/scripts/package-tests.mjs";
-import { listHubSuiteFiles } from "../packages/hub/test/hub-suite-inventory.mjs";
+import { HUB_IN_PROCESS_HTTP_E2E_FILES, listHubSuiteFiles } from "../packages/hub/test/hub-suite-inventory.mjs";
 import { prebundleHubTestWorkers } from "../packages/hub/test/support/prebundle-worker.mjs";
 
 if (process.argv[2] === "--shared-lane") {
@@ -180,7 +180,8 @@ if (hubSuitePackages) {
   }
 }
 const skipBootstrapForCachedPackages = hubSuitePackages && !hubSuiteFiles && hubPackagesAllCached && !saveSeed;
-let hubPrebundleIncludeWorkers = true;
+let hubPrebundleIncludeWorkerd = true;
+let hubPrebundleIncludeInproc = true;
 if (hubSuiteFiles && shouldPrebundle && !process.env.XMATRIX_HUB_TEST_SHARD) {
   const hubFiles = listHubSuiteFiles(join(root, "packages/hub/test"))
     .map((file) => `packages/hub/test/${file}`);
@@ -200,7 +201,13 @@ if (hubSuiteFiles && shouldPrebundle && !process.env.XMATRIX_HUB_TEST_SHARD) {
     hubFilesAllCached = true;
     console.log(`[hub-tests] content cache: ${plan.cachedFiles.length}/${hubFiles.length} unchanged, 0 to run`);
   } else if (plan.enabled) {
-    hubPrebundleIncludeWorkers = plan.uncachedFiles.some((file) => file.endsWith(".e2e.mjs"));
+    hubPrebundleIncludeInproc = plan.uncachedFiles.some((file) => (
+      HUB_IN_PROCESS_HTTP_E2E_FILES.has(file.slice("packages/hub/".length))
+    ));
+    hubPrebundleIncludeWorkerd = plan.uncachedFiles.some((file) => (
+      file.endsWith(".e2e.mjs")
+      && !HUB_IN_PROCESS_HTTP_E2E_FILES.has(file.slice("packages/hub/".length))
+    ));
     const planPath = join(directory, "hub-content-cache-plan.json");
     if (writeTestContentCachePlan(plan, planPath)) {
       hubContentCachePlanFile = planPath;
@@ -223,7 +230,8 @@ const needsPrebundle = shouldPrebundle && (
   (hubSuiteFiles && !hubFilesAllCached)
   || (hubSuitePackages && !hubPackagesAllCached)
 );
-const prebundleIncludeWorkers = Boolean(hubSuiteFiles && !hubFilesAllCached && hubPrebundleIncludeWorkers);
+const prebundleIncludeWorkerd = Boolean(hubSuiteFiles && !hubFilesAllCached && hubPrebundleIncludeWorkerd);
+const prebundleIncludeInproc = Boolean(hubSuiteFiles && !hubFilesAllCached && hubPrebundleIncludeInproc);
 const prebundleIncludeHubSrc = Boolean((hubSuiteFiles && !hubFilesAllCached) || (hubSuitePackages && runCrossClusterHub));
 const prebundleLogScope = hubSuitePackages && !hubSuiteFiles ? "hub-packages" : "hub-tests";
 try {
@@ -244,23 +252,20 @@ try {
         throw new Error(`pnpm exited ${buildResult.status ?? buildResult.signal}`);
       }
     };
-    const runPrebundle = () => prebundleHubTestWorkers({
-      hubDir: join(root, "packages/hub"),
-      includeWorkers: prebundleIncludeWorkers,
-      includeHubSrc: prebundleIncludeHubSrc,
-      includeBillingOfficialSrc: true,
-      logScope: prebundleLogScope,
-    });
-    if (needsPrebundle && !prebundleIncludeWorkers) {
-      // Source-only esbuild pretranspiling reads only `src/**/*.ts`, so run it
-      // concurrently with Turbo's `@xmatrix/core-mbt` / `@xmatrix/billing` build.
-      const [, built] = await Promise.all([runTurboBuild(), runPrebundle()]);
-      prebundle = built;
+    if (needsPrebundle) {
+      // Source pretranspiling only reads `src/**/*.ts`, so start it concurrently
+      // with Turbo while worker bundling waits only for `runTurboBuild()`.
+      prebundle = await prebundleHubTestWorkers({
+        hubDir: join(root, "packages/hub"),
+        includeWorkerd: prebundleIncludeWorkerd,
+        includeInproc: prebundleIncludeInproc,
+        includeHubSrc: prebundleIncludeHubSrc,
+        includeBillingOfficialSrc: true,
+        prepareWorkers: runTurboBuild,
+        logScope: prebundleLogScope,
+      });
     } else {
       await runTurboBuild();
-      if (needsPrebundle) {
-        prebundle = await runPrebundle();
-      }
     }
   })();
 

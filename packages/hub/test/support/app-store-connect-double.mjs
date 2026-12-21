@@ -1,12 +1,12 @@
 import { webcrypto } from "node:crypto";
 
 import { parseActionCommand } from "../../src/connectors/action-parse.ts";
-import { connectorProvider } from "../../src/connectors/registry.ts";
+import { APP_STORE_CONNECT_ACTIONS } from "../../src/connectors/app-store-connect-actions.ts";
 import { withRouteDouble } from "./fetch-responses.mjs";
 
 /* A generated App Store Connect API key and a double of Apple's API for the connector's tests. */
 
-export const ACTIONS = connectorProvider("appstoreconnect").actions;
+export const ACTIONS = APP_STORE_CONNECT_ACTIONS;
 export const BUNDLE = "com.example.app";
 export const APP = { type: "apps", id: "6760000001", attributes: { bundleId: BUNDLE, name: "Example" } };
 

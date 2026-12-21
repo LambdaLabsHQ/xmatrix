@@ -154,12 +154,19 @@ function writePrebundledRuntimeConfig(baseConfigText, targetPath) {
  * Prebundle the PostgreSQL-aliased Workerd and in-process Hub test workers and
  * pre-transpile `packages/hub/src/**\/*.ts` once per suite invocation so child
  * lanes load ESM directly without running `tsx` in every worker process.
+ *
+ * When `prepareWorkers` is provided (e.g. Turbo building `@xmatrix/core-mbt`
+ * and `@xmatrix/billing`), source pre-transpiling starts immediately in
+ * parallel while worker bundling waits only for `prepareWorkers()`.
  */
 export async function prebundleHubTestWorkers({
   hubDir,
   includeWorkers = true,
+  includeWorkerd = includeWorkers,
+  includeInproc = includeWorkers,
   includeHubSrc = true,
   includeBillingOfficialSrc = true,
+  prepareWorkers = null,
   logScope = "hub-tests",
 }) {
   const startedAt = Date.now();
@@ -167,13 +174,18 @@ export async function prebundleHubTestWorkers({
   const transpiledOutDir = path.join(rootDir, "transpiled");
 
   try {
-    if (!includeWorkers) {
-      const transpiled = await pretranspileHubSources({
-        hubDir,
-        outDir: transpiledOutDir,
-        includeHubSrc,
-        includeBillingOfficialSrc,
-      });
+    const transpilePromise = pretranspileHubSources({
+      hubDir,
+      outDir: transpiledOutDir,
+      includeHubSrc,
+      includeBillingOfficialSrc,
+    });
+
+    if (!includeWorkerd && !includeInproc) {
+      const [transpiled] = await Promise.all([
+        transpilePromise,
+        prepareWorkers ? prepareWorkers() : Promise.resolve(),
+      ]);
       const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
       const targets = [
         ...(transpiled.hubSrc ? ["hub"] : []),
@@ -200,54 +212,71 @@ export async function prebundleHubTestWorkers({
 
     const packagesDir = path.resolve(hubDir, "..");
     const protocolAliases = protocolSourceAliases(packagesDir);
-    const baseConfigPath = path.join(hubDir, "wrangler.test.toml");
-    const baseConfigText = readFileSync(baseConfigPath, "utf8");
     const entrypoint = path.join(hubDir, "src/index-scoped-authority-test.ts");
     const decisionModel = path.join(hubDir, "test/fixtures/local-routing-decision.mjs");
 
     const pgOutDir = path.join(rootDir, "pg");
     const inprocEntry = path.join(rootDir, "inproc", "index-scoped-authority-test.mjs");
-    const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
-    const wranglerAliasLines = Object.entries({
-      "@xmatrix/decision-model": decisionModel,
-      ...protocolAliases,
-    })
-      .map(([key, value]) => `${JSON.stringify(key)} = ${JSON.stringify(value)}`)
-      .join("\n");
-    writeFileSync(
-      pgBuildConfigPath,
-      `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n${wranglerAliasLines}\n`,
-      "utf8",
-    );
 
-    const [, , transpiled] = await Promise.all([
-      runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint }),
-      buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, protocolAliases, outFile: inprocEntry }),
-      pretranspileHubSources({
-        hubDir,
-        outDir: transpiledOutDir,
-        includeHubSrc,
-        includeBillingOfficialSrc,
-      }),
-    ]);
+    const buildWorkersPromise = (async () => {
+      if (prepareWorkers) await prepareWorkers();
+      let pgConfig = "";
+      let pgEntry = "";
+      const tasks = [];
+      if (includeWorkerd) {
+        const baseConfigPath = path.join(hubDir, "wrangler.test.toml");
+        const baseConfigText = readFileSync(baseConfigPath, "utf8");
+        const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
+        const wranglerAliasLines = Object.entries({
+          "@xmatrix/decision-model": decisionModel,
+          ...protocolAliases,
+        })
+          .map(([key, value]) => `${JSON.stringify(key)} = ${JSON.stringify(value)}`)
+          .join("\n");
+        writeFileSync(
+          pgBuildConfigPath,
+          `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n${wranglerAliasLines}\n`,
+          "utf8",
+        );
+        pgConfig = path.join(pgOutDir, "wrangler.prebundle.toml");
+        pgEntry = path.join(pgOutDir, "index-scoped-authority-test.js");
+        tasks.push(
+          runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint })
+            .then(() => {
+              writePrebundledRuntimeConfig(baseConfigText, pgConfig);
+            }),
+        );
+      }
+      if (includeInproc) {
+        tasks.push(
+          buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, protocolAliases, outFile: inprocEntry }),
+        );
+      }
+      await Promise.all(tasks);
+      return { pgConfig, pgEntry };
+    })();
 
-    const pgConfig = path.join(pgOutDir, "wrangler.prebundle.toml");
-    writePrebundledRuntimeConfig(baseConfigText, pgConfig);
+    const [workerBundles, transpiled] = await Promise.all([buildWorkersPromise, transpilePromise]);
 
-    const pgEntry = path.join(pgOutDir, "index-scoped-authority-test.js");
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-    console.log(`[${logScope}] prebundled pg + inproc workers + hub/db/protocol sources in ${seconds}s`);
+    const workerSummary = [
+      ...(includeWorkerd ? ["pg"] : []),
+      ...(includeInproc ? ["inproc"] : []),
+    ].join(" + ");
+    console.log(`[${logScope}] prebundled ${workerSummary} worker(s) + hub/db/protocol sources in ${seconds}s`);
 
     return {
       env: {
         // Every remaining Workerd E2E either tests PostgreSQL/Norn routing or
         // the Cloudflare DO RPC boundary (which does not use @xmatrix/decision-model),
         // so both default and PG lanes reuse the single minified PG worker bundle.
-        XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: pgEntry,
-        XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: pgConfig,
-        XMATRIX_HUB_PREBUNDLED_PG_ENTRY: pgEntry,
-        XMATRIX_HUB_PREBUNDLED_PG_CONFIG: pgConfig,
-        XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY: inprocEntry,
+        ...(includeWorkerd ? {
+          XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: workerBundles.pgEntry,
+          XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: workerBundles.pgConfig,
+          XMATRIX_HUB_PREBUNDLED_PG_ENTRY: workerBundles.pgEntry,
+          XMATRIX_HUB_PREBUNDLED_PG_CONFIG: workerBundles.pgConfig,
+        } : {}),
+        ...(includeInproc ? { XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY: inprocEntry } : {}),
         ...(transpiled.hubSrc ? { XMATRIX_HUB_PRETRANSPILED_SRC: transpiled.hubSrc } : {}),
         ...(transpiled.dbSrc ? { XMATRIX_HUB_PRETRANSPILED_DB_SRC: transpiled.dbSrc } : {}),
         ...(transpiled.protocolSrc ? { XMATRIX_HUB_PRETRANSPILED_PROTOCOL_SRC: transpiled.protocolSrc } : {}),

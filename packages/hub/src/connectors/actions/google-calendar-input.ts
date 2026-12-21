@@ -1,5 +1,5 @@
 import { isGoogleCalendarSendUpdates } from "@xmatrix/protocol";
-import { record } from "../command-support";
+import { record } from "../record";
 
 const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/u;
 const DAY = /^\d{4}-\d{2}-\d{2}$/u;

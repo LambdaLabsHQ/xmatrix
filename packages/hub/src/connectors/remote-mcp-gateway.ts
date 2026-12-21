@@ -1,6 +1,6 @@
 import { quoteRetrievedText, requireText } from "./actions/common";
 import { buildApprovalPreview, hasSecretKeyName, isPlainObject, scrubConnectorSecrets } from "./approval-diff";
-import { record } from "./command-support";
+import { record } from "./record";
 import { ProviderRequestError, providerJson } from "./http";
 import type { ConnectorAction, ConnectorActionStatement } from "./provider";
 import { parseModifierLine } from "./repl-statement";

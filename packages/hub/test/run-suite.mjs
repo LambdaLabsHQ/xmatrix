@@ -19,6 +19,7 @@ import {
 import { runAdaptivePool } from "./hub-test-pool.mjs";
 import { HUB_TEST_SLOT_DIRECTORY, describeHubSlots, hubSlotsSupported, tryAcquireHubSlot } from "./hub-test-slots.mjs";
 import {
+  HUB_IN_PROCESS_HTTP_E2E_FILES,
   HUB_SUITE_DEFAULT_EXCLUDES,
   hubSuiteIncludesCampaign,
   listHubSuiteFiles,
@@ -222,13 +223,20 @@ if (contentCachePlan.enabled) {
     process.exit(0);
   }
 }
-const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+const needsWorkerdPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY
-  && filesToRun.some((file) => file.endsWith(".e2e.mjs"));
+  && filesToRun.some((file) => file.endsWith(".e2e.mjs") && !HUB_IN_PROCESS_HTTP_E2E_FILES.has(file));
+const needsInprocPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY
+  && filesToRun.some((file) => HUB_IN_PROCESS_HTTP_E2E_FILES.has(file));
 const needsSourcePretranspile = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PRETRANSPILED_SRC;
-const prebundle = needsWorkerPrebundle || needsSourcePretranspile
-  ? await prebundleHubTestWorkers({ hubDir, includeWorkers: needsWorkerPrebundle })
+const prebundle = needsWorkerdPrebundle || needsInprocPrebundle || needsSourcePretranspile
+  ? await prebundleHubTestWorkers({
+      hubDir,
+      includeWorkerd: needsWorkerdPrebundle,
+      includeInproc: needsInprocPrebundle,
+    })
   : null;
 const prebundleEnv = prebundle?.env ?? {};
 const hasPretranspiledSources = Boolean(
@@ -289,20 +297,6 @@ const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^
 
 const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b|\bwithHandoffFixture\b|\busageLimitedOnMachineA\b/u;
 const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartHubWorker\s*\(|\bunstable_dev\b|GOOGLE_CLIENT_ID|GITHUB_APP_CLIENT_ID|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)/u;
-// Pure HTTP + PostgreSQL E2Es that never open WebSockets or exercise Workerd
-// runtime specifics: run them in-process against the real Hono entrypoint,
-// real in-process Durable Objects, and real PostgreSQL instead of booting
-// Wrangler/Workerd child processes.
-const HUB_IN_PROCESS_HTTP_E2E_FILES = new Set([
-  "test/platform-admin-overview.e2e.mjs",
-  "test/channel-family-authority.e2e.mjs",
-  "test/authority-product-pagination.e2e.mjs",
-  "test/channel-history-page-window.e2e.mjs",
-  "test/secret-request-card.e2e.mjs",
-  "test/app-sign-in.e2e.mjs",
-  "test/mcp-server.e2e.mjs",
-  "test/page-awareness.e2e.mjs",
-]);
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
 const hubTestSafetyCache = new Map();
@@ -499,7 +493,10 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pgBatches = [];
   if (pgBatched.length > 0) {
-    const batchCount = Math.max(1, Math.min(pgBatched.length, 3));
+    // Finer PG batching (up to 5 batches for 16+ files, 4 otherwise) keeps each
+    // PG batch around ~10-12s instead of ~21s so no coarse PG batch sits alone
+    // at workers=1..2 at the end of the suite.
+    const batchCount = Math.max(1, Math.min(pgBatched.length, pgBatched.length >= 16 ? 5 : 4));
     const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
       pgBatches.push({
@@ -507,8 +504,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
         label: `pg-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
         // Account for Node + pretranspiled Hub/DB/Protocol ESM import + PG pool boot
-        // so heavier PG batches start early rather than tailing behind pure batches.
-        estimatedMs: 5_000 + bin.weight,
+        // under 6-worker contention so heavier PG batches start early rather than
+        // tailing behind pure batches.
+        estimatedMs: 8_000 + bin.weight,
       });
     });
   }

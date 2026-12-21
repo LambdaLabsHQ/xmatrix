@@ -29,7 +29,7 @@ function drainer({ request, stage, finish }) {
     "./event-format": { connectorEvent: input => input, record: value => value && typeof value === "object" ? value : {},
       text: value => typeof value === "string" ? value : "" },
     "./event-ingress": { appendToRoutes: async () => {} },
-    "./app-store-connect-web": { appOnly: () => ({}) },
+    "./app-store-connect-actions": { APP_STORE_CONNECT_COMMERCE_ACTIONS: {} },
     "../product-message-append": { dispatchProductMessageAppend: async () => new Response() },
     "../outside-events": { connectorEventArrived: async () => {} } };
   const { drainAppleCommerce } = loadCommerce(name => {

@@ -18,7 +18,7 @@ import {
 import { googleHeaders } from "./google-headers";
 import { createDeclarativeGatewayActions } from "../gateway";
 import { quoteRetrievedText } from "./common";
-import { record } from "../command-support";
+import { record } from "../record";
 import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import type { ConnectorAction } from "../provider";
 

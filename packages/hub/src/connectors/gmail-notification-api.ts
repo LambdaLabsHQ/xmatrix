@@ -1,6 +1,6 @@
 import { nativeGmailGet } from "./gmail-watch-client";
 import { ProviderRequestError } from "./http";
-import { record } from "./command-support";
+import { record } from "./record";
 
 /** The notification reader never fetches message bodies. */
 export async function gmailIncomingChanges(accessToken: string, historyId: string, pageToken?: string,

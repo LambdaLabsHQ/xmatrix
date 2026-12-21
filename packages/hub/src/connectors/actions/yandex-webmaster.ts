@@ -3,7 +3,7 @@ import { cell } from "./google-report";
 import { pageUrl } from "./google-search-console-site";
 import type { ConnectorAction } from "../provider";
 import { providerJson, ProviderRequestError } from "../http";
-import { record } from "../command-support";
+import { record } from "../record";
 
 /*
  * Yandex Webmaster API v4. The credential is an OAuth token of the Yandex

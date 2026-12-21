@@ -1,5 +1,5 @@
 import { plainRecord } from "@xmatrix/protocol";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import type { Env } from "../types";
 import { connectorDiscordLifecycleRepository } from "./credentials";
 import { discordCompanyApp, discordScopes, DISCORD_ID } from "./discord-oauth";

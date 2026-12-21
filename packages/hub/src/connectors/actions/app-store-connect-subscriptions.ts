@@ -1,5 +1,5 @@
 import { canonicalJsonStringify, sha256Hex } from "@xmatrix/protocol";
-import { base64UrlDecode } from "../../index-shared";
+import { base64UrlDecode } from "../../relay-v2-primitives";
 import { appleResource, relatedId, relation, type AppleResource, type AppStoreConnectApi } from "../app-store-connect-api";
 import { base64UrlEncodeValue } from "../../relay-v2-primitives";
 import { text } from "../event-format";

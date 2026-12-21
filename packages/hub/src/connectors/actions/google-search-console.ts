@@ -1,4 +1,4 @@
-import { record } from "../command-support";
+import { record } from "../record";
 import { createDeclarativeGatewayActions } from "../gateway";
 import { describeGoogleError } from "../google-provider-error";
 import { providerJson, ProviderRequestError, providerUrl } from "../http";

@@ -3,7 +3,7 @@ import { listAppConnections } from "../apps";
 import { nornConnectorEventSpecs } from "../norn-libraries";
 import { getChannel } from "../spaces";
 import type { Env } from "../types";
-import { record } from "./command-support";
+import { record } from "./record";
 import { connectorActionCatalog } from "./action-catalog";
 import { connectorProvider } from "./registry";
 

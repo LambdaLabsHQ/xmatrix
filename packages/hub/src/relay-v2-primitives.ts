@@ -44,6 +44,11 @@ export function base64UrlDecodeBytes(value: string): Uint8Array {
   }
 }
 
+export function base64UrlDecode(value: string): string {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
+  return atob(padded);
+}
+
 export { concatenateBytes } from "@xmatrix/protocol";
 
 export { sha256BytesSync as sha256Sync } from "@xmatrix/protocol";

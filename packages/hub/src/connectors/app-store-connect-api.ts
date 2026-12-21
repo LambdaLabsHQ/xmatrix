@@ -1,5 +1,5 @@
 import { readBoundedStream } from "@xmatrix/protocol";
-import { base64UrlDecode } from "../index-shared";
+import { base64UrlDecode } from "../relay-v2-primitives";
 import { pemPrivateKeyBytes } from "../push/apns";
 import { requestAppleOperation } from "./app-store-connect-schema";
 import { base64UrlEncodeValue } from "../relay-v2-primitives";
