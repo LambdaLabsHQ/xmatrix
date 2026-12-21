@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Wake Agents on the first character
+
+A Flow sends confirmed text immediately, including a single character in a new conversation and a complete mention of an existing Agent. Continuous typing no longer postpones the first save. Further edits follow the receipt for the same paragraph. Input method candidates and unconfirmed launch commands stay in the editor.
+
+Ship Hub and Web. Check first input, a mention added during a save, and command confirmation with two editors. No migration is needed. Recover with a CI-validated revert of both components.
+
 ## Unreleased — Keep the first click and the next keystroke in place
 
 A Flow opens with the same space below its last line that you see after it loads. You can start selecting or typing immediately. An editor loading at the end of the Flow leaves your selection in a Memory page or rename field intact. Images keep their preview through saving, and copies with different filenames open separately.

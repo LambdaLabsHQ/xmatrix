@@ -111,7 +111,7 @@ export interface LiveBlockCommitMeta {
   readonly attachments?: readonly ChannelAttachment[];
   /** Pre-trim, pre-normalization editor markdown published to `onBodyChange` so draft conservation clears exact sent text (including `attachment:<uuid>` refs). */
   readonly rawText?: string;
-  /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
+  /** Explicit false keeps a held command from launching an unrelated Agent. */
   readonly launch?: boolean;
   /** Sent through the shared document session, awaiting this operation’s receipt. */
   readonly flushId?: string;
@@ -219,7 +219,6 @@ export interface LiveBlockEditorProps {
   readonly ariaLabel?: string;
   readonly placeholder?: string;
   readonly rotatingHint?: { readonly active: boolean; readonly commands: boolean; readonly channels: boolean };
-  readonly autoCommitMs?: number;
   readonly completion?: LiveBlockCompletionContext;
   readonly crdtSession?: LiveBlockCrdtSessionConfig;
   /** Optional collision-free collaborator color for the local human editing cursor when `crdtSession` is absent (e.g. `insert` mode). */
@@ -1159,8 +1158,8 @@ export type LiveBlockBindings = ReturnType<typeof useLiveBlockBindings>;
  *   when `completion` context is supplied, with fallback lightweight `@` menu.
  * - Broadcasts transient `user_live_block_draft` frames (`live_block_draft_v1`) with
  *   real-time `caretOffset` + paired `selectionStart`/`selectionEnd`.
- * - Auto-commits & hands off to Agents after 1.5s pause (paused while IME composing
- *   or completion is open), on blur, or immediately on `⌘/Ctrl+Enter`.
+ * - Commits confirmed text immediately. IME candidates and commands awaiting
+ *   explicit confirmation stay in the editor.
  */
 function canDeferFirstFrameEmptyInsert(props: LiveBlockEditorProps): boolean {
   if (

@@ -400,7 +400,6 @@ test("isAutoSummonCandidateBody guards against half-finished drafts and explicit
   for (const skip of [
     "",
     "   ",
-    "a",
     "![image.png](attachment:87971540-8aad-4d4a-8822-5a5fae68a7f6)",
     "![a.png](attachment:1) ![b.png](attachment:2)",
     "我想去掉这个启动器 @",
@@ -417,7 +416,6 @@ test("isAutoSummonCandidateBody guards against half-finished drafts and explicit
     "```norn run\nask(@Daniel, \"hi\")->wait\n```",
     "@github:list_issues",
     "> Is this a question?\n\n— [Article](https://example.test/article)\n\n",
-    "> Is this a question?\n\n— [Article](https://example.test/article)\n\n为",
     "> Is this a question?\n\n— [Article](https://example.test/article)\n\n看下 @",
     "> Is this a question?\n\n— [Article](https://example.test/article)\n\n@claude 帮我看一下",
   ]) {
@@ -425,6 +423,9 @@ test("isAutoSummonCandidateBody guards against half-finished drafts and explicit
   }
   // Settled prose (including prose with screenshots, backticked examples, or discussion heads) is eligible.
   for (const allow of [
+    "a",
+    "查",
+    "> Is this a question?\n\n— [Article](https://example.test/article)\n\n为",
     "帮我看看登录测试为什么在 CI 偶发失败",
     "![image.png](attachment:1) 我想重构这个启动器，让它和声明式召唤语法完全统一",
     "我想优化 `@claude` 的参数补全逻辑",

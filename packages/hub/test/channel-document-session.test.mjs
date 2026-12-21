@@ -271,13 +271,16 @@ test("two editors saving one shared draft get confirmations without committing a
   for (const id of ["a", "b", "observer"]) {
     await session.connect({ id, principal: { kind: "user", id, label: id }, canEdit: true, canAppend: true });
   }
-  await update("a", "A");
-  await update("b", "B");
+  // An automatic save of the shared snapshot must include addressed prose
+  // without executing a new launch still being composed by the other editor.
+  await update("a", "A @antigravity:37");
+  await update("b", "B @codex");
   const save = (id, opId, options = {}) => session.receive(id, encodeFlush({
     mode: "edit", reason: "pause", opId, expectedContentRevision: 4, ...options,
   }));
   await Promise.all([save("a", "first"), save("b", "second")]);
-  assert.deepEqual(writes[0].edits.map(edit => edit.nextBody), ["A", "B"]);
+  assert.deepEqual(writes[0].edits.map(edit => edit.nextBody), ["A @antigravity:37", "B"]);
+  assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "b")).trim(), "B @codex");
   const confirmation = replies.at(-1);
   assert.equal(confirmation.type, "committed");
   assert.equal(confirmation.id, "b");

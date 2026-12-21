@@ -14,6 +14,7 @@ import {
   mergePageConverging,
   documentFlushId,
   parseChannelDocumentYjsFlushPayload,
+  resolveBlockFlushPlan,
   sha256Hex,
   type ChannelDocumentBlockSpan,
   type ChannelDocumentYjsFlushPayload,
@@ -522,12 +523,19 @@ export class ChannelDocumentSession {
   private async runFlush(
     client: ChannelDocumentSessionClient,
     options: ChannelDocumentYjsFlushPayload,
-    { sections, tailBody, tail }: ReturnType<ChannelDocumentSession["readAllSections"]>,
+    { sections, tailBody: rawTail, tail }: ReturnType<ChannelDocumentSession["readAllSections"]>,
     draft: symbol,
   ): Promise<void> {
     if (!this.head || !this.doc || this.clients.get(client.id) !== client) return;
     const expected = options.expectedContentRevision;
-    const consumed = options.mode !== "edit" && Boolean(tailBody.trim()) && tail !== this.tail;
+    // The Y.Doc retains unconfirmed commands. Apply the same projection as
+    // the editor before persisting an automatic save, including peer drafts.
+    const reason = options.reason;
+    const automatic = reason === "pause" || reason === "blur" || reason === "navigate";
+    const tailPlan = automatic && options.mode !== "edit" && rawTail.trim()
+      ? resolveBlockFlushPlan(reason, "", rawTail) : undefined;
+    const tailBody = !tailPlan ? rawTail : tailPlan.action === "commit" ? tailPlan.body : "";
+    const consumed = options.mode !== "edit" && Boolean(rawTail.trim()) && tail !== this.tail;
     const staleAt = (revision: number) => consumed || (expected !== undefined && expected !== revision);
     if (options.blockId && (!client.canEdit || !this.editableByBlockId.get(options.blockId))) {
       this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only.");
@@ -538,7 +546,10 @@ export class ChannelDocumentSession {
       if (options.blockId && sec.blockId !== options.blockId) continue;
       const prev = this.committedBodies.get(sec.blockId);
       if (prev && sec.body !== prev.editor) {
-        edits.push({ blockId: sec.blockId, previousBody: prev.source, nextBody: sec.body });
+        const projection = automatic ? resolveBlockFlushPlan(reason, prev.editor, sec.body) : undefined;
+        if (projection && projection.action !== "commit") continue;
+        const nextBody = projection?.body ?? sec.body;
+        if (nextBody !== prev.editor) edits.push({ blockId: sec.blockId, previousBody: prev.source, nextBody });
       }
     }
     const planAt = (revision: number) => documentFlushPlan({
@@ -582,7 +593,9 @@ export class ChannelDocumentSession {
         windowToken: this.head.windowToken,
         edits: writeEdits ? edits : [],
         ...(wantTailAppend ? { tailAppendText: tailBody } : {}),
-        ...(options.launch !== undefined ? { launch: options.launch } : {}),
+        ...(wantTailAppend && tailPlan?.action === "commit" && !tailPlan.allowAutoSummon
+          ? { launch: false }
+          : options.launch !== undefined ? { launch: options.launch } : {}),
         ...(options.wait !== undefined ? { wait: options.wait } : {}),
         ...(options.invocationSelections !== undefined
           ? { invocationSelections: options.invocationSelections }

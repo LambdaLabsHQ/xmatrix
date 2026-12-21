@@ -170,8 +170,7 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   await expect(tailTrigger).toBeVisible();
 
   // Direct typing while document-focused opens the pure-paper WYSIWYG tail block (zero box, zero Send button) and keeps the first keystroke.
-  // Only a bare @ buffers the draft. Keep the following keystrokes in one
-  // typing burst even if a loaded runner takes longer than the pause delay.
+  // An unfinished mention stays in the editor even with immediate prose saves.
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
   await page.keyboard.press("@");
   await expect(tailSlot).toBeVisible();
@@ -262,11 +261,19 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
 
   // 4. Right-click `Write here` opens pure-paper WYSIWYG inline block (`underMessageId` payload, zero box/Send button)
   //    and suppresses any tail editor so two editors never coexist on screen.
+  const firstInline = {
+    messageId: "m-sent-inline", channelId: channel.id, underMessageId: "m-result-4",
+    from: E2E_USER_SENDER, sentAt: at(6), sequence: 6, entityVersion: 1, body: "精",
+  };
+  await fixtureRule(page, {
+    id: "doc-inline-edit", pattern: `**/api/xmatrix/channels/${channel.id}/messages/m-sent-inline`,
+    method: "PATCH", responder: { kind: "messageEdit", message: firstInline },
+  });
   await fixtureJson(
     page,
     "doc-inline-send",
     new RegExp(`/api/xmatrix/channels/${channel.id}/messages$`, "u"),
-    { message: { messageId: "m-sent-inline" } },
+    { message: firstInline },
     { method: "POST" },
   );
   await resultRow.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
@@ -282,25 +289,22 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
 
   const inlineEditor = inlineSlot.locator('[data-live-block-editor="insert"]').first();
   await expect(inlineEditor).toBeFocused();
-  // Exercise the explicit first write. On a busy browser a round trip to
-  // inspect requests can otherwise let the prose-only autosave fire first.
+  // The first confirmed character lands immediately. The launch waits for Enter.
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
   await page.keyboard.type("@claude 精简第二节措辞");
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("保持无阴影纯纸面");
-  expect(await fixtureRequestBodies(page, "doc-inline-send")).toHaveLength(0);
+  await expect.poll(() => fixtureRequestBodies(page, "doc-inline-send")).toEqual([
+    expect.objectContaining({ body: "精", underMessageId: "m-result-4" }),
+  ]);
+  expect((await fixtureRequestBodies(page, "doc-inline-send"))[0]).not.toHaveProperty("replyToMessageId");
+  expect((await fixtureRequestBodies(page, "doc-inline-edit")).some(edit => String(edit.body).includes("@claude"))).toBe(false);
 
   await page.keyboard.press("ControlOrMeta+Enter");
   await page.clock.resume();
-  await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).map((b) => ({
-    body: String(b.body).trim(),
-    underMessageId: b.underMessageId,
-    replyToMessageId: b.replyToMessageId,
-  }))).toEqual([{
-    body: "@claude 精简第二节措辞\\\n保持无阴影纯纸面",
-    underMessageId: "m-result-4",
-    replyToMessageId: undefined,
-  }]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-edit")).at(-1)?.body)
+    .toBe("@claude 精简第二节措辞\\\n保持无阴影纯纸面");
+  expect(await fixtureRequestBodies(page, "doc-inline-send")).toHaveLength(1);
   await expect(inlineSlot).toHaveCount(0);
 
   await page.screenshot({ path: "/tmp/shot-repl-explicit-eval.png" });
@@ -314,10 +318,12 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
   const rerunEditor = rerunSlot.locator('[data-live-block-editor="insert"]').first();
   await expectDraft(rerunEditor, "@antigravity:6 /goal 完成 REPL Web 半边并上线 beta");
   await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图");
+  await fixtureJson(page, "goal-send", `**/api/xmatrix/channels/${channel.id}/messages`,
+    { message: { messageId: "m-goal-retry" } }, { method: "POST" });
+  await page.keyboard.insertText("@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图");
   await page.keyboard.press("ControlOrMeta+Enter");
 
-  await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).at(-1)).toMatchObject({
+  await expect.poll(async () => (await fixtureRequestBodies(page, "goal-send")).at(-1)).toMatchObject({
     body: "@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图",
     afterMessageId: "m-goal-5",
   });
@@ -361,12 +367,11 @@ test("Write here keeps the pending mention focused when autosave binds the row b
   const editor = row.getByRole("textbox", { name: "Write under block" });
   await expect(editor).toBeFocused();
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
-  await page.keyboard.type(confirmed.body);
-  await page.clock.runFor(850);
-  await page.clock.resume();
+  await page.keyboard.insertText(confirmed.body);
   await expect.poll(() => fixtureRequestBodies(page, "inline-autosave")).toEqual([
     expect.objectContaining({ body: saved.body, underMessageId: saved.underMessageId }),
   ]);
+  await page.clock.resume();
   await expect(editor).toHaveAttribute("data-live-block-editor", "edit");
   await expect(editor).toBeFocused();
   await expect(editor.locator('[data-command-state="editing"]')).toHaveText("@claude");
@@ -469,7 +474,7 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
   const inlineSlot = row40.locator('[data-live-insert-slot="m-40"]');
   await expect(inlineSlot.locator('[data-live-block-editor="insert"]').first()).toBeFocused();
-  await page.keyboard.type(insertedUnder40.body);
+  await page.keyboard.insertText(insertedUnder40.body);
   await page.keyboard.press("ControlOrMeta+Enter");
 
   const insertedRow = page.locator('[id="message:m-under-40"]');
