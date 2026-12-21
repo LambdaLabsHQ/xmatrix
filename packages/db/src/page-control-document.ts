@@ -1772,20 +1772,22 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     const { revisions, conversations } = named.size === 0 ? { revisions: [], conversations: [] }
       : await this.readInSpace(requestId, "page.blame.revisions", spaceId, async (tx) => {
         const revisions = (await tx.query<RevisionRow>({
-          name: "page_blame_revisions_v1",
+          name: "page_blame_revisions_v2",
           text: `SELECT revision,kind,authors_json,conversation_ids,based_on_revision,created_at
-            FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision = ANY($3::bigint[])`,
+            FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision = ANY($3::bigint[])
+            ORDER BY revision`,
           values: [spaceId, pageId, [...named].map(String)], maxRows: named.size,
         })).map(revisionOf);
         // The newest revisions' conversations first, when there are more than are described.
-        const ids = [...new Set([...revisions].sort((a, b) => b.revision - a.revision)
+        const ids = [...new Set([...revisions].reverse()
           .flatMap((revision) => revision.conversationIds))].slice(0, MAX_BLAME_CONVERSATIONS);
         const conversations = ids.length === 0 ? [] : (await tx.query<QueryResultRow & { channel_id: string; name: string | null }>({
-          name: "page_blame_conversations_v1",
+          name: "page_blame_conversations_v2",
           text: `SELECT c.channel_id, c.name FROM data.channels c
             WHERE c.space_id=$1 AND c.channel_id = ANY($2::text[])
               AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-                principalKindSql: "'user'", principalIdSql: "$3" })}`,
+                principalKindSql: "'user'", principalIdSql: "$3" })}
+            ORDER BY array_position($2::text[], c.channel_id)`,
           values: [spaceId, ids, userId], maxRows: ids.length,
         })).map((row) => ({ conversationId: row.channel_id, name: row.name ?? "" }));
         return { revisions, conversations };
