@@ -8,7 +8,7 @@ import {
 import * as Y from "yjs";
 import { XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
-import { UserFacingProblem } from "@/lib/user-facing-error";
+import { SESSION_ENDED_REASON, UserFacingProblem } from "@/lib/user-facing-error";
 import {
   ChannelBlockYjsSession, type ChannelBlockYjsEvent, type ChannelBlockYjsSessionInput, type ChannelBlockYjsUser,
 } from "./channel-block-yjs-client";
@@ -54,6 +54,22 @@ function errorFromDocumentNotice(
       return new XMatrixApiError({ status: 500, message, code: notice.code, retryable: true });
     default:
       return Object.assign(new Error(message), { code: notice.code });
+  }
+}
+
+/** Only an explicit refusal of document access should read as a permission loss. */
+export function documentAccessError(reason: Extract<ChannelBlockYjsEvent, { type: "closed" }>["reason"]) {
+  switch (reason) {
+    case "not_authenticated":
+      return new XMatrixApiError({ status: 401, message: SESSION_ENDED_REASON, code: reason });
+    case "scope_changed":
+      return new XMatrixApiError({ status: 409, message: "Your editing session changed. Copy any unsaved text and reload.", code: reason });
+    case "section_readonly":
+      return new XMatrixApiError({ status: 403, message: "This paragraph is read-only.", code: reason });
+    case "forbidden":
+      return new XMatrixApiError({ status: 403, message: "You don't have permission to edit this document.", code: reason });
+    default:
+      return undefined;
   }
 }
 
@@ -120,7 +136,8 @@ class DocumentWindow {
       try { return await read(body, signal); }
       catch (error) {
         const status = (error as { status?: number })?.status;
-        if (status === 401 || status === 403) this.end({ type: "closed", reason: "forbidden" });
+        if (status === 401) this.end({ type: "closed", reason: "not_authenticated" });
+        if (status === 403) this.end({ type: "closed", reason: "forbidden" });
         throw error;
       }
     };
@@ -206,9 +223,7 @@ class DocumentWindow {
     }
     if (notice.type === "external_sync") {
       for (const view of this.views) {
-        if (view.id && !notice.blocks.some(block => block.blockId === view.id && block.editable)) {
-          view.invalidate({ type: "closed", reason: "forbidden" });
-        }
+        if (view.id) view.checkAccess();
       }
       for (const view of this.views) view.emit({
         ...notice, blockId: view.id, entityVersion: view.entityVersion,
@@ -240,9 +255,8 @@ class DocumentWindow {
   end(event: ChannelBlockYjsEvent) {
     if (this.ended) return;
     this.ended = true;
-    const pendingError = event.type === "closed" && event.reason === "forbidden"
-      ? new XMatrixApiError({ status: 403, message: "You no longer have permission to edit this document.", code: "forbidden" })
-      : new XMatrixApiError({ status: 409, message: "Document changed. Refresh and retry.", code: "lineage_reset", retryable: true });
+    const pendingError = (event.type === "closed" ? documentAccessError(event.reason) : undefined)
+      ?? new XMatrixApiError({ status: 409, message: "Document changed. Refresh and retry.", code: "lineage_reset", retryable: true });
     for (const item of this.pending.values()) {
       clearTimeout(item.deadline);
       item.reject?.(pendingError);
@@ -282,15 +296,23 @@ class Section implements DocumentEditorBinding {
     this.owner.start();
     if (this.owner.wire.synced) this.ready();
   }
+  checkAccess() {
+    // A lease can be requested before the shared ticket resolves. A missing
+    // paragraph (or a tail in a historical window) needs a fresh window.
+    const block = this.id ? this.owner.blocks?.find(b => b.blockId === this.id) : undefined;
+    if (this.id ? !block : !this.owner.canAppend) {
+      this.invalidate({ type: "fallback", reason: "lineage_reset" });
+    } else if (block && !block.editable) {
+      this.invalidate({ type: "closed", reason: "section_readonly" });
+    }
+  }
   ready() {
+    this.checkAccess();
     if (this.terminal) return;
-    const allowed = this.id ? this.owner.blocks?.some(b => b.blockId === this.id && b.editable) : this.owner.canAppend;
     const element = this.owner.section(this.id);
     const doc = element?.get(0);
-    if (!allowed || !element || !(doc instanceof Y.XmlElement) || doc.nodeName !== CHANNEL_DOC_YJS_SECTION_DOC_NODE || (this.element && this.element !== element)) {
-      this.invalidate(allowed
-        ? { type: "fallback", reason: "lineage_reset" }
-        : { type: "closed", reason: "forbidden" });
+    if (!element || !(doc instanceof Y.XmlElement) || doc.nodeName !== CHANNEL_DOC_YJS_SECTION_DOC_NODE || (this.element && this.element !== element)) {
+      this.invalidate({ type: "fallback", reason: "lineage_reset" });
       return;
     }
     this.element = element;
@@ -381,7 +403,7 @@ export function documentViewFactory(request?: Request) {
       // Different windows must not disconnect the previous view mid-commit.
       // Its final lease will drain and close the old connection.
       if (current && (current.input.channelId !== input.channelId || current.input.token !== input.token)) {
-        current.end({ type: "closed", reason: "forbidden" });
+        current.end({ type: "closed", reason: "scope_changed" });
       }
       current = new DocumentWindow(input, request);
     }
