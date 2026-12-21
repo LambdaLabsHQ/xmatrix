@@ -5,6 +5,8 @@ import type { PreparedPostgresMessageRecord } from "./message-control.js";
 import { PostgresSpacePlacementDirectory } from "./placement.js";
 import { storedMessagePreview } from "./message-preview.js";
 import { writeOutbox } from "./outbox.js";
+import { SYNC_PROFILE_BLOCK_VERSION } from "./message-document-patch.js";
+import { bumpChannelContentRevision } from "./message-move.js";
 import { normalizeMessageCreateEvent } from "./message-control.js";
 
 export interface AccountMessageProfileRow extends QueryResultRow {
@@ -79,18 +81,20 @@ export async function eraseAccountMessageProfiles(directory: AuthorityDatabase, 
           if(copyBudget===0) return false;
         }
       }
-      await tx.query({name:"account_message_profile_rewrite_v1",text:`UPDATE data.messages SET
+      await tx.query({name:"account_message_profile_rewrite_v2",text:`WITH updated AS (UPDATE data.messages SET
         sender_profile_erased_at=$3,entity_version=$4,updated_at=$3,
         field_presence_base64=COALESCE($5,field_presence_base64),payload_bundle_base64=COALESCE($6,payload_bundle_base64),
         sender_snapshot_digest=COALESCE($7,sender_snapshot_digest),record_digest=COALESCE($8,record_digest),
         record_encoded_bytes=COALESCE($9,record_encoded_bytes),preview_json=$10::jsonb
-        WHERE space_id=$1 AND message_id=$2`,values:[row.space_id,row.message_id,now,version,
+        WHERE space_id=$1 AND message_id=$2
+        RETURNING space_id,channel_id,message_id,container_kind,entity_version,updated_at
+      ) ${SYNC_PROFILE_BLOCK_VERSION}`,values:[row.space_id,row.message_id,now,version,
           prepared?.fieldPresenceBase64??null,prepared?.payloadBundleBase64??null,prepared?.senderSnapshotDigest??null,
           prepared?.recordDigest??null,prepared?.recordEncodedBytes??null,
           prepared?storedMessagePreview(prepared.preview):row.preview_json?storedMessagePreview({...row.preview_json,senderSnapshot:sender}):null],maxRows:0});
       if(isChannelBlock) {
-        await tx.query({name:"account_message_profile_revision_v1",text:`INSERT INTO data.channel_content_counters(space_id,channel_id,content_revision,updated_at)
-          VALUES($1,$2,1,$3) ON CONFLICT(space_id,channel_id) DO UPDATE SET content_revision=data.channel_content_counters.content_revision+1,updated_at=EXCLUDED.updated_at`,values:[row.space_id,row.channel_id,now],maxRows:0});
+        await bumpChannelContentRevision(tx, {name:"account_message_profile_revision_v2",
+          spaceId:row.space_id,channelId:row.channel_id,delta:1,now});
         await normalizeMessageCreateEvent(tx,{spaceId:row.space_id,channelId:row.channel_id,messageId:row.message_id});
         await tx.query({name:"account_message_profile_ledger_v1",text:`INSERT INTO data.message_mutations(space_id,channel_id,message_id,entity_version,
           mutation_kind,mutation_json,actor_kind,actor_id,occurred_at) VALUES($1,$2,$3,$4,'edit','{"senderProfileErased":true}','system','xmatrix',$5)`,

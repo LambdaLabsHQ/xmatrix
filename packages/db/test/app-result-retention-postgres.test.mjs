@@ -70,6 +70,13 @@ integration("a retained provider's results expire at their retention and at once
     await message("user-old", "user", owner, 40, 4);
     await message("system:old:sentry", "app", "sentry", 40, 5);
     await message("user-new", "user", owner, 2, 6);
+    await f.run(`INSERT INTO data.channel_documents (space_id, channel_id, storage_mode)
+      VALUES ($1, $2, 'document')`, [spaceId, channelId]);
+    await f.run(`INSERT INTO data.channel_document_blocks
+        (space_id, channel_id, block_id, position, entity_version, author_kind, author_id, body, metadata_json, created_at, updated_at)
+      SELECT space_id, channel_id, message_id, timeline_sequence::text, entity_version, author_kind, author_id,
+        legacy_body, preview_json, created_at, updated_at
+      FROM data.messages WHERE space_id=$1 AND channel_id=$2`, [spaceId, channelId]);
     // Owned connectorReceipt annotations (#2999): old GCP receipt + sibling controls/sentry on the same caller message,
     // plus a fresh GCP receipt on a newer caller message.
     const oldGcpAnn = await ownedReceipt("user-old", "gcp", 40, "GCP SECRET COST 99.99 USD");
@@ -101,6 +108,12 @@ integration("a retained provider's results expire at their retention and at once
       { messages: 2, annotations: 1, executions: 1, refs: 2 });
     const messages = Object.fromEntries((await f.run(`SELECT message_id,deleted_at IS NOT NULL AS deleted,payload_kind,
         legacy_body,preview_json,annotations_json FROM data.messages WHERE space_id=$1`, [spaceId])).map(row => [row.message_id, row]));
+    const expiredBlocks = await f.run(`SELECT block_id FROM data.channel_document_blocks WHERE space_id=$1
+        AND archived_at IS NOT NULL AND body='' AND metadata_json='{}' AND entity_version=2 ORDER BY block_id`, [spaceId]);
+    assert.deepEqual(expiredBlocks.map(row => row.block_id), ["connector-event:gcp:old", "system:old:gcp"]);
+    assert.deepEqual(await f.run(`SELECT d.content_revision = c.content_revision AS current
+        FROM data.channel_documents d JOIN data.channel_content_counters c USING (space_id,channel_id)
+        WHERE d.space_id=$1 AND d.channel_id=$2`, [spaceId, channelId]), [{ current: true }]);
     for (const id of ["system:old:gcp", "connector-event:gcp:old"]) {
       assert.deepEqual([messages[id].deleted, messages[id].payload_kind, messages[id].legacy_body, messages[id].preview_json],
         [true, "redacted", null, null], `${id} is a tombstone`);
