@@ -192,11 +192,12 @@ test("inline comments after numbered/bulleted headings and inside deep nested li
   }
 });
 
-test("table header/body cell comments mount outside the enclosing table node, never inside table_row or table_cell", () => {
+test("table header/body cell comments mount directly after the owning table_row as a full-width comment row", () => {
   const {
     resolveProseMirrorCommentHost,
     resolveProseMirrorCommentSlotContainer,
     resolveProseMirrorInlineCommentPlacement,
+    resolveProseMirrorInlineCommentWidgetDom,
   } = require("./prosemirror-inline-comment-layout.ts");
 
   const md = [
@@ -210,16 +211,22 @@ test("table header/body cell comments mount outside the enclosing table node, ne
   const doc = markdownToPageDoc(md);
   const body = editableMarkdownOf(doc);
 
-  let tableAfterPos = -1;
+  const rowAfterPositions = [];
   doc.descendants((node, pos) => {
-    if (node.type.name === "table") {
-      tableAfterPos = pos + node.nodeSize;
+    if (node.type.name === "table_row") {
+      rowAfterPositions.push(pos + node.nodeSize);
       return false;
     }
   });
-  assert.ok(tableAfterPos > 0 && tableAfterPos < doc.content.size);
+  assert.equal(rowAfterPositions.length, 3, "expected header + 2 body rows");
 
-  for (const needle of ["当前状态", "（待本人确认是否随同遗失）"]) {
+  const cases = [
+    { needle: "当前状态", expectedRowAfter: rowAfterPositions[0] },
+    { needle: "单位公章", expectedRowAfter: rowAfterPositions[1] },
+    { needle: "（待本人确认是否随同遗失）", expectedRowAfter: rowAfterPositions[2] },
+  ];
+
+  for (const { needle, expectedRowAfter } of cases) {
     const start = body.indexOf(needle);
     assert.ok(start >= 0, `expected ${needle} in markdown body`);
     const end = start + needle.length;
@@ -232,21 +239,22 @@ test("table header/body cell comments mount outside the enclosing table node, ne
     assert.ok(widget, `expected comment widget for ${needle}`);
     assert.equal(
       widget.from,
-      tableAfterPos,
-      `table cell comment for ${needle} must mount directly after the table (${tableAfterPos}), not inside tr/td (${widget.from})`,
+      expectedRowAfter,
+      `table cell comment for ${needle} must mount directly after its owning table_row (${expectedRowAfter}), not at table end`,
     );
     assert.equal(
       doc.resolve(widget.from).parent.type.name,
-      "doc",
-      `comment widget parent for ${needle} must be doc, never table_row or table`,
+      "table",
+      `comment widget parent for ${needle} must be table (<tbody>), never table_row or table_cell`,
     );
 
     // Direct PageEditor placement contract (same shared resolver).
     const host = resolveProseMirrorCommentHost(doc, highlight.from, highlight.to);
     assert.ok(host);
     assert.equal(host.inTable, true);
+    assert.equal(host.tableColSpan, 3);
     assert.equal(host.canSplit, false);
-    assert.equal(host.hostAfterPos, tableAfterPos);
+    assert.equal(host.hostAfterPos, expectedRowAfter);
     const placement = resolveProseMirrorInlineCommentPlacement(
       doc,
       { from: highlight.from, to: highlight.to },
@@ -254,27 +262,65 @@ test("table header/body cell comments mount outside the enclosing table node, ne
     );
     assert.equal(placement.mode, "inline_passage");
     assert.equal(placement.splitInline, false);
-    assert.equal(placement.slotPos, tableAfterPos);
+    assert.equal(placement.slotPos, expectedRowAfter);
+    assert.deepEqual(placement.tableRow, { colSpan: 3 });
   }
 
-  // Table nested inside a blockquote must hoist out of the table into the blockquote, not into table_row.
-  const nestedDoc = markdownToPageDoc("> | Col |\n> | --- |\n> | Cell text |\n>\n> Trailing quote line.");
-  let nestedTableAfter = -1;
+  // Table nested inside a blockquote mounts directly after its owning table_row inside table.
+  const nestedDoc = markdownToPageDoc("> | Col A | Col B |\n> | --- | --- |\n> | Cell text | Other |\n> | Row 2 | End |\n>\n> Trailing quote line.");
+  const nestedRowAfter = [];
   let cellFrom = -1;
   let cellTo = -1;
   nestedDoc.descendants((node, pos) => {
-    if (node.type.name === "table") nestedTableAfter = pos + node.nodeSize;
+    if (node.type.name === "table_row") nestedRowAfter.push(pos + node.nodeSize);
     if (node.isText && node.text?.includes("Cell text")) {
       cellFrom = pos;
       cellTo = pos + node.text.length;
     }
   });
-  assert.ok(nestedTableAfter > 0 && cellFrom > 0 && cellTo > cellFrom);
+  assert.equal(nestedRowAfter.length, 3);
+  assert.ok(cellFrom > 0 && cellTo > cellFrom);
   const nestedHost = resolveProseMirrorCommentHost(nestedDoc, cellFrom, cellTo);
   assert.ok(nestedHost);
   assert.equal(nestedHost.inTable, true);
-  assert.equal(nestedHost.hostAfterPos, nestedTableAfter);
-  assert.equal(nestedDoc.resolve(nestedHost.hostAfterPos).parent.type.name, "blockquote");
+  assert.equal(nestedHost.tableColSpan, 2);
+  assert.equal(nestedHost.hostAfterPos, nestedRowAfter[1]);
+  assert.equal(nestedDoc.resolve(nestedHost.hostAfterPos).parent.type.name, "table");
+
+  // Widget DOM helper wraps a persistent portal slotDiv in <tr data-table-comment-row><td colspan=N><div data-table-comment-sticky>.
+  const makeFakeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      attributes: {},
+      children: [],
+      parentNode: null,
+      colSpan: 1,
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      appendChild(child) {
+        child.parentNode = el;
+        this.children.push(child);
+        return child;
+      },
+    };
+    return el;
+  };
+  const fakeDoc = { createElement: (tag) => makeFakeEl(tag) };
+  const slotDiv = Object.assign(makeFakeEl("div"), { ownerDocument: fakeDoc });
+  const trEl = resolveProseMirrorInlineCommentWidgetDom(slotDiv, { colSpan: 3 });
+  assert.equal(trEl.tagName, "TR");
+  assert.equal(trEl.dataset.inlineCommentSlot, "true");
+  assert.equal(trEl.dataset.tableCommentRow, "true");
+  assert.equal(trEl.children[0].tagName, "TD");
+  assert.equal(trEl.children[0].colSpan, 3);
+  assert.equal(trEl.children[0].dataset.tableCommentCell, "true");
+  assert.equal(trEl.children[0].children[0].dataset.tableCommentSticky, "true");
+  assert.equal(trEl.children[0].children[0].children[0], slotDiv);
+  // Updating colSpan reuses the exact same shell and never re-appends slotDiv (preserving focus/IME).
+  const trEl2 = resolveProseMirrorInlineCommentWidgetDom(slotDiv, { colSpan: 4 });
+  assert.equal(trEl2, trEl);
+  assert.equal(trEl2.children[0].colSpan, 4);
+  assert.equal(trEl2.children[0].children[0].children.length, 1);
 
   // Container frame resolution for scrolled tables (top-level, inside blockquote, and inside list item).
   const makeNode = (tagName, classList = [], parentElement = null) => {
@@ -308,7 +354,7 @@ test("table header/body cell comments mount outside the enclosing table node, ne
   const topScroll = makeNode("div", ["message-table-scroll"], viewDom);
   const topTable = makeNode("table", ["message-table"], topScroll);
   const topSpan = makeNode("span", [], makeNode("td", [], makeNode("tr", [], makeNode("tbody", [], topTable))));
-  assert.equal(resolveProseMirrorCommentSlotContainer(viewDom, topSpan, false), viewDom);
+  assert.equal(resolveProseMirrorCommentSlotContainer(viewDom, topSpan, false), topScroll);
 
   const ul = makeNode("ul", [], viewDom);
   const li = makeNode("li", [], ul);
@@ -318,8 +364,8 @@ test("table header/body cell comments mount outside the enclosing table node, ne
   const liSpan = makeNode("span", [], makeNode("td", [], makeNode("tr", [], makeNode("tbody", [], liTable))));
   assert.equal(
     resolveProseMirrorCommentSlotContainer(viewDom, liSpan, false),
-    liContent,
-    "table inside list_item must align against list_item content div, not ul",
+    liScroll,
+    "table inside list_item must align against its scroll viewport frame",
   );
 
   const p = makeNode("p", [], viewDom);

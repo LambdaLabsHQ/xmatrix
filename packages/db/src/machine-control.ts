@@ -1292,7 +1292,8 @@ export class PostgresMachineControlRepository {
     const body: Record<string, unknown> = input.input.metadata && typeof input.input.metadata === "object" &&
       !Array.isArray(input.input.metadata) ? { ...input.input.metadata as Record<string, unknown> } : {};
     // Connect metadata carries the daemon's cached inventory; keep only its validated shape,
-    // and preserve a newer stored inventory/resource snapshot when a fresh connect omits them.
+    // and preserve a stored inventory of the same or newer capture (which may include folded
+    // per-harness action updates) and resource snapshot when a fresh connect omits or replays them.
     const existingMetadata = input.current?.metadata_json && typeof input.current.metadata_json === "object" &&
       !Array.isArray(input.current.metadata_json) ? input.current.metadata_json as Record<string, unknown> : undefined;
     // A remote account change is recorded by the Hub on completion. A
@@ -1305,7 +1306,7 @@ export class PostgresMachineControlRepository {
     if (body.harnesses !== undefined) {
       const harnesses = parseHarnessInventory(body.harnesses);
       if (harnesses) {
-        body.harnesses = existingHarnesses && Date.parse(existingHarnesses.capturedAt) > Date.parse(harnesses.capturedAt)
+        body.harnesses = existingHarnesses && Date.parse(existingHarnesses.capturedAt) >= Date.parse(harnesses.capturedAt)
           ? existingHarnesses
           : harnesses;
       } else if (existingHarnesses) {

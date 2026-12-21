@@ -3,6 +3,7 @@
 import type { Node as DocNode, ResolvedPos } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { commentSlotPlacementDecision, commentVisualLineSlotPos } from "@xmatrix/core-mbt";
+import { markForeignEditorUiRoot } from "@/components/document/editor-foreign-ui";
 import {
   compareVisualLineBoxes,
   computeInlineCommentAlignment,
@@ -10,6 +11,10 @@ import {
   escapeAttributeValue,
   measureAnchorLastVisualLine,
   measureElementContentBox,
+  observeCommentTableScroll,
+  TABLE_COMMENT_CELL_CLASS_NAME,
+  TABLE_COMMENT_ROW_CLASS_NAME,
+  TABLE_COMMENT_STICKY_CLASS_NAME,
   type InlineCommentAnchorAlignment,
   type VisualBox,
 } from "./inline-comment-anchor-layout";
@@ -48,16 +53,24 @@ export function resolveEndTextblockForRange(
   return null;
 }
 
+export interface TableCommentRowMount {
+  readonly colSpan: number;
+}
+
 export interface ProseMirrorCommentHost {
   readonly resolved: ResolvedPos;
   readonly inTable: boolean;
+  /** Column span when the comment mounts as a full-width `<tr>` directly after the owning `table_row`. */
+  readonly tableColSpan?: number;
   /** End position inside the owning textblock (used for mid-paragraph visual-line splitting). */
   readonly textblockEndPos: number;
   /**
    * Position directly after the atomic block host where an unsplit inline comment
    * widget mounts. For textblocks inside a table (`table_cell` / `table_header`),
-   * this hoists out to the enclosing `table` node's `.after()` so the comment
-   * slot mounts cleanly beneath the table wrapper instead of inside `<tr>` / `<tbody>`.
+   * this mounts directly after the owning `table_row` node (`resolved.after(rowDepth)`)
+   * as a full-width `<tr data-table-comment-row="true"><td colspan="N">…</td></tr>`
+   * so the comment stays anchored immediately beneath the commented row without
+   * altering column count.
    */
   readonly hostAfterPos: number;
   readonly canSplit: boolean;
@@ -70,6 +83,7 @@ export type ProseMirrorInlineCommentPlacement =
       readonly highlightTo: number;
       readonly slotPos: number;
       readonly splitInline: boolean;
+      readonly tableRow?: TableCommentRowMount;
     }
   | {
       readonly mode: "end_fallback";
@@ -85,11 +99,24 @@ export function canSplitProseMirrorTextblock(nodeTypeName: string): boolean {
   return nodeTypeName === "paragraph";
 }
 
+function tableColumnCount(tableNode: DocNode): number {
+  let maxCols = 0;
+  tableNode.forEach((row) => {
+    let rowCols = 0;
+    row.forEach((cell) => {
+      const rawSpan = Number(cell.attrs?.colspan ?? 1);
+      rowCols += Number.isFinite(rawSpan) && rawSpan > 0 ? Math.floor(rawSpan) : 1;
+    });
+    if (rowCols > maxCols) maxCols = rowCols;
+  });
+  return Math.max(1, maxCols);
+}
+
 /**
  * Resolves the atomic ProseMirror host block owning the inline comment range
- * `[from, to)`. Textblocks inside a table (`table_cell` / `table_header`) hoist
- * their unsplit slot anchor to the outermost enclosing `table` node so widgets
- * never mount as invalid direct children of `<tr>` or `<tbody>`.
+ * `[from, to)`. Textblocks inside a table (`table_cell` / `table_header`) mount
+ * directly after their owning `table_row` (`resolved.after(rowDepth)`) as a
+ * full-width `<tr><td colspan="N">…</td></tr>` row inside the table body.
  */
 export function resolveProseMirrorCommentHost(
   doc: DocNode,
@@ -99,18 +126,30 @@ export function resolveProseMirrorCommentHost(
   const resolved = resolveEndTextblockForRange(doc, from, to);
   if (!resolved || !resolved.parent.isTextblock) return null;
   let tableDepth = -1;
+  let rowDepth = -1;
   for (let depth = resolved.depth; depth >= 1; depth -= 1) {
     const ancestor = resolved.node(depth);
-    if (ancestor.type.spec.tableRole === "table" || ancestor.type.name === "table") {
+    const role = ancestor.type.spec.tableRole;
+    if (rowDepth < 0 && (role === "row" || ancestor.type.name === "table_row")) {
+      rowDepth = depth;
+    }
+    if (role === "table" || ancestor.type.name === "table") {
       tableDepth = depth;
+      break;
     }
   }
   const inTable = tableDepth >= 1;
+  const mountsAsTableRow = inTable && rowDepth >= 1;
   return {
     resolved,
     inTable,
+    ...(mountsAsTableRow ? { tableColSpan: tableColumnCount(resolved.node(tableDepth)) } : {}),
     textblockEndPos: resolved.end(),
-    hostAfterPos: inTable ? resolved.after(tableDepth) : resolved.after(),
+    hostAfterPos: mountsAsTableRow
+      ? resolved.after(rowDepth)
+      : inTable
+        ? resolved.after(tableDepth)
+        : resolved.after(),
     canSplit: !inTable && canSplitProseMirrorTextblock(resolved.parent.type.name),
   };
 }
@@ -156,7 +195,55 @@ export function resolveProseMirrorInlineCommentPlacement(
     highlightTo: placement.highlightTo,
     slotPos: visualSlot.slotPos,
     splitInline: visualSlot.splitInline,
+    ...(host?.tableColSpan ? { tableRow: { colSpan: host.tableColSpan } } : {}),
   };
+}
+
+interface TableRowWidgetShell {
+  readonly tr: HTMLTableRowElement;
+  readonly td: HTMLTableCellElement;
+  readonly sticky: HTMLDivElement;
+}
+
+const tableRowWidgetShells = new WeakMap<HTMLDivElement, TableRowWidgetShell>();
+
+/**
+ * Wraps a persistent portal `slotDiv` inside a valid `<tr data-table-comment-row>`
+ * shell when mounted inside a table body, keeping `slotDiv` stable across renders
+ * so active reply/composer focus and CJK IME composition are never disrupted.
+ */
+export function resolveProseMirrorInlineCommentWidgetDom(
+  slotDiv: HTMLDivElement,
+  tableRow?: TableCommentRowMount,
+): HTMLElement {
+  if (!tableRow) return slotDiv;
+  const ownerDoc = slotDiv?.ownerDocument;
+  if (!ownerDoc || typeof ownerDoc.createElement !== "function") return slotDiv;
+  let shell = tableRowWidgetShells.get(slotDiv);
+  if (!shell) {
+    const tr = ownerDoc.createElement("tr");
+    tr.dataset.inlineCommentSlot = "true";
+    tr.dataset.tableCommentRow = "true";
+    tr.className = TABLE_COMMENT_ROW_CLASS_NAME;
+    markForeignEditorUiRoot(tr);
+    const td = ownerDoc.createElement("td");
+    td.dataset.tableCommentCell = "true";
+    td.className = TABLE_COMMENT_CELL_CLASS_NAME;
+    const sticky = ownerDoc.createElement("div");
+    sticky.dataset.tableCommentSticky = "true";
+    sticky.className = TABLE_COMMENT_STICKY_CLASS_NAME;
+    td.appendChild(sticky);
+    tr.appendChild(td);
+    shell = { tr, td, sticky };
+    tableRowWidgetShells.set(slotDiv, shell);
+  }
+  if (shell.td.colSpan !== tableRow.colSpan) {
+    shell.td.colSpan = tableRow.colSpan;
+  }
+  if (slotDiv.parentNode !== shell.sticky) {
+    shell.sticky.appendChild(slotDiv);
+  }
+  return shell.tr;
 }
 
 /**
@@ -172,16 +259,12 @@ export function resolveProseMirrorCommentSlotContainer(
   const tableEl = lastSpan.closest("table");
   if (tableEl && viewDom.contains(tableEl)) {
     const parent = tableEl.parentElement;
-    const tableHostEl =
-      parent
+    return parent
       && viewDom.contains(parent)
       && (parent.classList.contains("message-table-scroll")
         || parent.classList.contains("page-table-scroll"))
-        ? parent
-        : tableEl;
-    return tableHostEl.parentElement && viewDom.contains(tableHostEl.parentElement)
-      ? tableHostEl.parentElement
-      : viewDom;
+      ? parent
+      : tableEl;
   }
 
   const rawBlockEl = lastSpan.closest("p, h1, h2, h3, h4, h5, h6, pre, li, blockquote");
@@ -325,6 +408,7 @@ export function measureProseMirrorInlineCommentLayout(
 
   const linePos = new Map<string, number>();
   const alignments = new Map<string, InlineCommentAnchorAlignment>();
+  const stickyWidths = new Map<HTMLElement, number>();
   const editorBox = measureElementContentBox(view.dom);
 
   try {
@@ -366,6 +450,10 @@ export function measureProseMirrorInlineCommentLayout(
       const slotContainerEl = resolveProseMirrorCommentSlotContainer(view.dom, lastSpan, splitInline);
       const measuredContainer = measureElementContentBox(slotContainerEl);
       const containerBox = measuredContainer.width > 0 ? measuredContainer : editorBox;
+      const stickyEl = target.element.closest<HTMLElement>("[data-table-comment-sticky='true']");
+      if (stickyEl && containerBox.width > 0) {
+        stickyWidths.set(stickyEl, Math.round(containerBox.width));
+      }
 
       alignments.set(
         target.id,
@@ -380,6 +468,10 @@ export function measureProseMirrorInlineCommentLayout(
   } finally {
     for (let i = 0; i < targets.length; i += 1) {
       targets[i]!.element.style.cssText = previousCssText[i] ?? "";
+    }
+    for (const [stickyEl, width] of stickyWidths) {
+      const nextWidth = `${width}px`;
+      if (stickyEl.style.width !== nextWidth) stickyEl.style.width = nextWidth;
     }
     if (preserveFocus && activeEl && ownerDoc.activeElement !== activeEl) {
       activeEl.focus({ preventScroll: true });
@@ -433,6 +525,10 @@ export function observeProseMirrorCommentLayout(
   };
   view.dom.addEventListener("compositionend", handleCompositionEnd);
 
+  const stopScrollTracking = observeCommentTableScroll(view.dom, () => {
+    if (!view.isDestroyed) onMeasure();
+  });
+
   let observer: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
     let lastWidth = Math.round(view.dom.getBoundingClientRect().width);
@@ -446,6 +542,7 @@ export function observeProseMirrorCommentLayout(
   }
   return () => {
     view.dom.removeEventListener("compositionend", handleCompositionEnd);
+    stopScrollTracking();
     observer?.disconnect();
   };
 }

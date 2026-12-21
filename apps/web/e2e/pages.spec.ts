@@ -2322,7 +2322,7 @@ test("link text can still be selected and its address edited, and unsafe links n
   expect(opened).toHaveLength(0);
 });
 
-test("table toolbar comments on the whole header and keeps the composer below the table", async ({ page: browser }) => {
+test("table toolbar comments on the whole header and mounts the composer directly below the commented row", async ({ page: browser }) => {
   await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
   await fixtureJson(browser, "page-links", "**/page-links?*", { links: [] });
   const server = pageDocument("# Relay\n\n## Status\n\n| Item | Release date |\n| --- | --- |\n| Search |  |\n\nNotes.\n");
@@ -2340,8 +2340,15 @@ test("table toolbar comments on the whole header and keeps the composer below th
   const box = browser.getByTestId("page-comment-box");
   await expect(box.getByRole("textbox", { name: "Comment" })).toBeFocused();
   await expect(header.locator(".page-discussion")).toHaveText("Release date");
-  const table = (await editor.locator("table").boundingBox())!;
-  expect((await box.boundingBox())!.y).toBeGreaterThanOrEqual(table.y + table.height - 4);
+  const commentRow = editor.locator("tr[data-table-comment-row='true']");
+  await expect(commentRow).toHaveCount(1);
+  await expect(commentRow.locator("td[data-table-comment-cell='true']")).toHaveAttribute("colspan", "2");
+  await expect(editor.locator("tr").first().locator("th")).toHaveCount(2);
+  const headerRect = (await editor.locator("tr").first().boundingBox())!;
+  const bodyRowRect = (await editor.locator("tr", { hasText: "Search" }).boundingBox())!;
+  const boxRect = (await box.boundingBox())!;
+  expect(boxRect.y).toBeGreaterThanOrEqual(headerRect.y + headerRect.height - 4);
+  expect(boxRect.y + boxRect.height).toBeLessThanOrEqual(bodyRowRect.y + 4);
 });
 
 test("everyday editing works as in Google Docs: rename the page, grow a table, links from typed URLs", async ({ page: browser }) => {

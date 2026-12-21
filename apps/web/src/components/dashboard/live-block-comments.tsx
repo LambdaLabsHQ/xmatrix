@@ -18,6 +18,7 @@ import {
   observeProseMirrorCommentLayout,
   preserveFocusedCommentLinePositions,
   resolveProseMirrorInlineCommentPlacement,
+  resolveProseMirrorInlineCommentWidgetDom,
   type ProseMirrorCommentMeasurementTarget,
 } from "./prosemirror-inline-comment-layout";
 import {
@@ -81,6 +82,7 @@ export function liveBlockCommentDecorationList(
     );
     const widgetKey = anchor.stableKey ?? anchor.commentMessageId;
     if (placement.mode === "inline_passage") {
+      const widgetDom = resolveProseMirrorInlineCommentWidgetDom(element, placement.tableRow);
       decorations.push(
         Decoration.inline(placement.highlightFrom, placement.highlightTo, {
           class: "app-collaborative-selection app-reduction-anchor",
@@ -88,16 +90,17 @@ export function liveBlockCommentDecorationList(
           "data-comment-id": anchor.commentMessageId,
           style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR, isDraft),
         }),
-        Decoration.widget(placement.slotPos, element, {
+        Decoration.widget(placement.slotPos, widgetDom, {
           side: placement.splitInline ? 1 : -1,
-          key: widgetKey,
+          key: placement.tableRow ? `${widgetKey}:tr` : widgetKey,
           stopEvent: () => true,
           ignoreSelection: true,
         }),
       );
     } else {
+      const widgetDom = resolveProseMirrorInlineCommentWidgetDom(element, undefined);
       decorations.push(
-        Decoration.widget(placement.widgetPos, element, {
+        Decoration.widget(placement.widgetPos, widgetDom, {
           side: 1,
           key: widgetKey,
           stopEvent: () => true,

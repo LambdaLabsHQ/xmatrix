@@ -2,10 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
+import { plainPreviewText, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
   type PageResultKind, type PageSummary, type PageTreeAgent } from "@xmatrix/protocol";
 import { ArrowUp, Check, ChevronDown, ChevronRight, CircleCheck, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
-  TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
+  TriangleAlert, Wrench, type LucideIcon } from "lucide-react";
 
 import { SkeletonBar, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
@@ -13,14 +13,14 @@ import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { WorkspaceHistoryNav } from "@/components/dashboard/workspace-nav-controls";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
-import { nornRequestMetadata, nornRequestWords, postNornRequest, takesWords,
-  type NornRequestMetadata } from "@/components/dashboard/norn-request-card";
+import { NornRequestCard, nornRequestMetadata, nornRequestWords,
+  type NornCardSettledOutcome, type NornRequestMetadata } from "@/components/dashboard/norn-request-card";
+import { RichMessageContent } from "@/components/dashboard/workspace-shell-rich-message";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { useAuth } from "@/lib/auth-context";
 import { pageApi, type WaitingRequest } from "@/lib/pages/page-client";
-import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { isEnterSubmitKeyDown, isImeKeyDown } from "@/lib/ime-keydown";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
@@ -179,9 +179,15 @@ function useWorked<Item>(current: readonly Item[], keyOf: (item: Item) => string
 const Strong = ({ children }: { children: ReactNode }) => <b className="font-semibold text-foreground">{children}</b>;
 
 /** What the reader did with an item, in the item's place. */
-function Receipt({ children }: { children: ReactNode }) {
+function Receipt({ children, card = false }: { children: ReactNode; card?: boolean }) {
   return (
-    <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-sm text-muted-foreground" data-testid="overview-receipt">
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-2 text-sm text-muted-foreground",
+        card ? "app-paper-card rounded-[10px] bg-foreground/[0.035] px-4 py-2.5" : "px-3 py-2",
+      )}
+      data-testid="overview-receipt"
+    >
       <CircleCheck className="size-4 shrink-0 text-[oklch(0.5_0.12_155)]" aria-hidden="true" />
       <span className="min-w-0 truncate">{children}</span>
     </div>
@@ -189,20 +195,40 @@ function Receipt({ children }: { children: ReactNode }) {
 }
 
 const rowClass = "grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 rounded-xl px-3 py-2 hover:bg-foreground/[0.045]";
-/** The row whose conversation is open beside the Overview. */
-const openRowClass = "bg-foreground/[0.07] hover:bg-foreground/[0.07]";
+/** Active calm tint when a Needs-you card's conversation is open beside the Overview. */
+const OVERVIEW_NEED_OPEN_TINT =
+  "[--app-ask-tint:color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_17%,var(--app-panel-paper,oklch(0.976_0.005_85)))]";
+const OVERVIEW_NEED_OLDER_TINT =
+  "[--app-ask-tint:color-mix(in_oklch,var(--foreground)_4%,var(--app-panel-paper,oklch(0.976_0.005_85)))]";
+const INLINE_PREVIEW_CODE_CLASS =
+  "[&_code]:rounded-[4px] [&_code]:bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] [&_code]:px-[0.35em] [&_code]:font-mono [&_code]:text-[0.86em]";
 
-/** A click on a row opens it, unless it lands on one of the row's own controls. */
-const opensRow = (event: { target: EventTarget | null }) =>
-  !(event.target instanceof Element && event.target.closest("button, input, a"));
+/** A click on a row opens it, unless it lands on one of the row's own controls or drags a text selection. */
+const opensRow = (event: { target: EventTarget | null }) => {
+  if (event.target instanceof Element && event.target.closest("button, input, textarea, a, [role='button'], [role='radio'], [role='checkbox']")) {
+    return false;
+  }
+  if (typeof window !== "undefined" && window.getSelection()?.toString().trim()) {
+    return false;
+  }
+  return true;
+};
 
 /**
  * Where something that waits was asked, by whom and when. A row is one sentence out of a conversation:
  * this is what tells a question of today from one left for weeks, and names where its context is.
  */
-function NeedMeta({ where, who, agent, at }: { where: string | null; who: string | null; agent: boolean; at: string }) {
+function NeedMeta({ where, who, agent, at, inline = false }: {
+  where: string | null; who: string | null; agent: boolean; at: string; inline?: boolean;
+}) {
   return (
-    <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground" data-testid="overview-need-meta">
+    <p
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground",
+        inline ? "m-0" : "mt-1",
+      )}
+      data-testid="overview-need-meta"
+    >
       {where && <span className="min-w-0 truncate">{where}</span>}
       {where && who && <span aria-hidden="true">·</span>}
       {who && agent && <AgentFace address={who} />}
@@ -214,78 +240,95 @@ function NeedMeta({ where, who, agent, at }: { where: string | null; who: string
 }
 
 /**
- * One request that waits on the reader: what is asked, where and when, and its answers on the row itself.
- * The row opens its conversation at the request, where what it refers to stands.
+ * One request that waits on the reader: rendered with the exact rich NornRequestCard
+ * (Markdown prose, rich options, multi-select, multi-question forms, suggestions,
+ * Other, Delegate, Decline) so Overview cards match Channel cards 1:1 while still
+ * opening the source conversation beside the Overview on click.
  */
-function RequestRow({ request, channelId, where, at, open, token, userId, onOpen, onSettled }: { request: NornRequestMetadata;
-  channelId: string; where: string | null; at: string; open: boolean; token: string; userId: string; onOpen: () => void;
-  onSettled: (receipt: ReactNode) => void }) {
-  const fetch = useXMatrixQueryFetch(userId);
-  const [writing, setWriting] = useState<string | null>(null);
-  const choices = request.verb === "confirm" ? ["Yes", "No"] : request.verb === "choose" ? request.options : [];
+function RequestRow({
+  request,
+  channelId,
+  where,
+  at,
+  open,
+  older = false,
+  token,
+  userId,
+  onOpen,
+  onOpenInternalLink,
+  onSettled,
+}: {
+  request: NornRequestMetadata;
+  channelId: string;
+  where: string | null;
+  at: string;
+  open: boolean;
+  older?: boolean;
+  token: string;
+  userId: string;
+  onOpen: () => void;
+  onOpenInternalLink?: (href: string) => boolean;
+  onSettled: (receipt: ReactNode) => void;
+}) {
   const { asked } = nornRequestWords(request.text);
-  // The answer is one request: whether it is on its way, and how it failed or was refused, are read from it.
-  const answer = useMutation({
-    mutationFn: async (given: { outcome: "answered" | "refused"; text: string }) => ({ ...given,
-      refusal: await postNornRequest(fetch, token, WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, request.ref), given) }),
-    onSuccess: ({ refusal, outcome, text }) => {
-      if (!refusal) onSettled(outcome === "answered" ? <>You answered <Strong>{text}</Strong></> : "You declined");
-    },
-  });
-  const busy = answer.isPending;
-  const pendingAnswer = busy ? answer.variables : null;
-  const error = answer.error ? userErrorMessage(answer.error, "Couldn't send your answer") : answer.data?.refusal || null;
-  const settle = (outcome: "answered" | "refused", text: string) => answer.mutate({ outcome, text });
+  const openLabel = plainPreviewText(asked) || where || "Open conversation";
   const closes = request.by ? mobileChatTimeLabel(request.by) : null;
   return (
-    <div className={cn(rowClass, open && openRowClass)} data-testid="overview-request" data-open={open || undefined}
-      onClick={(event) => { if (opensRow(event)) onOpen(); }}>
-      <div className="min-w-0">
-        <button type="button" onClick={onOpen} aria-expanded={open}
-          className="block text-left text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">{asked}</button>
-        <NeedMeta where={where} who={request.asker} agent at={at} />
-        {writing === null ? (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5" aria-busy={busy || undefined}>
-            {choices.map((choice, index) => {
-              const isChoicePending = pendingAnswer?.outcome === "answered" && pendingAnswer.text === choice;
-              return (
-                <button key={choice} type="button" disabled={busy}
-                  onClick={() => (takesWords(choice) ? setWriting(choice) : void settle("answered", choice))}
-                  className={actionClass(
-                    { variant: isChoicePending || index === 0 ? "primary" : "secondary", size: "sm" },
-                    cn("transition-opacity duration-150", busy && !isChoicePending && "opacity-50"),
-                  )}>
-                  {isChoicePending ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : null}
-                  {choice}
-                </button>
-              );
-            })}
-            <button type="button" disabled={busy} onClick={() => setWriting("")}
-              className={actionClass({ variant: "quiet", size: "sm" }, cn(busy && "opacity-50"))}><PenLine className="size-3.5" />Write…</button>
-            {/* A question that no longer matters is declined from here, without opening it. */}
-            <button type="button" disabled={busy} onClick={() => void settle("refused", "Declined")}
-              className={actionClass({ variant: "quiet", size: "sm" }, cn(busy && pendingAnswer?.outcome !== "refused" && "opacity-50"))}>
-              {pendingAnswer?.outcome === "refused" ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <X className="size-3.5" />}
-              {pendingAnswer?.outcome === "refused" ? "Declining…" : "Decline"}
-            </button>
-          </div>
-        ) : (
-          <Write placeholder={writing ? "Complete the option you picked" : "Write your answer…"} busy={busy}
-            onSend={(text) => void settle("answered", writing ? `${writing} ${text}` : text)} onCancel={() => setWriting(null)} />
-        )}
-        {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
-      </div>
-      <div className="flex items-center gap-1.5 pt-0.5 text-[12.5px] whitespace-nowrap text-muted-foreground">
-        {closes && <span className={statusChipClass("attention")} title={`Closes ${new Date(request.by!).toLocaleString()}`}>Closes {closes}</span>}
-        <ChevronRight className="size-4" aria-hidden="true" />
-      </div>
-    </div>
+    <NornRequestCard
+      request={request}
+      channelId={channelId}
+      token={token}
+      userId={userId}
+      render={(text) => <RichMessageContent body={text} onOpenInternalAppLink={onOpenInternalLink} />}
+      collapseFreeformComposer
+      hideDeadlineFootnote={Boolean(closes)}
+      cardDataTestId="overview-request"
+      cardDataOpen={open}
+      cardVisualState={older ? "settled" : "open"}
+      cardClassName={cn(
+        "mt-0 cursor-pointer",
+        older && OVERVIEW_NEED_OLDER_TINT,
+        open && OVERVIEW_NEED_OPEN_TINT,
+      )}
+      onCardClick={(event) => { if (opensRow(event)) onOpen(); }}
+      cardTopRight={(
+        <>
+          {closes && (
+            <span className={statusChipClass("attention")} title={`Closes ${new Date(request.by!).toLocaleString()}`}>
+              Closes {closes}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onOpen}
+            aria-expanded={open}
+            aria-label={openLabel}
+            title="Open conversation"
+            className={actionClass({ variant: "quiet", size: "icon-sm" }, "-mt-1 -mr-1.5 shrink-0 text-muted-foreground hover:text-foreground")}
+          >
+            <ChevronRight className="size-4" aria-hidden="true" />
+          </button>
+        </>
+      )}
+      cardFooterLeft={<NeedMeta where={where} who={request.asker} agent at={at} inline />}
+      onSettled={(settled: NornCardSettledOutcome) => {
+        if (settled.outcome === "answered") {
+          onSettled(<>You answered <Strong>{settled.text}</Strong></>);
+        } else if (settled.outcome === "delegated") {
+          onSettled(<>Delegated to <Strong>{(settled.delegatedTo ?? settled.text).replace(/^@/u, "")}</Strong></>);
+        } else if (request.delegatedBy) {
+          onSettled(<>You gave it back to <Strong>{request.delegatedBy.replace(/^@/u, "")}</Strong></>);
+        } else {
+          onSettled("You declined");
+        }
+      }}
+    />
   );
 }
 
 /** A conversation whose message waits on the reader: opened at that message, answered in a line, or marked done. */
-function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: ChannelSnapshot; at: string; open: boolean;
-  onOpen: () => void; onDone: () => void; onReply: (body: string) => Promise<void> }) {
+function WaitRow({ channel, at, open, older = false, onOpen, onDone, onReply }: { channel: ChannelSnapshot; at: string; open: boolean;
+  older?: boolean; onOpen: () => void; onDone: () => void; onReply: (body: string) => Promise<void> }) {
   const [writing, setWriting] = useState(false);
   // The reply is one request: whether it is on its way and how it failed are read from it.
   const reply = useMutation({ mutationFn: (text: string) => onReply(text) });
@@ -293,11 +336,20 @@ function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: Chan
   const error = reply.error ? userErrorMessage(reply.error, "Couldn't send the message") : null;
   const waiting = channel.attention?.lastMessage;
   return (
-    <div className={cn(rowClass, open && openRowClass)} data-testid="overview-wait" data-open={open || undefined}
-      onClick={(event) => { if (opensRow(event)) onOpen(); }}>
+    <div
+      className={cn(
+        "app-paper-card app-ask-card grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 transition-[background-color] duration-150",
+        older && OVERVIEW_NEED_OLDER_TINT,
+        open && OVERVIEW_NEED_OPEN_TINT,
+      )}
+      data-ask-card={older ? "settled" : "open"}
+      data-testid="overview-wait"
+      data-open={open || undefined}
+      onClick={(event) => { if (opensRow(event)) onOpen(); }}
+    >
       <div className="min-w-0">
         <button type="button" onClick={onOpen} aria-expanded={open}
-          className="line-clamp-2 text-left text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">
+          className={cn("line-clamp-2 text-left text-[15px] leading-[1.5] font-semibold [overflow-wrap:anywhere]", INLINE_PREVIEW_CODE_CLASS)}>
           {waiting?.bodyPreview ? <InlineRowPreview text={waiting.bodyPreview} /> : channel.name}
         </button>
         <NeedMeta where={channel.name ?? null} who={waiting?.from.label ?? null} agent={waiting?.from.kind === "agent"} at={at} />
@@ -305,7 +357,7 @@ function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: Chan
           <Write placeholder={`Reply to ${waiting?.from.label ?? "them"}…`} busy={busy} onCancel={() => setWriting(false)}
             onSend={(text) => reply.mutate(text)} />
         ) : (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <button type="button" onClick={() => setWriting(true)} className={actionClass({ variant: "primary", size: "sm" })}>
               <PenLine className="size-3.5" />Reply…</button>
             <button type="button" onClick={onDone} className={actionClass({ variant: "secondary", size: "sm" })}>Done</button>
@@ -313,7 +365,7 @@ function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: Chan
         )}
         {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
       </div>
-      <ChevronRight className="mt-1 size-4 text-muted-foreground" aria-hidden="true" />
+      <ChevronRight className="mt-0.5 size-4 text-muted-foreground" aria-hidden="true" />
     </div>
   );
 }
@@ -478,19 +530,20 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
     refresh();
   };
 
-  const needRow = (need: Need) => {
+  const needRow = (need: Need, older = false) => {
     const done = needed.handled.get(need.key);
-    if (done) return <Receipt key={need.key}>{done.receipt}</Receipt>;
+    if (done) return <Receipt key={need.key} card>{done.receipt}</Receipt>;
     if (need.kind === "request") {
       const { card, channelId, messageId, pageName } = need.request;
       return <RequestRow key={need.key} request={card} channelId={channelId} at={need.at}
-        where={conversation(channelId)?.name ?? pageName} open={isOpen(need, channelId)}
+        where={conversation(channelId)?.name ?? pageName} open={isOpen(need, channelId)} older={older}
         token={token} userId={userId} onOpen={() => openNeed(need, channelId, { messageId })}
+        onOpenInternalLink={onOpenInternalLink}
         onSettled={(receipt) => { needed.handle(need, receipt); refresh(); }} />;
     }
     const { channel } = need;
     const waiting = channel.attention;
-    return <WaitRow key={need.key} channel={channel} at={need.at} open={isOpen(need, channel.id)}
+    return <WaitRow key={need.key} channel={channel} at={need.at} open={isOpen(need, channel.id)} older={older}
       onOpen={() => openNeed(need, channel.id, waiting?.lastMessageId
         ? { messageId: waiting.lastMessageId, sequence: waiting.lastMessageSequence } : undefined)}
       onDone={() => { needed.handle(need, <>Marked <Strong>{channel.name}</Strong> done</>); onMarkDone(channel.id); }}
@@ -625,16 +678,22 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
         <section>
           <Heading title="Needs you" count={needs} tone={needs > 0 ? "attention" : undefined} note="asked this week" />
           {recent.length > 0 && (
-            <div className="app-paper-card app-ask-card w-full p-1.5" data-ask-card="open">{recent.map(needRow)}</div>
+            <div className="flex flex-col gap-2.5" data-testid="overview-needs-list">
+              {recent.map((need) => needRow(need, false))}
+            </div>
           )}
           {older.length > 0 && (
             <button type="button" aria-expanded={showOlder} onClick={() => setShowOlder((shown) => !shown)} data-testid="overview-older"
-              className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-foreground/[0.045]">
+              className="mt-2 flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-foreground/[0.045]">
               <ChevronRight className={cn("size-4 shrink-0 transition-transform", showOlder && "rotate-90")} aria-hidden="true" />
               {open_(older)} asked more than a week ago
             </button>
           )}
-          {showOlder && older.length > 0 && <div className="app-paper-card mt-1 rounded-[10px] bg-foreground/[0.04] p-1.5">{older.map(needRow)}</div>}
+          {showOlder && older.length > 0 && (
+            <div className="mt-1.5 flex flex-col gap-2" data-testid="overview-older-list">
+              {older.map((need) => needRow(need, true))}
+            </div>
+          )}
         </section>
       )}
       {problems.rows.length > 0 && (

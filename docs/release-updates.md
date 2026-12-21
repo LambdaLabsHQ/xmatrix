@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Render Overview ask cards with rich text and full options
+
+Ask cards under Overview's **Needs you** now reuse the rich `NornRequestCard` renderer with Markdown prose, headers, follow-up detail paragraphs, rich options (descriptions with inline formatting, recommendations, previews, multi-select, multi-question forms, and Other input), suggestions, delegation, and separate paper cards per item.
+
+Ship Web. Verify rich Markdown ask cards, options, freeform Write, and opening the source conversation in the Overview checks. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Recover stalled workspace reads at startup
 
 A stalled first request for the conversation list or a deep-linked Flow now yields to the usual reader after 3.5 seconds. Cancelling the load stops the outstanding request. Short preloaded histories report when their messages were ready even if a larger window is still loading.
@@ -11,6 +17,12 @@ Ship Web. Verify cancellation, interrupted responses, access refusals and a shor
 Type in an existing paragraph or at the end of Flow in one live document. Selections can include images, files and text on embedded Memory pages. Undo restores removed attachments. Replies to a discussion across sources are visible only to readers with access to every cited page.
 
 Ship migrations 0337 and 0338 before Hub, then Web and CLI. The first writable session verifies all legacy blocks before switching reads. Keep compatibility writes and old links during rollout. Verify an old window, concurrent edits, image retrieval, cross-source replies and undo. Recover by reverting the services through CI and keeping the additive tables.
+
+## Unreleased — Keep table comments beside their rows
+
+A comment on a table cell appears immediately below its row in Flow and Memory. The card stays in view as you scroll a wide table sideways.
+
+Ship Web. Verify the first body row, a repeated cell value and a header in Chromium. Check the table column count and card placement while reading and editing. No migration. Recover with a CI-validated Web revert.
 
 ## Unreleased — Start new Flows as documents
 

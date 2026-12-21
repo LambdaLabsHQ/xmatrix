@@ -128,7 +128,7 @@ export interface PageHastRenderOptions {
   readonly onOpenInternalAppLink?: (href: string) => boolean;
   readonly allowExternalMedia?: boolean;
   readonly renderCollaborativeCursor?: (cursorGroup?: string) => ReactNode;
-  readonly renderInlineCommentSlot?: (rawIds: string | undefined) => ReactNode;
+  readonly renderInlineCommentSlot?: (rawIds: string | undefined, tableRowColSpan?: number) => ReactNode;
   /** Compact diff presentation mode for Memory cards (skips recursive inline embeds & task-plan chrome). */
   readonly diffMode?: boolean;
   /** True when rendering a whole-removed block so `<del>` avoids a nested pill background. */
@@ -914,9 +914,14 @@ function renderHastNode(
         : typeof props.dataCommentIds === "string"
           ? props.dataCommentIds
           : undefined;
+      const rawColSpan = props["data-table-row-colspan"] ?? props.dataTableRowColspan;
+      const parsedColSpan = typeof rawColSpan === "string" || typeof rawColSpan === "number"
+        ? Number.parseInt(String(rawColSpan), 10)
+        : Number.NaN;
+      const tableRowColSpan = Number.isFinite(parsedColSpan) && parsedColSpan > 0 ? parsedColSpan : undefined;
       return (
         <Fragment key={key}>
-          {options.renderInlineCommentSlot?.(rawIds)}
+          {options.renderInlineCommentSlot?.(rawIds, tableRowColSpan)}
           {node.paragraphEnd && renderParagraphEmbeds(node, options)}
         </Fragment>
       );

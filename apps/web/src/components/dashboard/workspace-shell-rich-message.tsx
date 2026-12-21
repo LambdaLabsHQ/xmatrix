@@ -47,6 +47,9 @@ import {
 } from "./collaborative-selection";
 import {
   INLINE_COMMENT_SLOT_CLASS_NAME,
+  TABLE_COMMENT_CELL_CLASS_NAME,
+  TABLE_COMMENT_ROW_CLASS_NAME,
+  TABLE_COMMENT_STICKY_CLASS_NAME,
   type InlineCommentAnchorAlignment,
 } from "./inline-comment-anchor-layout";
 
@@ -183,7 +186,13 @@ function attachPortalHostsPreservingFocus(
   }
 }
 
-function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?: string }) {
+function InlineCommentSlot({
+  "data-comment-ids": rawIds,
+  tableRowColSpan,
+}: {
+  "data-comment-ids"?: string;
+  readonly tableRowColSpan?: number;
+}) {
   const ctx = useContext(InlineCommentSlotContext);
   const slotRef = useRef<HTMLDivElement | null>(null);
   const ids = rawIds ? rawIds.split(",").map((id) => id.trim()).filter(Boolean) : [];
@@ -200,6 +209,29 @@ function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?
   });
 
   if (!ctx || ids.length === 0) return null;
+  if (tableRowColSpan && tableRowColSpan > 0) {
+    const content = usePortalHosts ? null : ctx.renderSlot(ids, ctx.alignments);
+    if (!usePortalHosts && !content) return null;
+    return (
+      <tr
+        data-inline-comment-slot="true"
+        data-table-comment-row="true"
+        data-comment-slot-ids={ids.join(",")}
+        className={TABLE_COMMENT_ROW_CLASS_NAME}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <td colSpan={tableRowColSpan} data-table-comment-cell="true" className={TABLE_COMMENT_CELL_CLASS_NAME}>
+          <div
+            ref={usePortalHosts ? slotRef : undefined}
+            data-table-comment-sticky="true"
+            className={`${TABLE_COMMENT_STICKY_CLASS_NAME} ${INLINE_COMMENT_SLOT_CLASS_NAME}`}
+          >
+            {content}
+          </div>
+        </td>
+      </tr>
+    );
+  }
   if (usePortalHosts) {
     return (
       <div
@@ -764,7 +796,13 @@ export function prepareRichMessageContent({
         ...(collaborativeCursor
           ? { renderCollaborativeCursor: (groupKey?: string) => <CollaborativeCursorSlot groupKey={groupKey} /> }
           : {}),
-        ...(hasCommentAnchors ? { renderInlineCommentSlot: (rawIds) => <InlineCommentSlot data-comment-ids={rawIds} /> } : {}),
+        ...(hasCommentAnchors
+          ? {
+              renderInlineCommentSlot: (rawIds, tableRowColSpan) => (
+                <InlineCommentSlot data-comment-ids={rawIds} tableRowColSpan={tableRowColSpan} />
+              ),
+            }
+          : {}),
         ...(streamFadeActive ? { streamFadeFloorOffset } : {}),
       }
     : baseRenderOptions;
