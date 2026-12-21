@@ -1408,22 +1408,90 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
   });
 });
 
-test("document ticket expiry and local scope changes are distinct from permission denial", async () => {
+test("document ticket expiry is distinct from permission denial", async () => {
   const { documentViewFactory } = require("./channel-document-window.ts");
   const input = { channelId: "flow", blockId: "", token: "first", user: { name: "Alice", color: "red" } };
-  for (const [status, reason] of [[401, "not_authenticated"], [403, "forbidden"], [null, "scope_changed"]]) {
+  for (const [status, reason] of [[401, "not_authenticated"], [403, "forbidden"]]) {
     const acquire = documentViewFactory(async () => { throw Object.assign(new Error(), { status }); });
     const view = acquire(input);
     const events = [];
     view.on(event => events.push(event));
     try {
-      if (status) view.start();
-      else acquire({ ...input, token: "second" }).destroy();
+      view.start();
       await flushMicrotasks();
       assert.deepEqual(events, [{ type: "closed", reason }]);
       assert.equal(view.canPark(), false);
     } finally {
       view.destroy();
     }
+  }
+});
+
+test("a rotated session token opens a fresh document window without closing the existing editor", async () => {
+  const { documentViewFactory } = require("./channel-document-window.ts");
+  const channelId = "c-token";
+  const blocks = [
+    { blockId: "a", entityVersion: 1, editable: true },
+    { blockId: "b", entityVersion: 1, editable: true },
+  ];
+  const ticket = {
+    channelId,
+    blocks,
+    fragment: "prosemirror",
+    heartbeat: "ping",
+    contentRevision: 7,
+    canEdit: true,
+    canAppend: true,
+    protocol: "xmatrix-channel-doc-yjs-v1.test",
+    socketPath: "/ws/channels/c-token/document/session?scope=test",
+  };
+  const socketA = createFakeSocket();
+  const socketB = createFakeSocket();
+  const server = buildDocumentServerDoc(["a", "b"]);
+  let ticketCalls = 0;
+  const acquire = documentViewFactory(async () => { ticketCalls += 1; return ticket; });
+  const first = acquire({
+    channelId,
+    blockId: "a",
+    token: "first",
+    user: { name: "Alice", color: "red" },
+    createSocket: () => socketA,
+  });
+  let second;
+  const events = [];
+  first.on((event) => events.push(event));
+  try {
+    first.start();
+    await flushMicrotasks();
+    socketA.open();
+    socketA.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "E1" }));
+    exchangeServerSync(socketA, server);
+    assert.equal(first.synced, true);
+
+    second = acquire({
+      channelId,
+      blockId: "b",
+      token: "second",
+      user: { name: "Alice", color: "red" },
+      createSocket: () => socketB,
+    });
+    second.start();
+    await flushMicrotasks();
+    socketB.open();
+    socketB.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "E2" }));
+    exchangeServerSync(socketB, server);
+    assert.equal(second.synced, true);
+    assert.equal(ticketCalls, 2);
+    assert.equal(events.some((event) => event.type === "closed" || event.type === "fallback"), false);
+    assert.equal(socketA.closed, false);
+    assert.equal(first.synced, true);
+    assert.notEqual(first.fragment.doc, second.fragment.doc);
+    first.destroy();
+    assert.equal(socketA.closed, true);
+    second.destroy();
+  } finally {
+    first.destroy();
+    second?.destroy();
+    server.destroy();
   }
 });
