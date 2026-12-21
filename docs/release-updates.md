@@ -24,6 +24,12 @@ A comment on a table cell appears immediately below its row in Flow and Memory. 
 
 Ship Web. Verify the first body row, a repeated cell value and a header in Chromium. Check the table column count and card placement while reading and editing. No migration. Recover with a CI-validated Web revert.
 
+## Unreleased — Confirm overlapping message retries
+
+If a retry reaches the Hub while the original send is still saving, both requests now receive the same message receipt. A different command using the same message ID still returns a conflict.
+
+Ship Hub. Verify overlapping sends, changed request digests and quiet message replay in PostgreSQL. No migration is needed. Recover with a CI-validated Hub revert.
+
 ## Unreleased — Start new Flows as documents
 
 New Flows open with an empty document. Imported text remains visible without notifying anyone. Card permissions and block versions survive a refresh, and expiring provider results clear their document copies.
