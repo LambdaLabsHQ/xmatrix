@@ -2112,6 +2112,7 @@ async function prepareEditedCandidate(
   stored: ReturnType<typeof postgresPreparedMessage>;
   recordBlockRevision: boolean;
   mergeDroppedIncoming: boolean;
+  editedBy?: Record<string, unknown>;
 }> {
   const { spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family, actorSnapshot } = input;
   const bundle = decodeLocalPayloadBundle(candidate);
@@ -2282,7 +2283,15 @@ async function prepareEditedCandidate(
   const stored = postgresPreparedMessage(prepared);
   const recordBlockRevision = family === "edit-message" &&
     (isBlockRevisionsEnabled(env, spaceId) || !isOriginalAuthor);
-  return { bundle, body, incomingBody, editedAt, stored, recordBlockRevision, mergeDroppedIncoming };
+  const editedBy =
+    actorSnapshot ??
+    (candidate.from && typeof candidate.from === "object" && !Array.isArray(candidate.from)
+      ? (candidate.from as Record<string, unknown>)
+      : undefined);
+  return {
+    bundle, body, incomingBody, editedAt, stored, recordBlockRevision, mergeDroppedIncoming,
+    ...(editedBy ? { editedBy } : {}),
+  };
 }
 
 export async function postgresMessageMutation(
@@ -2391,16 +2400,10 @@ export async function postgresMessageMutation(
           ? effectiveEditMentionScope({ body, from: { kind: candidate.senderKind } }, diffBase)
           : undefined;
         const launchOnEdit = !!editScope && actor.kind === "user";
-        const hasNewSummonOnly = Boolean(
-          launchOnEdit &&
-          editScope &&
-          !editScope.hasBroadcast &&
-          !editScope.hasExact &&
-          (addedSummonTexts(diffBase, body).length > 0 || input.invocationSelections !== undefined),
-        );
-        // Record the final wake with the edit so a reconnect cannot miss it.
-        // A summon alone launches a new Instance instead of waking existing peers.
-        const wakeMentionScope = editScope && !hasNewSummonOnly
+        // Record the wake scope for every body edit so catch-up matches live
+        // delivery; launching a newly added summon is independent of pushing
+        // the edit to existing peers.
+        const wakeMentionScope = editScope
           ? canonicalEditWakeMentionScope(editScope)
           : null;
         const selectionMatchesBody = body === incomingBody;
@@ -2420,6 +2423,7 @@ export async function postgresMessageMutation(
             nextBody: body,
             includeLiveRouting: family === "edit-message",
             wakeMentionScope,
+            ...(preparedEdit.editedBy ? { editedBy: preparedEdit.editedBy } : {}),
             ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
             ...(launchOnEdit ? { launch: true } : {}),
             ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
@@ -2561,6 +2565,8 @@ export interface PostgresApplyDocumentPatchBatchInput {
   readonly expectedContentRevision?: number;
   readonly settledClearProofOpIds?: readonly string[];
   readonly forceRecordBlockRevision?: boolean;
+  readonly launch?: boolean;
+  readonly invocationSelections?: unknown;
 }
 
 interface PreparedPatchCandidateEntry {
@@ -2578,6 +2584,8 @@ async function prepareDocumentPatchOperations(
     readonly operations: readonly PostgresDocumentPatchPlannedOperation[];
     readonly actorSnapshot?: Record<string, unknown>;
     readonly forceRecordBlockRevision?: boolean;
+    readonly launch?: boolean;
+    readonly invocationSelections?: unknown;
     readonly loadCandidate: (
       messageId: string,
       family: "edit-message" | "block-undo" | "recall-message",
@@ -2608,6 +2616,20 @@ async function prepareDocumentPatchOperations(
         baseBody: op.previousBody,
         ...(actorSnapshot ? { actorSnapshot } : {}),
       });
+      const bodyChanged = preparedEdit.body !== preparedEdit.bundle.body;
+      const editInvocationSelections =
+        input.operations.length === 1 &&
+        input.invocationSelections !== undefined &&
+        preparedEdit.body === preparedEdit.incomingBody
+          ? input.invocationSelections
+          : undefined;
+      const launchOnEdit =
+        actor.kind === "user" &&
+        input.launch !== false &&
+        (
+          (bodyChanged && addedSummonTexts(preparedEdit.bundle.body, preparedEdit.body).length > 0) ||
+          editInvocationSelections !== undefined
+        );
       preparedOps.push({
         kind: "edit",
         messageId,
@@ -2618,9 +2640,14 @@ async function prepareDocumentPatchOperations(
         previousBody: preparedEdit.bundle.body,
         nextBody: preparedEdit.body,
         ...(op.nextAttachments !== undefined ? { nextAttachments: op.nextAttachments } : {}),
-        wakeMentionScope: preparedEdit.body === preparedEdit.bundle.body ? null : canonicalEditWakeMentionScope(
+        // Record catch-up wake scope for every body edit regardless of whether
+        // the edit also introduces a new-instance summon: push and launch are independent.
+        wakeMentionScope: !bodyChanged ? null : canonicalEditWakeMentionScope(
           effectiveEditMentionScope({ body: preparedEdit.body, from: { kind: candidate.senderKind } }, preparedEdit.bundle.body),
         ),
+        ...(preparedEdit.editedBy ? { editedBy: preparedEdit.editedBy } : {}),
+        ...(launchOnEdit ? { launch: true } : {}),
+        ...(launchOnEdit && editInvocationSelections !== undefined ? { invocationSelections: editInvocationSelections } : {}),
       });
       candidateByMessageId.set(messageId, {
         candidate,
@@ -2722,6 +2749,8 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
     operations: input.operations,
     ...(actorSnapshot ? { actorSnapshot } : {}),
     forceRecordBlockRevision: input.forceRecordBlockRevision,
+    ...(input.launch !== undefined ? { launch: input.launch } : {}),
+    ...(input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
     loadCandidate: (messageId, family) =>
       messages.mutationCandidateInTx(transaction, {
         spaceId, channelId, messageId, principal: actor, family, lock: true, includeDeleted: false,

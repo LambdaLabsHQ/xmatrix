@@ -33,6 +33,7 @@ import { bumpChannelContentRevision } from "./message-move.js";
 
 import { editMutationPayload } from "./message-edited-since.js";
 import { SYNC_PROFILE_BLOCK_VERSION, type PostgresDocumentPatchBatchInput, type PostgresDocumentPatchBatchResult } from "./message-document-patch.js";
+import { prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
 
 import {
   IDEMPOTENCY_TTL_MS,
@@ -266,10 +267,21 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       if (op.kind === "edit" || op.kind === "restore") {
         const { bodyHash, recordDigest, senderSnapshotDigest } = preparedDigests(op.prepared);
         if (op.kind === "edit") {
+          const agentInvocationTargetsJson = await prepareEditInvocationTargetsJson(transaction, {
+            spaceId,
+            channelId,
+            principal,
+            entityVersion,
+            bodyHash,
+            nextBodyText: typeof op.nextBody === "string" ? op.nextBody : "",
+            ...(op.launch !== undefined ? { launch: op.launch } : {}),
+            ...(op.invocationSelections !== undefined ? { invocationSelections: op.invocationSelections } : {}),
+          });
           await applyMessageEditRowUpdate(transaction, {
             spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
             bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared,
             nextBody: op.nextBody,
+            ...(agentInvocationTargetsJson !== undefined ? { agentInvocationTargetsJson } : {}),
           });
         } else {
           await applyMessageRestoreRowUpdate(transaction, {

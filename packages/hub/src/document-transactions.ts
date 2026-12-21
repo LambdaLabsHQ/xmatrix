@@ -61,7 +61,11 @@ import {
   postgresPrepareAndCommitDocumentPatchInTx,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
-import { dispatchProductMessagePostCommit, dispatchProductMessageTombstonePostCommit } from "./product-message-post-commit";
+import {
+  dispatchProductMessageEditPostCommit,
+  dispatchProductMessagePostCommit,
+  dispatchProductMessageTombstonePostCommit,
+} from "./product-message-post-commit";
 import { canonicalJson } from "./relay-v2-primitives";
 import { runPrincipalOf } from "./run-principal";
 import type { Env } from "./types";
@@ -255,10 +259,15 @@ function resolveFlowSpanOffsets(
 }
 
 export function documentActorSnapshot(actor: DocumentWriteActor): Record<string, unknown> {
+  const label = actor.from.label ?? actor.from.name ?? actor.principal.id;
   return {
     kind: actor.principal.kind,
     id: actor.principal.id,
-    name: actor.from.name ?? actor.from.label ?? actor.principal.id,
+    name: actor.from.name ?? label,
+    label,
+    ...(actor.principal.kind === "user"
+      ? { userId: actor.principal.id }
+      : { identityId: actor.principal.id }),
     ...(actor.run?.instanceId ? { instanceId: actor.run.instanceId } : {}),
   };
 }
@@ -585,6 +594,10 @@ async function runUnifiedTransactionCore(
                     expectedContentRevision: expectedRevision,
                     ...(settledClearProofOpIds ? { settledClearProofOpIds } : {}),
                     forceRecordBlockRevision: plan.clearsEntireWindow === true,
+                    ...(input.session?.launch !== undefined ? { launch: input.session.launch } : {}),
+                    ...(input.session?.invocationSelections !== undefined
+                      ? { invocationSelections: input.session.invocationSelections }
+                      : {}),
                   },
                 );
 
@@ -953,7 +966,16 @@ async function runUnifiedTransactionCore(
             { ...effects.flowCommitResult, reanchoredCommentMessages },
             actor.principal,
             scope,
-          ),
+            ...(input.session?.launch === false ? [{ skipLaunchDispatch: true }] : []),
+          ).then(async ({ editPostCommits }) => {
+            if (editPostCommits.length > 0) {
+              await Promise.all(
+                editPostCommits.map((editPostCommit) =>
+                  dispatchProductMessageEditPostCommit({ env, ...editPostCommit }).catch(() => undefined),
+                ),
+              );
+            }
+          }),
         );
         if (actor.principal.kind === "user" && effects.flowRecalledChunkIds && effects.flowRecalledChunkIds.length > 0) {
           const committedAt =

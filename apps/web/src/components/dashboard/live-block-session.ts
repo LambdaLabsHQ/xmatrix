@@ -1737,7 +1737,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         });
       } else {
         if (crdtPoolRef && crdtChannelId && crdtBlockId !== null) {
-          crdtPoolRef.evict(crdtChannelId, crdtBlockId);
+          crdtPoolRef.evict(crdtChannelId, crdtBlockId, { drainFlush: shouldDrainFlush });
         }
         crdtSession.destroy({ drainFlush: shouldDrainFlush });
       }

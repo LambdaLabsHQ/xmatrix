@@ -272,6 +272,7 @@ class Section implements DocumentEditorBinding {
   private readonly persistent = new Set<EventListener>();
   private readonly evictions = new Set<() => void>();
   private element?: Y.XmlElement;
+  private promotedId?: string;
   private terminal?: ChannelBlockYjsEvent;
   private parked: boolean;
   fallback = false;
@@ -283,13 +284,14 @@ class Section implements DocumentEditorBinding {
     if (!this.parked) this.resume(input.user);
   }
 
-  get id() { return this.element?.getAttribute("blockId") ?? this.input.blockId; }
+  get id() { return this.element?.getAttribute("blockId") || this.promotedId || this.input.blockId; }
   get fragment(): Y.XmlFragment {
     if (!this.element) throw new Error("Document section not synchronized");
     return this.element.get(0) as Y.XmlElement;
   }
   get awareness() { return this.owner.wire.awareness; }
-  get synced() { return this.owner.wire.synced && !!this.element && this.canPark(); }
+  private isLive() { return !this.fallback && this.owner.wire.canPark() && this.owner.views.has(this); }
+  get synced() { return this.owner.wire.synced && !!this.element && this.isLive(); }
   get entityVersion() { return this.owner.blocks?.find(b => b.blockId === this.id)?.entityVersion ?? 0; }
   get hasPendingFlush() { return [...this.owner.pending.values()].some(item => item.section === this); }
   start() {
@@ -341,7 +343,7 @@ class Section implements DocumentEditorBinding {
   bindInboundDeferGate(gate: (() => boolean) | null) { this.deferring = gate; this.flushPendingIfReady(); }
   flushPendingIfReady() { this.owner.wire.flushPendingIfReady(); }
   flushDeferredInbound() { this.owner.wire.flushDeferredInbound(); }
-  canPark() { return !this.fallback && this.owner.wire.canPark() && this.owner.views.has(this) && this.id === this.input.blockId; }
+  canPark() { return this.isLive() && this.id === this.input.blockId; }
   park() {
     this.parked = true;
     this.composing = this.deferring = null;
@@ -387,7 +389,10 @@ class Section implements DocumentEditorBinding {
         payload: { ...this.payload(reason), launch, wait: true },
         accept: notice => {
           const added = notice.updatedBlocks.filter(block => !known.has(block.blockId));
-          if (added.length === 1 && (!this.id || this.id === added[0]!.blockId)) resolve(added[0]!);
+          if (added.length === 1 && (!this.id || this.id === added[0]!.blockId)) {
+            this.promotedId = added[0]!.blockId;
+            resolve(added[0]!);
+          }
           else reject(Object.assign(new Error("Append not confirmed"), { code: "append_not_confirmed" }));
         },
       })) reject(new UserFacingProblem("The live editing connection is not ready yet. Try again.", true));
