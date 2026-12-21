@@ -55,7 +55,6 @@
         "postcss.config.mjs",
         "src/app/**/*.{ts,tsx}!",
         "src/web/application.tsx!",
-        "src/components/dashboard/agent-trace-stream.ts",
         // The app the Chrome extension packages: apps/chrome-extension/scripts/build-app.mjs
         // bundles main.tsx and resolves proxy routes to its browser transport.
         // They are production code of the extension, so the production pass starts from them too.

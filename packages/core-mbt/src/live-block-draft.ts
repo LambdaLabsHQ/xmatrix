@@ -3,7 +3,6 @@ import {
   block_resolve_reply_intent,
   draft_clamp_cursor,
   draft_normalize_write_target_mode,
-  draft_plan_mention_insert,
   draft_plan_send_split,
   draft_should_clear_reply_on_recall,
   history_can_apply_edit,
@@ -74,18 +73,6 @@ export const draftNormalizeWriteTargetMode = (
   const code = draft_normalize_write_target_mode(hasReplyTarget, mode === "reply" ? 1 : mode === "under" ? 2 : 0);
   return code === 1 ? "reply" : code === 2 ? "under" : null;
 };
-
-export function draftPlanMentionInsert(i: {
-  readonly draftLen: number;
-  readonly cursor: number;
-  readonly targetLen: number;
-  readonly needsLeadingSpace: boolean;
-}): { readonly splitAt: number; readonly nextCursor: number } {
-  const raw = draft_plan_mention_insert(
-    nat(i.draftLen), Number.isFinite(i.cursor) ? int(i.cursor) : 0, Math.max(1, int(i.targetLen)), i.needsLeadingSpace,
-  ) as { split_at: number; next_cursor: number };
-  return { splitAt: raw.split_at, nextCursor: raw.next_cursor };
-}
 
 // --- 5. Channel history compaction & edit guard ---
 
