@@ -986,6 +986,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
           props.completion?.space ?? null,
           instanceTargetScope,
         ),
+        instanceTargetScope === "channel" ? liveChannel?.presence : undefined,
       );
     }
     if (!fallbackMentionCandidates?.length) return null;

@@ -178,7 +178,9 @@ function ComposerInputSurface({
   // registry on every activity report until a draft actually contains one.
   const hasMention = /[@＠]/u.test(fieldValue ?? draft);
   const mentionIndex = useMemo(() => hasMention ? buildMentionReadIndex(
-    channelMentionCandidates(channel, localContext, [], space, instanceTargetScope)) : null,
+    channelMentionCandidates(channel, localContext, [], space, instanceTargetScope),
+    instanceTargetScope === "none" ? undefined : channel?.presence,
+  ) : null,
   [hasMention, channel, localContext, space, instanceTargetScope]);
   const busyInstances = useMemo(
     () => (hasMention ? busyMentionInstances(channel, instanceTargetScope) : []),
