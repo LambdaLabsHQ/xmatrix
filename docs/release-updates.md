@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep typing through the first Flow save
+
+An empty Flow keeps focus and its references when the first paragraph is saved. A complete instance mention wakes immediately. Continuing with a retired handoff suffix leaves that suffix in the draft without an extra write for the colon.
+
+Ship Web. Verify that typing a complete address with the clock paused produces one launch and that continuing after the first reference edits the same paragraph. No migration is needed. Recover by redeploying the previous Web build through release CI.
+
 ## Unreleased — Keep the first picture visible and respect keyboard navigation
 
 A picture stays visible when a new Flow saves its first paragraph. Pressing Home and then Backspace immediately after focusing the editor leaves the last character intact.

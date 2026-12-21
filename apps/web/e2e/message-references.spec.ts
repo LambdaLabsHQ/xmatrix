@@ -35,19 +35,27 @@ async function stubReferences(browser: Page, messages: unknown[] = []) {
 
 test("# and [[ pick channels, pages and sections as live chips, and the message carries their ids", async ({ page: browser }) => {
   await stubReferences(browser);
-  const { flushedBodies } = await stubChannelBlockYjs(browser, {
+  const { flushedBodies, flushPayloads } = await stubChannelBlockYjs(browser, {
     channelId: E2E_CHANNEL.id, blockId: "", initialBody: "", history: [], now: NOW,
   });
   await fixtureJson(browser, "send", "**/api/xmatrix/channels/channel-general/messages",
     { message: { id: "sent-id" } }, { method: "POST" });
+  await fixtureJson(browser, "unexpected-patch", "**/api/xmatrix/channels/channel-general/messages/*",
+    {}, { method: "PATCH" });
   await browser.goto("/app/personal-sspaceperso/channels/channel-general", { waitUntil: "domcontentloaded" });
-  const draft = browser.locator('[data-live-block-editor="insert"]').first();
+  const draft = browser.getByTestId("document-tail-slot").locator("[data-live-block-editor]");
   const suggestions = browser.getByTestId("composer-reference-suggestions");
 
   await draft.fill("ship in #rel");
   await expect(suggestions.getByRole("option", { name: /release-train/u })).toBeVisible();
   await expect(suggestions).toContainText("Where trains ship");
   await draft.press("Enter");
+  // The first append refreshes an empty history. It must leave the focused
+  // editor owning the new row even while that refresh returns an empty list.
+  await expect(draft).toHaveAttribute("data-live-block-id", /^appended-/u);
+  await expect(draft).toBeFocused();
+  const appendedId = await draft.getAttribute("data-live-block-id");
+  expect(flushedBodies).toEqual([`ship in channel:${RELEASE.id}`]);
   await Promise.all([
     expectDraft(draft, `ship in channel:${RELEASE.id} `),
     expect(draft.getByTestId("channel-reference-chip")).toHaveText("release-train"),
@@ -77,9 +85,11 @@ test("# and [[ pick channels, pages and sections as live chips, and the message 
   await expect(suggestions).toHaveCount(0);
 
   await draft.press("ControlOrMeta+Enter");
-  await expect.poll(() => flushedBodies.length).toBe(1);
+  await expect.poll(() => flushedBodies.at(-1)).toBe(`ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status #3484`);
+  expect(flushPayloads.filter(payload => payload.mode === "append")).toHaveLength(1);
+  expect(flushPayloads.slice(1).every(payload => payload.blockId === appendedId)).toBe(true);
   expect(await fixtureRequestBodies(browser, "send")).toHaveLength(0);
-  expect(flushedBodies[0]).toBe(`ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status #3484`);
+  expect(await fixtureRequestBodies(browser, "unexpected-patch")).toHaveLength(0);
 });
 
 test("picking #channel inside an active CRDT edit block renders a chip immediately and flushes canonical channel:<id> without HTTP split-brain", async ({ page: browser }) => {

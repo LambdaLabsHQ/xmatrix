@@ -25,8 +25,9 @@ import { expect, type Page } from "@playwright/test";
 export type FixtureResponder =
   | { kind: "channelRead"; attention?: unknown }
   | { kind: "documentTransaction"; status?: number; held?: boolean; response: Record<string, unknown> }
-  /** A successful message edit acknowledges the submitted text, including subsequent edits. */
-  | { kind: "messageEdit"; message: Record<string, unknown> }
+  /** A successful write acknowledges the submitted text, including subsequent edits. */
+  | { kind: "messageAppend" | "messageEdit"; message: Record<string, unknown> }
+  | { kind: "memoryEdit"; revision: number }
   | { kind: "static"; status?: number; json: unknown; forChannelId?: string; forOpenCursor?: { beforeMessageId: string } | { afterSequence: number }; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
   /**
    * Keyset history: `beforeSequence` is exclusive, newest page first.
@@ -566,13 +567,29 @@ function installInterceptor({
             const { opId } = JSON.parse(body || "{}");
             return jsonResponse({ ...rule.responder.response as Record<string, unknown>, opId }, Number(rule.responder.status ?? 200));
           }
-          if (rule.responder.kind === "messageEdit") {
-            const patch = JSON.parse(body || "{}");
-            if (method !== "PATCH" || typeof patch.body !== "string") {
+          if (rule.responder.kind === "memoryEdit") {
+            const edit = JSON.parse(body || "{}");
+            const revision = (store.state[rule.id] as number | undefined) ?? Number(rule.responder.revision);
+            const placed = method === "PATCH";
+            if ((placed ? edit.expectedVersion : edit.baseRevision) !== revision) {
+              return jsonResponse({ error: "Stale Memory edit" }, 409);
+            }
+            const next = revision + 1;
+            store.state[rule.id] = next;
+            return jsonResponse(placed
+              ? { kind: "edit", blockId: url.pathname.split("/").at(-1), entityVersion: next,
+                  body: edit.body, updatedAt: new Date().toISOString() }
+              : { revision: next, headRevision: next }, 200);
+          }
+          if (rule.responder.kind === "messageAppend" || rule.responder.kind === "messageEdit") {
+            const append = rule.responder.kind === "messageAppend";
+            const write = JSON.parse(body || "{}");
+            if (method !== (append ? "POST" : "PATCH") || typeof write.body !== "string") {
               return jsonResponse({ error: "Expected a message body" }, 400);
             }
-            const message = rule.responder.message as Record<string, unknown>;
-            return jsonResponse({ message: { ...message, body: patch.body, editedAt: new Date().toISOString() } }, 200);
+            const message = { ...(rule.responder.message as Record<string, unknown>), body: write.body };
+            return append ? jsonResponse({ message }, 201)
+              : jsonResponse({ message: { ...message, editedAt: new Date().toISOString() } }, 200);
           }
           if (rule.responder.kind === "channelRead") {
             const { sequence, responded } = JSON.parse(body ?? "{}");

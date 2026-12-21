@@ -1,3 +1,4 @@
+import { stubLiveMessage } from "./live-message-fixture";
 import { FIXTURE_AGENT_REGISTRATION } from "./workspace-fixtures";
 import { type Locator, type Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -324,13 +325,40 @@ test("Handoff picker stays open and shows an inline error when Hub refuses the h
   await expect(errorBanner).not.toContainText("handoff_kept_quota_exhausted");
 });
 
+test("a complete address wakes immediately and a later legacy suffix never dispatches a handoff", async ({ page }) => {
+  await openHandoffWorkspace(page);
+  await fixtureJson(page, "legacy-reconcile", `**/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/collaborators/reconcile`,
+    { ok: true, applied: [] }, { method: "POST" });
+  const editor = await stubLiveMessage(page, "direct");
+  await editor.click();
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
+  await editor.pressSequentially("@Codex:");
+  expect(await fixtureRequestBodies(page, "direct")).toEqual([]);
+  await editor.pressSequentially("1");
+  await expect(editor).toHaveAttribute("data-live-block-id", "direct");
+  await editor.pressSequentially(":handoff:@");
+  await expect(editor).toContainText("@Codex:1:handoff:@");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await page.clock.runFor(1000);
+  expect(await fixtureRequestBodies(page, "direct")).toEqual([
+    expect.objectContaining({ body: "@Codex:1", launch: true }),
+  ]);
+  expect(await fixtureRequestBodies(page, "direct-edit")).toEqual([]);
+  expect(await fixtureRequestBodies(page, "legacy-reconcile")).toEqual([]);
+  await page.clock.resume();
+});
+
 test("retired imperative handoff syntax opens no completion while fresh @ offers agent and condition-first completion", async ({ page }) => {
   await openHandoffWorkspace(page);
   await fixtureJson(page, "handoff-params", new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
     { message: { messageId: "m-handoff-params" } }, { method: "POST" });
   const composer = page.locator('[data-live-block-editor="insert"]').first();
   await composer.click();
-  await composer.pressSequentially("@Codex:1:handoff:@");
+  // A single insertion has no independently completed address along the way.
+  await page.keyboard.insertText("@Codex:1:handoff:@");
+  await expect(composer).toContainText("@Codex:1:handoff:@");
+  expect(await fixtureRequestBodies(page, "handoff-params")).toEqual([]);
   const listbox = page.getByRole("listbox");
   await expect(listbox).toHaveCount(0);
 

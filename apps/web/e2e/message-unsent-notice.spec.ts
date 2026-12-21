@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { fixtureJson } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -35,9 +35,10 @@ async function sendRefused(page: Page, body: string) {
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const draft = page.locator('[data-live-block-editor="insert"]').first();
   await draft.fill(body);
-  await draft.press("ControlOrMeta+Enter");
+  // The automatic first save owns the failure, even without a shortcut.
   const row = page.locator(".app-message-row").filter({ hasText: body });
   await expect(row.locator("[data-message-unsent='failed']")).toBeVisible();
+  expect(await fixtureRequestBodies(page, "send-refused")).toEqual([expect.objectContaining({ body })]);
   return row;
 }
 
