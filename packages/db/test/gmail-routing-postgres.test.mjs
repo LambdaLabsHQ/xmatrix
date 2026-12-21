@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { connectorDatabase,integration } from "./postgres-database.fixture.mjs";
+import { failingCommitDatabase } from "./space-secret-postgres.fixture.mjs";
 import { erasePrivateAccountRows } from "../dist/account-deletion-cleanup.js";
-import { PostgresGmailRoutingRepository, PostgresAppCredentialRepository } from "../dist/index.js";
+import { DatabaseCommitUnknownError, PostgresGmailRoutingRepository, PostgresAppCredentialRepository } from "../dist/index.js";
 import { encryptSecretValue } from "../dist/secret-value-control.js";
 
 async function fixture(run) {
@@ -275,18 +276,88 @@ integration("claiming due routes matches the poll partial index instead of scann
         CASE WHEN n%2=1 THEN CASE WHEN n=3 THEN now()-interval '1 minute' ELSE now()+interval '10 minutes' END END
       FROM generate_series(1,2000) n`,[spaceId,connectionId]);
     await sql("ANALYZE data.app_gmail_routes");
-    let claimSql;
+    let claimSql,claimValues;
     const inspected=new PostgresGmailRoutingRepository({cacheMode:"disabled",transaction:async(_ctx,run)=>run({
-      async query(input){claimSql=input.text;return [];},
+      async query(input){claimSql=input.text;claimValues=input.values;return [];},
     })},"fixture-encryption-key");
     await inspected.claim();
     assert.ok(claimSql,"claim must issue its due-route query");
-    const plan=(await sql(`EXPLAIN (FORMAT JSON) ${claimSql}`)).rows[0]["QUERY PLAN"][0].Plan;
+    const plan=(await sql(`EXPLAIN (FORMAT JSON) ${claimSql}`,claimValues)).rows[0]["QUERY PLAN"][0].Plan;
     const nodes=node=>[node,...(node.Plans??[]).flatMap(nodes)];
     const all=nodes(plan);
     assert.equal(all.some(node=>node["Node Type"]==="Seq Scan" && node["Relation Name"]==="app_gmail_routes"),false,
       "claiming due routes must not sequentially scan data.app_gmail_routes");
     assert.equal(all.some(node=>node["Index Name"]==="app_gmail_routes_poll_idx"),true,
       "claiming due routes must use app_gmail_routes_poll_idx for poll-mode routes");
+  });
+});
+
+integration("lost COMMIT on cleanup, claim, polled and finish reconciles against real PostgreSQL without replaying writes (HUB-J0)",async()=>{
+  await fixture(async({repository,create,sql,spaceId})=>{
+    const { database: cleanupDb, state: cleanupState } = failingCommitDatabase({
+      applicationName: "xmatrix-gmail-cleanup-commit-test",
+      writePattern: /DELETE FROM data\.app_gmail_routes/u,
+    });
+    const cleanupRepo = new PostgresGmailRoutingRepository(cleanupDb, "fixture-encryption-key");
+    // Empty cleanup stays on lock-free single_read and never enters COMMIT.
+    assert.deepEqual(await cleanupRepo.cleanup(), []);
+    assert.equal(cleanupState.writes, 0);
+    assert.equal(cleanupState.commits, 0);
+
+    // Committed cleanup whose COMMIT reply is lost reconciles cleanly via deleted route_ids.
+    const expiredCommitted = await create();
+    await sql("UPDATE data.app_gmail_routes SET created_at=now()-interval '11 minutes' WHERE route_id=$1", [expiredCommitted]);
+    const deleted = await cleanupRepo.cleanup();
+    assert.deepEqual(deleted.map(row => row.route_id), [expiredCommitted]);
+    assert.equal(cleanupState.writes, 1);
+    assert.equal(cleanupState.commits, 1);
+    assert.equal((await sql("SELECT count(*)::int AS n FROM data.app_gmail_routes WHERE route_id=$1", [expiredCommitted])).rows[0].n, 0);
+
+    // Rolled-back cleanup whose COMMIT reply is lost leaves the row in place and surfaces DatabaseCommitUnknownError.
+    const expiredRolledBack = await create();
+    await sql("UPDATE data.app_gmail_routes SET created_at=now()-interval '11 minutes' WHERE route_id=$1", [expiredRolledBack]);
+    cleanupState.writes = 0; cleanupState.commits = 0; cleanupState.rollback = true;
+    await assert.rejects(() => cleanupRepo.cleanup(), DatabaseCommitUnknownError);
+    assert.equal(cleanupState.writes, 1);
+    assert.equal(cleanupState.commits, 1);
+    assert.equal((await sql("SELECT count(*)::int AS n FROM data.app_gmail_routes WHERE route_id=$1", [expiredRolledBack])).rows[0].n, 1);
+
+    // Activate a poll route and verify lost COMMIT on claim, polled and finish.
+    const activeId = await create({ mode: "poll" });
+    const attempt = await repository.consumeOAuth(activeId, "owner", "nonce-digest");
+    const token = { accessToken: "cached-access", expiresAt: Date.now() + 3600000 };
+    await repository.activate(attempt, "private-refresh-token", "100", undefined, { token, fingerprint: "10,7,8,6" });
+
+    const { database: claimDb, state: claimState } = failingCommitDatabase({
+      applicationName: "xmatrix-gmail-claim-commit-test",
+      writePattern: /UPDATE data\.app_gmail_routes r SET lease_id=/u,
+    });
+    const claimRepo = new PostgresGmailRoutingRepository(claimDb, "fixture-encryption-key");
+    const claimed = await claimRepo.claim();
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0].id, activeId);
+    assert.equal(claimState.writes, 1);
+    assert.equal(claimState.commits, 1);
+    assert.equal(await claimRepo.current(claimed[0]), true);
+
+    const { database: polledDb, state: polledState } = failingCommitDatabase({
+      applicationName: "xmatrix-gmail-polled-commit-test",
+      writePattern: /SET wake_version=wake_version\+CASE/u,
+    });
+    const polledRepo = new PostgresGmailRoutingRepository(polledDb, "fixture-encryption-key");
+    await polledRepo.polled(claimed[0], "11,8,9,7");
+    assert.equal(claimed[0].pendingWake, true);
+    assert.equal(polledState.writes, 1);
+    assert.equal(polledState.commits, 1);
+
+    const { database: finishDb, state: finishState } = failingCommitDatabase({
+      applicationName: "xmatrix-gmail-finish-commit-test",
+      writePattern: /SET lease_id=NULL,lease_until=NULL/u,
+    });
+    const finishRepo = new PostgresGmailRoutingRepository(finishDb, "fixture-encryption-key");
+    await finishRepo.finish(claimed[0], "done");
+    assert.equal(finishState.writes, 1);
+    assert.equal(finishState.commits, 1);
+    assert.equal((await repository.list(spaceId, "owner")).find(row => row.id === activeId)?.leaseId, undefined);
   });
 });
