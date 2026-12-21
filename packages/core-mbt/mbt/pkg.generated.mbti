@@ -260,6 +260,8 @@ pub fn decide_channel_frame(Int64, Int64, Bool, Int64, Int64, Int32, Bool, Bool,
 
 pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn decide_targeted_delivery_outcome(Bool, Bool, Bool, Bool, Bool) -> TargetedDeliveryDecision
+
 pub fn default_model_backfill_source(Bool, Bool, Bool, Bool, Bool, Int32, Bool) -> Int32
 
 pub fn default_model_catalog_index(Int32, Int32, Int32, Bool) -> Int32
@@ -295,6 +297,8 @@ pub fn eval_trace_surface_mode(Bool, Bool, Bool) -> Int32
 pub fn find_trailing_condition_summon_field(FixedArray[Int32]) -> SpanBounds
 
 pub fn flow_block_selection_splice_bounds(Int32, Int32, Int32, Int32) -> FlowSelectionSpliceBounds
+
+pub fn flow_comment_edit_parity_holds(Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn flow_cross_block_delete_plan(Int32, Int32, Int32, Int32, Bool, Bool, Int32) -> FlowCrossBlockDeletePlan
 
@@ -544,6 +548,8 @@ pub fn norn_split_next_token(FixedArray[Int32], Int32, Bool, Bool) -> TokenScanS
 
 pub fn norn_strip_trailing_recommended_end(FixedArray[Int32]) -> TrailingBadgeMatch
 
+pub fn ordinal_mention_conflict_immunity_holds(Int32, Bool, Bool) -> Bool
+
 pub fn page_cache_admitted(Bool, Bool, Bool, Bool, Int32, Int32) -> Bool
 
 pub fn page_comment_transition(Int32, Int32, Bool, Bool, Bool) -> PageCommentTransition
@@ -569,6 +575,8 @@ pub fn parse_stopped_collaborator_comment(FixedArray[Int32]) -> StoppedCommentPa
 pub fn personal_space_create_decision(Bool, Int32) -> Int32
 
 pub fn pin_opening_required_version(Bool, Bool, Int64, Int64, Int64, Int64) -> PinnedOpeningVersion
+
+pub fn plan_document_work_delivery(Int32, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> DocumentWorkDeliveryPlan
 
 pub fn platform_admin_access_allowed(Bool, Bool, Bool, Bool) -> Bool
 
@@ -633,6 +641,8 @@ pub fn reading_selection_phase(Int64, Int64, Int64, Bool) -> Int32
 pub fn reborn_reuse_session_key(Bool, Bool, Bool) -> Bool
 
 pub fn resolve_comment_anchor_span(Int32, Int32, Int32) -> CommentAnchorSpanChoice
+
+pub fn resolve_mention_address_policy(Bool, Bool, Bool, Int32, Bool, Bool) -> MentionAddressResolution
 
 pub fn retry_backoff_ms(Int32) -> Int32
 
@@ -705,6 +715,8 @@ pub fn tail_claim_epoch(Int64, Int64) -> Int64
 pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
+
+pub fn targeted_live_exclusivity_holds(Bool, Bool, Bool) -> Bool
 
 pub fn task_checkbox_replacement(FixedArray[Int32], Int32, Int32, Int32, Bool) -> Int32
 
@@ -951,6 +963,16 @@ pub(all) struct DesktopUpdaterInitStep {
   status_changed : Bool
 }
 
+pub(all) struct DocumentWorkDeliveryPlan {
+  live_audience : Int32
+  resting_audience : Int32
+  deliver_passive_live : Bool
+  persist_inbox : Bool
+  dispatch_summons : Bool
+  strip_excerpt : Bool
+  notify_humans : Bool
+}
+
 pub(all) struct DraftMentionInsertPlan {
   split_at : Int32
   next_cursor : Int32
@@ -1136,6 +1158,12 @@ pub(all) struct MemorySliceFocusWindow {
   omitted_after : Int32
 }
 
+pub(all) struct MentionAddressResolution {
+  resolution_kind : Int32
+  highlight : Bool
+  borrow_read_cursor : Bool
+}
+
 pub(all) struct MobileDockState {
   native_dock_visible : Bool
   web_dock_mounted : Bool
@@ -1272,6 +1300,13 @@ pub struct StoppedCommentParse {
   indent_end : Int32
   body_start : Int32
   body_end : Int32
+}
+
+pub(all) struct TargetedDeliveryDecision {
+  status : Int32
+  try_resting_wake : Bool
+  try_fresh_fallback : Bool
+  report_delivery_failed : Bool
 }
 
 pub struct TokenScanStep {
