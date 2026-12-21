@@ -5,7 +5,7 @@
     "scripts/*.mjs",
   ],
   "ignoreBinaries": ["open", "SELECT", "wrangler"],
-  "ignoreDependencies": ["oxlint-tsgolint", "wrangler"],
+  "ignoreDependencies": ["oxlint-tsgolint", "squawk-cli", "wrangler"],
   "ignoreUnresolved": ["cloudflare:workers", "cloudflare:sockets"],
   "ignoreExportsUsedInFile": true,
   // `@testonly` marks an export that exists for its tests; `@dormant`, staged

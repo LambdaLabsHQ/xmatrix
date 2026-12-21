@@ -1,9 +1,12 @@
 # Lint gates and public CI
 
-`scripts/ci.mjs` is the shared validation entrypoint. The `node-checks`
-partition runs Oxlint on tracked JavaScript and TypeScript, including tests and
-scripts. The Linux `rust-cli` partition runs Clippy on the complete workspace
-and all targets before the full Cargo suite. Native Windows still runs the full
+`scripts/ci.mjs` is the shared validation entrypoint. The `duplicates` static
+partition runs type-aware Oxlint (`oxlint-tsgolint`) alongside `ast-grep`,
+module-boundary checks, and `squawk` SQL DDL checks on tracked JavaScript,
+TypeScript, and SQL migrations (keeping the 4-CPU `node-checks` test runner
+free of multi-threaded linter CPU contention). The Linux `rust-cli` partition
+runs Clippy on the complete workspace and all targets before the full Cargo
+suite. Native Windows still runs the full
 Cargo suite. Install the pinned Rust 1.96.0 toolchain and its `clippy` component
 before running the Rust partition locally.
 

@@ -1,0 +1,7 @@
+id: no-sql-template-interpolation
+valid:
+  - 'client.query("SELECT * FROM data.messages WHERE id = $1", [id]);'
+  - 'tx.query(`SELECT id FROM data.messages WHERE space_id = $1`, [spaceId]);'
+invalid:
+  - 'client.query(`SELECT * FROM data.messages WHERE id = ${id}`);'
+  - 'tx.query(`DELETE FROM data.messages WHERE space_id = ${spaceId} AND id = $1`, [id]);'
