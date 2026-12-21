@@ -941,38 +941,54 @@ test.describe("Single-state Flow & Memory live blocks — drag-select delete wit
     expect(await fixtureRequestBodies(page, "patch-media-single-1")).toEqual([]);
   });
 
-  test("hardware Backspace directly after an inline video/image deletes the media node instead of getting stuck", async ({ page }) => {
-    const messages = [
-      {
-        channelId: E2E_CHANNEL.id,
-        messageId: "media-bs-1",
-        sequence: 1,
-        entityVersion: 1,
-        from: E2E_USER_SENDER,
-        sentAt: E2E_NOW,
-        body: "![clip.mp4](attachment:1)",
-        attachments: [
-          { id: "vid-bs-1", name: "clip.mp4", mimeType: "video/mp4", kind: "video" },
-        ],
-      },
-    ];
-    await openFlow(page, messages);
+  for (const delayed of [false, true]) {
+    test(delayed ? "Backspace after End uses the native caret even before selectionchange"
+      : "hardware Backspace directly after an inline video/image deletes the media node instead of getting stuck", async ({ page }) => {
+      const messages = [
+        {
+          channelId: E2E_CHANNEL.id,
+          messageId: "media-bs-1",
+          sequence: 1,
+          entityVersion: 1,
+          from: E2E_USER_SENDER,
+          sentAt: E2E_NOW,
+          body: "![clip.mp4](attachment:1)",
+          attachments: [
+            { id: "vid-bs-1", name: "clip.mp4", mimeType: "video/mp4", kind: "video" },
+          ],
+        },
+      ];
+      await openFlow(page, messages);
 
-    const row = page.locator('[id="message:media-bs-1"]');
-    const editor = row.locator('[data-live-block-editor="edit"]');
-    const mediaNode = row.locator("[data-attachment-src]");
-    await expect(mediaNode).toHaveCount(1);
+      const row = page.locator('[id="message:media-bs-1"]');
+      const editor = row.locator('[data-live-block-editor="edit"]');
+      const mediaNode = row.locator("[data-attachment-src]");
+      await expect(mediaNode).toHaveCount(1);
 
-    // Place caret at the end of the block (directly after the inline video node) and press Backspace.
-    await editor.focus();
-    await page.keyboard.press("End");
-    await page.keyboard.press("Backspace");
-    await expect(mediaNode).toHaveCount(0);
+      // Place caret at the end of the block (directly after the inline video node) and press Backspace.
+      await editor.focus();
+      if (delayed) {
+        // Chromium may deliver selectionchange after the next hardware key.
+        // Preserve its native selection and hold only the notification.
+        await editor.evaluate(root => {
+          const scope = new AbortController();
+          root.ownerDocument.addEventListener("selectionchange", event => {
+            if (root.ownerDocument.activeElement === root) event.stopImmediatePropagation();
+          }, { capture: true, signal: scope.signal });
+          root.addEventListener("keyup", event => {
+            if (event instanceof KeyboardEvent && event.key === "Backspace") scope.abort();
+          }, { signal: scope.signal });
+        });
+      }
+      await page.keyboard.press("End");
+      await page.keyboard.press("Backspace");
+      await expect(mediaNode).toHaveCount(0);
 
-    await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
-    await expect.poll(() => fixtureRequests(page, "delete-media-bs-1")).toHaveLength(1);
-    expect(await fixtureRequestBodies(page, "patch-media-bs-1")).toEqual([]);
-  });
+      await page.locator("header, main").first().click({ position: { x: 8, y: 8 } });
+      await expect.poll(() => fixtureRequests(page, "delete-media-bs-1")).toHaveLength(1);
+      expect(await fixtureRequestBodies(page, "patch-media-bs-1")).toEqual([]);
+    });
+  }
 
   test("cross-block marquee selection across text, inline media, and under-words video highlights media and Backspace deletes them", async ({ page }) => {
     const messages = [

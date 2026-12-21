@@ -35,6 +35,8 @@ Deploy Hub first. Older v1 Web clients ignore the new failure tag and retain the
 
 ## Text selection and editing
 
+For a focused, editable Flow or Memory editor, a trusted hardware Backspace or Delete outside IME composition synchronizes the pending selection through ProseMirror's own observer before any keymap inspects adjacent content. The editor's normal command and transaction guards still own deletion. This covers End followed by Backspace when the browser delivers the selection change after both keys.
+
 On desktop, a separate Enter keydown after candidate acceptance can finish the IME settle timer and confirm a pending command on the caret line. Candidate acceptance, touch Return and replayed paragraph edits cannot confirm it. If the document binding is still connecting, the editor consumes Enter and holds the unsent confirmation for that binding. Sync consumes it once, only with focus, write access, the same draft and the same committed baseline. Editing or leaving the draft cancels the confirmation. A sent operation follows the existing receipt rules.
 
 Flow document sockets recheck access on upgrade, heartbeat and revalidation. A denial stops editing (HTTP 403 or socket close 4003). If the lookup fails, the Hub refuses the upgrade with 503 or closes the socket with 1013. An established editor can reconnect with a new ticket and must verify the document epoch before exchanging Yjs updates. Web distinguishes an expired login, a changed session, a read-only paragraph and a stale window from a document-wide refusal.

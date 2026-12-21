@@ -47,6 +47,8 @@ share a Y.Doc connection. Each edit or append has an operation ID. A lost
 receipt leaves recoverable text and does not authorize another write.
 A queued append retains the original tail identity and content across an edit.
 A promotion consumes that identity even when the revision stays unchanged.
+Hardware deletion in Flow and Memory uses the current caret even when a
+navigation key moved it before the browser notified the editor.
 Desktop Enter confirms a pending command on its line even just after IME input.
 A confirmation waiting for sync applies only to the original focused draft.
 
