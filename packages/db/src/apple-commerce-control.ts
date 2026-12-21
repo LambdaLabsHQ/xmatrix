@@ -108,21 +108,30 @@ export class PostgresAppleCommerceRepository {
       return jobs;
     });
   }
-  private async locked(tx: DatabaseTransaction, input: AppleCommerceJob) {
-    const rows = await tx.query<QueryResultRow>({ name: "apple_commerce_current_v1", text: `SELECT w.snapshot_json,w.pending_json,w.sequence,r.space_id,r.channel_id,r.created_by
+  private async readCurrent(tx: DatabaseTransaction, input: AppleCommerceJob, lock: boolean) {
+    const rows = await tx.query<QueryResultRow>({ name: lock ? "apple_commerce_current_v1" : "apple_commerce_current_read_v1", text: `SELECT w.snapshot_json,w.pending_json,w.sequence,r.space_id,r.channel_id,r.created_by
       ${JOIN} JOIN data.app_apple_commerce_watches w ON w.relation_id=r.relation_id
       WHERE ${LIVE} AND w.relation_id=$1 AND w.lease_id=$2::uuid AND w.lease_until>now()
         AND r.version=$3 AND c.search_rank_sequence=$4 AND k.version=$5
-        AND w.relation_version=r.version AND w.connection_generation=c.search_rank_sequence AND w.credential_version=k.version
-      FOR UPDATE OF w`, values: [input.relationId,input.leaseId,input.relationVersion,input.generation,input.credentialVersion], maxRows: 1 });
+        AND w.relation_version=r.version AND w.connection_generation=c.search_rank_sequence AND w.credential_version=k.version${lock ? "\n      FOR UPDATE OF w" : ""}`,
+      values: [input.relationId,input.leaseId,input.relationVersion,input.generation,input.credentialVersion], maxRows: 1 });
     return rows[0];
   }
-  async current(input: AppleCommerceJob) { return this.transaction("current", async tx => Boolean(await this.locked(tx, input))); }
+  private locked(tx: DatabaseTransaction, input: AppleCommerceJob) { return this.readCurrent(tx, input, true); }
+  async current(input: AppleCommerceJob) {
+    return this.database.transaction(
+      { requestId: crypto.randomUUID(), operation: "app.apple-commerce.current", statement: "single_read" },
+      async tx => Boolean(await this.readCurrent(tx, input, false)),
+    );
+  }
   async route(input: AppleCommerceJob) {
-    return this.transaction("route",async tx => {
-      const row = await this.locked(tx,input);
-      return row ? { spaceId:String(row.space_id),channelId:String(row.channel_id),authorityRootUserId:String(row.created_by),features:["commerce"] } : null;
-    });
+    return this.database.transaction(
+      { requestId: crypto.randomUUID(), operation: "app.apple-commerce.route", statement: "single_read" },
+      async tx => {
+        const row = await this.readCurrent(tx, input, false);
+        return row ? { spaceId:String(row.space_id),channelId:String(row.channel_id),authorityRootUserId:String(row.created_by),features:["commerce"] } : null;
+      },
+    );
   }
   async stage(input: AppleCommerceJob, states: AppleCommerceState[]): Promise<AppleCommerceChange[]> {
     const next = snapshot(states);
