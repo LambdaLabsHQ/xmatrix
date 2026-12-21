@@ -19,6 +19,7 @@ import {
   agentEditedMessageMaySteer,
   agentEditedMessageShouldWake,
   channelMessage,
+  hasExactInstanceMention,
 } from "./channel-message-frame";
 import type { AgentInstanceRuntimeSession } from "./agent-instance-port";
 import type { AgentChannelHistoryPort } from "./postgres-agent-instance-port";
@@ -90,6 +91,7 @@ export interface AgentChannelEditedMessageNotifyVersion {
   occurredAt: string;
   body?: string | null;
   bodyHash?: string | null;
+  editedBy?: ChannelMessage["editedBy"] | null;
 }
 
 export interface AgentChannelEditedMessageEntry {
@@ -535,33 +537,58 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
         if (!Number.isFinite(editedAtMs) || (useStrictCutoff ? editedAtMs <= cutoffMs : editedAtMs < cutoffMs)) continue;
       }
 
-      const editor = message.editedBy ?? message.from;
-      if (editor.kind === "app" || editor.kind === "system") continue;
-      if (editor.kind === "agent" && isOwnEditActor(editor, session)) continue;
       const relay = crossChannelReplyRelay(message.metadata);
       if (relay?.replierInstanceId === session.run.instanceId) continue;
 
-      frames.push({ type: "channel_message_updated", channelId, message });
+      const latestEditor = message.editedBy ?? message.from;
+      const latestEditorAllowed =
+        latestEditor.kind !== "app" &&
+        latestEditor.kind !== "system" &&
+        !(latestEditor.kind === "agent" && isOwnEditActor(latestEditor, session));
+      if (!latestEditorAllowed && entry.notifyingEdits === undefined) continue;
 
-      const resolvedWake = resolveCatchupEditWake(
+      const resolvedWakes = resolveCatchupEditWakes(
         entry,
         message,
         recipient,
+        session,
+        currentVersion,
         seenVersion,
         exactSinceMs,
         hasExplicitSnapshot,
         snapshotFromSeq,
       );
-      if (resolvedWake) {
-        const wakeMessage = resolvedWake.version !== currentVersion && resolvedWake.body !== null
-          ? {
-              ...message,
-              body: resolvedWake.body,
-              entityVersion: resolvedWake.version,
-              ...(resolvedWake.editedAt ? { editedAt: resolvedWake.editedAt } : {}),
-              ...(resolvedWake.bodyHash ? { bodyHash: resolvedWake.bodyHash } : {}),
-            }
-          : message;
+      const intermediateUpdates = collectCatchupIntermediateUpdates(
+        entry,
+        message,
+        session,
+        currentVersion,
+        seenVersion,
+        exactSinceMs,
+        hasExplicitSnapshot,
+        snapshotFromSeq,
+      );
+      if (!latestEditorAllowed && intermediateUpdates.length === 0 && resolvedWakes.length === 0) continue;
+
+      for (const updateMessage of intermediateUpdates) {
+        frames.push({ type: "channel_message_updated", channelId, message: updateMessage });
+      }
+      if (latestEditorAllowed) {
+        frames.push({ type: "channel_message_updated", channelId, message });
+      }
+      for (const resolvedWake of resolvedWakes) {
+        const wakeMessage: ChannelMessage = {
+          ...message,
+          ...(resolvedWake.version !== currentVersion && resolvedWake.body !== null
+            ? {
+                body: resolvedWake.body,
+                entityVersion: resolvedWake.version,
+                ...(resolvedWake.editedAt ? { editedAt: resolvedWake.editedAt } : {}),
+                ...(resolvedWake.bodyHash ? { bodyHash: resolvedWake.bodyHash } : {}),
+              }
+            : {}),
+          ...(resolvedWake.editedBy ? { editedBy: resolvedWake.editedBy } : {}),
+        };
         frames.push({
           type: "channel_message_received",
           message: wakeMessage,
@@ -828,7 +855,60 @@ function parseValidEditCatchupCursor(
   return { editedAt: new Date(editedMs).toISOString(), sequence: value.sequence };
 }
 
-function resolveCatchupEditWake(
+function isExcludedCatchupEditor(
+  editor: ChannelMessage["editedBy"] | null | undefined,
+  session: Readonly<AgentInstanceRuntimeSession>,
+): boolean {
+  if (!editor) return false;
+  return editor.kind === "app" || editor.kind === "system" || (editor.kind === "agent" && isOwnEditActor(editor, session));
+}
+
+function isUnseenCatchupCandidate(
+  candidate: AgentChannelEditedMessageNotifyVersion,
+  seenVersion: number | undefined,
+  exactSinceMs: number,
+  useStrictOccurredCutoff: boolean,
+): boolean {
+  if (seenVersion !== undefined && candidate.version <= seenVersion) return false;
+  if (useStrictOccurredCutoff) {
+    const occurredMs = Date.parse(candidate.occurredAt);
+    if (Number.isFinite(occurredMs) && occurredMs <= exactSinceMs) return false;
+  }
+  return true;
+}
+
+function collectCatchupIntermediateUpdates(
+  entry: AgentChannelEditedMessageEntry,
+  message: ChannelMessage,
+  session: Readonly<AgentInstanceRuntimeSession>,
+  currentVersion: number,
+  seenVersion: number | undefined,
+  exactSinceMs: number,
+  hasExplicitSnapshot: boolean,
+  snapshotFromSeq: number | undefined,
+): ChannelMessage[] {
+  if (entry.notifyingEdits === undefined) return [];
+  const useStrictOccurredCutoff = seenVersion === undefined && (!hasExplicitSnapshot || snapshotFromSeq !== undefined);
+  const updates: ChannelMessage[] = [];
+  for (const candidate of entry.notifyingEdits) {
+    if (candidate.version >= currentVersion) continue;
+    if (!isUnseenCatchupCandidate(candidate, seenVersion, exactSinceMs, useStrictOccurredCutoff)) continue;
+    if (typeof candidate.body !== "string") continue;
+    const candidateEditor = candidate.editedBy ?? null;
+    if (isExcludedCatchupEditor(candidateEditor, session)) continue;
+    updates.push({
+      ...message,
+      body: candidate.body,
+      entityVersion: candidate.version,
+      ...(candidate.occurredAt ? { editedAt: candidate.occurredAt } : {}),
+      ...(candidate.bodyHash ? { bodyHash: candidate.bodyHash } : {}),
+      ...(candidateEditor ? { editedBy: candidateEditor } : {}),
+    });
+  }
+  return updates;
+}
+
+function resolveCatchupEditWakes(
   entry: AgentChannelEditedMessageEntry,
   message: ChannelMessage,
   recipient: {
@@ -837,11 +917,20 @@ function resolveCatchupEditWake(
     agentId: string;
     channelInstanceId?: string;
   },
+  session: Readonly<AgentInstanceRuntimeSession>,
+  currentVersion: number,
   seenVersion: number | undefined,
   exactSinceMs: number,
   hasExplicitSnapshot: boolean,
   snapshotFromSeq: number | undefined,
-): { version: number; steerAllowed: boolean; body: string | null; bodyHash: string | null; editedAt: string | null } | null {
+): Array<{
+  version: number;
+  steerAllowed: boolean;
+  body: string | null;
+  bodyHash: string | null;
+  editedAt: string | null;
+  editedBy: ChannelMessage["editedBy"] | null;
+}> {
   if (entry.notifyingEdits !== undefined) {
     const useStrictOccurredCutoff = seenVersion === undefined && (!hasExplicitSnapshot || snapshotFromSeq !== undefined);
     const latestNotifying = entry.notifyingEdits[entry.notifyingEdits.length - 1];
@@ -850,46 +939,58 @@ function resolveCatchupEditWake(
     const latestNotifyingMessage = latestNotifyingBody !== message.body
       ? { ...message, body: latestNotifyingBody }
       : message;
-    for (let i = entry.notifyingEdits.length - 1; i >= 0; i -= 1) {
-      const candidate = entry.notifyingEdits[i]!;
-      if (seenVersion !== undefined && candidate.version <= seenVersion) continue;
-      if (useStrictOccurredCutoff) {
-        const occurredMs = Date.parse(candidate.occurredAt);
-        if (Number.isFinite(occurredMs) && occurredMs <= exactSinceMs) continue;
-      }
+    const wakes: Array<{
+      version: number;
+      steerAllowed: boolean;
+      body: string | null;
+      bodyHash: string | null;
+      editedAt: string | null;
+      editedBy: ChannelMessage["editedBy"] | null;
+    }> = [];
+    for (const candidate of entry.notifyingEdits) {
+      if (!isUnseenCatchupCandidate(candidate, seenVersion, exactSinceMs, useStrictOccurredCutoff)) continue;
+      const candidateEditor =
+        candidate.editedBy ?? (candidate.version === currentVersion ? (message.editedBy ?? message.from) : null);
+      if (isExcludedCatchupEditor(candidateEditor, session)) continue;
       const candidateBody = typeof candidate.body === "string" ? candidate.body : null;
-      const candidateMessage = candidateBody !== null && candidateBody !== message.body
-        ? { ...message, body: candidateBody }
-        : message;
+      const candidateMessage: ChannelMessage = {
+        ...message,
+        ...(candidateBody !== null && candidateBody !== message.body ? { body: candidateBody } : {}),
+        ...(candidateEditor ? { editedBy: candidateEditor } : {}),
+      };
       if (!agentEditedMessageShouldWake(candidateMessage, recipient, candidate.mentionScope)) continue;
-      // Evaluate reassignment strictly against the latest notifying edit's body
-      // (never a subsequent silent draft), so silent saves neither cancel a kept
-      // assignment nor resurrect an already-reassigned one.
+      // Only cancel an earlier DIRECTED `@name:N` assignment when a later notifying edit
+      // replaces that mention in the body; an earlier plain/broadcast edit already owed to
+      // peers is never erased by a subsequent directed edit.
       if (candidate.version < latestNotifyingVersion &&
+          typeof candidate.mentionScope === "string" &&
+          hasExactInstanceMention(candidate.mentionScope) &&
           !agentEditedMessageShouldWake(latestNotifyingMessage, recipient, latestNotifyingBody)) {
         continue;
       }
-      return {
+      wakes.push({
         version: candidate.version,
         steerAllowed: agentEditedMessageMaySteer(candidateMessage, recipient, candidate.mentionScope),
         body: candidateBody,
         bodyHash: typeof candidate.bodyHash === "string" ? candidate.bodyHash : null,
         editedAt: typeof candidate.occurredAt === "string" && candidate.occurredAt ? candidate.occurredAt : null,
-      };
+        editedBy: candidate.editedBy ?? null,
+      });
     }
-    return null;
+    return wakes;
   }
   const wakeVersion = entry.notifyAgentsMaxVersion;
-  if (wakeVersion === null) return null;
-  if (seenVersion !== undefined && wakeVersion <= seenVersion) return null;
-  if (!agentEditedMessageShouldWake(message, recipient, entry.notifyMentionScope)) return null;
-  return {
+  if (wakeVersion === null) return [];
+  if (seenVersion !== undefined && wakeVersion <= seenVersion) return [];
+  if (!agentEditedMessageShouldWake(message, recipient, entry.notifyMentionScope)) return [];
+  return [{
     version: wakeVersion,
     steerAllowed: agentEditedMessageMaySteer(message, recipient, entry.notifyMentionScope),
     body: null,
     bodyHash: null,
     editedAt: null,
-  };
+    editedBy: null,
+  }];
 }
 
 function historyLimit(value: number, allowZero: boolean): number {

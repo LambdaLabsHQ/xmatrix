@@ -1919,6 +1919,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           }
           const liveMd = currentMarkdown();
           if (liveMd.trim() !== session.lastConfirmedServerBody.trim()) {
+            landBaseline(session.lastConfirmedServerBody);
             session.hasUserDocChange = true;
             scheduleAutoCommit();
           }
@@ -1932,6 +1933,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           stale?.destroy();
           if (crdtPoolRef && crdtChannelId && crdtBlockId !== null) crdtPoolRef.evict(crdtChannelId, crdtBlockId);
           if (wasAttached && (view.hasFocus() || session.hasUserDocChange) && (propsRef.current.mode !== "insert" || session.boundBlockId !== null)) {
+            setCommitError(null);
             session.crdtFallback = false;
             queueMicrotask(() => session.ensureCrdtSession());
           }
@@ -2084,8 +2086,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         drainFlush: shouldDrainFlush,
       });
     } else {
-      if (crdtPoolRef && crdtChannelId && crdtBlockId) {
-        crdtPoolRef.evict(crdtChannelId, crdtBlockId);
+      if (crdtPoolRef && crdtChannelId && crdtBlockId !== null) {
+        crdtPoolRef.evict(crdtChannelId, crdtBlockId, { drainFlush: shouldDrainFlush });
       }
       sessionToRelease.destroy({ drainFlush: shouldDrainFlush });
     }

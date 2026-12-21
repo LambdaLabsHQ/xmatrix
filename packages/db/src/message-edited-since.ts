@@ -19,13 +19,17 @@ const MAX_EDITED_SINCE_LIMIT = 50;
 /** Serialize the replay evidence consumed below for single and multi-block edits. */
 export function editMutationPayload(
   recordDigest: string, bodyHash: string,
-  input: { wakeMentionScope?: string | null; nextBody?: string | null },
+  input: { wakeMentionScope?: string | null; nextBody?: string | null; editedBy?: Record<string, unknown> | null },
 ) {
   return {
     recordDigest,
     wakeMentionScope: input.wakeMentionScope ?? null,
     ...(typeof input.wakeMentionScope === "string" && typeof input.nextBody === "string"
-      ? { wakeBody: input.nextBody, wakeBodyHash: bodyHash }
+      ? {
+          wakeBody: input.nextBody,
+          wakeBodyHash: bodyHash,
+          ...(input.editedBy ? { wakeEditedBy: input.editedBy } : {}),
+        }
       : {}),
   };
 }
@@ -72,6 +76,7 @@ export interface ChannelEditedMessageNotifyVersion {
   occurredAt: string;
   body: string | null;
   bodyHash: string | null;
+  editedBy?: Record<string, unknown> | null;
 }
 
 export interface ChannelEditedMessageRecord {
@@ -106,6 +111,9 @@ function parseNotifyingEdits(raw: unknown): ChannelEditedMessageNotifyVersion[] 
       occurredAt: new Date(Date.parse(occurredAt)).toISOString(),
       body: typeof record.body === "string" ? record.body : null,
       bodyHash: typeof record.bodyHash === "string" ? record.bodyHash : null,
+      editedBy: record.editedBy && typeof record.editedBy === "object" && !Array.isArray(record.editedBy)
+        ? (record.editedBy as Record<string, unknown>)
+        : null,
     });
   }
   return parsed;
@@ -215,9 +223,12 @@ export async function readChannelEditedMessagesSince(
         SELECT mm.message_id,
           mm.entity_version,
           mm.occurred_at,
+          mm.actor_kind,
+          mm.actor_id,
           mm.mutation_json->>'wakeMentionScope' AS wake_mention_scope,
           mm.mutation_json->>'wakeBody' AS wake_body,
           mm.mutation_json->>'wakeBodyHash' AS wake_body_hash,
+          mm.mutation_json->'wakeEditedBy' AS wake_edited_by,
           CASE
             WHEN EXISTS (
               SELECT 1 FROM data.outbox o
@@ -250,7 +261,17 @@ export async function readChannelEditedMessagesSince(
                 'mentionScope', ce.wake_mention_scope,
                 'occurredAt', ce.occurred_at,
                 'body', ce.wake_body,
-                'bodyHash', ce.wake_body_hash
+                'bodyHash', ce.wake_body_hash,
+                'editedBy', COALESCE(
+                  ce.wake_edited_by,
+                  CASE
+                    WHEN ce.actor_kind IS NOT NULL THEN jsonb_build_object(
+                      'kind', ce.actor_kind,
+                      CASE WHEN ce.actor_kind = 'agent' THEN 'identityId' ELSE 'userId' END,
+                      ce.actor_id
+                    )
+                  END
+                )
               ) ORDER BY ce.entity_version ASC
             ) FILTER (WHERE ce.should_notify),
             '[]'::jsonb

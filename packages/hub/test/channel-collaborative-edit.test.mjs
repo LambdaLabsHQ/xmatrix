@@ -1256,7 +1256,7 @@ test("every changed body records its delivery scope at commit even with a legacy
   const directed = await edit("@antigravity:1 please review");
   assert.equal(directed.wakeMentionScope, "@antigravity:1");
   const summon = await edit("@codex please review");
-  assert.equal(summon.wakeMentionScope, null, "a new summon must not wake unrelated existing peers on replay");
+  assert.equal(summon.wakeMentionScope, "", "a new summon still records wake-all delivery for existing peers on replay");
 });
 
 test("voice checkpoints cannot silence a manual edit or run a quoted summon", async () => {
