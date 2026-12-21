@@ -381,16 +381,16 @@ try {
         // hosted CI wall-clock durations so heavy migration/lock/launch suites
         // spread evenly across all lanes instead of piling onto one tail lane.
         const dbFileWeights = new Map([
-          ["migration-index-drift-postgres.test.mjs", 22],
+          ["migration-index-drift-postgres.test.mjs", 20],
           ["dingtalk-inbound-postgres.test.mjs", 15],
+          ["drop-automations-migration-postgres.test.mjs", 13],
           ["space-secret-postgres.test.mjs", 11],
           ["client-postgres.test.mjs", 10],
           ["release-migrations-postgres.test.mjs", 10],
           ["machine-control-lock-postgres.test.mjs", 10],
-          ["drop-automations-migration-postgres.test.mjs", 9],
           ["account-deletion-postgres.test.mjs", 9],
-          ["agent-registration-launch-postgres.test.mjs", 8],
           ["client-read-timeout-postgres.test.mjs", 7],
+          ["agent-registration-launch-postgres.test.mjs", 6],
           ["app-credential-postgres.test.mjs", 7],
           ["legacy-hostname-retirement-postgres.test.mjs", 7],
           ["postgres-fixture-lifecycle.test.mjs", 6],

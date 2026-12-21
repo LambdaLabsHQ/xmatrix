@@ -11,14 +11,14 @@ const {
 
 
 const protocolSource = fs.readFileSync(
-  path.join(__dirname, "../../../../../packages/protocol/src/authority-runtime.ts"),
+  path.join(__dirname, "../../../../../packages/protocol/src/llm-quota-helpers.ts"),
   "utf8",
 );
 const parseQuotaObservedAtSource = extractFunctionSource(protocolSource, "parseQuotaObservedAt", {
-  fileName: "authority-runtime.ts",
+  fileName: "llm-quota-helpers.ts",
 });
 const parseLlmQuotaAccountSource = extractFunctionSource(protocolSource, "parseLlmQuotaAccount", {
-  fileName: "authority-runtime.ts",
+  fileName: "llm-quota-helpers.ts",
 });
 
 test("a provider read time is a short parseable timestamp", () => {
