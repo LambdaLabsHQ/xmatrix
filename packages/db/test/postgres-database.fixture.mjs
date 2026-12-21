@@ -6,7 +6,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout } from "node:timers/promises";
-import { Client } from "pg";
+import { Client, Pool } from "pg";
 import { createAuthorityDatabase } from "../dist/index.js";
 
 export const connectionString = process.env.XMATRIX_TEST_POSTGRES_URL;
@@ -62,23 +62,65 @@ export function postgresDatabase(client, rewrite) {
   return database;
 }
 
+const fixtureConnectionPools = new Map();
+
+function sharedFixturePool(targetUrl) {
+  let pool = fixtureConnectionPools.get(targetUrl);
+  if (!pool) {
+    pool = new Pool({
+      connectionString: targetUrl,
+      max: 16,
+      idleTimeoutMillis: 2_000,
+      allowExitOnIdle: true,
+    });
+    pool.on("error", () => {});
+    fixtureConnectionPools.set(targetUrl, pool);
+  }
+  return pool;
+}
+
 /** Independent command transactions, preserving the test's concurrency. */
 export function postgresConnections(statementTimeoutMs, {
   rewrite = text => text, checkContext = () => {}, afterCommit = () => {},
 } = {}) {
   return { cacheMode: "disabled", async transaction(context, callback) {
     await checkContext(context);
-    const client = new Client({ connectionString });
-    await client.connect();
+    const pool = sharedFixturePool(connectionString);
+    const client = await pool.connect();
+    let brokenError;
     try {
-      const result = await postgresDatabase(client, text => rewrite(text, context)).transaction(context, async tx => {
-        if (statementTimeoutMs) await client.query("SELECT set_config('statement_timeout',$1,true)",
-          [String(statementTimeoutMs)]);
-        return callback(tx);
-      });
+      const result = await (async () => {
+        await client.query("BEGIN");
+        try {
+          if (statementTimeoutMs) await client.query("SELECT set_config('statement_timeout',$1,true)",
+            [String(statementTimeoutMs)]);
+          const value = await callback(boundedPostgresTransaction(client, text => rewrite(text, context)));
+          await client.query("COMMIT");
+          return value;
+        } catch (error) {
+          try {
+            await client.query("ROLLBACK");
+          } catch (rollbackError) {
+            brokenError = rollbackError;
+          }
+          throw error;
+        }
+      })();
+      client.release();
       await afterCommit(context);
       return result;
-    } finally { await client.end(); }
+    } catch (error) {
+      if (brokenError) {
+        client.release(brokenError);
+      } else {
+        try {
+          client.release();
+        } catch {
+          // Already released before afterCommit threw.
+        }
+      }
+      throw error;
+    }
   } };
 }
 

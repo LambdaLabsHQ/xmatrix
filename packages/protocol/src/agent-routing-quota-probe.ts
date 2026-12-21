@@ -7,7 +7,8 @@ import {
 import { utf8ByteLength } from "./hex.js";
 import { clampRoutingQuotaObservedTime, ROUTING_QUOTA_MAX_AGE_MS, routingQuotaObservation, routingQuotaResetTime,
   routingScopedQuotaExpiry, type RoutingObservation } from "./agent-routing.js";
-import { parseLlmQuotaAccount, quotaAccountBalance, type LlmQuotaAccount } from "./authority-runtime.js";
+import type { LlmQuotaAccount } from "./authority-runtime.js";
+import { parseLlmQuotaAccount, quotaAccountBalance } from "./llm-quota-helpers.js";
 
 /** A bounded read of already registered environments, never a launch or an access grant.
  * `targetId` names the harness to read (`registration:<harness>`). */
