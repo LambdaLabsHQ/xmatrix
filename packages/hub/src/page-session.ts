@@ -12,6 +12,7 @@ import {
 } from "@xmatrix/protocol";
 import {
   DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES,
+  MAX_INLINE_BLOCK_MANIFEST_BYTES,
   PageBlockShardStore,
   concatByteChunks,
   splitBytesIntoChunks,
@@ -204,6 +205,9 @@ export interface PageSessionState {
   /** Phase 3b-2 per-block `Y.Doc` sharding state (present when `block:<id>` keys are persisted). */
   shardMode?: "blocks";
   blockManifest?: BlockShardManifest;
+  /** Chunked `blockManifest` JSON UTF-8 bytes when the manifest alone would push `"state"` toward 128 KiB. */
+  blockManifestChunkCount?: number;
+  blockManifestChunkGen?: string;
 }
 
 /** A co-writer Run's last observed document fingerprint, persisted across socket reconnects and DO restarts. */
@@ -221,6 +225,8 @@ export interface PageSessionPorts {
   /** Metadata from session-initiated co-writing turns; never text or browser paint measurements. */
   observeCoWriting?(principal: PageSessionPrincipal, event: PageCoWriteObservation): void;
   loadHead(principal: PageSessionPrincipal): Promise<PageHead>;
+  /** Lightweight PG head metadata check on cold wake so persisted DO state never serves or overwrites a newer PG head. */
+  loadHeadMeta?(principal: PageSessionPrincipal): Promise<{ revision: number; agentSuggestOnly: boolean } | null>;
   loadRevision(principal: PageSessionPrincipal, revision: number): Promise<string>;
   /** Commits a revision; returns the committed revision and the page head. */
   commit(principal: PageSessionPrincipal, input: PageCommitInput): Promise<PageSessionCommit>;
@@ -229,11 +235,14 @@ export interface PageSessionPorts {
     shardDelta?: BlockShardPersistDelta,
     docChunks?: readonly Uint8Array[],
     baseBodyChunks?: readonly Uint8Array[],
+    blockManifestChunks?: readonly Uint8Array[],
   ): Promise<void>;
   /** Load chunked whole-page Yjs state (`docChunk:[<gen>:]0..count-1`). Returns `null` if any chunk is missing. */
   loadDocChunks?(count: number, gen?: string): Promise<Uint8Array[] | null>;
   /** Load chunked `base.body` UTF-8 bytes (`baseBodyChunk:[<gen>:]0..count-1`). Returns `null` if any chunk is missing. */
   loadBaseBodyChunks?(count: number, gen?: string): Promise<Uint8Array[] | null>;
+  /** Load chunked `blockManifest` JSON UTF-8 bytes (`manifestChunk:<gen>:0..count-1`). */
+  loadBlockManifestChunks?(count: number, gen?: string): Promise<Uint8Array[] | null>;
   /** Load persisted per-block `Y.Doc` shards by `blockId` (Phase 3b-2). */
   loadShards?(blockIds: readonly string[]): Promise<ReadonlyMap<string, PersistedBlockShard>>;
   /** Whether Phase 3b-2 per-block `Y.Doc` sharding is enabled for this Space. */
@@ -478,9 +487,9 @@ function updateMatchesServerLineage(
 }
 
 export class PageSession {
-  readonly doc = new Y.Doc();
-  readonly fragment = this.doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
-  readonly awareness = new awarenessProtocol.Awareness(this.doc);
+  doc!: Y.Doc;
+  fragment!: Y.XmlFragment;
+  awareness!: awarenessProtocol.Awareness;
   private base: PageHead | null = null;
   private readonly connections = new Map<string, PageSessionConnection>();
   private readonly connectionClients = new Map<string, Set<number>>();
@@ -515,12 +524,34 @@ export class PageSession {
   private persistPending = false;
 
   constructor(private readonly ports: PageSessionPorts) {
+    this.attachDoc(new Y.Doc());
+  }
+
+  /**
+   * Binds a fresh `Y.Doc` + `Awareness` instance to this session. Rebuilds
+   * (`rebuildDocFromMarkdown`) call this so old `clientID`s from a corrupted
+   * or redacted lineage never survive in `decodeDocStateVector(this.doc)`.
+   */
+  private attachDoc(doc: Y.Doc): void {
+    const previousAwareness = this.awareness;
+    const previousDoc = this.doc;
+    const fragment = doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+    const awareness = new awarenessProtocol.Awareness(doc);
     // Awareness expires stale states on a 3 s interval, and a pending timer
     // keeps the Durable Object from hibernating: every open tab would bill
     // its whole wall-clock time. Stale states expire on arrival instead.
-    clearInterval(this.awareness._checkInterval);
-    this.awareness.setLocalState(null);
-    this.doc.on("update", (update: Uint8Array, origin: unknown) => {
+    clearInterval(awareness._checkInterval);
+    awareness.setLocalState(null);
+    this.doc = doc;
+    this.fragment = fragment;
+    this.awareness = awareness;
+    this.connectionClients.clear();
+    this.cached = null;
+    this.version++;
+    if (previousAwareness) previousAwareness.destroy();
+    if (previousDoc) previousDoc.destroy();
+    doc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (this.doc !== doc) return;
       this.version++;
       if (origin === "load") return;
       if (origin !== "external-block" && this.shardingActive) {
@@ -547,9 +578,10 @@ export class PageSession {
         });
       }
     });
-    this.awareness.on("update", ({ added, updated, removed }: {
+    awareness.on("update", ({ added, updated, removed }: {
       added: number[]; updated: number[]; removed: number[];
     }, origin: unknown) => {
+      if (this.awareness !== awareness) return;
       const changed = [...added, ...updated, ...removed];
       if (typeof origin === "string" && this.connections.has(origin)) {
         const owned = this.connectionClients.get(origin) ?? new Set<number>();
@@ -617,6 +649,9 @@ export class PageSession {
   }
 
   private rebuildDocFromMarkdown(markdown: string): void {
+    // Instantiate a brand-new Y.Doc so no clientID from a corrupted or redacted
+    // lineage remains in decodeDocStateVector(this.doc) to bypass lineage checks.
+    this.attachDoc(new Y.Doc());
     setPageFragmentMarkdown(this.fragment, markdown, "load");
     this.stampDocEpoch(crypto.randomUUID());
     this.rebuiltLineage = true;
@@ -762,8 +797,22 @@ export class PageSession {
             if (combined.byteLength > 0) persistedUpdate = combined;
           }
         }
-        if (persisted.shardMode === "blocks" && persisted.blockManifest) {
-          const manifest = persisted.blockManifest;
+        let blockManifest = persisted.blockManifest;
+        if (!blockManifest && (persisted.blockManifestChunkCount ?? 0) > 0 && this.ports.loadBlockManifestChunks) {
+          const manifestChunks = await this.ports.loadBlockManifestChunks(
+            persisted.blockManifestChunkCount!,
+            persisted.blockManifestChunkGen,
+          );
+          if (manifestChunks && manifestChunks.length === persisted.blockManifestChunkCount) {
+            try {
+              blockManifest = JSON.parse(new TextDecoder().decode(concatByteChunks(manifestChunks))) as BlockShardManifest;
+            } catch {
+              blockManifest = undefined;
+            }
+          }
+        }
+        if (persisted.shardMode === "blocks" && blockManifest) {
+          const manifest = blockManifest;
           const loadedShards = await this.ports.loadShards?.(manifest.order);
           restoredFromShards = Boolean(
             loadedShards && this.blockShards.restoreFromPersisted(manifest, loadedShards),
@@ -871,6 +920,24 @@ export class PageSession {
           needsPersist = true;
         }
         if (this.healDuplicatedLiveDoc("load")) needsPersist = true;
+        // Verify persisted DO baseline against authoritative PG head_revision and
+        // agentSuggestOnly on cold wake so out-of-band PG updates (Notion import,
+        // document transactions, failed reloads) are never served or clobbered.
+        if (this.ports.loadHeadMeta && principal.id !== "system:page-session-rehydrate") {
+          const pgMeta = await this.ports.loadHeadMeta(principal).catch(() => null);
+          if (pgMeta) {
+            if (pgMeta.revision > this.base!.revision) {
+              const freshHead = this.canonical(await this.ports.loadHead(principal));
+              this.adopt(this.base!.body, freshHead.body, "server");
+              this.setHead(freshHead);
+              this.reconcileShardsAfterCommit(freshHead.storageMode, freshHead.blocks);
+              needsPersist = true;
+            } else if (pgMeta.agentSuggestOnly !== this.base!.agentSuggestOnly) {
+              this.setHead({ ...this.base!, agentSuggestOnly: pgMeta.agentSuggestOnly });
+              needsPersist = true;
+            }
+          }
+        }
         if (needsPersist) await this.persist();
         this.settle();
         return;
@@ -994,6 +1061,15 @@ export class PageSession {
     };
     if (this.shardingActive) {
       const shardSnapshot = this.blockShards.peekPersistDelta();
+      const manifestBytes = new TextEncoder().encode(JSON.stringify(shardSnapshot.delta.manifest));
+      let inlineManifest: BlockShardManifest | undefined = shardSnapshot.delta.manifest;
+      let blockManifestChunks: Uint8Array[] | undefined;
+      let blockManifestChunkGen: string | undefined;
+      if (this.ports.loadBlockManifestChunks && manifestBytes.byteLength > MAX_INLINE_BLOCK_MANIFEST_BYTES) {
+        blockManifestChunks = splitBytesIntoChunks(manifestBytes);
+        blockManifestChunkGen = crypto.randomUUID();
+        inlineManifest = undefined;
+      }
       await this.ports.persist(
         {
           base: baseSummary,
@@ -1006,11 +1082,15 @@ export class PageSession {
           outputs: this.outputReceipts.snapshot(),
           coWriters: [...this.seenCoWriters.values()],
           shardMode: "blocks",
-          blockManifest: shardSnapshot.delta.manifest,
+          ...(inlineManifest ? { blockManifest: inlineManifest } : {}),
+          ...(blockManifestChunks
+            ? { blockManifestChunkCount: blockManifestChunks.length, blockManifestChunkGen }
+            : {}),
         },
         shardSnapshot.delta,
         docChunks,
         baseBodyChunks,
+        blockManifestChunks,
       );
       this.blockShards.ackPersistDelta(shardSnapshot);
       return;
@@ -1770,25 +1850,57 @@ export class PageSession {
   }
 
   /**
-   * After a revision was promoted, restored or redacted outside the session,
-   * adopt the new head. A redaction is applied to the live text first, so
-   * pending edits are kept without re-committing the removed content.
+   * After a revision was promoted, restored, imported, or redacted outside the
+   * session, adopt the authoritative PG head WITHOUT committing pre-reload
+   * dirty edits first (which would overwrite the promoted/restored revision or
+   * re-inject purged secrets). For redaction, connected clients receive an
+   * immediate in-place scrub followed by a clean Y.Doc lineage rebuild & 4009
+   * reset so stale UndoManagers / clientIDs cannot retain or replay purged text.
    */
-  reload(principal: PageSessionPrincipal, redact?: { needle: string; replacement: string }): Promise<void> {
+  reload(
+    principal: PageSessionPrincipal,
+    options?: { needle: string; replacement: string } | { redact?: { needle: string; replacement: string }; replace?: boolean },
+  ): Promise<void> {
+    const redact = options && "needle" in options ? options : options?.redact;
+    const replace = Boolean(options && "replace" in options && options.replace === true);
     return this.serial(async () => {
       if (!this.base) return;
       if (redact?.needle) {
         if (this.healDuplicatedLiveDoc("submit_edit")) {
+          await this.persist();
+        }
+        // Scrub live replicas immediately before rotating lineage so even paused
+        // clients drop the redacted text at once.
+        const current = this.markdown();
+        const scrubbed = current.split(redact.needle).join(redact.replacement);
+        if (scrubbed !== current) {
+          setPageFragmentMarkdown(this.fragment, scrubbed, "server");
+        }
+        const head = this.canonical(await this.ports.loadHead(principal));
+        this.editors.clear();
+        this.resting.clear();
+        this.seenCoWriters.clear();
+        this.sourceOutputs.clear();
+        this.rebuildDocFromMarkdown(head.body);
+        this.setHead(head);
+        this.reconcileShardsAfterCommit(head.storageMode, head.blocks);
+        this.settle();
         await this.persist();
+        for (const [connectionId, connection] of this.connections) {
+          if (!connection.coWriter) this.rejectForeignLineage(connectionId);
+        }
+        this.ports.broadcast(encodeNotice({ type: "committed", revision: head.revision, headRevision: head.revision }));
+        return;
       }
-      const current = this.markdown();
-        this.adopt(current, current.split(redact.needle).join(redact.replacement), "server");
-        this.setHead({ ...this.base, body: this.base.body.split(redact.needle).join(redact.replacement) });
-      }
-      await this.commitNow();
       const head = this.canonical(await this.ports.loadHead(principal));
-      // The new head replaces what was committed; edits still pending stay on top of it.
-      this.adopt(this.base.body, head.body, "server");
+      if (replace) {
+        this.editors.clear();
+        setPageFragmentMarkdown(this.fragment, head.body, "server");
+      } else {
+        // Non-replace external sync (e.g. document transaction / Notion update):
+        // rebase pending non-overlapping edits on top of the new PG head.
+        this.adopt(this.base.body, head.body, "server");
+      }
       this.setHead(head);
       this.reconcileShardsAfterCommit(head.storageMode, head.blocks);
       this.settle();
@@ -1824,8 +1936,10 @@ export class PageSession {
     this.doc.destroy();
   }
 
-  /** Suggest-only may change while a session is live. */
-  setAgentSuggestOnly(value: boolean): void {
-    if (this.base) this.setHead({ ...this.base, agentSuggestOnly: value });
+  /** Suggest-only may change while a session is live; apply synchronously and persist immediately so hibernation cannot revert it. */
+  setAgentSuggestOnly(value: boolean): Promise<void> {
+    if (!this.base) return Promise.resolve();
+    this.setHead({ ...this.base, agentSuggestOnly: value });
+    return this.persist();
   }
 }

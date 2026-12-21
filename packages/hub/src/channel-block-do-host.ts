@@ -14,11 +14,15 @@ import {
   type MessageSender,
 } from "@xmatrix/protocol";
 import {
+  AGENT_STREAM_INACTIVITY_TTL_MS,
+  ChannelBlockPersistError,
   ChannelBlockSession,
   type ChannelBlockLoadedHead,
   type ChannelBlockPersistedState,
   type ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
+import { concatByteChunks, DOC_UPDATE_CHUNK_SIZE_BYTES, splitBytesIntoChunks } from "./page-block-shards";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import {
   appendChannelMessage,
   channelMessageCommand,
@@ -49,7 +53,104 @@ export const CHANNEL_BLOCK_UNNOTIFIED_SETTLE_MS = 6_000;
 export const CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS = 6;
 const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
 const STORAGE_STATE_KEY = "channelBlockState";
+const STORAGE_STATE_CHUNK_PREFIX = "channelBlockChunk:";
 const STORAGE_ALARM_RETRY_KEY = "channelBlockAlarmRetryCount";
+const STORAGE_INLINE_STATE_LIMIT_BYTES = 64 * 1024;
+const STORAGE_CHUNK_BATCH_LIMIT = 128;
+
+interface StoredChannelBlockStateEnvelope {
+  readonly chunked?: true;
+  readonly chunkGen?: string;
+  readonly chunkCount?: number;
+  readonly state?: ChannelBlockPersistedState;
+}
+
+function encodeChannelBlockPersistedState(state: ChannelBlockPersistedState): Uint8Array {
+  const { update, ...rest } = state;
+  const metaBytes = new TextEncoder().encode(JSON.stringify(rest));
+  const out = new Uint8Array(4 + metaBytes.byteLength + update.byteLength);
+  new DataView(out.buffer).setUint32(0, metaBytes.byteLength, false);
+  out.set(metaBytes, 4);
+  out.set(update, 4 + metaBytes.byteLength);
+  return out;
+}
+
+function decodeChannelBlockPersistedState(bytes: Uint8Array): ChannelBlockPersistedState | null {
+  if (bytes.byteLength < 4) return null;
+  const metaLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
+  if (4 + metaLen > bytes.byteLength) return null;
+  try {
+    const rest = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + metaLen))) as Omit<ChannelBlockPersistedState, "update">;
+    return { ...rest, update: bytes.slice(4 + metaLen) };
+  } catch {
+    return null;
+  }
+}
+
+async function saveChannelBlockPersistedState(
+  storage: DurableObjectStorage,
+  state: ChannelBlockPersistedState,
+  prevChunk: { gen?: string; count: number },
+): Promise<{ gen?: string; count: number }> {
+  const encoded = encodeChannelBlockPersistedState(state);
+  let nextGen: string | undefined;
+  let nextCount = 0;
+  if (encoded.byteLength > STORAGE_INLINE_STATE_LIMIT_BYTES) {
+    const chunks = splitBytesIntoChunks(encoded, DOC_UPDATE_CHUNK_SIZE_BYTES);
+    nextGen = crypto.randomUUID();
+    nextCount = chunks.length;
+    const prefix = `${STORAGE_STATE_CHUNK_PREFIX}${nextGen}:`;
+    for (let i = 0; i < chunks.length; i += STORAGE_CHUNK_BATCH_LIMIT) {
+      const batch: Record<string, Uint8Array> = {};
+      for (let j = i; j < Math.min(i + STORAGE_CHUNK_BATCH_LIMIT, chunks.length); j += 1) {
+        batch[`${prefix}${j}`] = chunks[j]!;
+      }
+      await storage.put(batch);
+    }
+    await storage.put(STORAGE_STATE_KEY, {
+      chunked: true,
+      chunkGen: nextGen,
+      chunkCount: nextCount,
+    } satisfies StoredChannelBlockStateEnvelope);
+  } else {
+    await storage.put(STORAGE_STATE_KEY, state);
+  }
+  if (prevChunk.count > 0 && prevChunk.gen && prevChunk.gen !== nextGen) {
+    const oldPrefix = `${STORAGE_STATE_CHUNK_PREFIX}${prevChunk.gen}:`;
+    const keys = Array.from({ length: prevChunk.count }, (_, idx) => `${oldPrefix}${idx}`);
+    for (let i = 0; i < keys.length; i += STORAGE_CHUNK_BATCH_LIMIT) {
+      await storage.delete(keys.slice(i, i + STORAGE_CHUNK_BATCH_LIMIT));
+    }
+  }
+  return { gen: nextGen, count: nextCount };
+}
+
+async function loadChannelBlockPersistedState(
+  storage: DurableObjectStorage,
+): Promise<{ state: ChannelBlockPersistedState | null; chunk: { gen?: string; count: number } }> {
+  const raw = await storage.get<ChannelBlockPersistedState | StoredChannelBlockStateEnvelope>(STORAGE_STATE_KEY);
+  if (!raw) return { state: null, chunk: { count: 0 } };
+  const envelope = raw as StoredChannelBlockStateEnvelope;
+  if (envelope.chunked === true && envelope.chunkGen && (envelope.chunkCount ?? 0) > 0) {
+    const prefix = `${STORAGE_STATE_CHUNK_PREFIX}${envelope.chunkGen}:`;
+    const keys = Array.from({ length: envelope.chunkCount! }, (_, idx) => `${prefix}${idx}`);
+    const chunks: Uint8Array[] = [];
+    for (let i = 0; i < keys.length; i += STORAGE_CHUNK_BATCH_LIMIT) {
+      const slice = keys.slice(i, i + STORAGE_CHUNK_BATCH_LIMIT);
+      const loaded = await storage.get<Uint8Array>(slice);
+      for (const key of slice) {
+        const chunk = loaded.get(key);
+        if (!(chunk instanceof Uint8Array)) return { state: null, chunk: { count: 0 } };
+        chunks.push(chunk);
+      }
+    }
+    return {
+      state: decodeChannelBlockPersistedState(concatByteChunks(chunks)),
+      chunk: { gen: envelope.chunkGen, count: envelope.chunkCount! },
+    };
+  }
+  return { state: raw as ChannelBlockPersistedState, chunk: { count: 0 } };
+}
 
 export function channelBlockAlarmRetryDelayMs(attemptIndex: number): number {
   const clamped = Math.min(Math.max(0, Math.floor(attemptIndex)), CHANNEL_BLOCK_ALARM_RETRY_MAX_ATTEMPTS - 1);
@@ -123,6 +224,7 @@ export class ChannelBlockDoHost {
   private identityPersisted = false;
   private session: ChannelBlockSession | null = null;
   private rehydrated: Promise<void> | null = null;
+  private persistedStateChunk: { gen?: string; count: number } = { count: 0 };
 
   constructor(
     private readonly ctx: DurableObjectState,
@@ -131,8 +233,11 @@ export class ChannelBlockDoHost {
 
   async isChannelBlockAlarm(): Promise<boolean> {
     if (this.identity) return true;
-    const stored = await this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY);
-    return stored !== undefined;
+    const [storedId, storedState] = await Promise.all([
+      this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY),
+      this.ctx.storage.get(STORAGE_STATE_KEY),
+    ]);
+    return storedId !== undefined || storedState !== undefined;
   }
 
   private bind(channelId: string, blockId: string): void {
@@ -241,12 +346,20 @@ export class ChannelBlockDoHost {
         else await postCommitTask;
       },
       persist: async (state) => {
-        await this.ctx.storage.put(STORAGE_STATE_KEY, state);
+        if (this.identity) {
+          await this.persistIdentityIfNeeded(this.identity.channelId, this.identity.blockId);
+        }
+        this.persistedStateChunk = await saveChannelBlockPersistedState(
+          this.ctx.storage,
+          state,
+          this.persistedStateChunk,
+        );
       },
       clearPersisted: async () => {
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
         this.identityPersisted = false;
+        this.persistedStateChunk = { count: 0 };
         this.rehydrated = null;
       },
       send: (connectionId, data) => {
@@ -351,10 +464,12 @@ export class ChannelBlockDoHost {
     let evictedStaleSockets = false;
     if (!this.rehydrated) {
       this.rehydrated = (async () => {
-        const [storedId, persisted] = await Promise.all([
+        const [storedId, loadedState] = await Promise.all([
           this.identity ? Promise.resolve(this.identity) : this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY),
-          this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY),
+          loadChannelBlockPersistedState(this.ctx.storage),
         ]);
+        const persisted = loadedState.state;
+        this.persistedStateChunk = loadedState.chunk;
         if (storedId) {
           this.bind(storedId.channelId, storedId.blockId);
           if (!this.identityPersisted) this.identityPersisted = true;
@@ -397,13 +512,17 @@ export class ChannelBlockDoHost {
     await this.rehydrated;
     if (evictedStaleSockets) return null;
     if (principal && this.session && !this.session.loaded) {
-      const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
+      const loadedState = await loadChannelBlockPersistedState(this.ctx.storage);
+      this.persistedStateChunk = loadedState.chunk;
+      const persisted = loadedState.state;
       const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
       await this.loadPersistedAndReconcile(principal, persisted ?? null, prefetchedHead, activeSockets);
     } else if (!principal && this.session && !this.session.loaded) {
       // Self-reload persisted CRDT snapshot for 0-socket alarm wakes after hibernation so
       // dirty edits or unnotified commits stranded in DO storage are guaranteed to flush.
-      const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
+      const loadedState = await loadChannelBlockPersistedState(this.ctx.storage);
+      this.persistedStateChunk = loadedState.chunk;
+      const persisted = loadedState.state;
       if (persisted) {
         const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
         await this.loadPersistedAndReconcile(persisted.lastEditor, persisted, prefetchedHead, activeSockets);
@@ -630,6 +749,21 @@ export class ChannelBlockDoHost {
       }
       try {
         const command = payload.command;
+        if (
+          typeof command.expectedEntityVersion === "number"
+          && command.expectedEntityVersion !== session.currentEntityVersion
+        ) {
+          return Response.json({
+            handled: true,
+            error: {
+              status: 409,
+              code: "message_version_conflict",
+              message: "Message version changed since you read it",
+              retryable: false,
+              details: { currentEntityVersion: session.currentEntityVersion },
+            },
+          }, { status: 200 });
+        }
         const receipt = await session.submitExternalEdit({
           incomingBody: String(command.body),
           ...(typeof command.baseBody === "string" ? { baseBody: command.baseBody } : {}),
@@ -752,6 +886,10 @@ export class ChannelBlockDoHost {
         ...(typeof payload.initialSeq === "number" && Number.isSafeInteger(payload.initialSeq) && payload.initialSeq > 0
           ? { initialSeq: payload.initialSeq } : {}),
       });
+      if (outcome.ok) {
+        await this.persistIdentityIfNeeded(payload.channelId, payload.blockId);
+        await this.scheduleIdleCommit({ delayMs: AGENT_STREAM_INACTIVITY_TTL_MS });
+      }
       return Response.json(outcome);
     }
 
@@ -1025,9 +1163,17 @@ export class ChannelBlockDoHost {
     const editEpochBefore = session.currentEditEpoch;
     try {
       await session.receive(attachment.connectionId, new Uint8Array(message));
-    } catch {
-      socket.close(1003, "Invalid channel block Yjs frame");
-      return;
+    } catch (error) {
+      if (!(error instanceof ChannelBlockPersistError)) {
+        socket.close(1003, "Invalid channel block Yjs frame");
+        return;
+      }
+      // Storage persistence error happened AFTER a valid Yjs update was applied:
+      // keep the socket alive and still arm the idle commit alarm so edits flush to PG.
+      captureServerErrorDiagnostic("channel_block.persist_snapshot", error, {
+        channelId: attachment.channelId,
+        blockId: attachment.blockId,
+      });
     }
     if (session.currentEditEpoch !== editEpochBefore) {
       await this.clearAlarmRetries();
@@ -1060,6 +1206,7 @@ export class ChannelBlockDoHost {
       await this.ctx.storage.deleteAlarm();
       return;
     }
+    session.expireStaleAgentStream();
     const activeClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
     const action = blockSessionAlarmAction({
       hasActiveAgentStream: session.hasActiveAgentStream,
@@ -1071,6 +1218,12 @@ export class ChannelBlockDoHost {
     });
     if (action === "keep_active_no_flush") {
       await this.clearAlarmRetries();
+      // Keep a watchdog alarm armed ONLY while an Agent stream is active so a
+      // stranded stream self-heals after `AGENT_STREAM_INACTIVITY_TTL_MS`
+      // without spinning alarms on deferred empty blocks or incomplete declarations.
+      if (session.hasActiveAgentStream) {
+        await this.scheduleIdleCommit({ reset: true, delayMs: AGENT_STREAM_INACTIVITY_TTL_MS });
+      }
       return;
     }
     if (action === "hibernate_clean") {

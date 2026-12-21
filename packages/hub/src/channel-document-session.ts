@@ -113,6 +113,18 @@ export interface ChannelDocumentCommitOutcome {
   readonly appendedBlockId?: string;
 }
 
+export interface ChannelDocumentPersistedState {
+  readonly channelId: string;
+  readonly windowScopeHash: string;
+  readonly crdtEpoch: string;
+  readonly head: ChannelDocumentLoadedHead;
+  readonly update: Uint8Array;
+  readonly updateChunkCount?: number;
+  readonly updateChunkGen?: string;
+  readonly tail: Readonly<{ since: number }>;
+  readonly editBases: readonly (readonly [string, number])[];
+}
+
 export interface ChannelDocumentSessionPorts {
   readonly channelId: string;
   readonly windowScopeHash: string;
@@ -162,7 +174,8 @@ export class ChannelDocumentSession {
   private readonly identities = new Map<string, ReturnType<typeof liveIdentity>>();
   private readonly projections = new WeakMap<ChannelDocumentSectionSnapshot, string>();
   private editableByBlockId = new Map<string, boolean>();
-  private crdtEpoch = crypto.randomUUID();
+  private currentWindowScopeHash: string;
+  private crdtEpoch: string = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
   private preview: Y.Doc | null = null;
   // Only a connection that contributed a real Yjs change to the shared
@@ -177,6 +190,7 @@ export class ChannelDocumentSession {
 
   constructor(ports: ChannelDocumentSessionPorts) {
     this.ports = ports;
+    this.currentWindowScopeHash = ports.windowScopeHash;
   }
 
   hasClient(id: string): boolean {
@@ -195,12 +209,64 @@ export class ChannelDocumentSession {
     return this.doc;
   }
 
+  get windowScopeHash(): string {
+    return this.currentWindowScopeHash;
+  }
+
+  snapshotPersistedState(): ChannelDocumentPersistedState | null {
+    if (!this.doc || !this.head) return null;
+    return {
+      channelId: this.ports.channelId,
+      windowScopeHash: this.currentWindowScopeHash,
+      crdtEpoch: this.crdtEpoch,
+      head: this.head,
+      update: Y.encodeStateAsUpdate(this.doc),
+      tail: this.tail,
+      editBases: [...this.editBases.entries()],
+    };
+  }
+
+  restorePersistedState(
+    state: ChannelDocumentPersistedState,
+    resumedClients: readonly ChannelDocumentSessionClient[],
+  ): void {
+    const { doc } = this.ensureDoc();
+    this.head = state.head;
+    this.currentWindowScopeHash = state.windowScopeHash;
+    this.crdtEpoch = state.crdtEpoch;
+    this.tail = state.tail;
+    this.editableByBlockId = new Map(state.head.sections.map((s) => [s.blockId, s.editable]));
+    this.editBases.clear();
+    for (const [id, base] of state.editBases ?? []) {
+      this.editBases.set(id, base);
+    }
+    if (state.update.byteLength > 0) {
+      Y.applyUpdate(doc, state.update, ORIGIN_HYDRATE);
+    }
+    this.identities.clear();
+    for (const sec of state.head.sections) {
+      const docEl = this.findSectionDocElement(sec.blockId);
+      if (docEl) {
+        this.identities.set(sec.blockId, liveIdentity(docEl));
+      }
+    }
+    this.clients.clear();
+    this.clientAwarenessIds.clear();
+    for (const client of resumedClients) {
+      this.clients.set(client.id, client);
+      this.clientAwarenessIds.set(client.id, new Set());
+    }
+  }
+
   private ensureDoc(): { doc: Y.Doc; awareness: awarenessProtocol.Awareness } {
     if (this.doc && this.awareness) {
       return { doc: this.doc, awareness: this.awareness };
     }
     const doc = new Y.Doc();
     const awareness = new awarenessProtocol.Awareness(doc);
+    // Clear Awareness's 3s interval timer so the Durable Object can hibernate cleanly.
+    clearInterval(awareness._checkInterval);
+    awareness.setLocalState(null);
     doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (this.preview && !this.clients.has(String(origin))) Y.applyUpdate(this.preview, update);
       if (origin === ORIGIN_HYDRATE) return;
@@ -333,17 +399,28 @@ export class ChannelDocumentSession {
   ): Promise<void> {
     if (this.head && prefetchedHead) {
       const ids = this.head.sections.map(s => s.blockId);
-      if (ids.length !== prefetchedHead.sections.length || prefetchedHead.sections.some((s, i) => ids[i] !== s.blockId)) {
-        this.clients.set(client.id, client);
-        this.ports.close(client.id, 4009, "lineage_reset");
-        this.clients.delete(client.id);
-        return;
+      const structureMatches = ids.length === prefetchedHead.sections.length
+        && !prefetchedHead.sections.some((s, i) => ids[i] !== s.blockId);
+      if (!structureMatches) {
+        // If this live session is already strictly ahead of a lagging ticket prefetch
+        // (e.g. a sibling appended a tail block while this client's ticket was in flight),
+        // admit the client directly onto the live session's newer head instead of 4009.
+        if (prefetchedHead.contentRevision >= this.head.contentRevision) {
+          this.clients.set(client.id, client);
+          this.ports.close(client.id, 4009, "lineage_reset");
+          this.clients.delete(client.id);
+          return;
+        }
+      } else {
+        await this.applyExternalSync({ head: prefetchedHead, authorLabel: client.principal.label });
       }
-      await this.applyExternalSync({ head: prefetchedHead, authorLabel: client.principal.label });
     }
     if (!this.head) {
       const loaded = prefetchedHead ?? (await this.ports.loadHead(client.principal));
       this.hydrateFromHead(loaded);
+      this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(
+        loaded.sections.map((s) => s.blockId),
+      );
     }
     const { doc, awareness } = this.ensureDoc();
     this.clients.set(client.id, client);
@@ -355,7 +432,7 @@ export class ChannelDocumentSession {
       encodeNoticeFrame({
         type: "session",
         channelId: this.ports.channelId,
-        windowScopeHash: this.ports.windowScopeHash,
+        windowScopeHash: this.currentWindowScopeHash,
         canEdit: client.canEdit,
         canAppend: client.canAppend,
         contentRevision: head.contentRevision,
@@ -640,6 +717,11 @@ export class ChannelDocumentSession {
         blocks: committed.blocks,
         sections: committed.sections,
       };
+      if (wantTailAppend || committed.removedBlockIds.length > 0) {
+        this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(
+          committed.sections.map((s) => s.blockId),
+        );
+      }
       for (const sec of sections) if (sec.identity && edits.some(e => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
       this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
@@ -742,7 +824,7 @@ export class ChannelDocumentSession {
     const incomingHash = await computeChannelDocumentWindowScopeHash(
       input.head.sections.map((s) => s.blockId),
     );
-    if (incomingHash !== this.ports.windowScopeHash) {
+    if (incomingHash !== this.currentWindowScopeHash) {
       this.resetLineage("window_scope_changed");
       return { applied: true, reset: true };
     }

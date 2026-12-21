@@ -766,11 +766,26 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     await this.scheduleOrAbortBlockStreamsOnDisconnect(session.run.instanceId);
     await this.settleRunningEvaluationTraces(session);
     await this.dependencies.signals.disconnected?.(session);
-    try {
-      await this.persistTransportOffline(session);
-    } catch {
-      // Live fanout must still drop. Reconnect or unregister recovers Authority
-      // if this transport-close write lost the race.
+    let lastOfflineError: unknown;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.persistTransportOffline(session);
+        lastOfflineError = undefined;
+        break;
+      } catch (error) {
+        lastOfflineError = error;
+        // Retry once on transient transport/PG failure; version-fenced commandId
+        // guarantees idempotency and never overwrites a live successor connection.
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      }
+    }
+    if (lastOfflineError !== undefined) {
+      captureServerErrorDiagnostic("agent.transport_offline_persist", lastOfflineError, {
+        instanceId: session.run.instanceId,
+        connectionVersion: session.run.connectionVersion,
+      });
     }
   }
 

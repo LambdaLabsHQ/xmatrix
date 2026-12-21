@@ -1,4 +1,5 @@
 import { ServiceUnavailable } from "./error-contract";
+import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import type { Env } from "./types";
 import type { ScheduledStep } from "./postgres-agent-launch-schedule";
 
@@ -7,11 +8,19 @@ import type { ScheduledStep } from "./postgres-agent-launch-schedule";
  * predecessor, a committed terminal report. The caller awaits it before
  * answering, so a failure fails the request and its retry wakes again.
  */
-export async function wakeAgentLaunchCoordinator(env: Pick<Env, "RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL">,
-  channelId: string, work: readonly ScheduledStep[]): Promise<void> {
+export async function wakeAgentLaunchCoordinator(
+  env: Pick<Env, "RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL" | "XMATRIX_RUNTIME_LOCATION_HINT">,
+  channelId: string,
+  work: readonly ScheduledStep[],
+): Promise<void> {
   // A thrown wake (the coordinator reset by a deploy) is the same handover
   // failure as a refused one: the committed work waits for the retry.
-  const response = await wakeAgentLaunchChannel(env.RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL, { channelId, work })
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  const response = await wakeAgentLaunchChannel(env.RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL, {
+    channelId,
+    work,
+    ...(locationHint ? { locationHint } : {}),
+  })
     .catch((cause: unknown) => { throw new AgentLaunchHandoverUnavailable(undefined, cause); });
   if (!response.ok) throw new AgentLaunchHandoverUnavailable(response.status);
 }
@@ -36,9 +45,11 @@ export class AgentLaunchHandoverUnavailable extends ServiceUnavailable {
  */
 export async function wakeAgentLaunchChannel(channels: DurableObjectNamespace | undefined,
   target: { channelId: string; launchIds?: readonly string[]; shardId?: string;
-    work?: readonly ScheduledStep[] }): Promise<Response> {
+    work?: readonly ScheduledStep[]; locationHint?: DurableObjectLocationHint }): Promise<Response> {
   if (!channels) throw new AgentLaunchHandoverUnavailable();
-  return channels.get(channels.idFromName(target.channelId)).fetch("https://agent-launch.internal/wake", {
+  const id = channels.idFromName(target.channelId);
+  const stub = target.locationHint ? channels.get(id, { locationHint: target.locationHint }) : channels.get(id);
+  return stub.fetch("https://agent-launch.internal/wake", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ channelId: target.channelId, launchIds: target.launchIds ?? [],
       ...(target.shardId ? { shardId: target.shardId } : {}),

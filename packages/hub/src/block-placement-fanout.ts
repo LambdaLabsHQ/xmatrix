@@ -2,6 +2,7 @@ import { PostgresBlockPlacementRepository } from "@xmatrix/db";
 import type {
   BlockPlacementChangedDiffFrame,
   BlockUpdatedDiffFrame,
+  ContainerBlockRole,
   ContainerKind,
 } from "@xmatrix/protocol";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
@@ -151,9 +152,72 @@ export async function fanoutBlockUpdatedToNonHomeContainers(
 }
 
 /**
+ * Emit a read-only `block_placement_changed` frame to authorized Human viewers
+ * of `containerId` after a structural placement mutation (`place`, `move`,
+ * `unplace`, `transfer-home`). Never wakes Agents or mutates `delivery_cursors`.
+ */
+export async function fanoutBlockPlacementChanged(
+  env: Env,
+  input: {
+    spaceId: string;
+    containerId: string;
+    containerKind: ContainerKind;
+    blockId: string;
+    homeContainerId?: string;
+    homeContainerKind?: ContainerKind;
+    action: BlockPlacementChangedDiffFrame["action"];
+    position?: string;
+    parentBlockId?: string | null;
+    role?: ContainerBlockRole;
+    localSequence?: number;
+    updatedAt: string;
+  },
+): Promise<{ deliveredHumanAudiences: number }> {
+  if (!isBlockPlacementsEnabled(env, input.spaceId)) {
+    return { deliveredHumanAudiences: 0 };
+  }
+  const repo = createBlockPlacementRepository(env);
+  const recipientUserIds = await repo.resolveContainerFanoutAudience({
+    requestId: crypto.randomUUID(),
+    spaceId: input.spaceId,
+    containerId: input.containerId,
+    containerKind: input.containerKind,
+    ...(input.homeContainerId ? { homeContainerId: input.homeContainerId } : {}),
+    ...(input.homeContainerKind ? { homeContainerKind: input.homeContainerKind } : {}),
+  });
+  if (recipientUserIds.length === 0) {
+    return { deliveredHumanAudiences: 0 };
+  }
+  const frame: BlockPlacementChangedDiffFrame = {
+    type: "block_placement_changed",
+    containerId: input.containerId,
+    containerKind: input.containerKind,
+    blockId: input.blockId,
+    ...(input.homeContainerId ? { homeContainerId: input.homeContainerId } : {}),
+    action: input.action,
+    ...(input.position !== undefined ? { position: input.position } : {}),
+    ...(input.parentBlockId !== undefined ? { parentBlockId: input.parentBlockId } : {}),
+    ...(input.role !== undefined ? { role: input.role } : {}),
+    ...(input.localSequence !== undefined ? { localSequence: input.localSequence } : {}),
+    updatedAt: input.updatedAt,
+  };
+  await deliverFrameToContainerViewers(env, {
+    spaceId: input.spaceId,
+    containerId: input.containerId,
+    containerKind: input.containerKind,
+    recipientUserIds,
+    frame,
+  });
+  return { deliveredHumanAudiences: recipientUserIds.length };
+}
+
+/**
  * Notify a home Page's live `RelayPageSession` when one of its blocks is edited
  * directly via Phase 4 `PATCH /blocks/:blockId`, updating only that block's
  * `Y.Doc` shard (gated by `isPageSessionBlockShardsEnabled`).
+ * Returns `{ applied: true }` only when the live session actually applied the
+ * shard update; callers must fall back to `/internal/reload` otherwise so live
+ * Page sessions never drift behind PG regardless of shard flag state.
  */
 export async function syncHomePageSessionBlockShard(
   env: Env,
@@ -166,20 +230,26 @@ export async function syncHomePageSessionBlockShard(
     body: string;
     authorLabel: string;
   },
-): Promise<void> {
-  if (!env.RELAY_PAGE_SESSION || !isPageSessionBlockShardsEnabled(env, input.spaceId)) return;
+): Promise<{ applied: boolean; reason?: string }> {
+  if (!env.RELAY_PAGE_SESSION) return { applied: false, reason: "no_session_binding" };
+  if (!isPageSessionBlockShardsEnabled(env, input.spaceId)) {
+    return { applied: false, reason: "shards_disabled" };
+  }
   const stub = pageSessionStub(env, input.spaceId, input.pageId);
-  await stub
-    .fetch(
+  try {
+    const response = await stub.fetch(
       new Request("https://page-session/internal/block-shard-sync", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(input),
       }),
-    )
-    .catch(() => {
-      /* best-effort live shard refresh; PostgreSQL holds committed block revision */
-    });
+    );
+    if (!response.ok) return { applied: false, reason: `http_${response.status}` };
+    const body = await response.json<{ applied?: boolean; reason?: string }>().catch(() => null);
+    return { applied: body?.applied === true, ...(body?.reason ? { reason: body.reason } : {}) };
+  } catch {
+    return { applied: false, reason: "fetch_failed" };
+  }
 }
 
 export async function fanoutEditedPageBlocks(

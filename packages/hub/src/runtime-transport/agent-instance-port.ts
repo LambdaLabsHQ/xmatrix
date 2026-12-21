@@ -397,6 +397,21 @@ export class AgentInstanceRuntimeTransport {
       attachment.session.clientProtocolVersion,
     ).compatible) {
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
+      // Persist version-fenced offline & notify viewers so PG `data.instances`
+      // never stays hollow-online after a rehydration upgrade rejection.
+      const cleanup = (async () => {
+        if (agentInstanceHasLiveReplacement(
+          Array.from(this.sockets.entries(), ([, live]) => live),
+          attachment.session.run.instanceId,
+        )) return;
+        await this.backend.disconnected?.(attachment.session, {
+          code: CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
+          reason: "Client upgrade required",
+          wasClean: false,
+        });
+        await this.onPresenceChange?.({ reason: "disconnect", session: attachment.session });
+      })().catch(() => undefined);
+      this.keepAlive?.(cleanup);
       return true;
     }
     // A socket this cell may not hold is closed before it replaces anything.
@@ -449,11 +464,12 @@ export class AgentInstanceRuntimeTransport {
    * a daemon flap on a host with many live Instances cannot trigger a
    * PostgreSQL connection-slot storm (`HUB-C9`/`CE`/`CJ`/`E5`/`EP`/`FP`/`9M`).
    */
-  reprojectMachine(selected: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void {
+  reprojectMachine(selected: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): Promise<void> {
+    const tasks: Promise<void>[] = [];
     for (const [ws, session] of this.sockets.entries()) {
       if (!selected(session) || this.pendingReproject.has(ws)) continue;
       this.pendingReproject.add(ws);
-      void this.sockets.ordered.enqueue(ws, "reproject_machine", async () => {
+      const task = this.sockets.ordered.enqueue(ws, "reproject_machine", async () => {
         this.pendingReproject.delete(ws);
         if (this.sockets.get(ws) !== session) return;
         session.run.presenceSequence = (session.run.presenceSequence ?? 0) + 1;
@@ -466,7 +482,10 @@ export class AgentInstanceRuntimeTransport {
         const failure = runtimeOperationFailure(error);
         console.warn("Agent Instance machine reachability fanout failed", failure);
       });
+      this.keepAlive?.(task);
+      tasks.push(task);
     }
+    return Promise.allSettled(tasks).then(() => undefined);
   }
 
 
