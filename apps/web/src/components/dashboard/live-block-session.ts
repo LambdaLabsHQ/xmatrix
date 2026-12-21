@@ -1152,10 +1152,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const activeBoundId = isBoundInsert ? boundBlockId : null;
     const onAppended = appendThroughDocument ? propsRef.current.crdtSession?.captureAppend?.() : undefined;
     const commitPromise = appendThroughDocument
-      ? crdtSession!.append!(commitMeta.launch !== false, reason === "keepup" ? "pause" : reason).then(update => {
-          onAppended?.(update.blockId);
-          return update.blockId;
-        })
+      ? crdtSession!.append!(commitMeta.launch !== false, reason === "keepup" ? "pause" : reason).then(update => update.blockId)
       : activeBoundId && propsRef.current.onEditBoundBlock
       ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then((res) => res ?? activeBoundId)
       : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
@@ -1164,9 +1161,13 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       propsRef.current.onCancel();
     }
     return (async () => {
+      let appendedId: string | undefined;
       try {
         const receipt = await commitPromise;
-        if (appendThroughDocument) openingCommitNeedsRetry = false;
+        if (appendThroughDocument && typeof receipt === "string") {
+          appendedId = receipt;
+          openingCommitNeedsRetry = false;
+        }
         const opening = receipt && typeof receipt === "object" ? receipt : null;
         const isOpeningReplayReceipt = Boolean(opening && propsRef.current.mode === "insert" && !isBoundInsert);
         const committedId = opening?.blockId ?? receipt;
@@ -1231,6 +1232,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           openingCommitNeedsRetry = true;
         }
         rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks, prevLocalLandedAt);
+      } finally {
+        // Refreshing empty history can unmount an unbound tail. Let the
+        // editor claim its row first. A detached append still needs refresh.
+        if (appendedId) onAppended?.(appendedId);
       }
     })();
   };
@@ -1370,7 +1375,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       const tail = raw.trimEnd();
       const at = Math.max(tail.lastIndexOf("@"), tail.lastIndexOf("＠"));
       if (at < 0 || /\s/u.test(tail.slice(at))) return false;
-      const addressed = parseBoundCollaboratorDeclarations(tail).some(mention => mention.start === at);
+      // A trailing colon starts an unfinished suffix. The address itself
+      // was eligible as soon as its ordinal was complete.
+      const addressed = parseBoundCollaboratorDeclarations(tail).some(mention =>
+        mention.start === at && tail.slice(mention.headEnd) !== ":");
       if (!addressed) {
         const summon = writtenBlockCommands(tail).find(command => command.start === at && command.kind === "summon");
         if (!summon || summon.end === tail.length || tail[summon.end] === ":"

@@ -32,20 +32,21 @@ test("a draft is still in its composer after New conversation is opened and left
   await openGeneral(page);
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await composerOf(page).click();
-  await page.keyboard.type("unsent words");
-  await expectDraft(composerOf(page), "unsent words");
+  // A pending launch stays in the draft until explicitly confirmed.
+  await page.keyboard.insertText("@codex unsent words");
+  await expectDraft(composerOf(page), "@codex unsent words");
 
   await page.locator(".app-sidebar .app-list-create").click();
   await expect(page.getByTestId("new-conversation")).toBeVisible();
   await page.locator(`[data-channel-row-id="${E2E_CHANNEL.id}"]`).click();
   await expect(page.locator("[data-message-body='m-passage']")).toBeVisible();
   await conversationOpened(page);
-  await expectDraft(composerOf(page), "unsent words");
+  await expectDraft(composerOf(page), "@codex unsent words");
 
   // Writing goes on at its end, and the other conversation's composer is still empty.
   await composerOf(page).click();
   await page.keyboard.type(" and more");
-  await expectDraft(composerOf(page), "unsent words and more");
+  await expectDraft(composerOf(page), "@codex unsent words and more");
   await page.locator(`[data-channel-row-id="${other.id}"]`).click();
   await expect(page).toHaveURL(new RegExp(`--${other.id}$`, "u"));
   await expectDraft(composerOf(page), /^​?$/u);

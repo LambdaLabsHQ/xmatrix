@@ -1,3 +1,4 @@
+import { stubLiveMessage } from "./live-message-fixture";
 import { expectDraft } from "./composer-draft";
 import { FIXTURE_AGENT_REGISTRATION } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
@@ -53,14 +54,19 @@ for (const mobile of [false, true]) {
   if (mobile) {
     await page.getByTestId("document-tail-trigger").tap();
   }
-  const draft = page.locator('[data-live-block-editor="insert"]').first();
+  const draft = await stubLiveMessage(page, "route-mention");
   await draft.fill("@");
   await expect(page.getByRole("listbox").getByText("In this conversation", { exact: true })).toBeVisible();
   const instance = page.getByRole("option", { name: /^codex:1\s/u });
   await expect(instance).toBeVisible();
   await expect(page.locator(".app-composer-box")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("active-instance-mention.png") });
+  expect(await fixtureRequestBodies(page, "route-mention")).toEqual([]);
   await instance.click();
+  await expect(draft).toHaveAttribute("data-live-block-id", "route-mention");
+  expect(await fixtureRequestBodies(page, "route-mention")).toEqual([
+    expect.objectContaining({ body: "@codex:1", launch: true }),
+  ]);
   await expectDraft(draft, "@codex:1 ");
   });
  });
