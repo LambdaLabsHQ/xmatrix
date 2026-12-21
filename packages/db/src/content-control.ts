@@ -149,6 +149,12 @@ function heldOwnerRef(rows: readonly QueryResultRow[], expected: {
   return serializeRef(row);
 }
 
+type CommitContentRef = {
+    requestId: string; commandId: string; intentId: string; expectedIntentVersion: number;
+    refId: string; ownerKind: string; ownerId: string; scopeId: string; objectKey: string;
+    checksum: string; encodedBytes: number; verifiedAt: string; principal: ContentPrincipal;
+  };
+
 export class PostgresContentRepository {
   private readonly spaces: WritableSpacePlacements;
   private readonly channelDirectory: PostgresChannelSpaceDirectory;
@@ -659,11 +665,26 @@ export class PostgresContentRepository {
         multipart_sha256_state=NULL,multipart_parts=NULL`, values: [] });
   }
 
-  async commitRef(input: {
-    requestId: string; commandId: string; intentId: string; expectedIntentVersion: number;
-    refId: string; ownerKind: string; ownerId: string; scopeId: string; objectKey: string;
-    checksum: string; encodedBytes: number; verifiedAt: string; principal: ContentPrincipal;
-  }): Promise<Record<string, unknown>> {
+  async commitRef(input: CommitContentRef): Promise<Record<string, unknown>> {
+    if (input.ownerKind === "document_comment") throw new ContentControlError(
+      "forbidden", 403, "Use the document comment transaction",
+    );
+    const prepared = await this.prepareRef(input);
+    const receipt = await this.spaces.retryTransaction(input.requestId, "content.ref.commit", prepared.placement, prepared.commit);
+    await receipt.publish();
+    return receipt.result;
+  }
+
+  /** A comment and its private holds commit together on the Channel shard. */
+  async prepareCommentRef(input: Omit<CommitContentRef, "ownerKind">, spaceId: string) {
+    const prepared = await this.prepareRef({ ...input, ownerKind: "document_comment" });
+    if (prepared.placement.spaceId !== spaceId || !input.scopeId.startsWith("channel:")) {
+      throw new ContentControlError("forbidden", 403, "Invalid comment media placement");
+    }
+    return prepared.commit;
+  }
+
+  private async prepareRef(input: CommitContentRef) {
     const { requestId, commandId } = command(input);
     const intentId = text(input.intentId, "intentId");
     const refId = text(input.refId, "refId");
@@ -685,7 +706,7 @@ export class PostgresContentRepository {
     const scope = await this.resolveScope(requestId, scopeId);
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.ref.commit", scope.spaceId);
-    const { result, routeSource } = await this.spaces.retryTransaction(requestId, "content.ref.commit", placement, async (tx) => {
+    const commit = async (tx: DatabaseTransaction) => {
       if (scope.readerUserId) {
         await this.authorize(tx, scope, input.principal, "content_terminalize");
         await this.requireUncollectedObject(tx, scope.spaceId, input.objectKey);
@@ -700,7 +721,7 @@ export class PostgresContentRepository {
         });
       }
       const prior = await this.replay(tx, scope.spaceId, commandId, "commit-blob-ref", requestDigest);
-      if (prior) return { result: prior, routeSource: undefined };
+      if (prior) return { result: prior, publish: () => publish(prior) };
       if (!scope.readerUserId) await this.authorize(tx, scope, input.principal, "content_terminalize");
       const existing = await tx.query<QueryResultRow>({
         name: "content_ref_existing_v1",
@@ -824,26 +845,28 @@ export class PostgresContentRepository {
       }
       const routeSource = await this.commitBatch(tx, { spaceId: scope.spaceId, commandId, kind: "commit-blob-ref",
         requestDigest, aggregateId: String(result.refId), result, now });
-      return { result, routeSource };
-    });
-    const resolved = routeSource ?? await this.readRouteSource(requestId, placement, "content-ref");
-    // Always retire the consumed upload intent and repair the canonical ref route in one batch.
-    await this.entityDirectory.publishMany(
-      { requestId, operation: "content-intent.directory-publish" },
-      [
-        {
-          kind: "content-intent", entityId: intentId, spaceId: placement.spaceId, shardId: placement.shardId,
-          placementEpoch: placement.placementEpoch, entityVersion: input.expectedIntentVersion + 1,
-          routeVersion: resolved.routeVersion, state: "deleted", updatedAt: resolved.updatedAt,
-        },
-        {
-          kind: "content-ref", entityId: String(result.refId), spaceId: placement.spaceId, shardId: placement.shardId,
-          placementEpoch: placement.placementEpoch, entityVersion: 1,
-          routeVersion: resolved.routeVersion, state: "active", updatedAt: resolved.updatedAt,
-        },
-      ],
-    );
-    return result;
+      return { result, publish: () => publish(result, routeSource) };
+    };
+    const publish = async (result: Record<string, unknown>, routeSource?: Awaited<ReturnType<typeof this.readRouteSource>>) => {
+      const resolved = routeSource ?? await this.readRouteSource(requestId, placement, "content-ref");
+      // Always retire the consumed upload intent and repair the canonical ref route in one batch.
+      await this.entityDirectory.publishMany(
+        { requestId, operation: "content-intent.directory-publish" },
+        [
+          {
+            kind: "content-intent", entityId: intentId, spaceId: placement.spaceId, shardId: placement.shardId,
+            placementEpoch: placement.placementEpoch, entityVersion: input.expectedIntentVersion + 1,
+            routeVersion: resolved.routeVersion, state: "deleted", updatedAt: resolved.updatedAt,
+          },
+          {
+            kind: "content-ref", entityId: String(result.refId), spaceId: placement.spaceId, shardId: placement.shardId,
+            placementEpoch: placement.placementEpoch, entityVersion: 1,
+            routeVersion: resolved.routeVersion, state: "active", updatedAt: resolved.updatedAt,
+          },
+        ],
+      );
+    };
+    return { placement, commit };
   }
 
   private async locateRef(requestId: string, refId: string): Promise<QueryResultRow> {
@@ -894,7 +917,7 @@ export class PostgresContentRepository {
       if (!rows[0]) throw new ContentControlError("blob_ref_not_found", 404, "blob reference not found");
       // Decision evidence has additional source-publication and expiry checks.
       // Generic blob reads must not bypass the dedicated forensic reader.
-      if (["summon_decision", "connector_result"].includes(String(rows[0].owner_kind))) throw new ContentControlError(
+      if (["summon_decision", "connector_result", "document_comment"].includes(String(rows[0].owner_kind))) throw new ContentControlError(
         rows[0].owner_kind === "summon_decision" ? "decision_reader_required" : "private_record_reader_required",
         403, "Private records require their dedicated reader",
       );
@@ -1521,6 +1544,59 @@ export class PostgresContentRepository {
     return rows.map((row) => String(row.space_id));
   }
 
+  private async removeHeldRef(tx: DatabaseTransaction, spaceId: string, rootSetId: string,
+    refId: string, row: QueryResultRow, now: string, requestedAt?: string) {
+    await tx.query({
+      name: "content_ref_release_v1",
+      text: `DELETE FROM data.content_refs WHERE space_id = $1 AND root_set_id = $2
+        AND generation = 0 AND ref_id = $3`,
+      values: [spaceId, rootSetId, refId], maxRows: 0,
+    });
+    const released = await this.releaseHeldObject(
+      tx, spaceId, String(row.child_object_id), Number(row.byte_length), now);
+    const requested = requestedAt ? new Date(requestedAt).getTime() : 0;
+    const notBefore = new Date(Math.max(requested, Date.parse(now) + GC_SAFETY_MS,
+      new Date(row.gc_not_before as Date | string).getTime())).toISOString();
+    if (released) await tx.query({
+      name: "content_gc_nominate_v1",
+      text: `INSERT INTO data.content_gc_candidates
+        (space_id,object_id,storage_key,content_hash,reason,unreferenced_at,not_before,
+         status,version,lease_until,attempts,last_checked_at,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,'blob-unreferenced',$5,$6,'pending',1,NULL,0,NULL,$5,$5)
+        ON CONFLICT (space_id,object_id) DO UPDATE SET
+          not_before = GREATEST(data.content_gc_candidates.not_before,EXCLUDED.not_before),
+          status = 'pending',version = data.content_gc_candidates.version + 1,
+          lease_until = NULL,updated_at = EXCLUDED.updated_at`,
+      values: [spaceId, row.child_object_id, row.storage_key, row.checksum, now, notBefore],
+      maxRows: 0,
+    });
+    return notBefore;
+  }
+
+  /** Called only after the author/version checked discussion delete, in that same transaction. */
+  async releaseCommentFilesInTx(tx: DatabaseTransaction, input: {
+    requestId: string; spaceId: string; channelId: string; refIds: readonly string[]; now: string;
+  }) {
+    const { requestId, spaceId, channelId, refIds, now } = input;
+    const scope = `channel:${channelId}`;
+    const rows = await tx.query<QueryResultRow>({
+      name: "document_comment_files_release_lock_v1",
+      text: `SELECT r.ref_id, r.child_object_id, o.byte_length, o.storage_key, o.checksum, o.gc_not_before
+        FROM data.content_refs r JOIN data.content_objects o
+          ON o.space_id=r.space_id AND o.object_id=r.child_object_id
+        WHERE r.space_id=$1 AND r.root_set_id=$2 AND r.generation=0
+          AND r.owner_kind='document_comment' AND r.ref_id=ANY($3::text[])
+        ORDER BY r.child_object_id, r.ref_id FOR UPDATE OF r,o`,
+      values: [spaceId, scope, refIds], maxRows: refIds.length,
+    });
+    for (const row of rows) await this.removeHeldRef(tx, spaceId, scope, String(row.ref_id), row, now);
+    return async () => {
+      const placement = await this.spaces.resolve(requestId, "content.ref.release", spaceId);
+      await this.publishEntityRoutes(requestId, placement, "content-ref",
+        rows.map(row => ({ entityId: String(row.ref_id), state: "deleted", entityVersion: 2 })));
+    };
+  }
+
   async releaseRef(input: {
     requestId: string; commandId: string; refId: string; expectedRefVersion: number;
     notBefore?: string; principal: ContentPrincipal;
@@ -1550,31 +1626,11 @@ export class PostgresContentRepository {
         values: [scope.spaceId, located.root_set_id, refId], maxRows: 1,
       });
       const row = rows[0];
+      if (row?.owner_kind === "document_comment") throw new ContentControlError(
+        "forbidden", 403, "Comment attachments belong to the discussion",
+      );
       if (!row) throw new ContentControlError("blob_ref_not_found", 404, "blob reference not found");
-      await tx.query({
-        name: "content_ref_release_v1",
-        text: `DELETE FROM data.content_refs WHERE space_id = $1 AND root_set_id = $2
-          AND generation = 0 AND ref_id = $3`,
-        values: [scope.spaceId, located.root_set_id, refId], maxRows: 0,
-      });
-      const released = await this.releaseHeldObject(
-        tx, scope.spaceId, String(row.child_object_id), Number(row.byte_length), now);
-      const requested = input.notBefore ? new Date(input.notBefore).getTime() : 0;
-      const notBefore = new Date(Math.max(requested, Date.parse(now) + GC_SAFETY_MS,
-        new Date(row.gc_not_before as Date | string).getTime())).toISOString();
-      if (released) await tx.query({
-        name: "content_gc_nominate_v1",
-        text: `INSERT INTO data.content_gc_candidates
-          (space_id,object_id,storage_key,content_hash,reason,unreferenced_at,not_before,
-           status,version,lease_until,attempts,last_checked_at,created_at,updated_at)
-          VALUES ($1,$2,$3,$4,'blob-unreferenced',$5,$6,'pending',1,NULL,0,NULL,$5,$5)
-          ON CONFLICT (space_id,object_id) DO UPDATE SET
-            not_before = GREATEST(data.content_gc_candidates.not_before,EXCLUDED.not_before),
-            status = 'pending',version = data.content_gc_candidates.version + 1,
-            lease_until = NULL,updated_at = EXCLUDED.updated_at`,
-        values: [scope.spaceId, row.child_object_id, row.storage_key, row.checksum, now, notBefore],
-        maxRows: 0,
-      });
+      const notBefore = await this.removeHeldRef(tx, scope.spaceId, String(located.root_set_id), refId, row, now, input.notBefore);
       const result = { released: true, refId, objectKey: row.storage_key,
         contentHash: row.checksum, notBefore };
       await this.commit(tx, { spaceId: scope.spaceId, commandId, kind: "release-blob-ref",
