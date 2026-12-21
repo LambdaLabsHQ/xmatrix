@@ -465,7 +465,8 @@ mod tests {
         let turn_taught = channel_turn(&prompts, "channel-1", true);
         assert!(turn_taught.contains("stays local"));
         assert!(turn_taught.contains("current for the reader in place"));
-        assert!(turn_taught.contains("back-patch above newer turns"));
+        assert!(turn_taught.contains("never back-patch new progress above newer turns"));
+        assert!(turn_taught.contains("edit/delete own stale blocks"));
         assert!(turn_taught.contains("advance it on turn 1"));
         assert!(turn_taught.contains("unfinished"));
         assert!(

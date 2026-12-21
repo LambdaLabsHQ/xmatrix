@@ -95,11 +95,12 @@ test("editing a root block that has a live xmatrix-summon sibling anchors new re
   assert.doesNotMatch(text, /- #2 \[id=xmatrix-summon:m1\]/u);
 });
 
-test("new follow-up messages instruct replying at the current frontier without back-patching older blocks", () => {
+test("new follow-up messages instruct replying at the current frontier while allowing in-place cleanup of invalidated own blocks", () => {
   const followUp = { ...base, messageId: "m4", sequence: 4, entityVersion: 1, body: "follow-up feedback" };
   const text = renderAgentTurnMessage(followUp, {}, AT);
   assert.match(text, /under:m4/u);
   assert.match(text, /do not back-patch new progress into an older block above newer turns/u);
+  assert.match(text, /invalidates or supersedes your own earlier conclusion block/u);
 });
 
 test("inline comment roots and comment replies require an in-thread reply and optional link to anchored body edits", () => {

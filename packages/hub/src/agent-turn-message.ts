@@ -250,7 +250,7 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
     : message.messageId;
   const place = `For new material here use \`⟦doc ${anchor}:${anchorTarget}⟧\`. Use \`append\` only for independent new material.`;
   if (!edited) {
-    return `\n\n[xMatrix document placement] ${place} Keep responses to new turns at this frontier (or \`append\` at the tail if newer messages already follow it); do not back-patch new progress into an older block above newer turns.`;
+    return `\n\n[xMatrix document placement] ${place} Keep responses to new turns at this frontier (or \`append\` at the tail if newer messages already follow it); do not back-patch new progress into an older block above newer turns. If this turn invalidates or supersedes your own earlier conclusion block, rewrite that block in place (\`patch:<id>\`/\`edit:<id>\`) or delete it (\`delete:<id>\`) so readers never see conflicting conclusions.`;
   }
   const lines: string[] = [];
   let downstreamCount = 0;
