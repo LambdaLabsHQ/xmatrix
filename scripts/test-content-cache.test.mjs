@@ -217,7 +217,7 @@ test("ignores TypeScript import().Type queries, prunes destructured await import
       exports: { ".": { default: "./dist/index.js" } },
     }),
     "packages/protocol/src/alpha.ts": "export const alphaFn = () => 1;\nexport type AlphaType = { a: number };\n",
-    "packages/protocol/src/beta.ts": "export const betaFn = () => 2;\n",
+    "packages/protocol/src/beta.ts": "export const betaFn = () => 2;\nexport type BetaType = { b: number };\n",
     "packages/protocol/src/index.ts": [
       "export { alphaFn, type AlphaType } from './alpha.js';",
       "export { betaFn } from './beta.js';",
@@ -242,7 +242,19 @@ test("ignores TypeScript import().Type queries, prunes destructured await import
       "}",
       "",
     ].join("\n"),
+    "packages/db/src/inline-type-only.ts": [
+      "import { type BetaType } from '../../protocol/src/beta.ts';",
+      "export function describeBeta(x: BetaType): number { return x.b; }",
+      "",
+    ].join("\n"),
+    "packages/db/src/side-effect-empty.ts": [
+      "import {} from '../../protocol/src/beta.ts';",
+      "export const sideEffectLoaded = true;",
+      "",
+    ].join("\n"),
     "packages/db/test/type-query.test.mjs": "import { run } from '../src/type-query.ts';\nconsole.log(run);\n",
+    "packages/db/test/inline-type-only.test.mjs": "import { describeBeta } from '../src/inline-type-only.ts';\nconsole.log(describeBeta);\n",
+    "packages/db/test/side-effect-empty.test.mjs": "import { sideEffectLoaded } from '../src/side-effect-empty.ts';\nconsole.log(sideEffectLoaded);\n",
     "packages/db/test/runtime-promise.test.mjs": "import { loadAll } from '../src/runtime-promise.ts';\nconsole.log(loadAll);\n",
     "packages/db/test/destructured.test.mjs": "const { alphaFn: fn } = await import('@xmatrix/protocol');\nconsole.log(fn);\n",
     "packages/db/test/destructured-rest.test.mjs": "const { alphaFn, ...rest } = await import('@xmatrix/protocol');\nconsole.log(alphaFn, rest);\n",
@@ -250,21 +262,26 @@ test("ignores TypeScript import().Type queries, prunes destructured await import
 
   const files = [
     "packages/db/test/type-query.test.mjs",
+    "packages/db/test/inline-type-only.test.mjs",
+    "packages/db/test/side-effect-empty.test.mjs",
     "packages/db/test/runtime-promise.test.mjs",
     "packages/db/test/destructured.test.mjs",
     "packages/db/test/destructured-rest.test.mjs",
   ];
   partitionCachedTests({ rootDir: root, scope: "db-unit", files, env }).recordPassed();
 
-  // Mutating beta.ts must NOT invalidate type-query.test.mjs or destructured.test.mjs,
-  // while runtime `.then(...)` and `...rest` destructuring stay fail-closed.
-  await writeFile(path.join(root, "packages/protocol/src/beta.ts"), "export const betaFn = () => 3;\n");
+  // Mutating beta.ts must NOT invalidate type-query.test.mjs, inline-type-only.test.mjs,
+  // or destructured.test.mjs, while runtime `.then(...)`, side-effect `import {}`, and
+  // `...rest` destructuring stay fail-closed.
+  await writeFile(path.join(root, "packages/protocol/src/beta.ts"), "export const betaFn = () => 3;\nexport type BetaType = { b: number };\n");
   const afterBeta = partitionCachedTests({ rootDir: root, scope: "db-unit", files, env });
   assert.deepEqual(afterBeta.cachedFiles, [
     "packages/db/test/type-query.test.mjs",
+    "packages/db/test/inline-type-only.test.mjs",
     "packages/db/test/destructured.test.mjs",
   ]);
   assert.deepEqual(afterBeta.uncachedFiles, [
+    "packages/db/test/side-effect-empty.test.mjs",
     "packages/db/test/runtime-promise.test.mjs",
     "packages/db/test/destructured-rest.test.mjs",
   ]);

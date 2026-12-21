@@ -28,7 +28,7 @@ import {
 } from "./machine-action-routes";
 import { machineDatabase } from "./machines";
 import { privateRouteResponse } from "./private-route-response";
-import { listSpaces } from "./spaces";
+import { listSpaces } from "./space-reads";
 import type { Env } from "./types";
 
 const HUMAN_ONLY = "Codex voice requires a signed-in Space member";

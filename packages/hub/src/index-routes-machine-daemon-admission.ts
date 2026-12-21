@@ -3,11 +3,10 @@ import { HUB_ROUTES , utf8ByteLength } from "@xmatrix/protocol";
 import type { Env } from "./types";
 import {
   productCommandId,
-  machineDaemonControl,
-  machineDaemonLifecycleReport,
   requireMachineDaemonAuth,
   requestErrorResponse,
 } from "./index-shared";
+import { machineDaemonControl, machineDaemonLifecycleReport } from "./machine-daemon-request";
 import { admitMachineDaemonSpawn } from "./machine-daemon-agent-run-authorization";
 import { recordAgentLaunchStage } from "./postgres-observability";
 import { controlErrorResponse } from "./postgres-authority-http";

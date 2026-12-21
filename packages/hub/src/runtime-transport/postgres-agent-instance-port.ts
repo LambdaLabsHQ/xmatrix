@@ -131,7 +131,7 @@ import {
   usageLimitHandoffTarget,
   usageLimitHandoffIds,
 } from "./agent-usage-limit-handoff";
-import { recordInstancePresentation, runtimeRepository } from "../runtime";
+import { recordInstancePresentation, runtimeRepository } from "../runtime-repository";
 import { deliverQuotaWakes } from "../quota-waits";
 import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";

@@ -5,7 +5,7 @@ import {
   RegistrationAccessError, registrationQuotaProbeTargets, registrationQuotaRetryProbes, settleRegistrationQuotaWaits,
   waitedRegistrationsOnMachine, waitForRegistrationQuota, type AuthorityDatabase, type ReadyRegistrationQuotaWait,
 } from "@xmatrix/db";
-import { runtimePlacement } from "./runtime";
+import { runtimePlacement } from "./runtime-repository";
 import { issueRegistrationQuotaProbes, type QuotaProbeIssueDependencies } from "./agent-routing-quota-refresh";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import type { Env } from "./types";

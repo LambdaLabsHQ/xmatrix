@@ -7,7 +7,7 @@ import {
 } from "./app-connectors";
 import type { Env } from "./types";
 import { appCommand, CONNECTED_APPS_NEED_MEMBER, listAppSourceRelations, usableAppConnections } from "./apps";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import { connectionActionRefusal } from "./connectors/connector-commands";
 import { publishCommandStatus } from "./connectors/command-support";
 import {

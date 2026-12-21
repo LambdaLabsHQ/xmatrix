@@ -3,7 +3,7 @@ import { voiceRequest } from "./voice-handoff";
 import { authorizeVoiceHandoff, resolveVoiceFinal } from "./voice-handoff-authority";
 import { readThroughSequenceValid, runAttributionIdentityMatches } from "@xmatrix/core-mbt";
 import type { Context, Hono } from "hono";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import {
   AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE,
   SPACE_CONNECTOR,
@@ -26,7 +26,7 @@ import {
 import { ChannelActivityInvalid } from "@xmatrix/protocol";
 import type { ChannelAppMention, ChannelAttachment, InstanceRecord } from "@xmatrix/protocol";
 import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-launch-context";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import { SPACE_SUBSCRIPTIONS } from "./space-flow-subscription";
 import { commandScope } from "./connectors/command-support";
 import { applyConnectorSubscription } from "./connectors/subscription-command";

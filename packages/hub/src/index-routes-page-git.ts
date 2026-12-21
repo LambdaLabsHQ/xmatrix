@@ -2,7 +2,7 @@ import { namedPageBody, PageControlError, PostgresPageRepository } from "@xmatri
 import type { Context, Hono } from "hono";
 import type { AuthUser } from "./auth";
 import { requireAuth } from "./index-shared";
-import { sessionCall, sessionPrincipal } from "./index-routes-pages";
+import { sessionCall, sessionPrincipal } from "./page-session-client";
 import {
   buildPageHistory, commitFiles, commitParents, concatBytes, pagePaths, pktLine, readPack, writePack,
   type GitObject,

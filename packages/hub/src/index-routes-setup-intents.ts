@@ -9,7 +9,7 @@ import { readBearerToken } from "./auth";
 import { getDeviceAuthBroker, internalClientHeaders, jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
 import { listAgentRegistrations } from "./agent-registrations";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
-import { getSpace } from "./spaces";
+import { getSpace } from "./space-reads";
 
 const NO_STORE = { "cache-control": "private, no-store" };
 

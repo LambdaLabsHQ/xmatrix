@@ -2052,8 +2052,16 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/document-comments-identity-postgres.test.mjs": {
+      "durationMs": 12000,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/document-comments-postgres.test.mjs": {
-      "durationMs": 6500,
+      "durationMs": 14000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 1,

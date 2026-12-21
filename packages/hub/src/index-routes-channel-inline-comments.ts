@@ -59,7 +59,7 @@ import {
   agentMessagePresentationForLiveBinding,
   loadLiveAgentPresenceFromRuntime,
 } from "./runtime-transport/agent-presence-snapshot";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 
 export { loadChannelResolverInstances };

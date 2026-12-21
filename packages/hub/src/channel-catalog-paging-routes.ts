@@ -18,7 +18,7 @@ import {
   requireAuth,
   requireSignedAuthWithRevocation,
 } from "./index-shared";
-import { channelCatalogPage, resolveChannelCatalog } from "./spaces";
+import { channelCatalogPage, resolveChannelCatalog } from "./space-reads";
 import { readAttentionSnapshotForUser } from "./channel-catalog-read";
 import {
   tryLoadLiveHumanPresenceFromRuntime,

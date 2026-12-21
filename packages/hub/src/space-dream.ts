@@ -29,7 +29,7 @@ import type { AuthUser } from "./auth";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
-import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./index-routes-pages";
+import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./page-session-client";
 import { runningPageNornPrograms } from "./norn-page-programs";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";

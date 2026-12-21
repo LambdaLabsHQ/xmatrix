@@ -8,7 +8,7 @@ import { registerAgentRoutingRoutes } from "./index-routes-agent-routing";
 import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
 import { actorUserId, requireAuth, requireHumanAuth, jsonErrors } from "./index-shared";
 import { claimFirstMessageLaunch, dispatchRegistrationLaunchAnyway, messageAskAction, showFirstMessageLaunch } from "./registration-launch-dispatch";
-import { runtimePlacement, runtimeRepository } from "./runtime";
+import { runtimePlacement, runtimeRepository } from "./runtime-repository";
 import { evictCachedMessageRoute, postgresCachedMessageRoute, staleChannelRoute } from "./postgres-message-authority";
 import { summonFirstMessageHarness } from "./product-message-post-commit";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";

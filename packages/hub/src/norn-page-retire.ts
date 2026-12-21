@@ -8,7 +8,7 @@ import {
 } from "@xmatrix/db";
 import { memoryNornAutoRetireDecision } from "@xmatrix/core-mbt";
 import { listPageNornRunNames, removePageNornRunBlocks } from "@xmatrix/protocol";
-import { sessionCall } from "./index-routes-pages";
+import { sessionCall } from "./page-session-client";
 import { nornBlocks } from "./norn-host";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityFleet } from "./postgres-authority-fleet";

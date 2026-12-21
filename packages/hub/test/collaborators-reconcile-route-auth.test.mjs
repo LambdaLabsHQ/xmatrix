@@ -174,6 +174,7 @@ function createAgentLaunchFixture({ denyChannels = new Set(["channel-other-space
       case "./agent-run-channel-delegation":
         return { agentRunDelegationDenied };
       case "./runtime":
+      case "./runtime-repository":
         return {
           runtimePlacement: () => ({}),
           runtimeRepository: () => ({

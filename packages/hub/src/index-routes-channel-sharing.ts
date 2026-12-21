@@ -19,7 +19,7 @@ import {
   type ChannelDocumentHistoryMessage,
 } from "./channel-document-history";
 import { appOrigin, shareSiteOrigin } from "./deployment-origins";
-import { pageDatabaseOptions } from "./index-routes-pages";
+import { pageDatabaseOptions } from "./page-session-client";
 import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
 import { sendPageShareEmails } from "./page-share-email";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";

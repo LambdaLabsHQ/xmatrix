@@ -8,7 +8,7 @@ const manifest = protocol.APP_CONNECTOR_PROVIDER_MANIFESTS.find(p => p.id === "a
 async function scopeWith(connections, checkConnection = async () => { throw new Error("only Space admins check connections"); }) {
   const { commandScope } = await loadCommonJsSourceModule(new URL("../src/connectors/command-support.ts", import.meta.url), name => ({
     "@xmatrix/protocol": protocol,
-    "../spaces": { getChannel: async () => ({ channel: { spaceId: "s" } }) },
+    "../space-reads": { getChannel: async () => ({ channel: { spaceId: "s" } }) },
     "../apps": { usableAppConnections: async () => connections },
   })[name] ?? {});
   return commandScope(manifest, { env: {}, channelId: "c", actorUserId: "u" }, checkConnection);

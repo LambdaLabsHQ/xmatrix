@@ -11,7 +11,7 @@ import {
   type TextTaskResult,
 } from "@xmatrix/protocol";
 import { channelMessageHistory } from "./channel-messages";
-import { pageDatabaseOptions, sessionCall } from "./index-routes-pages";
+import { pageDatabaseOptions, sessionCall } from "./page-session-client";
 import { machineDatabase } from "./machines";
 import {
   applyMemoryOrganizerPageUpdates,
@@ -40,7 +40,7 @@ import type { PageSessionPrincipal } from "./page-session";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { countActiveDreamAgents } from "./space-dream-policy";
 import { spaceLanguage, type SpaceLanguage } from "./space-language";
-import { channelSpaceId, getChannel, getSpace } from "./spaces";
+import { channelSpaceId, getChannel, getSpace } from "./space-reads";
 import { issueTextTask, textTaskMachines, type TextTaskMachine } from "./text-task-machines";
 import type { Env } from "./types";
 

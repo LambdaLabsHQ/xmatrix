@@ -16,7 +16,7 @@
  */
 import type { Env } from "./types";
 import { getRelayRuntime } from "./index-shared";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import {
   loadLiveHumanPresenceFromRuntime,
   overlayChannelsWithLiveHumanPresence,

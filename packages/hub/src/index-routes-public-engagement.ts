@@ -7,7 +7,7 @@ import {
   PostgresPublicEngagementRepository,
 } from "@xmatrix/db";
 import { isValidPublicShareId, sha256Hex, type PublicShareKind } from "@xmatrix/protocol";
-import { pageDatabaseOptions } from "./index-routes-pages";
+import { pageDatabaseOptions } from "./page-session-client";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { jsonBody } from "./route-json";
 import type { Env } from "./types";

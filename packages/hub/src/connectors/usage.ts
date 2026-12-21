@@ -1,7 +1,7 @@
 import { APP_CONNECTOR_PROVIDER_MANIFESTS, appResultRetentionDays, appResultRetentionNotice } from "@xmatrix/protocol";
 import { listAppConnections } from "../apps";
 import { nornConnectorEventSpecs } from "../norn-libraries";
-import { getChannel } from "../spaces";
+import { getChannel } from "../space-reads";
 import type { Env } from "../types";
 import { record } from "./record";
 import { connectorActionCatalog } from "./action-catalog";

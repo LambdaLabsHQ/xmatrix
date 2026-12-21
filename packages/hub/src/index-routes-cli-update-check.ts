@@ -7,7 +7,7 @@ import { HUB_ROUTES, type MachineCliUpdateCheckResponse, type MachineCliUpdateSt
 import { failMachineCliUpdateCheck, requestMachineCliUpdateCheck, type MachineCliUpdateCheckDecision } from "@xmatrix/db";
 import type { Env } from "./types";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
-import { RELAY_RUNTIME_CLI_UPDATE_CHECK_PATH } from "./runtime-transport/relay-runtime-product-adapter";
+import { RELAY_RUNTIME_CLI_UPDATE_CHECK_PATH } from "./runtime-transport/relay-runtime-product-paths";
 
 /**
  * The owner's view shows a Machine's CLI behind its channel and asks its

@@ -40,7 +40,6 @@ import { accountIdentityRevoked } from "./account-identity-status";
 import { MachineDaemonCredentialError } from "./connections/machine-daemon/credential-failure";
 export { betterAuthRouteGroup, logBetterAuthHandlerMetrics } from "./auth-observability";
 import {
-  machineDaemonCommandPrincipal,
   verifyMachineDaemonCredential,
   type MachineDaemonPrincipal,
 } from "./connections/machine-daemon/auth";
@@ -48,8 +47,8 @@ import {
   RELAY_R2_BLOB_REF_PATH,
   RELAY_R2_BLOB_REF_RELEASE_PATH,
   RELAY_R2_UPLOAD_INTENT_PATH,
-  type RelayR2UploadPrincipal,
-} from "./relay-r2-upload-private-api";
+} from "./relay-r2-upload-paths";
+import type { RelayR2UploadPrincipal } from "./relay-r2-upload-private-api";
 import {
   RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH,
 } from "./relay-r2-private-api";
@@ -60,10 +59,8 @@ import { AgentRunDelegationError, requireAgentRunChannelDelegation } from "./age
 import { reportError, type ErrorReportContext } from "@xmatrix/protocol/error-reporting";
 import { AgentChannelAccessError, ControlError } from "@xmatrix/db";
 import { domainFailure, failureResponse, transientFailure, type RequestFailure } from "./error-contract";
-import { machineDaemonCommand } from "./machines";
-import { machineRunLifecycleReport } from "./machine-run-lifecycle-report";
-import { runtimeRepository } from "./runtime";
-import { getChannel, getSpace } from "./spaces";
+import { runtimeRepository } from "./runtime-repository";
+import { getChannel, getSpace } from "./space-reads";
 export { privateResponse } from "./private-response";
 export { transientError } from "./error-contract";
 
@@ -720,25 +717,6 @@ export async function jsonErrors(c: Context, work: () => Promise<Response>): Pro
   } catch (error) {
     return requestErrorResponse(c, error);
   }
-}
-
-/** A daemon's identity on a command or report it sends about its own Machine. */
-function machineDaemonIdentity(principal: MachineDaemonPrincipal) {
-  return {
-    ownerUserId: principal.ownerUserId, ownerEmail: principal.ownerEmail,
-    machineId: principal.machineId, hostId: principal.hostId, hostName: principal.hostName,
-    metadata: {}, capabilities: [], principal: machineDaemonCommandPrincipal(principal),
-  };
-}
-
-/** A Machine Daemon control command carrying the daemon's identity. */
-export function machineDaemonControl(env: Env, principal: MachineDaemonPrincipal, command: Record<string, unknown>) {
-  return machineDaemonCommand(env, { ...command, ...machineDaemonIdentity(principal) });
-}
-
-/** A Run lifecycle event the daemon reports, carrying its identity, recorded on the Run's Space shard. */
-export function machineDaemonLifecycleReport(env: Env, principal: MachineDaemonPrincipal, report: Record<string, unknown>) {
-  return machineRunLifecycleReport(env, { ...report, ...machineDaemonIdentity(principal) });
 }
 
 /** The Space as the user now sees it, answered as `{ space }`. */

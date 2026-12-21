@@ -7,7 +7,7 @@ import type { ChannelDocumentWindow } from "./channel-document-adapter";
 import { evaluateCrystallizePlan } from "./channel-inline-comments";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
 import type { DocumentWriteActor } from "./document-transactions";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import { publishDocumentCommentsChanged } from "./channel-live-judgment";
 import { updateCrossSourceDocumentComment } from "./channel-document-comments-store";
 import { DocumentTransactionHttpError } from "./document-transactions";
