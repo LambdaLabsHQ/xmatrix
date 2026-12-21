@@ -154,6 +154,13 @@ const hubTypecheck = {
   parallelGroup: "hub-checks",
   parallelLane: "typecheck",
 };
+const hubWritePorts = {
+  label: "Check Hub/DB single-writer capability ports",
+  command: pnpm,
+  args: ["run", "check:hub-db-write-ports"],
+  parallelGroup: "hub-checks",
+  parallelLane: "write-ports",
+};
 const hubBundle = {
   label: "Bundle hub for deploy",
   command: pnpm,
@@ -534,6 +541,13 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "ifc-dsl-check",
   },
+  {
+    label: "Check offline PostgreSQL SQL schema integrity",
+    command: pnpm,
+    args: ["run", "check:db-sql-schema"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "db-sql-schema-check",
+  },
 ];
 
 const partitions = {
@@ -591,6 +605,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     hubTest,
     hubBundle,
   ],
@@ -602,6 +617,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     {
       ...hubTest,
       label: "Test PostgreSQL workspace packages",
@@ -613,6 +629,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     hubBundle,
   ],
   "hub-packages": [
