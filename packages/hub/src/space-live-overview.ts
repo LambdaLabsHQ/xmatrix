@@ -19,7 +19,7 @@ import { commandScope } from "./connectors/command-support";
 import { applyConnectorSubscription } from "./connectors/subscription-command";
 import { parseConnectorSubscription } from "./connectors/subscription-parse";
 import { deterministicConversationId } from "./deterministic-id";
-import { pageDatabaseOptions } from "./index-routes-pages";
+import { pageDatabaseOptions } from "./page-session-client";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS, postgresAuthorityShardId } from "./postgres-authority-http";

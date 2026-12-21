@@ -45,7 +45,7 @@ import {
   channelMessageResponse,
   repairAgentSenderSnapshots,
 } from "./channel-messages";
-import { getSpace } from "./spaces";
+import { getSpace } from "./space-reads";
 import { readPostgresAdminOverview } from "./postgres-admin-overview";
 import { withSignups } from "./admin-overview-merge";
 import { readPostgresAdminSpaceDetail } from "./postgres-admin-space-detail";

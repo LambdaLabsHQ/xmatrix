@@ -16,7 +16,7 @@ import {
   planChannelCatalogDelta,
   type CatalogRevisionVector,
 } from "./channel-catalog-sync-token";
-import { getChannelCatalogRevision } from "./spaces";
+import { getChannelCatalogRevision } from "./space-reads";
 
 const CATALOG_SYNC_PROTOCOL_VERSION = 1 as const;
 export type SyncedChannelCatalogRead = ChannelCatalogRead;

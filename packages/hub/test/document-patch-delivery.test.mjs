@@ -69,7 +69,7 @@ test("deliverDocumentPatchBatchSideEffects pushes every edit to existing Agents 
       if (name === "./channel-about-schedule") {
         return { scheduleChannelAbout: async () => undefined };
       }
-      if (name === "./runtime") {
+      if (name === "./runtime" || name === "./runtime-repository") {
         return { runtimeRepository: () => ({ listBirthplaceInstances: async () => [] }) };
       }
       return {};

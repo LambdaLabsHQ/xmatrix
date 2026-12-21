@@ -1,7 +1,7 @@
 import type { HarnessSignedOut } from "@xmatrix/protocol";
 import { publishStartupFallbackNotice } from "./machine-run-failure-notice";
 import { dispatchStartupFallback } from "./registration-launch-dispatch";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import type { Env } from "./types";
 
 /** What a signed-out refusal's notice offers: the program to sign in, and the

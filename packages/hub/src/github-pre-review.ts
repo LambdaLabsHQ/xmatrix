@@ -10,8 +10,8 @@ import { deterministicConversationId } from "./deterministic-id";
 import { launchConversationAgent, openConversation } from "./system-conversation";
 import type { Env } from "./types";
 import { findAppConnection } from "./apps";
-import { runtimeRepository } from "./runtime";
-import { getChannel } from "./spaces";
+import { runtimeRepository } from "./runtime-repository";
+import { getChannel } from "./space-reads";
 import {
   channelExposureReader, githubContentAllowedInChannel, spaceMayBePublic, type ChannelExposureReader,
 } from "./github-channel-exposure";

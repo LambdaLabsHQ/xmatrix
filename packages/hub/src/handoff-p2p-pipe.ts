@@ -2,7 +2,7 @@ import type { Hono } from "hono";
 import { HUB_ROUTES, lowercaseHex, timingSafeEqual } from "@xmatrix/protocol";
 import { jsonErrors, requireMachineDaemonAuth } from "./index-shared";
 import { relayRuntimeCellsForOwners, relayRuntimeSingleCell } from "./relay-authority-locator";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 
 export const RELAY_RUNTIME_HANDOFF_RELAY_PATH = "/internal/product-control/handoff-relay";

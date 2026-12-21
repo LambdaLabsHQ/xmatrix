@@ -5,7 +5,7 @@ import type {
   ChannelProjectionCacheManifest,
   SerializedChannel,
 } from "@xmatrix/protocol";
-import { getChannel, type SpacesEnv } from "../spaces";
+import { getChannel, type SpacesEnv } from "../space-reads";
 import {
   createChannelHumanPresenceOverlayer,
   type OpenChannelHumanMemberIdsBySpace,

@@ -12,7 +12,7 @@ test("document work uses only new operational mentions and keeps embedded text o
   const modules = {
     "@xmatrix/protocol": protocol,
     "./channel-inline-comments": inline,
-    "./spaces": { async getChannel() { return { channel: { instanceRecords: instances } }; } },
+    "./space-reads": { async getChannel() { return { channel: { instanceRecords: instances } }; } },
     "./channel-messages": { async deliverTargetedAgentWorkMessage(_, work) {
       live.push(work);
       return { delivered: work.instanceId === "c:1" };

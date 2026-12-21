@@ -8,12 +8,12 @@ import { currentInboxCoWrite } from "./agent-inbox";
 import { channelPeerInstances, parseLaunchCoWrite, readLaunchContext, type LaunchContext } from "./agent-launch-context";
 import { channelMessageHistory, channelMessageResult } from "./channel-messages";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
-import { linkedPages } from "./index-routes-pages";
+import { linkedPages } from "./page-session-client";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { runPrincipalOf } from "./run-principal";
 import { postgresDocumentWindows, withPostgresMessageRequestScope } from "./postgres-message-authority";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 
 /**

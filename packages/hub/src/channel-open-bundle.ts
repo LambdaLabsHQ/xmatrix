@@ -23,7 +23,7 @@ import { createChannelOpenPhaseMetrics, type ChannelOpenPhaseMetrics } from "./c
 import { connectorActionRequestRepository } from "./connectors/credentials";
 import { readConnectorPrivateResults, type PrivateConnectorResultsTimings } from "./connectors/private-result-content";
 import { pendingCrossSpaceReadsForChannel } from "./cross-space-read";
-import { pageDatabaseOptions } from "./index-routes-pages";
+import { pageDatabaseOptions } from "./page-session-client";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import {
@@ -32,7 +32,7 @@ import {
   postgresListChannelEvaluationTraces,
 } from "./postgres-message-authority";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import type { Env } from "./types";
 
 const MAX_BUNDLE_MESSAGE_IDS = 100;

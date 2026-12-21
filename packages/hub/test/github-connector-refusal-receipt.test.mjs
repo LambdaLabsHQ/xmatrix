@@ -31,7 +31,7 @@ async function receiptFor(body, github) {
       "@xmatrix/protocol": protocol,
       "./app-connectors": appConnectors,
       "./apps": apps,
-      "./spaces": { getChannel: async () => ({ channel: { spaceId: "space-1" } }) },
+      "./space-reads": { getChannel: async () => ({ channel: { spaceId: "space-1" } }) },
       "./connectors/connector-commands": { connectionActionRefusal: async () => undefined },
       "./connectors/command-support": support,
       "./github-subscription-domain": subscriptionDomain,

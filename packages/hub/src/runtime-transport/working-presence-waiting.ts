@@ -6,7 +6,7 @@ import {
 } from "@xmatrix/protocol";
 import { createPostgresAuthorityDatabase } from "../postgres-authority-fleet";
 import { postgresMessageRoute } from "../postgres-message-authority";
-import { runtimeDirectory } from "../runtime";
+import { runtimeDirectory } from "../runtime-repository";
 import type { Env } from "../types";
 
 export interface AgentWaitingCardSignal {

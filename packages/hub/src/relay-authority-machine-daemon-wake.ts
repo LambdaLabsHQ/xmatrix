@@ -7,7 +7,7 @@
 import {
   RELAY_RUNTIME_MACHINE_DAEMON_CLAIM_PATH,
   RELAY_RUNTIME_MACHINE_DAEMON_DELIVER_PATH,
-} from "./runtime-transport/relay-runtime-product-adapter";
+} from "./runtime-transport/relay-runtime-product-paths";
 import { machineDaemonDeliverable } from "./runtime-transport/machine-daemon-deliverable";
 
 export interface MachineDaemonWakeResult {

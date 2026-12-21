@@ -64,7 +64,7 @@ function fixture({ mode = null, failAtAuthorization, authorizationError, otherMa
         assert.equal(input.channelId, run.channelId); assert.equal(input.actorUserId, run.ownerUserId);
         return [{ providerId, status: "configured", id: changeConnection && ++scopes >= 3 ? "replaced" : "connection" }];
       } },
-    "../spaces": { getChannel: async () => ({ channel: { spaceId: "space" } }) },
+    "../space-reads": { getChannel: async () => ({ channel: { spaceId: "space" } }) },
     "@xmatrix/db": { ControlError },
     "../product-message-append": { dispatchProductMessageAppend: append },
     "./agent-caller": { callingAgentOf: async () => ({ name: "claude", harness: "claude" }) },

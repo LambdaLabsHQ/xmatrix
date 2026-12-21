@@ -1,7 +1,7 @@
 import { PostgresGovernanceRepository } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { record, text } from "./github-subscription-domain";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 
 /*

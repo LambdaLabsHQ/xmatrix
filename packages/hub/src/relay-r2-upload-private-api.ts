@@ -37,10 +37,18 @@ const SHA256 = /^[0-9a-f]{64}$/u;
 const ID = /^[A-Za-z0-9:_-]{1,160}$/u;
 const MAX_JSON_BYTES = 8 * 1024;
 
-export const RELAY_R2_UPLOAD_INTENT_PATH = "/api/relay-v2/private-r2/upload-intents";
-export const RELAY_R2_UPLOAD_PREFIX = "/api/relay-v2/private-r2/uploads";
-export const RELAY_R2_BLOB_REF_PATH = "/api/relay-v2/private-r2/blob-refs";
-export const RELAY_R2_BLOB_REF_RELEASE_PATH = "/api/relay-v2/private-r2/blob-refs/release";
+import {
+  RELAY_R2_UPLOAD_INTENT_PATH,
+  RELAY_R2_UPLOAD_PREFIX,
+  RELAY_R2_BLOB_REF_PATH,
+  RELAY_R2_BLOB_REF_RELEASE_PATH,
+} from "./relay-r2-upload-paths";
+export {
+  RELAY_R2_UPLOAD_INTENT_PATH,
+  RELAY_R2_UPLOAD_PREFIX,
+  RELAY_R2_BLOB_REF_PATH,
+  RELAY_R2_BLOB_REF_RELEASE_PATH,
+};
 
 /** The blob intents and references the upload API records. */
 export type RelayR2ContentAuthority = Pick<PostgresContentRepository,

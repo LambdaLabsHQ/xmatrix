@@ -1,4 +1,4 @@
-import { describePageConversations, MAX_PAGE_CONVERSATIONS, PageControlError, PostgresPageRepository, pageTitle,
+import { describePageConversations, MAX_PAGE_CONVERSATIONS, PageControlError, pageTitle,
   renamedPageBody, type DatabaseTransaction, type PagePrincipal } from "@xmatrix/db";
 import { pageSectionEditGate } from "@xmatrix/core-mbt";
 import { ServiceUnavailable } from "./error-contract";
@@ -41,13 +41,29 @@ import {
 } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import type { AuthUser } from "./auth";
-import { PAGE_SESSION_HEARTBEAT_PING, PAGE_SESSION_SUBPROTOCOL_PREFIX, pageSessionId } from "./page-session-do";
-import { PAGE_DOCUMENT_FRAGMENT, pageFragmentMarkdown, type PageSessionPresent, type PageSessionPrincipal } from "./page-session";
+import { PAGE_SESSION_HEARTBEAT_PING, PAGE_SESSION_SUBPROTOCOL_PREFIX } from "./page-session-do";
+import { PAGE_DOCUMENT_FRAGMENT, pageFragmentMarkdown, type PageSessionPresent } from "./page-session";
+import {
+  authorizePageMediaCommit,
+  linkedPages,
+  pageDatabaseOptions,
+  pageRepository as repository,
+  pageSessionStub as pageSession,
+  recordMemoryCursorTrail,
+  sessionCall,
+  sessionPrincipal,
+} from "./page-session-client";
+export {
+  authorizePageMediaCommit,
+  linkedPages,
+  pageDatabaseOptions,
+  recordMemoryCursorTrail,
+  sessionCall,
+  sessionPrincipal,
+};
 import { base64DecodeBytes, base64UrlEncodeBytes } from "./relay-v2-primitives";
 import * as Y from "yjs";
 import { pageConversation, pageTreeDiscussions, workingBySection } from "./page-conversations";
-import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
 import { requireMachineDaemonAuth } from "./index-shared";
 import { nornBlocks, nornFactBlocks } from "./norn-host";
@@ -71,7 +87,6 @@ import {
   updateSpaceLiveOverview,
 } from "./space-live-overview";
 import type { Env } from "./types";
-import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { r2ObjectResponse, readR2Object } from "./r2-range-response";
 import { parsePageAssistantOutput, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-assistant-output";
@@ -95,55 +110,6 @@ import { notifyWorkspaceResource } from "./workspace-resource-notification";
  * tree, its revisions and conversation links. Every route
  * only names the principal; authorization lives in the page repository.
  */
-/**
- * Page checkout waits as long as a message checkout. The 3s driver default
- * dies under Hyperdrive contention and is then reported as a database outage.
- * The statement, transaction and lock budgets stay where they are.
- */
-export const pageDatabaseOptions = {
-  applicationName: "xmatrix-pages",
-  connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS,
-  statementTimeoutMs: 5_000,
-  transactionTimeoutMs: 10_000,
-  lockTimeoutMs: 2_000,
-} as const;
-
-function database(env: Env) {
-  return createPostgresAuthorityDatabase(env, pageDatabaseOptions);
-}
-
-function repository(env: Env): PostgresPageRepository {
-  return new PostgresPageRepository(database(env), pageRepositoryOptions(env));
-}
-
-/** The pages a conversation is linked to, whole, as `reader` may open them. A new Run reads them at launch. */
-export function linkedPages(env: Env, conversationId: string, reader: PagePrincipal) {
-  return repository(env).conversationPages({ requestId: crypto.randomUUID(), conversationId, principal: reader });
-}
-
-/** Records bounded Memory cursor trail visits at a Hub read/write authority boundary. */
-export function recordMemoryCursorTrail(
-  env: Env,
-  input: Parameters<PostgresPageRepository["recordCursorTrail"]>[0],
-) {
-  return repository(env).recordCursorTrail(input);
-}
-
-/** A private media ref may only be bound by a writer of its target Page. */
-export async function authorizePageMediaCommit(env: Env, authUser: AuthUser, value: Record<string, unknown>): Promise<void> {
-  if (value.ownerKind !== "page_media") return;
-  const spaceId = typeof value.visibilityScopeId === "string" && value.visibilityScopeId.startsWith("space:")
-    ? value.visibilityScopeId.slice("space:".length) : "";
-  const pageId = typeof value.ownerId === "string" ? value.ownerId : "";
-  if (!spaceId || !pageId || typeof value.refId !== "string" ||
-      !value.refId.startsWith(`page-media:${pageId}:`) ||
-      !/^[0-9a-f]{64}$/u.test(value.refId.slice(`page-media:${pageId}:`.length))) {
-    throw new PageControlError("invalid_request", 400, "Page media requires its canonical Page and Space reference");
-  }
-  const page = await repository(env).access({ requestId: crypto.randomUUID(), spaceId, pageId,
-    principal: runPrincipalOf(authUser), write: true });
-  if (!page.canEdit) throw new PageControlError("page_edit_forbidden", 403);
-}
 
 /**
  * The conversations a page's links name, as the caller sees them beside the
@@ -324,15 +290,6 @@ function startedDocument(encoded: string): { update: Uint8Array; markdown: strin
   }
 }
 
-export function sessionPrincipal(authUser: AuthUser, conversationId?: string): PageSessionPrincipal {
-  const run = authUser.agentRun;
-  if (!run) return { kind: "user", id: authUser.id, label: authUser.name || authUser.email,
-    ...(authUser.mcpApplication ? { application: authUser.mcpApplication } : {}) };
-  return { kind: "agent", id: run.agentId, label: run.agentName || run.agentId, ownerUserId: run.ownerUserId,
-    runProof: { runId: run.runId, instanceId: run.instanceId ?? "", executionKey: run.executionKey },
-    conversationId: conversationId ?? run.channelId };
-}
-
 /**
  * A page is named by its document's first top-level heading (pages-live-document.md §4.1), so a
  * rename edits that line where it stands, through the live session like any edit: people on the page
@@ -359,20 +316,6 @@ async function refreshSession(env: Env, spaceId: string, pageId: string, authUse
   settings: { agentSuggestOnly?: boolean; redact?: { needle: string; replacement: string } } = {}): Promise<void> {
   if (!env.RELAY_PAGE_SESSION) return;
   await sessionCall(env, spaceId, pageId, "/internal/reload", { principal: sessionPrincipal(authUser), ...settings });
-}
-
-function pageSession(env: Env, spaceId: string, pageId: string): DurableObjectStub {
-  const namespace = env.RELAY_PAGE_SESSION;
-  if (!namespace) throw new PageControlError("page_session_unavailable", 503, "Live page sessions are unavailable");
-  return namespace.get(namespace.idFromName(pageSessionId(spaceId, pageId)));
-}
-
-export async function sessionCall(env: Env, spaceId: string, pageId: string, path: string,
-  body: Record<string, unknown>): Promise<Response> {
-  return pageSession(env, spaceId, pageId).fetch(new Request(`https://page-session${path}`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ spaceId, pageId, ...body }),
-  }));
 }
 
 async function sessionResponse(c: Context<{ Bindings: Env }>, work: () => Promise<Response>): Promise<Response> {

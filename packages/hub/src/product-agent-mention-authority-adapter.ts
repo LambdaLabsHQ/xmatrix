@@ -7,10 +7,10 @@ import { deliverCommittedProductMessage } from "./product-message-append";
 import type { Env } from "./types";
 import { decideNewConversationLaunch,
   prepareRegistrationReborn } from "./registration-launch-dispatch";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { ControlError, RegistrationAccessError } from "@xmatrix/db";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import {
   orchestrateProductNewConversationStart,
   type ProductAgentMentionPort,

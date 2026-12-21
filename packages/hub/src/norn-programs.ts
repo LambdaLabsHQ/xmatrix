@@ -22,7 +22,7 @@ import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { evictCachedMessageRoute, postgresCachedMessageRoute, postgresMessageRoute, staleChannelRoute } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { boundedMessageCommandId, wakeRestingInstances } from "./registration-launch-dispatch";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import { committedSequence } from "./settings-card";
 import type { ProductMessagePostCommitInput } from "./product-message-post-commit";
 import type { Env } from "./types";

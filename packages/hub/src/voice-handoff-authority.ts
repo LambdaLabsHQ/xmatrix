@@ -3,7 +3,7 @@ import type { VoiceHandoff } from "@xmatrix/protocol";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { postgresReadVoiceSource } from "./postgres-message-authority";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 import { resolveVoiceFinalWithSource, voiceHandoffMetadata } from "./voice-handoff";
 import type { AuthorityPrincipal } from "./product-message-command";

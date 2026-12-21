@@ -16,12 +16,12 @@ import {
 import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
 import { rankStandbyCollaborators } from "./registration-launch-choice";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
-import { runtimePlacement } from "./runtime";
+import { runtimePlacement } from "./runtime-repository";
 import {
   RELAY_RUNTIME_STANDBY_STATUS_PATH,
   RELAY_RUNTIME_WARM_STANDBY_PATH,
-} from "./runtime-transport/relay-runtime-product-adapter";
-import { getSpace } from "./spaces";
+} from "./runtime-transport/relay-runtime-product-paths";
+import { getSpace } from "./space-reads";
 import type { Env } from "./types";
 
 const NO_STORE = { "cache-control": "private, no-store" };
