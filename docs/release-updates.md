@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Confirm Flow commands after Chinese input
+
+On desktop, press Enter after choosing a word to confirm the command on that line. If the document is still connecting, Enter waits for sync. Changing or leaving the draft cancels that confirmation.
+
+Ship Web. Verify candidate selection, immediate confirmation, delayed sync and touch Return. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Isolate concurrent Flow saves
 
 An edit and a new paragraph can share one connection. A refused edit leaves its own draft available and the new paragraph can still finish saving. Unconfirmed changes stay available for review across reconnects. On desktop, typing or clicking opens the end paragraph and places the cursor there.

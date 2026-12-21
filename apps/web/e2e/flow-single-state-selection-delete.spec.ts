@@ -1214,3 +1214,61 @@ test("one shared document edits body and appends after a protected section with 
   for (const id of ["no-double-insert", "patch-shared-0", "patch-shared-1"]) expect(await fixtureRequestBodies(page, id)).toHaveLength(0);
   expect(errors).toEqual([]);
 });
+
+for (const scenario of ["after Chinese composition", "while connecting", "with subsequent edits"]) {
+  test("desktop Enter confirms only the intended Flow command " + scenario, async ({ page }) => {
+    const composing = scenario === "after Chinese composition";
+    const history = [{ channelId: E2E_CHANNEL.id, messageId: "seed", sequence: 1, entityVersion: 1,
+      body: "Previous paragraph", sentAt: E2E_NOW, from: E2E_USER_SENDER }];
+    let wire!: Awaited<ReturnType<typeof stubChannelBlockYjs>>;
+    await openFlow(page, history, {
+      session: async () => {
+        wire = await stubChannelBlockYjs(page, {
+          history, channelId: E2E_CHANNEL.id, blockId: "seed", initialBody: history[0].body,
+          deferred: composing ? undefined : "delayed-session",
+        });
+      },
+    });
+    await page.getByTestId("document-tail-trigger").click();
+    const tail = page.getByTestId("document-tail-slot").locator('[contenteditable="true"]').first();
+    await tail.click();
+    const hint = page.getByTestId("live-block-command-land-hint");
+    if (composing) {
+      await expect(tail).toHaveAttribute("data-live-block-crdt", "active");
+      await page.clock.install({ time: new Date() });
+      await page.clock.pauseAt(new Date(Date.now() + 1200));
+      await page.keyboard.insertText("@antigravity ");
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", { text: "shencha", selectionStart: 7, selectionEnd: 7 });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229,
+      });
+      await cdp.send("Input.insertText", { text: "审查" });
+    } else {
+      await page.keyboard.insertText("@antigravity 审查");
+    }
+    await expect(hint).toBeVisible();
+    expect(wire.flushPayloads).toEqual([]);
+    await page.keyboard.press("Enter");
+    await expect(tail.locator("p")).toHaveCount(1);
+    const changed = scenario === "with subsequent edits";
+    if (changed) await page.keyboard.insertText("修改");
+    if (composing) await page.clock.resume();
+    else await releaseFixture(page, "delayed-session");
+    await expect(tail).toHaveAttribute("data-live-block-crdt", "active");
+    if (changed) {
+      await expect(tail).toContainText("审查修改");
+      await expect(hint).toBeVisible();
+      // Ordinary autosave can promote the paragraph, but cannot launch the edited command.
+      expect(wire.flushPayloads.every(p => p.reason === "pause" && p.launch === false)).toBe(true);
+      await page.keyboard.press("Enter");
+    }
+    const shortcuts = () => wire.flushPayloads.filter(p => p.reason === "shortcut");
+    await expect.poll(shortcuts).toHaveLength(1);
+    if (shortcuts()[0].mode === "append") expect(shortcuts()[0].launch).toBe(true);
+    await expect(hint).toHaveCount(0);
+    expect(wire.flushedBodies.at(-1)).toBe(changed ? "@antigravity 审查修改" : "@antigravity 审查");
+    await page.keyboard.press("Enter");
+    await expect(tail.locator("p")).toHaveCount(2);
+  });
+}
