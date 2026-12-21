@@ -87,13 +87,18 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/scripts/compile-ifc-dsl.mjs",
+        "$TURBO_ROOT$/scripts/moonbit-build-lib.mjs",
         "$TURBO_ROOT$/scripts/verify-moonbit.mjs",
         "$TURBO_ROOT$/scripts/formal-coverage.mjs",
         "$TURBO_ROOT$/scripts/check-formal-verification-hygiene.mjs",
         "$TURBO_ROOT$/scripts/check-declarative-control-invariants.mjs",
         "$TURBO_ROOT$/scripts/cli-entrypoint.mjs",
         "$TURBO_ROOT$/scripts/coverage-ratchet.json",
-        "$TURBO_ROOT$/.github/actions/setup-moonbit-prover/action.yml"
+        "$TURBO_ROOT$/.github/actions/setup-moonbit-prover/action.yml",
+        "$TURBO_ROOT$/packages/*/mbt/**",
+        "$TURBO_ROOT$/packages/*/src/generated/**",
+        "$TURBO_ROOT$/apps/*/mbt/**",
+        "$TURBO_ROOT$/apps/*/src/generated/**"
       ],
       "passThroughEnv": ["PATH", "HOME", "MOON_HOME", "Z3_BIN"],
       "outputs": []

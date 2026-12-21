@@ -868,18 +868,19 @@ function analyzeCodebaseFormalShare(repoRoot) {
   const packages = [
     { name: "@xmatrix/core-mbt", dir: "packages/core-mbt/mbt", extRe: /\.mbt$/u, formal: true },
     { name: "@xmatrix/core-mbt (bridge)", dir: "packages/core-mbt/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
-    { name: "@xmatrix/protocol", dir: "packages/protocol/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
-    { name: "@xmatrix/hub", dir: "packages/hub/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
-    { name: "@xmatrix/db", dir: "packages/db/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
-    { name: "@xmatrix/billing", dir: "packages/billing/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
-    { name: "@xmatrix/billing-official", dir: "packages/billing-official/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
-    { name: "@xmatrix/decision-model", dir: "packages/decision-model/src", extRe: /\.(?:ts|tsx|mjs)$/u, formal: false },
-    { name: "@xmatrix/web", dir: "apps/web/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
-    { name: "@xmatrix/desktop", dir: "apps/desktop/src", extRe: /\.(?:ts|tsx|cjs|mjs)$/u, formal: false },
-    { name: "@xmatrix/chrome-extension", dir: "apps/chrome-extension", extRe: /\.(?:ts|tsx|js|mjs)$/u, formal: false },
+    { name: "@xmatrix/protocol", dir: "packages/protocol/src", mbtDir: "packages/protocol/mbt", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/hub", dir: "packages/hub/src", mbtDir: "packages/hub/mbt", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/db", dir: "packages/db/src", mbtDir: "packages/db/mbt", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/billing", dir: "packages/billing/src", mbtDir: "packages/billing/mbt", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/billing-official", dir: "packages/billing-official/src", mbtDir: "packages/billing-official/mbt", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/decision-model", dir: "packages/decision-model/src", mbtDir: "packages/decision-model/mbt", extRe: /\.(?:ts|tsx|mjs)$/u, formal: false },
+    { name: "@xmatrix/web", dir: "apps/web/src", mbtDir: "apps/web/mbt", extRe: /\.(?:ts|tsx)$/u, formal: false },
+    { name: "@xmatrix/desktop", dir: "apps/desktop/src", mbtDir: "apps/desktop/mbt", extRe: /\.(?:ts|tsx|cjs|mjs)$/u, formal: false },
+    { name: "@xmatrix/chrome-extension", dir: "apps/chrome-extension", mbtDir: "apps/chrome-extension/mbt", extRe: /\.(?:ts|tsx|js|mjs)$/u, formal: false },
   ];
 
   let formalSloc = 0;
+  let applicationMbtSloc = 0;
   let pureCandidateSloc = 0;
   let shellSloc = 0;
   const byPackage = {};
@@ -887,17 +888,33 @@ function analyzeCodebaseFormalShare(repoRoot) {
 
   for (const pkg of packages) {
     const absDir = path.join(repoRoot, pkg.dir);
-    if (!fs.existsSync(absDir)) continue;
-    const files = walkFiles(
-      absDir,
-      (name, full) =>
-        name !== "core_test.mbt" &&
-        !isVendoredThirdPartyPath(full) &&
-        isProductionSourceCandidate(name, full, pkg.extRe),
-      SKIP_DIRS,
-    );
+    const files = fs.existsSync(absDir)
+      ? walkFiles(
+          absDir,
+          (name, full) =>
+            name !== "core_test.mbt" &&
+            !isVendoredThirdPartyPath(full) &&
+            isProductionSourceCandidate(name, full, pkg.extRe),
+          SKIP_DIRS,
+        )
+      : [];
+    const mbtFiles =
+      pkg.mbtDir && fs.existsSync(path.join(repoRoot, pkg.mbtDir))
+        ? walkFiles(
+            path.join(repoRoot, pkg.mbtDir),
+            (name, full) =>
+              name.endsWith(".mbt") &&
+              !name.endsWith("_test.mbt") &&
+              !name.endsWith("_wbtest.mbt") &&
+              name !== "core_test.mbt" &&
+              !isVendoredThirdPartyPath(full),
+            SKIP_DIRS,
+          )
+        : [];
+    if (files.length === 0 && mbtFiles.length === 0) continue;
 
     let pkgFormal = 0;
+    let pkgAppMbt = 0;
     let pkgPure = 0;
     let pkgShell = 0;
     for (const full of files) {
@@ -925,30 +942,41 @@ function analyzeCodebaseFormalShare(repoRoot) {
         }
       }
     }
+    for (const full of mbtFiles) {
+      const sloc = countExecutableSloc(fs.readFileSync(full, "utf8"));
+      pkgAppMbt += sloc;
+    }
 
     formalSloc += pkgFormal;
+    applicationMbtSloc += pkgAppMbt;
     pureCandidateSloc += pkgPure;
     shellSloc += pkgShell;
     byPackage[pkg.name] = {
-      files: files.length,
+      files: files.length + mbtFiles.length,
       formalSloc: pkgFormal,
+      applicationMbtSloc: pkgAppMbt,
       pureCandidateSloc: pkgPure,
       shellSloc: pkgShell,
-      totalSloc: pkgFormal + pkgPure + pkgShell,
+      totalSloc: pkgFormal + pkgAppMbt + pkgPure + pkgShell,
     };
   }
 
-  const totalSloc = formalSloc + pureCandidateSloc + shellSloc;
-  const formalizableSloc = formalSloc + pureCandidateSloc;
+  const moonbitTotalSloc = formalSloc + applicationMbtSloc;
+  const totalSloc = moonbitTotalSloc + pureCandidateSloc + shellSloc;
+  const formalizableSloc = moonbitTotalSloc + pureCandidateSloc;
   pureCandidates.sort((a, b) => b.sloc - a.sloc);
 
   return {
     formalSloc,
+    applicationMbtSloc,
+    moonbitTotalSloc,
     pureCandidateSloc,
     shellSloc,
     totalSloc,
     formalWholeRepoPct: totalSloc ? roundPct(formalSloc / totalSloc) : 0,
     formalOfPureLogicPct: formalizableSloc ? roundPct(formalSloc / formalizableSloc) : 0,
+    moonbitWholeRepoPct: totalSloc ? roundPct(moonbitTotalSloc / totalSloc) : 0,
+    moonbitOfPureLogicPct: formalizableSloc ? roundPct(moonbitTotalSloc / formalizableSloc) : 0,
     byPackage,
     topPureCandidates: pureCandidates.slice(0, 15),
   };
