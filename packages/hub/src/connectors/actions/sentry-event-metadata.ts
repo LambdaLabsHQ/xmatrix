@@ -12,6 +12,7 @@ import { runtimeDatabaseFailureMetadata } from "../../runtime-transport/runtime-
 import { machineRegistryCausalityMetadata } from "../../runtime-transport/machine-registry-causality";
 import { durableObjectFailureMetadata, platformFailureMetadata, safeHttpRouteOperation } from "../../durable-object-request-failure";
 import { gmailReadFailureMetadata } from "../gmail-read-failure";
+import { connectorOAuthFailureMetadata } from "../oauth-grant-failure";
 import { oauthStateMetadata } from "../../oauth-state-diagnostic";
 import { agentBindingFailureMetadata } from "../../runtime-transport/agent-binding-failure";
 import { runtimeSessionOriginMetadata } from "../../runtime-transport/runtime-operation-failure";
@@ -117,7 +118,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
       if (tag.key === "component" && ["hub", "web"].includes(tag.value)) lines.push(`Component: ${tag.value}`);
       if (tag.key === "environment" && token(tag.value)) lines.push(`Environment: ${tag.value}`);
       if (tag.key === "operation" && (["launch.dispatch.registration", "postgres.transaction-conflict", "postgres.unavailable", "runtime.database", "runtime.machine-credential", "runtime.machine-registry", "runtime.agent-binding", "runtime.ordered_socket_budget",
-        "machine.text-task.apply-budget", "resource.load", "sw.fetch", "screen.route_error", "screen.global_error"].includes(tag.value) || safeHttpRouteOperation(tag.value))) {
+        "machine.text-task.apply-budget", "connector.oauth.callback", "resource.load", "sw.fetch", "screen.route_error", "screen.global_error"].includes(tag.value) || safeHttpRouteOperation(tag.value))) {
         lines.push(`Capture operation: ${tag.value}`);
       }
       if (tag.key === "operation" && typeof tag.value === "string" &&
@@ -136,6 +137,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
   const extra = event.context;
   if (extra && typeof extra === "object") {
     lines.push(...oauthStateMetadata(extra as Record<string, unknown>));
+    lines.push(...connectorOAuthFailureMetadata(extra as Record<string, unknown>));
     lines.push(...agentBindingFailureMetadata(extra as Record<string, unknown>));
     lines.push(...gmailReadFailureMetadata(extra as Record<string, unknown>));
     lines.push(...conversationPushConditions(extra as Record<string, unknown>));

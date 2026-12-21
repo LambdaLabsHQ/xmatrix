@@ -176,6 +176,18 @@ const SERVER_EXTRA: Readonly<Record<string, { json: boolean; shape: ExtraShape }
   platform_failure: { json: true, shape: record({
     operation: operationTarget, retryable: flag, overloaded: flag, remote: remoteFlag, socket: socketFailure,
   }) },
+  connector_oauth_failure: { json: true, shape: record({
+    provider: code,
+    phase: { kind: "enum", values: ["initial", "refresh"] },
+    reasons: list(7, code),
+    tokenType: { kind: "enum", values: ["bearer", "other", "missing"] },
+    expiresIn: { kind: "enum", values: ["valid", "non_positive", "too_long", "invalid"] },
+    refreshToken: { kind: "enum", values: ["present", "missing"] },
+    grantedScopes: { kind: "number", min: 0, max: 50, integer: true },
+    missingRequired: { kind: "number", min: 0, max: 50, integer: true },
+    unexpectedCount: { kind: "number", min: 0, max: 50, integer: true },
+    unexpectedScopes: list(4, { kind: "pattern", pattern: /^(?:openid|email|profile|unrecognized|[a-z0-9._-]{1,64})$/u }),
+  }) },
   postgres_conflict_locks: { json: false, shape: { kind: "pattern",
     pattern: new RegExp(`^(?:unavailable|${DEADLOCK_EDGE}(?:;${DEADLOCK_EDGE}){0,3})$`, "u") } },
 };
