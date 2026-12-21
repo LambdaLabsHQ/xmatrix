@@ -299,11 +299,54 @@ export function overviewSuggestedActions(
   return null;
 }
 
+export type OverviewSystemCellKind = "working" | "attention" | "ready" | "paused" | "absent";
+
+export interface OverviewSystemCell {
+  readonly kind: OverviewSystemCellKind;
+  /** Short cell readout ("2 run", "Sign in", "Limit", "Ready", "Off", or null for absent). */
+  readonly label: string | null;
+  /** Tightest quota window used percent (0..100), when reported on an active agent. */
+  readonly usagePercent?: number;
+  /** True when the tightest quota reading is strained (>= 70%). */
+  readonly usageHigh?: boolean;
+  /** Active working instance count for this machine × harness cell. */
+  readonly working: number;
+  /** Human-readable detail for hover tooltip and screen readers. */
+  readonly detail?: string;
+  /** Agent registration id opened when the cell is clicked. */
+  readonly agentId?: string;
+}
+
 export interface OverviewSystemMachine {
   readonly id: string;
   readonly name: string;
   readonly online: boolean;
+  readonly stalled?: boolean;
   readonly working: number;
+  /** Strained machine load label (e.g. "CPU 84%"), shown only when >= 70%. */
+  readonly loadAlert?: string;
+  /** Number of enabled Space registrations paused while this machine is offline. */
+  readonly pausedAgents?: number;
+  /** Per-harness cell state for each harness in `harnesses`. */
+  readonly cells?: Readonly<Record<string, OverviewSystemCell>>;
+}
+
+export interface OverviewSystemRegistrationInput {
+  readonly id: string;
+  readonly harness: string;
+  readonly machineId: string;
+  readonly machineName: string;
+  readonly online: boolean;
+  readonly state: "running" | "paused" | "attention" | "offline";
+  readonly working: number;
+  /** Short attention brief (mapped through `overviewSystemCellAttention`). */
+  readonly attentionBrief?: string;
+  /** Full detail text for hover tooltip / aria-label. */
+  readonly detail?: string;
+  /** Tightest quota window used percent (0..100), when reported. */
+  readonly usagePercent?: number;
+  /** True when the tightest quota reading is strained (>= 70%). */
+  readonly usageHigh?: boolean;
 }
 
 export interface OverviewSystemStatus {
@@ -311,14 +354,84 @@ export interface OverviewSystemStatus {
   readonly totalMachines: number;
   readonly workingAgents: number;
   readonly busyMachines: number;
+  /** Total agent cells needing attention plus unresponsive online machines. */
+  readonly attentionCount: number;
+  /** Ordered harness columns for the compact paper mini matrix. */
+  readonly harnesses: readonly string[];
   readonly machines: readonly OverviewSystemMachine[];
   readonly onOpenFleet?: () => void;
   readonly onOpenMachine?: (machineId: string) => void;
+  readonly onOpenAgent?: (selectionId: string) => void;
+}
+
+const OVERVIEW_SYSTEM_HARNESS_SHORT: Record<string, string> = {
+  antigravity: "agy",
+  opencode: "ocode",
+  commandcode: "cmd",
+  codebuddy: "buddy",
+};
+
+/** Compact column label under a harness icon in the Overview mini matrix. */
+export function overviewSystemHarnessShortName(harness: string): string {
+  return OVERVIEW_SYSTEM_HARNESS_SHORT[harness.toLowerCase()] ?? harness;
+}
+
+/** Short paper-cell wording for an agent registration that waits on its owner (matches FleetMatrix). */
+export function overviewSystemCellAttention(brief: string): string {
+  if (brief === "Not installed on this machine") return "Install";
+  if (brief === "Not available on this machine") return "N/A";
+  if (brief === "Not signed in") return "Sign in";
+  if (brief.startsWith("Too old")) return "Update";
+  if (brief === "Not set up on its machine") return "Set up";
+  if (brief === "Out of quota · window unavailable") return "Limit";
+  if (brief === "Out of balance") return "Balance";
+  if (brief === "Provider refusing requests") return "Refused";
+  if (brief.endsWith(" limit reached")) return "Limit";
+  return brief;
+}
+
+const OVERVIEW_SYSTEM_MAX_HARNESSES = 4;
+const OVERVIEW_SYSTEM_MAX_MACHINES = 6;
+
+/** Selects up to `limit` harnesses already ordered by live activity, attention, and footprint. */
+export function overviewSystemVisibleHarnesses(
+  harnesses: readonly string[],
+  limit = OVERVIEW_SYSTEM_MAX_HARNESSES,
+): { readonly visible: readonly string[]; readonly hiddenCount: number } {
+  if (harnesses.length <= limit) return { visible: harnesses, hiddenCount: 0 };
+  return { visible: harnesses.slice(0, limit), hiddenCount: harnesses.length - limit };
 }
 
 /**
- * Builds the compact live system status summary for the Overview rail from the Space's already-loaded
- * machines and live fleet counts: online machines first, busiest first, then alphabetical.
+ * Selects up to `limit` machines for the compact card without burying working,
+ * attention, or offline machines behind "+N more". Preserves visual row order.
+ */
+export function overviewSystemVisibleMachines(
+  machines: readonly OverviewSystemMachine[],
+  limit = OVERVIEW_SYSTEM_MAX_MACHINES,
+): { readonly visible: readonly OverviewSystemMachine[]; readonly hiddenCount: number } {
+  if (machines.length <= limit) return { visible: machines, hiddenCount: 0 };
+  const hasAttention = (machine: OverviewSystemMachine) =>
+    Boolean(machine.stalled || machine.loadAlert)
+    || Object.values(machine.cells ?? {}).some((cell) => cell.kind === "attention");
+  const priority = (machine: OverviewSystemMachine) =>
+    machine.working > 0 ? 0 : hasAttention(machine) ? 1 : !machine.online ? 2 : 3;
+  const chosen = new Set(
+    machines
+      .map((machine, index) => ({ machine, index }))
+      .sort((left, right) => priority(left.machine) - priority(right.machine) || left.index - right.index)
+      .slice(0, limit)
+      .map((entry) => entry.index),
+  );
+  return {
+    visible: machines.filter((_, index) => chosen.has(index)),
+    hiddenCount: machines.length - limit,
+  };
+}
+
+/**
+ * Builds the compact live system status summary (and optional Agent × Machine paper mini matrix)
+ * for the Overview rail from the Space's already-loaded machines and registration catalog.
  */
 export function overviewSystemStatus<
   M extends { id: string; machineId?: string; name: string; status: "online" | "offline"; activeRuns?: number },
@@ -327,27 +440,181 @@ export function overviewSystemStatus<
   workingOn: (machine: M) => number | undefined;
   workingAgents: number;
   busyMachines: number;
+  stalledMachine?: (machine: M) => boolean;
+  loadAlertOf?: (machine: M) => string | undefined;
+  registrations?: readonly OverviewSystemRegistrationInput[];
   onOpenFleet?: () => void;
   onOpenMachine?: (machineId: string) => void;
+  onOpenAgent?: (selectionId: string) => void;
 }): OverviewSystemStatus | null {
-  if (input.machines.length === 0 && input.workingAgents === 0) return null;
-  const machines: OverviewSystemMachine[] = input.machines.map((machine) => ({
-    id: machine.machineId ?? machine.id,
-    name: machine.name,
-    online: machine.status === "online",
-    working: machine.status === "online" ? Math.max(0, input.workingOn(machine) ?? machine.activeRuns ?? 0) : 0,
-  })).sort((left, right) => Number(right.online) - Number(left.online)
-    || right.working - left.working
-    || left.name.localeCompare(right.name));
+  const registrations = input.registrations ?? [];
+  if (input.machines.length === 0 && input.workingAgents === 0 && registrations.length === 0) return null;
+
+  const harnessStats = new Map<string, { working: number; attention: number; total: number }>();
+  for (const reg of registrations) {
+    const stat = harnessStats.get(reg.harness) ?? { working: 0, attention: 0, total: 0 };
+    stat.total += 1;
+    stat.working += Math.max(0, reg.working);
+    if (reg.state === "attention") stat.attention += 1;
+    harnessStats.set(reg.harness, stat);
+  }
+  const harnesses = [...harnessStats.entries()]
+    .sort(([leftName, left], [rightName, right]) =>
+      Number(right.working > 0) - Number(left.working > 0)
+      || Number(right.attention > 0) - Number(left.attention > 0)
+      || right.total - left.total
+      || leftName.localeCompare(rightName))
+    .map(([harness]) => harness);
+
+  const machineMap = new Map<string, {
+    id: string;
+    name: string;
+    online: boolean;
+    stalled: boolean;
+    working: number;
+    loadAlert?: string;
+    regs: OverviewSystemRegistrationInput[];
+  }>();
+  for (const machine of input.machines) {
+    const id = machine.machineId ?? machine.id;
+    const online = machine.status === "online";
+    const stalled = online && Boolean(input.stalledMachine?.(machine));
+    const loadAlert = online ? input.loadAlertOf?.(machine) : undefined;
+    machineMap.set(id, {
+      id,
+      name: machine.name,
+      online,
+      stalled,
+      working: online ? Math.max(0, input.workingOn(machine) ?? machine.activeRuns ?? 0) : 0,
+      ...(loadAlert ? { loadAlert } : {}),
+      regs: [],
+    });
+  }
+  for (const reg of registrations) {
+    let entry = machineMap.get(reg.machineId);
+    if (!entry) {
+      entry = {
+        id: reg.machineId,
+        name: reg.machineName,
+        online: reg.online,
+        stalled: false,
+        working: reg.online ? Math.max(0, reg.working) : 0,
+        regs: [],
+      };
+      machineMap.set(reg.machineId, entry);
+    } else if (reg.online && reg.working > 0 && entry.working === 0) {
+      entry.working = Math.max(entry.working, reg.working);
+    }
+    entry.regs.push(reg);
+  }
+
+  let attentionCount = 0;
+  const machines: OverviewSystemMachine[] = [...machineMap.values()].map((entry) => {
+    if (entry.stalled) attentionCount += 1;
+    let pausedAgents = 0;
+    let cells: Record<string, OverviewSystemCell> | undefined;
+    if (harnesses.length > 0) {
+      cells = {};
+      for (const harness of harnesses) {
+        const matches = entry.regs.filter((reg) => reg.harness === harness);
+        if (matches.length === 0) {
+          cells[harness] = { kind: "absent", label: null, working: 0 };
+          continue;
+        }
+        // Prefer working, then attention, then running, then offline/paused when multiple registrations share a cell.
+        const best = [...matches].sort((a, b) =>
+          b.working - a.working
+          || Number(b.state === "attention") - Number(a.state === "attention")
+          || Number(b.state === "running") - Number(a.state === "running"))[0]!;
+        const totalWorking = matches.reduce((sum, reg) => sum + Math.max(0, reg.working), 0);
+        if (!entry.online) {
+          if (best.state !== "paused") pausedAgents += 1;
+          cells[harness] = {
+            kind: "paused",
+            label: best.state === "paused" ? "Off" : "On",
+            working: 0,
+            detail: best.detail,
+            agentId: best.id,
+          };
+          continue;
+        }
+        if (best.state === "attention") {
+          attentionCount += 1;
+          cells[harness] = {
+            kind: "attention",
+            label: overviewSystemCellAttention(best.attentionBrief ?? best.detail ?? "Needs attention"),
+            working: 0,
+            ...(best.usagePercent !== undefined ? { usagePercent: Math.round(best.usagePercent) } : {}),
+            ...(best.usageHigh ? { usageHigh: true } : {}),
+            detail: best.detail ?? best.attentionBrief,
+            agentId: best.id,
+          };
+          continue;
+        }
+        if (best.state === "paused") {
+          cells[harness] = {
+            kind: "paused",
+            label: "Off",
+            working: 0,
+            detail: best.detail,
+            agentId: best.id,
+          };
+          continue;
+        }
+        if (totalWorking > 0) {
+          cells[harness] = {
+            kind: "working",
+            label: `${totalWorking} run`,
+            working: totalWorking,
+            ...(best.usagePercent !== undefined ? { usagePercent: Math.round(best.usagePercent) } : {}),
+            ...(best.usageHigh ? { usageHigh: true } : {}),
+            detail: best.detail,
+            agentId: best.id,
+          };
+          continue;
+        }
+        cells[harness] = {
+          kind: "ready",
+          label: "Ready",
+          working: 0,
+          ...(best.usagePercent !== undefined ? { usagePercent: Math.round(best.usagePercent) } : {}),
+          ...(best.usageHigh ? { usageHigh: true } : {}),
+          detail: best.detail,
+          agentId: best.id,
+        };
+      }
+    }
+    return {
+      id: entry.id,
+      name: entry.name,
+      online: entry.online,
+      ...(entry.stalled ? { stalled: true } : {}),
+      working: entry.working,
+      ...(entry.loadAlert ? { loadAlert: entry.loadAlert } : {}),
+      ...(pausedAgents > 0 ? { pausedAgents } : {}),
+      ...(cells ? { cells } : {}),
+    };
+  }).sort((left, right) => {
+    const leftAttn = Boolean(left.stalled) || Object.values(left.cells ?? {}).some((c) => c.kind === "attention");
+    const rightAttn = Boolean(right.stalled) || Object.values(right.cells ?? {}).some((c) => c.kind === "attention");
+    return Number(right.online) - Number(left.online)
+      || right.working - left.working
+      || Number(rightAttn) - Number(leftAttn)
+      || left.name.localeCompare(right.name);
+  });
+
   const onlineMachines = machines.filter((machine) => machine.online).length;
   return {
     onlineMachines,
     totalMachines: machines.length,
     workingAgents: Math.max(0, input.workingAgents),
     busyMachines: Math.max(0, input.busyMachines),
+    attentionCount,
+    harnesses,
     machines,
     ...(input.onOpenFleet ? { onOpenFleet: input.onOpenFleet } : {}),
     ...(input.onOpenMachine ? { onOpenMachine: input.onOpenMachine } : {}),
+    ...(input.onOpenAgent ? { onOpenAgent: input.onOpenAgent } : {}),
   };
 }
 
