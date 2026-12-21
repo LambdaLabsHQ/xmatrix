@@ -53,7 +53,6 @@ import {
   onboardingStageOf,
   parseConnectorInvocation,
   parseConnectorReceipt,
-  parseSupersededBlock,
   playableMediaKind,
   quotaRetryOfferId,
   requestReferenceSpans,
@@ -229,7 +228,6 @@ collaborativeInkRange,resolveWorkingCursorColor
 import { extractCoEditInsertedRanges,isPendingHumanCoEdit } from "./coedit-inline-trace";
 import { blockFoldGroupId, CollapsibleBlockFold } from "./collapsible-block-fold";
 import { VoiceTranscriptBlock } from "@/components/voice/voice-transcript-block";
-import { SupersededBlockFold } from "./superseded-block-fold";
 import { evaluateSwipeCommentGesture } from "./swipe-comment-gesture";
 import {
 extractReadingFocusRange,REDUCTION_ANCHOR_COLOR,
@@ -2384,10 +2382,6 @@ function FullMessageRow({
     () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
     [displayBody, hasCardBody, recalled],
   );
-  const parsedSupersededBlock = useMemo(
-    () => (!recalled && !hasCardBody && !parsedReductionRequest ? parseSupersededBlock(displayBody) : null),
-    [displayBody, hasCardBody, parsedReductionRequest, recalled],
-  );
   const resolvedBlockFold = useMemo(
     () => (!recalled && !hasCardBody && !parsedReductionRequest
       ? resolveBlockFold({ body: displayBody, metadata: message.metadata })
@@ -2401,7 +2395,6 @@ function FullMessageRow({
     && isVoiceTranscriptBlock({ body: displayBody, metadata: message.metadata }),
   );
   const isMetadataFoldedBlock = Boolean(blockFoldOf(message.metadata));
-  const isLegacySupersededFold = resolvedBlockFold?.source === "legacy_superseded_fence";
   // A comment added while editing must not unmount the editor under the user.
   const [startsWithComments] = useState(() => Boolean(openReductionAnchors?.length));
   const isAlwaysLiveSurface = Boolean(
@@ -2904,25 +2897,15 @@ function FullMessageRow({
             />
           )
         : resolvedBlockFold
-          ? isLegacySupersededFold && parsedSupersededBlock
-            ? (
-                <SupersededBlockFold
-                  parsed={parsedSupersededBlock}
-                  expanded={isBlockFoldOpen}
-                  onToggle={blockFoldToggleHandler}
-                >
-                  {renderedProseContent}
-                </SupersededBlockFold>
-              )
-            : (
-                <CollapsibleBlockFold
-                  fold={resolvedBlockFold}
-                  expanded={isBlockFoldOpen}
-                  onToggle={blockFoldToggleHandler}
-                >
-                  {renderedProseContent}
-                </CollapsibleBlockFold>
-              )
+          ? (
+              <CollapsibleBlockFold
+                fold={resolvedBlockFold}
+                expanded={isBlockFoldOpen}
+                onToggle={blockFoldToggleHandler}
+              >
+                {renderedProseContent}
+              </CollapsibleBlockFold>
+            )
           : renderedProseContent
   );
   const canToggleDefaultBlockFold = Boolean(
@@ -2930,7 +2913,6 @@ function FullMessageRow({
     && !hasCardBody
     && !parsedReductionRequest
     && !recalled
-    && !isLegacySupersededFold
     && message.messageId,
   );
   const handleToggleDefaultBlockFold = useCallback(() => {

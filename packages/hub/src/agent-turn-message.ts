@@ -316,7 +316,7 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
   lines.push(`[xMatrix document placement] Block ${message.messageId} changed${version}. ${review} ` +
     "Use `patch:<id>` or `edit:<id>` on affected passages only. Preserve the author's wording unless asked to revise it. " +
     "Skip content already covered, including writes awaiting receipts. " +
-    "Keep unrelated blocks intact. Fold fully superseded blocks under a fenced superseded header with by and reason. " +
+    "Keep unrelated blocks intact. Rewrite outdated passages in place to reflect current facts, or delete blocks that are completely obsolete. " +
     `${place} ${check} \`xmatrix channel history ${message.channelId} --order position\`.`);
   return "\n\n" + lines.join("\n");
 }

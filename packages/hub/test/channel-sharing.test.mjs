@@ -60,20 +60,12 @@ test("buildPublicChannelDocument projects visible Flow prose and filters empty r
   ]);
 });
 
-test("buildPublicChannelDocument excludes superseded blocks while preserving normal collapsible details", async () => {
+test("buildPublicChannelDocument preserves normal collapsible details", async () => {
   const doc = projectTestDoc("Schedule", [
     await makeReaderBlock(
       "m1",
       "a0",
       1,
-      "```superseded\nby: #2\nreason: Replaced by Q2 schedule\n```\nOld secret schedule ![old](https://example.com/old.png)",
-      "Daniel",
-      "user",
-    ),
-    await makeReaderBlock(
-      "m2",
-      "a1",
-      2,
       "Current live schedule.\n\n<details><summary>Details</summary>Kept details.</details>",
       "antigravity",
       "agent",
@@ -84,7 +76,5 @@ test("buildPublicChannelDocument excludes superseded blocks while preserving nor
     doc.body,
     "Current live schedule.\n\n<details><summary>Details</summary>Kept details.</details>",
   );
-  assert.doesNotMatch(doc.body, /Old secret schedule/u);
-  assert.doesNotMatch(doc.body, /old\.png/u);
   assert.deepEqual(doc.authors, [{ kind: "agent", label: "antigravity" }]);
 });
