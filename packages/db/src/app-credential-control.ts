@@ -10,6 +10,7 @@ import { decryptSecretValue, encryptSecretValue } from "./secret-value-control.j
 import { lockDiscordInstallation } from "./discord-installation-lifecycle.js";
 import { reconcileGmailRoutingCredentials } from "./gmail-routing-credential-update.js";
 import { beginSentryAttempt, lockSentryAttempt, consumeSentryAttempt, retireSentryAttempt } from "./sentry-installation-lifecycle.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 /*
  * A connection's provider credentials (docs/design/connector-platform.md §3.2).
@@ -378,7 +379,7 @@ export class PostgresAppCredentialRepository {
   /** Read only original versions after live admin authorization; no grant enters the browser. */
   async installationSnapshot(input: { requestId: string; spaceId: string; actorUserId: string; providerId?: "discord" | "x" | "stripe" }) {
     const spaceId = text(input.spaceId, "spaceId");
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
+    return retryTransactionBeforeCommit(this.database, { requestId: text(input.requestId, "requestId", 200),
       operation: "app.credentials.installation-snapshot" }, async tx => {
       await requireSpaceAdmin(tx, spaceId, text(input.actorUserId, "actorUserId"));
       return readInstallationSnapshot(tx, spaceId, input.providerId ?? "sentry");
@@ -442,16 +443,23 @@ export class PostgresAppCredentialRepository {
     const spaceId = text(input.spaceId, "spaceId");
     const providerId = text(input.providerId, "providerId", 80).toLowerCase();
     const actorUserId = text(input.actorUserId, "actorUserId");
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "app.credentials.read-generated" }, async (tx) => {
-      await requireSpaceAdmin(tx, spaceId, actorUserId);
-      const rows = await tx.query<QueryResultRow>({ name: "app_credential_read_v1", text: `SELECT *
-        FROM data.app_connector_credentials WHERE connection_id=$1 LIMIT 1`,
-      values: [`${spaceId}:${providerId}`], maxRows: 1 });
-      if (!rows[0]) return {};
-      const values = await decryptValues(this.material, rows[0]);
-      return Object.fromEntries(Object.entries(values).filter(([name]) => input.generated.includes(name)));
-    });
+    const rows = await this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
+      operation: "app.credentials.read-generated", statement: "single_read" }, (tx) =>
+      tx.query<QueryResultRow>({ name: "app_credential_read_generated_v2", text: `WITH admin_access AS (
+          SELECT 1 AS authorized FROM data.space_members
+          WHERE space_id=$1 AND user_id=$2 AND role IN ('owner','admin')
+            AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=$1)
+          LIMIT 1
+        )
+        SELECT (a.authorized IS NOT NULL) AS is_admin, k.*
+        FROM (SELECT 1) one
+        LEFT JOIN admin_access a ON TRUE
+        LEFT JOIN data.app_connector_credentials k ON a.authorized IS NOT NULL AND k.connection_id=$3
+        LIMIT 1`, values: [spaceId, actorUserId, `${spaceId}:${providerId}`], maxRows: 1 }));
+    if (rows[0]?.is_admin !== true) throw new AppControlError("space_not_found", 404, "Space not found");
+    if (!rows[0]?.connection_id) return {};
+    const values = await decryptValues(this.material, rows[0]);
+    return Object.fromEntries(Object.entries(values).filter(([name]) => input.generated.includes(name)));
   }
 
   /**
@@ -474,27 +482,56 @@ export class PostgresAppCredentialRepository {
     Promise<ResolvedAppCredentials | null> {
     const spaceId = text(input.spaceId, "spaceId");
     const providerId = text(input.providerId, "providerId", 80).toLowerCase();
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "app.credentials.resolve" }, async (tx) => {
-      if (actorUserId !== null) await requireSpaceAdmin(tx, spaceId, actorUserId);
-      const rows = await tx.query<QueryResultRow>({ name: "app_credential_resolve_v3", text: `SELECT
-        k.*,c.status,c.created_by,c.provider_id,c.version AS connection_version,c.search_rank_sequence,
-        i.connection_id AS bound_connection_id,i.grant_generation,
-        (i.provider_id='slack' AND NOT ${SLACK_WORKSPACE_OWNED_SQL("i")}) AS workspace_shared
-        FROM data.app_connector_credentials k
-        JOIN data.app_connector_connections c ON c.connection_id=k.connection_id AND c.space_id=k.space_id
-        LEFT JOIN data.app_connector_oauth_installations i ON i.connection_id=k.connection_id AND i.space_id=k.space_id
-          AND i.provider_id=c.provider_id AND i.credential_version=k.version
-        WHERE k.connection_id=$1 AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=k.space_id) LIMIT 1`, values: [`${spaceId}:${providerId}`], maxRows: 1 });
-      const row = rows[0];
-      if (!row) return null;
-      return { connectionId: String(row.connection_id), spaceId: String(row.space_id),
-        providerId: String(row.provider_id), status: String(row.status), createdBy: String(row.created_by),
-        version: Number(row.version), connectionVersion: Number(row.connection_version),
-        connectionGeneration: String(row.search_rank_sequence), values: await decryptValues(this.material, row),
-        ...(row.bound_connection_id ? { oauthGrant: {
-          grantGeneration: row.grant_generation === null ? null : String(row.grant_generation),
-          workspaceShared: row.workspace_shared === true } } : {}) };
-    });
+    const requestId = text(input.requestId, "requestId", 200);
+    const connectionId = `${spaceId}:${providerId}`;
+    let row: QueryResultRow | undefined;
+    if (actorUserId !== null) {
+      const rows = await this.database.transaction({ requestId, operation: "app.credentials.resolve",
+        statement: "single_read" }, (tx) => tx.query<QueryResultRow>({ name: "app_credential_resolve_admin_v1",
+        text: `WITH admin_access AS (
+            SELECT 1 AS authorized FROM data.space_members
+            WHERE space_id=$1 AND user_id=$2 AND role IN ('owner','admin')
+              AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=$1)
+            LIMIT 1
+          ), credential_row AS (
+            SELECT k.*,c.status,c.created_by,c.provider_id,c.version AS connection_version,c.search_rank_sequence,
+              i.connection_id AS bound_connection_id,i.grant_generation,
+              (i.provider_id='slack' AND NOT ${SLACK_WORKSPACE_OWNED_SQL("i")}) AS workspace_shared
+            FROM data.app_connector_credentials k
+            JOIN data.app_connector_connections c ON c.connection_id=k.connection_id AND c.space_id=k.space_id
+            LEFT JOIN data.app_connector_oauth_installations i ON i.connection_id=k.connection_id AND i.space_id=k.space_id
+              AND i.provider_id=c.provider_id AND i.credential_version=k.version
+            WHERE EXISTS (SELECT 1 FROM admin_access) AND k.connection_id=$3
+              AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=k.space_id)
+            LIMIT 1
+          )
+          SELECT (a.authorized IS NOT NULL) AS is_admin, r.*
+          FROM (SELECT 1) one
+          LEFT JOIN admin_access a ON TRUE
+          LEFT JOIN credential_row r ON TRUE
+          LIMIT 1`, values: [spaceId, actorUserId, connectionId], maxRows: 1 }));
+      if (rows[0]?.is_admin !== true) throw new AppControlError("space_not_found", 404, "Space not found");
+      row = rows[0]?.connection_id ? rows[0] : undefined;
+    } else {
+      const rows = await this.database.transaction({ requestId, operation: "app.credentials.resolve",
+        statement: "single_read" }, (tx) => tx.query<QueryResultRow>({ name: "app_credential_resolve_v3", text: `SELECT
+          k.*,c.status,c.created_by,c.provider_id,c.version AS connection_version,c.search_rank_sequence,
+          i.connection_id AS bound_connection_id,i.grant_generation,
+          (i.provider_id='slack' AND NOT ${SLACK_WORKSPACE_OWNED_SQL("i")}) AS workspace_shared
+          FROM data.app_connector_credentials k
+          JOIN data.app_connector_connections c ON c.connection_id=k.connection_id AND c.space_id=k.space_id
+          LEFT JOIN data.app_connector_oauth_installations i ON i.connection_id=k.connection_id AND i.space_id=k.space_id
+            AND i.provider_id=c.provider_id AND i.credential_version=k.version
+          WHERE k.connection_id=$1 AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=k.space_id) LIMIT 1`, values: [connectionId], maxRows: 1 }));
+      row = rows[0];
+    }
+    if (!row) return null;
+    return { connectionId: String(row.connection_id), spaceId: String(row.space_id),
+      providerId: String(row.provider_id), status: String(row.status), createdBy: String(row.created_by),
+      version: Number(row.version), connectionVersion: Number(row.connection_version),
+      connectionGeneration: String(row.search_rank_sequence), values: await decryptValues(this.material, row),
+      ...(row.bound_connection_id ? { oauthGrant: {
+        grantGeneration: row.grant_generation === null ? null : String(row.grant_generation),
+        workspaceShared: row.workspace_shared === true } } : {}) };
   }
 }

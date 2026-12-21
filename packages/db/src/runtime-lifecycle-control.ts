@@ -227,7 +227,7 @@ export class PostgresMachineLifecycleRepository {
   ): Promise<void> {
     if (runIds.length === 0) return;
     const rows = await this.database.transaction({
-      requestId: commandId, operation: "machine-lifecycle.directory-source",
+      requestId: commandId, operation: "machine-lifecycle.directory-source", statement: "single_read",
       placement: { spaceId: placement.spaceId, shardId: placement.shardId,
         placementEpoch: placement.placementEpoch },
     }, (tx) => tx.query<QueryResultRow>({ name: "machine_lifecycle_route_source_v1", text: `SELECT

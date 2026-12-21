@@ -655,7 +655,12 @@ export class PostgresRuntimeRepository {
   private async publishRuntimeRoute(
     requestId: string, placement: SpacePlacement, kind: "run" | "instance", entityId: string,
   ): Promise<void> {
-    const rows = await this.spaces.transaction(requestId, `runtime.${kind}.directory-source`, placement, (tx) => tx.query<QueryResultRow & {
+    const rows = await this.database.transaction({
+      requestId,
+      operation: `runtime.${kind}.directory-source`,
+      statement: "single_read",
+      placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    }, (tx) => tx.query<QueryResultRow & {
       entity_version: string | number; route_version: string | number; updated_at: string;
     }>({
       name: `runtime_${kind}_route_source_v1`,

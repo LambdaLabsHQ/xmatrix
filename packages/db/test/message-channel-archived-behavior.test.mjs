@@ -32,6 +32,10 @@ test("archived Channels retain history, annotations, attachments, and viewer ACK
     if (query.name === "message_ack_idempotency_read_v1") return [];
     if (query.name === "message_ack_head_v1") return [{ sequence: 0 }];
     if (query.name === "message_ack_cursor_lock_v2") return [];
+    if (query.name === "message_annotations_list_v4") {
+      assert.doesNotMatch(query.text, /archived_at/u);
+      return [{ channel_authorized: true, annotation_id: null }];
+    }
     if (query.name === "message_attachment_authority_v2") {
       assert.doesNotMatch(query.text, /archived_at/u);
       return [{

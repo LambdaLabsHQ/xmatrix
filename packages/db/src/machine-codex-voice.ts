@@ -11,7 +11,7 @@ export async function readCodexVoiceActionStatus(database: AuthorityDatabase, in
   requestId: string; ownerUserId: string; controlId: string;
 }): Promise<CodexVoiceActionStatus | { controlId: string; status: "missing" }> {
   return database.transaction(
-    { requestId: input.requestId, operation: "machine-control.codex-voice-status" },
+    { requestId: input.requestId, operation: "machine-control.codex-voice-status", statement: "single_read" },
     async (tx) => {
       const [row] = await tx.query<QueryResultRow>({
         name: "machine_codex_voice_status_v1",
