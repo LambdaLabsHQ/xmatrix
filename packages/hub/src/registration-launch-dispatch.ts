@@ -1,6 +1,7 @@
 import { listPendingAgentInboxWakes } from "./agent-inbox";
 import { recordCommandResult } from "./command-result";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
+import { targetedLiveAttemptFromDelivery, withTargetedDeliveryFallback } from "./document-work-dispatch";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
@@ -1040,32 +1041,41 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
       }
       return envelope;
     };
-    const deliverOrWake = async (entry: ReusableMessageSelection): Promise<"live" | "resting" | undefined> => {
-      if (entry.mode === "live") {
+    const runReuseDelivery = withTargetedDeliveryFallback<ReusableMessageSelection>({
+      allowFreshFallback: false,
+      deliverLive: async (entry) => {
+        if (entry.mode !== "live") return { status: "socket_absent", receiptVerified: true };
         const committed = await ensureEnvelope();
-        if (committed) {
-          const { delivered } = await deliverLive(input.env, {
-            channelId: input.channelId,
-            messageId: input.messageId,
-            sequence: committed.sequence,
-            body: input.body,
-            from: committed.from,
-            sentAt: committed.sentAt,
-            instanceId: entry.instanceId,
-            ownerUserId: entry.ownerUserId,
-          });
-          if (delivered) return "live";
-        }
-      }
-      const wake = await wakeResting(input.env, {
-        commandId: `reuse-wake:${input.messageId}:${entry.selectionIndex}:${entry.instanceId}`.slice(0, 200),
-        channelId: input.channelId,
-        sourceMessageId: input.messageId,
-        targetInstanceId: entry.instanceId,
-        prompt: input.body,
-        actorUserId: input.actorUserId,
-      });
-      return wake.woken.length > 0 ? "resting" : undefined;
+        if (!committed) return { status: "socket_absent", receiptVerified: true };
+        const delivery = await deliverLive(input.env, {
+          channelId: input.channelId,
+          messageId: input.messageId,
+          sequence: committed.sequence,
+          body: input.body,
+          from: committed.from,
+          sentAt: committed.sentAt,
+          instanceId: entry.instanceId,
+          ownerUserId: entry.ownerUserId,
+        });
+        return targetedLiveAttemptFromDelivery(entry.instanceId, delivery);
+      },
+      wakeResting: async (entry) => {
+        const wake = await wakeResting(input.env, {
+          commandId: `reuse-wake:${input.messageId}:${entry.selectionIndex}:${entry.instanceId}`.slice(0, 200),
+          channelId: input.channelId,
+          sourceMessageId: input.messageId,
+          targetInstanceId: entry.instanceId,
+          prompt: input.body,
+          actorUserId: input.actorUserId,
+        });
+        return wake.woken.map((item) => item.instanceId);
+      },
+    });
+    const deliverOrWake = async (entry: ReusableMessageSelection): Promise<"live" | "resting" | undefined> => {
+      const outcome = await runReuseDelivery(entry);
+      if (outcome.status === "delivered_live") return "live";
+      if (outcome.status === "woken_resting") return "resting";
+      return undefined;
     };
 
     const failedSelections: ReusableMessageSelection[] = [];
