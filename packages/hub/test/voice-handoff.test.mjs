@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callerMessageMetadata, isDocumentBlockRecord, voiceHandoffOf, activityMessageKind } from "@xmatrix/protocol";
-import { voiceFinal, voiceRequest, voiceHandoffMetadata } from "../src/voice-handoff.ts";
+import { resolveVoiceFinalWithSource, voiceFinal, voiceRequest, voiceHandoffMetadata } from "../src/voice-handoff.ts";
 import { renderAgentTurnMessage } from "../src/agent-turn-message.ts";
 import { renderLaunchContext } from "../src/agent-launch-context.ts";
 import { agentChannelMessageDeliveryIntent, agentChannelMessageMaySteer, shouldResolveDefaultWorkTarget }
@@ -78,14 +78,85 @@ test("handoff input cannot confer authority, hide an edit, or include arbitrary 
   assert.equal(await voiceHandoffMetadata(crossView, "u", anchored, async () => false), undefined);
 });
 
-test("only an exact structured goodbye can carry a call action", () => {
+test("only an exact structured goodbye with unique keys can carry a call action", () => {
   const voiceAction = { kind: "end_call", callId, handoffId };
   const farewell = { goodbye: "拜拜！", voiceAction };
   const raw = JSON.stringify(farewell);
   assert.deepEqual(voiceFinal(raw, "execution"), farewell);
   assert.equal(voiceFinal(raw, undefined), undefined);
+  const dupGoodbye = `{"voiceAction":${JSON.stringify(voiceAction)},"goodbye":"第一句","goodbye":"第二句"}`;
+  const dupAction = `{"voiceAction":${JSON.stringify(voiceAction)},"voiceAction":${JSON.stringify(voiceAction)},"goodbye":"拜拜！"}`;
   for (const value of ["拜拜！[[end_call]]", "Example: " + raw, "```json\n" + raw + "\n```",
-    JSON.stringify({ ...farewell, goodbye: "" }), JSON.stringify({ ...farewell, extra: "x" })]) {
+    JSON.stringify({ ...farewell, goodbye: "" }), JSON.stringify({ ...farewell, extra: "x" }),
+    dupGoodbye, dupAction]) {
     assert.equal(voiceFinal(value, "execution"), undefined);
   }
+});
+
+test("resolveVoiceFinalWithSource separates ordinary prose from rejected or unavailable voice actions", async () => {
+  const voiceAction = { kind: "end_call", callId, handoffId };
+  const raw = JSON.stringify({ goodbye: "拜拜！", voiceAction });
+
+  // Ordinary prose bypasses voice source verification and returns undefined.
+  let proseCalls = 0;
+  assert.equal(await resolveVoiceFinalWithSource("普通中文回复", "execution", "agent", async () => {
+    proseCalls += 1;
+    return { metadata: {} };
+  }), undefined);
+  assert.equal(proseCalls, 0);
+
+  const matched = await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => ({
+    metadata: { xmatrixVoiceHandoff: { callId, voiceBlockId: "transcript" } },
+  }));
+  assert.deepEqual(matched, { goodbye: "拜拜！", voiceAction });
+
+  // Wrong callId rejects control JSON with 403 instead of committing raw JSON as ordinary prose.
+  await assert.rejects(
+    resolveVoiceFinalWithSource(raw, "execution", "agent", async () => ({
+      metadata: { xmatrixVoiceHandoff: { callId: "other-call", voiceBlockId: "transcript" } },
+    })),
+    (err) => err?.status === 403 && err?.code === "voice_action_source_mismatch" && err?.retryable === false,
+  );
+
+  // Definitive 404/403/409 source rejections fail immediately with 403 (no retry, no raw JSON commit).
+  for (const status of [403, 404, 409]) {
+    let calls = 0;
+    await assert.rejects(
+      resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+        calls += 1;
+        throw Object.assign(new Error("missing"), { status });
+      }, async () => {}),
+      (err) => err?.status === 403 && err?.code === "voice_action_source_mismatch" && err?.retryable === false,
+    );
+    assert.equal(calls, 1, `status ${status} must not retry`);
+  }
+
+  // Single transient timeout recovers via bounded retry and resolves cleanly once.
+  let flakyCalls = 0;
+  const delays = [];
+  const recovered = await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+    flakyCalls += 1;
+    if (flakyCalls === 1) throw new Error("statement timeout");
+    return { metadata: { xmatrixVoiceHandoff: { callId, voiceBlockId: "transcript" } } };
+  }, async (ms) => { delays.push(ms); });
+  assert.deepEqual(recovered, { goodbye: "拜拜！", voiceAction });
+  assert.equal(flakyCalls, 2);
+  assert.deepEqual(delays, [50]);
+
+  // Persistent transient DB timeout / 408 exhausts retries and fails closed with retryable 503.
+  let persistentCalls = 0;
+  await assert.rejects(
+    resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+      persistentCalls += 1;
+      throw new Error("statement timeout");
+    }, async () => {}),
+    (err) => err?.status === 503 && err?.code === "voice_source_unavailable" && err?.retryable === true,
+  );
+  assert.equal(persistentCalls, 3);
+  await assert.rejects(
+    resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+      throw Object.assign(new Error("timeout"), { status: 408 });
+    }, async () => {}),
+    (err) => err?.status === 503 && err?.code === "voice_source_unavailable" && err?.retryable === true,
+  );
 });

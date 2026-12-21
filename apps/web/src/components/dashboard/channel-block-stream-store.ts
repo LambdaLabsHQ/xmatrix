@@ -1,6 +1,7 @@
 import { blockStreamMergeAction, ifcStreamPersistedMergeDecision } from "@xmatrix/core-mbt";
 import {
   parseHumanChannelBlockStateMessage,
+  projectStreamingVoiceFinalBody,
   type BlockStreamPlacement,
   type BlockStreamStatus,
   type ChannelMessage,
@@ -80,7 +81,12 @@ export function resolveBlockStreamView(
     ? messageEntityVersion
     : undefined;
   if (entry.status === "streaming") {
-    if (entry.entityVersion === 0 || knownEntity === undefined || entry.entityVersion >= knownEntity) {
+    if (entry.entityVersion === 0) {
+      const projected = projectStreamingVoiceFinalBody(entry.body);
+      if (projected.kind === "suppressed") return undefined;
+      return { text: projected.kind === "goodbye" ? projected.text : entry.body, streaming: true };
+    }
+    if (knownEntity === undefined || entry.entityVersion >= knownEntity) {
       return { text: entry.body, streaming: true };
     }
     return undefined;
@@ -135,6 +141,15 @@ function buildNewRows(entries: ReadonlyMap<string, BlockStreamEntry>): BlockStre
   for (const entry of entries.values()) {
     // Persistence can race ahead of the history row by multiple stream generations.
     if (!entry.wasUnpersistedNew) continue;
+    // Hide unpersisted streaming voice `end_call` JSON shell until goodbye text
+    // begins arriving (or until non-voice text diverges).
+    if (
+      entry.entityVersion === 0
+      && entry.status === "streaming"
+      && projectStreamingVoiceFinalBody(entry.body).kind === "suppressed"
+    ) {
+      continue;
+    }
     rows.push({
       channelId: entry.channelId,
       blockId: entry.blockId,
@@ -335,9 +350,8 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
       || (typeof record.append === "string" && record.append.trim().length > 0);
     if (!hasVisibleText) return false;
     const existing = entries.get(record.blockId);
-    const alreadyVisible = existing !== undefined
-      && existing.status === "streaming"
-      && existing.body.trim().length > 0;
+    const existingView = resolveBlockStreamView(existing, undefined);
+    const alreadyVisible = Boolean(existingView?.streaming && existingView.text.trim().length > 0);
     return !alreadyVisible;
   }
 

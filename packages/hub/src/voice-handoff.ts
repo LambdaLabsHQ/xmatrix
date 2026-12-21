@@ -1,8 +1,9 @@
 import {
   isVoiceHandoffId, parseMessageInteraction, parseVoiceAction, parseVoiceHandoff, plainRecord,
-  VOICE_HANDOFF_KEY, isVoiceTranscriptBlock, voiceBlockOf, voiceHandoffOf,
+  projectStreamingVoiceFinalBody, VOICE_HANDOFF_KEY, isVoiceTranscriptBlock, voiceBlockOf, voiceHandoffOf,
   type ChannelMessage, type VoiceHandoff,
 } from "@xmatrix/protocol";
+import { MessageAuthorityError } from "@xmatrix/db";
 
 /** An explicit human handoff may launch an Agent. It is never a hidden document edit, connector
  * command, actor override or attachment upload. All ids are data, never authority. */
@@ -67,10 +68,11 @@ export function voiceTurnInstructions(message: ChannelMessage): string | undefin
   ].join("\n");
 }
 
-/** Decode only a complete structured final, never a substring, example or markdown fence.
+/** Decode only a complete structured final with unique keys, never a substring, example or markdown fence.
  * The execution query additionally binds the action to the actual source, Run and body hash. */
 export function voiceFinal(body: string, executionId: unknown) {
   if (!executionId || body.length > 600 || !body.trimStart().startsWith("{")) return;
+  if (projectStreamingVoiceFinalBody(body).kind !== "goodbye") return;
   let parsed: Record<string, unknown> | undefined;
   try { parsed = plainRecord(JSON.parse(body)); } catch { return; }
   if (!parsed || Object.keys(parsed).length !== 2 || typeof parsed.goodbye !== "string") return;
@@ -78,4 +80,60 @@ export function voiceFinal(body: string, executionId: unknown) {
   const goodbye = parsed.goodbye.trim();
   if (!voiceAction || !goodbye || goodbye.length > 80 || /[\p{C}@＠[\]⟦⟧]/u.test(goodbye)) return;
   return { voiceAction, goodbye };
+}
+
+function isDefinitiveVoiceSourceRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { status?: unknown; retryable?: unknown };
+  if (record.retryable === true) return false;
+  return typeof record.status === "number" && record.status >= 400 && record.status < 500
+    && record.status !== 408 && record.status !== 429;
+}
+
+const VOICE_SOURCE_READ_BACKOFF_MS = [50, 150] as const;
+
+const voiceSourceMismatchError = () => new MessageAuthorityError(
+  "voice_action_source_mismatch",
+  403,
+  "Voice action does not match an active handoff in this channel",
+  false,
+);
+
+/** Verifies a structured voice final against its persisted handoff source.
+ * Ordinary prose returns `undefined`. A recognized structured voice control
+ * JSON retries transient read failures a bounded number of times before failing
+ * closed with retryable 503, and definitively rejects missing/forbidden/recalled
+ * or mismatched-call sources with 403 so raw control JSON is never committed as
+ * an ordinary final reply or spoken aloud. */
+export async function resolveVoiceFinalWithSource(
+  body: string,
+  executionId: unknown,
+  principalKind: string,
+  readSource: (blockId: string) => Promise<Pick<VoiceSource, "metadata">>,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  const final = voiceFinal(body, executionId);
+  if (!final || principalKind !== "agent") return undefined;
+  let source: Pick<VoiceSource, "metadata"> | undefined;
+  const maxAttempts = VOICE_SOURCE_READ_BACKOFF_MS.length + 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      source = await readSource(final.voiceAction.handoffId);
+      break;
+    } catch (error) {
+      if (isDefinitiveVoiceSourceRejection(error)) throw voiceSourceMismatchError();
+      if (attempt + 1 < maxAttempts) {
+        await wait(VOICE_SOURCE_READ_BACKOFF_MS[attempt]!);
+        continue;
+      }
+      throw new MessageAuthorityError(
+        "voice_source_unavailable",
+        503,
+        "Temporarily unable to verify voice handoff source",
+        true,
+      );
+    }
+  }
+  if (source && voiceHandoffOf(source.metadata)?.callId === final.voiceAction.callId) return final;
+  throw voiceSourceMismatchError();
 }

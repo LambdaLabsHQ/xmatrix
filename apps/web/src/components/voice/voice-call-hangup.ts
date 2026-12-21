@@ -19,8 +19,12 @@ const VOICE_HANGUP_TICK_MS = 100;
 export interface VoiceAutoHangupArmOptions {
   /** Wait up to `initialSpeechGraceMs` for farewell audio to start playing. Defaults to true. */
   expectSpeech?: boolean;
+  /** Timestamp (ms) when the end_call receipt arrived; any user speech at/after this moment cancels arming. */
+  replyReceivedAt?: number;
   /** Timestamp (ms) when proactive farewell speech was dispatched, so speech that already started/finished during dispatch counts as played. */
   speechSentAt?: number;
+  /** AbortSignal tied to the reply/handoff; aborting it immediately cancels any armed hangup. */
+  signal?: AbortSignal;
 }
 
 export interface VoiceAutoHangupControllerOptions {
@@ -56,6 +60,7 @@ interface ArmedHangupState {
   sawAudioSinceArm: boolean;
   sawOutputAudioStoppedSinceArm: boolean;
   sawAssistantDoneSinceArm: boolean;
+  detachAbort?: () => void;
 }
 
 /**
@@ -100,7 +105,9 @@ export function createVoiceAutoHangupController(
 
   const triggerHangup = () => {
     if (disposed || executed || !armed) return;
+    const prev = armed;
     armed = null;
+    prev.detachAbort?.();
     executed = true;
     stopTimer();
     options.onHangup();
@@ -146,7 +153,9 @@ export function createVoiceAutoHangupController(
 
   const cancel = (reason = "cancelled"): boolean => {
     if (!armed) return false;
+    const prev = armed;
     armed = null;
+    prev.detachAbort?.();
     stopTimer();
     options.onCancelled?.(reason);
     return true;
@@ -155,13 +164,16 @@ export function createVoiceAutoHangupController(
   return {
     arm(armOptions) {
       if (disposed || executed || armed) return false;
+      const signal = armOptions?.signal;
+      if (signal?.aborted) return false;
       const currentTime = now();
       const expectSpeech = armOptions?.expectSpeech !== false;
       const speechSentAt = armOptions?.speechSentAt;
+      const bargeInFloor = armOptions?.replyReceivedAt ?? speechSentAt;
       if (
-        typeof speechSentAt === "number" &&
+        typeof bargeInFloor === "number" &&
         lastUserSpeechStartedAt !== null &&
-        lastUserSpeechStartedAt >= speechSentAt
+        lastUserSpeechStartedAt >= bargeInFloor
       ) {
         return false;
       }
@@ -189,12 +201,23 @@ export function createVoiceAutoHangupController(
           lastRemoteAudioAt = completionAt;
         }
       }
+      let detachAbort: (() => void) | undefined;
+      if (signal) {
+        const onAbort = () => {
+          cancel("signal_aborted");
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        detachAbort = () => {
+          signal.removeEventListener("abort", onAbort);
+        };
+      }
       armed = {
         armedAt: currentTime,
         expectSpeech,
         sawAudioSinceArm,
         sawOutputAudioStoppedSinceArm: outputStoppedSinceDispatch,
         sawAssistantDoneSinceArm: assistantDoneSinceDispatch,
+        ...(detachAbort ? { detachAbort } : {}),
       };
       options.onArmed?.();
       if (timer === null) {
@@ -272,7 +295,9 @@ export function createVoiceAutoHangupController(
     dispose() {
       if (disposed) return;
       disposed = true;
+      const prev = armed;
       armed = null;
+      prev?.detachAbort?.();
       stopTimer();
     },
   };
