@@ -62,3 +62,72 @@ export function placedCommitFenceRows(text, { confirm = true, shardId = "shard-0
   }
   return undefined;
 }
+
+const SAMPLE_NOW = "2026-12-21T09:00:00.000Z";
+
+export function originLostError() {
+  return Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+}
+
+export function sampleDocumentBlockRow(overrides = {}) {
+  return {
+    space_id: "space-1",
+    channel_id: "channel-1",
+    block_id: "blk-1",
+    position: "0000000000000000001",
+    legacy_sequence: 1,
+    block_kind: "prose",
+    body: "Recovered prose",
+    entity_version: 2,
+    author_kind: "user",
+    author_id: "user-1",
+    attachments_json: [],
+    metadata_json: {},
+    media_refs_json: [],
+    archived_at: null,
+    created_at: SAMPLE_NOW,
+    updated_at: SAMPLE_NOW,
+    annotations: null,
+    ...overrides,
+  };
+}
+
+export function sampleDocumentCommentRow(overrides = {}) {
+  return {
+    space_id: "space-1",
+    comment_id: "cmt-1",
+    channel_id: "channel-1",
+    anchor_block_id: "blk-1",
+    end_block_id: "blk-1",
+    cross_source: false,
+    source_spans_json: [],
+    restricted_page_ids: [],
+    payload_json: {
+      anchorKind: "document",
+      charStart: 0,
+      charEnd: 9,
+      quote: "Recovered",
+      body: "Note",
+      status: "open",
+      authorLabel: "User One",
+      authorKind: "user",
+      createdAt: SAMPLE_NOW,
+      replies: [],
+    },
+    status: "open",
+    author_user_id: "user-1",
+    author_label: "User One",
+    version: 1,
+    created_at: SAMPLE_NOW,
+    updated_at: SAMPLE_NOW,
+    cursor_at: SAMPLE_NOW,
+    ...overrides,
+  };
+}
+
+export function sampleDocumentCommentListRows(text) {
+  if (text.includes("FROM data.channels c")) {
+    return placedSingleReadRow({ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {}, version: 1 });
+  }
+  return text.includes("FROM data.document_comments") ? placedSingleReadRow(sampleDocumentCommentRow()) : [];
+}
