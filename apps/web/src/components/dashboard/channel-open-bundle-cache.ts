@@ -88,24 +88,24 @@ function bundledPageEditsTtlMs(contentRevision: number | undefined): number {
   return contentRevision !== undefined ? VERSIONED_BUNDLE_SIDECAR_TTL_MS : BUNDLE_SIDECAR_TTL_MS;
 }
 
-/**
- * Aligns unobserved `setQueryData`-seeded opening context and page snapshots with
- * `flowLayoutRetention.gcTime` so React Query's default GC does not silently strip
- * warmed Memory/edits/revisions while `historyBook` still holds the Channel window.
- */
+// A bundle can populate hundreds of revisions without mounting an observer.
+// Mark them before setQueryData so boundIdleFlowLayout sees the first update.
 function ensureFlowSeededQueryRetention(queryClient: QueryClient, queryKey: readonly unknown[]): void {
   const cache = queryClient.getQueryCache();
-  const existing = cache.find({ queryKey, exact: true });
-  if (existing) {
-    if (existing.gcTime < flowLayoutRetention.gcTime) {
-      existing.setOptions({ ...existing.options, gcTime: flowLayoutRetention.gcTime });
-    }
-    return;
-  }
-  const defaultGcTime = queryClient.defaultQueryOptions({ queryKey }).gcTime
-    ?? (typeof window === "undefined" ? Number.POSITIVE_INFINITY : 5 * 60_000);
-  if (defaultGcTime >= flowLayoutRetention.gcTime) return;
-  cache.build(queryClient, { queryKey, gcTime: flowLayoutRetention.gcTime });
+  const defaults = queryClient.defaultQueryOptions({ queryKey });
+  const existing = cache.get(defaults.queryHash);
+  if (existing?.meta?.flowLayout && existing.gcTime >= flowLayoutRetention.gcTime) return;
+
+  const options = existing?.options ?? defaults;
+  const gcTime = existing?.gcTime ?? defaults.gcTime ?? (typeof window === "undefined" ? Infinity : 0);
+  const retained = {
+    ...options,
+    queryKey,
+    gcTime: Math.max(gcTime, flowLayoutRetention.gcTime),
+    meta: { ...options.meta, ...flowLayoutRetention.meta },
+  };
+  if (existing) existing.setOptions(retained);
+  else cache.build(queryClient, retained);
 }
 
 /**
