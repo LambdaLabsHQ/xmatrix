@@ -30,7 +30,11 @@ Web reads can name `anchorBlockId` and `focusBlockId` in either order. Hub start
 
 The CLI patch adapter resolves quoted text or endpoints inside the same transaction coordinator as Web selections. It checks replay before resolving text that a successful first request may have removed. The original operation ID binds the request, including its source and window, to the same inverse group. Appending a new paragraph still uses the append authority. A transaction that would need an independent append and a Page edit must fail before either write.
 
-A cross-paragraph comment uses two endpoints within the same Flow. Before posting, Web verifies the quotation between those exact endpoints in a fresh window. History reads carry annotations independently of the body version. Refreshing or reopening the document must pick up new comments and replies even when every word of the original text is unchanged. A host comment must never publish an excerpt from another document with a different audience. Editing wholly inside one embedded document stays local to that editor. Selections containing attachments still use the media-specific planner until their placement metadata can round-trip through the transaction API.
+Web creates Flow comments through `/document/comments`. A single passage or table cell supplies two block-local UTF-16 endpoints and the exact selected Markdown. Across paragraphs Web also verifies the directed quotation in a fresh window. A selection extending into Memory supplies the source spans, placements and revisions. The Hub checks the current audience on every read and mutation.
+
+The authorized comment list is local to the viewer. A `channel_document_comments_updated` event invalidates the corresponding list without carrying excerpts. Replies, AI crystallization, resolution, versioned deletion and the link to a newly split Channel use the comment ID. Web disables splitting across sources. Comment uploads stay pending until the mutation binds them. Downloading an attachment, including one on a reply, requires authorization on the root comment. Historical fenced discussions remain readable and support versioned removal in Web.
+
+Editing wholly inside one embedded document stays local to that editor. Selections containing attachments still use the media-specific planner until their placement metadata can round-trip through the transaction API.
 
 ## Structural CI Guard
 

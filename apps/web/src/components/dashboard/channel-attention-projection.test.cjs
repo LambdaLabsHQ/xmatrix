@@ -601,7 +601,7 @@ test("Hosted inline comment cursors place Humans and Agents inside the comment t
   });
   const hostedThread = {
     id: "comment-1",
-    targetMessageId: "msg-host",
+    blockId: "msg-host",
     root: commentRoot,
     replies: [commentReply],
   };

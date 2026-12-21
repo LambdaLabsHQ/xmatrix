@@ -1,45 +1,18 @@
 "use client";
 
 import {
-  CHANNEL_DOCUMENT_COMMENT_NAMESPACE, WEB_PROXY_ROUTES, pageReferenceSpans,
+  WEB_PROXY_ROUTES, pageReferenceSpans,
   type ChannelDocumentCommentView, type CrossSourceCommentSpan,
 } from "@xmatrix/protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
-import { collectInlineCommentThreads, type InlineCommentCollection } from "../dashboard/reduction-request";
+import { subscribeSpaceLiveEvents } from "../voice/space-live-events";
+import { projectDocumentComments } from "./document-comments";
+import type { InlineCommentCollection } from "../dashboard/reduction-request";
 import type { TimelineItem } from "../dashboard/workspace-shell-message-model";
 import { documentProjection } from "./document-projection";
 
 type Threads = InlineCommentCollection<TimelineItem>;
-
-/** This projection lives only for this viewer. Never add a private quotation
- * to the shared timeline, a message edit, a public link or the history cache. */
-function projectThreads(base: Threads, messages: ReadonlyMap<string, TimelineItem>, comments: readonly ChannelDocumentCommentView[]) {
-  const hosts: TimelineItem[] = [];
-  for (const comment of comments) {
-    const first = comment.sourceSpans?.[0];
-    if (!first || !comment.sourceSpans?.some(span => span.source.kind === "page")) continue;
-    const id = first.placement?.blockId ?? first.startBlockId;
-    const host = id && messages.get(id);
-    if (!host || host.recalledAt || base.threadById.has(comment.id)) continue;
-    const charStart = first.placement?.tokenStart ?? first.startCharOffset;
-    const charEnd = first.placement ? charStart : first.endBlockId === id ? first.endCharOffset : host.body.length;
-    hosts.push({
-      ...host, body: "", annotations: [{
-        namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, id: comment.id, version: comment.version, payload: {
-          ...comment, quote: comment.sourceSpans.map(span => span.quote).join("\n\n"), charStart, charEnd,
-        },
-      }],
-    });
-  }
-  if (!hosts.length) return base;
-  const extra = collectInlineCommentThreads(hosts);
-  const threadsByTarget = new Map(base.threadsByTarget);
-  for (const [id, threads] of extra.threadsByTarget) {
-    threadsByTarget.set(id, [...threadsByTarget.get(id) ?? [], ...threads]);
-  }
-  return { ...base, threadsByTarget, threadById: new Map([...base.threadById, ...extra.threadById]) };
-}
 
 function sourceRanges(root: HTMLElement, messages: ReadonlyMap<string, TimelineItem>, span: CrossSourceCommentSpan): Range[] {
   const { placement, source } = span;
@@ -118,13 +91,26 @@ function useSourceHighlights(
 
 export function useSourceComments(
   channelId: string | undefined, token: string | null, messages: ReadonlyMap<string, TimelineItem>,
-  base: Threads, ref: RefObject<HTMLElement | null>,
+  base: Threads, ref: RefObject<HTMLElement | null>, contentRevision?: number | null,
 ) {
   const [generation, setGeneration] = useState(0);
   const refreshSourceComments = useCallback(() => setGeneration(n => n + 1), []);
-  const hasReferences = useMemo(() => [...messages.values()].some(row => row.body.includes("page:")), [messages]);
-  const scope = useMemo(() => channelId && token && hasReferences ? { channelId, token } : null,
-    [channelId, token, hasReferences]);
+  const scope = useMemo(() => channelId && token ? { channelId, token } : null, [channelId, token]);
+  useEffect(() => {
+    if (!scope) return;
+    const unsubscribe = subscribeSpaceLiveEvents(event => {
+      if (event.kind === "channel_document_comments_updated" && event.channelId === scope.channelId) {
+        refreshSourceComments();
+      }
+    });
+    window.addEventListener("focus", refreshSourceComments);
+    window.addEventListener("online", refreshSourceComments);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", refreshSourceComments);
+      window.removeEventListener("online", refreshSourceComments);
+    };
+  }, [scope, refreshSourceComments]);
   const [result, setResult] = useState<{ scope: typeof scope; comments: ChannelDocumentCommentView[] }>();
   useEffect(() => {
     if (!scope) { setResult(undefined); return; }
@@ -135,11 +121,10 @@ export function useSourceComments(
     }).then(response => {
       if (!signal.aborted) setResult({ scope, comments: Array.isArray(response.comments) ? response.comments : [] });
     }).catch(() => { if (!signal.aborted) setResult(undefined); });
-    window.addEventListener("focus", refreshSourceComments, { signal });
     return () => controller.abort();
-  }, [scope, generation, refreshSourceComments]);
+  }, [scope, generation, contentRevision]);
   const inlineComments = useMemo(() => scope && result?.scope === scope
-    ? projectThreads(base, messages, result.comments) : base, [scope, result, base, messages]);
+    ? projectDocumentComments(base, messages, result.comments) : base, [scope, result, base, messages]);
   useSourceHighlights(ref, messages, inlineComments);
   return { inlineComments, refreshSourceComments };
 }
