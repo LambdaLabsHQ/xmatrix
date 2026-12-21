@@ -58,11 +58,11 @@ import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout"
 import { blockSessionWriteRoute } from "@xmatrix/core-mbt";
 import {
   closeLiveChannelBlockSession,
+  notifyLiveChannelDocumentSessionExternalSync,
   submitLiveChannelBlockExternalEdit,
   syncLiveChannelBlockEdit,
   syncLiveChannelBlockMeta,
 } from "./channel-block-session-sync";
-import { notifyLiveChannelDocumentSessionExternalSync } from "./channel-document-do-host";
 import { postBillingNotice } from "./billing-notice";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { channelCatalogAttention } from "./space-reads";

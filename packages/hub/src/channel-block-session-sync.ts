@@ -8,10 +8,52 @@ import type {
   ChannelBlockAgentStreamStepResult,
   ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
-import { channelBlockSessionId } from "./page-session-id";
+import { channelBlockSessionId, channelDocumentSessionId } from "./page-session-id";
 import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
+
+/**
+ * Canonical DO routing scope for a Channel's live tail co-editing window.
+ * Keeps all live tail editors on a single DO across tail appends and block
+ * deletions (preventing per-hash DO split-brain) and provides a deterministic
+ * target for external-sync notifications from REST / CLI / Agent mutations.
+ */
+export const CHANNEL_DOC_LIVE_SCOPE = "live";
+
+export function channelDocumentSessionStub(
+  env: Env,
+  channelId: string,
+  windowScopeHash: string,
+): DurableObjectStub | null {
+  if (!env.RELAY_PAGE_SESSION) return null;
+  // XMATRIX-HUB-J9/K6/G0: Pin ChannelDocumentDoHost beside PostgreSQL via
+  // locationHint and include the hint in the DO name to migrate existing remote sessions.
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  const baseName = channelDocumentSessionId(channelId, windowScopeHash);
+  const objectName = locationHint ? `${baseName}@${locationHint}` : baseName;
+  const id = env.RELAY_PAGE_SESSION.idFromName(objectName);
+  return locationHint ? env.RELAY_PAGE_SESSION.get(id, { locationHint }) : env.RELAY_PAGE_SESSION.get(id);
+}
+
+/**
+ * Notifies a Channel's live document co-editing DO (`CHANNEL_DOC_LIVE_SCOPE`)
+ * that PG content changed externally (REST, Agent, CLI, or ChannelBlockSession).
+ * Short-circuits with 0 PG reads inside the DO when no editors are attached.
+ */
+export async function notifyLiveChannelDocumentSessionExternalSync(
+  env: Env,
+  channelId: string,
+  authorLabel = "external",
+): Promise<void> {
+  const stub = channelDocumentSessionStub(env, channelId, CHANNEL_DOC_LIVE_SCOPE);
+  if (!stub) return;
+  await stub.fetch(new Request("https://page-session/internal/channel-doc/external-sync", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ channelId, authorLabel, reload: true }),
+  })).catch(() => undefined);
+}
 
 /**
  * Helpers for addressing a Channel block's on-demand per-block Y.Doc DO
