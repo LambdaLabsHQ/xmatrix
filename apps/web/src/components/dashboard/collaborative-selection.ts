@@ -889,7 +889,7 @@ function insertInlineCommentSlots(
         }
         if (child.type === "element" && child.tagName === "table") {
           flushOwnInline();
-          walkSlotTree(child, handlers, mutate, countHastTableColumns(child));
+          walkSlotTree(child, handlers, mutate);
           nextChildren?.push(child);
           continue;
         }

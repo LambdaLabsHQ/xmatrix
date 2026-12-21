@@ -7,6 +7,7 @@ import {
   EMPTY_READ_COMMENT_LAYOUT,
   INLINE_COMMENT_SLOT_CLASS_NAME,
   measureReadMessageCommentLayout,
+  observeCommentTableScroll,
   type MeasuredReadCommentLayout,
 } from "./inline-comment-anchor-layout";
 import type { ReductionAnchorReference } from "./reduction-request";
@@ -107,35 +108,7 @@ export function useReadInlineCommentLayout(options: {
     fonts?.addEventListener("loadingdone", runMeasure);
     const stopFontTracking = () => fonts?.removeEventListener("loadingdone", runMeasure);
 
-    let scrollFrame = 0;
-    const handleTableScroll = (event: Event) => {
-      const target = event.target;
-      if (
-        !(target instanceof Element)
-        || (!target.classList.contains("message-table-scroll")
-          && !target.classList.contains("page-table-scroll"))
-      ) {
-        return;
-      }
-      if (typeof window === "undefined") {
-        runMeasure();
-        return;
-      }
-      if (scrollFrame) return;
-      scrollFrame = window.requestAnimationFrame(() => {
-        scrollFrame = 0;
-        runMeasure();
-      });
-    };
-    container.addEventListener("scroll", handleTableScroll, true);
-    const stopScrollTracking = () => {
-      container.removeEventListener("scroll", handleTableScroll, true);
-      if (scrollFrame && typeof window !== "undefined") {
-        window.cancelAnimationFrame(scrollFrame);
-        scrollFrame = 0;
-      }
-    };
-
+    const stopScrollTracking = observeCommentTableScroll(container, runMeasure);
     if (typeof ResizeObserver === "undefined") {
       return () => {
         stopFontTracking();

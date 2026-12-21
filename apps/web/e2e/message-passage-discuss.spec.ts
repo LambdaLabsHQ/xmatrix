@@ -641,12 +641,17 @@ test("table cell comments mount directly below the commented row across read and
 
     // Horizontally scroll the wide table and confirm the card stays sticky inside the visible scrollport.
     const scroller = host.locator(".message-table-scroll").first();
-    await scroller.evaluate((el) => { el.scrollLeft = 140; });
-    await page.waitForTimeout(80);
-    const scrollerBox = (await scroller.boundingBox())!;
-    const scrolledCardBox = (await card.boundingBox())!;
-    expect(scrolledCardBox.x).toBeGreaterThanOrEqual(scrollerBox.x - 2);
-    expect(scrolledCardBox.x + scrolledCardBox.width).toBeLessThanOrEqual(scrollerBox.x + scrollerBox.width + 2);
+    const offset = await scroller.evaluate((el) => {
+      el.scrollLeft = 140;
+      return el.scrollLeft;
+    });
+    expect(offset).toBeGreaterThan(0);
+    await expect(async () => {
+      const scrollerBox = (await scroller.boundingBox())!;
+      const scrolledCardBox = (await card.boundingBox())!;
+      expect(scrolledCardBox.x).toBeGreaterThanOrEqual(scrollerBox.x - 2);
+      expect(scrolledCardBox.x + scrolledCardBox.width).toBeLessThanOrEqual(scrollerBox.x + scrollerBox.width + 2);
+    }).toPass({ timeout: 5_000 });
   };
 
   // 1. Read mode: mounted directly beneath row 1, above row 2.

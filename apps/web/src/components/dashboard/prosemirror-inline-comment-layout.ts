@@ -11,6 +11,7 @@ import {
   escapeAttributeValue,
   measureAnchorLastVisualLine,
   measureElementContentBox,
+  observeCommentTableScroll,
   TABLE_COMMENT_CELL_CLASS_NAME,
   TABLE_COMMENT_ROW_CLASS_NAME,
   TABLE_COMMENT_STICKY_CLASS_NAME,
@@ -134,6 +135,7 @@ export function resolveProseMirrorCommentHost(
     }
     if (role === "table" || ancestor.type.name === "table") {
       tableDepth = depth;
+      break;
     }
   }
   const inTable = tableDepth >= 1;
@@ -523,27 +525,9 @@ export function observeProseMirrorCommentLayout(
   };
   view.dom.addEventListener("compositionend", handleCompositionEnd);
 
-  let scrollFrame = 0;
-  const handleTableScroll = (event: Event) => {
-    const target = event.target;
-    if (
-      !(target instanceof Element)
-      || (!target.classList.contains("message-table-scroll")
-        && !target.classList.contains("page-table-scroll"))
-    ) {
-      return;
-    }
-    if (typeof window === "undefined") {
-      onMeasure();
-      return;
-    }
-    if (scrollFrame) return;
-    scrollFrame = window.requestAnimationFrame(() => {
-      scrollFrame = 0;
-      if (!view.isDestroyed) onMeasure();
-    });
-  };
-  view.dom.addEventListener("scroll", handleTableScroll, true);
+  const stopScrollTracking = observeCommentTableScroll(view.dom, () => {
+    if (!view.isDestroyed) onMeasure();
+  });
 
   let observer: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
@@ -558,11 +542,7 @@ export function observeProseMirrorCommentLayout(
   }
   return () => {
     view.dom.removeEventListener("compositionend", handleCompositionEnd);
-    view.dom.removeEventListener("scroll", handleTableScroll, true);
-    if (scrollFrame && typeof window !== "undefined") {
-      window.cancelAnimationFrame(scrollFrame);
-      scrollFrame = 0;
-    }
+    stopScrollTracking();
     observer?.disconnect();
   };
 }

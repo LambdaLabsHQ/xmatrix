@@ -25,6 +25,26 @@ export const TABLE_COMMENT_CELL_CLASS_NAME =
 
 export const TABLE_COMMENT_STICKY_CLASS_NAME = "sticky left-0 max-w-full box-border pb-1.5";
 
+/** Scroll events do not bubble. Measure all cards in a scrolled table once per frame. */
+export function observeCommentTableScroll(root: HTMLElement, measure: () => void): () => void {
+  const win = root.ownerDocument.defaultView;
+  if (!win) return () => {};
+  let frame: number | undefined;
+  const onScroll = ({ target }: Event) => {
+    if (frame !== undefined || !(target instanceof win.Element)
+      || !target.matches(".message-table-scroll, .page-table-scroll")) return;
+    frame = win.requestAnimationFrame(() => {
+      frame = undefined;
+      measure();
+    });
+  };
+  root.addEventListener("scroll", onScroll, true);
+  return () => {
+    root.removeEventListener("scroll", onScroll, true);
+    if (frame !== undefined) win.cancelAnimationFrame(frame);
+  };
+}
+
 const SKIP_MEASURE_SELECTOR =
   "[data-inline-comment-slot='true'], [data-page-cursor='true'], ul, ol";
 
