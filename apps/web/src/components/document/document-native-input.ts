@@ -73,13 +73,16 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
     hardwareKey = undefined;
     return false;
   };
-  const captureEnter = (view: EditorView, event: Event) => {
-    // End or an arrow can move the native caret before selectionchange reaches
-    // ProseMirror. Let its observer read the selection before either the split
-    // command or the deferred Enter snapshot uses the previous position.
+  // End or an arrow can move the caret before selectionchange reaches
+  // ProseMirror. Align through its own observer before structural keymaps
+  // inspect the adjacent node or capture the position for a deferred split.
+  const syncSelection = (view: EditorView, event: Event) => {
     if (!event.defaultPrevented && view.editable && view.hasFocus() && !handlers.isBusy?.(view)) {
       flushViewDomObserver(view);
     }
+  };
+  const captureEnter = (view: EditorView, event: Event) => {
+    syncSelection(view, event);
     enter = { view, state: view.state, event };
   };
   const consumeEnter = (view: EditorView): boolean => {
@@ -126,6 +129,7 @@ export function documentNativeKeyProps(handlers: DocumentKeyHandlers): EditorPro
         // with no compositionstart. Do not cancel the browser's keydown.
         if (event.keyCode === 229 || event.isComposing || view.composing) return event.key === "Enter";
         hardwareKey = event;
+        if (event.key === "Backspace" || event.key === "Delete") syncSelection(view, event);
         if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !handlers.isBusy?.(view)) {
           captureEnter(view, event);
         }
