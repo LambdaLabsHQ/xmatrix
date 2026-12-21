@@ -3199,6 +3199,7 @@ function FullMessageRow({
               collaborativeSelections={liveCollaborativeSelections}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
               commentAnchors={openReductionAnchors}
+              commentSourceBody={persistedStreamOverlayBody ?? message.body}
               commentPreviousBody={message.previousBody}
               renderCommentSlot={renderInlineCommentSlot}
               onStartComment={onStartInlineComment}

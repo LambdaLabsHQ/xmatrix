@@ -1434,6 +1434,7 @@ export function buildDocumentCommentView(
     status: payload.status,
     authorLabel: payload.authorLabel,
     authorKind: payload.authorKind,
+    ...(payload.authorInstanceId ? { authorInstanceId: payload.authorInstanceId } : {}),
     createdAt: payload.createdAt,
     ...(payload.resolvedAt ? { resolvedAt: payload.resolvedAt } : {}),
     ...(payload.resolvedBy ? { resolvedBy: payload.resolvedBy } : {}),

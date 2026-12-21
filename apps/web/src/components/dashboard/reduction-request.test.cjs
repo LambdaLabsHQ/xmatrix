@@ -228,9 +228,11 @@ test("the authorized view preserves entry IDs, versions and media independently 
   const comment = {
     id: "ann-open", version: 3, startBlockId: "m1", startCharOffset: 6, endBlockId: "m1", endCharOffset: 12,
     quote: "字符区间批注", body: "这里改得更清晰一点", status: "resolving", authorKind: "user", authorLabel: "Daniel",
-    createdAt: "2026-12-05T22:10:00.000Z", attachments: [{ id: "a" }],
-    replies: [{ id: "rep-1", body: "", authorLabel: "antigravity:1", authorKind: "agent",
-      createdAt: "2026-12-05T22:11:00.000Z", attachments: [{ id: "b" }] }],
+    authorUserId: "user-1", createdAt: "2026-12-05T22:10:00.000Z", attachments: [{ id: "a" }],
+    replies: [{ id: "rep-1", body: "", authorLabel: "Reviewer", authorKind: "agent",
+      authorInstanceId: "instance-7", createdAt: "2026-12-05T22:11:00.000Z", attachments: [{ id: "b" }] },
+      { id: "rep-2", body: "Same name", authorLabel: "Daniel", authorKind: "user", authorUserId: "user-2" },
+      { id: "rep-3", body: "Legacy", authorLabel: "Daniel", authorKind: "user" }],
   };
   const result = projectDocumentComments(base, new Map([["m1", target]]), [
     comment, { ...comment, id: "done", status: "resolved" }, { ...comment, id: "offscreen", startBlockId: "old" },
@@ -240,6 +242,10 @@ test("the authorized view preserves entry IDs, versions and media independently 
   assert.equal(thread.annotationVersion, 3);
   assert.deepEqual(thread.parsed.range, { start: 6, end: 12 });
   assert.equal(thread.root.id, "ann-open");
+  assert.deepEqual(thread.root.face, { kind: "user", id: "user-1", name: "Daniel" });
+  assert.equal(thread.replies[0].face.id, "instance-7");
+  assert.deepEqual(thread.replies[1].face, { kind: "user", id: "user-2", name: "Daniel" });
+  assert.deepEqual(thread.replies[2].face, { kind: "external", name: "Daniel" });
   assert.equal(thread.root.attachments[0].id, "a");
   assert.equal(thread.replies[0].id, "rep-1");
   assert.equal(thread.replies[0].attachments[0].id, "b");

@@ -30,6 +30,8 @@ import {
 } from "./reduction-request";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 import { renderInlineCommentSlotItems, type CommentThreadLocalCursor } from "./reduction-request-card";
+import { resolveBlockStreamProjection } from "./channel-block-stream-store";
+import { useBlockStreamEntry } from "./use-channel-live";
 import { useReportHumanWorkingCursor } from "./use-working-cursor";
 import type { BlockAttachedCursorItem } from "./working-cursor-row";
 import {
@@ -54,6 +56,7 @@ export function useChannelInlineComments(options: {
   readonly inPageMargin: boolean;
   readonly mediaStore: MessageAttachmentMediaStore;
   readonly activeReductionComposer: CommentDraftAnchor | null;
+  readonly commentTarget?: TimelineItem;
   readonly setActiveReductionComposer: Dispatch<SetStateAction<CommentDraftAnchor | null>>;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<TimelineItem>>;
   readonly threadsByTarget: ReadonlyMap<string, readonly InlineCommentThread<TimelineItem>[]>;
@@ -137,13 +140,23 @@ export function useChannelInlineComments(options: {
     await mutateComment(thread, { action: "reply", body, ...uploadBindings(attachments) });
   });
 
+  const { commentTarget } = options;
+  const entry = useBlockStreamEntry(commentTarget?.messageId);
+  const commentBody = commentTarget
+    ? resolveBlockStreamProjection(entry, commentTarget).persistedOverlayBody ?? commentTarget.body
+    : undefined;
+  const projectedDraft = useMemo(() => activeReductionComposer?.projectSelection && commentBody !== undefined
+    ? activeReductionComposer.projectSelection(commentBody)
+    : activeReductionComposer, [activeReductionComposer, commentBody]);
+
   const commitComposerDraft = useStableCallback(async (
     draft: CommentDraftAnchor, body: string, attachments?: readonly ChannelAttachment[],
   ) => {
     if (!canComment || !channel?.id || !token || activeReductionComposer !== draft) {
       throw new UserFacingProblem("当前频道暂不支持发送评论。");
     }
-    const { documentRange: range, documentSources: sources } = draft;
+    if (!projectedDraft) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
+    const { documentRange: range, documentSources: sources } = projectedDraft;
     const { anchor, focus, quote } = range;
     let request: ChannelDocumentCommentCreateRequest | null;
     if (!sources && anchor.blockId === focus.blockId && anchor.blockId === draft.blockId) {
@@ -271,7 +284,7 @@ export function useChannelInlineComments(options: {
     for (const targetId of targetIds) {
       const rowCommentThreads = threadsByTarget.get(targetId);
       const draftAnchorForRow = canComment && activeReductionComposer?.blockId === targetId
-        ? { commentMessageId: "__draft__", stableKey: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
+        ? { commentMessageId: "__draft__", stableKey: "__draft__", quote: projectedDraft?.quote ?? "", range: projectedDraft?.range }
         : null;
       if (rowCommentThreads?.length || draftAnchorForRow) {
         map.set(targetId, [
@@ -287,7 +300,7 @@ export function useChannelInlineComments(options: {
       }
     }
     return map;
-  }, [activeReductionComposer, canComment, threadsByTarget]);
+  }, [activeReductionComposer, projectedDraft, canComment, threadsByTarget]);
 
   const resolveRowCommentState = useCallback((
     messageId: string | undefined,
