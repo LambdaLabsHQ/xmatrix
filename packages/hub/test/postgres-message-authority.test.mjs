@@ -187,7 +187,7 @@ function agentAppendDatabase({ calls = [], sequenceChannelId, commitChannelId = 
             accepted: true, channel_id: commitChannelId, sequence_confirmed: true,
             result_json: JSON.parse(query.values[4]),
           }];
-          if (query.name === "channel_document_block_upsert_v3" || query.name === "channel_document_head_upsert_v1") {
+          if (query.name.startsWith("channel_document_block_upsert_") || query.name === "channel_document_head_upsert_v1") {
             assert.equal(query.values[1], commitChannelId);
             return [];
           }
