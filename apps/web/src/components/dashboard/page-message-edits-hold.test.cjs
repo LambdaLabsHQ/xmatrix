@@ -278,3 +278,58 @@ test("resolveRenderedPageMessageEdits enforces strict Frame-0 opening and holds 
   });
   assert.deepEqual(reopened, { edits: [], nextHeld: undefined });
 });
+
+test("stale-while-revalidate preserves receivedAt so >60s versioned bundles paint immediately and revalidate over HTTP", async (t) => {
+  const { QueryObserver } = require("@tanstack/react-query");
+  const { readBundledPageEditsEntry, seedBundledPageEdits } = require("./channel-open-bundle-cache.ts");
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const seededAt = Date.now() - PAGE_EDITS_STALE_MS - 5_000;
+  seedBundledPageEdits(client, "u", "c", { spaceId: "s", messageIds: ["m1"], edits: [edit("m1", "page:old")] }, seededAt, 7);
+
+  const bundled = readBundledPageEditsEntry(client, "u", "c", ["m1"], 7);
+  assert.ok(bundled, "expected >60s versioned bundle to seed initialData");
+  assert.equal(bundled.receivedAt, seededAt);
+
+  let httpCalls = 0;
+  const freshCard = edit("m1", "page:renamed");
+  const observer = new QueryObserver(client, {
+    queryKey: pageEditsQueryKey("u", "c", 7, ["m1"]),
+    staleTime: PAGE_EDITS_STALE_MS,
+    initialData: { edits: bundled.edits, contentRevision: bundled.contentRevision },
+    initialDataUpdatedAt: bundled.receivedAt,
+    queryFn: ({ signal }) => fetchVersionedMessagePageEdits({
+      expectedRevision: 7,
+      signal,
+      readBundled: () => {
+        const entry = readBundledPageEditsEntry(client, "u", "c", ["m1"], 7);
+        return entry && Date.now() - entry.receivedAt < PAGE_EDITS_STALE_MS
+          ? { edits: entry.edits, contentRevision: entry.contentRevision }
+          : undefined;
+      },
+      fetchHttp: async () => {
+        httpCalls += 1;
+        return { edits: [freshCard], contentAuthority: { protocolVersion: 1, contentRevision: 7 } };
+      },
+    }),
+  });
+  // Synchronous Frame-0 snapshot already holds the cached edit before HTTP completes.
+  const initial = observer.getCurrentResult();
+  assert.equal(initial.isLoading, false);
+  assert.deepEqual(initial.data, { edits: [edit("m1", "page:old")], contentRevision: 7 });
+
+  const settled = new Promise((resolve) => {
+    const unsub = observer.subscribe((res) => {
+      if (httpCalls > 0 && res.fetchStatus === "idle") {
+        unsub();
+        resolve(res);
+      }
+    });
+  });
+  const finalResult = await settled;
+  assert.equal(httpCalls, 1, "background revalidation must hit HTTP when initialDataUpdatedAt is past staleTime");
+  assert.deepEqual(finalResult.data, { edits: [freshCard], contentRevision: 7 });
+
+  const pageEditCards = fs.readFileSync(path.join(__dirname, "page-edit-cards.tsx"), "utf8");
+  assert.match(pageEditCards, /initialDataUpdatedAt:\s*bundled\.receivedAt/u);
+});

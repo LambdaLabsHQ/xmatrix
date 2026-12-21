@@ -6,11 +6,13 @@ const {
   applyChannelOpenBundleToCaches,
   buildAdmittedOpenBundleFromDisk,
   hasMissingWindowLayoutDeps,
+  hasVerifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   purgeStaleChannelPageEdits,
   readBundledAgentLaunches,
   readBundledPageEdits,
+  readBundledPageEditsEntry,
   seedEmptyConversationMemory,
   seedBundledPageEdits,
   seedBundledPageSummaries,
@@ -762,4 +764,99 @@ test("advanceOpeningFrameVisit pins lower-bound watermark on entry and ignores l
   assert.deepEqual(state.pinned, { headSequence: 20, contentRevision: 12 });
   state = advanceOpeningFrameVisit(state, "ch-deep", false, { headSequence: 21, contentRevision: 13 });
   assert.deepEqual(state.pinned, { headSequence: 20, contentRevision: 12 });
+});
+
+test("revision-verified bundledPageEdits outlive the 60s sidecar window while unversioned bundles and live invalidations still expire", (t) => {
+  const { flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const seededAt = Date.now() - 5 * 60_000;
+  const edit = { messageId: "m1", pageId: "p1", title: "Spec" };
+
+  // Unvisited background-warmed channel at contentRevision=7, 5 minutes old:
+  // still verifies Frame-0 opening context and preserves original receivedAt for SWR.
+  seedBundledPageEdits(client, "user-1", "ch-ver", {
+    spaceId: "sp-1",
+    messageIds: ["m1"],
+    edits: [edit],
+  }, seededAt, 7);
+  assert.equal(hasVerifiedOpeningPageEdits(client, "user-1", "ch-ver", 7, ["m1"]), true);
+  assert.deepEqual(readBundledPageEditsEntry(client, "user-1", "ch-ver", ["m1"], 7, seededAt + 5 * 60_000), {
+    edits: [edit],
+    contentRevision: 7,
+    receivedAt: seededAt,
+  });
+  // Adjacent same-revision merge after >60s retains earlier tail IDs instead of dropping them.
+  seedBundledPageEdits(client, "user-1", "ch-ver", {
+    spaceId: "sp-1",
+    messageIds: ["m2"],
+    edits: [],
+  }, seededAt + 5 * 60_000, 7);
+  assert.equal(hasVerifiedOpeningPageEdits(client, "user-1", "ch-ver", 7, ["m1", "m2"]), true);
+  // Revision mismatch and expiry past flowLayoutRetention.gcTime are still rejected.
+  assert.equal(hasVerifiedOpeningPageEdits(client, "user-1", "ch-ver", 8, ["m1"]), false);
+  assert.equal(
+    readBundledPageEdits(client, "user-1", "ch-ver", ["m1"], 7, seededAt + 5 * 60_000 + flowLayoutRetention.gcTime + 1),
+    undefined,
+  );
+  // Live message arrival invalidates immediately regardless of revision match.
+  invalidateChannelOpenBundleSidecars(client, "user-1", "ch-ver");
+  assert.equal(hasVerifiedOpeningPageEdits(client, "user-1", "ch-ver", 7, ["m1"]), false);
+
+  // Unversioned legacy bundles still expire after 60s.
+  seedBundledPageEdits(client, "user-1", "ch-legacy", {
+    spaceId: "sp-1",
+    messageIds: ["m1"],
+    edits: [edit],
+  }, seededAt);
+  assert.equal(readBundledPageEdits(client, "user-1", "ch-legacy", ["m1"], undefined, seededAt + 60_001), undefined);
+  assert.deepEqual(readBundledPageEdits(client, "user-1", "ch-legacy", ["m1"], undefined, seededAt + 60_000), {
+    edits: [edit],
+    contentRevision: null,
+  });
+});
+
+test("seeded opening context and page snapshots adopt flowLayoutRetention gcTime instead of short default GC", async (t) => {
+  const { flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+  const { hasOpeningContext } = require("./channel-opening-context.ts");
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 15 } } });
+  t.after(() => client.clear());
+  const pageId = "55555555-5555-4555-8555-555555555555";
+  const docV2 = { pageId, spaceId: "sp-1", title: "Arch", headRevision: 2, body: "# Arch\n", canEdit: true };
+  const docV1 = { pageId, spaceId: "sp-1", title: "Arch", headRevision: 1, body: "# Old\n", canEdit: true };
+
+  applyChannelOpenBundleToCaches(client, "user-1", {
+    channelId: "ch-gc",
+    spaceId: "sp-1",
+    linkedPages: [{ pageId, blockId: "intro", source: "edit", createdAt: "2026-12-21T00:00:00Z", lastSeenAt: "2026-12-21T00:00:00Z" }],
+    memoryCursorTrail: [],
+    pageSummaries: { [pageId]: { pageId, title: "Arch", headRevision: 2 } },
+    pageDocuments: { [pageId]: docV2 },
+    pageRevisions: { [`${pageId}:1`]: docV1 },
+    pageEdits: {
+      spaceId: "sp-1",
+      messageIds: ["m1"],
+      edits: [{ messageId: "m1", pageId, title: "Arch", revisions: [{ revision: 2, basedOnRevision: 1 }] }],
+    },
+  }, 4);
+
+  // Wait past the 15ms default gcTime; every seeded opening artifact must survive.
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  const heldWindow = {
+    contentRevision: 4,
+    messages: [{ messageId: "m1", from: { kind: "agent" } }],
+  };
+  assert.equal(hasOpeningContext(client, "user-1", "sp-1", "ch-gc", heldWindow), true);
+  for (const key of [
+    xmatrixQueryKeys.domain({ userId: "user-1" }, "conversation-page-links", ["sp-1", "ch-gc"]),
+    xmatrixQueryKeys.domain({ userId: "user-1" }, "conversation-memory-cursor-trail", ["ch-gc"]),
+    pageReferenceSummaryQueryKey("user-1", "sp-1", pageId),
+    xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document", ["sp-1", pageId]),
+    xmatrixQueryKeys.domain({ userId: "user-1" }, "page-document-revision", ["sp-1", pageId, 1]),
+    ["channel-open-bundle-page-edits", "user-1", "ch-gc"],
+  ]) {
+    const query = client.getQueryCache().find({ queryKey: key, exact: true });
+    assert.ok(query, `expected seeded query to survive default GC: ${JSON.stringify(key)}`);
+    assert.ok(query.gcTime >= flowLayoutRetention.gcTime, `expected flowLayoutRetention gcTime on ${JSON.stringify(key)}`);
+  }
 });

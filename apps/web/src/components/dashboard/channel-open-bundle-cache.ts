@@ -81,6 +81,32 @@ export function advanceOpeningFrameVisit(
 }
 
 const BUNDLE_SIDECAR_TTL_MS = 60_000;
+/** Revision-matched opening edits stay valid for Frame-0 hits as long as visited page-edit queries. */
+const VERSIONED_BUNDLE_SIDECAR_TTL_MS = flowLayoutRetention.gcTime;
+
+function bundledPageEditsTtlMs(contentRevision: number | undefined): number {
+  return contentRevision !== undefined ? VERSIONED_BUNDLE_SIDECAR_TTL_MS : BUNDLE_SIDECAR_TTL_MS;
+}
+
+/**
+ * Aligns unobserved `setQueryData`-seeded opening context and page snapshots with
+ * `flowLayoutRetention.gcTime` so React Query's default GC does not silently strip
+ * warmed Memory/edits/revisions while `historyBook` still holds the Channel window.
+ */
+function ensureFlowSeededQueryRetention(queryClient: QueryClient, queryKey: readonly unknown[]): void {
+  const cache = queryClient.getQueryCache();
+  const existing = cache.find({ queryKey, exact: true });
+  if (existing) {
+    if (existing.gcTime < flowLayoutRetention.gcTime) {
+      existing.setOptions({ ...existing.options, gcTime: flowLayoutRetention.gcTime });
+    }
+    return;
+  }
+  const defaultGcTime = queryClient.defaultQueryOptions({ queryKey }).gcTime
+    ?? (typeof window === "undefined" ? Number.POSITIVE_INFINITY : 5 * 60_000);
+  if (defaultGcTime >= flowLayoutRetention.gcTime) return;
+  cache.build(queryClient, { queryKey, gcTime: flowLayoutRetention.gcTime });
+}
 
 /**
  * Whether an older-history Channel's cached slice still lacks enough visible
@@ -252,6 +278,7 @@ function seedConversationMemory(
     const held = client.getQueryData<{ spaceId?: unknown; entries?: unknown }>(key);
     const hasValidHeld = Boolean(held && held.spaceId === spaceId && Array.isArray(held.entries));
     if (!seedOnly || !hasValidHeld) {
+      ensureFlowSeededQueryRetention(client, key);
       client.setQueryData(key, { spaceId, entries: bundle.memoryCursorTrail as PageCursorTrailEntry[] }, { updatedAt });
     }
   }
@@ -259,6 +286,7 @@ function seedConversationMemory(
     const key = xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]);
     const held = client.getQueryData<unknown>(key);
     if (!seedOnly || !Array.isArray(held)) {
+      ensureFlowSeededQueryRetention(client, key);
       client.setQueryData(key, bundle.linkedPages as PageLink[], { updatedAt });
     }
   }
@@ -295,23 +323,21 @@ export function applyChannelOpenBundleToCaches(
       if (rawDoc.revisionInfo?.revision !== undefined && rawDoc.revisionInfo.revision !== rawDoc.headRevision) continue;
       const summary = queryClient.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, pageId));
       if (!olderPageHead(summary, rawDoc)) {
+        const docKey = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]);
+        ensureFlowSeededQueryRetention(queryClient, docKey);
         queryClient.setQueryData<PageDocument>(
-          xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
+          docKey,
           (held) => olderPageHead(held, rawDoc) ? undefined : rawDoc,
           { updatedAt: now },
         );
       }
       if (rawDoc.headRevision > 0) {
-        queryClient.setQueryData<PageDocument>(
-          xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, rawDoc.headRevision]),
-          rawDoc,
-          { updatedAt: now },
-        );
-        queryClient.setQueryData<string>(
-          xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, rawDoc.headRevision]),
-          rawDoc.body,
-          { updatedAt: now },
-        );
+        const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, rawDoc.headRevision]);
+        const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, rawDoc.headRevision]);
+        ensureFlowSeededQueryRetention(queryClient, revKey);
+        queryClient.setQueryData<PageDocument>(revKey, rawDoc, { updatedAt: now });
+        ensureFlowSeededQueryRetention(queryClient, bodyKey);
+        queryClient.setQueryData<string>(bodyKey, rawDoc.body, { updatedAt: now });
       }
     }
   }
@@ -324,16 +350,12 @@ export function applyChannelOpenBundleToCaches(
       const pageId = sep > 0 ? key.slice(0, sep) : rawDoc.pageId;
       const revision = Number.isSafeInteger(parsedRev) && parsedRev > 0 ? parsedRev : rawDoc.headRevision;
       if (!pageId || rawDoc.pageId !== pageId || !Number.isSafeInteger(revision) || revision <= 0) continue;
-      queryClient.setQueryData<PageDocument>(
-        xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]),
-        rawDoc,
-        { updatedAt: now },
-      );
-      queryClient.setQueryData<string>(
-        xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]),
-        rawDoc.body,
-        { updatedAt: now },
-      );
+      const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
+      const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]);
+      ensureFlowSeededQueryRetention(queryClient, revKey);
+      queryClient.setQueryData<PageDocument>(revKey, rawDoc, { updatedAt: now });
+      ensureFlowSeededQueryRetention(queryClient, bodyKey);
+      queryClient.setQueryData<string>(bodyKey, rawDoc.body, { updatedAt: now });
     }
   }
 
@@ -490,8 +512,10 @@ export function seedBundledPageSummaries(
   if (!userId || !spaceId) return;
   for (const [pageId, summary] of Object.entries(pageSummaries)) {
     if (!isPageSummaryRecord(summary) || summary.pageId !== pageId) continue;
+    const summaryKey = pageReferenceSummaryQueryKey(userId, spaceId, pageId);
+    ensureFlowSeededQueryRetention(queryClient, summaryKey);
     const accepted = queryClient.setQueryData<ChannelOpenBundlePageSummary>(
-      pageReferenceSummaryQueryKey(userId, spaceId, pageId),
+      summaryKey,
       (held) => olderPageHead(held, summary) ? undefined : summary,
       { updatedAt: now },
     );
@@ -514,8 +538,12 @@ export function seedBundledPageEdits(
   now = Date.now(),
   contentRevision?: number,
 ): CachedBundledPageEdits | undefined {
-  const existing = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
-  const freshExisting = existing && now - existing.receivedAt <= BUNDLE_SIDECAR_TTL_MS ? existing : undefined;
+  const key = bundledPageEditsKey(userId, channelId);
+  const existing = queryClient.getQueryData<CachedBundledPageEdits>(key);
+  const existingTtlMs = bundledPageEditsTtlMs(existing?.contentRevision);
+  const freshExisting = existing && now >= existing.receivedAt && now - existing.receivedAt <= existingTtlMs
+    ? existing
+    : undefined;
   // An unknown-version bundle must never overwrite a confirmed versioned entry.
   if (contentRevision === undefined && freshExisting?.contentRevision !== undefined) {
     return undefined;
@@ -547,8 +575,9 @@ export function seedBundledPageEdits(
     edits: mergedEdits,
     ...(contentRevision !== undefined ? { contentRevision } : {}),
   };
+  if (contentRevision !== undefined) ensureFlowSeededQueryRetention(queryClient, key);
   queryClient.setQueryData<CachedBundledPageEdits>(
-    bundledPageEditsKey(userId, channelId),
+    key,
     nextEntry,
     { updatedAt: now },
   );
@@ -580,17 +609,24 @@ export function readBundledAgentLaunches(
   return cached.page;
 }
 
-/** Returns fresh bundled page edits when 100% of `messageIds` match the exact requested `contentRevision`. */
-export function readBundledPageEdits(
+/**
+ * Returns bundled page edits alongside `receivedAt` when 100% of `messageIds` match
+ * the exact requested `contentRevision`. Versioned entries remain valid for Frame-0
+ * hits across `flowLayoutRetention.gcTime` (matching visited `page-message-edits`
+ * queries), while callers pass `receivedAt` as `initialDataUpdatedAt` so entries
+ * older than `PAGE_EDITS_STALE_MS` still trigger non-blocking background revalidation.
+ */
+export function readBundledPageEditsEntry(
   queryClient: QueryClient,
   userId: string | null | undefined,
   channelId: string | null | undefined,
   messageIds: readonly string[],
   expectedContentRevision?: number,
-): { edits: PageMessageEdit[]; contentRevision: number | null } | undefined {
+  now = Date.now(),
+): { edits: PageMessageEdit[]; contentRevision: number | null; receivedAt: number } | undefined {
   if (!userId || !channelId || messageIds.length === 0) return undefined;
   const cached = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
-  if (!cached || Date.now() - cached.receivedAt > BUNDLE_SIDECAR_TTL_MS) return undefined;
+  if (!cached) return undefined;
   // Strict revision equality: neither an older (r1) nor a newer (r3) nor an
   // unknown-version bundle may satisfy a window requesting `expectedContentRevision` (r2).
   if (expectedContentRevision !== undefined) {
@@ -598,13 +634,24 @@ export function readBundledPageEdits(
   } else if (cached.contentRevision !== undefined) {
     return undefined;
   }
+  const ttlMs = bundledPageEditsTtlMs(expectedContentRevision);
+  if (now < cached.receivedAt || now - cached.receivedAt > ttlMs) return undefined;
   const covered = new Set(cached.messageIds);
   if (!messageIds.every((id) => covered.has(id))) return undefined;
   const requested = new Set(messageIds);
   return {
     edits: cached.edits.filter((edit) => requested.has(edit.messageId)),
     contentRevision: cached.contentRevision ?? null,
+    receivedAt: cached.receivedAt,
   };
+}
+
+/** Returns fresh bundled page edits when 100% of `messageIds` match the exact requested `contentRevision`. */
+export function readBundledPageEdits(
+  ...args: Parameters<typeof readBundledPageEditsEntry>
+): { edits: PageMessageEdit[]; contentRevision: number | null } | undefined {
+  const entry = readBundledPageEditsEntry(...args);
+  return entry ? { edits: entry.edits, contentRevision: entry.contentRevision } : undefined;
 }
 
 /**
