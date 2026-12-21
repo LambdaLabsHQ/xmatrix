@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as db from "@xmatrix/db";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { withProviderResponses as fetched } from "./support/fetch-responses.mjs";
 import * as polling from "../src/connectors/gmail-poll-client.ts";
@@ -30,7 +31,7 @@ async function drainer() {
     pending:async()=>pending,stage:async(_job,ids,historyId,pageToken)=>{calls.stage.push({ids,historyId,pageToken});pending=[...ids];},
     delivered:async(_job,id)=>{pending=pending.filter(item=>item!==id);},searched:async()=>{calls.searched++;},
     cachePollToken:async(_job,token)=>{calls.cached.push(token);},finish:async(_job,outcome)=>{calls.finish.push(outcome);}};
-  const imports={"@xmatrix/protocol":{genericConnectorEventCard},"./credentials":{gmailRoutingRepository:()=>repository,
+  const imports={"@xmatrix/db":db,"@xmatrix/protocol":{genericConnectorEventCard},"./credentials":{gmailRoutingRepository:()=>repository,
     connectorAppRepository:()=>({connectorEventRoutes:async({sourceRef})=>routes[sourceRef] ?? []}),
     connectorCredentialRepository:()=>({resolve:async()=>({
     version:1,connectionGeneration:"generation",values:{mailboxes:JSON.stringify([job.selection])}})})},
@@ -180,4 +181,54 @@ test("refreshes are encrypted by the repository; history expiry discloses a gap 
   assert.deepEqual(gap.calls.stage,[{ids:[],historyId:"300",pageToken:undefined}]);
   assert.match(gap.calls.append[0].body,/history expired/);assert.equal(gap.calls.automation.length,0);
   assert.deepEqual(gap.calls.finish,["done"]);
+});
+
+// XMATRIX-HUB-JX: when PostgreSQL is unavailable (53300 / open circuit), report
+// once, let a failing retry-release fall back to lease expiry instead of
+// crashing the pass, and stop launching further 4-job chunks.
+test("Gmail drain stops further chunks and suppresses duplicate finish failure on PG outage (XMATRIX-HUB-JX)", async () => {
+  const baseJob = {
+    id: "route-1", spaceId: "space-1", connectionId: "space-1:gmail", credentialVersion: 1, generation: "generation",
+    userId: "owner", mode: "poll", historyId: "100", pendingWake: false,
+    nextSearchAt: new Date(Date.now() + 900000).toISOString(),
+    selection: { address: "me@example.com", account: "ca_owned", owner: "user:owner", refreshToken: "private-refresh",
+      appIdentity: await polling.gmailPollIdentity(env), pollToken: { accessToken: "private-access", expiresAt: Date.now() + 3600000 } },
+  };
+  const jobs = Array.from({ length: 6 }, (_, i) => ({ ...baseJob, id: `route-${i + 1}` }));
+  const seen = [];
+  const reported = [];
+  const circuitErr = new db.DatabaseCircuitOpenError("shard-0", 1_000);
+  const repository = {
+    cleanup: async () => {},
+    claim: async () => jobs,
+    current: async (job) => { seen.push(job.id); return true; },
+    finish: async () => { throw circuitErr; },
+  };
+  const { drainGmailNotifications } = load((name) => ({
+    "@xmatrix/db": db,
+    "@xmatrix/protocol": { genericConnectorEventCard },
+    "./credentials": {
+      gmailRoutingRepository: () => repository,
+      connectorAppRepository: () => ({ connectorEventRoutes: async () => [] }),
+      connectorCredentialRepository: () => ({ resolve: async () => { throw circuitErr; } }),
+    },
+    "./gmail-mailboxes": { parseMailboxes },
+    "./gmail-poll-client": polling,
+    "./gmail-notification-api": { gmailIncomingChanges },
+    "./gmail-watch-client": {},
+    "./http": { ProviderRequestError },
+    "./gmail-read-failure": { reportGmailNotificationFailure: (err) => reported.push(err) },
+    "./gmail-auto-read": { autoReadGmailMessage: async () => ({ detail: "" }) },
+    "./private-result-content": { writeConnectorPrivateResult: async () => {} },
+    "./event-ingress": { connectorEventMessageId: () => "id", appendToRoutes: async () => 0 },
+    "../product-message-append": { dispatchProductMessageAppend: async () => new Response() },
+    "../norn-events": { hasWaitingNornProgram: async () => false },
+    "../norn-host": { appStream, eventsStream },
+    "../norn-libraries": { extractGmailEventData },
+    "../outside-events": { connectorEventArrived: async () => {} },
+  })[name]);
+
+  await drainGmailNotifications(env);
+  assert.deepEqual(seen, ["route-1", "route-2", "route-3", "route-4"], "second 4-job chunk must not launch after PG outage");
+  assert.equal(reported.length, 4);
 });

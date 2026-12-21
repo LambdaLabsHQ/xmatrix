@@ -4,7 +4,7 @@ import type { HumanClientMessage } from "@xmatrix/protocol/connections/human";
 import type { MachineDaemonClientMessage } from "@xmatrix/protocol/connections/machine-daemon";
 
 export { RuntimeAuthorityOperationError } from "./runtime-operation-failure";
-import { RuntimeClientOperationError, runtimeFailureReported, runtimeOperationFailure, runtimeOperationMessage, type RuntimeFailureStage, type RuntimeOperationFailure } from "./runtime-operation-failure";
+import { runtimeFailureStageWarnOnly, runtimeOperationFailure, runtimeOperationMessage, type RuntimeFailureStage, type RuntimeOperationFailure } from "./runtime-operation-failure";
 
 /**
  * How long one frame may hold a socket's order before the next frame proceeds.
@@ -249,8 +249,7 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
     const origin = runtimeOperationFailure(error);
     const failure = stage ? { ...origin, originStage: origin.stage, stage } : origin;
     if (stage) {
-      const ordinary = error instanceof RuntimeClientOperationError && error.ordinary;
-      (ordinary || runtimeFailureReported(error) ? console.warn : console.error)("xMatrix runtime failure stage", failure);
+      (runtimeFailureStageWarnOnly(error) ? console.warn : console.error)("xMatrix runtime failure stage", failure);
     }
     this.sendReply(ws, this.errorMessage(requestId, runtimeTransportError(error, fallback), failure));
   }

@@ -100,3 +100,61 @@ test("a time zone is taken by a name the runtime knows", () => {
   for (const zone of ["Asia/Shanghai", "America/New_York", "UTC"]) assert.equal(briefingTimeZone(zone), zone);
   for (const other of ["Mars/Olympus", "", " ", 480, null, undefined, "x".repeat(65)]) assert.equal(briefingTimeZone(other), null, String(other));
 });
+
+// XMATRIX-HUB-JP: writeDueBriefings must stop iterating remaining readers on a
+// shard once PostgreSQL is unavailable (53300 / open circuit) and propagate a
+// single structured database error directly instead of wrapping it in AggregateError.
+test("writeDueBriefings short-circuits on DB unavailability and preserves single structured error (XMATRIX-HUB-JP)", async () => {
+  const db = await import("@xmatrix/db");
+  const protocol = await import("@xmatrix/protocol");
+  const { loadCommonJsSourceModule } = await import("./support/commonjs-source-module.mjs");
+
+  // Case 1: dueBriefingReaders throws a 53300 capacity error -> rethrown directly (not AggregateError).
+  const capacityError = Object.assign(new Error("remaining connection slots are reserved"), { code: "53300" });
+  const circuitError = new db.DatabaseCircuitOpenError("shard-0", 1_000);
+  const taken = [];
+  const loadBriefing = async ({ dueReaders, takeReader }) => loadCommonJsSourceModule(
+    new URL("../src/page-briefing.ts", import.meta.url),
+    (name) => ({
+      "@xmatrix/db": { ...db, dueBriefingReaders: dueReaders },
+      "@xmatrix/protocol": protocol,
+      "./page-summary": {
+        pageChangeLines: () => [],
+        summaryPages: () => ({
+          takeBriefingReader: takeReader,
+          briefingReaderDueAt: async () => {},
+        }),
+      },
+      "./postgres-authority-fleet": {
+        createPostgresAuthorityFleet: () => ({ physicalShards: [{ shardId: "shard-0", database: {} }] }),
+      },
+      "./text-task-machines": { issueTextTask: async () => {}, textTaskMachines: async function* () {} },
+    })[name],
+  );
+
+  const singleShardFail = await loadBriefing({
+    dueReaders: async () => { throw capacityError; },
+    takeReader: async () => null,
+  });
+  await assert.rejects(() => singleShardFail.writeDueBriefings({}), (err) => {
+    assert.equal(err, capacityError, "single DB failure must not be wrapped in AggregateError");
+    return true;
+  });
+
+  // Case 2: takeBriefingReader throws DatabaseCircuitOpenError on reader 1 -> stops before reader 2.
+  const midShardFail = await loadBriefing({
+    dueReaders: async () => [
+      { spaceId: "space-1", userId: "user-1", timeZone: "UTC" },
+      { spaceId: "space-2", userId: "user-2", timeZone: "UTC" },
+    ],
+    takeReader: async ({ spaceId }) => {
+      taken.push(spaceId);
+      throw circuitError;
+    },
+  });
+  await assert.rejects(() => midShardFail.writeDueBriefings({}), (err) => {
+    assert.equal(err, circuitError, "circuit-open error must propagate directly");
+    return true;
+  });
+  assert.deepEqual(taken, ["space-1"], "must not hammer remaining due readers after circuit opens");
+});

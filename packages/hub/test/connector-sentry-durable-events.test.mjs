@@ -85,7 +85,7 @@ function drainer() {
     finish: async input => calls.finish.push(input) };
   const apps = { connectorEventRoutes: async input => { calls.routes.push(input); return input.sourceRef.endsWith("*") ? [] :
     [{ channelId: "channel", authorityRootUserId: "owner", features: ["issue.created", "alert"] }]; } };
-  const { deliverEvent } = ingressModule(name => ({ "../app-connectors": {}, "../index-shared": {},
+  const { ConnectorChannelDeliveryError, deliverEvent } = ingressModule(name => ({ "../app-connectors": {}, "../index-shared": {},
     "../outside-events": {}, "../product-message-append": {}, "./credentials": {}, "@xmatrix/protocol": {},
     "./oauth": {}, "./event-format": {}, "../space-language": spaceLanguageModule })[name]);
   const dependencies = { receipts: () => receipts, credentials: () => ({ resolve: async () => { if (state.failCredentials) throw new Error("PRIVATE_TOKEN"); return ({ connectionId: job.connectionId,
@@ -96,6 +96,7 @@ function drainer() {
       return { id: state.wrongProject ? "8" : "7", slug: "test-project", organization: { id: "9", slug: "company" } }; },
     apps: () => apps, append: async (_env, channelId, command) => { calls.appended.push({ channelId, command });
       if (state.rotateAfterAppend) state.version += 1;
+      if (state.appendResponse) return state.appendResponse();
       return new Response(null, { status: state.failAppend ? 503 : 200 }); }, events: async (_env, input) => {
       calls.automation.push(input); if (state.failAutomation) {
         const error = new Error("private-provider-error");
@@ -104,7 +105,7 @@ function drainer() {
       } return 0; } };
   const imports = { "@xmatrix/protocol": { sha256Hex }, "../outside-events": {}, "../product-message-append": {},
     "./credentials": {}, "./connection-credentials": {}, "./event-format": { connectorEvent, record },
-    "./event-ingress": { deliverEvent }, "./http": { ProviderRequestError }, "./sentry-installation": { sentryInstallationClient, validateSentryInstallationCredentials } };
+    "./event-ingress": { ConnectorChannelDeliveryError, deliverEvent }, "./http": { ProviderRequestError }, "./sentry-installation": { sentryInstallationClient, validateSentryInstallationCredentials } };
   const { drainSentryEvents } = drainModule(name => imports[name]);
   return { calls, state, job, fields, run: () => drainSentryEvents(env, dependencies) };
 }
@@ -169,18 +170,18 @@ test("Sentry drain failures name their stage and safe provider status, retain re
   const captureError = mock.method(console, "error", (...args) => errors.push(args));
   const captureWarn = mock.method(console, "warn", (...args) => warnings.push(args));
   try {
-    // Provider 429/5xx warn only (HUB-8Z); auth refusals and Hub-side failures stay errors.
-    for (const [channel, flag, stage, providerStatus] of [
-      ["warn", "failRefresh", "refresh", 503], ["warn", "failProvider", "project", 429],
-      ["error", "failCredentials", "credentials"], ["error", "failVerify", "installation", 401],
-      ["error", "failAppend", "channel"], ["error", "failAutomation", "automation"],
+    // Provider 429/5xx warn only (HUB-8Z); auth refusals and unreported Hub-side failures stay errors.
+    for (const [channel, flag, stage, extra] of [
+      ["warn", "failRefresh", "refresh", { providerStatus: 503 }], ["warn", "failProvider", "project", { providerStatus: 429 }],
+      ["error", "failCredentials", "credentials", {}], ["error", "failVerify", "installation", { providerStatus: 401 }],
+      ["error", "failAppend", "channel", { errorClass: "ConnectorChannelDeliveryError:http_503", channelStatus: 503 }],
+      ["error", "failAutomation", "automation", {}],
     ]) {
       const run = drainer();
       const sink = channel === "warn" ? warnings : errors;
       run.state[flag] = true;
       await run.run();
-      assert.deepEqual(sink.at(-1), ["Sentry event attempt failed", { stage,
-        ...(providerStatus ? { providerStatus } : {}) }]);
+      assert.deepEqual(sink.at(-1), ["Sentry event attempt failed", { stage, ...extra }]);
       assert.equal(run.calls.finish[0].outcome, "retry");
       run.state[flag] = false;
       await run.run();
@@ -189,6 +190,38 @@ test("Sentry drain failures name their stage and safe provider status, retain re
     assert.equal(warnings.length, 2);
     assert.equal(errors.length, 4);
     assert.doesNotMatch(JSON.stringify([...warnings, ...errors]), /private|PRIVATE|company|space|test-project/iu);
+  } finally { captureError.mock.restore(); captureWarn.mock.restore(); }
+});
+test("already-reported Channel DB outages warn with channelStatus instead of duplicating CaptureConsole errors (XMATRIX-HUB-JK/7G)", async () => {
+  const errors = [], warnings = [];
+  const captureError = mock.method(console, "error", (...args) => errors.push(args));
+  const captureWarn = mock.method(console, "warn", (...args) => warnings.push(args));
+  try {
+    const unavailable = drainer();
+    unavailable.state.appendResponse = () => Response.json(
+      { error: "PRIVATE_DB_MESSAGE", code: "postgres_message_authority_unavailable", retryable: true }, { status: 503 },
+    );
+    await unavailable.run();
+    assert.equal(errors.length, 0);
+    assert.deepEqual(warnings.at(-1), ["Sentry event attempt failed", {
+      stage: "channel",
+      errorClass: "ConnectorChannelDeliveryError:postgres_message_authority_unavailable",
+      channelStatus: 503,
+    }]);
+    assert.equal(unavailable.calls.finish[0].outcome, "retry");
+
+    const forbidden = drainer();
+    forbidden.state.appendResponse = () => Response.json(
+      { error: "PRIVATE_CHANNEL_DETAIL", code: "channel_not_found", retryable: false }, { status: 404 },
+    );
+    await forbidden.run();
+    assert.deepEqual(errors.at(-1), ["Sentry event attempt failed", {
+      stage: "channel",
+      errorClass: "ConnectorChannelDeliveryError:channel_not_found",
+      channelStatus: 404,
+    }]);
+    assert.equal(forbidden.calls.finish[0].outcome, "retry");
+    assert.doesNotMatch(JSON.stringify([...warnings, ...errors]), /PRIVATE_/u);
   } finally { captureError.mock.restore(); captureWarn.mock.restore(); }
 });
 test("a typed drain failure names its class and code without its message", async () => {

@@ -3,10 +3,10 @@ import { test } from "node:test";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { ProviderRequestError } from "../src/connectors/http.ts";
 import { readGmailMessage } from "../src/connectors/actions/gmail.ts";
-import { reportGmailAutoReadFailure } from "../src/connectors/gmail-read-failure.ts";
+import { reportGmailAutoReadFailure, reportGmailNotificationFailure } from "../src/connectors/gmail-read-failure.ts";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
-import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { captureErrorReports, createDiagnosticDatabase, exceptionEvents } from "./support/error-reports.mjs";
 
 const load=await compileCommonJsSourceModule(new URL("../src/connectors/gmail-auto-read.ts",import.meta.url));
 const job={id:"route-1",spaceId:"space-1",userId:"owner"};
@@ -96,4 +96,45 @@ test("automatic read failures retain their phase and origin once, with a content
     {gmail_read_phase:"message",gmail_read_kind:"http_status",gmail_read_status:"502 private-error"}]) {
     assert.deepEqual(sentryEventMetadata({context:invalid}),[]);
   }
+});
+
+// XMATRIX-HUB-JX: Gmail notification failures caused by PostgreSQL outages must
+// keep the SQLSTATE and structured database failure attempts instead of folding
+// numeric/uppercase codes to "none" and dropping attempt evidence.
+test("Gmail notification failure reports retain PG SQLSTATE and database failure evidence (XMATRIX-HUB-JX)", async (t) => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+  const database = createDiagnosticDatabase({
+    connectionString: "postgres://PRIVATE_SENTINEL",
+    shardId: "shard-0",
+    clientFactory: () => ({
+      connect: async () => {},
+      end: async () => {},
+      async query() {
+        const err = Object.assign(new Error("remaining connection slots are reserved PRIVATE_SENTINEL"), {
+          name: "error",
+          code: "53300",
+        });
+        err.stack = "error: PRIVATE_SENTINEL\n    at query (index.js:442:22)";
+        throw err;
+      },
+    }),
+  });
+  try {
+    await database.transaction({ requestId: "PRIVATE_SENTINEL", operation: "app.credentials.resolve", statement: "single_read" },
+      (tx) => tx.query({ name: "app_credentials_resolve_v1", text: "SELECT 1", maxRows: 1 }));
+    assert.fail("expected 53300");
+  } catch (error) {
+    reportGmailNotificationFailure(error);
+  }
+  await sendErrorReports();
+  const [event] = exceptionEvents(envelopes);
+  assert.ok(event);
+  assert.equal(event.tags.operation, "gmail.notification");
+  assert.equal(event.extra.gmail_notification_code, "53300");
+  assert.match(event.exception.values[0].value, /Gmail notification pass failed \(error; 53300; unavailable\)/u);
+  const metadata = sentryEventMetadata({ tags: [{ key: "operation", value: event.tags.operation }], context: event.extra });
+  assert.ok(metadata.includes("Capture operation: gmail.notification"));
+  assert.ok(metadata.some((line) => line.startsWith("Database failure 1: app.credentials.resolve · shard-0 · single_read · sql · app_credentials_resolve_v1 · 53300 ·")));
+  assert.doesNotMatch(JSON.stringify([event, metadata]), /PRIVATE_SENTINEL|postgres:\/\//u);
 });
