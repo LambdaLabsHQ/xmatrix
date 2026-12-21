@@ -12,6 +12,7 @@ import { getAppConnectorProvider } from "./app-connectors";
 import { connectorCredentialRepository, INGRESS_KEY_FIELD, mintConnectorSecret } from "./connectors/credentials";
 import { exchangeOAuthGrant, oauthAuthorizeUrl, oauthClient, oauthProviderIds, oauthRedirectUri,
   verifyOAuthState } from "./connectors/oauth";
+import { reportConnectorOAuthCallbackFailure } from "./connectors/oauth-grant-failure";
 import { stripeAuthorizeEndpoint, stripeConnectOffered } from "./connectors/stripe-oauth";
 import { appOrigin, appOrigins } from "./deployment-origins";
 import { vercelCompletionUrl } from "./connectors/vercel-api";
@@ -114,7 +115,7 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
     if (error instanceof ControlError && error.code === SLACK_WORKSPACE_TAKEN) {
       return appsRedirect(env, verified, providerId, "elsewhere");
     }
-    console.error("Connector OAuth callback failed", providerId, providerId === "discord" ? "installation rejected" : error instanceof Error ? error.message : "unknown");
+    reportConnectorOAuthCallbackFailure(providerId, error);
     return appsRedirect(env, verified, providerId, "failed");
   }
 }

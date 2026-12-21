@@ -208,6 +208,7 @@ test("the callback writes credentials only after verified state, provider scope 
       exchangeOAuthGrant: async () => { effects.push("exchange"); return { fields }; },
       oauthRedirectUri: origin => `${origin}/api/connectors/oauth/callback`,
     },
+    "./connectors/oauth-grant-failure": { reportConnectorOAuthCallbackFailure: () => {} },
     "./connectors/vercel-api": { vercelCompletionUrl },
     "./connectors/gmail-mailboxes": { addConnectedMailbox: async () => assert.fail("only a Gmail Connect adds a mailbox") },
     "./connectors/stripe-accounts": { connectStripeAccount: async () => {
