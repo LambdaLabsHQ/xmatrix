@@ -1425,7 +1425,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         }
       }
     }
-    const messagesAlreadyPresent = Boolean(!cachedStale && cachedHistory?.messages.length && !underfilled);
+    // Row coverage governs a full cache hit, not the arrival of the first
+    // current messages. A short tail can fill the viewport before /open.
+    const messagesAlreadyPresent = Boolean(!cachedStale && cachedHistory?.messages.length);
     const cache: ChannelSwitchCache = cachedWindowReady ? "hit" : (hasPriorPreload ? "preload" : "miss");
     channelSwitchTimingRef.current = {
       userId: authenticatedUserId ?? null,

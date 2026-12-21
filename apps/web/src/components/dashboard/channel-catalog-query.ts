@@ -10,6 +10,7 @@ import {
 } from "@xmatrix/protocol";
 
 import { requireJson, XMatrixApiError } from "@/lib/query/api-client";
+import { claimStartupRead, type StartupRead } from "@/lib/query/read-hop";
 import { hubReadResponse } from "@/lib/query/hub-read";
 import { fetchChannelCatalog } from "./workspace-admin-views";
 
@@ -72,23 +73,23 @@ async function requestCatalogPage(input: {
   };
   const query = `?${input.params}`;
   const webUrl = `${WEB_PROXY_ROUTES.channel_catalog_page}${query}`;
-  let prestarted: Promise<Response> | undefined;
+  let prestarted: Response | undefined;
   if (!input.params.has("countsOnly") && !input.params.has("cursor") && typeof window !== "undefined") {
     const slot = Reflect.get(window, "__xmatrixStartupCatalogRead") as
-      | { url?: string; token?: string; promise?: Promise<Response> }
+      | (StartupRead & { url: string; token: string })
       | undefined;
-    if (slot && slot.url === webUrl && slot.token === input.token && slot.promise) {
+    if (slot && slot.url === webUrl && slot.token === input.token && slot.controller instanceof AbortController) {
       Reflect.deleteProperty(window, "__xmatrixStartupCatalogRead");
-      prestarted = slot.promise;
+      prestarted = await claimStartupRead(slot, signal).catch(unanswered);
     }
   }
-  const response = await (prestarted ?? hubReadResponse({
+  const response = prestarted ?? await hubReadResponse({
     hubPath: `${HUB_ROUTES.channel_catalog_page}${query}`,
     webUrl,
     token: input.token,
     priority: input.params.has("countsOnly") ? "low" : input.params.has("cursor") ? "auto" : "high",
     signal,
-  })).catch(unanswered);
+  }).catch(unanswered);
   if (response.status === 404 || response.status === 426) {
     const legacy = await fetchChannelCatalog(input.token, { spaceId: input.spaceId });
     const rows = legacyRows(legacy.channels, input.legacyQuery);
