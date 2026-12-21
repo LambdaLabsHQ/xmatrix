@@ -16,8 +16,12 @@
     "runtime.goal.v1",
     "lifecycle.reborn.v1",
     "lifecycle.handoff.v1",
+    "lifecycle.stop.v1",
     "channel.stop.v1",
-    "channel.interrupt.v1"
+    "channel.named-stop.v1",
+    "lifecycle.interrupt.v1",
+    "channel.interrupt.v1",
+    "channel.named-interrupt.v1"
   ],
   "markedDocControlVerbs": {
     "allowed": [
