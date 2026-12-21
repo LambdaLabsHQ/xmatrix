@@ -21,8 +21,6 @@ import { postgresDatabaseObservers } from "./postgres-observability";
 
 export type AuthAuthority = "d1" | "postgres";
 
-const POSTGRES_INT8_OID = 20;
-
 export function parseAuthPostgresInt8(value: string): number {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed)) {
@@ -34,7 +32,7 @@ export function parseAuthPostgresInt8(value: string): number {
 /** Better Auth declares profileVersion as a number, while pg returns int8 as text by default. */
 export const AUTH_POSTGRES_TYPES: CustomTypesConfig = {
   getTypeParser(oid, format) {
-    if (oid === POSTGRES_INT8_OID && (format === undefined || format === "text")) {
+    if (oid === pgTypes.builtins.INT8 && (format === undefined || format === "text")) {
       return parseAuthPostgresInt8;
     }
     return pgTypes.getTypeParser(oid, format);

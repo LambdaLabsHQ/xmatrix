@@ -517,7 +517,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.spaces(identity) });
             void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain(identity, "workspace-projects") });
             void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain(identity, "workspace-events") });
-            invalidateWorkspaceResources(queryClient);
+            void invalidateWorkspaceResources(queryClient);
             void queryClient.invalidateQueries({ queryKey: ["agent-launches"] });
           }
           void reconcileInstances();
@@ -1248,6 +1248,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           break;
         }
+        default:
+          break;
       }
     }
 

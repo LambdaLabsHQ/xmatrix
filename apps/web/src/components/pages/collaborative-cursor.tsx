@@ -156,7 +156,7 @@ export const PageCollaborativeCursor = memo(function PageCollaborativeCursor({
   textOffset,
   streaming = false,
   color,
-  actorKind = "agent",
+  actorKind,
   label,
   statusText,
   face,

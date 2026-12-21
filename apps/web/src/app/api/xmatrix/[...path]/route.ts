@@ -44,7 +44,7 @@ function matchRoute(segments: readonly string[]): { route: CompiledRoute; params
 }
 
 async function dispatch(method: Method, request: Request, context: { params: Promise<{ path: string[] }> }): Promise<Response> {
-  const { path = [] } = await context.params;
+  const { path } = await context.params;
   const hit = matchRoute(path);
   if (!hit) return new Response("Not found", { status: 404 });
   const entry = hit.route.methods[method];

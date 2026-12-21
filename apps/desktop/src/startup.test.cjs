@@ -8,7 +8,7 @@ const ts = require("typescript");
 // real daemon, reading credentials, or changing the installed application's data.
 const source = readDesktopSource("main.ts");
 const parsed = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true);
-const startup = parsed.statements.find(node => node.getText(parsed).startsWith("app.whenReady().then("));
+const startup = parsed.statements.find(node => /^(?:void\s+)?app\.whenReady\(\)\.then\(/u.test(node.getText(parsed)));
 const bridge = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "secureIpc");
 const javascript = ts.transpileModule(`${bridge.getText(parsed)}\n${startup.getText(parsed)}`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },

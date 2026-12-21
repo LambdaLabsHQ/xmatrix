@@ -208,12 +208,9 @@ function playAudioFromStart(audio: HTMLAudioElement): void {
   } catch {
     // Ignore seek errors before metadata loads.
   }
-  const result = audio.play();
-  if (result && typeof result.catch === "function") {
-    void result.catch(() => {
-      // Best-effort cue: autoplay blocks must never interrupt the voice call.
-    });
-  }
+  void Promise.resolve(audio.play()).catch(() => {
+    // Best-effort cue: autoplay blocks must never interrupt the voice call.
+  });
 }
 
 export function createVoiceCallAudioController(): VoiceCallAudioController {

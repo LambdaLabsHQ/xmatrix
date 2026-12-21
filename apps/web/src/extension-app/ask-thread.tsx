@@ -259,7 +259,7 @@ export function InlineThreadCard({
       }
     };
 
-    const onMessage = async (event: MessageEvent) => {
+    const handleMessage = async (event: MessageEvent) => {
       if (event.origin !== appOrigin || event.source !== iframeRef.current?.contentWindow) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || data.protocol !== EMBED_PROTOCOL) return;
@@ -386,6 +386,10 @@ export function InlineThreadCard({
       } else if (data.type === "open-tab" && typeof data.href === "string") {
         window.open(data.href, "_blank", "noopener,noreferrer");
       }
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      void handleMessage(event);
     };
 
     window.addEventListener("message", onMessage);
