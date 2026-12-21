@@ -16,14 +16,13 @@ import {
   comment_timeline_hosting_decision,
   comment_visual_line_compare,
   comment_visual_line_slot_pos,
-  markdown_next_bracket_target,
   page_comment_transition,
   read_selection_trigger_decision,
   resolve_comment_anchor_span,
   selection_bar_vertical_placement,
   selection_toolbar_capabilities,
 } from "#mbt";
-import { i64, num, toUtf16Codes } from "./primitives.js";
+import { i64, num } from "./primitives.js";
 
 // --- Unified Comment Anchor, Slot Conservation & Page In-Place Lifecycle Algebra ---
 
@@ -170,47 +169,6 @@ export function pageCommentTransition(i: {
     notifiesAi: raw.notifies_ai,
     stampsResolved: raw.stamps_resolved,
   };
-}
-
-export interface MarkdownLinkSpan {
-  readonly spanStart: number;
-  readonly labelStart: number;
-  readonly labelEnd: number;
-  readonly spanEnd: number;
-}
-
-/**
- * Finds all non-image Markdown link spans `[label](url)` in O(n) time via the
- * Z3-proved `markdown_next_bracket_target` scanner.
- */
-export function findMarkdownLinkSpans(text: string): MarkdownLinkSpan[] {
-  if (!text || !text.includes("[")) return [];
-  const codes = toUtf16Codes(text);
-  const spans: MarkdownLinkSpan[] = [];
-  let cursor = 0;
-  while (cursor < codes.length) {
-    const match = markdown_next_bracket_target(codes, cursor, false, false) as {
-      found: boolean;
-      span_start: number;
-      label_start: number;
-      label_end: number;
-      span_end: number;
-    };
-    if (!match.found) break;
-    // Skip image syntax `![alt](url)` where `[` is immediately preceded by `!`.
-    if (match.span_start > 0 && codes[match.span_start - 1] === 0x21) {
-      cursor = match.span_end;
-      continue;
-    }
-    spans.push({
-      spanStart: match.span_start,
-      labelStart: match.label_start,
-      labelEnd: match.label_end,
-      spanEnd: match.span_end,
-    });
-    cursor = match.span_end;
-  }
-  return spans;
 }
 
 export interface SelectionToolbarCapabilitiesResult {

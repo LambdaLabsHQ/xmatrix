@@ -1,5 +1,5 @@
 import { commentAnchorTransformEdit } from "@xmatrix/core-mbt";
-import { diffIndices } from "node-diff3";
+import { diffArrays } from "diff";
 import { commonAffixLengths } from "./working-presence.js";
 import { sanitizeInlineCommentQuote, type InlineCommentRange } from "./channel-inline-comment.js";
 
@@ -7,6 +7,7 @@ export interface TextEditHunk {
   readonly start: number;
   readonly delLen: number;
   readonly insLen: number;
+  readonly uncertain?: boolean;
 }
 
 export type CommentAnchorReanchorStatus = "preserved" | "updated" | "deleted" | "unmatched";
@@ -17,41 +18,40 @@ export interface CommentAnchorReanchorResult {
   readonly changed: boolean;
 }
 
-// Bound the quadratic alignment independently at each level. Each token owns
-// its original UTF-16 start, including whitespace and the final line break.
-const levels = [/[^\n]*\n|[^\n]+$/gu, /[A-Za-z0-9_]+|\s+|[^\sA-Za-z0-9_]/gu];
+// Limit edit distance, not document length. Unchanged runs can be long
+// even when only two words changed. Refine large unbroken tokens by code point.
+const levels: ((text: string) => string[])[] = [
+  text => text.match(/[^\n]*\n|[^\n]+$/gu) ?? [],
+  text => text.match(/[A-Za-z0-9_]+|\s+|[^\sA-Za-z0-9_]/gu) ?? [],
+  text => Array.from(text),
+];
 
-function tokens(text: string, pattern: RegExp) {
-  const parts: string[] = [], offsets: number[] = [];
-  for (const match of text.matchAll(pattern)) {
-    if (parts.length === 2000) return;
-    parts.push(match[0]);
-    offsets.push(match.index);
-  }
-  offsets.push(text.length);
-  return { parts, offsets };
-}
-
-/** Refine changed lines into words, then trim equal edges of each replacement. */
-export function diffTextEditHunks(previousBody: string, nextBody: string): TextEditHunk[] {
+export function diffTextEditHunks(previous: string, next: string): TextEditHunk[] {
   const edits: TextEditHunk[] = [];
   function visit(base: number, a: string, b: string, level: number) {
     if (a === b) return;
-    const pattern = levels[level];
-    if (pattern && a && b) {
-      const left = tokens(a, pattern), right = tokens(b, pattern);
-      if (left && right) {
-        for (const { buffer1: [i, n], buffer2: [j, m] } of diffIndices(left.parts, right.parts)) {
-          const start = left.offsets[i]!;
-          visit(base + start, a.slice(start, left.offsets[i + n]), b.slice(right.offsets[j], right.offsets[j + m]), level + 1);
+    const tokenize = level === 2 && Math.min(a.length, b.length) <= 80 ? undefined : levels[level];
+    if (tokenize && a && b) {
+      const changes = diffArrays(tokenize(a), tokenize(b), { maxEditLength: 512 });
+      if (changes) {
+        for (let i = 0; i < changes.length; i++) {
+          const change = changes[i]!;
+          const text = change.value.join("");
+          if (change.added) visit(base, "", text, level + 1);
+          if (change.removed) {
+            const inserted = changes[i + 1]?.added ? changes[++i]!.value.join("") : "";
+            visit(base, text, inserted, level + 1);
+          }
+          if (!change.added) base += text.length;
         }
         return;
       }
     }
     const { prefix, suffix } = commonAffixLengths(a, b);
-    edits.push({ start: base + prefix, delLen: a.length - prefix - suffix, insLen: b.length - prefix - suffix });
+    const delLen = a.length - prefix - suffix, insLen = b.length - prefix - suffix;
+    edits.push({ start: base + prefix, delLen, insLen, ...(tokenize && delLen && insLen ? { uncertain: true } : {}) });
   }
-  visit(0, previousBody, nextBody, 0);
+  visit(0, previous, next, 0);
   return edits;
 }
 
@@ -85,7 +85,8 @@ export function createCommentTransform(previous: string, next: string,
   return (range: InlineCommentRange, quote = ""): CommentAnchorReanchorResult => {
     let { start, end } = range;
     let delta = 0, touched = false;
-    for (const { start: at, delLen, insLen } of edits) {
+    for (const { start: at, delLen, insLen, uncertain } of edits) {
+      if (uncertain && start < at + delta + delLen && end > at + delta) return { status: "deleted", changed: true };
       const step = commentAnchorTransformEdit({
         anchorStart: start, anchorEnd: end, editStart: at + delta, oldLen: previous.length + delta, delLen, insLen,
       });

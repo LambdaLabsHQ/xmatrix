@@ -716,3 +716,43 @@ test("resolveLiveCommentAnchorRange re-anchors via previousBody across partial d
     null,
   );
 });
+
+test("resolveLiveCommentAnchorRange and advanceTrackedCommentAnchorRange never jump to or resurrect onto a duplicate word after deletion or replacement", () => {
+  const { advanceTrackedCommentAnchorRange, resolveLiveCommentAnchorRange } = require("./reduction-request.ts");
+  const base = "alpha cat\n\nbeta cat";
+  const secondCat = { start: base.lastIndexOf("cat"), end: base.lastIndexOf("cat") + 3 };
+
+  // Deleting the 2nd `cat` leaves only the 1st `cat`: must detach (null), never jump to [6, 9).
+  const deletedSecond = "alpha cat\n\nbeta ";
+  assert.equal(
+    resolveLiveCommentAnchorRange({ body: deletedSecond, quote: "cat", range: secondCat, previousBody: base }),
+    null,
+    "deleting the 2nd duplicate must not jump onto the 1st duplicate",
+  );
+
+  // Replacing the 2nd `cat` with `dog` must re-anchor onto `dog`, never jump onto the 1st `cat`.
+  const replacedSecond = "alpha cat\n\nbeta dog";
+  const movedToDog = resolveLiveCommentAnchorRange({ body: replacedSecond, quote: "cat", range: secondCat, previousBody: base });
+  assert.ok(movedToDog, "replacing the 2nd duplicate should stay anchored on its replacement");
+  assert.equal(replacedSecond.slice(movedToDog.start, movedToDog.end), "dog");
+
+  // Deleting the 1st `cat` shifts the 2nd `cat` cleanly without losing it.
+  const deletedFirst = "alpha \n\nbeta cat";
+  const shiftedSecond = resolveLiveCommentAnchorRange({ body: deletedFirst, quote: "cat", range: secondCat, previousBody: base });
+  assert.deepEqual(shiftedSecond, { start: deletedFirst.indexOf("cat"), end: deletedFirst.indexOf("cat") + 3 });
+
+  // Tracked lifecycle: initial -> delete 2nd -> unrelated edit (must stay detached, not resurrect onto 1st) -> undo (restores 2nd).
+  const tracker = new Map();
+  assert.deepEqual(advanceTrackedCommentAnchorRange(tracker, { id: "c-dup", body: base, quote: "cat", range: secondCat }), secondCat);
+  assert.equal(advanceTrackedCommentAnchorRange(tracker, { id: "c-dup", body: deletedSecond, quote: "cat", range: secondCat }), null);
+  assert.equal(
+    advanceTrackedCommentAnchorRange(tracker, { id: "c-dup", body: "alpha cat\n\ngamma", quote: "cat", range: secondCat }),
+    null,
+    "subsequent unrelated edits must not resurrect a deleted anchor onto another duplicate",
+  );
+  assert.deepEqual(
+    advanceTrackedCommentAnchorRange(tracker, { id: "c-dup", body: base, quote: "cat", range: secondCat }),
+    secondCat,
+    "undo restoring the exact original range re-anchors cleanly",
+  );
+});

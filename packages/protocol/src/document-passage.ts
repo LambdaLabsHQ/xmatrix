@@ -79,28 +79,27 @@ export function editorOperationTransform(before: Source, after: Source,
   };
 }
 
-/** If a snapshot lost one of several copies, the text cannot say which
- * survived. Counts may veto a position but can never supply one. */
-function ambiguous(before: string, after: string, start: number, end: number) {
-  if (before === after) return false;
-  const value = before.slice(start, end);
-  const count = (text: string) => {
-    let total = 0;
-    for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) total++;
-    return total;
-  };
-  if (before.indexOf(value) !== before.lastIndexOf(value)) {
-    const remaining = count(after);
-    if (remaining && remaining < count(before)) return true;
-  }
-  // A single splice has multiple valid alignments where its unchanged
-  // prefix and suffix overlap. Only ranges outside the overlap are stable.
-  if (before.length === after.length) return false;
+/** A unique splice can retain a sibling or replace exactly one token.
+ * Overlapping equal edges allow several locations for the same edit.
+ * For a wider rewrite, lost copies veto an otherwise plausible transfer. */
+function ambiguousSpans(before: string, after: string) {
   const n = Math.min(before.length, after.length);
   let left = 0, right = 0;
   while (left < n && before[left] === after[left]) left++;
-  while (right < n && before.at(-1-right) === after.at(-1-right)) right++;
-  return left + right > n && start < left + before.length - n && end > n - right;
+  while (right < n && before.at(-1 - right) === after.at(-1 - right)) right++;
+  return (start: number, end: number) => {
+    if (before === after) return false;
+    if (left + right >= n) return left + right > n && start < left + before.length - n && end > n - right;
+    const value = before.slice(start, end);
+    if (before.slice(left, before.length - right) === value || before.indexOf(value) === before.lastIndexOf(value)) return false;
+    const count = (text: string) => {
+      let total = 0;
+      for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) total++;
+      return total;
+    };
+    const remaining = count(after);
+    return remaining > 0 && remaining < count(before);
+  };
 }
 
 /** One revision transform serves drafts, imported snapshots and retired
@@ -110,14 +109,14 @@ export function documentPassageTransform(previous: string | Source, next: string
   const after = typeof next === "string" ? markdownToPageDocSources(next) : next;
   const oldSlots: number[] = [], slots: number[] = [];
   const a = documentText(before.doc, oldSlots), b = documentText(after.doc, slots);
-  const move = createCommentTransform(a, b);
+  const move = createCommentTransform(a, b), ambiguous = ambiguousSpans(a, b);
   return (range: InlineCommentRange, saved?: DocumentPassage) => {
     if (saved?.kind === "detached") return null;
     const original = saved ?? passageOfSourceRange(before, range);
     if (!original) return undefined;
     const start = oldSlots.indexOf(original.from), end = oldSlots.indexOf(original.to - 1, start) + 1;
     if (start < 0 || end <= start) return undefined;
-    if (ambiguous(a, b, start, end)) return null;
+    if (ambiguous(start, end)) return null;
     const result = move({ start, end });
     if (!result.range) return null;
     const from = slots[result.range.start], last = slots[result.range.end - 1];
