@@ -9,7 +9,7 @@ import {
 import type { DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.js";
-import { MESSAGE_HISTORY_COLUMNS } from "./message-history-query.js";
+import { qualifiedMessageHistoryColumns } from "./message-history-query.js";
 import { lockChannelMoves } from "./message-move.js";
 import { serializeMessageRow, type MessageRow } from "./message-row.js";
 import { storedIso } from "./stored-values.js";
@@ -174,48 +174,226 @@ export async function syncChannelDocumentBlockInTx(
   });
 }
 
-const CUTOVER_SCAN_BATCH = 500;
-const CUTOVER_EFF_POS_SQL = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
+const CUTOVER_SCAN_BATCH = 200;
+const CUTOVER_BACKFILL_MAX_ROWS = 100;
+const CUTOVER_BACKFILL_MAX_BYTES = 256 * 1024;
+export const CUTOVER_LOCKED_DELTA_LIMIT = 200;
+export const CUTOVER_IN_TX_VERIFY_MAX_BLOCKS = 500;
+const CUTOVER_MSG_EFF_POS_SQL = `(COALESCE(m.position, lpad(m.timeline_sequence::text, 19, '0')) COLLATE "C")`;
+const CUTOVER_MSG_COLUMNS = qualifiedMessageHistoryColumns("m");
+const CUTOVER_UNSYNCED_PREDICATE_SQL = `(
+  b.block_id IS NULL
+  OR b.entity_version <> m.entity_version
+  OR b.position <> ${CUTOVER_MSG_EFF_POS_SQL}
+  OR b.legacy_sequence IS DISTINCT FROM m.timeline_sequence
+  OR (b.archived_at IS NOT NULL) <> (m.recalled_at IS NOT NULL)
+  OR b.updated_at < m.updated_at
+  OR (
+    m.annotations_json <> '[]'::jsonb
+    AND EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(m.annotations_json) AS ann
+      WHERE ann->>'namespace' = 'xmatrix.doc_comment.v1'
+        AND NOT EXISTS (
+          SELECT 1 FROM data.document_comments dc
+          WHERE dc.space_id = m.space_id AND dc.comment_id = ann->>'id'
+        )
+    )
+  )
+)`;
+const UTF8_ENCODER = new TextEncoder();
 
-async function scanKeysetQuery<TRow extends QueryResultRow>(
-  tx: DatabaseTransaction,
-  spec: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly firstName: string;
-    readonly nextName: string;
-    readonly firstSql: string;
-    readonly nextSql: string;
-    readonly cursorOf: (item: TRow) => { readonly pos: string; readonly id: string };
-  },
-): Promise<TRow[]> {
-  const all: TRow[] = [];
-  let cursor: { readonly pos: string; readonly id: string } | null = null;
-  for (;;) {
-    const batch = await tx.query<TRow>({
-      name: cursor === null ? spec.firstName : spec.nextName,
-      text: cursor === null ? spec.firstSql : spec.nextSql,
-      values: cursor === null
-        ? [spec.spaceId, spec.channelId, CUTOVER_SCAN_BATCH]
-        : [spec.spaceId, spec.channelId, CUTOVER_SCAN_BATCH, cursor.pos, cursor.id],
-      maxRows: CUTOVER_SCAN_BATCH,
-    });
-    if (batch.length === 0) break;
-    all.push(...batch);
-    if (batch.length < CUTOVER_SCAN_BATCH) break;
-    cursor = spec.cursorOf(batch[batch.length - 1]!);
+export interface CutoverBlockBackfillInput extends Omit<ChannelDocumentBlockSyncInput, "spaceId" | "channelId" | "now"> {
+  readonly sourceUpdatedAt?: string | null;
+}
+
+export function chunkCutoverBackfillBlocks<T>(blocks: readonly T[]): T[][] {
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 2;
+  for (const block of blocks) {
+    const itemBytes = UTF8_ENCODER.encode(JSON.stringify(block)).byteLength + 1;
+    if (
+      current.length > 0
+      && (current.length >= CUTOVER_BACKFILL_MAX_ROWS || currentBytes + itemBytes > CUTOVER_BACKFILL_MAX_BYTES)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 2;
+    }
+    current.push(block);
+    currentBytes += itemBytes;
   }
-  return all;
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+async function serializeCutoverMessageRows(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  rawRows: readonly MessageRow[],
+): Promise<readonly Record<string, unknown>[]> {
+  const mutableRows = [...rawRows];
+  await hydrateHistoryAttachmentVersions(tx, spaceId, channelId, mutableRows);
+  const iso = (value: Date | string | null | undefined): string | null =>
+    value === null || value === undefined ? null : storedIso(value);
+  return mutableRows.map((row) => serializeMessageRow(row, iso));
+}
+
+function cutoverCursorOf(row: MessageRow): { readonly pos: string; readonly id: string } {
+  return {
+    pos: row.position ? String(row.position) : String(row.timeline_sequence).padStart(19, "0"),
+    id: String(row.message_id),
+  };
 }
 
 /**
- * Acquires exclusive channel, content-revision, and move locks inside the caller's
- * transaction, then reads EVERY non-deleted legacy row from `data.messages` in
- * canonical `(position COLLATE "C", message_id COLLATE "C")` order under `FOR SHARE`
- * so zero concurrent writes can race between reading, backfilling, and switching
- * `storage_mode` to `'document'`.
+ * Lock-free `single_read` preflight verifying non-viewer write access and
+ * checking whether the channel has already cut over to `'document'` storage.
  */
-export async function lockAndReadLegacyChannelMessagesForCutoverInTx(
+export async function readChannelCutoverPreflightInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly principal: ChannelPrincipal;
+  },
+): Promise<{
+  readonly storageMode: "hybrid" | "document";
+  readonly contentRevision: number;
+}> {
+  const rows = await tx.query<QueryResultRow>({
+    name: "channel_document_cutover_preflight_v1",
+    text: `WITH preflight_input AS (
+        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
+      ), ${channelCapabilityCte({ capability: "message_active_command_preflight", inputCte: "preflight_input" })}
+      SELECT auth.authorized AS __doc_authorized, doc.storage_mode, doc.content_revision
+      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+      LEFT JOIN data.channel_documents doc
+        ON auth.authorized AND doc.space_id = $1 AND doc.channel_id = $2`,
+    values: [input.spaceId, input.channelId, input.principal.kind, input.principal.id],
+    maxRows: 1,
+  });
+  requireAuthorizedChannel(
+    rows[0]?.__doc_authorized === true,
+    (f) => new MessageAuthorityError(f.code, f.status, f.message),
+  );
+  return {
+    storageMode: rows[0]?.storage_mode === "document" ? "document" : "hybrid",
+    contentRevision: Number(rows[0]?.content_revision ?? 0),
+  };
+}
+
+/**
+ * Lock-free keyset scan of up to `limit` legacy `data.messages` rows that are
+ * missing or out-of-sync in `data.channel_document_blocks` (or hold unmigrated
+ * legacy document comments). Runs as `single_read` with zero channel locks.
+ */
+export async function readUnsyncedLegacyMessagesBatchInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly after?: { readonly pos: string; readonly id: string } | null;
+    readonly limit?: number;
+  },
+): Promise<{
+  readonly rows: readonly Record<string, unknown>[];
+  readonly nextCursor: { readonly pos: string; readonly id: string } | null;
+  readonly hasMore: boolean;
+}> {
+  const limit = Math.max(1, Math.min(CUTOVER_SCAN_BATCH, input.limit ?? CUTOVER_SCAN_BATCH));
+  const rawRows = await tx.query<MessageRow>({
+    name: input.after
+      ? "channel_document_cutover_prefill_scan_next_v1"
+      : "channel_document_cutover_prefill_scan_first_v1",
+    text: `SELECT ${CUTOVER_MSG_COLUMNS}, m.moved_at
+      FROM data.messages m
+      LEFT JOIN data.channel_document_blocks b
+        ON b.space_id = m.space_id AND b.channel_id = m.channel_id AND b.block_id = m.message_id
+      WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
+        AND ${CUTOVER_UNSYNCED_PREDICATE_SQL}
+        ${input.after ? `AND (${CUTOVER_MSG_EFF_POS_SQL}, m.message_id COLLATE "C") > ($4::text COLLATE "C", $5::text COLLATE "C")` : ""}
+      ORDER BY ${CUTOVER_MSG_EFF_POS_SQL} ASC, (m.message_id COLLATE "C") ASC
+      LIMIT $3`,
+    values: input.after
+      ? [input.spaceId, input.channelId, limit + 1, input.after.pos, input.after.id]
+      : [input.spaceId, input.channelId, limit + 1],
+    maxRows: limit + 1,
+  });
+  const hasMore = rawRows.length > limit;
+  const page = hasMore ? rawRows.slice(0, limit) : rawRows;
+  const rows = await serializeCutoverMessageRows(tx, input.spaceId, input.channelId, page);
+  const last = page.at(-1);
+  return {
+    rows,
+    nextCursor: last ? cutoverCursorOf(last) : null,
+    hasMore,
+  };
+}
+
+/**
+ * Upserts one bounded set of cutover blocks in byte-bounded statements
+ * (`<= 100` rows / `<= 256 KiB` JSONB per query), returning persisted rows via
+ * `RETURNING`. When `conditional` is true (lock-free Phase 1 prefill), rows
+ * already written at a newer `entity_version` by a concurrent writer are never
+ * overwritten.
+ */
+export async function upsertCutoverBlocksBatchInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly blocks: readonly CutoverBlockBackfillInput[];
+    readonly now: string;
+    readonly conditional: boolean;
+  },
+): Promise<readonly StoredChannelDocumentBlockRow[]> {
+  const persisted: StoredChannelDocumentBlockRow[] = [];
+  const conflictGuard = input.conditional
+    ? `WHERE data.channel_document_blocks.entity_version < EXCLUDED.entity_version
+        OR (
+          data.channel_document_blocks.entity_version = EXCLUDED.entity_version
+          AND (
+            data.channel_document_blocks.position <> EXCLUDED.position
+            OR data.channel_document_blocks.legacy_sequence IS DISTINCT FROM EXCLUDED.legacy_sequence
+            OR data.channel_document_blocks.archived_at IS DISTINCT FROM EXCLUDED.archived_at
+            OR data.channel_document_blocks.updated_at < EXCLUDED.updated_at
+          )
+        )`
+    : "";
+  for (const chunk of chunkCutoverBackfillBlocks(input.blocks)) {
+    const rows = await tx.query<QueryResultRow>({
+      name: input.conditional ? "channel_document_cutover_prefill_v1" : "channel_document_cutover_backfill_v2",
+      text: `INSERT INTO data.channel_document_blocks (
+          space_id, channel_id, block_id, position, legacy_sequence, block_kind, body, entity_version,
+          author_kind, author_id, attachments_json, metadata_json, media_refs_json, archived_at, created_at, updated_at)
+        SELECT $1, $2, b->>'blockId', b->>'position', (b->>'legacySequence')::bigint,
+          COALESCE(b->>'blockKind','prose'), COALESCE(b->>'body',''), (b->>'entityVersion')::bigint,
+          b->>'authorKind', b->>'authorId', COALESCE(b->'attachments','[]'), COALESCE(b->'metadata','{}'),
+          COALESCE(b->'mediaRefs','[]'), (b->>'archivedAt')::timestamptz,
+          LEAST($3::timestamptz, COALESCE((b->>'sourceUpdatedAt')::timestamptz, $3::timestamptz)),
+          GREATEST($3::timestamptz, COALESCE((b->>'sourceUpdatedAt')::timestamptz, $3::timestamptz))
+        FROM jsonb_array_elements($4::jsonb) AS b
+        ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
+          position=EXCLUDED.position, legacy_sequence=EXCLUDED.legacy_sequence, block_kind=EXCLUDED.block_kind,
+          body=EXCLUDED.body, entity_version=EXCLUDED.entity_version, author_kind=EXCLUDED.author_kind,
+          author_id=EXCLUDED.author_id, attachments_json=EXCLUDED.attachments_json, metadata_json=EXCLUDED.metadata_json,
+          media_refs_json=EXCLUDED.media_refs_json, archived_at=EXCLUDED.archived_at,
+          updated_at=GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)
+        ${conflictGuard}
+        RETURNING space_id, channel_id, block_id, position, legacy_sequence, block_kind, body, entity_version,
+          author_kind, author_id, attachments_json, metadata_json, archived_at, created_at, updated_at`,
+      values: [input.spaceId, input.channelId, input.now, JSON.stringify(chunk)],
+      maxRows: chunk.length,
+    });
+    for (const row of rows) persisted.push(mapDocumentBlockRow(row));
+  }
+  return persisted;
+}
+
+async function acquireCutoverLocksInTx(
   tx: DatabaseTransaction,
   input: {
     readonly spaceId: string;
@@ -223,10 +401,7 @@ export async function lockAndReadLegacyChannelMessagesForCutoverInTx(
     readonly principal: ChannelPrincipal;
     readonly now: string;
   },
-): Promise<{
-  readonly contentRevision: number;
-  readonly rows: readonly Record<string, unknown>[];
-}> {
+): Promise<number> {
   // Match the order used by moves and positioned appends: advisory lock
   // before channel row before content counter. Never upgrade a shared lock.
   await lockChannelMoves(tx, input.spaceId, input.channelId);
@@ -256,96 +431,121 @@ export async function lockAndReadLegacyChannelMessagesForCutoverInTx(
     values: [input.spaceId, input.channelId, input.now],
     maxRows: 1,
   });
-  const contentRevision = Number(counterRows[0]?.content_revision ?? 0);
-
-  const rawRows = await scanKeysetQuery<MessageRow>(tx, {
-    spaceId: input.spaceId,
-    channelId: input.channelId,
-    firstName: "channel_document_cutover_scan_first_v1",
-    nextName: "channel_document_cutover_scan_next_v1",
-    firstSql: `SELECT ${MESSAGE_HISTORY_COLUMNS}, moved_at
-       FROM data.messages
-       WHERE space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-       ORDER BY ${CUTOVER_EFF_POS_SQL} ASC, (message_id COLLATE "C") ASC
-       LIMIT $3
-       FOR SHARE`,
-    nextSql: `SELECT ${MESSAGE_HISTORY_COLUMNS}, moved_at
-       FROM data.messages
-       WHERE space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-         AND (${CUTOVER_EFF_POS_SQL}, message_id COLLATE "C") > ($4::text COLLATE "C", $5::text COLLATE "C")
-       ORDER BY ${CUTOVER_EFF_POS_SQL} ASC, (message_id COLLATE "C") ASC
-       LIMIT $3
-       FOR SHARE`,
-    cursorOf: (last) => ({
-      pos: last.position ? String(last.position) : String(last.timeline_sequence).padStart(19, "0"),
-      id: String(last.message_id),
-    }),
-  });
-
-  await hydrateHistoryAttachmentVersions(tx, input.spaceId, input.channelId, rawRows);
-  const iso = (value: Date | string | null | undefined): string | null =>
-    value === null || value === undefined ? null : storedIso(value);
-  const serialized = rawRows.map((row) => serializeMessageRow(row, iso));
-  return { contentRevision, rows: serialized };
+  return Number(counterRows[0]?.content_revision ?? 0);
 }
 
 /**
- * Atomically backfills a channel's complete block set into `data.channel_document_blocks`,
- * archives any stale orphaned block rows, switches `data.channel_documents.storage_mode`
- * to `'document'` at `contentRevision`, and reads back EVERY active block in canonical
- * `(position COLLATE "C", block_id COLLATE "C")` order inside the SAME transaction so
- * the caller verifies 100% full-document parity before committing (no 200-block limit).
+ * Acquires exclusive channel, content-revision, and move locks inside the
+ * short Phase 2 cutover transaction and reads ONLY the unsynced delta rows
+ * (bounded by `CUTOVER_LOCKED_DELTA_LIMIT + 1`). If another request already
+ * completed cutover, returns `alreadyCutover: true` immediately.
  */
-export async function cutoverChannelDocumentBlocksInTx(
+export async function lockChannelForDocumentCutoverInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly principal: ChannelPrincipal;
+    readonly now: string;
+  },
+): Promise<
+  | { readonly alreadyCutover: true; readonly contentRevision: number }
+  | {
+      readonly alreadyCutover: false;
+      readonly contentRevision: number;
+      readonly deltaExceeded: boolean;
+      readonly deltaRows: readonly Record<string, unknown>[];
+    }
+> {
+  const contentRevision = await acquireCutoverLocksInTx(tx, input);
+  const docRows = await tx.query<QueryResultRow>({
+    name: "channel_document_cutover_head_lock_v1",
+    text: `SELECT storage_mode, content_revision
+      FROM data.channel_documents
+      WHERE space_id = $1 AND channel_id = $2
+      FOR UPDATE`,
+    values: [input.spaceId, input.channelId],
+    maxRows: 1,
+  });
+  if (docRows[0]?.storage_mode === "document") {
+    return {
+      alreadyCutover: true,
+      contentRevision: Math.max(contentRevision, Number(docRows[0].content_revision ?? 0)),
+    };
+  }
+  const rawDelta = await tx.query<MessageRow>({
+    name: "channel_document_cutover_delta_scan_v1",
+    text: `SELECT ${CUTOVER_MSG_COLUMNS}, m.moved_at
+      FROM data.messages m
+      LEFT JOIN data.channel_document_blocks b
+        ON b.space_id = m.space_id AND b.channel_id = m.channel_id AND b.block_id = m.message_id
+      WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
+        AND ${CUTOVER_UNSYNCED_PREDICATE_SQL}
+      ORDER BY ${CUTOVER_MSG_EFF_POS_SQL} ASC, (m.message_id COLLATE "C") ASC
+      LIMIT $3`,
+    values: [input.spaceId, input.channelId, CUTOVER_LOCKED_DELTA_LIMIT + 1],
+    maxRows: CUTOVER_LOCKED_DELTA_LIMIT + 1,
+  });
+  if (rawDelta.length > CUTOVER_LOCKED_DELTA_LIMIT) {
+    return { alreadyCutover: false, contentRevision, deltaExceeded: true, deltaRows: [] };
+  }
+  const deltaRows = await serializeCutoverMessageRows(tx, input.spaceId, input.channelId, rawDelta);
+  return { alreadyCutover: false, contentRevision, deltaExceeded: false, deltaRows };
+}
+
+/**
+ * Inside the short locked Phase 2 transaction: upserts any remaining delta
+ * blocks, archives orphan block rows via indexed `NOT EXISTS`, flips
+ * `storage_mode` to `'document'` returning `xmin`, verifies full-channel SQL
+ * parity across ALL blocks (`drifted_count = 0`, `orphan_count = 0`), and
+ * returns active blocks when `active_blocks <= CUTOVER_IN_TX_VERIFY_MAX_BLOCKS`.
+ */
+export async function finalizeChannelDocumentCutoverInTx(
   tx: DatabaseTransaction,
   input: {
     readonly spaceId: string;
     readonly channelId: string;
     readonly contentRevision: number;
-    readonly blocks: readonly Omit<ChannelDocumentBlockSyncInput, "spaceId" | "channelId" | "now">[];
+    readonly deltaBlocks: readonly CutoverBlockBackfillInput[];
     readonly now: string;
   },
 ): Promise<{
-  readonly backfilledCount: number;
+  readonly deltaPersisted: readonly StoredChannelDocumentBlockRow[];
   readonly cutoverRevision: number;
-  readonly verifiedBlocks: readonly StoredChannelDocumentBlockRow[];
+  readonly cutoverXmin: string;
+  readonly totalBlocks: number;
+  readonly activeBlocks: number;
+  readonly sqlVisibleChars: number;
+  readonly verifiedBlocks: readonly StoredChannelDocumentBlockRow[] | null;
 }> {
-  const activeBlockIds = input.blocks.filter(b => b.archivedAt === null).map(b => b.blockId);
-  // Bound both statement count and payload size on the first writable open.
-  // The serialized rows here are the same snapshots checked before commit.
-  for (let i = 0; i < input.blocks.length; i += CUTOVER_SCAN_BATCH) {
-    await tx.query({
-      name: "channel_document_cutover_backfill_v1",
-      text: `INSERT INTO data.channel_document_blocks (
-          space_id, channel_id, block_id, position, legacy_sequence, block_kind, body, entity_version,
-          author_kind, author_id, attachments_json, metadata_json, media_refs_json, archived_at, created_at, updated_at)
-        SELECT $1, $2, b->>'blockId', b->>'position', (b->>'legacySequence')::bigint,
-          COALESCE(b->>'blockKind','prose'), COALESCE(b->>'body',''), (b->>'entityVersion')::bigint,
-          b->>'authorKind', b->>'authorId', COALESCE(b->'attachments','[]'), COALESCE(b->'metadata','{}'),
-          COALESCE(b->'mediaRefs','[]'), (b->>'archivedAt')::timestamptz, $3, $3
-        FROM jsonb_array_elements($4::jsonb) AS b
-        ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
-          position=EXCLUDED.position, legacy_sequence=EXCLUDED.legacy_sequence, block_kind=EXCLUDED.block_kind,
-          body=EXCLUDED.body, entity_version=EXCLUDED.entity_version, author_kind=EXCLUDED.author_kind,
-          author_id=EXCLUDED.author_id, attachments_json=EXCLUDED.attachments_json, metadata_json=EXCLUDED.metadata_json,
-          media_refs_json=EXCLUDED.media_refs_json, archived_at=EXCLUDED.archived_at,
-          updated_at=GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)`,
-      values: [input.spaceId, input.channelId, input.now, JSON.stringify(input.blocks.slice(i, i + CUTOVER_SCAN_BATCH))],
-      maxRows: 0,
-    });
-  }
+  const deltaPersisted = input.deltaBlocks.length > 0
+    ? await upsertCutoverBlocksBatchInTx(tx, {
+        spaceId: input.spaceId,
+        channelId: input.channelId,
+        blocks: input.deltaBlocks,
+        now: input.now,
+        conditional: false,
+      })
+    : [];
   await tx.query({
-    name: "channel_document_cutover_archive_orphans_v1",
-    text: `UPDATE data.channel_document_blocks
-      SET archived_at = COALESCE(archived_at, $3),
-          updated_at = GREATEST(updated_at, $3)
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND NOT (block_id = ANY($4::text[]))`,
-    values: [input.spaceId, input.channelId, input.now, activeBlockIds],
+    name: "channel_document_cutover_archive_orphans_v2",
+    text: `UPDATE data.channel_document_blocks b
+      SET archived_at = COALESCE(b.archived_at, $3),
+          updated_at = GREATEST(b.updated_at, $3)
+      WHERE b.space_id = $1 AND b.channel_id = $2 AND b.archived_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM data.messages m
+          WHERE m.space_id = b.space_id
+            AND m.channel_id = b.channel_id
+            AND m.message_id = b.block_id
+            AND m.deleted_at IS NULL
+            AND m.recalled_at IS NULL
+        )`,
+    values: [input.spaceId, input.channelId, input.now],
     maxRows: 0,
   });
   const headRows = await tx.query<QueryResultRow>({
-    name: "channel_document_cutover_v2",
+    name: "channel_document_cutover_v3",
     text: `INSERT INTO data.channel_documents
       (space_id, channel_id, content_revision, storage_mode, cutover_revision, cutover_at, updated_at)
       VALUES ($1, $2, $3, 'document', $3, $4, $4)
@@ -355,7 +555,7 @@ export async function cutoverChannelDocumentBlocksInTx(
         cutover_revision = COALESCE(data.channel_documents.cutover_revision, EXCLUDED.cutover_revision),
         cutover_at = COALESCE(data.channel_documents.cutover_at, EXCLUDED.cutover_at),
         updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)
-      RETURNING storage_mode, content_revision`,
+      RETURNING storage_mode, content_revision, xmin::text AS cutover_xmin`,
     values: [input.spaceId, input.channelId, input.contentRevision, input.now],
     maxRows: 1,
   });
@@ -367,30 +567,123 @@ export async function cutoverChannelDocumentBlocksInTx(
       "Channel document head revision did not match locked cutover revision.",
     );
   }
-
-  const verifiedBlockRows = await scanKeysetQuery<QueryResultRow>(tx, {
-    spaceId: input.spaceId,
-    channelId: input.channelId,
-    firstName: "channel_document_cutover_verify_first_v1",
-    nextName: "channel_document_cutover_verify_next_v1",
-    firstSql: `SELECT * FROM data.channel_document_blocks
-       WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-       ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC
-       LIMIT $3`,
-    nextSql: `SELECT * FROM data.channel_document_blocks
-       WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-         AND (position COLLATE "C", block_id COLLATE "C") > ($4::text COLLATE "C", $5::text COLLATE "C")
-       ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC
-       LIMIT $3`,
-    cursorOf: (last) => ({ pos: String(last.position), id: String(last.block_id) }),
+  const parityRows = await tx.query<QueryResultRow>({
+    name: "channel_document_cutover_parity_v1",
+    text: `WITH legacy_live AS (
+        SELECT m.message_id, ${CUTOVER_MSG_EFF_POS_SQL} AS eff_pos,
+          m.timeline_sequence, m.entity_version, (m.recalled_at IS NOT NULL) AS is_recalled
+        FROM data.messages m
+        WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
+      ),
+      drifted AS (
+        SELECT count(*)::bigint AS cnt
+        FROM legacy_live l
+        LEFT JOIN data.channel_document_blocks b
+          ON b.space_id = $1 AND b.channel_id = $2 AND b.block_id = l.message_id
+        WHERE b.block_id IS NULL
+          OR b.position <> l.eff_pos
+          OR b.legacy_sequence IS DISTINCT FROM l.timeline_sequence
+          OR b.entity_version <> l.entity_version
+          OR (b.archived_at IS NOT NULL) <> l.is_recalled
+      ),
+      orphans AS (
+        SELECT count(*)::bigint AS cnt
+        FROM data.channel_document_blocks b
+        WHERE b.space_id = $1 AND b.channel_id = $2 AND b.archived_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM legacy_live l
+            WHERE l.message_id = b.block_id AND NOT l.is_recalled
+          )
+      ),
+      totals AS (
+        SELECT
+          count(*)::bigint AS total_blocks,
+          count(*) FILTER (WHERE archived_at IS NULL)::bigint AS active_blocks,
+          (
+            COALESCE(SUM(length(body)) FILTER (WHERE archived_at IS NULL AND length(body) > 0), 0)
+            + GREATEST(0, count(*) FILTER (WHERE archived_at IS NULL AND length(body) > 0) - 1) * 2
+          )::bigint AS visible_chars
+        FROM data.channel_document_blocks
+        WHERE space_id = $1 AND channel_id = $2
+      )
+      SELECT drifted.cnt AS drifted_count, orphans.cnt AS orphan_count,
+        totals.total_blocks, totals.active_blocks, totals.visible_chars
+      FROM drifted, orphans, totals`,
+    values: [input.spaceId, input.channelId],
+    maxRows: 1,
   });
-  const verifiedBlocks = verifiedBlockRows.map(mapDocumentBlockRow);
-
+  const parity = parityRows[0];
+  const driftedCount = Number(parity?.drifted_count ?? 1);
+  const orphanCount = Number(parity?.orphan_count ?? 1);
+  if (driftedCount !== 0 || orphanCount !== 0) {
+    throw new Error(
+      `Channel cutover parity mismatch: drifted=${driftedCount}, orphans=${orphanCount}`,
+    );
+  }
+  const totalBlocks = Number(parity?.total_blocks ?? 0);
+  const activeBlocks = Number(parity?.active_blocks ?? 0);
+  const sqlVisibleChars = Number(parity?.visible_chars ?? 0);
+  let verifiedBlocks: StoredChannelDocumentBlockRow[] | null = null;
+  if (activeBlocks <= CUTOVER_IN_TX_VERIFY_MAX_BLOCKS) {
+    const activeRows = await tx.query<QueryResultRow>({
+      name: "channel_document_cutover_verify_bounded_v1",
+      text: `SELECT * FROM data.channel_document_blocks
+        WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+        ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC
+        LIMIT $3`,
+      values: [input.spaceId, input.channelId, CUTOVER_IN_TX_VERIFY_MAX_BLOCKS],
+      maxRows: CUTOVER_IN_TX_VERIFY_MAX_BLOCKS,
+    });
+    verifiedBlocks = activeRows.map(mapDocumentBlockRow);
+  }
   return {
-    backfilledCount: input.blocks.length,
+    deltaPersisted,
     cutoverRevision: input.contentRevision,
+    cutoverXmin: String(head.cutover_xmin ?? ""),
+    totalBlocks,
+    activeBlocks,
+    sqlVisibleChars,
     verifiedBlocks,
   };
+}
+
+/**
+ * Reconciles a Phase 2 `COMMIT`-unknown disconnect (`DatabaseCommitUnknownError`)
+ * using one lock-free `single_read` on `data.channel_documents`.
+ */
+export async function confirmChannelDocumentCutoverInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly expectedXmin: string;
+    readonly expectedRevision: number;
+  },
+): Promise<
+  | { readonly state: "confirmed"; readonly contentRevision: number }
+  | { readonly state: "rolled_back" }
+> {
+  const rows = await tx.query<QueryResultRow>({
+    name: "channel_document_cutover_confirm_v1",
+    text: `SELECT storage_mode, content_revision, cutover_revision, xmin::text AS current_xmin
+      FROM data.channel_documents
+      WHERE space_id = $1 AND channel_id = $2
+      LIMIT 1`,
+    values: [input.spaceId, input.channelId],
+    maxRows: 1,
+  });
+  const row = rows[0];
+  if (row?.storage_mode === "document") {
+    const currentRevision = Number(row.content_revision ?? input.expectedRevision);
+    if (
+      (input.expectedXmin && String(row.current_xmin ?? "") === input.expectedXmin)
+      || Number(row.cutover_revision ?? -1) === input.expectedRevision
+      || currentRevision >= input.expectedRevision
+    ) {
+      return { state: "confirmed", contentRevision: currentRevision };
+    }
+  }
+  return { state: "rolled_back" };
 }
 
 async function queryAuthorizedDocumentRead(
