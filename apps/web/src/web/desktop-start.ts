@@ -1,11 +1,12 @@
-/* eslint-disable no-restricted-properties -- inlined < 2.5 KB pre-bundle <head> bootstrap cannot import api-client (~716 KB). */
+/* eslint-disable no-restricted-properties -- inlined pre-bundle <head> bootstrap cannot import api-client (~716 KB). */
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { extensionEmbedParent } from "@/lib/extension-embed-origins";
+import { HUB_READ_HOP_TIMEOUT_MS, type StartupRead } from "@/lib/query/read-hop";
 import { sharesAuthSite } from "@/lib/shares-auth-site";
 import { readScopedStorage } from "@/lib/user-space-local-state";
 
 // Keep this inline startup script free of `@xmatrix/protocol` and `api-client`
-// imports so it stays < 2 KB and fires session + catalog + deep-linked `/open`
+// imports so it stays small and fires session + catalog + deep-linked `/open`
 // reads during HTML parse (before React or the workspace chunks download) on
 // both native shells (`native-session`) and browser Web (`get-session`).
 const NATIVE_SESSION_PATH = "/api/xmatrix/native-session";
@@ -16,7 +17,7 @@ const CATALOG_PAGE_PATH = "/api/xmatrix/channels/page";
 const CHANNEL_OPEN_PATH = "/api/xmatrix/channels/open";
 const WORKING_SPACE_PREFIX = "xmatrix:working-space:";
 const SESSION_TIMEOUT_MS = 15_000;
-const CATALOG_TIMEOUT_MS = 20_000;
+const WORKSPACE_SLOT_TTL_MS = 20_000;
 const INITIAL_OPEN_HISTORY_LIMIT = 40;
 const SESSION_SLOT = "__xmatrixNativeSessionRead";
 const BROWSER_SESSION_SLOT = "__xmatrixBrowserSessionRead";
@@ -75,6 +76,17 @@ function extractDeepLinkedChannelId(pathname: string): string | null {
   return UUID_RE.test(candidate) ? candidate : null;
 }
 
+// Finish the body under the same deadline as the headers. A completed
+// response can then wait in its slot even if booting React takes longer.
+function startWorkspaceRead(url: string, init: RequestInit): StartupRead {
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HUB_READ_HOP_TIMEOUT_MS)]);
+  const promise = window.fetch(url, { ...init, signal }).then(async response =>
+    response.ok && response.body ? new Response(await response.arrayBuffer(), response) : response);
+  void promise.catch(() => undefined);
+  return { controller, promise };
+}
+
 function startPreReactWorkspacePrefetch(token: string, userId: string): void {
   const bearerHeaders = { authorization: `Bearer ${token}` };
   const spaceId = readScopedStorage(WORKING_SPACE_PREFIX + userId)?.trim();
@@ -84,15 +96,12 @@ function startPreReactWorkspacePrefetch(token: string, userId: string): void {
     const init: RequestInit & { priority?: string } = {
       headers: bearerHeaders,
       priority: "high",
-      signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
     };
-    const promise = window.fetch(url, init);
-    void promise.catch(() => undefined);
-    const entry = { url, token, promise };
+    const entry = { url, token, ...startWorkspaceRead(url, init) };
     Reflect.set(window, CATALOG_SLOT, entry);
     window.setTimeout(() => {
       if (Reflect.get(window, CATALOG_SLOT) === entry) Reflect.deleteProperty(window, CATALOG_SLOT);
-    }, CATALOG_TIMEOUT_MS);
+    }, WORKSPACE_SLOT_TTL_MS);
   }
 
   const channelId = extractDeepLinkedChannelId(window.location.pathname);
@@ -107,15 +116,12 @@ function startPreReactWorkspacePrefetch(token: string, userId: string): void {
         includeOpenBundle: true,
       }),
       priority: "high",
-      signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
     };
-    const promise = window.fetch(CHANNEL_OPEN_PATH, openInit);
-    void promise.catch(() => undefined);
-    const entry = { channelId, token, limit: INITIAL_OPEN_HISTORY_LIMIT, promise };
+    const entry = { channelId, token, limit: INITIAL_OPEN_HISTORY_LIMIT, ...startWorkspaceRead(CHANNEL_OPEN_PATH, openInit) };
     Reflect.set(window, CHANNEL_OPEN_SLOT, entry);
     window.setTimeout(() => {
       if (Reflect.get(window, CHANNEL_OPEN_SLOT) === entry) Reflect.deleteProperty(window, CHANNEL_OPEN_SLOT);
-    }, CATALOG_TIMEOUT_MS);
+    }, WORKSPACE_SLOT_TTL_MS);
   }
 }
 

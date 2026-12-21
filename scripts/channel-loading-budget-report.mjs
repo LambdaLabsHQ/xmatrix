@@ -415,7 +415,7 @@ export function formatLoadingBudgetReport(report) {
     ...report.startup.map((row) => {
       const withMessages = Number(row.message_weight ?? row.with_messages ?? 0);
       const missingVisible = Number(row.missing_visible ?? 0);
-      const missingPct = withMessages > 0 ? `${((missingVisible / withMessages) * 100).toFixed(1)}%` : "0.0%";
+      const missingPct = withMessages > 0 ? `${((missingVisible / withMessages) * 100).toFixed(1)}%` : "-";
       const fmt = (metricKey, countKey) => {
         const value = stageMetric(row, metricKey, countKey);
         return value === null ? "-" : value.toFixed(0);

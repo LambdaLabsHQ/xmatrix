@@ -95,6 +95,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { errorFromResponse, xmatrixApiRequest, requireResponseOk, xmatrixRawResponse, unexpectedResponse, requireJson, withAttemptTimeout } from "@/lib/query/api-client";
+import { claimStartupRead, type StartupRead } from "@/lib/query/read-hop";
 import { hubReadResponse, xmatrixHubRead } from "@/lib/query/hub-read";
 
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
@@ -633,7 +634,7 @@ export async function fetchChannelHistory(
         : options.afterSequence === undefined
           ? "position" as const
           : "sequence" as const;
-      let prestartedOpen: Promise<Response> | undefined;
+      let prestartedOpen: Response | undefined;
       if (
         order === "position"
         && options.afterSequence === undefined
@@ -644,17 +645,17 @@ export async function fetchChannelHistory(
         && typeof window !== "undefined"
       ) {
         const slot = Reflect.get(window, "__xmatrixStartupChannelOpenRead") as
-          | { channelId?: string; token?: string; limit?: number; promise?: Promise<Response> }
+          | (StartupRead & { channelId: string; token: string; limit: number })
           | undefined;
         if (
           slot
           && slot.channelId === channelId
           && slot.token === token
           && slot.limit === options.limit
-          && slot.promise
+          && slot.controller instanceof AbortController
         ) {
           Reflect.deleteProperty(window, "__xmatrixStartupChannelOpenRead");
-          prestartedOpen = slot.promise;
+          prestartedOpen = await claimStartupRead(slot, signal);
         }
       }
       const sendOpen = () => hubReadResponse({
@@ -675,12 +676,9 @@ export async function fetchChannelHistory(
         token,
         signal,
       });
-      const openRes = prestartedOpen
-        ? await prestartedOpen.then(
-            (res) => (!res.bodyUsed && (res.ok || res.status === 401 || res.status === 403 || res.status === 404) ? res : sendOpen()),
-            () => sendOpen(),
-          )
-        : await sendOpen();
+      const openRes = prestartedOpen && !prestartedOpen.bodyUsed
+        && (prestartedOpen.ok || [401, 403, 404].includes(prestartedOpen.status))
+        ? prestartedOpen : await sendOpen();
       if (openRes.ok) {
         const payload = await requireJson<{
           history?: RawChannelHistoryResponse;

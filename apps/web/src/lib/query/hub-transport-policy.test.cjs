@@ -369,7 +369,7 @@ function hangingFetchUntilAborted(signal) {
   });
 }
 
-function hangingBodyResponse() {
+function hangingBodyResponse(status = 200) {
   let cancelled = false;
   const body = new ReadableStream({
     pull() {
@@ -383,7 +383,7 @@ function hangingBodyResponse() {
   return {
     wasCancelled: () => cancelled,
     response: new Response(body, {
-      status: 200,
+      status,
       headers: { "content-type": "application/json", "x-xmatrix-edge-hub-proxy": "1" },
     }),
   };
@@ -464,4 +464,35 @@ test("stalled read hops (both pre-header and post-header body stalls) fail over 
   );
   assert.deepEqual(cmdTargets, ["edge"]);
   assert.deepEqual(await cmdRes.json(), { sent: true });
+});
+
+test("the last Web hop cannot hold a Channel read until the outer attempt expires", async (t) => {
+  await admitWindow(t);
+  const targets = [];
+  const body = hangingBodyResponse();
+  await assert.rejects(fetchWithHubTransport(async url => {
+    const target = classifyTarget(String(url));
+    targets.push(target);
+    if (target !== "web") throw new TypeError("connection lost");
+    return body.response;
+  }, "/api/xmatrix/channels/open", {
+    method: "POST", headers: { Authorization: "Bearer active" }, body: "{}",
+  }, undefined, { readHopTimeoutMs: 25 }), { name: "TimeoutError" });
+  assert.deepEqual(targets, ["edge", "direct", "web"]);
+  assert.equal(body.wasCancelled(), true);
+});
+
+test("a stalled refusal body still delivers the Channel access decision without a second read", async t => {
+  await admitWindow(t);
+  const body = hangingBodyResponse(403);
+  const targets = [];
+  const response = await fetchWithHubTransport(async url => {
+    targets.push(classifyTarget(String(url)));
+    return targets.length === 1 ? body.response : Response.json({});
+  }, "/api/xmatrix/channels/open", {
+    method: "POST", headers: { Authorization: "Bearer active" }, body: "{}",
+  }, undefined, { readHopTimeoutMs: 25 });
+  assert.equal(response.status, 403);
+  assert.deepEqual(targets, ["edge"]);
+  assert.equal(body.wasCancelled(), true);
 });

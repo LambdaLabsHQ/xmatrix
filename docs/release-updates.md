@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Recover stalled workspace reads at startup
+
+A stalled first request for the conversation list or a deep-linked Flow now yields to the usual reader after 3.5 seconds. Cancelling the load stops the outstanding request. Short preloaded histories report when their messages were ready even if a larger window is still loading.
+
+Ship Web. Verify cancellation, interrupted responses, access refusals and a short preloaded history in the Channel visibility checks. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Edit Flow and its embedded pages together
 
 Type in an existing paragraph or at the end of Flow in one live document. Selections can include images, files and text on embedded Memory pages. Undo restores removed attachments. Replies to a discussion across sources are visible only to readers with access to every cited page.

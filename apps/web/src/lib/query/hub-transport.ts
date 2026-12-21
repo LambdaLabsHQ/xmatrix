@@ -5,6 +5,7 @@ import { noteRejectedToken, renewLiveSessionToken, resolveLiveSessionToken } fro
 import { accessTokenNeedsRefresh } from "../auth-session-policy";
 import { extensionEmbedParent } from "../extension-embed-origins";
 import { appUrl } from "../site-url";
+import { HUB_READ_HOP_TIMEOUT_MS } from "./read-hop";
 import {
   decideHubHopError,
   decideHubHopResponse,
@@ -46,14 +47,27 @@ function renewalAbortError(signal: AbortSignal | null | undefined): unknown {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
-/**
- * Per-hop deadline (headers + body) for idempotent Hub reads. When switching
- * proxy modes (e.g. Global -> Rule) blackholes an open HTTP/2 keep-alive on
- * `/_hub` or `hub.xmatrix.page` either before headers arrive or mid-body after
- * headers, failing the stalled hop quickly lets the next hop open a fresh
- * connection instead of hanging 15-30s on the dead socket.
- */
-export const HUB_READ_HOP_TIMEOUT_MS = 3_500;
+/** Each eligible hop, including the final Web fallback, owns one deadline
+ * through the last response byte. Caller cancellation always wins. */
+function readHopDeadline(timeoutMs: number, caller?: AbortSignal | null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("Hub read hop timed out", "TimeoutError")), timeoutMs);
+  const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
+  return {
+    signal,
+    clear: () => clearTimeout(timer),
+    async finish(response: Response) {
+      try {
+        return await bufferResponseWithinSignal(response, signal);
+      } catch (error) {
+        // A refusal is authoritative even when its explanation never
+        // arrives. Losing that body must not trigger a new transport.
+        if (caller?.aborted || response.status < 400) throw error;
+        return new Response(null, response);
+      }
+    },
+  };
+}
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
@@ -128,7 +142,6 @@ export async function fetchWithHubTransport(
     nextHeaders.set("authorization", `Bearer ${currentToken}`);
     return { ...init, headers: nextHeaders };
   };
-  const web = () => send(input, webInit(token));
   const hasWindow = typeof window !== "undefined";
   const isStringInput = typeof input === "string";
   const path = isStringInput ? (explicitHubPath ?? webProxyHubPath(input)) : undefined;
@@ -153,6 +166,19 @@ export async function fetchWithHubTransport(
     edgeAvailable: hasWindow && !switchCheckpoint && !unavailableEdgeHubProxyWindows.has(window),
     tokenExpired: Boolean(token && accessTokenNeedsRefresh(token, undefined, 1)),
   });
+  const readHopTimeoutMs = plan.mode === "hub" && plan.transport === "read"
+    ? options?.readHopTimeoutMs ?? HUB_READ_HOP_TIMEOUT_MS : 0;
+  const web = async () => {
+    const request = webInit(token);
+    if (readHopTimeoutMs <= 0) return send(input, request);
+    const deadline = readHopDeadline(readHopTimeoutMs, init.signal);
+    try {
+      const response = await send(input, { ...request, signal: deadline.signal });
+      return await deadline.finish(response);
+    } finally {
+      deadline.clear();
+    }
+  };
   if (plan.mode === "web" || !direct || !token || !path) return web();
 
   const attemptTokenRenewal = async (forceRefresh: boolean): Promise<boolean> => {
@@ -182,33 +208,14 @@ export async function fetchWithHubTransport(
     return { ...init, headers: hopHeaders, credentials: "omit", cache: "default" };
   };
   let renewedAfter401 = false;
-  const readHopTimeoutMs = options?.readHopTimeoutMs ?? HUB_READ_HOP_TIMEOUT_MS;
   for (const hop of plan.hops) {
     const origin = hop === "edge" ? EDGE_HUB_PROXY_PREFIX : direct.origin;
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      let response: Response;
-      let hopTimeout: AbortController | undefined;
-      let hopSignal: AbortSignal | undefined;
-      let hopTimer: ReturnType<typeof setTimeout> | undefined;
-      const clearHopTimer = () => {
-        if (hopTimer !== undefined) {
-          clearTimeout(hopTimer);
-          hopTimer = undefined;
-        }
-      };
+      const deadline = readHopTimeoutMs > 0 ? readHopDeadline(readHopTimeoutMs, init.signal) : undefined;
       try {
         const hopInit = buildHop(token);
-        if (plan.transport === "read" && readHopTimeoutMs > 0) {
-          hopTimeout = new AbortController();
-          hopTimer = setTimeout(() => {
-            hopTimeout!.abort(new DOMException("Hub read hop timed out", "TimeoutError"));
-          }, readHopTimeoutMs);
-          hopSignal = init.signal
-            ? AbortSignal.any([init.signal, hopTimeout.signal])
-            : hopTimeout.signal;
-          hopInit.signal = hopSignal;
-        }
-        response = await send(`${origin}${path}`, hopInit);
+        if (deadline) hopInit.signal = deadline.signal;
+        const response = await send(`${origin}${path}`, hopInit);
         const decision = decideHubHopResponse({
           hop,
           status: response.status,
@@ -217,9 +224,9 @@ export async function fetchWithHubTransport(
           renewedAfter401,
         });
         if (decision.outcome === "return_response") {
-          return hopSignal ? await bufferResponseWithinSignal(response, hopSignal) : response;
+          return deadline ? await deadline.finish(response) : response;
         }
-        clearHopTimer();
+        deadline?.clear();
         if (decision.outcome === "retry_after_401_renewal") {
           if (await attemptTokenRenewal(true)) {
             renewedAfter401 = true;
@@ -240,12 +247,12 @@ export async function fetchWithHubTransport(
         }
         return response;
       } catch (cause) {
-        const hopTimedOut = Boolean(hopTimeout?.signal.aborted && !init.signal?.aborted);
+        const hopTimedOut = Boolean(deadline?.signal.aborted && !init.signal?.aborted);
         const aborted = Boolean(init.signal?.aborted) || (!hopTimedOut && cause instanceof DOMException && cause.name === "AbortError");
         if (decideHubHopError({ transport: plan.transport, aborted }) === "rethrow") throw cause;
         break;
       } finally {
-        clearHopTimer();
+        deadline?.clear();
       }
     }
   }

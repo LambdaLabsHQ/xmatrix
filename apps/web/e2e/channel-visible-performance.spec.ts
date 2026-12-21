@@ -270,3 +270,34 @@ test("a stalled Memory bundle does not hold back independent reads or lose its c
   await assertSwitchVisible(page, id, text);
   await assertNoReplacementOpen(page, id);
 });
+
+// A truncated batch can cover the viewport before the full /open arrives.
+// It is still a preload, but its current messages are already here at press.
+test("a short preloaded window can paint and report message readiness while the full window is pending", async ({ page }) => {
+  const id = "channel-short";
+  const sample = tail({ id });
+  const history = {
+    ...sample, hasMore: true, historyHeadSequence: 100,
+    messages: Array.from({ length: 20 }, (_, i) => ({
+      ...sample.messages[0]!, sequence: 81 + i, messageId: id + i,
+      body: "A readable update from the previous conversation. ".repeat(4) + i,
+    })),
+  };
+  const target = { ...E2E_CHANNEL, id, name: "short", messageCount: 100, historyHeadSequence: 100,
+    lastMessageSequence: 100, contentAuthority: history.contentAuthority };
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, target] });
+  await recordSwitchTiming(page);
+  await fixtureJson(page, "short-batch", "**/api/xmatrix/channels/tails", { tails: [history] });
+  await fixtureRule(page, {
+    id: "full-window", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", json: { history } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels", { waitUntil: "domcontentloaded" });
+  await expect.poll(async () => (await fixtureRequestBodies(page, "full-window")).map(body => body.channelId)).toContain(id);
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await expect(page.locator('[id="message:channel-short19"]')).toBeInViewport({ timeout: 3000 });
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 2000 }).toEqual([
+    expect.objectContaining({ cache: "preload", messagesMs: 0, visibleMs: expect.any(Number) }),
+  ]);
+});

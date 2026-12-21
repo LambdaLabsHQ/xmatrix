@@ -376,6 +376,20 @@ test("zero valid visible samples render as '-' without tripping p95 while still 
   assert.match(text, /warm \| 10 \| 400\/700 \| 600\/850 \| -\/- \| -\/- \| -\/- \| 100\.0%/u);
 });
 
+test("a list-only start has no missing-visible denominator, even alongside successful starts", () => {
+  const report = assessLoadingReport({
+    startup: [
+      { cache: "cold", samples: 1, with_messages: 0, message_weight: 0, missing_visible: 0 },
+      { cache: "warm", samples: 7, with_messages: 7, message_weight: 7, missing_visible: 0 },
+    ],
+    operations: [],
+  });
+  const text = formatLoadingBudgetReport({ hours: 24, ...report });
+  assert.match(text, /^cold \| 1 .* \| -$/mu);
+  assert.match(text, /^warm \| 7 .* \| 0\.0%$/mu);
+  assert.match(text, /INCONCLUSIVE/u);
+});
+
 test("loadingBudgetReport surfaces Analytics Engine error details on non-2xx responses", async () => {
   const fetchImpl = async () => new Response("type mismatch in if(double8 >= 0, double8, NULL)\n", { status: 422 });
   await assert.rejects(
