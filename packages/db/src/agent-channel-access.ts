@@ -4,7 +4,7 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { lockChannelLifecycles, requireChannelCapability } from "./channel-capability-policy.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory } from "./placement.js";
-import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import { singleReadStatements } from "./single-read-statements.js";
 
 export interface AgentChannelRunProof {
   runId: string; instanceId: string; executionKey: string;
@@ -103,18 +103,27 @@ export class PostgresAgentChannelAccessRepository {
     if (database.cacheMode !== "disabled") throw new AgentChannelAccessError("cached_authority_forbidden", 500);
   }
   async check(input: { requestId: string; channelId: string; agentId: string; runProof: AgentChannelRunProof }) {
-    const route = await new PostgresChannelSpaceDirectory(this.database).resolve(
-      { requestId: input.requestId, operation: "agent.channel.resolve" }, input.channelId);
-    if (!route) throw new AgentChannelAccessError("channel_not_found", 404);
-    const placement = await new PostgresSpacePlacementDirectory(this.database).resolve(
-      { requestId: input.requestId, operation: "agent.channel.access" }, route.spaceId);
-    if (placement.state !== "active" || placement.targetShardId !== null) {
-      throw new AgentChannelAccessError("space_placement_unavailable", 503, true);
+    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
+    try {
+      const target = session ?? this.database;
+      const route = await new PostgresChannelSpaceDirectory(target).resolve(
+        { requestId: input.requestId, operation: "agent.channel.resolve" }, input.channelId);
+      if (!route) throw new AgentChannelAccessError("channel_not_found", 404);
+      const placement = await new PostgresSpacePlacementDirectory(target).resolve(
+        { requestId: input.requestId, operation: "agent.channel.access" }, route.spaceId);
+      if (placement.state !== "active" || placement.targetShardId !== null) {
+        throw new AgentChannelAccessError("space_placement_unavailable", 503, true);
+      }
+      // Lock-free preflight read: run each SELECT as a placed single_read on one
+      // request-local session without BEGIN/COMMIT so origin disconnects recover
+      // per statement and never surface as DatabaseCommitUnknownError (XMATRIX-HUB-EN/J2).
+      const tx = singleReadStatements(target, {
+        requestId: input.requestId, operation: "agent.channel.access",
+        placement: { spaceId: route.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+      });
+      await requireAgentChannelAccess(tx, { ...input, spaceId: route.spaceId, capability: "message_active_command_preflight" });
+    } finally {
+      if (typeof session?.close === "function") await session.close();
     }
-    // Lock-free preflight read with no effect outside the database. Replay a
-    // connection dropped before COMMIT once on a fresh session (XMATRIX-HUB-EN).
-    await retryTransactionBeforeCommit(this.database, { requestId: input.requestId, operation: "agent.channel.access",
-      placement: { spaceId: route.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } },
-    tx => requireAgentChannelAccess(tx, { ...input, spaceId: route.spaceId, capability: "message_active_command_preflight" }));
   }
 }
