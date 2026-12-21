@@ -1,0 +1,1 @@
+- **Delete a Flow comment and its replies from the inline card.** Use the trash icon beside **Resolve** to delete an inline comment or cross-paragraph discussion without changing the original passage. The confirmation prompt shows how many replies and any unsent draft will be removed, and comment actions wrap cleanly on narrow screens to keep the author visible.
