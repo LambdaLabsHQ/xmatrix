@@ -6,7 +6,7 @@ import { CONDITION_BREAK, CONDITION_FIELDS, launchConditionWords, launchHeads } 
 import { CONDITION_DELIMITER_SOURCE, isMentionCloseBoundary } from "./mention-boundary.js";
 import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
 import { hasControlCharacter } from "./field-validation.js";
-import { CONNECTOR_MANIFESTS_BY_ID } from "./app-connector-manifests.js";
+import { APP_CONNECTOR_PROVIDER_ID_SET } from "./app-connector-provider-ids.js";
 
 export type AutoLaunchField = "repo" | "pwd" | "machine" | "model" | "effort" | "harness" | "launch" | "parameters" | "goal" | "reuse";
 export type LaunchReusePolicy = "idle" | "any";
@@ -57,7 +57,7 @@ export function machineTagSelects(tag: string, machineId: string, machineName?: 
 export function hasRetiredAgentLaunchMention(body: string): boolean {
   if (!body || (!body.includes("@") && !body.includes("\uff20")) || !body.includes(":")) return false;
   const mentions = [...body.matchAll(createInstanceMentionScanner())]
-    .filter(match => !CONNECTOR_MANIFESTS_BY_ID.has(match[1]!.split(":")[0]!.toLowerCase())).map(match => {
+    .filter(match => !APP_CONNECTOR_PROVIDER_ID_SET.has(match[1]!.split(":")[0]!.toLowerCase())).map(match => {
     const text = `@${match[1]}`;
     const start = match.index! + match[0].length - text.length;
     return { start, end: start + text.length };

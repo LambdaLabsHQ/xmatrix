@@ -1,5 +1,5 @@
 import type { AuthorityDatabase } from "./contracts.js";
-import { accountRevokedSql } from "./account-deletion.js";
+import { accountRevokedSql } from "./account-revoked.js";
 
 /**
  * Who an operator email campaign may still reach. A person who unsubscribed

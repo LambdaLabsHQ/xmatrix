@@ -28,7 +28,7 @@ import {
 import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
 import { BLOB_STORAGE_CATEGORY, meterBlobStorage } from "./storage-usage.js";
-import { expireAppAuthoredMessages } from "./message-control.js";
+import { expireAppAuthoredMessages } from "./message-maintenance-sql.js";
 import { expireAppConnectorReceiptAnnotations } from "./app-result-retention.js";
 
 

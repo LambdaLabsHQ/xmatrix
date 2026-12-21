@@ -1,5 +1,5 @@
 import { commentReplyOrderCmp, type CommentCrystallizeMode } from "@xmatrix/core-mbt";
-import { isAddressableAgentInstance, isLiveAgentStatus } from "./authority.js";
+import { isAddressableAgentInstance, isLiveAgentStatus } from "./authority-foundation.js";
 import { summonMentions } from "./agent-invocation-selection.js";
 import { pageReferenceToken } from "./page-markdown.js";
 

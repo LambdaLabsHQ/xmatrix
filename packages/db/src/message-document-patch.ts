@@ -87,12 +87,7 @@ export interface MessageInlineRowUpdateInput {
   nextBody?: string | null;
 }
 
-/** A profile change advances the block version without changing the document body. */
-export const SYNC_PROFILE_BLOCK_VERSION = `UPDATE data.channel_document_blocks b
-  SET entity_version = u.entity_version, updated_at = GREATEST(b.updated_at, u.updated_at)
-  FROM updated u
-  WHERE u.container_kind = 'channel' AND b.space_id = u.space_id
-    AND b.channel_id = u.channel_id AND b.block_id = u.message_id`;
+export { SYNC_PROFILE_BLOCK_VERSION } from "./message-maintenance-sql.js";
 
 const DOC_BLOCK_EDIT_CTE_TAIL = `, doc_block AS (
   INSERT INTO data.channel_document_blocks

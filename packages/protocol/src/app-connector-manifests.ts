@@ -5,7 +5,8 @@ import type {
   CommandCompletionArgumentSchema,
   CommandCompletionDelimiter,
 } from "./authority.js";
-import { EVENT_CONNECTOR_MANIFESTS, SPACE_CONNECTOR } from "./app-connector-event-manifests.js";
+import { EVENT_CONNECTOR_MANIFESTS } from "./app-connector-event-manifests.js";
+import { SPACE_CONNECTOR } from "./space-connector.js";
 
 // Public Integration Issue Read & Write includes both event scopes in Sentry's native UI.
 // This exact set is shared by provider exchange/refresh and durable installation admission.

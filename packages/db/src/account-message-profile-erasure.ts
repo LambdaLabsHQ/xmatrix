@@ -5,9 +5,8 @@ import type { PreparedPostgresMessageRecord } from "./message-control.js";
 import { PostgresSpacePlacementDirectory } from "./placement.js";
 import { storedMessagePreview } from "./message-preview.js";
 import { writeOutbox } from "./outbox.js";
-import { SYNC_PROFILE_BLOCK_VERSION } from "./message-document-patch.js";
+import { normalizeMessageCreateEvent, SYNC_PROFILE_BLOCK_VERSION } from "./message-maintenance-sql.js";
 import { bumpChannelContentRevision } from "./message-move.js";
-import { normalizeMessageCreateEvent } from "./message-control.js";
 
 export interface AccountMessageProfileRow extends QueryResultRow {
   space_id: string; channel_id: string; message_id: string; container_kind: string | null;
