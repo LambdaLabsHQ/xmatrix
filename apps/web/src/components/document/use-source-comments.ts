@@ -20,6 +20,7 @@ type HighlightSpan = CrossSourceCommentSpan | (
 );
 
 function sourceRanges(root: HTMLElement, messages: ReadonlyMap<string, TimelineItem>, span: HighlightSpan): Range[] {
+  if ('passage' in span && span.passage?.kind === "detached") return [];
   const { placement, source } = span;
   if (!source || source.kind === "flow") {
     const start = span.startBlockId;
@@ -112,7 +113,8 @@ export function useSourceComments(
   useEffect(() => {
     if (!scope) return;
     const unsubscribe = subscribeSpaceLiveEvents(event => {
-      if (event.kind === "channel_document_comments_updated" && event.channelId === scope.channelId) {
+      if ((event.kind === "channel_document_comments_updated" && event.channelId === scope.channelId)
+        || (event.kind === "resource_changed" && event.resource === "page_comments")) {
         refreshSourceComments();
       }
     });

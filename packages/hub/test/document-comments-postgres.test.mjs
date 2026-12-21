@@ -10,6 +10,7 @@ import { channelMessageCommand } from "../src/channel-messages.ts";
 import {
   DocumentTransactionHttpError,
   executeUnifiedDocumentTransaction,
+  executeDocumentSessionChanges,
   undoUnifiedDocumentTransaction,
 } from "../src/document-transactions.ts";
 import { postgresMessageAppend, postgresMessageOutline } from "../src/postgres-message-authority.ts";
@@ -361,6 +362,14 @@ integration(
       assert.equal(createdCross.crossSource, true);
       assert.equal(createdCross.sourceSpans?.length, 2);
 
+      const pageKey = { spaceId, principal: { kind: "user", id: ownerId, label: "Owner" }, pageId: secretPage.page.pageId };
+      const revised = await pageRepo.edit({ ...pageKey, requestId: randomUUID(), baseRevision: secretPage.page.headRevision,
+        body: "# Secret Design\n\nMore ConfidentialBravo" });
+      await channelMessageCommand(env, crossChannel, "edit-message", {
+        commandId: randomUUID(), messageId: "xc-1", channelId: crossChannel, body: "New " + c1Body, baseBody: c1Body,
+        principal: ownerCrossActor.principal, skipYjsSync: true,
+      });
+
       // Owner sees the cross-source comment and can reply; outsider (Channel reader without Page access) sees 0 comments & gets 404!
       const ownerVisible = await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
         channelId: crossChannel,
@@ -368,6 +377,12 @@ integration(
         window: crossWin,
       });
       assert.equal(ownerVisible.length, 1);
+      const [flowAfter, pageAfter] = ownerVisible[0].sourceSpans;
+      assert.equal(flowAfter.startCharOffset, 4);
+      assert.equal(pageAfter.expectedRevision, revised.page.headRevision);
+      assert.equal(pageAfter.startCharOffset, 22);
+      assert.equal(pageAfter.placement.tokenStart, tokenStart + 4);
+      assert.equal(pageAfter.passage.relative.epoch, createdCross.sourceSpans[1].passage.relative.epoch);
       const outsiderVisible = await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
         channelId: crossChannel,
         authUser: outsiderAuth,
@@ -470,3 +485,95 @@ integration(
     }
   },
 );
+
+integration("Flow and Memory keep the selected Yjs item across cold loads with identical final Markdown", async () => {
+  const spaceId = "durable-space";
+  const channelId = "durable-channel";
+  const ctx = await openDocumentChannelFixture("doc_identity", { spaceId, channelId });
+  const { env, ownerAuth, ownerId, f } = ctx;
+  const { openDocumentCrdt } = await import("@xmatrix/db");
+  const { LiveDocumentEdits, liveIdentity } = await import("../src/document-live-edits.ts");
+  const Y = await import("yjs");
+  const { PAGE_DOCUMENT_FRAGMENT } = await import("@xmatrix/protocol");
+  const principal = { kind: "user", id: ownerId, label: "Owner" };
+  const raw = "cat cat";
+  try {
+    const pages = new PostgresPageRepository(f.session);
+    const actor = await messageMutationActor(env, ownerAuth, channelId);
+    const post = await commentClient(env, channelId, ownerAuth);
+    for (const mode of ["socket", "window", "range"]) for (const start of [0, 3]) {
+      const blockId = "item-" + mode + "-" + start;
+      await appendOwnerBlock(ctx, channelId, blockId, raw);
+      if (mode === "window") {
+        // A pre-cutover block has no mirror until its first comment.
+        await f.run("DELETE FROM data.channel_document_blocks WHERE space_id=$1 AND channel_id=$2 AND block_id=$3",
+          [spaceId, channelId, blockId]);
+      }
+      const thread = await post("", { startBlockId: blockId, endBlockId: blockId, startCharOffset: 4,
+        endCharOffset: 7, quote: "cat", body: "second occurrence" }, 201);
+      const page = await pages.create({ requestId: randomUUID(), spaceId, principal, body: raw });
+      const pageKey = { spaceId, principal, pageId: page.page.pageId };
+      const { comment } = await pages.createComment({ ...pageKey, requestId: randomUUID(), body: "same",
+        anchor: { from: {}, to: {}, range: { start: 4, end: 7 }, quote: "cat" } });
+      const flowState = async () => (await f.run(
+        "SELECT crdt_state FROM data.channel_document_blocks WHERE space_id=$1 AND channel_id=$2 AND block_id=$3",
+        [spaceId, channelId, blockId]))[0].crdt_state;
+      const before = new Y.Doc();
+      Y.applyUpdate(before, await flowState());
+      const fragment = before.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+      const identity = liveIdentity(fragment);
+      fragment.get(0).get(0).delete(start, 4);
+      const liveEdits = new LiveDocumentEdits(identity, liveIdentity(fragment));
+      assert.equal(liveEdits.edits[0].from, start + 1);
+      const credentials = { hostChannelId: channelId, authUser: ownerAuth, actor };
+      let receipt;
+      if (mode === "socket") {
+        await channelMessageCommand(env, channelId, "edit-message", {
+          commandId: randomUUID(), messageId: blockId, channelId, body: "cat", baseBody: raw,
+          principal: actor.principal, liveEdits, skipYjsSync: true,
+        });
+      } else {
+        const win = await readProjectedFlow(env, channelId, actor.principal);
+        const base = win.chunks.find(chunk => chunk.chunkId === blockId).start;
+        // Repeated text can make the transport diff choose the other deletion.
+        const at = mode === "window" ? 3 - start : start;
+        const span = { source: { kind: "flow", channelId }, expectedRevision: win.view.contentRevision,
+          windowToken: win.view.windowToken, from: base + at, to: base + at + 4,
+          startBlockId: blockId, startCharOffset: at, endBlockId: blockId, endCharOffset: at + 4,
+          expectedText: raw.slice(at, at + 4) };
+        if (mode === "window") {
+          await executeDocumentSessionChanges(env, { ...credentials, opId: randomUUID(),
+            changes: [{ span, insertText: "" }], treeEdits: new Map([[blockId, liveEdits.edits]]) });
+        } else {
+          receipt = await executeUnifiedDocumentTransaction(env, { ...credentials,
+            request: { opId: randomUUID(), insertText: "", spans: [span] } });
+        }
+      }
+      await pages.edit({ ...pageKey, requestId: randomUUID(), baseRevision: page.page.headRevision,
+        body: "cat", treeEdits: liveEdits.edits });
+      const load = await pages.read({ ...pageKey, requestId: randomUUID(), loadDocument: true });
+      const saved = (await post("")).find(item => item.id === thread.id);
+      const [memory] = (await pages.listComments({ ...pageKey, requestId: randomUUID() })).comments;
+      for (const [original, current, bytes] of [
+        [thread.passage, saved.passage, await flowState()],
+        [comment.anchor.passage, memory.anchor.passage, load.crdtState],
+      ]) {
+        const cold = openDocumentCrdt("cat", bytes);
+        assert.equal(cold.epoch, original.relative.epoch);
+        assert.deepEqual(cold.locate(original.relative)?.range, start === 0 ? { start: 0, end: 3 } : undefined);
+        assert.equal(current.kind, start === 0 ? "tree" : "detached");
+      }
+      if (start === 0) assert.deepEqual([saved.startCharOffset, saved.endCharOffset], [0, 3]);
+      else assert.equal(saved.startCharOffset, saved.endCharOffset);
+      assert.equal(memory.anchor.range?.start, start === 0 ? 0 : undefined);
+      if (receipt) {
+        await undoUnifiedDocumentTransaction(env, { ...credentials, request: { opId: randomUUID(), undo: receipt.undo } });
+        const recovered = (await post("")).find(item => item.id === thread.id);
+        if (start === 0) assert.deepEqual([recovered.startCharOffset, recovered.endCharOffset], [4, 7]);
+        else assert.equal(recovered.passage.kind, "detached");
+      }
+    }
+  } finally {
+    await f.close();
+  }
+});

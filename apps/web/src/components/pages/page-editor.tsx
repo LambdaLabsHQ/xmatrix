@@ -4,7 +4,7 @@ import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, u
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
 import {
-  markdownToPageDoc, pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
+  markdownToPageDoc, passageBasis, pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
 import {
   Code2, FileCode2, ImagePlus, Heading1, Heading2, Heading3,
@@ -76,7 +76,7 @@ import type { PageSessionChanges } from "./page-session-changes";
 import {
   anchorOffsets, anchorPosition, caretBlockAnchor, discussionsKey,
   editorPlugins, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
-  selectionAnchor, setBlockKind, setLink, sharedPosition, type CursorAppearanceResolver, type CursorPresence, type Discussion,
+  rangeAnchor, selectionAnchor, setBlockKind, setLink, sharedPosition, type CursorAppearanceResolver, type CursorPresence, type Discussion,
   type ReadCard,
 } from "./page-editor-setup";
 import {
@@ -126,7 +126,7 @@ export interface PageSectionActions {
   commentComposer?: PageCommentComposerContext;
 }
 
-type PassageAnchor = { quote: string; from: unknown; to: unknown };
+type PassageAnchor = import("@xmatrix/protocol").PageLinkAnchor;
 
 const EMPTY_FORMAT_MARKS: Record<SelectionFormatMark, boolean> = {
   strong: false,
@@ -648,6 +648,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     for (const local of localMedia.values()) URL.revokeObjectURL(local.url);
     localMedia.clear();
   }, [localMedia]);
+  const [selectionChanged, setSelectionChanged] = useState(false);
   const [mediaFailure, setMediaFailure] = useState<string | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const pendingMediaInsertAtRef = useRef<PageMediaInsertAt>(null);
@@ -851,6 +852,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draftId = restored ? restored.draftId : ++nextDraftIdRef.current;
     const text = restored ? restored.text : "";
     latestDraftIdByAnchorRef.current.set(anchorKey, draftId);
+    setSelectionChanged(false);
     setCommentDraft({ draftId, blockId, anchor, text });
     return true;
   }, [session, setCommentDraft]);
@@ -912,8 +914,18 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     if (sendingDraftIdsRef.current.has(sentId)) return;
     const submit = passageActions.current?.comment;
     if (!submit) return;
+    const state = view.current?.state;
+    if (!state) return;
+    const from = anchorPosition(state, session.fragment, sentDraft.anchor.from);
+    const to = anchorPosition(state, session.fragment, sentDraft.anchor.to);
+    const live = from !== null && to !== null && from < to ? rangeAnchor(state, session.fragment, from, to) : null;
+    if (!live || live.quote !== sentDraft.anchor.quote) {
+      setSelectionChanged(true);
+      return;
+    }
     sendingDraftIdsRef.current.add(sentId);
-    void Promise.resolve(submit(normalizedSentDraft.blockId, normalizedSentDraft.anchor, comment)).then(
+    void passageBasis(state.doc).then(basis =>
+      submit(pageDocBlockAt(state.doc, from!), { ...live, basis }, comment)).then(
       () => {
         sendingDraftIdsRef.current.delete(sentId);
         const decision = reconcileCommentDraftAfterSend(draftRef.current, normalizedSentDraft, unsent.current);
@@ -942,7 +954,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
         }
       },
     );
-  }, [closeComment]);
+  }, [closeComment, session]);
   const handleDraftClose = useCallback((away?: boolean) => {
     closeComment({ away });
   }, [closeComment]);
@@ -1646,6 +1658,10 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           )}
         </PaperPopover>
         </div>
+      )}
+      {selectionChanged && commentDraft && (
+        <ErrorSlip density="compact" message="The selected text changed. Your draft is still here."
+          onDismiss={() => setSelectionChanged(false)} />
       )}
       {mediaFailure !== null && (
         <ErrorSlip

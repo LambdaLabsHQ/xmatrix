@@ -1,3 +1,4 @@
+import { publishDocumentCommentsChanged } from "./channel-live-judgment";
 import {
   MessageAuthorityError,
   PostgresNornProgramRepository,
@@ -567,6 +568,7 @@ export async function channelMessageCommand(
       tombstoneMessage,
       editedMessage,
       reanchoredCommentMessages,
+      movedComments,
       fanoutSpaceId,
       previousBody,
       editRouting,
@@ -626,6 +628,7 @@ export async function channelMessageCommand(
           ...(editPrecomputedRouting ? { precomputedRouting: editPrecomputedRouting } : {}),
         },
       );
+      if (movedComments) await publishDocumentCommentsChanged(env, channelId);
       if (Array.isArray(reanchoredCommentMessages) && reanchoredCommentMessages.length > 0) {
         await broadcastMessageUpdateFrames(
           env,

@@ -155,8 +155,9 @@ export function useChannelInlineComments(options: {
     if (!canComment || !channel?.id || !token || activeReductionComposer !== draft) {
       throw new UserFacingProblem("当前频道暂不支持发送评论。");
     }
-    if (!projectedDraft) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
-    const { documentRange: range, documentSources: sources } = projectedDraft;
+    const selected = draft.projectSelection && commentBody !== undefined ? draft.projectSelection(commentBody) : projectedDraft;
+    if (!selected) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
+    const { documentRange: range, documentSources: sources } = selected;
     const { anchor, focus, quote } = range;
     let request: ChannelDocumentCommentCreateRequest | null;
     if (!sources && anchor.blockId === focus.blockId && anchor.blockId === draft.blockId) {
@@ -291,6 +292,8 @@ export function useChannelInlineComments(options: {
           ...(rowCommentThreads ?? []).map((thread) => ({
             commentMessageId: thread.id,
             stableKey: commentThreadMountKey(thread.root) || thread.id,
+            detached: thread.parsed.detached,
+            exactRange: thread.parsed.exactRange,
             quote: thread.parsed.quote,
             range: thread.parsed.range,
             ...(thread.root.author ? { author: thread.root.author } : {}),

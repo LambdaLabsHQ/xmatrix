@@ -1,11 +1,9 @@
+import { passageTransition, type DocumentCrdt } from "./document-crdt.js";
+import { passageBasis, passageOfSourceRange, sourceRangeOfPassage } from "@xmatrix/protocol/page-document";
 import type { QueryResultRow } from "pg";
 import {
-  locateQuoteRangeForReanchor,
-  pageBlockAt,
+  pageBlockAt, pageSection,
   pageCommentTransition,
-  pageSection,
-  reanchorCommentSpan,
-  type InlineCommentRange,
   type PageComment,
   type PageCommentReply,
   type PageCommentStatus,
@@ -119,6 +117,28 @@ async function lockPageCommentInTx(
   }))[0];
   if (!existing) throw new PageControlError("page_comment_not_found", 404);
   return existing;
+}
+
+export async function bindPageComment(body: string | null, anchor: PageLinkAnchor, selection: PageLinkAnchor, document: DocumentCrdt): Promise<PageLinkAnchor> {
+  const conflict = () => new PageControlError("revision_conflict", 409, "The selected passage changed. Review your selection.");
+  if (body === null) throw conflict();
+  const source = document.source;
+  if (selection.passage) {
+    const { passage } = selection;
+    if (passage.kind !== "tree" || selection.basis !== await passageBasis(source.doc)) throw conflict();
+    const { from, to } = passage;
+    const range = sourceRangeOfPassage(source, from, to);
+    if (!range || source.doc.textBetween(from, to, " ", " ").trim().slice(0, 1000) !== anchor.quote) throw conflict();
+    return { ...anchor, passage: document.bind({ kind: "tree", from, to }), range };
+  }
+  // Older editors emitted canonical offsets. Accept those only when the
+  // locked source at that exact position confirms the selected words.
+  if (!anchor.range) return anchor;
+  const passage = passageOfSourceRange(source, anchor.range);
+  if (anchor.range.end > body.length) throw conflict();
+  if (body.slice(anchor.range.start, anchor.range.end).trim().slice(0, 1000) !== anchor.quote
+    && (!passage || source.doc.textBetween(passage.from, passage.to, " ", " ").trim().slice(0, 1000) !== anchor.quote)) throw conflict();
+  return passage ? { ...anchor, passage: document.bind(passage) } : anchor;
 }
 
 export async function createPageCommentInTx(
@@ -275,6 +295,10 @@ export async function updatePageCommentInTx(
  * `anchor_json.quote`, and `block_id` aligned with the new text.
  */
 export interface ReanchorPageCommentsInput {
+  readonly document?: DocumentCrdt;
+  readonly exact?: boolean;
+  readonly previousRevision?: number;
+  readonly revision?: number;
   readonly spaceId: string;
   readonly pageId: string;
   readonly previousBody: string;
@@ -290,53 +314,35 @@ export async function reanchorPageCommentsInTx(
   const rows = await tx.query<PageCommentRow>({
     name: "page_comments_reanchor_lock_v1",
     text: `SELECT ${COMMENT_COLUMNS} FROM data.page_comments
-      WHERE space_id=$1 AND page_id=$2 AND status <> 'resolved'
+      WHERE space_id=$1 AND page_id=$2 AND anchor_json IS NOT NULL
       FOR UPDATE`,
     values: [input.spaceId, input.pageId],
     maxRows: MAX_PAGE_COMMENTS,
   });
   let updatedCount = 0;
+  const project = passageTransition(input);
   for (const row of rows) {
     const anchor = row.anchor_json;
-    if (!anchor) continue;
-    let initialRange: InlineCommentRange | undefined = anchor.range;
-    if (!initialRange && anchor.quote && row.block_id) {
+    if (!anchor || anchor.passage?.kind === "detached") continue;
+    let initial = anchor.range;
+    // Pre-range CLI comments stored empty Yjs endpoints and section-local
+    // evidence. Migrate only a unique exact occurrence in that same section.
+    if (!initial && !anchor.passage && anchor.quote && !Object.keys(anchor.from ?? {}).length && !Object.keys(anchor.to ?? {}).length) {
       const section = pageSection(input.previousBody, row.block_id);
-      if (section) {
-        const local = locateQuoteRangeForReanchor(
-          input.previousBody.slice(section.start, section.end),
-          anchor.quote,
-        );
-        if (local) {
-          initialRange = { start: section.start + local.start, end: section.start + local.end };
-        }
+      const text = section && input.previousBody.slice(section.start, section.end);
+      const at = text?.indexOf(anchor.quote) ?? -1;
+      if (section && at >= 0 && at === text?.lastIndexOf(anchor.quote)) {
+        initial = { start: section.start + at, end: section.start + at + anchor.quote.length };
       }
     }
-    const reanchored = reanchorCommentSpan({
-      previousBody: input.previousBody,
-      nextBody: input.nextBody,
-      range: initialRange,
-      quote: anchor.quote,
-    });
-    if (reanchored.status === "unmatched" || !reanchored.changed) continue;
-
-    let nextAnchor: PageLinkAnchor;
-    let nextBlockId = row.block_id;
-    if (reanchored.status === "deleted") {
-      const { range: _dropped, ...rest } = anchor;
-      nextAnchor = rest;
-    } else {
-      nextAnchor = {
-        ...anchor,
-        quote: reanchored.quote ?? anchor.quote,
-        ...(reanchored.range ? { range: reanchored.range } : {}),
-      };
-      if (reanchored.range) {
-        const mappedBlock = pageBlockAt(input.nextBody, reanchored.range.start);
-        if (mappedBlock) nextBlockId = mappedBlock;
-      }
-    }
-
+    if (!initial) continue;
+    const moved = project(initial, anchor.passage);
+    const range = moved?.range;
+    const nextBlockId = range ? pageBlockAt(input.nextBody, range.start) || row.block_id : row.block_id;
+    const nextAnchor: PageLinkAnchor = range ? {
+      ...anchor, range, passage: moved.passage,
+      quote: moved.text?.slice(0, 1000) || anchor.quote,
+    } : { quote: anchor.quote, from: {}, to: {}, passage: { kind: "detached" } };
     const nextAnchorJson = JSON.stringify(nextAnchor);
     if (nextBlockId === row.block_id && nextAnchorJson === JSON.stringify(anchor)) continue;
 

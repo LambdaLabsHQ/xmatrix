@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as Y from "yjs";
+import { openDocumentCrdt, sourceEdit } from "@xmatrix/db";
+import { PAGE_DOCUMENT_FRAGMENT } from "@xmatrix/protocol";
+import { LiveDocumentEdits, liveIdentity } from "../src/document-live-edits.ts";
+
+function replica(saved) {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, saved.encode());
+  const root = doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+  const text = root.get(0).get(0);
+  return { doc, root, text };
+}
+
+test("disjoint concurrent edits preserve the same items between them through undo, redo and restart", () => {
+  const before = "🐈 cat cat tail";
+  const at = before.lastIndexOf("cat");
+  let saved = openDocumentCrdt(before);
+  const target = saved.pin({ start: at, end: at + 3 }).relative;
+  const left = replica(saved);
+  const right = replica(saved);
+  const undo = new Y.UndoManager(left.text);
+  let baseline = liveIdentity(left.root);
+  left.text.delete(0, at);
+  right.text.insert(before.length, "!");
+  Y.applyUpdate(left.doc, Y.encodeStateAsUpdate(right.doc), "remote");
+  for (const [step, body, start] of [
+    [() => {}, "cat tail!", 0],
+    [() => undo.undo(), before + "!", at],
+    [() => undo.redo(), "cat tail!", 0],
+  ]) {
+    step();
+    const next = liveIdentity(left.root);
+    const { edits } = new LiveDocumentEdits(baseline, next);
+    if (saved.source.doc.textContent === before) assert.equal(edits.length, 2);
+    baseline = next;
+    assert.equal(left.text.toString(), body);
+    const committed = saved.advance(body, edits);
+    saved = openDocumentCrdt(body, committed.encode());
+    assert.deepEqual(saved.locate(target)?.range, { start, end: start + 3 });
+  }
+});
+
+test("an exact insertion beside an equal occurrence preserves its item rather than its offset", () => {
+  const saved = openDocumentCrdt("cat cat");
+  const target = saved.pin({ start: 4, end: 7 }).relative;
+  const committed = saved.advance("cat cat cat", [sourceEdit(saved, 4, 4, "cat ")]);
+  assert.deepEqual(committed.locate(target)?.range, { start: 8, end: 11 });
+});
+
+test("old compact tables acquire stable IDs, including when a separate paragraph changes", () => {
+  const raw = "|A|B|\n|---|---|\n|x|y|\n\ncat cat\n\nend";
+  const after = "| A | B |\n| --- | --- |\n| x | y |\n\ncat cat\n\nnew";
+  const at = raw.lastIndexOf("cat");
+  const updated = openDocumentCrdt(raw).advance(after);
+  const legacy = updated.pinPrevious({ start: at, end: at + 3 });
+  assert.equal(updated.locate(legacy.relative)?.range.start, after.lastIndexOf("cat"));
+  const oldWriter = openDocumentCrdt("entirely different", updated.encode());
+  assert.notEqual(oldWriter.epoch, updated.epoch);
+  assert.equal(oldWriter.locate(legacy.relative), null);
+});
+
+test("an explicit replacement keeps the discussion on the replacement, a deletion detaches", () => {
+  const range = { start: 4, end: 7 };
+  for (const insert of ["dog", ""]) {
+    const original = openDocumentCrdt("cat cat.");
+    const saved = original.advance("cat " + insert + ".", [{ from: 5, to: 8, insert }]);
+    assert.deepEqual(saved.operationRange(range), insert ? range : null);
+  }
+});
+
+for (const [kind, raw, next, path] of [
+  ["paragraph", "cat\n\ncat", "cat", []],
+  ["list item", "- cat\n- cat", "- cat", [0]],
+  ["table row", "|pet|\n|---|\n|cat|\n|cat|", "|pet|\n|---|\n|cat|", [0]],
+]) test("surviving " + kind + " keeps its identity when an identical sibling is removed", () => {
+  for (const first of [true, false]) {
+    const saved = openDocumentCrdt(raw);
+    const at = raw.lastIndexOf("cat");
+    const target = saved.pin({ start: at, end: at + 3 }).relative;
+    const { root } = replica(saved);
+    const before = liveIdentity(root);
+    const container = path.reduce((node, index) => node.get(index), root);
+    const index = container.length - (first ? 2 : 1);
+    container.delete(index, 1);
+    const { edits } = new LiveDocumentEdits(before, liveIdentity(root));
+    const committed = saved.advance(next, edits);
+    const cold = openDocumentCrdt(next, committed.encode());
+    assert.equal(cold.locate(target)?.range.start, first ? next.lastIndexOf("cat") : undefined);
+  }
+});
+
+test("local undo before flush restores the selected items without moving to their neighbour", () => {
+  const saved = openDocumentCrdt("cat cat");
+  const { doc, text } = replica(saved);
+  const undo = new Y.UndoManager(text);
+  const point = Y.createRelativePositionFromTypeIndex(text, 4);
+  const offset = () => Y.createAbsolutePositionFromRelativePosition(point, doc)?.index;
+  text.delete(3, 4);
+  assert.equal(offset(), 3);
+  undo.undo();
+  assert.equal(offset(), 4);
+  assert.equal(text.toString(), "cat cat");
+});

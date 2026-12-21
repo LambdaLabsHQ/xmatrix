@@ -324,3 +324,25 @@ test("listTargetInlineCommentCandidates selects canonical data.messages columns 
   assert.equal(rows[0].payloadBundleBase64, "YmFzZTY0");
   assert.deepEqual(rows[0].reactions, [{ emoji: "👍" }]);
 });
+
+test("a deleted Memory selection stays detached after another save with the same word elsewhere", async () => {
+  const before = "# Test\n\nfirst cat here\n\nsecond cat there";
+  const after = before.replace("first cat", "first");
+  const start = before.indexOf("cat");
+  let anchor = { from: { item: {} }, to: { item: {} }, quote: "cat", range: { start, end: start + 3 } };
+  const tx = { async query(q) {
+    if (q.name === "page_comments_reanchor_lock_v1") return [{ comment_id: "c", block_id: "test", anchor_json: anchor }];
+    assert.equal(q.name, "page_comment_reanchor_update_v1");
+    anchor = JSON.parse(q.values[4]);
+    return [];
+  } };
+  const edit = (previousBody, nextBody) => reanchorPageCommentsInTx(tx, {
+    previousBody, nextBody, spaceId: "s", pageId: "p", now: "2026-12-21T00:00:00Z",
+  });
+  await edit(before, after);
+  assert.equal(anchor.range, undefined);
+  await edit(after, after + "!");
+  assert.equal(anchor.range, undefined);
+  assert.equal(anchor.passage.kind, "detached");
+  assert.equal(anchor.quote, "cat");
+});

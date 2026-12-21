@@ -661,3 +661,17 @@ test("media-bearing cross-block merge preserves unselected attachments with slot
   assert.equal(tailPlan.ok, true);
   assert.deepEqual(tailPlan.operations, [{ kind: "append", body: "New user paragraph" }]);
 });
+
+test("one editor save that reformats a table and edits the tail preserves the second marked occurrence", () => {
+  const compact = "|a|b|\n|---|---|\n|1|2|\n\ncat **cat** after";
+  const saved = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\ncat **cat** later";
+  const window = body => projectChannelDocumentWindow("c", [{ messageId: "b", sequence: 1, body }], false);
+  const start = compact.lastIndexOf("cat");
+  const [move] = planDocumentCommentMoves(window(compact), window(saved), [
+    { from: 1, to: saved.length, restoreText: compact.slice(1), expectedText: saved.slice(1) },
+  ], false, [{ id: "discussion", chunkId: "b", chunkStart: 0, chunkLength: compact.length,
+    payload: { charStart: start, charEnd: start + 3, quote: "cat" } }]);
+  assert.equal(move.anchor.charStart, saved.lastIndexOf("cat"));
+  assert.equal(move.anchor.charEnd, saved.lastIndexOf("cat") + 3);
+  assert.equal(move.anchor.quote, "cat");
+});
