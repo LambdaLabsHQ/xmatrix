@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Unify Flow and Memory comment source mapping and inline layout
+
+Flow and Memory now share one Markdown source-map engine, one ProseMirror inline comment decoration and slot measurement hook, and one resize/table-scroll layout observer, cutting over 50% of production code across the client comment positioning and layout modules. Deleting or replacing a commented duplicate occurrence no longer jumps or resurrects onto another copy, and closing-mark boundaries (`**bold**`, links, compact tables) map identically across Flow and Memory.
+
+Ship Web. Verify duplicate-word deletion/replacement, compact-table bold highlights, and Flow/Memory inline comment parity. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Keep typing through the first Flow save
 
 An empty Flow keeps focus and its references when the first paragraph is saved. A complete instance mention wakes immediately. Continuing with a retired handoff suffix leaves that suffix in the draft without an extra write for the colon.

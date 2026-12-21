@@ -15,7 +15,6 @@ const {
   editableMarkdownOf,
   filterMentionCandidates,
   isLiveBlockCodeSelection,
-  mapMarkdownOffsetToPlain,
   markdownCursorOffsetsOf,
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
@@ -159,11 +158,10 @@ test("editableMarkdownOf preserves trailing spaces and reverse offset mapping ro
 
   const richDoc = markdownToPageDoc("Review **critical** rollout plan\n\nNext @auto repo:owner/xmatrix");
   const richMd = editableMarkdownOf(richDoc);
-  const richPlain = richDoc.textBetween(0, richDoc.content.size, "\n\n", "\n");
   const repoIdx = richMd.indexOf("repo:owner/xmatrix");
-  assert.equal(mapMarkdownOffsetToPlain(richMd, richPlain, repoIdx), richPlain.indexOf("repo:owner/xmatrix"));
   const pmPos = proseMirrorPosOfMarkdownOffset(richDoc, repoIdx);
   assert.equal(richDoc.textBetween(pmPos, pmPos + 4), "repo");
+  assert.equal(markdownCursorOffsetsOf(richDoc, pmPos, pmPos + 4, pmPos).selectionStart, repoIdx);
 
   assert.deepEqual(
     minimalTextPatch("@auto repo:xmat", "@auto repo:owner/xmatrix "),

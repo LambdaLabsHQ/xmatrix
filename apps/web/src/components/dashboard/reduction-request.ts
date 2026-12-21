@@ -2,7 +2,6 @@ import {
   commentMountKeySource,
   commentPickNearestOccurrence,
   commentTimelineHostingDecision,
-  findMarkdownLinkSpans,
   replaceMarkdownBracketTargets,
   resolveCommentAnchorSpan,
 } from "@xmatrix/core-mbt";
@@ -13,9 +12,14 @@ import {
   reanchorCommentSpan,
   sanitizeInlineCommentQuote,
 } from "@xmatrix/protocol";
+import { markdownToPageDocSources } from "@xmatrix/protocol/page-document";
 
-/** Fenced headers are decoded only when reading historical Flow discussions. */
 export type ReductionRequestStatus = "open" | "resolving" | "resolved";
+
+export interface AnchorTextRange {
+  readonly start: number;
+  readonly end: number;
+}
 
 export interface ParsedReductionRequest {
   readonly detached?: boolean;
@@ -31,7 +35,6 @@ export interface ReductionAnchorReference {
   readonly detached?: boolean;
   readonly exactRange?: boolean;
   readonly commentMessageId: string;
-  /** Stable DOM/React key across pending (`client:<uuid>`) -> confirmed (`messageId`) transitions. */
   readonly stableKey?: string;
   readonly quote: string;
   readonly range?: AnchorTextRange;
@@ -39,7 +42,6 @@ export interface ReductionAnchorReference {
 }
 
 export interface CommentDraftAnchor {
-  /** Reproject this editor selection if the same tree is saved with new Markdown syntax. */
   readonly projectSelection?: (body: string) => CommentDraftAnchor | null;
   readonly documentSources?: import("../document/document-range").DocumentSelection;
   readonly blockId: string;
@@ -48,49 +50,31 @@ export interface CommentDraftAnchor {
   readonly documentRange: import("@xmatrix/protocol").DirectedDocumentRange;
 }
 
-/** Capture the exact Markdown now. Rendered text can hide marks, links and
- * whitespace, and the host may change while the composer is open. */
+export const MAX_REDUCTION_QUOTE_CHARS = MAX_INLINE_COMMENT_QUOTE_CHARS;
+
 export function blockCommentDraft(
-  blockId: string, markdown: string, { quote, range }: Pick<CommentDraftAnchor, "quote" | "range">,
+  blockId: string,
+  markdown: string,
+  { quote, range }: Pick<CommentDraftAnchor, "quote" | "range">,
 ): CommentDraftAnchor {
   return {
     blockId, quote, range,
     documentRange: {
-      anchor: { blockId, charOffset: range.start }, focus: { blockId, charOffset: range.end },
+      anchor: { blockId, charOffset: range.start },
+      focus: { blockId, charOffset: range.end },
       quote: markdown.slice(range.start, range.end),
     },
   };
 }
 
-export interface AnchorTextRange {
-  readonly start: number;
-  readonly end: number;
-}
-
-export const MAX_REDUCTION_QUOTE_CHARS = MAX_INLINE_COMMENT_QUOTE_CHARS;
-
-function sanitizeQuoteLine(raw: string): string {
-  return sanitizeInlineCommentQuote(raw);
-}
-
-/**
- * Parses a block body starting with a ` ```comment ` header into a typed
- * Reduction Request descriptor, or returns `null` for ordinary blocks.
- */
 export function parseReductionRequestBlock(body: string | undefined): ParsedReductionRequest | null {
   return parseInlineCommentBlock(body);
 }
 
-/** Strips the leading ` ```comment ` metadata header for list previews and search results. */
 export function commentBodyForPreview(body: string): string {
-  const parsed = parseReductionRequestBlock(body);
-  return parsed ? parsed.content : body;
+  return parseReductionRequestBlock(body)?.content ?? body;
 }
 
-/**
- * Formats the opening message of a newly promoted Channel ("拆出频道 / Turn into Channel")
- * carrying the quoted passage, source back-link, and the inline comment thread entries.
- */
 export function formatPromotedCommentOpeningMessage(input: {
   readonly quote?: string;
   readonly sourceChannelId: string;
@@ -99,324 +83,112 @@ export function formatPromotedCommentOpeningMessage(input: {
   readonly entries: ReadonlyArray<{ readonly author: string; readonly body: string }>;
 }): string {
   const lines: string[] = [];
-  const cleanQuote = input.quote ? sanitizeQuoteLine(input.quote) : "";
-  if (cleanQuote) {
-    lines.push(`> ${cleanQuote}`);
-    lines.push("");
-  }
+  const cleanQuote = input.quote ? sanitizeInlineCommentQuote(input.quote) : "";
+  if (cleanQuote) lines.push(`> ${cleanQuote}`, "");
   const channelRef = `channel:${input.sourceChannelId.trim()}`;
-  const sourceLabel = input.sourceChannelName?.trim()
-    ? `${input.sourceChannelName.trim()}（${channelRef}）`
-    : channelRef;
-  lines.push(
-    input.sourceMessageUrl?.trim()
-      ? `出处：[${sourceLabel}](${input.sourceMessageUrl.trim()})`
-      : `出处：${sourceLabel}`,
-  );
-  const formattedEntries = input.entries
-    .map((entry) => {
-      const body = entry.body.trim();
-      if (!body) return "";
-      const author = entry.author.trim();
-      return author ? `**${author}**：${body}` : body;
+  const label = input.sourceChannelName?.trim() ? `${input.sourceChannelName.trim()}（${channelRef}）` : channelRef;
+  lines.push(input.sourceMessageUrl?.trim() ? `出处：[${label}](${input.sourceMessageUrl.trim()})` : `出处：${label}`);
+  const entries = input.entries
+    .map(({ author, body }) => {
+      const text = body.trim();
+      if (!text) return "";
+      const who = author.trim();
+      return who ? `- **${who}**：${text}` : `- ${text}`;
     })
     .filter(Boolean);
-  if (formattedEntries.length > 0) {
-    lines.push("");
-    lines.push(...formattedEntries.map((line) => `- ${line}`));
-  }
+  if (entries.length > 0) lines.push("", ...entries);
   return lines.join("\n");
 }
 
-const ASCII_MARKDOWN_ESCAPE_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/u;
-const MARKDOWN_FENCE_LINE_RE = /^[ \t]*(```+|~~~+)/u;
-const MARKDOWN_TABLE_SEP_LINE_RE = /^[ \t]*(?:\|(?:[ \t]*:?-{1,}:?[ \t]*\|)+|(?::?-{1,}:?[ \t]*\|)+[ \t]*:?-{1,}:?[ \t]*\|?)[ \t]*$/u;
-const MARKDOWN_BLOCK_PREFIX_RE = /^[ \t]*(?:(?:>[ \t]*)+)?(?:(?:#{1,6}[ \t]+)|(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?))?/u;
-const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
-
-interface BodyLineMeta {
-  readonly start: number;
-  readonly end: number;
-  readonly inFence: boolean;
-  readonly isTableRow: boolean;
-  readonly isTableSeparator: boolean;
-}
-
-function classifyMarkdownBodyLines(body: string): BodyLineMeta[] {
-  const rawLines: Array<{ readonly start: number; readonly end: number; readonly text: string; readonly inFence: boolean; readonly isSep: boolean; readonly hasPipe: boolean }> = [];
-  let fenceChar = "";
-  let fenceLen = 0;
-  let pos = 0;
-  while (pos <= body.length) {
-    const nl = body.indexOf("\n", pos);
-    const lineEnd = nl < 0 ? body.length : nl;
-    const text = body.slice(pos, lineEnd).replace(/\r$/u, "");
-    const fenceMatch = MARKDOWN_FENCE_LINE_RE.exec(text);
-    let inFence = fenceLen > 0;
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      if (fenceLen === 0) {
-        fenceChar = marker[0]!;
-        fenceLen = marker.length;
-        inFence = true;
-      } else if (marker[0] === fenceChar && marker.length >= fenceLen && text.slice(fenceMatch[0].length).trim() === "") {
-        fenceChar = "";
-        fenceLen = 0;
-        inFence = true;
-      }
-    }
-    const isSep = !inFence && MARKDOWN_TABLE_SEP_LINE_RE.test(text);
-    const hasPipe = !inFence && text.includes("|");
-    rawLines.push({ start: pos, end: lineEnd, text, inFence, isSep, hasPipe });
-    if (nl < 0) break;
-    pos = nl + 1;
-  }
-
-  const isTable = Array.from({ length: rawLines.length }, () => false);
-  for (let idx = 0; idx < rawLines.length; idx += 1) {
-    if (!rawLines[idx]!.isSep) continue;
-    isTable[idx] = true;
-    for (let up = idx - 1; up >= 0 && rawLines[up]!.hasPipe; up -= 1) isTable[up] = true;
-    for (let dn = idx + 1; dn < rawLines.length && rawLines[dn]!.hasPipe; dn += 1) isTable[dn] = true;
-  }
-
-  return rawLines.map((line, idx) => ({
-    start: line.start,
-    end: line.end,
-    inFence: line.inFence,
-    isTableRow: isTable[idx]!,
-    isTableSeparator: line.isSep,
-  }));
-}
-
-function scanNormalizedMarkdownBody(
-  body: string,
-  options: { readonly stripDelimiterUnderscores: boolean; readonly backtickAsApostrophe: boolean },
-): { readonly normalized: string; readonly rawOffsets: number[] } {
-  const linkSpans = findMarkdownLinkSpans(body);
-  const lines = classifyMarkdownBodyLines(body);
-  let linkIdx = 0;
-  let lineIdx = 0;
-  const rawOffsets: number[] = [];
-  let normalized = "";
-  let inlineCodeTickLen = 0;
-
-  const pushSpace = (rawPos: number) => {
-    if (normalized.length > 0 && !normalized.endsWith(" ")) {
-      normalized += " ";
-      rawOffsets.push(rawPos);
-    }
+/** Projects rendered ProseMirror text onto raw Markdown UTF-16 spans via the shared parser. */
+export function visibleSourceIndex(body: string): { readonly normalized: string; readonly starts: number[]; readonly ends: number[] } {
+  const { doc, sources, ends: srcEnds } = markdownToPageDocSources(body);
+  const starts: number[] = [], ends: number[] = [];
+  let normalized = "", lastEnd = 0;
+  const pushSpace = (at: number) => {
+    if (normalized && !normalized.endsWith(" ")) { normalized += " "; starts.push(at); ends.push(at + 1); }
   };
-
-  // Preserve an offset for every UTF-16 unit, including emoji, combining marks,
-  // Markdown links `[label](url)`, backslash escapes, list/blockquote/heading
-  // prefixes, and GFM table cells.
-  for (let i = 0; i < body.length; i += 1) {
-    while (lineIdx + 1 < lines.length && i > lines[lineIdx]!.end) lineIdx += 1;
-    const line = lines[lineIdx]!;
-
-    if (i === line.start) {
-      if (line.isTableSeparator) {
-        pushSpace(i);
-        i = line.end;
-        continue;
-      }
-      if (!line.inFence && inlineCodeTickLen === 0) {
-        const lineText = body.slice(line.start, line.end);
-        const prefixMatch = MARKDOWN_BLOCK_PREFIX_RE.exec(lineText);
-        if (prefixMatch && prefixMatch[0].length > 0) {
-          pushSpace(i);
-          i = line.start + prefixMatch[0].length - 1;
-          continue;
-        }
-      }
+  doc.descendants((node, pos) => {
+    if (node.isTextblock) { if (normalized) pushSpace(lastEnd); return true; }
+    if (!node.isInline) return true;
+    if (!node.isText) {
+      pushSpace(sources[pos]! >= 0 ? sources[pos]! : lastEnd);
+      if (srcEnds[pos]! >= 0) lastEnd = srcEnds[pos]!;
+      return false;
     }
-
-    while (linkIdx < linkSpans.length && i >= linkSpans[linkIdx]!.spanEnd) linkIdx += 1;
-    const activeLink = !line.inFence && inlineCodeTickLen === 0 && linkIdx < linkSpans.length
-      ? linkSpans[linkIdx]!
-      : null;
-    if (activeLink) {
-      if (i === activeLink.spanStart) continue;
-      if (i >= activeLink.labelEnd && i < activeLink.spanEnd) {
-        i = activeLink.spanEnd - 1;
-        continue;
-      }
+    const text = node.text ?? "";
+    for (let i = 0; i < text.length; i += 1) {
+      const start = sources[pos + i]! >= 0 ? sources[pos + i]! : lastEnd;
+      const end = srcEnds[pos + i]! >= 0 ? srcEnds[pos + i]! : start + 1;
+      lastEnd = end;
+      if (/\s/u.test(text[i]!)) pushSpace(start);
+      else { normalized += text[i]!; starts.push(start); ends.push(end); }
     }
-
-    const ch = body[i]!;
-    if (ch === "`") {
-      let ticks = 1;
-      while (i + ticks < body.length && body[i + ticks] === "`") ticks += 1;
-      if (options.backtickAsApostrophe) {
-        normalized += "'";
-        rawOffsets.push(i);
-      } else if (!line.inFence) {
-        if (inlineCodeTickLen === 0) inlineCodeTickLen = ticks;
-        else if (inlineCodeTickLen === ticks) inlineCodeTickLen = 0;
-      }
-      i += ticks - 1;
-      continue;
-    }
-
-    if (!line.inFence && inlineCodeTickLen === 0) {
-      if (ch === "\\" && i + 1 < body.length && ASCII_MARKDOWN_ESCAPE_RE.test(body[i + 1]!)) {
-        normalized += body[i + 1]!;
-        rawOffsets.push(i + 1);
-        i += 1;
-        continue;
-      }
-      if (ch === "*" || ch === "~") continue;
-      if (
-        options.stripDelimiterUnderscores
-        && ch === "_"
-        && !(WORD_CHAR_RE.test(body[i - 1] ?? "") && WORD_CHAR_RE.test(body[i + 1] ?? ""))
-      ) {
-        continue;
-      }
-      if (line.isTableRow && ch === "|") {
-        pushSpace(i);
-        continue;
-      }
-    } else if (ch === "*" || ch === "~") {
-      continue;
-    }
-
-    if (/\s/u.test(ch)) {
-      if (ch === "\n") inlineCodeTickLen = 0;
-      if (!normalized.endsWith(" ")) {
-        normalized += " ";
-        rawOffsets.push(i);
-      }
-      continue;
-    }
-
-    normalized += ch;
-    rawOffsets.push(i);
-  }
-
-  return { normalized, rawOffsets };
-}
-
-function collectMatchesInNormalized(
-  normalized: string,
-  rawOffsets: readonly number[],
-  needle: string,
-): AnchorTextRange[] {
-  const ranges: AnchorTextRange[] = [];
-  for (let index = normalized.indexOf(needle); index >= 0; index = normalized.indexOf(needle, index + 1)) {
-    ranges.push({ start: rawOffsets[index]!, end: rawOffsets[index + needle.length - 1]! + 1 });
-  }
-  return ranges;
+    return false;
+  });
+  return { normalized, starts, ends };
 }
 
 function matchQuoteRanges(body: string, quote: string, minNeedleLength = 2): AnchorTextRange[] {
-  const plainQuote = replaceMarkdownBracketTargets(quote, {
-    isImage: false,
-    allowEmptyLabel: false,
-    replace: (label) => label,
-  });
-  const needle = plainQuote.length === 1
-    ? plainQuote.trim()
-    : plainQuote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
+  const plain = replaceMarkdownBracketTargets(quote, { isImage: false, allowEmptyLabel: false, replace: (label) => label });
+  const needle = plain.length === 1 ? plain.trim() : plain.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
   if (needle.length < minNeedleLength) return [];
-
-  const strict = scanNormalizedMarkdownBody(body, {
-    stripDelimiterUnderscores: false,
-    backtickAsApostrophe: false,
-  });
-  const strictMatches = collectMatchesInNormalized(strict.normalized, strict.rawOffsets, needle);
-  if (strictMatches.length > 0) return strictMatches;
-
-  if (body.includes("_")) {
-    const underscoreRelaxed = scanNormalizedMarkdownBody(body, {
-      stripDelimiterUnderscores: true,
-      backtickAsApostrophe: false,
-    });
-    const underscoreMatches = collectMatchesInNormalized(
-      underscoreRelaxed.normalized,
-      underscoreRelaxed.rawOffsets,
-      needle,
-    );
-    if (underscoreMatches.length > 0) return underscoreMatches;
-  }
-
-  if (needle.includes("'") && body.includes("`")) {
-    const backtickRelaxed = scanNormalizedMarkdownBody(body, {
-      stripDelimiterUnderscores: true,
-      backtickAsApostrophe: true,
-    });
-    const backtickMatches = collectMatchesInNormalized(
-      backtickRelaxed.normalized,
-      backtickRelaxed.rawOffsets,
-      needle,
-    );
-    if (backtickMatches.length > 0) return backtickMatches;
-  }
-
-  return [];
+  const { normalized, starts, ends } = visibleSourceIndex(body);
+  const collect = (haystack: string): AnchorTextRange[] => {
+    const out: AnchorTextRange[] = [];
+    for (let i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + 1)) {
+      out.push({ start: starts[i]!, end: ends[i + needle.length - 1]! });
+    }
+    return out;
+  };
+  const direct = collect(normalized);
+  return direct.length > 0 ? direct : needle.includes("'") && body.includes("`") ? collect(normalized.replaceAll("`", "'")) : [];
 }
 
-/** A fresh editor selection can include a block prefix or mark delimiters.
- * Resolve inside its own bounds before considering other occurrences. */
 export function editorQuoteRange(body: string, quote: string, bounds: AnchorTextRange): AnchorTextRange | null {
   const source = body.slice(bounds.start, bounds.end);
   if (source === quote) return bounds;
   const [match] = matchQuoteRanges(source, quote, 1);
-  if (!match) return null;
-  return { start: bounds.start + match.start, end: bounds.start + match.end };
+  return match ? { start: bounds.start + match.start, end: bounds.start + match.end } : null;
 }
 
-/** Whole-cell comments must stay in the cell even when its markup cannot be matched. */
 export function tableCellCommentAnchor(body: string, quote: string, cell: AnchorTextRange) {
   const range = editorQuoteRange(body, quote, cell);
   return range ? { quote, range } : { quote: body.slice(cell.start, cell.end), range: cell };
 }
 
-/**
- * Locates the exact Markdown `[start, end)` range for a comment anchor:
- * 1. Validates the persisted `range` first (exact disambiguation for repeated text);
- * 2. When edits shift offsets, relocates uniquely or picks the nearest match to `range.start`.
- */
-export function findAnchorQuoteRange(
-  body: string,
-  quote: string,
-  range?: AnchorTextRange,
-): AnchorTextRange | null {
-  if (range && range.start >= 0 && range.end <= body.length && range.end > range.start) {
-    const slice = body.slice(range.start, range.end);
-    if (slice === quote) return range;
-    const matches = matchQuoteRanges(slice, quote, 1);
-    const truncated = quote.trimEnd().endsWith("…");
-    if (
-      matches.some(
-        (match) => match.start === 0 && (match.end === slice.length || (truncated && match.end > 0)),
-      )
-    ) {
-      return range;
-    }
-  }
+function verifiedRangeInBody(body: string, quote: string, range?: AnchorTextRange): AnchorTextRange | null {
+  if (!range || range.start < 0 || range.end > body.length || range.end <= range.start) return null;
+  const slice = body.slice(range.start, range.end);
+  if (slice === quote) return range;
+  const truncated = quote.trimEnd().endsWith("…");
+  return matchQuoteRanges(slice, quote, 1).some((m) => m.start === 0 && (m.end === slice.length || (truncated && m.end > 0)))
+    ? range : null;
+}
+
+export function findAnchorQuoteRange(body: string, quote: string, range?: AnchorTextRange): AnchorTextRange | null {
+  const verified = verifiedRangeInBody(body, quote, range);
+  if (verified) return verified;
   const matches = matchQuoteRanges(body, quote);
   if (matches.length === 1) return matches[0]!;
   if (matches.length > 1 && range) {
-    let best = matches[0]!;
-    for (let i = 1; i < matches.length; i += 1) {
-      const candidate = matches[i]!;
-      if (commentPickNearestOccurrence(range.start, best.start, candidate.start)) {
-        best = candidate;
-      }
-    }
-    return best;
+    return matches.reduce((best, cand) => (commentPickNearestOccurrence(range.start, best.start, cand.start) ? cand : best));
   }
   return null;
 }
 
-/**
- * Resolves a comment anchor against `body`, falling back to the Z3-verified
- * `reanchorCommentSpan` transform when `previousBody` is known (e.g., during
- * live editing or the transit window of an edit broadcast before the updated
- * comment anchor arrives).
- */
+function reanchorFromPrevious(
+  previousBody: string,
+  nextBody: string,
+  quote: string,
+  range?: AnchorTextRange,
+): { readonly status: "moved"; readonly range: AnchorTextRange } | { readonly status: "deleted" } | null {
+  if (previousBody === nextBody) return null;
+  const res = reanchorCommentSpan({ previousBody, nextBody, range, quote, resolveRangeInBody: findAnchorQuoteRange });
+  if ((res.status === "preserved" || res.status === "updated") && res.range) return { status: "moved", range: res.range };
+  return res.status === "deleted" ? { status: "deleted" } : null;
+}
+
 export function resolveLiveCommentAnchorRange(input: {
   readonly exactRange?: boolean;
   readonly body: string;
@@ -425,23 +197,17 @@ export function resolveLiveCommentAnchorRange(input: {
   readonly previousBody?: string;
   readonly previousRange?: AnchorTextRange;
 }): AnchorTextRange | null {
-  if (input.exactRange) return input.range && input.body.slice(input.range.start, input.range.end) === input.quote
-    ? input.range : null;
-  const direct = findAnchorQuoteRange(input.body, input.quote, input.range);
-  if (direct) return direct;
-  if (input.previousBody !== undefined && input.previousBody !== input.body) {
-    const reanchored = reanchorCommentSpan({
-      previousBody: input.previousBody,
-      nextBody: input.body,
-      range: input.previousRange ?? input.range,
-      quote: input.quote,
-      resolveRangeInBody: findAnchorQuoteRange,
-    });
-    if ((reanchored.status === "preserved" || reanchored.status === "updated") && reanchored.range) {
-      return reanchored.range;
-    }
+  if (input.exactRange) {
+    return input.range && input.body.slice(input.range.start, input.range.end) === input.quote ? input.range : null;
   }
-  return null;
+  const verified = verifiedRangeInBody(input.body, input.quote, input.range);
+  if (verified) return verified;
+  if (input.previousBody !== undefined && input.previousBody !== input.body) {
+    const moved = reanchorFromPrevious(input.previousBody, input.body, input.quote, input.previousRange ?? input.range);
+    if (moved?.status === "moved") return moved.range;
+    if (moved?.status === "deleted") return null;
+  }
+  return findAnchorQuoteRange(input.body, input.quote, input.range);
 }
 
 export interface TrackedCommentAnchorState {
@@ -450,13 +216,6 @@ export interface TrackedCommentAnchorState {
   readonly baseRange: AnchorTextRange | null;
 }
 
-/**
- * Advances a rolling live-editor anchor tracker across sequential document
- * edits using the same Z3-verified `reanchorCommentSpan` algorithm as Hub.
- * Exact matches (e.g., after server anchor sync or Ctrl+Z undo) immediately
- * re-snap the baseline; complete deletions with zero replacement cleanly
- * record `baseRange: null` so the comment falls back to block/section end.
- */
 export function advanceTrackedCommentAnchorRange(
   tracker: Map<string, TrackedCommentAnchorState>,
   input: {
@@ -468,56 +227,36 @@ export function advanceTrackedCommentAnchorRange(
   },
 ): AnchorTextRange | null {
   const signature = `${input.quote}\u0000${input.range?.start ?? ""}:${input.range?.end ?? ""}`;
-  const direct = findAnchorQuoteRange(input.body, input.quote, input.range);
-  if (direct) {
-    tracker.set(input.id, { signature, baseBody: input.body, baseRange: direct });
-    return direct;
+  const verified = verifiedRangeInBody(input.body, input.quote, input.range);
+  if (verified) {
+    tracker.set(input.id, { signature, baseBody: input.body, baseRange: verified });
+    return verified;
   }
   const tracked = tracker.get(input.id);
-  if (!tracked || tracked.signature !== signature) {
-    tracker.delete(input.id);
-    if (input.previousBody !== undefined && input.previousBody !== input.body) {
-      const seeded = reanchorCommentSpan({
-        previousBody: input.previousBody,
-        nextBody: input.body,
-        range: input.range,
-        quote: input.quote,
-        resolveRangeInBody: findAnchorQuoteRange,
-      });
-      if ((seeded.status === "preserved" || seeded.status === "updated") && seeded.range) {
-        tracker.set(input.id, { signature, baseBody: input.body, baseRange: seeded.range });
-        return seeded.range;
-      }
-      if (seeded.status === "deleted") {
-        tracker.set(input.id, { signature, baseBody: input.body, baseRange: null });
-      }
+  const valid = tracked?.signature === signature ? tracked : null;
+  if (!valid) tracker.delete(input.id);
+  if (valid) {
+    if (valid.baseBody === input.body) return valid.baseRange;
+    if (!valid.baseRange) return null;
+  }
+  const prevBody = valid ? valid.baseBody : input.previousBody;
+  const prevRange = valid ? valid.baseRange ?? undefined : input.range;
+  if (prevBody !== undefined && prevBody !== input.body) {
+    const moved = reanchorFromPrevious(prevBody, input.body, input.quote, prevRange);
+    if (moved?.status === "moved") {
+      tracker.set(input.id, { signature, baseBody: input.body, baseRange: moved.range });
+      return moved.range;
     }
-    return null;
+    if (moved?.status === "deleted") {
+      tracker.set(input.id, { signature, baseBody: input.body, baseRange: null });
+      return null;
+    }
   }
-  if (tracked.baseBody === input.body) {
-    return tracked.baseRange;
-  }
-  if (!tracked.baseRange) {
-    return null;
-  }
-  const reanchored = reanchorCommentSpan({
-    previousBody: tracked.baseBody,
-    nextBody: input.body,
-    range: tracked.baseRange,
-    quote: input.quote,
-    resolveRangeInBody: findAnchorQuoteRange,
-  });
-  if ((reanchored.status === "preserved" || reanchored.status === "updated") && reanchored.range) {
-    tracker.set(input.id, { signature, baseBody: input.body, baseRange: reanchored.range });
-    return reanchored.range;
-  }
-  if (reanchored.status === "deleted") {
-    tracker.set(input.id, { signature, baseBody: input.body, baseRange: null });
-  }
-  return null;
+  const direct = findAnchorQuoteRange(input.body, input.quote, input.range);
+  if (direct) tracker.set(input.id, { signature, baseBody: input.body, baseRange: direct });
+  return direct;
 }
 
-/** Resolves an occurrence within the source passage selected in the browser. */
 export function selectedAnchorQuoteRange(
   body: string,
   quote: string,
@@ -525,23 +264,18 @@ export function selectedAnchorQuoteRange(
   passageEnd: number,
   textBeforeSelection: string,
 ): AnchorTextRange | null {
-  const savedQuote = sanitizeQuoteLine(quote);
+  const savedQuote = sanitizeInlineCommentQuote(quote);
   const start = Math.max(0, Math.min(body.length, passageStart));
   const end = passageEnd < 0 ? body.length : Math.max(start, Math.min(body.length, passageEnd));
-  // An explicit selection supplies the occurrence even for one character.
-  // Keep the longer minimum when relocating a stale unscoped quote.
   const occurrence = matchQuoteRanges(textBeforeSelection, savedQuote, 1).length;
   const passageMatches = matchQuoteRanges(body.slice(start, end), savedQuote, 1);
   const fullMatches = passageMatches.length === 0 ? matchQuoteRanges(body, savedQuote, 1) : [];
   const choice = resolveCommentAnchorSpan(passageMatches.length, fullMatches.length, occurrence);
   if (choice.sourceKind === "passage") {
-    const match = passageMatches[choice.matchIndex]!;
-    return { start: start + match.start, end: start + match.end };
+    const m = passageMatches[choice.matchIndex]!;
+    return { start: start + m.start, end: start + m.end };
   }
-  if (choice.sourceKind === "full_body") {
-    return fullMatches[choice.matchIndex]!;
-  }
-  return null;
+  return choice.sourceKind === "full_body" ? fullMatches[choice.matchIndex]! : null;
 }
 
 export interface SelectionPopoverPlacement {
@@ -552,14 +286,6 @@ export interface SelectionPopoverPlacement {
   readonly bottomOffsetPx?: number;
 }
 
-/**
- * Computes where to display the "批注" trigger for an active text selection.
- * - On touch / narrow viewports, docks cleanly above the bottom safe area (and
- *   above any mobile visualViewport offset) so it never collides with iOS/Android's
- *   native Copy/Look Up callout bar floating directly above the selection.
- * - On desktop fine-pointer viewports, floats directly above the selection (or
- *   flips below if the selection sits near the top chrome).
- */
 export function computeSelectionPopoverPlacement(input: {
   readonly rect: { readonly left: number; readonly top: number; readonly bottom: number; readonly width: number };
   readonly viewportWidth: number;
@@ -571,29 +297,17 @@ export function computeSelectionPopoverPlacement(input: {
   readonly focusRect?: { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number };
 }): SelectionPopoverPlacement {
   if (input.coarsePointer || input.viewportWidth < 768) {
-    const vvHeight = input.visualViewportHeight ?? input.viewportHeight;
-    const vvTop = input.visualViewportOffsetTop ?? 0;
-    const bottomInset = Math.max(0, Math.round(input.viewportHeight - (vvTop + vvHeight)));
-    return {
-      mode: "mobile-dock",
-      bottomOffsetPx: bottomInset + 16,
-    };
+    const bottomInset = Math.max(0, Math.round(input.viewportHeight - ((input.visualViewportOffsetTop ?? 0) + (input.visualViewportHeight ?? input.viewportHeight))));
+    return { mode: "mobile-dock", bottomOffsetPx: bottomInset + 16 };
   }
   const margin = 24;
-  const anchorX = input.pointer
-    ? input.pointer.x
-    : (input.focusRect ? input.focusRect.right : input.rect.left + input.rect.width);
-  const anchorTop = input.pointer
-    ? input.pointer.y
-    : (input.focusRect ? input.focusRect.top : input.rect.top);
-  const anchorBottom = input.pointer
-    ? input.pointer.y
-    : (input.focusRect ? input.focusRect.bottom : input.rect.bottom);
-  const left = Math.max(margin, Math.min(Math.max(margin, input.viewportWidth - margin), anchorX + 14));
+  const anchorX = input.pointer?.x ?? input.focusRect?.right ?? (input.rect.left + input.rect.width);
+  const anchorTop = input.pointer?.y ?? input.focusRect?.top ?? input.rect.top;
+  const anchorBottom = input.pointer?.y ?? input.focusRect?.bottom ?? input.rect.bottom;
   const placeBelow = anchorTop < 56;
   return {
     mode: "floating",
-    left,
+    left: Math.max(margin, Math.min(Math.max(margin, input.viewportWidth - margin), anchorX + 14)),
     top: placeBelow ? Math.min(input.viewportHeight - 40, anchorBottom + 12) : anchorTop - 10,
     placeBelow,
   };
@@ -616,70 +330,21 @@ export interface CommentTimelineLike {
   readonly annotations?: readonly Record<string, unknown>[];
 }
 
-/**
- * Returns the canonical identifier for a comment/reply timeline item, falling back
- * to its stable optimistic client identity (`client:<clientMessageId>` or `id`)
- * before the server assigns `messageId` so pending comments never escape inline hosting.
- */
-export function commentItemIdentity(
-  item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">,
-): string | null {
-  const messageId = item.messageId?.trim();
-  if (messageId) return messageId;
-  const clientId = item.clientMessageId?.trim();
-  if (clientId) return `client:${clientId}`;
-  const itemId = item.id?.trim();
-  return itemId || null;
+export function commentItemIdentity(item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">): string | null {
+  return item.messageId?.trim() || (item.clientMessageId?.trim() ? `client:${item.clientMessageId.trim()}` : "") || item.id?.trim() || null;
 }
 
-/**
- * Returns the stable mount/portal key for a comment thread backed by Z3-proved
- * `commentMountKeySource`: prefers `client:<clientMessageId>` so React &
- * ProseMirror reuse the exact same DOM node across optimistic pending -> persisted
- * confirmed transitions with zero unmount/remount flicker.
- */
-export function commentThreadMountKey(
-  item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">,
-): string {
-  const clientId = item.clientMessageId?.trim();
-  const itemId = item.id?.trim();
-  const messageId = item.messageId?.trim();
-  const source = commentMountKeySource({
-    hasClientId: Boolean(clientId),
-    hasItemId: Boolean(itemId),
-    hasServerMessageId: Boolean(messageId),
-  });
-  if (source === "client_id" && clientId) return `client:${clientId}`;
-  if (source === "item_id" && itemId) return itemId;
-  if (source === "message_id" && messageId) return messageId;
-  return "";
+export function commentThreadMountKey(item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">): string {
+  const clientId = item.clientMessageId?.trim(), itemId = item.id?.trim(), messageId = item.messageId?.trim();
+  const src = commentMountKeySource({ hasClientId: Boolean(clientId), hasItemId: Boolean(itemId), hasServerMessageId: Boolean(messageId) });
+  return src === "client_id" && clientId ? `client:${clientId}` : src === "item_id" && itemId ? itemId : src === "message_id" && messageId ? messageId : "";
 }
 
-/**
- * Checks whether a timeline item (confirmed, streaming `writing`, or optimistic
- * `pending`) is hosted inside an inline comment slot and must be filtered out of
- * the main timeline.
- */
-export function isHostedCommentItem(
-  item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">,
-  hostedMessageIds: ReadonlySet<string>,
-): boolean {
-  if (hostedMessageIds.size === 0) return false;
-  if (item.messageId && hostedMessageIds.has(item.messageId)) return true;
-  if (item.id && hostedMessageIds.has(item.id)) return true;
-  if (item.clientMessageId && hostedMessageIds.has(`client:${item.clientMessageId}`)) return true;
-  return false;
+export function isHostedCommentItem(item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">, hosted: ReadonlySet<string>): boolean {
+  if (hosted.size === 0) return false;
+  return Boolean((item.messageId && hosted.has(item.messageId)) || (item.id && hosted.has(item.id)) || (item.clientMessageId && hosted.has(`client:${item.clientMessageId}`)));
 }
 
-/**
- * Canonical chronological total-order comparator for replies inside an inline
- * comment thread, backed by Z3-proved `commentReplyOrderCmp`:
- * - Confirmed replies (`sequence > 0`) strictly precede unsequenced pending or
- *   live-streaming (`writing`) replies, eliminating order jumps across send/commit
- *   even under browser/server clock skew.
- * - Confirmed replies sort by monotonic server `sequence` ascending, making the
- *   thread immune to fractional `position` inversion when replies share `afterMessageId`.
- */
 export function compareCommentReplyOrder(
   a: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId" | "sequence" | "sentAt" | "writing">,
   b: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId" | "sequence" | "sentAt" | "writing">,
@@ -689,6 +354,7 @@ export function compareCommentReplyOrder(
     { id: commentItemIdentity(b) ?? "", sequence: b.sequence, sentAt: b.sentAt, writing: b.writing },
   );
 }
+
 export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
   readonly id: string;
   readonly blockId: string;
@@ -696,7 +362,6 @@ export interface InlineCommentThread<T extends CommentTimelineLike = CommentTime
   readonly startCharOffset?: number;
   readonly endBlockId?: string;
   readonly endCharOffset?: number;
-  /** Old fenced threads remain readable and support version-checked removal. */
   readonly legacy?: true;
   readonly sourceSpans?: readonly import("@xmatrix/protocol").CrossSourceCommentSpan[];
   readonly annotationVersion?: number;
@@ -708,146 +373,101 @@ export interface InlineCommentThread<T extends CommentTimelineLike = CommentTime
 export interface InlineCommentCollection<T extends CommentTimelineLike = CommentTimelineLike> {
   readonly threadsByTarget: ReadonlyMap<string, readonly InlineCommentThread<T>[]>;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
-  /**
-   * Message IDs rendered inside their anchored passage popover (or hidden because
-   * resolved) so they do not clutter the bottom of the message timeline.
-   */
   readonly hostedMessageIds: ReadonlySet<string>;
 }
 
-/**
- * Groups persisted ` ```comment ` messages and their direct/chained replies into
- * passage-anchored comment threads. Open comments whose target message and quote
- * exist in the live timeline are hosted directly on the highlighted words; resolved
- * comments disappear cleanly from the document flow without leaving leftover cards.
- */
-export function collectInlineCommentThreads<T extends CommentTimelineLike>(
-  messages: readonly T[],
-): InlineCommentCollection<T> {
-  const byId = new Map<string, T>();
+function itemLookupKeys(item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">, includeRawClient = false): string[] {
+  const keys: string[] = [];
+  const canonical = commentItemIdentity(item);
+  if (canonical) keys.push(canonical);
+  if (item.messageId) keys.push(item.messageId);
+  if (item.id) keys.push(item.id);
+  if (item.clientMessageId) {
+    keys.push(`client:${item.clientMessageId}`);
+    if (includeRawClient) keys.push(item.clientMessageId);
+  }
+  return keys;
+}
+
+export function collectInlineCommentThreads<T extends CommentTimelineLike>(messages: readonly T[]): InlineCommentCollection<T> {
+  const liveById = new Set<string>();
   const nodeByKey = new Map<string, T>();
-  const registerNodeKeys = <V>(map: Map<string, V>, message: T, value: V) => {
-    const canonical = commentItemIdentity(message);
-    if (canonical) map.set(canonical, value);
-    if (message.messageId) map.set(message.messageId, value);
-    if (message.id) map.set(message.id, value);
-    if (message.clientMessageId) {
-      map.set(`client:${message.clientMessageId}`, value);
-      map.set(message.clientMessageId, value);
-    }
-  };
-  for (const message of messages) {
-    registerNodeKeys(nodeByKey, message, message);
-    if (!message.recalledAt && message.messageId) byId.set(message.messageId, message);
-  }
-
   const parsedByCommentId = new Map<string, { readonly message: T; readonly parsed: ParsedReductionRequest }>();
-  for (const message of messages) {
-    if (message.recalledAt) continue;
-    const commentId = commentItemIdentity(message);
-    if (!commentId) continue;
-    const parsed = parseReductionRequestBlock(message.body);
-    if (parsed) parsedByCommentId.set(commentId, { message, parsed });
-  }
-
-  // Assign non-comment replies (confirmed, live streaming `writing`, and optimistic `pending`)
-  // to their owning comment root via cycle-safe transitive resolution over `parentMessageId`
-  // and `afterMessageId`. Order-independent so out-of-order position keys or recalled
-  // intermediate replies never drop downstream replies.
   const ownerMemo = new Map<string, string | null>();
   const repliesByCommentId = new Map<string, T[]>();
-  for (const [commentId, { message }] of parsedByCommentId.entries()) {
-    registerNodeKeys(ownerMemo, message, commentId);
-    repliesByCommentId.set(commentId, []);
+
+  for (const m of messages) {
+    for (const k of itemLookupKeys(m, true)) nodeByKey.set(k, m);
+    if (m.recalledAt) continue;
+    if (m.messageId) liveById.add(m.messageId);
+    const id = commentItemIdentity(m);
+    const parsed = id ? parseReductionRequestBlock(m.body) : null;
+    if (id && parsed) {
+      parsedByCommentId.set(id, { message: m, parsed });
+      repliesByCommentId.set(id, []);
+      for (const k of itemLookupKeys(m, true)) ownerMemo.set(k, id);
+    }
   }
 
-  const resolveOwnerByKey = (key: string | undefined, visiting: Set<string>): string | null => {
+  const resolveOwner = (key: string | undefined, visiting: Set<string>): string | null => {
     if (!key) return null;
     if (ownerMemo.has(key)) return ownerMemo.get(key) ?? null;
     if (visiting.has(key)) return null;
     const node = nodeByKey.get(key);
     if (!node) return null;
     visiting.add(key);
-    const parentOwner = resolveOwnerByKey(node.parentMessageId, visiting);
-    const owner = parentOwner ?? resolveOwnerByKey(node.afterMessageId, visiting);
+    const owner = resolveOwner(node.parentMessageId, visiting) ?? resolveOwner(node.afterMessageId, visiting);
     visiting.delete(key);
-    registerNodeKeys(ownerMemo, node, owner);
+    for (const k of itemLookupKeys(node, true)) ownerMemo.set(k, owner);
     return owner;
   };
 
-  for (const message of messages) {
-    if (message.recalledAt) continue;
-    const itemKey = commentItemIdentity(message);
-    if (!itemKey || parsedByCommentId.has(itemKey)) continue;
-    const visiting = new Set<string>([itemKey]);
-    const owner = resolveOwnerByKey(message.parentMessageId, visiting)
-      ?? resolveOwnerByKey(message.afterMessageId, visiting);
-    registerNodeKeys(ownerMemo, message, owner);
-    if (!owner) continue;
-    repliesByCommentId.get(owner)?.push(message);
+  for (const m of messages) {
+    if (m.recalledAt) continue;
+    const key = commentItemIdentity(m);
+    if (!key || parsedByCommentId.has(key)) continue;
+    const visiting = new Set([key]);
+    const owner = resolveOwner(m.parentMessageId, visiting) ?? resolveOwner(m.afterMessageId, visiting);
+    for (const k of itemLookupKeys(m, true)) ownerMemo.set(k, owner);
+    if (owner) repliesByCommentId.get(owner)?.push(m);
   }
 
   const threadsByTarget = new Map<string, InlineCommentThread<T>[]>();
   const threadById = new Map<string, InlineCommentThread<T>>();
   const hostedMessageIds = new Set<string>();
-  const pushTargetThread = (targetId: string, thread: InlineCommentThread<T>) => {
-    const list = threadsByTarget.get(targetId) ?? [];
-    list.push(thread);
-    threadsByTarget.set(targetId, list);
-  };
-  const addHostedItemKeys = (item: T) => {
-    const itemKey = commentItemIdentity(item);
-    if (itemKey) hostedMessageIds.add(itemKey);
-    if (item.messageId) hostedMessageIds.add(item.messageId);
-    if (item.id) hostedMessageIds.add(item.id);
-    if (item.clientMessageId) hostedMessageIds.add(`client:${item.clientMessageId}`);
-  };
-  const markHosted = (commentId: string, root: T, replies: readonly T[]) => {
-    hostedMessageIds.add(commentId);
-    addHostedItemKeys(root);
-    for (const reply of replies) addHostedItemKeys(reply);
-  };
+  const hostItem = (item: T) => { for (const k of itemLookupKeys(item)) hostedMessageIds.add(k); };
 
-  for (const [commentId, { message, parsed }] of parsedByCommentId.entries()) {
+  for (const [commentId, { message, parsed }] of parsedByCommentId) {
     const replies = [...(repliesByCommentId.get(commentId) ?? [])].sort(compareCommentReplyOrder);
-    const targetPresent = Boolean(byId.get(parsed.targetMessageId));
     const decision = commentTimelineHostingDecision({
       isRecalled: Boolean(message.recalledAt),
       hasStableId: Boolean(commentId),
       hasServerMessageId: Boolean(message.messageId),
       isCommentRoot: true,
       isResolved: parsed.status === "resolved",
-      hasTargetAnchor: targetPresent,
+      hasTargetAnchor: liveById.has(parsed.targetMessageId),
       isHostedReply: false,
     });
     if (decision.filterFromMainTimeline && !decision.renderInInlineSlot) {
-      markHosted(commentId, message, replies);
+      hostedMessageIds.add(commentId);
+      hostItem(message);
+      replies.forEach(hostItem);
       continue;
     }
-
-    const thread: InlineCommentThread<T> = {
-      id: commentId,
-      blockId: parsed.targetMessageId,
-      quote: parsed.quote,
-      legacy: true,
-      parsed,
-      root: message,
-      replies,
-    };
+    const thread: InlineCommentThread<T> = { id: commentId, blockId: parsed.targetMessageId, quote: parsed.quote, legacy: true, parsed, root: message, replies };
     threadById.set(commentId, thread);
     if (!decision.renderInInlineSlot) {
-      // Root stays visible in the timeline when its target block is outside the
-      // loaded window; host its replies inside the same unified comment card so
-      // replies never duplicate as standalone rows below it.
-      for (const reply of replies) addHostedItemKeys(reply);
+      replies.forEach(hostItem);
       continue;
     }
-
-    pushTargetThread(parsed.targetMessageId, thread);
+    const list = threadsByTarget.get(parsed.targetMessageId) ?? [];
+    list.push(thread);
+    threadsByTarget.set(parsed.targetMessageId, list);
     if (decision.filterFromMainTimeline) {
-      markHosted(commentId, message, replies);
+      hostedMessageIds.add(commentId);
+      hostItem(message);
+      replies.forEach(hostItem);
     }
   }
-
   return { threadsByTarget, threadById, hostedMessageIds };
 }

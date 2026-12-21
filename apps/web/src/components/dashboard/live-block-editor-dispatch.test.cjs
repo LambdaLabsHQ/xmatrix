@@ -13,8 +13,7 @@ const {
   isLiveBlockImeInputEvent,
   isLiveBlockImeKeyEvent,
   liveBlockPauseLanding,
-  mapMarkdownOffsetToPlain,
-  mapPlainOffsetToMarkdown,
+  markdownCursorOffsetsOf,
   proseMirrorPosOfMarkdownOffset,
   reconcileCrdtAttachBody,
   shouldBufferLiveBlockAutoCommit,
@@ -201,23 +200,13 @@ test("syntax-aware markdown/plain offset mapping stays accurate across links, im
   for (const { md, anchor } of cases) {
     const doc = markdownToPageDoc(md);
     const canonical = editableMarkdownOf(doc);
-    const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
     const expectedMdIdx = canonical.lastIndexOf(anchor);
-    const expectedPlainIdx = plain.lastIndexOf(anchor);
     assert.ok(expectedMdIdx >= 0, `anchor "${anchor}" missing from canonical markdown`);
-    assert.ok(expectedPlainIdx >= 0, `anchor "${anchor}" missing from plain text`);
-    assert.equal(
-      mapPlainOffsetToMarkdown(canonical, plain, expectedPlainIdx),
-      expectedMdIdx,
-      `plain->md mismatch for "${anchor}" in ${JSON.stringify(canonical)}`,
-    );
-    assert.equal(
-      mapMarkdownOffsetToPlain(canonical, plain, expectedMdIdx),
-      expectedPlainIdx,
-      `md->plain mismatch for "${anchor}" in ${JSON.stringify(canonical)}`,
-    );
     const pmPos = proseMirrorPosOfMarkdownOffset(doc, expectedMdIdx, canonical);
     assert.equal(doc.textBetween(pmPos, doc.content.size, "\n\n", "\n").startsWith(anchor), true);
+    const mapped = markdownCursorOffsetsOf(doc, pmPos, pmPos + anchor.length, pmPos);
+    assert.equal(mapped.selectionStart, expectedMdIdx, `pm->md start mismatch for "${anchor}" in ${JSON.stringify(canonical)}`);
+    assert.equal(mapped.selectionEnd, expectedMdIdx + anchor.length, `pm->md end mismatch for "${anchor}" in ${JSON.stringify(canonical)}`);
   }
 });
 

@@ -7,21 +7,13 @@ import {
   EMPTY_READ_COMMENT_LAYOUT,
   INLINE_COMMENT_SLOT_CLASS_NAME,
   measureReadMessageCommentLayout,
+  observeCommentBoxResize,
   observeCommentTableScroll,
   type MeasuredReadCommentLayout,
 } from "./inline-comment-anchor-layout";
 import type { ReductionAnchorReference } from "./reduction-request";
-import type {
-  InlineCommentSlotContextValue,
-  InlineCommentSlotRenderFn,
-} from "./workspace-shell-rich-message";
+import type { InlineCommentSlotContextValue, InlineCommentSlotRenderFn } from "./workspace-shell-rich-message";
 
-/**
- * Measures exact visual-line break offsets and Z3-proved horizontal card/pointer
- * alignments for Read-mode inline comments while keeping each comment card
- * mounted in a stable portal host so splitting or resizing never unmounts cards
- * or loses reply/composer input state.
- */
 export function useReadInlineCommentLayout(options: {
   readonly containerRef: RefObject<HTMLDivElement | null>;
   readonly enabled: boolean;
@@ -38,17 +30,7 @@ export function useReadInlineCommentLayout(options: {
   const hostsByMountKeyRef = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const anchorSignature = useMemo(
-    () =>
-      enabled
-        ? matchedAnchors
-            .map((a) => `${a.commentMessageId}:${a.stableKey ?? ""}:${a.range?.start ?? ""}:${a.range?.end ?? ""}:${a.quote}`)
-            .join("|")
-        : "",
-    [enabled, matchedAnchors],
-  );
-
-  const commentIds = useMemo(
-    () => (enabled ? matchedAnchors.map((anchor) => anchor.commentMessageId) : []),
+    () => (enabled ? matchedAnchors.map((a) => `${a.commentMessageId}:${a.stableKey ?? ""}:${a.range?.start ?? ""}:${a.range?.end ?? ""}:${a.quote}`).join("|") : ""),
     [enabled, matchedAnchors],
   );
 
@@ -71,89 +53,50 @@ export function useReadInlineCommentLayout(options: {
 
   const matchedAnchorsRef = useRef(matchedAnchors);
   matchedAnchorsRef.current = matchedAnchors;
-  const commentIdsRef = useRef(commentIds);
-  commentIdsRef.current = commentIds;
 
   useLayoutEffect(() => {
-    const currentMatchedAnchors = matchedAnchorsRef.current;
-    const currentCommentIds = commentIdsRef.current;
-    const activeMountKeys = new Set(
-      enabled ? currentMatchedAnchors.map((a) => a.stableKey ?? a.commentMessageId) : [],
-    );
-    for (const [key] of hostsByMountKeyRef.current) {
-      if (!activeMountKeys.has(key)) hostsByMountKeyRef.current.delete(key);
-    }
+    const currentAnchors = matchedAnchorsRef.current;
+    const activeMountKeys = new Set(enabled ? currentAnchors.map((a) => a.stableKey ?? a.commentMessageId) : []);
+    for (const key of hostsByMountKeyRef.current.keys()) if (!activeMountKeys.has(key)) hostsByMountKeyRef.current.delete(key);
 
-    if (!enabled || currentCommentIds.length === 0) {
+    if (!enabled || currentAnchors.length === 0) {
       setLayout((prev) => (prev.lineBreaks.size === 0 && prev.alignments.size === 0 ? prev : EMPTY_READ_COMMENT_LAYOUT));
       return;
     }
-
     const container = containerRef.current;
     if (!container) return;
 
     const runMeasure = () => {
       const target = containerRef.current;
       if (!target?.isConnected) return;
-      const next = measureReadMessageCommentLayout(target, commentIdsRef.current);
+      const next = measureReadMessageCommentLayout(target, matchedAnchorsRef.current.map((a) => a.commentMessageId));
       setLayout((prev) => (areReadCommentLayoutsEqual(prev, next) ? prev : next));
     };
 
     runMeasure();
-
-    // A detached opening row can see an already resolved fonts.ready before
-    // its own prose starts loading fonts. A font swap can change line breaks
-    // and anchor positions without changing the width of the message.
     const fonts = container.ownerDocument.fonts;
     fonts?.addEventListener("loadingdone", runMeasure);
-    const stopFontTracking = () => fonts?.removeEventListener("loadingdone", runMeasure);
-
-    const stopScrollTracking = observeCommentTableScroll(container, runMeasure);
-    if (typeof ResizeObserver === "undefined") {
-      return () => {
-        stopFontTracking();
-        stopScrollTracking();
-      };
-    }
-
-    let lastWidth = Math.round(container.getBoundingClientRect().width);
-    const observer = new ResizeObserver((entries) => {
-      const width = Math.round(entries[0]?.contentRect.width ?? container.getBoundingClientRect().width);
-      if (Math.abs(width - lastWidth) <= 1) return;
-      lastWidth = width;
-      runMeasure();
-    });
-    observer.observe(container);
+    const stopScroll = observeCommentTableScroll(container, runMeasure);
+    const stopResize = observeCommentBoxResize(container, runMeasure);
     return () => {
-      stopFontTracking();
-      stopScrollTracking();
-      observer.disconnect();
+      fonts?.removeEventListener("loadingdone", runMeasure);
+      stopScroll();
+      stopResize();
     };
   }, [enabled, anchorSignature, bodyKey, containerRef]);
 
   const slotContextValue = useMemo<InlineCommentSlotContextValue | InlineCommentSlotRenderFn | undefined>(() => {
     if (!renderSlot) return undefined;
     if (!enabled || hostByCommentId.size === 0) return renderSlot;
-    return {
-      renderSlot,
-      getPortalHost: (commentId: string) => hostByCommentId.get(commentId) ?? null,
-      alignments: layout.alignments,
-    };
+    return { renderSlot, getPortalHost: (commentId) => hostByCommentId.get(commentId) ?? null, alignments: layout.alignments };
   }, [enabled, hostByCommentId, layout.alignments, renderSlot]);
 
-  const portals =
-    enabled && renderSlot && hostByCommentId.size > 0
-      ? matchedAnchors.map((anchor) => {
-          const mountKey = anchor.stableKey ?? anchor.commentMessageId;
-          const host = hostByCommentId.get(anchor.commentMessageId);
-          if (!host) return null;
-          return createPortal(
-            renderSlot([anchor.commentMessageId], layout.alignments),
-            host,
-            mountKey,
-          );
-        })
-      : null;
+  const portals = enabled && renderSlot && hostByCommentId.size > 0
+    ? matchedAnchors.map((anchor) => {
+        const host = hostByCommentId.get(anchor.commentMessageId);
+        return host ? createPortal(renderSlot([anchor.commentMessageId], layout.alignments), host, anchor.stableKey ?? anchor.commentMessageId) : null;
+      })
+    : null;
 
   return {
     visualLineBreaks: enabled && layout.lineBreaks.size > 0 ? layout.lineBreaks : undefined,
