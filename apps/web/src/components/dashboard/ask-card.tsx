@@ -1,10 +1,11 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import type { ClientDefectAction } from "@xmatrix/protocol";
 import { PanelRightOpen } from "lucide-react";
 
 import { actionClass } from "@/components/ui/action-tone";
 import { ErrorNotice } from "@/components/ui/error-notice";
 import { statusChipClass, type StatusTone } from "@/components/ui/status-tone";
+import { cn } from "@/lib/utils";
 
 export type AskCardVisualState = "open" | "evaluating" | "settled";
 
@@ -21,6 +22,8 @@ export function AskCard({
   who,
   kind,
   header,
+  topRight,
+  footerLeft,
   open,
   visualState,
   accentColor,
@@ -31,6 +34,10 @@ export function AskCard({
   footnote,
   status,
   aside,
+  className,
+  dataTestId,
+  dataOpen,
+  onClick,
   children,
 }: {
   /** The Agent, program, or harness asking. */
@@ -39,6 +46,10 @@ export function AskCard({
   kind?: string;
   /** Optional short category label (like Claude Code's `header`, e.g. "方向确认"). */
   header?: string;
+  /** Optional compact top-right controls (e.g. deadline chip + open chevron in Overview). */
+  topRight?: ReactNode;
+  /** Optional custom left-side footer metadata (replaces default `{who} asks · {kind}` kicker). */
+  footerLeft?: ReactNode;
   /** Retained for caller compatibility; paper cards lead with typography without chrome icons. */
   icon?: ReactNode;
   /** Whether it still waits on the reader's answer. */
@@ -59,36 +70,64 @@ export function AskCard({
   status?: { tone: StatusTone; label: string } | false | null;
   /** A quiet way out of the ask (Delegate / Decline), at the end of the bottom metadata line. */
   aside?: ReactNode;
+  className?: string;
+  dataTestId?: string;
+  dataOpen?: boolean;
+  onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
   children?: ReactNode;
 }) {
   const cardState: AskCardVisualState = visualState ?? (open ? "open" : "settled");
   const accentStyle: CSSProperties | undefined = cardState === "evaluating"
     ? ({ "--app-ask-ink": accentColor ?? "var(--m-ink-attention, var(--accent))" } as CSSProperties)
     : undefined;
+  const questionHeadingClass = questionTone === "body"
+    ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
+    : "text-[15px] font-semibold leading-[1.5] text-foreground [overflow-wrap:anywhere]";
   return (
     <section
-      className="app-paper-card app-ask-card mt-1.5 w-full min-w-0 transition-[background-color] duration-300 ease-out before:content-[''] before:pointer-events-none before:absolute before:top-[19px] before:-left-3 md:before:-left-3.5 before:size-[6px] before:rounded-full before:bg-[var(--m-ink-attention,oklch(0.42_0.11_66))] before:opacity-0 before:transition-opacity before:duration-300 before:ease-out"
+      className={cn(
+        "app-paper-card app-ask-card mt-1.5 w-full min-w-0 transition-[background-color] duration-300 ease-out before:content-[''] before:pointer-events-none before:absolute before:top-[19px] before:-left-3 md:before:-left-3.5 before:size-[6px] before:rounded-full before:bg-[var(--m-ink-attention,oklch(0.42_0.11_66))] before:opacity-0 before:transition-opacity before:duration-300 before:ease-out",
+        className,
+      )}
       data-ask-card={cardState}
+      data-testid={dataTestId}
+      data-open={dataOpen || undefined}
       style={accentStyle}
+      onClick={onClick}
     >
-      {header ? (
-        <div className="mb-0.5 text-[11.5px] font-medium text-[var(--app-ask-ink)] opacity-85">
-          {header}
+      {header && topRight ? (
+        <>
+          <div className="mb-1 flex min-w-0 items-start justify-between gap-2">
+            <div className="min-w-0 text-[11.5px] font-medium text-[var(--app-ask-ink)] opacity-85 [overflow-wrap:anywhere]">
+              {header}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">{topRight}</div>
+          </div>
+          <h3 className={questionHeadingClass}>{question}</h3>
+        </>
+      ) : topRight ? (
+        <div className="flex min-w-0 items-start justify-between gap-2">
+          <h3 className={cn("min-w-0 flex-1", questionHeadingClass)}>{question}</h3>
+          <div className="flex shrink-0 items-center gap-1 pt-0.5">{topRight}</div>
         </div>
-      ) : null}
-      <h3
-        className={questionTone === "body"
-          ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
-          : "text-[15px] font-semibold leading-[1.5] text-foreground [overflow-wrap:anywhere]"}
-      >
-        {question}
-      </h3>
+      ) : (
+        <>
+          {header ? (
+            <div className="mb-0.5 text-[11.5px] font-medium text-[var(--app-ask-ink)] opacity-85">
+              {header}
+            </div>
+          ) : null}
+          <h3 className={questionHeadingClass}>{question}</h3>
+        </>
+      )}
       {detail ? <div className="mt-1 text-[13px] leading-[1.55] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{detail}</div> : null}
       {children}
       <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-[1.45]">
-        <span className="app-ask-card-kicker min-w-0 truncate font-medium">
-          {[`${who} asks`, kind].filter(Boolean).join(" · ")}
-        </span>
+        {footerLeft ?? (
+          <span className="app-ask-card-kicker min-w-0 truncate font-medium">
+            {[`${who} asks`, kind].filter(Boolean).join(" · ")}
+          </span>
+        )}
         {footnote ? (
           <span className="min-w-0 text-[var(--app-panel-ink-faint,var(--muted-foreground))]">
             <span aria-hidden="true" className="mr-2 hidden opacity-55 sm:inline">·</span>
