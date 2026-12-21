@@ -2381,8 +2381,7 @@ function createTestHasher(rawRootDir) {
       pureTmpdirTest,
       fullHub: WORKERD_OR_FULL_HUB_RE.test(source),
       postgres: POSTGRES_OR_MIGRATION_RE.test(source),
-      wholeRepoScan: relFile.startsWith("scripts/")
-        && (WHOLE_REPO_SCAN_RE.test(stripped) || GIT_LS_FILES_RE.test(commentStripped)),
+      wholeRepoScan: WHOLE_REPO_SCAN_RE.test(stripped) || GIT_LS_FILES_RE.test(commentStripped),
     };
     fileAnalysisCache.set(absFile, analysis);
     return analysis;
@@ -2395,7 +2394,7 @@ function createTestHasher(rawRootDir) {
 
   function computeTestInputHash(
     testRelPath,
-    { extraFiles = [], forcePostgres = false, skipOpaqueIo = false, ignoreOpaqueFiles = [] } = {},
+    { extraFiles = [], forcePostgres = false, skipOpaqueIo = true, ignoreOpaqueFiles = [] } = {},
   ) {
     const absEntry = path.resolve(rootDir, testRelPath);
     const ignoreOpaqueSet = skipOpaqueIo && ignoreOpaqueFiles.length > 0
@@ -2413,7 +2412,6 @@ function createTestHasher(rawRootDir) {
     let needsFullHub = testRelPath.endsWith(".e2e.mjs");
     let needsPostgres = forcePostgres;
     let needsRepoMeta = false;
-    const isScriptEntry = toPosix(path.relative(rootDir, absEntry)).startsWith("scripts/");
     let entryIsPureTmpdir = false;
 
     while (queue.length > 0) {
@@ -2428,7 +2426,7 @@ function createTestHasher(rawRootDir) {
       if (current === absEntry && analysis.pureTmpdirTest) {
         entryIsPureTmpdir = true;
       }
-      if (isScriptEntry && analysis.wholeRepoScan) {
+      if (analysis.wholeRepoScan) {
         return null;
       }
       const isIgnoredOpaque = Boolean(ignoreOpaqueSet?.has(relPosix(current)));
@@ -2681,7 +2679,7 @@ export function partitionCachedTests({
   files,
   extraFiles = [],
   forcePostgres = false,
-  skipOpaqueIo = false,
+  skipOpaqueIo = true,
   ignoreOpaqueFiles = [],
   planFile = "",
   env = process.env,

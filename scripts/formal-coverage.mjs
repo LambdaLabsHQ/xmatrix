@@ -697,8 +697,10 @@ function analyzeProductionWiring(repoRoot, parsedPkg) {
     }
   }
 
-  // Also check TS exports in packages/core-mbt/src/index.ts referenced by prod TS/TSX
-  const tsExports = [...indexSrc.matchAll(/export\s+function\s+([a-zA-Z0-9_]+)/gu)].map((m) => m[1]);
+  // Also check TS exports across packages/core-mbt/src/*.ts referenced by prod TS/TSX
+  const tsExports = [...new Set(
+    [...indexSrc.matchAll(/export\s+(?:function|const)\s+([a-zA-Z0-9_]+)/gu)].map((m) => m[1]),
+  )];
   const prodTsFiles = ["packages", "apps"].flatMap((root) =>
     walkFiles(
       path.join(repoRoot, root),
@@ -1111,7 +1113,7 @@ function main() {
     }
     const ratchet = JSON.parse(fs.readFileSync(ratchetPath, "utf8"));
     const failures = evaluateFormalRatchet(report, ratchet, {
-      requireZ3: withWitness || withProve,
+      requireZ3: withWitness || withProve || Boolean(process.env.CI),
       requireProve: withProve,
     });
     if (failures.length > 0) {

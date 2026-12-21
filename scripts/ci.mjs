@@ -534,6 +534,27 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "ifc-dsl-check",
   },
+  {
+    label: "Check Live Document de-messaging boundaries",
+    command: pnpm,
+    args: ["run", "check:live-doc"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "live-doc-check",
+  },
+  {
+    label: "Check problem-surface bare-code boundaries",
+    command: pnpm,
+    args: ["run", "check:problem-surface"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "problem-surface-check",
+  },
+  {
+    label: "Check pinned Agent command catalogs",
+    command: pnpm,
+    args: ["run", "catalogs:check"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "agent-catalogs-check",
+  },
 ];
 
 const partitions = {

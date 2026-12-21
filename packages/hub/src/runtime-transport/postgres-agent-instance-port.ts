@@ -2042,6 +2042,11 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       kind: "agent" as const,
       id: session.principal.agentId,
       agentSpaceId: session.principal.spaceId,
+      writeProof: {
+        runId: session.principal.runId,
+        instanceId: session.run.instanceId,
+        executionKey: session.principal.executionKey,
+      },
     };
     const createCommand: Record<string, unknown> = {
       commandId: runtimeCommandId("agent-stream-create", parsed.requestId),
