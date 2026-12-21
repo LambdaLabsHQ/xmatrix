@@ -9,14 +9,12 @@ import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "./collaborative-sele
 import {
   INLINE_COMMENT_SLOT_CLASS_NAME,
   mapsEqualAlignments,
-  mapsEqualNumbers,
   type InlineCommentAnchorAlignment,
 } from "./inline-comment-anchor-layout";
 import { createCommentSource, type CommentSource } from "./live-block-comment-source";
 import {
   measureProseMirrorInlineCommentLayout,
   observeProseMirrorCommentLayout,
-  preserveFocusedCommentLinePositions,
   resolveProseMirrorInlineCommentPlacement,
   resolveProseMirrorInlineCommentWidgetDom,
   type ProseMirrorCommentMeasurementTarget,
@@ -152,17 +150,10 @@ export function useLiveBlockComments(
       resolveRange: () => resolveCommentRange(source, anchor, anchorTrackerRef.current, previousBodyRef.current),
     }));
 
-    const measured = measureProseMirrorInlineCommentLayout(activeView, targets);
+    const measured = measureProseMirrorInlineCommentLayout(activeView, targets, visualLinePosRef.current);
     if (!measured) return;
-
-    const nextLinePos = preserveFocusedCommentLinePositions(
-      activeView,
-      targets,
-      visualLinePosRef.current,
-      measured.linePos,
-    );
-    if (!mapsEqualNumbers(visualLinePosRef.current, nextLinePos)) {
-      visualLinePosRef.current = nextLinePos;
+    if (measured.linePos !== visualLinePosRef.current) {
+      visualLinePosRef.current = measured.linePos;
       cache.current = null;
       activeView.setProps({});
     }

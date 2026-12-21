@@ -9,6 +9,7 @@ import {
   computeInlineCommentAlignment,
   DEFAULT_INLINE_COMMENT_ALIGNMENT,
   escapeAttributeValue,
+  mapsEqualNumbers,
   measureAnchorLastVisualLine,
   measureElementContentBox,
   observeCommentTableScroll,
@@ -372,6 +373,7 @@ export function findProseMirrorVisualLineEndPos(
 export function measureProseMirrorInlineCommentLayout(
   view: EditorView,
   targets: readonly ProseMirrorCommentMeasurementTarget[],
+  previous: ReadonlyMap<string, number>,
 ): MeasuredProseMirrorCommentLayout | null {
   if (targets.length === 0 || view.isDestroyed || view.composing) return null;
 
@@ -481,7 +483,8 @@ export function measureProseMirrorInlineCommentLayout(
     }
   }
 
-  return { linePos, alignments };
+  const pinned = preserveFocusedCommentLinePositions(view, targets, previous, linePos);
+  return { linePos: mapsEqualNumbers(previous, pinned) ? previous : pinned, alignments };
 }
 
 /**
@@ -490,7 +493,7 @@ export function measureProseMirrorInlineCommentLayout(
  * never reparents a focused `<textarea>` / `<input>` via `insertBefore` (which
  * fires a real `blur` event and aborts active CJK IME composition).
  */
-export function preserveFocusedCommentLinePositions(
+function preserveFocusedCommentLinePositions(
   view: EditorView,
   targets: readonly { readonly id: string; readonly element: HTMLElement }[],
   prevLinePos: ReadonlyMap<string, number>,

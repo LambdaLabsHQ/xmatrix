@@ -13,42 +13,55 @@ export interface CommentSource {
   editorRange(range: AnchorTextRange): { from: number; to: number } | null;
 }
 
+function parseSource(body: string) {
+  const parsed = markdownToPageDocSources(body);
+  return { ...parsed, body, doc: restoreEditorTail(body, parsed.doc) };
+}
+
+function savedCommentSource({ doc, sources, ends, body }: ReturnType<typeof parseSource>): CommentSource {
+  return {
+    body,
+    draft(blockId, from, to) {
+      // Skip structural positions at cell and paragraph boundaries.
+      while (from < to && (sources[from] ?? -1) < 0) from++;
+      while (to > from && (ends[to - 1] ?? -1) < 0) to--;
+      if (from >= to || !doc.textBetween(from, to, " ", " ").trim()) return null;
+      const start = sources[from]!;
+      const end = ends[to - 1]!;
+      if (end <= start) return null;
+      const original = blockCommentDraft(blockId, body, { quote: body.slice(start, end), range: { start, end } });
+      return {
+        ...original,
+        projectSelection(next) {
+          if (next === body || next.startsWith(body.slice(0, end))) return original;
+          // Reuse the structural selection only with the same tree. A
+          // matching phrase elsewhere cannot prove that the range survived.
+          const parsed = parseSource(next);
+          return parsed.doc.eq(doc) ? savedCommentSource(parsed).draft(blockId, from, to, false) : null;
+        },
+      };
+    },
+    editorRange({ start, end }) {
+      const from = sources.findIndex(offset => offset >= start && offset < end);
+      if (from < 0) return null;
+      let to = from + 1;
+      for (let pos = to; pos < sources.length && sources[pos]! < end; pos++) {
+        if (sources[pos]! >= start) to = pos + 1;
+      }
+      return { from, to };
+    },
+  };
+}
+
 /** Parse on first comment, once per committed body. A Markdown round trip
  * preserves the document tree but can change every offset after a table.
  * Keep both directions of the projection bound to the same source. */
 export function createCommentSource(markdown?: string): (doc: DocNode) => CommentSource {
-  let parsed: ReturnType<typeof markdownToPageDocSources> | undefined;
+  let parsed: ReturnType<typeof parseSource> | undefined;
   return doc => {
     if (markdown !== undefined) {
-      if (!parsed) {
-        const source = markdownToPageDocSources(markdown);
-        parsed = { ...source, doc: restoreEditorTail(markdown, source.doc) };
-      }
-      if (parsed.doc.eq(doc)) {
-        const { sources, ends } = parsed;
-        return {
-          body: markdown,
-          draft(blockId, from, to) {
-            // Skip structural positions at cell and paragraph boundaries.
-            while (from < to && (sources[from] ?? -1) < 0) from++;
-            while (to > from && (ends[to - 1] ?? -1) < 0) to--;
-            if (from >= to || !doc.textBetween(from, to, " ", " ").trim()) return null;
-            const start = sources[from]!;
-            const end = ends[to - 1]!;
-            if (end <= start) return null;
-            return blockCommentDraft(blockId, markdown, { quote: markdown.slice(start, end), range: { start, end } });
-          },
-          editorRange({ start, end }) {
-            const from = sources.findIndex(offset => offset >= start && offset < end);
-            if (from < 0) return null;
-            let to = from + 1;
-            for (let pos = to; pos < sources.length && sources[pos]! < end; pos++) {
-              if (sources[pos]! >= start) to = pos + 1;
-            }
-            return { from, to };
-          },
-        };
-      }
+      parsed ??= parseSource(markdown);
+      if (parsed.doc.eq(doc)) return savedCommentSource(parsed);
     }
 
     // A new or locally edited document will be saved in the editor's
