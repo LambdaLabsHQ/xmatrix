@@ -7,6 +7,7 @@ import { CLI_RELEASE_FEEDS, fetchCliChannelVersion, noticeCliReleases, parseCliR
 import { RELAY_RUNTIME_CLI_RELEASE_NOTICE_PATH } from "../src/runtime-transport/relay-runtime-product-adapter.ts";
 import { cliReleaseNoticeEvidence } from "../src/cli-release-notice-failure.ts";
 import { FakeSocket } from "./support/runtime-transport.mjs";
+import { wireRecoveryDatabase } from "../../db/test/wire-recovery.fixture.mjs";
 
 const principalFor = (machineId) => Object.freeze({
   ownerUserId: "user-1", ownerEmail: "owner@example.test", machineId, hostId: "host-1",
@@ -269,4 +270,49 @@ test("a requested update check goes only to that Machine's daemon, and only if i
   assert.equal(await runtime.checkCliUpdate(route("old"), "cli-update:2"), false);
   assert.deepEqual(checks(old), []);
   assert.equal(await runtime.checkCliUpdate(route("missing"), "cli-update:3"), false);
+});
+
+// XMATRIX-HUB-JB: a transient 53300 on `stable` must not poison a shared
+// session and fail `dev` with `DatabaseContractError: database request session is unusable`.
+test("XMATRIX-HUB-JB: noticeCliReleases isolates each channel owner read on its own session", async () => {
+  const slotExhausted = Object.assign(
+    new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"),
+    { code: "53300" },
+  );
+  let calls = 0;
+  const { database, pools } = wireRecoveryDatabase("sql", [slotExhausted, slotExhausted], {
+    shardId: "shard-0",
+    phaseForQuery: () => {
+      calls += 1;
+      return "sql";
+    },
+    rowsForQuery: () => [{ owner_user_id: "user-dev" }],
+  });
+  const told = [];
+  const failure = await noticeCliReleases({}, {
+    database,
+    latest: async (channel) => (channel === "stable" ? "2.3.0" : "2.3.0-beta.1"),
+    cells: (owners) => owners.map((owner) => ({
+      async fetch(request) {
+        told.push([owner, await request.json()]);
+        return Response.json({ told: 1 });
+      },
+    })),
+  }).catch((error) => error);
+
+  assert.ok(failure instanceof AggregateError, "stable failure still surfaces loudly");
+  assert.equal(calls, 3, "stable spent its 2 single_read attempts and dev succeeded on attempt 3");
+  assert.equal(told.length, 1, "dev notice was still delivered");
+  assert.equal(told[0][0], "user-dev");
+  assert.equal(told[0][1].channel, "dev");
+  assert.deepEqual(
+    cliReleaseNoticeEvidence(failure).map(({ channel, phase }) => [channel, phase]),
+    [["stable", "owner_read"]],
+    "only stable failed; dev must not report DatabaseContractError",
+  );
+  assert.ok(
+    !failure.errors.some((entry) => entry?.cause?.name === "DatabaseContractError"),
+    "no channel may fail with DatabaseContractError from a poisoned session",
+  );
+  assert.ok(pools.every((pool) => pool.ended), "every session pool was closed");
 });

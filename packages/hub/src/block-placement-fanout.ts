@@ -6,7 +6,7 @@ import type {
 } from "@xmatrix/protocol";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
 import { isPageSessionBlockShardsEnabled } from "./page-blocks-flag";
-import { pageSessionId } from "./page-session-id";
+import { pageSessionStub } from "./page-session-client";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import {
@@ -58,9 +58,7 @@ async function deliverFrameToContainerViewers(
   if (input.recipientUserIds.length === 0) return;
   if (input.containerKind === "page") {
     if (!env.RELAY_PAGE_SESSION) return;
-    const stub = env.RELAY_PAGE_SESSION.get(
-      env.RELAY_PAGE_SESSION.idFromName(pageSessionId(input.spaceId, input.containerId)),
-    );
+    const stub = pageSessionStub(env, input.spaceId, input.containerId);
     await stub
       .fetch(
         new Request("https://page-session/internal/block-view-frame", {
@@ -170,9 +168,7 @@ export async function syncHomePageSessionBlockShard(
   },
 ): Promise<void> {
   if (!env.RELAY_PAGE_SESSION || !isPageSessionBlockShardsEnabled(env, input.spaceId)) return;
-  const stub = env.RELAY_PAGE_SESSION.get(
-    env.RELAY_PAGE_SESSION.idFromName(pageSessionId(input.spaceId, input.pageId)),
-  );
+  const stub = pageSessionStub(env, input.spaceId, input.pageId);
   await stub
     .fetch(
       new Request("https://page-session/internal/block-shard-sync", {

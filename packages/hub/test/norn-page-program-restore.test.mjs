@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  DatabaseCircuitOpenError,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  lostBeforeCommit,
+} from "@xmatrix/db";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 
 const SOURCE = `after(2027-01-25T09:00:00Z)->wait\nsay(@Daniel, "check")`;
 const BODY = `# Page\n\n\`\`\`norn run check\n${SOURCE}\n\`\`\`\n`;
 const REMOVED = "Removed from its page";
 
-async function sync(program, body = BODY, { restoreResult = true } = {}) {
+async function sync(program, body = BODY, { restoreResult = true, programs, onStart } = {}) {
   const calls = [];
+  const list = programs ?? (program ? [program] : []);
   const load = await compileCommonJsSourceModule(new URL("../src/norn-page-programs.ts", import.meta.url));
   const hostMod = await import("../src/norn-host.ts");
   const evalMod = await import("../src/norn-evaluated-value.ts");
@@ -15,9 +22,16 @@ async function sync(program, body = BODY, { restoreResult = true } = {}) {
   const valueMod = await import("../src/vendor/norn/runtime/value.ts");
   const { syncPagePrograms, messageProgramStatuses } = load(name => ({
     "@xmatrix/db": {
+      DatabaseCircuitOpenError,
+      capacityRejectedAtStart,
+      databaseReplayExhausted,
+      lostBeforeCommit,
       NORN_REMOVED_FROM_PAGE: REMOVED,
       PostgresNornProgramRepository: class {
-        async start(input) { calls.push(["start", input.programId]); }
+        async start(input) {
+          calls.push(["start", input.programId]);
+          if (onStart) await onStart(input);
+        }
         async restore(input) { calls.push(["restore", input.programId]); return restoreResult; }
         async revise(input) { calls.push(["revise", input.programId]); }
         async remove(input) { calls.push(["remove", input.programId]); }
@@ -29,9 +43,9 @@ async function sync(program, body = BODY, { restoreResult = true } = {}) {
         async link() {}
       },
       readDeletedConversations: async () => new Set(),
-      readMessageNornPrograms: async () => program ? [{ ...program, blockIndex: 0 }] : [],
+      readMessageNornPrograms: async () => list.map((item, blockIndex) => ({ ...item, blockIndex })),
       readNornRequest: async () => undefined,
-      readPageNornPrograms: async () => program ? [program] : [],
+      readPageNornPrograms: async () => list,
     },
     // The sync's own collaborators: the ids it derives are its inputs joined, so a new run's id shows its number.
     "./app-connectors": { getAppConnectorProvider: () => undefined },
@@ -93,4 +107,27 @@ test("removing a failed program block from its page clears lingering norn-end wa
     (await sync(program({ state: "failed", ledger: { ended: { at: 1, status: "failed", result: null, error: "runtime error" } } }), "# Page\n")).calls,
     [["clearPageEndWaits", "ch"]],
   );
+});
+
+// XMATRIX-HUB-JD: when PostgreSQL is unavailable (53300 or circuit open), abort
+// syncing remaining programs immediately and preserve the typed database error.
+test("XMATRIX-HUB-JD: syncPagePrograms aborts immediately on database unavailability without hammering remaining programs", async () => {
+  const twoBlocks = `# Page\n\n\`\`\`norn run first\n${SOURCE}\n\`\`\`\n\n\`\`\`norn run second\n${SOURCE}\n\`\`\`\n`;
+  for (const dbFailure of [
+    new DatabaseCircuitOpenError("shard-0", 1_000),
+    Object.assign(new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"), { code: "53300" }),
+  ]) {
+    let attempts = 0;
+    await assert.rejects(
+      sync(null, twoBlocks, {
+        programs: [],
+        onStart: async () => {
+          attempts += 1;
+          throw dbFailure;
+        },
+      }),
+      (error) => error === dbFailure,
+    );
+    assert.equal(attempts, 1, "must stop after first database unavailability failure");
+  }
 });

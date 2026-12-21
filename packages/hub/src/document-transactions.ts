@@ -6,8 +6,8 @@ import {
   PostgresMessageRepository,
   PostgresPageRepository,
   copySelectedDocumentMediaInTx,
-  moveDocumentCommentsInTx, lockFlowCommentAnchorsInTx, moveFlowCommentAnchorInTx,
-  flowDocumentInTx, saveFlowDocumentInTx, reanchorSourceSpansInTx, sourceEdits, type DocumentCrdt, type TreeEdit,
+  moveDocumentCommentsInTx, lockFlowCommentAnchorsInTx, moveFlowCommentAnchorsInTx,
+  flowDocumentsInTx, saveFlowDocumentsInTx, reanchorChannelSourceSpansInTx, sourceEdits, type DocumentCrdt, type TreeEdit,
   readSpaceCommandReplay,
   retryTransactionBeforeCommit,
   storeSpaceCommandReplay,
@@ -435,10 +435,12 @@ async function runUnifiedTransactionCore(
 
       let effects: PostCommitEffects = { committedPages: [] };
 
-      // XMATRIX-HUB-J8: the whole document transaction is database-only until
-      // COMMIT. A pre-COMMIT 08006 (or 55P03 lock deadline) released no work
-      // and can replay once on a fresh session; effects belong to the attempt
-      // that commits, so every attempt starts with an empty list.
+      // XMATRIX-HUB-J8/J9/K6: the whole document transaction is database-only
+      // until COMMIT. A fast pre-COMMIT 08006 or 55P03 lock deadline replays
+      // once on a fresh session; bound replay start to 8s so a 10s PG
+      // transaction_timeout (25P04 surfaced as 08006 via Hyperdrive) does not
+      // spend a second 10s attempt holding the channel lock.
+      const replayBeforeMs = Date.now() + 8_000;
       const txResponse = await retryTransactionBeforeCommit(
         db,
         {
@@ -728,33 +730,46 @@ async function runUnifiedTransactionCore(
               const commentScope = { spaceId, channelId: group.source.channelId,
                 now: String(flowCommit.committedAt ?? new Date().toISOString()) };
               const byBlock = new Map(flowWindow.chunks.map(chunk => [chunk.chunkId, chunk]));
+              const changedChunks = nextFlowWindow.chunks
+                .map((chunk) => ({ chunk, prior: byBlock.get(chunk.chunkId) }))
+                .filter((entry): entry is { chunk: typeof nextFlowWindow.chunks[number]; prior: NonNullable<typeof entry.prior> } =>
+                  Boolean(entry.prior && entry.prior.body !== entry.chunk.body));
               const documents = new Map<string, DocumentCrdt>();
-              for (const chunk of nextFlowWindow.chunks) {
-                const blockId = chunk.chunkId;
-                const prior = byBlock.get(blockId);
-                if (!prior || prior.body === chunk.body) continue;
-                const key = { ...commentScope, blockId };
-                const previous = await flowDocumentInTx(tx, key, prior.body);
-                const edits = input.treeEdits?.get(blockId) ?? sourceEdits(previous, chunk.body,
-                  (plan.forwardEdits ?? []).flatMap(edit => {
-                    if (edit.from < prior.start || edit.to > prior.end) return [];
-                    return [{ from: edit.from - prior.start, to: edit.to - prior.start, insert: edit.insertText }];
-                  }));
-                const document = previous.advance(chunk.body, edits);
-                await saveFlowDocumentInTx(tx, key, document);
-                documents.set(blockId, document);
-                if (await reanchorSourceSpansInTx(tx, { ...key, previousBody: prior.body, nextBody: chunk.body,
-                  document, revision: newRevision })) effects.movedComments = true;
+              if (changedChunks.length) {
+                const loadedDocs = await flowDocumentsInTx(tx, {
+                  ...commentScope,
+                  blocks: changedChunks.map(({ chunk, prior }) => ({ blockId: chunk.chunkId, body: prior.body })),
+                });
+                const savedEntries: { blockId: string; document: DocumentCrdt }[] = [];
+                const spanChanges: { blockId: string; previousBody: string; nextBody: string; document: DocumentCrdt; revision: number }[] = [];
+                for (const { chunk, prior } of changedChunks) {
+                  const blockId = chunk.chunkId;
+                  const previous = loadedDocs.get(blockId)!;
+                  const edits = input.treeEdits?.get(blockId) ?? sourceEdits(previous, chunk.body,
+                    (plan.forwardEdits ?? []).flatMap(edit => {
+                      if (edit.from < prior.start || edit.to > prior.end) return [];
+                      return [{ from: edit.from - prior.start, to: edit.to - prior.start, insert: edit.insertText }];
+                    }));
+                  const document = previous.advance(chunk.body, edits);
+                  documents.set(blockId, document);
+                  savedEntries.push({ blockId, document });
+                  spanChanges.push({ blockId, previousBody: prior.body, nextBody: chunk.body, document, revision: newRevision });
+                }
+                await saveFlowDocumentsInTx(tx, { ...commentScope, entries: savedEntries });
+                if (await reanchorChannelSourceSpansInTx(tx, { ...commentScope, changes: spanChanges })) {
+                  effects.movedComments = true;
+                }
               }
               const anchors = await lockFlowCommentAnchorsInTx(tx, { ...commentScope, blockIds: [...byBlock.keys()] });
               const entries = anchors.map(entry => {
                 const chunk = byBlock.get(entry.chunkId)!;
                 return { ...entry, chunkStart: chunk.start, chunkLength: chunk.body.length };
               });
-              for (const change of planDocumentCommentMoves(flowWindow, nextFlowWindow, plan.inverseEdits ?? [],
-                Boolean(input.incomingClearProofPrefix), entries, documents)) {
+              const flowAnchorMoves = planDocumentCommentMoves(flowWindow, nextFlowWindow, plan.inverseEdits ?? [],
+                Boolean(input.incomingClearProofPrefix), entries, documents);
+              if (flowAnchorMoves.length) {
                 effects.movedComments = true;
-                await moveFlowCommentAnchorInTx(tx, { ...commentScope, change });
+                await moveFlowCommentAnchorsInTx(tx, { ...commentScope, changes: flowAnchorMoves });
               }
               const collections = await moveDocumentCommentsInTx(tx, {
                 spaceId, channelId: group.source.channelId,
@@ -984,6 +999,7 @@ async function runUnifiedTransactionCore(
           });
           return response;
         },
+        replayBeforeMs,
       ).catch(beforeCommitFailure);
 
       if (txResponse.reused) return txResponse;

@@ -1,6 +1,6 @@
 import { cliReleaseChannelOf, readBoundedStream, type CliReleaseChannel,
   type MachineDaemonCliReleaseNotice } from "@xmatrix/protocol";
-import { readCliReleaseOwners } from "@xmatrix/db";
+import { readCliReleaseOwners, type AuthorityDatabase } from "@xmatrix/db";
 import { postgresAuthorityDatabase } from "./postgres-authority-http";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CLI_RELEASE_NOTICE_PATH } from "./runtime-transport/relay-runtime-product-paths";
@@ -81,6 +81,7 @@ export async function fetchCliChannelVersion(channel: CliReleaseChannel, fetcher
 type CellFetcher = { fetch(request: Request): Promise<Response> };
 
 export interface CliReleaseNoticeDependencies {
+  database?: AuthorityDatabase;
   latest?: (channel: CliReleaseChannel) => Promise<string>;
   owners?: (notice: MachineDaemonCliReleaseNotice) => Promise<string[]>;
   cells?: (ownerUserIds: readonly string[]) => CellFetcher[];
@@ -97,49 +98,49 @@ export interface CliReleaseNoticeDependencies {
  */
 export async function noticeCliReleases(env: Env, dependencies: CliReleaseNoticeDependencies = {}):
   Promise<{ told: number }> {
+  // XMATRIX-HUB-JB: keep each channel's single_read owner lookup on its own
+  // short-lived session instead of pinning one shared session across channels,
+  // so a transient 53300/08006 on `stable` cannot poison `dev` with
+  // `DatabaseContractError: database request session is unusable`.
   const database = dependencies.owners ? undefined
-    : postgresAuthorityDatabase(env, "Machine", "xmatrix-hub-cli-release").openSession();
+    : (dependencies.database ?? postgresAuthorityDatabase(env, "Machine", "xmatrix-hub-cli-release"));
   const owners = dependencies.owners ?? (notice => readCliReleaseOwners(database!,
     { requestId: `cli-release:${crypto.randomUUID()}`, channel: notice.channel, version: notice.version }));
   const cells = dependencies.cells ?? (ownerUserIds => relayRuntimeCellsForOwners(env, ownerUserIds));
   const latest = dependencies.latest ?? (channel => fetchCliChannelVersion(channel));
   const failures: unknown[] = [];
   let told = 0;
-  try {
-    for (const channel of ["stable", "dev"] as const) {
-      const started = Date.now();
-      let phase: CliReleaseNoticeEvidence["phase"] = "feed_read";
-      try {
-        const notice: MachineDaemonCliReleaseNotice = { type: "machine_cli_release", channel,
-          version: await latest(channel) };
-        phase = "owner_read";
-        const behind = await owners(notice);
-        if (behind.length === 0) continue;
-        phase = "cell_fetch";
-        const answers = await Promise.allSettled(cells(behind).map((cell, index) =>
-          tellCell(env, cell, notice).catch(async (first: unknown) => {
-            // A deploy resets the cell under its stub ("no longer active"):
-            // a fresh stub reaches the restarted cell. Telling a socket twice
-            // is harmless, since every pass repeats the notice anyway.
-            if (!(first instanceof CliReleaseNoticeFailure) || first.evidence.phase !== "cell_fetch" ||
-                !transientDurableObjectFailure(first.cause)) throw first;
-            try {
-              return await tellCell(env, cells(behind)[index]!, notice, 2);
-            } catch (second) {
-              throw new AggregateError([first, second], `CLI ${channel} release notice cell failed twice`);
-            }
-          })));
-        for (const answer of answers) {
-          if (answer.status === "rejected") failures.push(answer.reason);
-          else if (typeof answer.value === "number") told += answer.value;
-        }
-      } catch (error) {
-        failures.push(cliReleaseNoticeEvidence(error).length > 0
-          ? error : new CliReleaseNoticeFailure(error, channel, phase, started));
+  for (const channel of ["stable", "dev"] as const) {
+    const started = Date.now();
+    let phase: CliReleaseNoticeEvidence["phase"] = "feed_read";
+    try {
+      const notice: MachineDaemonCliReleaseNotice = { type: "machine_cli_release", channel,
+        version: await latest(channel) };
+      phase = "owner_read";
+      const behind = await owners(notice);
+      if (behind.length === 0) continue;
+      phase = "cell_fetch";
+      const answers = await Promise.allSettled(cells(behind).map((cell, index) =>
+        tellCell(env, cell, notice).catch(async (first: unknown) => {
+          // A deploy resets the cell under its stub ("no longer active"):
+          // a fresh stub reaches the restarted cell. Telling a socket twice
+          // is harmless, since every pass repeats the notice anyway.
+          if (!(first instanceof CliReleaseNoticeFailure) || first.evidence.phase !== "cell_fetch" ||
+              !transientDurableObjectFailure(first.cause)) throw first;
+          try {
+            return await tellCell(env, cells(behind)[index]!, notice, 2);
+          } catch (second) {
+            throw new AggregateError([first, second], `CLI ${channel} release notice cell failed twice`);
+          }
+        })));
+      for (const answer of answers) {
+        if (answer.status === "rejected") failures.push(answer.reason);
+        else if (typeof answer.value === "number") told += answer.value;
       }
+    } catch (error) {
+      failures.push(cliReleaseNoticeEvidence(error).length > 0
+        ? error : new CliReleaseNoticeFailure(error, channel, phase, started));
     }
-  } finally {
-    await database?.close();
   }
   if (failures.length > 0) throw new AggregateError(failures, "CLI release notice failed");
   return { told };

@@ -55,6 +55,7 @@ import {
   messageMutation,
   messageScope,
   mutableMessage,
+  mutableMessagesBatch,
   mutationReplay,
   nonnegative,
   normalizeMessageCreateEvent,
@@ -1286,6 +1287,42 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     );
     await hydrateTombstoneSenders(transaction, spaceId, [row]);
     return serializeMessage(row);
+  }
+
+  async mutationCandidatesInTx(
+    transaction: DatabaseTransaction,
+    input: {
+      spaceId: string;
+      channelId: string;
+      entries: readonly {
+        messageId: string;
+        family?: MessageMutationFamily;
+        access?: MessageMutationAccess;
+      }[];
+      principal: MessagePrincipal;
+      lock?: boolean;
+    },
+  ): Promise<Map<string, Record<string, unknown>>> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const channelId = bounded(input.channelId, "channelId");
+    const normalized = input.entries.map((entry) => ({
+      messageId: bounded(entry.messageId, "messageId"),
+      access: entry.family !== undefined
+        ? MESSAGE_MUTATION_ACCESS[entry.family]
+        : (entry.access ?? "author"),
+    }));
+    const rowsById = await mutableMessagesBatch(
+      transaction,
+      { spaceId, channelId, entries: normalized, principal: input.principal },
+      input.lock === true,
+    );
+    const rows = [...rowsById.values()];
+    await hydrateTombstoneSenders(transaction, spaceId, rows);
+    const out = new Map<string, Record<string, unknown>>();
+    for (const [messageId, row] of rowsById) {
+      out.set(messageId, serializeMessage(row));
+    }
+    return out;
   }
 
   async mutationCandidate(input: {

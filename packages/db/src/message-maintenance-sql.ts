@@ -38,6 +38,37 @@ export async function normalizeMessageCreateEvent(
   });
 }
 
+/** Batch counterpart of `normalizeMessageCreateEvent` for multi-block document patches. */
+export async function normalizeMessageCreateEventsBatch(
+  transaction: DatabaseTransaction,
+  input: { spaceId: string; channelId: string; messageIds: readonly string[] },
+): Promise<void> {
+  if (!input.messageIds.length) return;
+  if (input.messageIds.length === 1) {
+    await normalizeMessageCreateEvent(transaction, {
+      spaceId: input.spaceId,
+      channelId: input.channelId,
+      messageId: input.messageIds[0]!,
+    });
+    return;
+  }
+  const uniqueIds = [...new Set(input.messageIds)];
+  const outboxIds = uniqueIds.map((messageId) => `message:${input.spaceId}:${messageId}:1`);
+  await transaction.query({
+    name: "message_create_event_sequence_normalize_batch_v1",
+    text: `UPDATE data.outbox o SET aggregate_sequence = 1 FROM data.messages m
+      WHERE o.outbox_id = ANY($1::text[]) AND o.space_id = $2 AND o.topic = 'message'
+        AND o.aggregate_kind = 'message' AND o.aggregate_id = m.message_id
+        AND m.space_id = $2 AND m.channel_id = $3 AND m.message_id = ANY($4::text[])
+        AND o.aggregate_sequence = m.timeline_sequence AND o.aggregate_sequence <> 1
+        AND o.payload_json @> '{"entityVersion":1}'::jsonb
+        AND o.payload_json->>'messageId' = m.message_id AND o.payload_json->>'channelId' = $3
+        AND o.payload_json->>'sequence' = m.timeline_sequence::text`,
+    values: [outboxIds, input.spaceId, input.channelId, uniqueIds],
+    maxRows: 0,
+  });
+}
+
 /**
  * A provider's terms bound how long what it returned may be stored. Messages
  * the app authored (connector receipts, inbound events) created at or before

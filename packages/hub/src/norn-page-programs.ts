@@ -1,4 +1,9 @@
-import { NORN_REMOVED_FROM_PAGE, PostgresNornProgramRepository, PostgresPageRepository, readDeletedConversations, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, type PagePrincipal } from "@xmatrix/db";
+import {
+  DatabaseCircuitOpenError, NORN_REMOVED_FROM_PAGE, PostgresNornProgramRepository, PostgresPageRepository,
+  capacityRejectedAtStart, databaseReplayExhausted, lostBeforeCommit,
+  readDeletedConversations, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms,
+  type PagePrincipal,
+} from "@xmatrix/db";
 import { NORN_ASK_MESSAGE_PREFIX, type NornRequestView, type PageProgramBranchStatus, type PageProgramRequest, type PageProgramStatus, type PageScheduleProblem } from "@xmatrix/protocol";
 import { getAppConnectorProvider } from "./app-connectors";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
@@ -86,11 +91,11 @@ async function loadPageProgramContext(env: Env, input: { spaceId: string; pageId
   const db = database(env);
   const principal = { kind: "user" as const, id: userId };
   const pages = new PostgresPageRepository(db);
-  const [{ page }, programs, libPages] = await Promise.all([
-    pages.read({ requestId: crypto.randomUUID(), spaceId, pageId, principal }),
-    readPageNornPrograms(db, { requestId: crypto.randomUUID(), spaceId, pageId }),
-    pages.libraryPages({ requestId: crypto.randomUUID(), spaceId, principal }),
-  ]);
+  // XMATRIX-HUB-JE: run background sync context reads sequentially instead of
+  // fanning out 3 concurrent origin connections under pool pressure.
+  const { page } = await pages.read({ requestId: crypto.randomUUID(), spaceId, pageId, principal });
+  const programs = await readPageNornPrograms(db, { requestId: crypto.randomUUID(), spaceId, pageId });
+  const libPages = await pages.libraryPages({ requestId: crypto.randomUUID(), spaceId, principal });
   const blocks = nornBlocks(page.body);
   const spaceCatalog = collectSpaceLibraries(libPages.pages, { pageId, body: page.body });
   const checkOpts = Object.keys(spaceCatalog.libraries).length || Object.keys(spaceCatalog.problems).length
@@ -116,7 +121,21 @@ export async function syncPagePrograms(env: Env, input: { spaceId: string; pageI
 
   const failures: string[] = [];
   const each = async (name: string, work: () => Promise<void>) => {
-    try { await work(); } catch (error) { failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`); }
+    try { await work(); } catch (error) {
+      // XMATRIX-HUB-JD: stop immediately when PostgreSQL is unavailable (53300,
+      // open circuit breaker, or lost origin connection) so a page with many
+      // programs neither hammers the failing shard nor collapses typed database
+      // failure evidence into a program-list string error.
+      if (
+        error instanceof DatabaseCircuitOpenError ||
+        capacityRejectedAtStart(error) ||
+        databaseReplayExhausted(error) ||
+        lostBeforeCommit(error)
+      ) {
+        throw error;
+      }
+      failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
   // A deleted conversation is cleared away over minutes, and its program's row with it: the program is gone at once.
   const deleted = await deletedBlocks(db, spaceId, pageId, [...new Set([...blocks, ...programs].map(item => item.name))]);

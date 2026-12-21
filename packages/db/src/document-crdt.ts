@@ -188,6 +188,29 @@ export async function flowDocumentInTx(tx: Transaction, key: FlowKey, body: stri
   return openDocumentCrdt(body, row?.crdt_state);
 }
 
+/** Locks and opens CRDT states for a set of edited blocks in one round trip. */
+export async function flowDocumentsInTx(tx: Transaction, input: {
+  spaceId: string; channelId: string; blocks: readonly { blockId: string; body: string }[];
+}): Promise<Map<string, DocumentCrdt>> {
+  const out = new Map<string, DocumentCrdt>();
+  if (!input.blocks.length) return out;
+  const blockIds = [...new Set(input.blocks.map(block => block.blockId))].sort((a, b) => a.localeCompare(b));
+  const rows = await tx.query<{ block_id: string; crdt_state: Uint8Array | null }>({
+    name: "document_crdt_lock_batch_v1",
+    text: `SELECT block_id, crdt_state FROM data.channel_document_blocks
+      WHERE space_id=$1 AND channel_id=$2 AND block_id=ANY($3::text[])
+      ORDER BY block_id FOR UPDATE`,
+    values: [input.spaceId, input.channelId, blockIds],
+    maxRows: blockIds.length,
+  });
+  const stateById = new Map<string, Uint8Array | null>();
+  for (const row of rows) stateById.set(String(row.block_id), row.crdt_state);
+  for (const block of input.blocks) {
+    out.set(block.blockId, openDocumentCrdt(block.body, stateById.get(block.blockId)));
+  }
+  return out;
+}
+
 export async function saveFlowDocumentInTx(tx: Transaction, key: FlowKey, document: DocumentCrdt) {
   const rows = await tx.query({
     name: "document_crdt_save_v2",
@@ -210,6 +233,52 @@ export async function saveFlowDocumentInTx(tx: Transaction, key: FlowKey, docume
     values: [key.spaceId, key.channelId, key.blockId, document.encode(), document.markdown], maxRows: 1,
   });
   if (!rows.length) throw new MessageAuthorityError("revision_conflict", 409, "Document carrier changed during save.");
+}
+
+/** Saves CRDT states for multiple edited blocks in one round trip. */
+export async function saveFlowDocumentsInTx(tx: Transaction, input: {
+  spaceId: string; channelId: string; entries: readonly { blockId: string; document: DocumentCrdt }[];
+}): Promise<void> {
+  if (!input.entries.length) return;
+  if (input.entries.length === 1) {
+    const entry = input.entries[0]!;
+    await saveFlowDocumentInTx(tx, { spaceId: input.spaceId, channelId: input.channelId, blockId: entry.blockId }, entry.document);
+    return;
+  }
+  const blockIds = input.entries.map(entry => entry.blockId);
+  const states = input.entries.map(entry => Buffer.from(entry.document.encode()));
+  const bodies = input.entries.map(entry => entry.document.markdown);
+  const rows = await tx.query<{ block_id: string }>({
+    name: "document_crdt_save_batch_v1",
+    text: `WITH input_rows AS (
+      SELECT block_id, crdt_state, body
+      FROM unnest($3::text[], $4::bytea[], $5::text[]) AS t(block_id, crdt_state, body)
+    ), saved AS (
+      UPDATE data.channel_document_blocks b SET crdt_state = i.crdt_state
+      FROM input_rows i
+      WHERE b.space_id = $1 AND b.channel_id = $2 AND b.block_id = i.block_id
+        AND b.archived_at IS NULL
+      RETURNING b.block_id
+    ), seeded AS (
+      INSERT INTO data.channel_document_blocks
+        (space_id,channel_id,block_id,position,legacy_sequence,block_kind,body,entity_version,
+         author_kind,author_id,attachments_json,created_at,updated_at,crdt_state)
+      SELECT m.space_id,m.channel_id,m.message_id,COALESCE(m.position,lpad(m.timeline_sequence::text,19,'0')),
+        m.timeline_sequence,CASE WHEN m.message_kind='xmatrix.message.text' THEN 'prose' ELSE m.message_kind END,
+        i.body,m.entity_version,m.author_kind,m.author_id,m.attachments_json,m.created_at,m.updated_at,i.crdt_state
+      FROM input_rows i
+      JOIN data.messages m
+        ON m.space_id = $1 AND m.channel_id = $2 AND m.message_id = i.block_id
+       AND m.container_kind = 'channel' AND m.recalled_at IS NULL AND m.deleted_at IS NULL
+      WHERE NOT EXISTS (SELECT 1 FROM saved s WHERE s.block_id = i.block_id)
+      ON CONFLICT DO NOTHING RETURNING block_id
+    ) SELECT block_id FROM saved UNION ALL SELECT block_id FROM seeded`,
+    values: [input.spaceId, input.channelId, blockIds, states, bodies],
+    maxRows: input.entries.length,
+  });
+  if (rows.length !== input.entries.length) {
+    throw new MessageAuthorityError("revision_conflict", 409, "Document carrier changed during save.");
+  }
 }
 
 /** A range covering complete siblings includes their invisible delimiters.
