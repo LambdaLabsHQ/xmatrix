@@ -12,6 +12,12 @@ Type in an existing paragraph or at the end of Flow in one live document. Select
 
 Ship migrations 0337 and 0338 before Hub, then Web and CLI. The first writable session verifies all legacy blocks before switching reads. Keep compatibility writes and old links during rollout. Verify an old window, concurrent edits, image retrieval, cross-source replies and undo. Recover by reverting the services through CI and keeping the additive tables.
 
+## Unreleased — Keep table comments beside their rows
+
+A comment on a table cell appears immediately below its row in Flow and Memory. The card stays in view as you scroll a wide table sideways.
+
+Ship Web. Verify the first body row, a repeated cell value and a header in Chromium. Check the table column count and card placement while reading and editing. No migration. Recover with a CI-validated Web revert.
+
 ## Unreleased — Start new Flows as documents
 
 New Flows open with an empty document. Imported text remains visible without notifying anyone. Card permissions and block versions survive a refresh, and expiring provider results clear their document copies.

@@ -18,6 +18,33 @@ const INLINE_COMMENT_LINE_WRAP_TOLERANCE_PX = 2;
 export const INLINE_COMMENT_SLOT_CLASS_NAME =
   "block w-full font-sans text-[13px] font-normal not-italic leading-normal tracking-normal text-left whitespace-normal";
 
+export const TABLE_COMMENT_ROW_CLASS_NAME = "bg-transparent! hover:bg-transparent!";
+
+export const TABLE_COMMENT_CELL_CLASS_NAME =
+  "p-0! max-w-none! w-auto! bg-transparent! border-b border-[color-mix(in_oklab,var(--border)_70%,transparent)] [tr:last-child>&]:border-b-0!";
+
+export const TABLE_COMMENT_STICKY_CLASS_NAME = "sticky left-0 max-w-full box-border pb-1.5";
+
+/** Scroll events do not bubble. Measure all cards in a scrolled table once per frame. */
+export function observeCommentTableScroll(root: HTMLElement, measure: () => void): () => void {
+  const win = root.ownerDocument.defaultView;
+  if (!win) return () => {};
+  let frame: number | undefined;
+  const onScroll = ({ target }: Event) => {
+    if (frame !== undefined || !(target instanceof win.Element)
+      || !target.matches(".message-table-scroll, .page-table-scroll")) return;
+    frame = win.requestAnimationFrame(() => {
+      frame = undefined;
+      measure();
+    });
+  };
+  root.addEventListener("scroll", onScroll, true);
+  return () => {
+    root.removeEventListener("scroll", onScroll, true);
+    if (frame !== undefined) win.cancelAnimationFrame(frame);
+  };
+}
+
 const SKIP_MEASURE_SELECTOR =
   "[data-inline-comment-slot='true'], [data-page-cursor='true'], ul, ol";
 
@@ -429,7 +456,7 @@ function findOwningSlotBlock(anchorEl: Element, rootEl: HTMLElement): SlotBlockO
         || cursor.parentElement?.classList.contains("page-table-scroll")
           ? cursor.parentElement
           : cursor;
-      return { blockEl: scrollWrapper as HTMLElement, canSplit: false, slotParentIsSelf: false };
+      return { blockEl: scrollWrapper as HTMLElement, canSplit: false, slotParentIsSelf: true };
     }
     if (
       tag === "h1"
@@ -652,6 +679,13 @@ export function measureReadMessageCommentLayout(
 
   for (const { owner, ids } of blockAnchors.values()) {
     withUnsplitMeasurementBlock(owner, rootEl, (measureEl, slotWidth, anchorOriginLeft) => {
+      if (slotWidth > 0) {
+        const stickyHosts = owner.blockEl.querySelectorAll<HTMLElement>("[data-table-comment-sticky='true']");
+        const widthPx = `${Math.round(slotWidth)}px`;
+        for (const stickyHost of stickyHosts) {
+          if (stickyHost.style.width !== widthPx) stickyHost.style.width = widthPx;
+        }
+      }
       for (const id of ids) {
         const spans = Array.from(measureEl.querySelectorAll(`[data-comment-id="${escapeAttributeValue(id)}"]`));
         const anchorLine = measureAnchorLastVisualLine(spans);
