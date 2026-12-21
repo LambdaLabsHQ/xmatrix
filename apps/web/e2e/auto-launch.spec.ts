@@ -156,7 +156,7 @@ for (const [name, body, expected] of [
     await fixtureJson(page, "source", "**/api/xmatrix/channels/channel-general/messages",
       { message: { id: "source-id" } }, { method: "POST" });
     const input = page.locator('[data-live-block-editor="insert"]').first();
-    // Exercise an explicit send before the idle save can post just the prose.
+    // Explicit send must preserve a whole command and never duplicate an immediate prose write.
     await expectDraft(input, "");
     await page.clock.install();
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
@@ -368,6 +368,16 @@ function e2eMessagePayload(messageId: string, body: string) {
   };
 }
 
+async function stubLiveTyping(page: Page, id: string, messageId: string, first: string) {
+  const path = "**/api/xmatrix/channels/channel-general/messages";
+  const payload = e2eMessagePayload(messageId, first);
+  await fixtureJson(page, `${id}-post`, path, payload, { method: "POST" });
+  await fixtureRule(page, {
+    id: `${id}-patch`, pattern: `${path}/${messageId}`, method: "PATCH",
+    responder: { kind: "messageEdit", message: payload.message },
+  });
+}
+
 async function openTailAndPickCodex(page: Page, prefix = "") {
   const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
   const overlay = page.locator(".app-mention-suggestions");
@@ -380,10 +390,7 @@ async function openTailAndPickCodex(page: Page, prefix = "") {
 }
 
 test("end-of-line @ declarations in lists and headings preserve trailing space so Enter lands and inserts a new line", async ({ page }) => {
-  await fixtureJson(page, "list-post", "**/api/xmatrix/channels/channel-general/messages",
-    e2eMessagePayload("list-msg-1", "1. check @codex"), { method: "POST" });
-  await fixtureJson(page, "list-patch", "**/api/xmatrix/channels/channel-general/messages/**",
-    e2eMessagePayload("list-msg-1", "1. check @codex\n2. second @codex model:test-model"), { method: "PATCH" });
+  await stubLiveTyping(page, "list", "list-msg-1", "1");
   const { input, overlay } = await openTailAndPickCodex(page, "1. check ");
   // First Enter lands the command and dismisses passive parameter completion; second Enter creates item 2.
   await input.press("Enter");
@@ -396,15 +403,18 @@ test("end-of-line @ declarations in lists and headings preserve trailing space s
   await expectDraft(input, "1. check @codex \n2. second @codex model:test-model ");
   await input.press("Enter");
   await expect(overlay).toHaveCount(0);
-  await expect.poll(async () => (await fixtureRequestBodies(page, "list-patch")).length).toBe(1);
+  // Earlier edits stream prose. Exactly one edit confirms the second command.
+  await expect.poll(async () => (await fixtureRequestBodies(page, "list-patch"))
+    .filter(request => String(request.body).includes("model:test-model"))).toEqual([
+      expect.objectContaining({ body: expect.stringMatching(/second @codex model:test-model$/u) }),
+    ]);
   await input.press("Enter");
   await input.pressSequentially("third item");
   await expectDraft(input, "1. check @codex \n2. second @codex model:test-model \n3. third item");
 });
 
 test("end-of-line @ declaration before another paragraph inserts a space and lets Enter split the line", async ({ page }) => {
-  await fixtureJson(page, "paragraph-post", "**/api/xmatrix/channels/channel-general/messages",
-    e2eMessagePayload("paragraph-1", "line one @codex"), { method: "POST" });
+  await stubLiveTyping(page, "paragraph", "paragraph-1", "l");
   const input = page.getByTestId("document-tail-slot").locator("[data-live-block-editor]");
   const overlay = page.locator(".app-mention-suggestions");
   await input.click();
@@ -431,17 +441,7 @@ test("end-of-line @ declaration before another paragraph inserts a space and let
 });
 
 test("landed end-of-line summon never reopens Condition dropdown on canvas click or caret return, and canvas click dismisses open dropdown", async ({ page }) => {
-  await fixtureJson(page, "eol-post", "**/api/xmatrix/channels/channel-general/messages", {
-    message: {
-      messageId: "eol-msg-1",
-      channelId: E2E_CHANNEL.id,
-      sequence: 1,
-      from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
-      body: "第一行末尾召唤 @codex",
-      sentAt: "2026-07-01T00:00:00.000Z",
-    },
-  }, { method: "POST" });
-
+  await stubLiveTyping(page, "eol", "eol-msg-1", "第");
   const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
   const overlay = page.locator(".app-mention-suggestions");
   await input.click();
@@ -462,6 +462,8 @@ test("landed end-of-line summon never reopens Condition dropdown on canvas click
   await expect(overlay).toHaveCount(0);
   await expect.poll(async () => (await fixtureRequestBodies(page, "eol-post")).length).toBe(1);
 
+  await expect.poll(async () => (await fixtureRequestBodies(page, "eol-patch")).at(-1)?.body)
+    .toBe("第一行末尾召唤 @codex");
   const endOffset = "第一行末尾召唤 @codex ".length;
   await setDraftSelection(input, endOffset, endOffset);
   await expect(overlay).toHaveCount(0);
@@ -472,6 +474,45 @@ test("landed end-of-line summon never reopens Condition dropdown on canvas click
   await input.press("Enter");
   await input.pressSequentially("第二行");
   await expectDraft(input, "第一行末尾召唤 @codex \n\n第二行");
+});
+
+for (const body of ["查", "查一下 @antigravity:37"]) {
+  test(`confirmed Flow input reaches the Hub without advancing the clock: ${body}`, async ({ page }) => {
+    const path = "**/api/xmatrix/channels/channel-general/messages";
+    await fixtureJson(page, "first-input", path, e2eMessagePayload("first", body), { method: "POST" });
+    const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
+    await input.click();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
+    await page.keyboard.insertText(body);
+    await expect.poll(() => fixtureRequestBodies(page, "first-input"), { timeout: 3000 }).toEqual([
+      expect.objectContaining({ body }),
+    ]);
+    await page.clock.resume();
+  });
+}
+
+test("a mention typed during the first save follows its receipt without a pause or another append", async ({ page }) => {
+  const path = "**/api/xmatrix/channels/channel-general/messages";
+  const first = "查";
+  const body = first + "一下 @antigravity:37";
+  await fixtureRule(page, {
+    id: "opening", pattern: path, method: "POST",
+    responder: { kind: "deferred", status: 200, json: e2eMessagePayload("first", first) },
+  });
+  await fixtureJson(page, "edit", `${path}/first`, e2eMessagePayload("first", body), { method: "PATCH" });
+  const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
+  await input.click();
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
+  await page.keyboard.insertText(first);
+  await expect.poll(() => fixtureRequestBodies(page, "opening")).toEqual([expect.objectContaining({ body: first })]);
+  await page.keyboard.insertText(body.slice(first.length));
+  await releaseFixture(page, "opening");
+  await expect.poll(() => fixtureRequestBodies(page, "edit")).toEqual([expect.objectContaining({ body, baseBody: first })]);
+  expect(await fixtureRequests(page, "opening")).toHaveLength(1);
+  await expect(input).toBeFocused();
+  await page.clock.resume();
 });
 
 test("pressing Enter while an earlier commit is in flight dismisses Condition immediately and lets the next Enter split the line", async ({ page }) => {
@@ -497,7 +538,7 @@ test("pressing Enter while an earlier commit is in flight dismisses Condition im
   const overlay = page.locator(".app-mention-suggestions");
   await input.click();
   await input.pressSequentially("第一行 ");
-  // Wait for the 450ms pause auto-commit POST to start (and stay in flight).
+  // The first input starts a POST that remains in flight through confirmation.
   await expect.poll(async () => (await fixtureRequests(page, "inflight-post")).length).toBe(1);
 
   await input.pressSequentially("@cod");

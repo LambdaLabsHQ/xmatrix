@@ -247,8 +247,10 @@ test("human-authored settled first messages share one speed-ranked path across n
     assert.equal(await check("What does this mean?", "user", metadata), true);
     assert.equal(await check(head + "帮我比较一下", "user", metadata), true);
     assert.equal(await check(head + "这里指什么？", "user", metadata), true);
-    // Quote-only or single-character drafts never trigger launch evaluation.
-    for (const draft of [head, `${head}为`, "a", ""]) {
+    // The first authored character is enough even beside a discussion quote.
+    assert.equal(await check(`${head}为`, "user", metadata), true);
+    assert.equal(await check("a", "user", metadata), true);
+    for (const draft of [head, ""]) {
       assert.equal(await check(draft, "user", metadata), undefined, draft);
     }
   }
