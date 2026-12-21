@@ -776,8 +776,8 @@ test("ChannelBlockYjsSession buffers local edits written while awaitingEpochChec
     syncWithServer(sockets[0], serverDoc, "epoch-same");
     assert.equal(session.synced, true);
 
-    // Transient disconnect -> reconnect opens socket 2 in `awaitingEpochCheck = true`.
-    sockets[0].close(1006);
+    // An unavailable permission check requires reconnect and epoch verification.
+    sockets[0].close(1013);
     await new Promise((resolve) => setTimeout(resolve, 650));
     assert.equal(sockets.length, 2);
     sockets[1].open();
@@ -1254,7 +1254,11 @@ test("one authorized document socket backs two editable sections and a new parag
   const acquire = documentViewFactory(async () => { ticketCalls++; return ticket; });
   const bind = blockId => acquire({ channelId, blockId, token: "test", user: { name: "Alice", color: "red" },
     createSocket: () => socket });
-  const views = [bind("a"), bind("b"), bind("protected"), bind("")];
+  const views = [bind("a"), bind("b"), bind("protected"), bind(""), bind("outside")];
+  const closures = [];
+  for (const view of views) view.on(event => {
+    if (event.type === "closed" || event.type === "fallback") closures.push([view.id, event.reason]);
+  });
   const [first, second, locked, tail] = views;
   const server = buildDocumentServerDoc(["a", "b", "protected", ""]);
   try {
@@ -1264,6 +1268,7 @@ test("one authorized document socket backs two editable sections and a new parag
     socket.open();
     socket.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "A" }));
     exchangeServerSync(socket, server);
+    assert.deepEqual(closures, [["protected", "section_readonly"], ["outside", "lineage_reset"]]);
     assert.equal(locked.synced, false);
     assert.equal(locked.flush({}), false);
     assert.equal(first.fragment.doc, second.fragment.doc);
@@ -1401,4 +1406,24 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
     assert.equal(tail.id, "fresh");
     assert.equal(tail.canPark(), false);
   });
+});
+
+test("document ticket expiry and local scope changes are distinct from permission denial", async () => {
+  const { documentViewFactory } = require("./channel-document-window.ts");
+  const input = { channelId: "flow", blockId: "", token: "first", user: { name: "Alice", color: "red" } };
+  for (const [status, reason] of [[401, "not_authenticated"], [403, "forbidden"], [null, "scope_changed"]]) {
+    const acquire = documentViewFactory(async () => { throw Object.assign(new Error(), { status }); });
+    const view = acquire(input);
+    const events = [];
+    view.on(event => events.push(event));
+    try {
+      if (status) view.start();
+      else acquire({ ...input, token: "second" }).destroy();
+      await flushMicrotasks();
+      assert.deepEqual(events, [{ type: "closed", reason }]);
+      assert.equal(view.canPark(), false);
+    } finally {
+      view.destroy();
+    }
+  }
 });

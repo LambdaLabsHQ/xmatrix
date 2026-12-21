@@ -20,6 +20,8 @@ Each window reads the head and blocks in one snapshot. Appends advance the histo
 
 ## Text selection and editing
 
+Flow document sockets recheck access on upgrade, heartbeat and revalidation. A denial stops editing (HTTP 403 or socket close 4003). If the lookup fails, the Hub refuses the upgrade with 503 or closes the socket with 1013. An established editor can reconnect with a new ticket and must verify the document epoch before replaying edits. Web distinguishes an expired login, a changed session, a read-only paragraph and a stale window from a document-wide refusal.
+
 The reader selects an ordered range of document text. Direction belongs to the two endpoints. The same selection can pass through multiple authors, storage boundaries and displayed excerpts. A Page placement contributes the visible text of its excerpt. Its controls and the Markdown token in the host have no character positions in that excerpt. An unchanged selection may survive list recycling, but changing a selected source invalidates a pending cut.
 
 For a cross-paragraph text edit, Web binds the selected Flow text to the revision and bounds of one Hub document window. A Page fragment uses its own head revision, placement and offsets within the whole Page. Offsets count UTF-16 code units and exclude the end. Web checks the original text and sends the ordered fragments together in one document transaction. The Hub owns authorization and commit. Only the first fragment receives replacement text. A failed clipboard write or a missing, ambiguous, protected or stale source must never cause a sequence of partial edits. Acknowledged edits use the returned inverse group for undo. The history reader still owns admission of a refreshed Flow window.
