@@ -1,6 +1,7 @@
 import { PAGE_DOCUMENT_FRAGMENT, reanchorCommentSpan, type InlineCommentRange, type PageLinkAnchor } from "@xmatrix/protocol";
 import {
-  documentPassageTransform, editorOperationTransform, markdownToPageDocSources, pageSchema, passageOfSourceRange, sourceRangeOfPassage, type TreePassage,
+  ambiguousSplice, documentPassageTransform, editorOperationTransform, markdownToPageDocSources,
+  pageSchema, passageOfSourceRange, retainedInlinePassage, sourceRangeOfPassage, type TreePassage,
 } from "@xmatrix/protocol/page-document";
 import { absolutePositionToRelativePosition, initProseMirrorDoc, relativePositionToAbsolutePosition, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
@@ -11,6 +12,10 @@ type Bound = NonNullable<TreePassage["relative"]>;
 type TextEdit = { from: number; to: number; insert: string; expected?: string };
 type StructureEdit = { removed: number[][]; added: number[][] };
 export type TreeEdit = TextEdit | StructureEdit;
+
+function sameEndpoint(a: Bound["from"], b: Bound["from"]) {
+  return Y.compareRelativePositions(Y.createRelativePositionFromJSON(a), Y.createRelativePositionFromJSON(b));
+}
 
 function parentAt(root: Y.XmlFragment, path: number[]) {
   let parent = root;
@@ -58,6 +63,7 @@ export interface DocumentCrdt {
   source: Source;
   epoch: string;
   locate(relative: Bound): { range: InlineCommentRange; passage: TreePassage } | null;
+  locatePrevious?(relative: Bound): ReturnType<DocumentCrdt["locate"]> | "ambiguous";
   bind(passage: TreePassage): TreePassage;
   operationRange?: ReturnType<typeof editorOperationTransform>;
   pinPrevious?(range: InlineCommentRange): TreePassage | undefined;
@@ -143,9 +149,28 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
       writeTree(fragment, target.doc);
       const result = openDocumentCrdt(next, Y.encodeStateAsUpdate(doc));
       if (text.length === edits.length) result.operationRange = editorOperationTransform(source, target, text);
-      result.pinPrevious = range => {
-        prior ??= openDocumentCrdt(markdown, original);
-        return prior.pin(range);
+      const previous = () => prior ??= openDocumentCrdt(markdown, original);
+      result.pinPrevious = range => previous().pin(range);
+      let transfer: ReturnType<typeof retainedInlinePassage> | undefined;
+      result.locatePrevious = relative => {
+        const current = result.locate(relative);
+        // Relative positions can resolve beside a tombstone. Re-bind both
+        // ends to distinguish surviving items from their former neighbours.
+        if (current) {
+          const endpoints = result.bind(current.passage).relative!;
+          if (sameEndpoint(relative.from, endpoints.from) && sameEndpoint(relative.to, endpoints.to)) return current;
+        }
+        const old = previous().locate(relative);
+        if (!old) return current;
+        transfer ??= retainedInlinePassage(source, target);
+        const moved = transfer(old.passage);
+        if (moved === "ambiguous") return moved;
+        if (!moved) return current;
+        const passage = result.bind(moved.passage);
+        // A surviving sibling already has an identity in the original tree.
+        // Never adopt it when the selected occurrence itself was removed.
+        if (!passage.relative || previous().locate(passage.relative)) return current;
+        return { range: moved.range, passage };
       };
       return result;
     },
@@ -253,20 +278,6 @@ function textEdit(document: DocumentCrdt, start: number, end: number, insert: st
     ? { from, to, insert } : undefined;
 }
 
-/** A source-only rewrite can erase the only distinction between two equal
- * occurrences. Without item evidence, neither alignment can be preferred. */
-export function ambiguousSplice(before: string, after: string, range: InlineCommentRange) {
-  if (before.length === after.length) return false;
-  const length = Math.min(before.length, after.length);
-  let prefix = 0;
-  let suffix = 0;
-  while (prefix < length && before[prefix] === after[prefix]) prefix++;
-  while (suffix < length && before.at(-1 - suffix) === after.at(-1 - suffix)) suffix++;
-  return prefix + suffix > length && range.start < prefix + Math.max(0, before.length - after.length)
-    && range.end > length - suffix;
-}
-
-
 export type RevisionChange = {
   previousBody: string; nextBody: string; document?: DocumentCrdt; exact?: boolean;
 };
@@ -288,7 +299,8 @@ export function passageTransition({ previousBody, nextBody, document, exact }: R
     const relative = saved?.relative?.epoch === document?.epoch && saved?.relative
       ? saved.relative : document?.pinPrevious?.(range)?.relative;
     if (relative && document?.epoch === relative.epoch) {
-      const current = document.locate(relative);
+      const current = (document.locatePrevious ?? document.locate)(relative);
+      if (current === "ambiguous") return null;
       if (current) {
         const { from, to } = current.passage;
         return { ...current, text: document.source.doc.textBetween(from, to, " ", " ").trim() };
