@@ -13,30 +13,33 @@ the cluster parameter `max_connections` in the PlanetScale console (Min 25,
 Max 200 on the PS-20 size); changing it interrupts connections for under a
 minute. A provider maintenance restart can reset it: the forced PostgreSQL
 17.12 restart on 2026-11-14 took it from 50 to 25, which left the pools
-pinned for 50 holding every slot, and it was set back on 2026-11-16. Both
-shards share the origin, and the provider's own sessions (`pscale_admin`,
-`pscale_exporter`) hold about 4. Hyperdrive limits are soft: on 2026-10-08 the
-primary pool held 36 connections against a limit of 30, and the origin refused
-every other login (`remaining connection slots are reserved for roles with the
-SUPERUSER attribute`), which failed release verification and Hyperdrive's own
-reconnects. So `scripts/production-hyperdrive-prepare.mjs` pins them at 20
-(primary) and 5 (shard 1, the provider's minimum): an overshoot of that size
-still leaves room for migrations, release verification and operators. The
-primary's limit is not headroom for load (the Hub keeps under one connection
-busy): Hyperdrive splits it over five pools and a request waits on the pool it
-lands in, so at 8 each pool held a single connection and one slow transaction
-held up every request behind it. Any other Hyperdrive configuration pointing at
-the same origin counts against the same budget; delete retired ones rather
-than leaving them idle.
+pinned for 50 holding every slot, and it was set back on 2026-11-16.
 
-After a provider restart, compare `max_connections` with the pinned limits
-before anything else.
+Both databases share one origin. `scripts/production-hyperdrive-prepare.mjs`
+sets the primary connection limit to **10** and shard 1 to **5** (the provider
+minimum). Running preparation writes these values to the provider. The Hub
+release's `verify-config` step checks the rendered bindings without changing
+the pools.
 
-To see who holds the origin, read `pg_stat_activity` grouped by `usename`
-(the runtime secret can, while a slot is free; when none is, a Worker bound to
-the same Hyperdrive configuration reads it over a pooled connection) and sum
-`hyperdrivePoolSizesAdaptiveGroups.max.currentPoolSize` over `poolShardId` per
-minute: the per-shard maximum alone hides the overshoot.
+[Hyperdrive's limits are soft](https://developers.cloudflare.com/hyperdrive/configuration/tune-connection-pool/).
+On 2026-12-21, with targets of 20 and 5, the primary held 38 connections
+(37 idle). Shard 1 held 6 and the provider held 3. That filled all 47 ordinary
+slots and new connections failed with `53300`. After lowering the primary
+target to 10, one snapshot showed 29 + 5 + 3 = 37 connections. Actual counts
+vary with traffic and pool distribution. A previous target of 8 left just
+one connection in each of several pools, making requests wait behind a
+single slow transaction.
+
+After a provider restart, check `max_connections` and reserved slots. After
+a pool change, check both connection use and [waiting clients](#watching-the-pool)
+through the next traffic peak. Count connections across all databases,
+including provider sessions. Exclude the measurement connection. A runtime
+role may see a null `backend_type` for other roles, so filtering on that
+field can hide part of the total. Check for `53300`, successful reads and
+commits, and changes in request latency. For Hyperdrive trends, group
+`hyperdrivePoolSizesAdaptiveGroups.max.currentPoolSize` by configuration and
+`poolShardId` for complete minutes. Peaks from different pools can occur at
+different times. Use `pg_stat_activity` to measure simultaneous occupancy.
 
 ## Roles
 
