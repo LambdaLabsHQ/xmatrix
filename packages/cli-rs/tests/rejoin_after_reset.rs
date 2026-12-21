@@ -112,7 +112,16 @@ fn serve(case: Case, listener: TcpListener, root: &Path, url: &str) -> Vec<&'sta
                 calls.push("reload");
                 json!({"reloaded":true})
             }
-            p if p.ends_with("/diagnostics") || p.ends_with("/machine") => json!({}),
+            // A stamped beta checks consent at sign-in before rejoining.
+            // This read is independent of the supervisor call sequence.
+            "/api/me/diagnostics"
+            | "/api/me/diagnostics?build=beta"
+            | "/api/me/diagnostics?build=stable" => json!({
+                "accountRegime":"consent-required",
+                "requestRegime":"consent-required",
+                "choice":"opted-out"
+            }),
+            p if p.ends_with("/machine") => json!({}),
             _ => {
                 // In particular, never return an empty fleet to a second start attempt.
                 calls.push("unexpected");
