@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep Flow comments visible after sending
+
+Inline comments and replies stay beside the selected text while Flow refreshes the discussion list. The next paragraph stays in place even on a slow connection.
+
+Ship beta Web. Delay the comments list after sending a comment and a reply. Check that each appears once and the text below stays still. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Keep highlights on the selected words in Flow and Memory
 
 Discussions follow the occurrence you selected across edits to nearby paragraphs, including in long documents. Both editors highlight the full selection through bold text and table cells. If the selection is deleted, the discussion stays available without highlighting a different copy.
