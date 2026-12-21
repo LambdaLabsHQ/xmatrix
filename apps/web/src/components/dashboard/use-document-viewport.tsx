@@ -616,7 +616,14 @@ export function useDocumentViewport(
   }, [setOpeningVirtuosoReadyKey, opening, openingHoldActive, openingVirtuosoReadyKey, timelineListKey]);
 
   useLayoutEffect(() => {
-    // Only mark the opening as revealed after `TimelineOpeningTail` has
+    // The first paragraph has already been shown by the bound editor.
+    // Its release still needs the opening surface while Virtuoso lands,
+    // but covering it with the history skeleton would blank the picture.
+    if (leadingSuppressedTail && rows.length === 0 && !provisional && !hasOlderMessages) {
+      openingRevealedListKeyRef.current = openingVisitKey;
+      return;
+    }
+    // Only mark an initial history opening as revealed after `TimelineOpeningTail` has
     // reported measurements for this list with `layoutPending === false` and
     // no opening hold active, so late edit trails, reference titles, and
     // Memory bodies still hold behind the skeleton before first paint while
@@ -634,6 +641,7 @@ export function useDocumentViewport(
       openingRevealedListKeyRef.current = openingVisitKey;
     }
   }, [
+    leadingSuppressedTail, rows.length, provisional, hasOlderMessages,
     opening,
     openingFrameDecision,
     openingHoldActive,
