@@ -1556,7 +1556,7 @@ export async function appendChannelMessage(
 ): Promise<Record<string, unknown>> {
   const { committed, billingNotice, spaceId } = await withPostgresMessageRequestScope(env, async (scope) => {
     const routeRequestId = `message-route:${String(command.commandId || crypto.randomUUID())}`.slice(0, 200);
-    const hadCachedRoute = scope.database.placementHints?.getChannelRoute(channelId) !== undefined;
+    const hadCachedRoute = scope?.database?.placementHints?.getChannelRoute(channelId) !== undefined;
     const routedCommand = Array.isArray(command.attachments) && command.attachments.length > 0
       ? { ...command, sealedAttachments: await sealAttachments(env, channelId, command) }
       : command;
@@ -1579,7 +1579,7 @@ export async function appendChannelMessage(
       return await runAppend(false);
     } catch (error) {
       if (!hadCachedRoute || !staleChannelRoute(error)) throw error;
-      evictCachedMessageRoute(env, channelId, scope.database);
+      evictCachedMessageRoute(env, channelId, scope?.database);
       return await runAppend(true);
     }
   });

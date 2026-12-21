@@ -13,7 +13,7 @@ import {
 } from "../dist/index.js";
 import { upsertRegistrationQuotaObservation } from "../dist/agent-registration-quota-probe.js";
 import { readPageEditWindow } from "../dist/page-control-shared.js";
-import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
+import { connectionString, integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 import { registrationQuotaSchema } from "./registration-quota.fixture.mjs";
 import { prepareErasedAccountMessageProfile } from "../../hub/src/account-message-profile-erasure.ts";
 
@@ -207,7 +207,7 @@ integration("Wave 3 public share lifecycle syncs sitemap on close/reopen, space 
 integration("Wave 3 quota upsert unlocks expired remaining=0 on scoped update and presentedQuotaReading marks 100% provider exhausted", async () => {
   const { sql, rewrite, close } = await registrationQuotaSchema("wave3_quota_parity");
   try {
-    const database = createAuthorityDatabase({ connectionString: process.env.XMATRIX_POSTGRES_DATABASE_URL, shardId: "shard-0" });
+    const database = createAuthorityDatabase({ connectionString, shardId: "shard-0" });
     await sql(`INSERT INTO control.machine_execution_capacity VALUES ('owner','m1',4,1,now())`);
     await sql(`INSERT INTO data.agent_registrations VALUES ('owner','m1','claude',1,now(),now())`);
     await sql(`INSERT INTO control.agent_registration_environments VALUES ('owner','m1','claude','{"enabled":true}'::jsonb,1,now())`);
