@@ -175,6 +175,11 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       reason: "`@target?` / `reuse:idle` live reuse must enforce targeted delivery exclusivity via `withTargetedDeliveryFallback`",
     },
     {
+      file: "packages/hub/src/channel-messages.ts",
+      mustContain: "receiptVerified",
+      reason: "`deliverTargetedAgentWorkMessage` must report explicit `receiptVerified` so unparsed/failed runtime receipts are never treated as confirmed socket absence",
+    },
+    {
       file: "apps/web/src/components/dashboard/mention-directory.ts",
       mustContain: "resolveMentionAddressPolicy(",
       reason: "Web MentionDirectory resolver must delegate multi-instance conflict immunity to Z3-proved `resolveMentionAddressPolicy`",

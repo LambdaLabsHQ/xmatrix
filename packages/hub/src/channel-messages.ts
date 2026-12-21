@@ -1558,6 +1558,8 @@ type LiveConnectedCandidate = IdlestInstanceSortable & {
 
 type AgentDeliveryResponseBody = {
   agent?: {
+    matched?: unknown;
+    delivered?: unknown;
     interruptedInstances?: unknown;
     wokenInstanceIds?: unknown;
     workDeliveredInstanceIds?: unknown;
@@ -1578,10 +1580,24 @@ function collectDeliveryAgentResponse(
     workDelivered: Set<string>;
     interrupted: Map<string, Omit<CommandResultInterrupt, "at">>;
     connected: Map<string, LiveConnectedCandidate>;
+    validAgentReceipts: number;
+    receiptErrors: number;
+    allConfirmedEmpty: boolean;
   },
 ): void {
   const agent = body?.agent;
-  if (!agent) return;
+  if (!agent) {
+    sink.receiptErrors += 1;
+    return;
+  }
+  if (typeof agent.matched === "number" && typeof agent.delivered === "number") {
+    sink.validAgentReceipts += 1;
+    if (agent.matched !== 0 || agent.delivered !== 0) {
+      sink.allConfirmedEmpty = false;
+    }
+  } else {
+    sink.receiptErrors += 1;
+  }
   if (options.collectWoken && Array.isArray(agent.wokenInstanceIds)) {
     for (const id of agent.wokenInstanceIds) {
       if (typeof id === "string" && id.trim()) sink.woken.add(id.trim());
@@ -1776,6 +1792,9 @@ function createLiveDeliverySink() {
     woken: new Set<string>(),
     workDelivered: new Set<string>(),
     connected: new Map<string, LiveConnectedCandidate>(),
+    validAgentReceipts: 0,
+    receiptErrors: 0,
+    allConfirmedEmpty: true,
   };
 }
 
@@ -1785,6 +1804,10 @@ function makeDeliveryResponseCollector(
 ) {
   return async (share: { owner: string; instances: boolean }, response: Response) => {
     if (!share.instances) return;
+    if (!response.ok) {
+      sink.receiptErrors += 1;
+      return;
+    }
     const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
     collectDeliveryAgentResponse(share.owner, body, options, sink);
   };
@@ -1839,7 +1862,7 @@ export async function deliverTargetedAgentWorkMessage(
     readonly ownerUserId: string;
     readonly metadata?: Record<string, unknown>;
   },
-): Promise<{ readonly delivered: boolean }> {
+): Promise<{ readonly delivered: boolean; readonly receiptVerified: boolean }> {
   const sink = createLiveDeliverySink();
   const baseMetadata = stripCallerWorkTargetMetadata(input.metadata);
   await sendTargetedInstanceWork(env, {
@@ -1858,9 +1881,12 @@ export async function deliverTargetedAgentWorkMessage(
     sink,
     collectInterrupted: false,
   });
-  // Targeted work always reports the woken socket. The optional inventory
-  // is only requested by the multi-pass fallback path.
-  return { delivered: sink.woken.has(input.instanceId) };
+  // Targeted work always reports the woken socket. Only an explicit
+  // `matched: 0, delivered: 0` runtime receipt verifies no live socket matched.
+  const delivered = sink.woken.has(input.instanceId);
+  const receiptVerified =
+    delivered || (sink.validAgentReceipts > 0 && sink.receiptErrors === 0 && sink.allConfirmedEmpty);
+  return { delivered, receiptVerified };
 }
 
 /** The live routing the append of `committed` read, when this request made it; a replay has none. */

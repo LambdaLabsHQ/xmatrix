@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { deliverTargetedAgentWorkMessage } from "../src/channel-messages.ts";
 import {
   createDocumentWorkDispatcher,
   planDocumentWork,
   targetedLiveAttemptFromDelivery,
   withTargetedDeliveryFallback,
 } from "../src/document-work-dispatch.ts";
+import { cellWithAgents } from "./support/live-agent-cell.mjs";
 
 test("planDocumentWork enforces Flow comment / Flow edit parity and cross-source privacy", () => {
   const edit = planDocumentWork({
@@ -176,4 +178,76 @@ test("targetedLiveAttemptFromDelivery preserves unverified receipt failure witho
     targetedLiveAttemptFromDelivery("ch:1", { delivered: true, receiptVerified: true }),
     { status: "delivered_live", receiptVerified: true, instanceId: "ch:1" },
   );
+});
+
+test("deliverTargetedAgentWorkMessage verifies real Runtime receipts across live, absent, and unparsed responses", async () => {
+  const baseInput = {
+    channelId: "ch-1",
+    messageId: "m-target-1",
+    sequence: 1,
+    body: "check",
+    from: { kind: "user", userId: "u-1", label: "Daniel" },
+    sentAt: "2026-12-21T20:00:00.000Z",
+    instanceId: "ch-1:1",
+    ownerUserId: "u-1",
+  };
+  const makeEnv = (fetcher) => ({
+    RELAY_RUNTIME: {
+      idFromName: (name) => name,
+      get: () => ({ fetch: fetcher }),
+    },
+  });
+
+  // 1. Live connected socket in real AgentInstanceRuntimeTransport -> delivered=true, receiptVerified=true
+  const { cell: liveCell } = cellWithAgents("u-1", [
+    { agentId: "ag-1", agentName: "antigravity", instanceId: "ch-1:1", channelInstanceId: "1" },
+  ]);
+  const liveReceipt = await deliverTargetedAgentWorkMessage(
+    makeEnv((req) => liveCell.fetch(req)),
+    baseInput,
+  );
+  assert.deepEqual(liveReceipt, { delivered: true, receiptVerified: true });
+
+  // 2. Real Runtime with zero matching sockets -> matched:0, delivered:0 -> receiptVerified=true
+  const { cell: emptyCell } = cellWithAgents("u-1", []);
+  const absentReceipt = await deliverTargetedAgentWorkMessage(
+    makeEnv((req) => emptyCell.fetch(req)),
+    baseInput,
+  );
+  assert.deepEqual(absentReceipt, { delivered: false, receiptVerified: true });
+
+  // 3. 5xx Runtime response rejects before any fallback can run
+  await assert.rejects(
+    () => deliverTargetedAgentWorkMessage(
+      makeEnv(async () => new Response("internal error", { status: 500 })),
+      baseInput,
+    ),
+    /RelayRuntime delivery failed/,
+  );
+
+  // 4. 200 unparseable JSON or non-zero matched without wokenInstanceIds -> receiptVerified=false
+  for (const badResponse of [
+    () => new Response("not-json", { status: 200 }),
+    () => Response.json({ ok: true, agent: { matched: 1, delivered: 0 } }),
+  ]) {
+    const unverifiedReceipt = await deliverTargetedAgentWorkMessage(
+      makeEnv(async () => badResponse()),
+      baseInput,
+    );
+    assert.deepEqual(unverifiedReceipt, { delivered: false, receiptVerified: false });
+    const sideEffects = [];
+    const outcome = await withTargetedDeliveryFallback({
+      allowFreshFallback: true,
+      deliverLive: async (id) => targetedLiveAttemptFromDelivery(id, unverifiedReceipt),
+      wakeResting: async () => {
+        sideEffects.push("wake");
+        return [];
+      },
+      onFreshFallback: async () => {
+        sideEffects.push("fresh");
+      },
+    })("ch-1:1");
+    assert.deepEqual(outcome, { status: "receipt_unverified" });
+    assert.deepEqual(sideEffects, []);
+  }
 });
