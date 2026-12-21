@@ -689,7 +689,8 @@ test("every claimed spawn carries official Hub prompts and its harness preset", 
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦doc <target>⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦status⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /current for the reader in place/);
-  assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /never back-patch above newer turns/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /never back-patch new progress above newer turns/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /edit\/delete own stale blocks/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /advance it on turn 1/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /root-cause|neither overwrite/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /xmatrix send/);
