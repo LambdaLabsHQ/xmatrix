@@ -31,7 +31,7 @@ import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { readNativeClipboardImageFiles, shouldQueryNativeClipboardImages } from "./native-clipboard-images";
 import { isAttachmentPickerActive, subscribeNativeAttachmentPanel } from "./composer-attachment-picker";
-import { buildMentionSpanDecorations, keyEvent, type ComposerField, type MentionDecorationInputs } from "./composer-editor";
+import { buildMentionSpanDecorations, keyEvent, type ComposerField, type MentionDecorationInputs } from "./editor-mention-decorations";
 import { updateComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { applyDocumentTransaction } from "@/components/document/document-transaction";

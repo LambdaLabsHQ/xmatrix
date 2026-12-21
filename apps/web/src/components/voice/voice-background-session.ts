@@ -82,10 +82,7 @@ export function createVoiceBackgroundSessionController(
     }
     lastNotifiedBridge = { active: state.active, muted: state.muted };
     try {
-      const pending = bridge.setVoiceSessionState(state);
-      if (pending && typeof pending.catch === "function") {
-        void pending.catch(() => {});
-      }
+      void Promise.resolve(bridge.setVoiceSessionState(state)).catch(() => {});
     } catch {
       // Best-effort bridge notification must never tear down an active voice call.
     }
@@ -130,10 +127,7 @@ export function createVoiceBackgroundSessionController(
     sentinel.removeEventListener?.("release", handleWakeLockRelease);
     if (sentinel.released) return;
     try {
-      const pending = sentinel.release();
-      if (pending && typeof pending.catch === "function") {
-        void pending.catch(() => {});
-      }
+      void Promise.resolve(sentinel.release()).catch(() => {});
     } catch {
       // Ignore wake-lock release errors during teardown.
     }

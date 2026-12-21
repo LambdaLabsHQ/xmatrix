@@ -3,7 +3,7 @@ import { pageSchema } from "@xmatrix/protocol/page-document";
 import type { Node as DocNode } from "prosemirror-model";
 import { Selection, TextSelection, type EditorState } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
-import type { ComposerField } from "@/components/dashboard/composer-editor";
+import type { ComposerField } from "@/components/dashboard/editor-mention-decorations";
 import {
   editableMarkdownOf,
   markdownCursorOffsetsOf,

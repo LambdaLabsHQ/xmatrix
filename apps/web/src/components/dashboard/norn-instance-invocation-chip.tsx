@@ -33,6 +33,9 @@ function deliveryView(name: string, now: number, target: SerializedAgentMessageT
     case "cancelled":
     case "revoked": return status("Cancelled", "The request was withdrawn.");
     case "answered": return status("Replied", "The Agent answered the request.");
+    case "open":
+    case undefined:
+      break;
   }
   if (execution) {
     const running = execution.state === "accepted" || execution.state === "running";

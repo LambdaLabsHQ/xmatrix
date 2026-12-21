@@ -925,7 +925,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     // live session is asked who is on it only once the updates' check has passed.
     const [[{ headRevision, order, updates }, present], [links, conversations]] = await Promise.all([
       repository(c.env).blockUpdates({ requestId: crypto.randomUUID(), spaceId, pageId, principal: caller })
-        .then((read) => Promise.all([read, sessionPresent(c.env, spaceId, pageId)] as const)),
+        .then(async (read) => [read, await sessionPresent(c.env, spaceId, pageId)] as const),
       repository(c.env).links({ requestId: crypto.randomUUID(), spaceId, pageId, principal: caller,
         describe: linkedConversations(spaceId) }).then(({ links, described }) => [links, described ?? []] as const),
     ]);

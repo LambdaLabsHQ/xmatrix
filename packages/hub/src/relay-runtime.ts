@@ -230,7 +230,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
     // this object (and without ending its hibernation), so a dead socket is
     // found in seconds and an idle one costs nothing.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(HUMAN_HEARTBEAT_PING, HUMAN_HEARTBEAT_PONG));
-    ctx.blockConcurrencyWhile(async () => {
+    void ctx.blockConcurrencyWhile(async () => {
       const stored = await ctx.storage.get(RELAY_RUNTIME_OWNER_CELL_KEY);
       if (isRelayRuntimeOwnerCell(stored)) this.ownerCell = this.deliverySelf.cellName = stored;
       // Sockets come back from hibernation only once the cell knows whose it

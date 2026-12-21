@@ -1843,7 +1843,7 @@ export function SpaceAvatar({ space }: { space: SerializedSpace }) {
     card selector, and its material would paint over the tint. */
 export function spaceAvatarStyle(space: SerializedSpace): CSSProperties {
   const seed = space.id || space.name;
-  const hue = Array.from(seed).reduce((total, char) => total + char.charCodeAt(0), 0) % 360;
+  const hue = Array.from(seed).reduce<number>((total, char) => total + char.charCodeAt(0), 0) % 360;
   return {
     backgroundColor: `hsl(${hue} 70% 42% / 0.16)`,
     boxShadow: `inset 0 0 0 1px hsl(${hue} 70% 42% / 0.3)`,

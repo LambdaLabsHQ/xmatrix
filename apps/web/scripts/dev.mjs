@@ -23,7 +23,7 @@ await dev({
     plugins: [{
       name: "xmatrix-worker-dev",
       configureServer(server) {
-        server.middlewares.use(async (incoming, outgoing, next) => {
+        server.middlewares.use((incoming, outgoing, next) => {
           const path = new URL(incoming.url, "http://localhost").pathname;
           if (path.startsWith("/static/mermaid/") || path.startsWith("/static/katex/")) {
             incoming.url = "/.cache/dev" + incoming.url;
@@ -33,7 +33,7 @@ await dev({
             && !incoming.headers.accept?.includes("text/html") && !["/robots.txt", "/sitemap.xml", "/app"].includes(path)) {
             return next();
           }
-          await serveRequest(incoming, outgoing, port, async request => {
+          void serveRequest(incoming, outgoing, port, async request => {
             const { default: worker } = await server.ssrLoadModule("/worker.mjs");
             const response = await worker.fetch(request, {
               NODE_ENV: "development",
@@ -48,7 +48,7 @@ await dev({
             if (!response.body || request.method !== "GET" || !response.headers.get("content-type")?.includes("text/html")) return response;
             const html = await server.transformIndexHtml(path, await response.text());
             return new Response(html, response);
-          });
+          }).catch(next);
         });
       },
     }],

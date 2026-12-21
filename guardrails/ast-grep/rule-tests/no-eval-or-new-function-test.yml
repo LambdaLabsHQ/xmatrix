@@ -1,0 +1,6 @@
+id: no-eval-or-new-function
+valid:
+  - 'const fn = (x: number) => x + 1;'
+invalid:
+  - 'eval("1 + 1");'
+  - 'new Function("return 1");'

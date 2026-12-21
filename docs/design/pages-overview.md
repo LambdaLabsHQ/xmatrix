@@ -74,9 +74,13 @@ were handled on this visit):
      `Last 7 days` / `Last 30 days`), marked `Now` or `Soon`, with clickable
      page chips and selection-driven `Discuss` (renamed from `Your call` and
      moved out of each stretch so the pyramid never repeats the same box).
-   - **System status**: live Space machines and working Agent count from the
-     client's existing fleet state, linking straight into Agents or an
-     individual Machine.
+   - **System status**: compact warm-paper Agent × Machine mini matrix built
+     from the client's existing fleet and registration catalog state
+     (monochrome ink plus the single brass attention accent), showing working
+     run counts, tightest quota usage bars, sign-in/limit blockers, strained
+     machine load, and offline machines without burying exceptions behind
+     `+N more`; each harness heading, machine row, and agent cell links
+     straight into `Agents` / `Machines`.
    - **Needs you**: what waits on this person in the Space and was asked within
      the week, as one list with the newest first.
    - Each open Norn request they hold (`ask`, `choose`, `confirm`), answered

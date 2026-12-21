@@ -1,9 +1,12 @@
 # Lint gates and public CI
 
-`scripts/ci.mjs` is the shared validation entrypoint. The `node-checks`
-partition runs Oxlint on tracked JavaScript and TypeScript, including tests and
-scripts. The Linux `rust-cli` partition runs Clippy on the complete workspace
-and all targets before the full Cargo suite. Native Windows still runs the full
+`scripts/ci.mjs` is the shared validation entrypoint. The `duplicates` static
+partition runs type-aware Oxlint (`oxlint-tsgolint`) alongside `ast-grep`,
+module-boundary checks, and `squawk` SQL DDL checks on tracked JavaScript,
+TypeScript, and SQL migrations (keeping the 4-CPU `node-checks` test runner
+free of multi-threaded linter CPU contention). The Linux `rust-cli` partition
+runs Clippy on the complete workspace and all targets before the full Cargo
+suite. Native Windows still runs the full
 Cargo suite. Install the pinned Rust 1.96.0 toolchain and its `clippy` component
 before running the Rust partition locally.
 
@@ -23,9 +26,10 @@ Recovery is a CI-validated forward release changing the shared compiler pin;
 do not restore ambient-default compilation or relax warning gates.
 
 Run the lint gates independently with `pnpm lint:check` and `pnpm lint:clippy`.
-Oxlint's configuration is `.oxlintrc.json` (exact version pinned in the
-lockfile); Clippy's thresholds are in `packages/cli-rs/clippy.toml`. Both
-gates fail on any warning: there is no frozen-debt allowance, so fix the source.
+Oxlint's configuration is `.oxlintrc.json` and runs with `--type-aware` via
+`oxlint-tsgolint` (exact versions pinned in the lockfile); Clippy's thresholds
+are in `packages/cli-rs/clippy.toml`. Both gates fail on any warning: there is
+no frozen-debt allowance, so fix the source.
 A deliberate exception is a `#[expect(lint, reason = "…")]` or an
 `eslint-disable-next-line` comment that says why. The existing Web ESLint rules
 remain available through its package's lint command.

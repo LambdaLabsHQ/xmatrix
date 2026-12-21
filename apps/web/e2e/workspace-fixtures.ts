@@ -1,10 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { agentAccessGrant, agentAccessModes, agentPresetById } from "@xmatrix/protocol";
 
 import {
-  CREATED_CHANNEL_ID,
   fixtureChannelCatalog,
-  fixtureChannelCreate,
   fixtureJson,
   fixtureFaces,
   fixtureRequestBodies,
@@ -29,23 +26,6 @@ export {
 };
 
 export const E2E_NOW = "2026-07-01T00:00:00.000Z";
-
-export const AGENT_ENVIRONMENT_QUERY = "**/api/xmatrix/agent-environments/query";
-/** The Hub's answer for a harness whose owner has not confirmed its access on
- * the machine: the grant and modes of the real preset, as the Hub resolves them. */
-export function unconfirmedAccess(harness: string) {
-  const preset = agentPresetById(harness);
-  return { version: 0, environment: null, fullAccess: agentAccessGrant(preset, "full"), accessModes: agentAccessModes(preset) };
-}
-/** Several harnesses asked about in one go, answered in the order they are read. */
-export function fixtureUnconfirmedAccessEach(page: Page, harnesses: string[]): Promise<void> {
-  return fixtureRule(page, { id: "environment", pattern: AGENT_ENVIRONMENT_QUERY, method: "POST",
-    responder: { kind: "sequence", responses: harnesses.map((harness) => ({ json: unconfirmedAccess(harness) })) } });
-}
-/** One harness is asked about per fixture; a later call answers for the next. */
-export function fixtureUnconfirmedAccess(page: Page, harness: string): Promise<void> {
-  return fixtureJson(page, "environment", AGENT_ENVIRONMENT_QUERY, unconfirmedAccess(harness), { method: "POST" });
-}
 
 export type WorkspaceStubFixtures = {
   /** People's and Agent Instances' pictures, keyed `user:<id>` / `agent:<instanceId>`, as the faces read answers them. */
@@ -141,31 +121,6 @@ export async function routeHumanSocket(
   } };
 }
 
-/**
- * Routes the Human socket so a test can say what the Hub says when a
- * Channel's launches, stops, continuations, executions or launch choices move:
- * the chips re-read their records then, and only then. Nothing polls.
- */
-export async function routeInvocationPush(page: Page, channelId = "channel-general") {
-  const sockets: Array<(message: unknown) => void> = [];
-  await routeHumanSocket(page, (frame, reply) => { if (frame.type === "human_connect") sockets.push(reply); });
-  return async () => {
-    await expect.poll(() => sockets.length).toBeGreaterThan(0);
-    for (const send of sockets) send({ type: "observable_event", event: { id: `invocations-${Date.now()}`,
-      type: "channel_invocations_changed", channelId, workspaceUserId: "system:xmatrix",
-      timestamp: new Date().toISOString(), metadata: {} } });
-  };
-}
-
-/** Enabled, routing-ready registrations of these harnesses on one machine, as the Space's catalog lists them. */
-export function harnessRegistrations(harnesses: readonly string[]) {
-  return harnesses.map((harness) => ({
-    key: { spaceId: E2E_SPACE.id, ownerUserId: "owner", machineId: "machine", harness },
-    displayName: harness, ownerName: "Owner", machineName: "Workstation", version: 1, state: "enabled",
-    models: [], routingReady: true, canManageOwnerGrant: false, canConfigureSpace: false, canRemoveFromSpace: false,
-  }));
-}
-
 export const E2E_CHANNEL = {
   id: "channel-general",
   spaceId: E2E_SPACE.id,
@@ -211,39 +166,6 @@ function openedChannel(fixtures: WorkspaceStubFixtures): { id: string; spaceId: 
   const spaceId = (fixtures.spaces?.[0] as { id?: string } | undefined)?.id;
   const channel = channels.find((item) => item.spaceId === spaceId) ?? channels[0];
   return channel?.id && channel.spaceId ? { id: channel.id, spaceId: channel.spaceId, name: channel.name ?? "" } : null;
-}
-
-/** A new conversation's create and first-message endpoints, answering as this Channel;
-    read back as "conversation-create" and "conversation-first-message". */
-export async function fixtureConversationCreate(page: Page, channel: Record<string, unknown>) {
-  await fixtureChannelCreate(page, "conversation-create", channel);
-  await fixtureJson(page, "conversation-first-message",
-    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"), { message: { messageId: "m-1" } }, { method: "POST" });
-}
-
-/** Opens the app and starts a new conversation with the conversation list's +; returns the draft. */
-export async function startNewConversation(page: Page) {
-  await page.goto("/app", { waitUntil: "domcontentloaded" });
-  await page.locator(".app-sidebar .app-list-create").click();
-  return page.getByTestId("new-conversation");
-}
-
-export async function startMobileNewConversation(page: Page) {
-  await page.goto("/app", { waitUntil: "domcontentloaded" });
-  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Flow" }).tap();
-  await page.getByRole("button", { name: "New flow" }).tap();
-  return page.getByTestId("new-conversation");
-}
-
-/** The workspace fixtures plus a page tree of these titles, each at the root, in order. */
-export async function installPageTreeStubs(page: Page, titles: string[]) {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await fixtureJson(page, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
-    pages: titles.map((title, index) => ({
-      pageId: `p-${title.toLowerCase()}`, parentPageId: null, title, position: String.fromCharCode(86 + index),
-      accessMode: "open", headRevision: 1, agentSuggestOnly: false, canEdit: true, updatedAt: E2E_NOW,
-    })),
-  });
 }
 
 /**
@@ -422,17 +344,6 @@ export async function openGeneralChannelWithHistory(
   });
 }
 
-/* A phone's screen change has landed: a conversation and its channel list have
-   finished trading places, and a dock tab's bar has finished sliding in with
-   its page. Layout read during either is a frame of the motion. */
-export async function screenChangeLanded(page: Page): Promise<void> {
-  await expect(page.locator("[data-list-transition], .app-dock-tab-slide-outgoing, .app-dock-tab-slide-incoming")).toHaveCount(0);
-  // More's child views have no sliding bar copy; their track still moves.
-  await expect.poll(() => page.locator(".app-mobile-dock-track").evaluateAll(tracks =>
-    tracks.every(track => track.getAnimations().every(animation => !animation.pending && animation.playState !== "running"))))
-    .toBe(true);
-}
-
 /* A conversation opens on a plain tail of its rows and the virtual list takes
    over a moment later. A spec that sends, or counts renders, from the first
    quarter second waits for that, as a reader's hands do. Call it once the
@@ -459,23 +370,6 @@ export async function routeChannelHistoryPages(
 }
 
 /**
- * A server whose first page is short but still reports `hasMore`. Proves the
- * client follows the server's continuation cursor rather than counting the rows
- * it happened to receive.
- */
-export async function sparseHeadChannelHistory(
-  page: Page,
-  history: ReadonlyArray<{ sequence: number }>,
-  firstPage: ReadonlyArray<{ sequence: number }>,
-) {
-  await fixtureRule(page, {
-    id: CHANNEL_HISTORY_PAGES_RULE,
-    pattern: "**/api/xmatrix/channels/channel-general/history**",
-    responder: { kind: "pagedHistory", mode: "sparse-head", messages: history, firstPage },
-  });
-}
-
-/**
  * The `beforeSequence` cursors the app asked this channel's history for. Reads
  * the in-page request log, so it is a promise where the old Node-side array was
  * synchronous — poll it rather than reading it once.
@@ -497,35 +391,8 @@ export function channelHistoryFixture(count: number, idPrefix: string) {
   }));
 }
 
-/* Open #general against a keyset-paged history. Which pages - or seeks - the
-   app asked for is read back with `requestedHistoryCursors(page)`. */
-export async function openGeneralChannelWithPagedHistory(
-  page: Page,
-  history: ReadonlyArray<{ sequence: number }>,
-): Promise<void> {
-  const channel = {
-    ...E2E_CHANNEL,
-    messageCount: history.length,
-    lastMessageSequence: history.length,
-    updatedAt: E2E_NOW,
-  };
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
-  await routeChannelHistoryPages(page, history);
-  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
-    waitUntil: "domcontentloaded",
-  });
-}
-
 /** Registration identity shared by Codex presence fixtures. */
 export const FIXTURE_AGENT_REGISTRATION = { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" };
-
-/** A modern Instance record (codex:1) as the Hub delivers it with a Channel. */
-export function codexInstanceRecord(channelId: string, extra: Record<string, unknown> = {}) {
-  return { id: `${channelId}:1`, channelId, channelInstanceId: "1",
-    label: "codex:1", agentName: "codex", status: "busy", connectedAt: E2E_NOW, lastSeenAt: E2E_NOW,
-    registration: { ownerUserId: "e2e-user", machineId: "machine", harness: "codex" },
-    revision: { version: 1, sequence: 1 }, ...extra };
-}
 
 /** Opens the Channel details drawer (always docked on wide desktop, overlay via More on mobile) and returns its `.app-details` container. */
 export async function openChannelDetails(page: Page): Promise<Locator> {
@@ -538,13 +405,4 @@ export async function openChannelDetails(page: Page): Promise<Locator> {
   }
   await expect(details).toBeVisible();
   return details;
-}
-
-/** Closes the mobile Channel details overlay sheet when open (no-op on wide desktop where the right rail is permanently docked). */
-export async function closeChannelDetails(page: Page): Promise<void> {
-  const back = page.getByRole("button", { name: "Back to channel" });
-  if (await back.isVisible()) {
-    await back.click();
-    await expect(page.locator(".app-details")).not.toBeVisible();
-  }
 }

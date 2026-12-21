@@ -100,10 +100,6 @@ html[data-app-theme] .xmatrix-app .app-message-surface {
   }
 }
 
-html[data-app-theme] .xmatrix-app .app-message-surface :is(.app-panel-header, .app-composer) {
-  background: transparent !important;
-}
-
 /* Message goal chips are status labels, not glass controls. Keep them readable
    even when a material theme overrides utility backgrounds inside the timeline. */
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-goal-status-badge,
@@ -158,18 +154,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app
   --app-liquid-backdrop-filter: var(--app-liquid-material) var(--app-liquid-lens,) var(--app-liquid-vibrancy) !important;
   -webkit-backdrop-filter: var(--app-liquid-backdrop-filter) !important;
   backdrop-filter: var(--app-liquid-backdrop-filter) !important;
-}
-
-@media (max-width: 767px) {
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-shell {
-    background: transparent !important;
-    background-color: transparent !important;
-    background-image: none !important;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-    box-shadow: none !important;
-    filter: none !important;
-  }
 }
 
 /* the slab-level glass tokens (consumed by LiquidGlassSurface panes) */

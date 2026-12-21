@@ -1,0 +1,6 @@
+id: no-unreviewed-inner-html
+valid:
+  - 'el.textContent = label;'
+invalid:
+  - 'el.innerHTML = raw;'
+  - 'document.write(raw);'

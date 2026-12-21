@@ -11,7 +11,7 @@ import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver 
 import { describeError, UserFacingProblem } from "@/lib/user-facing-error";
 import type { DocumentEditorBinding } from "./channel-document-window";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
-import { type ComposerField } from "./composer-editor";
+import { type ComposerField } from "./editor-mention-decorations";
 import { composerSendDraft, updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { documentFileReference, channelMediaUrl, countUnplacedAttachments, sentPictures, withoutPendingPictures } from "./inline-attachments";
 import { markdownCursorOffsetsOf, editableMarkdownOf, LIVE_BLOCK_BROADCAST_THROTTLE_MS, LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS, LIVE_BLOCK_KEEPALIVE_MS, planReferenceBindingRewrites, proseMirrorPosOfMarkdownOffset, liveBlockPauseLanding, shouldBufferLiveBlockAutoCommit, shouldKeepLiveBlockOpenOnBlur } from "./live-block-editor-helpers";
@@ -1033,7 +1033,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         // Notify parent row immediately on pause/keepup/unmount CRDT flushes so Read mode
         // holds the flushed body even if the user clicks away before Hub's `committed` notice
         // arrives (preventing a flash or apparent loss back to the previous PG snapshot).
-        propsRef.current.onCommit(committedBody, { ...meta, flushId, keepOpen: true });
+        void propsRef.current.onCommit(committedBody, { ...meta, flushId, keepOpen: true });
         return undefined;
       };
       if (attachments.length === 0) {

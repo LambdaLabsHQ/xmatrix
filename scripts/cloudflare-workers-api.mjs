@@ -149,7 +149,7 @@ export function createCloudflareWorkersApi({
     return payload?.result ?? null;
   }
 
-  async function requestUrl(method, url, suffix, body = undefined) {
+  async function requestUrl(method, url, suffix, body) {
     const response = await fetchImpl(url, {
       method,
       headers: {
@@ -162,7 +162,7 @@ export function createCloudflareWorkersApi({
     return parseResponse(response, method, suffix);
   }
 
-  function request(method, suffix, body = undefined) {
+  function request(method, suffix, body) {
     return requestUrl(method, `${scriptBase}${suffix}`, suffix, body);
   }
 

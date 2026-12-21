@@ -32,8 +32,9 @@ import { PhoneOverviewEntry, overviewLeft, usePageOverview, useSpaceLiveOverview
 import { LiveOverviewArchiveBriefings, LiveOverviewControlButton, LiveOverviewDocumentPanel, OverviewPersonalRestrictedCard } from "./page-overview-live";
 import { OVERVIEW_TITLE, canShowLiveOverviewControl, overviewBriefingDiscussion, overviewChanges,
   overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewSeenThrough, overviewWaits, resultAgent, resultKey, type OverviewHandled,
-  type OverviewNeed, type OverviewSystemStatus } from "./page-overview-model";
+  overviewSeenThrough, overviewSystemHarnessShortName, overviewSystemVisibleHarnesses,
+  overviewSystemVisibleMachines, overviewWaits, resultAgent, resultKey, type OverviewHandled,
+  type OverviewNeed, type OverviewSystemCell, type OverviewSystemStatus } from "./page-overview-model";
 
 export { PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests };
 
@@ -101,16 +102,273 @@ const TODO_SKELETON_ROWS = [
   { title: "9.5rem", body: "82%" },
 ] as const;
 
-function Heading({ title, count, tone, note, children }: { title: string; count: number; tone?: "attention" | "alert";
+function Heading({ title, count, tone, note, children }: { title: string; count?: number; tone?: "attention" | "alert";
   note?: string; children?: ReactNode }) {
   return (
     <div className={OVERVIEW_HEADING_ROW_CLASS}>
       <h2 className={cn("text-[15px] font-extrabold tracking-tight", tone === "attention" && statusInkClass("attention"),
         tone === "alert" && "text-destructive")}>
-        {title}<span className="ml-1.5 font-medium text-muted-foreground tabular-nums">{count}</span>
+        {title}{count !== undefined && <span className="ml-1.5 font-medium text-muted-foreground tabular-nums">{count}</span>}
       </h2>
       {children ?? (note ? <span className="truncate text-[13px] text-muted-foreground">{note}</span> : null)}
     </div>
+  );
+}
+
+const SYSTEM_MATRIX_HEAD_RULE = "[border-bottom:1px_solid_color-mix(in_oklab,var(--foreground)_10%,transparent)]";
+const SYSTEM_MATRIX_ROW_RULE = "[border-bottom:1px_solid_color-mix(in_oklab,var(--foreground)_6.5%,transparent)]";
+
+function OverviewSystemCellReadout({ cell }: { cell: OverviewSystemCell }) {
+  if (cell.kind === "absent") {
+    return <span className="text-[11px] text-foreground/20" aria-hidden="true">—</span>;
+  }
+  if (cell.kind === "attention") {
+    return (
+      <span className={cn("block truncate text-[11px] font-semibold", statusInkClass("attention"))}>
+        {cell.label ?? "Check"}
+      </span>
+    );
+  }
+  if (cell.kind === "paused") {
+    return <span className="text-[11px] text-muted-foreground/65">{cell.label ?? "Off"}</span>;
+  }
+  if (cell.kind === "working") {
+    return (
+      <span className="inline-flex w-full max-w-[48px] flex-col items-center gap-[3px]">
+        <span className="inline-flex items-center justify-center rounded-[6px] bg-foreground px-1.5 py-[1.5px] text-[10.5px] leading-[1.2] font-bold whitespace-nowrap text-[var(--app-panel-paper,var(--background))] tabular-nums">
+          {cell.label}
+        </span>
+        {cell.usagePercent !== undefined && (
+          <span className="block h-[3px] w-full overflow-hidden rounded-full bg-foreground/10" aria-hidden="true">
+            <span
+              className={cn("block h-full rounded-full", cell.usageHigh ? "bg-[var(--m-ink-attention,var(--accent))]" : "bg-foreground/50")}
+              style={{ width: `${Math.max(cell.usagePercent, 4)}%` }}
+            />
+          </span>
+        )}
+      </span>
+    );
+  }
+  if (cell.usagePercent !== undefined) {
+    return (
+      <span className="inline-flex w-full max-w-[48px] flex-col items-center gap-[3px]">
+        <span className={cn("text-[11px] leading-none tabular-nums",
+          cell.usageHigh ? cn("font-semibold", statusInkClass("attention")) : "font-medium text-muted-foreground")}>
+          {cell.usagePercent}%
+        </span>
+        <span className="block h-[3px] w-full overflow-hidden rounded-full bg-foreground/10" aria-hidden="true">
+          <span
+            className={cn("block h-full rounded-full", cell.usageHigh ? "bg-[var(--m-ink-attention,var(--accent))]" : "bg-foreground/50")}
+            style={{ width: `${Math.max(cell.usagePercent, 4)}%` }}
+          />
+        </span>
+      </span>
+    );
+  }
+  return <span className="text-[11px] font-medium text-muted-foreground/75">{cell.label ?? "Ready"}</span>;
+}
+
+/**
+ * Compact warm-paper Agent × Machine mini matrix for the Overview right rail:
+ * monochrome ink plus the single brass attention accent, showing working runs,
+ * tightest quota bars, sign-in/limit blockers, and machine strain directly in cells.
+ */
+function OverviewSystemStatusCard({ systemStatus }: { systemStatus: OverviewSystemStatus }) {
+  const { visible: harnesses, hiddenCount: hiddenHarnesses } = overviewSystemVisibleHarnesses(systemStatus.harnesses);
+  const { visible: machines, hiddenCount: hiddenMachines } = overviewSystemVisibleMachines(systemStatus.machines);
+  const showMatrix = harnesses.length > 0 && machines.length > 0;
+  const summaryPrimary = systemStatus.workingAgents > 0
+    ? `${systemStatus.workingAgents} working`
+    : systemStatus.onlineMachines > 0 ? "All agents idle" : "No machine online";
+  const onlineFraction = `${systemStatus.onlineMachines}/${systemStatus.totalMachines} online`;
+  const overflowParts = [
+    hiddenMachines > 0 ? `+${hiddenMachines} more ${hiddenMachines === 1 ? "machine" : "machines"}` : null,
+    hiddenHarnesses > 0 ? `+${hiddenHarnesses} more ${hiddenHarnesses === 1 ? "agent" : "agents"}` : null,
+  ].filter(Boolean);
+
+  return (
+    <section data-testid="overview-system-status">
+      <Heading title="System status">
+        {systemStatus.onOpenFleet ? (
+          <button type="button" onClick={systemStatus.onOpenFleet}
+            className="inline-flex items-center gap-0.5 text-[13px] text-muted-foreground hover:text-foreground">
+            <span>Agents</span>
+            <ChevronRight className="size-3.5" aria-hidden="true" />
+          </button>
+        ) : (
+          <span className="truncate text-[13px] text-muted-foreground tabular-nums">
+            {onlineFraction}
+          </span>
+        )}
+      </Heading>
+      <div className={OVERVIEW_CARD_CLASS}>
+        <div className="flex min-w-0 items-baseline justify-between gap-2 text-[12.5px] text-muted-foreground tabular-nums">
+          <span className="min-w-0 truncate">
+            <strong className="font-semibold text-foreground">{summaryPrimary}</strong>
+            {(systemStatus.workingAgents > 0 || systemStatus.attentionCount > 0) && systemStatus.totalMachines > 0 && (
+              <> · {onlineFraction}</>
+            )}
+          </span>
+          {systemStatus.attentionCount > 0 ? (
+            <span className={cn("shrink-0 font-semibold", statusInkClass("attention"))} data-testid="overview-system-attention">
+              {systemStatus.attentionCount} {systemStatus.attentionCount === 1 ? "needs" : "need"} attention
+            </span>
+          ) : systemStatus.workingAgents === 0 && systemStatus.totalMachines > 0 ? (
+            <span className="shrink-0">{onlineFraction}</span>
+          ) : null}
+        </div>
+
+        {showMatrix ? (
+          <table className="mt-2.5 w-full table-fixed border-collapse tabular-nums" data-testid="overview-system-matrix">
+            <thead>
+              <tr>
+                <th scope="col" className={cn("w-[34%] pb-1.5 pr-1.5 text-left align-bottom text-[11px] font-semibold text-muted-foreground/80", SYSTEM_MATRIX_HEAD_RULE)}>
+                  Machine
+                </th>
+                {harnesses.map((harness) => {
+                  const shortLabel = overviewSystemHarnessShortName(harness);
+                  const headContent = (
+                    <>
+                      <Face of={{ kind: "agent", name: harness, harness }} size="xs" glass={false} showKindBadge={false}
+                        className="mx-auto mb-0.5 shrink-0" />
+                      <span className="block truncate text-[10px] leading-[1.1] font-medium text-muted-foreground/80">
+                        {shortLabel}
+                      </span>
+                    </>
+                  );
+                  return (
+                    <th key={harness} scope="col" className={cn("px-0.5 pb-1.5 text-center align-bottom font-normal", SYSTEM_MATRIX_HEAD_RULE)}>
+                      {systemStatus.onOpenAgent ? (
+                        <button type="button" onClick={() => systemStatus.onOpenAgent?.(`agent:${harness}`)}
+                          title={harness} aria-label={`Open ${harness}`}
+                          className="mx-auto block w-full rounded-md py-0.5 transition-colors hover:bg-foreground/[0.045]">
+                          {headContent}
+                        </button>
+                      ) : (
+                        <span title={harness} className="block py-0.5">{headContent}</span>
+                      )}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {machines.map((machine, index) => {
+                const rowRule = index < machines.length - 1 ? SYSTEM_MATRIX_ROW_RULE : undefined;
+                const dotClass = !machine.online
+                  ? "bg-transparent shadow-[inset_0_0_0_1.3px_var(--muted-foreground)] opacity-60"
+                  : machine.stalled
+                    ? "bg-[var(--m-ink-attention,var(--accent))]"
+                    : "bg-foreground";
+                const machineLabel = (
+                  <div className="min-w-0">
+                    <div className={cn("flex min-w-0 items-center gap-1.5 text-[12.5px] leading-tight",
+                      machine.online ? "font-semibold text-foreground" : "font-medium text-muted-foreground/75")}>
+                      <span className={cn("size-[5.5px] shrink-0 rounded-full", dotClass)} aria-hidden="true" />
+                      <span className="min-w-0 truncate">{machine.name}</span>
+                    </div>
+                    {machine.online && (machine.stalled || machine.loadAlert) && (
+                      <div className={cn("mt-0.5 truncate pl-[11.5px] text-[10px] leading-tight font-semibold", statusInkClass("attention"))}>
+                        {machine.stalled ? "Unresponsive" : machine.loadAlert}
+                      </div>
+                    )}
+                  </div>
+                );
+                return (
+                  <tr key={machine.id} data-testid="overview-system-machine-row">
+                    <th scope="row" className={cn("py-2 pr-1.5 text-left align-middle font-normal", rowRule)}>
+                      {systemStatus.onOpenMachine ? (
+                        <button type="button" onClick={() => systemStatus.onOpenMachine?.(machine.id)}
+                          className="-mx-1 block w-[calc(100%+0.5rem)] rounded-md px-1 py-0.5 text-left transition-colors hover:bg-foreground/[0.045]">
+                          {machineLabel}
+                        </button>
+                      ) : machineLabel}
+                    </th>
+                    {!machine.online ? (
+                      <td colSpan={harnesses.length} className={cn("py-2 pl-1 text-right align-middle text-[11px] text-muted-foreground/75", rowRule)}>
+                        {machine.pausedAgents && machine.pausedAgents > 0
+                          ? `offline · ${machine.pausedAgents} paused`
+                          : "offline"}
+                      </td>
+                    ) : harnesses.map((harness) => {
+                      const cell: OverviewSystemCell = machine.cells?.[harness] ?? { kind: "absent", label: null, working: 0 };
+                      const cellTitle = cell.detail
+                        ? `${harness} on ${machine.name}: ${cell.detail}`
+                        : cell.kind === "absent"
+                          ? `${harness} not on ${machine.name}`
+                          : `${harness} on ${machine.name}: ${cell.usagePercent !== undefined ? `${cell.usagePercent}% used` : (cell.label ?? "Ready")}`;
+                      return (
+                        <td key={harness} className={cn("px-0.5 py-2 text-center align-middle", rowRule)}>
+                          {cell.agentId && systemStatus.onOpenAgent ? (
+                            <button type="button" onClick={() => systemStatus.onOpenAgent?.(cell.agentId!)}
+                              title={cellTitle} aria-label={cellTitle}
+                              className="mx-auto flex w-full items-center justify-center rounded-md py-0.5 transition-colors hover:bg-foreground/[0.05]">
+                              <OverviewSystemCellReadout cell={cell} />
+                            </button>
+                          ) : (
+                            <span title={cellTitle} className="flex w-full items-center justify-center py-0.5">
+                              <OverviewSystemCellReadout cell={cell} />
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : machines.length > 0 ? (
+          <ul className="mt-2 min-w-0 divide-y divide-foreground/10">
+            {machines.map((machine) => {
+              const dotClass = !machine.online
+                ? "bg-transparent shadow-[inset_0_0_0_1.3px_var(--muted-foreground)] opacity-60"
+                : machine.stalled
+                  ? "bg-[var(--m-ink-attention,var(--accent))]"
+                  : "bg-foreground";
+              const rowContent = (
+                <>
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <span className={cn("size-[6px] shrink-0 rounded-full", dotClass)} aria-hidden="true" />
+                    <span className={cn("truncate font-medium", !machine.online && "text-muted-foreground")}>{machine.name}</span>
+                  </span>
+                  <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">
+                    {machine.working > 0 ? (
+                      <span className="inline-flex items-center rounded-[6px] bg-foreground px-1.5 py-[1px] text-[10.5px] font-bold text-[var(--app-panel-paper,var(--background))]">
+                        {machine.working} run
+                      </span>
+                    ) : machine.stalled ? (
+                      <span className={cn("font-semibold", statusInkClass("attention"))}>Unresponsive</span>
+                    ) : machine.online ? "Ready" : "offline"}
+                  </span>
+                </>
+              );
+              return (
+                <li key={machine.id} className="min-w-0">
+                  {systemStatus.onOpenMachine ? (
+                    <button type="button" onClick={() => systemStatus.onOpenMachine?.(machine.id)}
+                      className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-left text-[13px] hover:bg-foreground/[0.045]">
+                      {rowContent}
+                    </button>
+                  ) : (
+                    <div className="flex min-w-0 items-center justify-between gap-2 py-1.5 text-[13px]">
+                      {rowContent}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+
+        {overflowParts.length > 0 && systemStatus.onOpenFleet && (
+          <button type="button" onClick={systemStatus.onOpenFleet}
+            className="mt-1.5 text-[12px] text-muted-foreground hover:text-foreground">
+            {overflowParts.join(" · ")}
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -602,77 +860,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
         </section>
       )}
       {hasSystemStatus && systemStatus && (
-        <section data-testid="overview-system-status">
-          <Heading title="System status" count={systemStatus.onlineMachines}>
-            {systemStatus.onOpenFleet ? (
-              <button type="button" onClick={systemStatus.onOpenFleet}
-                className="inline-flex items-center gap-0.5 text-[13px] text-muted-foreground hover:text-foreground">
-                <span>Agents</span>
-                <ChevronRight className="size-3.5" aria-hidden="true" />
-              </button>
-            ) : (
-              <span className="truncate text-[13px] text-muted-foreground tabular-nums">
-                {systemStatus.onlineMachines}/{systemStatus.totalMachines} online
-              </span>
-            )}
-          </Heading>
-          <div className={OVERVIEW_CARD_CLASS}>
-            <div className="flex min-w-0 items-center justify-between gap-2 text-[14px]">
-              <span className="inline-flex min-w-0 items-center gap-2 font-semibold">
-                <span className={cn("size-2 shrink-0 rounded-full",
-                  systemStatus.workingAgents > 0 ? "animate-pulse bg-[oklch(0.6_0.16_150)]"
-                    : systemStatus.onlineMachines > 0 ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/40")}
-                  aria-hidden="true" />
-                <span className="truncate">
-                  {systemStatus.workingAgents > 0
-                    ? `${systemStatus.workingAgents} ${systemStatus.workingAgents === 1 ? "agent" : "agents"} working`
-                    : systemStatus.onlineMachines > 0 ? "All agents idle" : "No machine online"}
-                </span>
-              </span>
-              <span className="shrink-0 text-[12.5px] text-muted-foreground tabular-nums">
-                {systemStatus.onlineMachines}/{systemStatus.totalMachines} online
-              </span>
-            </div>
-            {systemStatus.machines.length > 0 && (
-              <ul className="mt-2 min-w-0 divide-y divide-foreground/10">
-                {systemStatus.machines.slice(0, 4).map((machine) => {
-                  const rowContent = (
-                    <>
-                      <span className="inline-flex min-w-0 items-center gap-2">
-                        <span className={cn("size-1.5 shrink-0 rounded-full",
-                          machine.online ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/40")} aria-hidden="true" />
-                        <span className={cn("truncate font-medium", !machine.online && "text-muted-foreground")}>{machine.name}</span>
-                      </span>
-                      <span className="shrink-0 text-[12.5px] text-muted-foreground tabular-nums">
-                        {machine.working > 0 ? `${machine.working} working` : machine.online ? "online" : "offline"}
-                      </span>
-                    </>
-                  );
-                  return (
-                    <li key={machine.id} className="min-w-0">
-                      {systemStatus.onOpenMachine ? (
-                        <button type="button" onClick={() => systemStatus.onOpenMachine?.(machine.id)}
-                          className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center justify-between gap-2 rounded-lg px-1.5 py-1.5 text-left text-[13.5px] hover:bg-foreground/[0.045]">
-                          {rowContent}
-                        </button>
-                      ) : (
-                        <div className="flex min-w-0 items-center justify-between gap-2 py-1.5 text-[13.5px]">
-                          {rowContent}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {systemStatus.machines.length > 4 && systemStatus.onOpenFleet && (
-              <button type="button" onClick={systemStatus.onOpenFleet}
-                className="mt-1 text-[12.5px] text-muted-foreground hover:text-foreground">
-                +{systemStatus.machines.length - 4} more machines
-              </button>
-            )}
-          </div>
-        </section>
+        <OverviewSystemStatusCard systemStatus={systemStatus} />
       )}
       {needed.rows.length > 0 && (
         <section>

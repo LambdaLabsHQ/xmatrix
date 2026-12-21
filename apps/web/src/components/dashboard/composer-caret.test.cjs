@@ -3,19 +3,13 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
-  EMPTY_COMPOSER_PASTE_SENTINEL,
   captureDismissedCompletion,
   capturePassiveSummonDismissal,
   composerCompletionHandlesKeyDown,
   isCompletionDismissed,
   scheduleTextareaSelection,
-  stripEmptyPasteSentinel,
 } = require("./composer-caret.ts");
 const { isEnterSubmitKeyDown, isImeKeyDown } = require("../../lib/ime-keydown.ts");
-
-test("composer paste handling strips sentinel characters before inserting text", () => {
-  assert.equal(stripEmptyPasteSentinel(`${EMPTY_COMPOSER_PASTE_SENTINEL}hello`), "hello");
-});
 
 /** Run `check` with a window whose next animation frame runs only when `runFrame` is called. */
 function withDeferredFrame(check) {

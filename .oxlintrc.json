@@ -1,6 +1,52 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["eslint", "typescript", "unicorn", "react"],
+  "plugins": ["eslint", "typescript", "unicorn", "react", "promise"],
   "categories": { "correctness": "warn" },
-  "ignorePatterns": ["apps/chrome-extension/snapshot/playwright/**", "packages/core-mbt/generated/**"]
+  "ignorePatterns": ["apps/chrome-extension/snapshot/playwright/**", "packages/core-mbt/generated/**"],
+  "rules": {
+    "typescript/await-thenable": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": ["error", { "checksVoidReturn": { "attributes": false } }],
+    "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
+    "typescript/restrict-plus-operands": "error",
+    "typescript/no-useless-default-assignment": "error",
+    "typescript/no-for-in-array": "error",
+    "typescript/no-array-delete": "error",
+    "typescript/no-mixed-enums": "error",
+    "typescript/no-unsafe-unary-minus": "error",
+    "typescript/no-unsafe-enum-comparison": "error",
+    "typescript/no-non-null-asserted-nullish-coalescing": "error",
+    "promise/no-new-statics": "error",
+    "promise/valid-params": "error",
+    "promise/no-callback-in-promise": "off",
+    "react/jsx-no-script-url": "error",
+    "typescript/no-redundant-type-constituents": "off",
+    "typescript/no-base-to-string": "off",
+    "typescript/unbound-method": "off",
+    "typescript/no-misused-spread": "off",
+    "typescript/require-array-sort-compare": "off",
+    "typescript/restrict-template-expressions": "off",
+    "typescript/no-meaningless-void-operator": "off",
+    "typescript/no-duplicate-type-constituents": "off",
+    "typescript/no-implied-eval": "off"
+  },
+  "overrides": [
+    {
+      "files": ["**/test/**", "**/tests/**", "**/e2e/**", "**/*.test.*", "**/*.spec.*", "**/*.e2e.*"],
+      "rules": {
+        "typescript/no-floating-promises": "off",
+        "typescript/no-misused-promises": "off",
+        "typescript/await-thenable": "off",
+        "typescript/no-useless-default-assignment": "off",
+        "typescript/restrict-plus-operands": "off",
+        "typescript/switch-exhaustiveness-check": "off"
+      }
+    },
+    {
+      "files": ["packages/hub/src/vendor/**"],
+      "rules": {
+        "typescript/switch-exhaustiveness-check": "off"
+      }
+    }
+  ]
 }

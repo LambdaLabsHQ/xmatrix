@@ -146,6 +146,10 @@ function codeqlConfig({ paths = [], ignore = [] }) {
   ].join("\n");
 }
 
+const CODEQL_CUSTOM_QUERIES = Object.freeze({
+  "javascript-typescript": "security-extended,./.github/codeql/xmatrix-js-queries",
+});
+
 /**
  * The CodeQL analyses for `scope` on `channel`: its languages
  * (codeqlLanguages), each whole or in its parts, with the alert category each
@@ -156,6 +160,7 @@ export function codeqlAnalyses(scope, channel) {
     language,
     part: part.part,
     category: part.part === "all" ? `/language:${language}` : `/language:${language}/${part.part}`,
+    queries: CODEQL_CUSTOM_QUERIES[language] ?? "security-extended",
     config: codeqlConfig(part),
   })));
 }
