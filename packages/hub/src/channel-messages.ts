@@ -595,15 +595,13 @@ export async function channelMessageCommand(
       const newSummons = editMentionScope && actorUserId
         ? addedSummonTexts(prevBody, editedBody)
         : [];
-      const hasNewInstanceSummon = newSummons.length > 0 || Boolean(editMentionScope && actorUserId && input.invocationSelections !== undefined);
       const wakeAllOnEdit = Boolean(editMentionScope &&
-        (editMentionScope.hasBroadcast || (!editMentionScope.hasExact && !hasNewInstanceSummon)));
+        (editMentionScope.hasBroadcast || !editMentionScope.hasExact));
       let presence = editMentionScope && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
         : undefined;
       const wakeTargetIds = editMentionScope && !wakeAllOnEdit && presence
         ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, {
-            hasNewInstanceSummon,
             previousBody: prevBody,
             ...(editingAgentInstanceId ? { excludeInstanceId: editingAgentInstanceId } : {}),
           })
@@ -656,7 +654,7 @@ export async function channelMessageCommand(
       };
       const postWakeTasks: Promise<unknown>[] = [];
       if (editMentionScope && typeof edited.messageId === "string") {
-        const plan = selectEditRestingWakePlan(edited, presence?.instanceRecords ?? [], { hasNewInstanceSummon, previousBody: prevBody });
+        const plan = selectEditRestingWakePlan(edited, presence?.instanceRecords ?? [], { previousBody: prevBody });
         postWakeTasks.push(wakeRestingAgentsForBlockChange(env, {
           channelId,
           messageId: edited.messageId,

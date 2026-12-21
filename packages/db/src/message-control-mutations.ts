@@ -1447,6 +1447,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     includeLiveRouting?: boolean;
     /** Empty for all peers, directed for mentions, null for context-only mutations. */
     wakeMentionScope?: string | null;
+    editedBy?: Record<string, unknown> | null;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;

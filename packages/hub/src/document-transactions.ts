@@ -259,10 +259,15 @@ function resolveFlowSpanOffsets(
 }
 
 export function documentActorSnapshot(actor: DocumentWriteActor): Record<string, unknown> {
+  const label = actor.from.label ?? actor.from.name ?? actor.principal.id;
   return {
     kind: actor.principal.kind,
     id: actor.principal.id,
-    name: actor.from.name ?? actor.from.label ?? actor.principal.id,
+    name: actor.from.name ?? label,
+    label,
+    ...(actor.principal.kind === "user"
+      ? { userId: actor.principal.id }
+      : { identityId: actor.principal.id }),
     ...(actor.run?.instanceId ? { instanceId: actor.run.instanceId } : {}),
   };
 }

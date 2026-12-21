@@ -85,33 +85,37 @@ test("deliverDocumentPatchBatchSideEffects pushes every edit to existing Agents 
     openQuestionsByInstance: {},
   };
 
+  const deliverEdit = (contentRevision, entityVersion, previousBody, body, editedAt) =>
+    deliverDocumentPatchBatchSideEffects(
+      env,
+      "ch-1",
+      {
+        contentRevision,
+        liveRouting,
+        editedMessages: [
+          {
+            previousBody,
+            message: {
+              messageId: "m-4",
+              channelId: "ch-1",
+              sequence: 4,
+              entityVersion,
+              body,
+              editedAt,
+              from: { kind: "user", userId: "u-daniel", label: "Daniel" },
+            },
+          },
+        ],
+        tombstoneMessages: [],
+      },
+      principal,
+      {},
+    );
+
   // Edit v2: adds prose AND a new @codex summon. Existing live & resting Agents
   // must still receive v2 AND @codex must be launched once.
-  const v2 = await deliverDocumentPatchBatchSideEffects(
-    env,
-    "ch-1",
-    {
-      contentRevision: 10,
-      liveRouting,
-      editedMessages: [
-        {
-          previousBody: "我们早就",
-          message: {
-            messageId: "m-4",
-            channelId: "ch-1",
-            sequence: 4,
-            entityVersion: 2,
-            body: "我们早就定过，所有修改都要推送\n\n@codex 你来一起审查",
-            editedAt: "2026-12-21T09:40:33Z",
-            from: { kind: "user", userId: "u-daniel", label: "Daniel" },
-          },
-        },
-      ],
-      tombstoneMessages: [],
-    },
-    principal,
-    {},
-  );
+  const v2Body = "我们早就定过，所有修改都要推送\n\n@codex 你来一起审查";
+  const v2 = await deliverEdit(10, 2, "我们早就", v2Body, "2026-12-21T09:40:33Z");
 
   assert.equal(deliveries.length, 1);
   assert.equal(deliveries[0].deliveryKind, "update");
@@ -129,31 +133,7 @@ test("deliverDocumentPatchBatchSideEffects pushes every edit to existing Agents 
 
   // Edit v3: refines prose beside existing @codex. Existing Agents must receive v3,
   // and @codex must NOT be launched a second time.
-  const v3 = await deliverDocumentPatchBatchSideEffects(
-    env,
-    "ch-1",
-    {
-      contentRevision: 11,
-      liveRouting,
-      editedMessages: [
-        {
-          previousBody: "我们早就定过，所有修改都要推送\n\n@codex 你来一起审查",
-          message: {
-            messageId: "m-4",
-            channelId: "ch-1",
-            sequence: 4,
-            entityVersion: 3,
-            body: "我们早就定过，所有修改都要推送，不允许特殊处理\n\n@codex 你来一起审查",
-            editedAt: "2026-12-21T09:40:40Z",
-            from: { kind: "user", userId: "u-daniel", label: "Daniel" },
-          },
-        },
-      ],
-      tombstoneMessages: [],
-    },
-    principal,
-    {},
-  );
+  const v3 = await deliverEdit(11, 3, v2Body, "我们早就定过，所有修改都要推送，不允许特殊处理\n\n@codex 你来一起审查", "2026-12-21T09:40:40Z");
 
   assert.equal(deliveries.length, 2);
   assert.equal(deliveries[1].wakeAllLiveAgents, true, "existing live Agents must receive v3");
