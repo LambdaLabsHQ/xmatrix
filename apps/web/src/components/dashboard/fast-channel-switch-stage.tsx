@@ -4,7 +4,6 @@ import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { useMemo, useSyncExternalStore } from "react";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { useConversationPages } from "@/components/pages/conversation-page-cards";
-import { DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME, RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import type { MessageTimeline, TimelineItem } from "./workspace-message-timeline";
 
 type MessageTimelineProps = ComponentProps<typeof MessageTimeline>;
@@ -131,17 +130,6 @@ export function createFastChannelSwitchStore(): FastChannelSwitchStore {
   };
 }
 
-// Staging excludes saved drafts. Reserve exactly the empty editor's prose
-// line and row padding until the shell can mount the target's real editor.
-// Never bind the previous Channel's composer during this first paint.
-function renderEmptyTailLine() {
-  return (
-    <div aria-hidden="true" className={DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME}>
-      <div className={RICH_MESSAGE_CLASS_NAME}><br /></div>
-    </div>
-  );
-}
-
 export function FastConversationSwitchBoundary({
   TimelineComponent,
   store,
@@ -197,7 +185,9 @@ export function FastConversationSwitchBoundary({
       linkedMemoryPages={previewLinkedPages}
       draftChannelMode={false}
       channelCreating={false}
-      renderTailSlot={timelineProps.desktopDocumentFlow ? renderEmptyTailLine : undefined}
+      // Staged desktop histories have no draft. Keep the same click-to-write
+      // footer as the committed timeline, without the departing Flow's editor.
+      renderTailSlot={undefined}
     />
   );
 }

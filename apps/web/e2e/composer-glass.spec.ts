@@ -1,3 +1,4 @@
+import { channelMediaFixture } from "./channel-media-fixture";
 import { expect, test } from "./fixtures";
 import { type Page } from "@playwright/test";
 import {
@@ -116,10 +117,12 @@ test.describe("mock-auth app fixture", () => {
     await page.getByTestId("document-tail-trigger").tap();
     const editor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]').first();
     await editor.fill("iOS video bug");
+    const buffer = Buffer.from("mobile video fixture");
+    const { markdown, contentHash } = channelMediaFixture("mobile-bug.mp4", buffer);
     await page.locator('[data-testid="document-tail-slot"] input[type="file"]').setInputFiles({
       name: "mobile-bug.mp4",
       mimeType: "video/mp4",
-      buffer: Buffer.from("mobile video fixture"),
+      buffer,
     });
     await expect(editor.getByTestId("live-block-inline-video")).toBeVisible();
     await expect(editor.locator("video")).toHaveAttribute("src", /^blob:/u);
@@ -138,13 +141,13 @@ test.describe("mock-auth app fixture", () => {
         objectKey?: string;
       }>;
     }>;
-    expect(sentPayload.body).toMatch(/iOS video bug[\s\S]*!\[mobile-bug\.mp4\]\(attachment:1\)/u);
+    expect(sentPayload.body).toBe(`iOS video bug\n\n${markdown}`);
     expect(sentPayload.attachments).toEqual([
       expect.objectContaining({
         attachmentId: expect.any(String),
         mimeType: "video/mp4",
-        contentHash: expect.stringMatching(/^[0-9a-f]{64}$/u),
-        objectKey: expect.stringMatching(/^objects\/[0-9a-f]{64}$/u),
+        contentHash,
+        objectKey: `objects/${contentHash}`,
       }),
     ]);
     expect(await fixtureRequests(page, "r2-uploads")).toEqual([
