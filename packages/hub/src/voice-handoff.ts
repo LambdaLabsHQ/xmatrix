@@ -90,30 +90,43 @@ function isDefinitiveVoiceSourceRejection(error: unknown): boolean {
     && record.status !== 408 && record.status !== 429;
 }
 
+const VOICE_SOURCE_READ_BACKOFF_MS = [50, 150] as const;
+
 /** Verifies a structured voice final against its persisted handoff source.
+ * Retries transient read failures a bounded number of times before failing
+ * closed with a retryable 503 so the live goodbye preview stays intact across
+ * brief DB blips while raw control JSON is never committed as a final reply.
  * Definitive missing/forbidden/recalled rejections or call mismatches fall back
- * to ordinary prose (no action), while transient read failures fail closed with
- * a retryable 503 so raw control JSON is never committed as a final reply. */
+ * immediately to ordinary prose (no action). */
 export async function resolveVoiceFinalWithSource(
   body: string,
   executionId: unknown,
   principalKind: string,
   readSource: (blockId: string) => Promise<Pick<VoiceSource, "metadata">>,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ) {
   const final = voiceFinal(body, executionId);
   if (!final || principalKind !== "agent") return undefined;
-  let source: Pick<VoiceSource, "metadata">;
-  try {
-    source = await readSource(final.voiceAction.handoffId);
-  } catch (error) {
-    if (isDefinitiveVoiceSourceRejection(error)) return undefined;
-    throw new MessageAuthorityError(
-      "voice_source_unavailable",
-      503,
-      "Temporarily unable to verify voice handoff source",
-      true,
-    );
+  let source: Pick<VoiceSource, "metadata"> | undefined;
+  const maxAttempts = VOICE_SOURCE_READ_BACKOFF_MS.length + 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      source = await readSource(final.voiceAction.handoffId);
+      break;
+    } catch (error) {
+      if (isDefinitiveVoiceSourceRejection(error)) return undefined;
+      if (attempt + 1 < maxAttempts) {
+        await wait(VOICE_SOURCE_READ_BACKOFF_MS[attempt]!);
+        continue;
+      }
+      throw new MessageAuthorityError(
+        "voice_source_unavailable",
+        503,
+        "Temporarily unable to verify voice handoff source",
+        true,
+      );
+    }
   }
-  if (voiceHandoffOf(source.metadata)?.callId === final.voiceAction.callId) return final;
+  if (source && voiceHandoffOf(source.metadata)?.callId === final.voiceAction.callId) return final;
   return undefined;
 }

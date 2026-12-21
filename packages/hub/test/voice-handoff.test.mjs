@@ -106,24 +106,42 @@ test("resolveVoiceFinalWithSource fails closed on transient read errors while re
     metadata: { xmatrixVoiceHandoff: { callId: "other-call", voiceBlockId: "transcript" } },
   })), undefined);
 
-  // Definitive 404/403/409 source rejections return undefined instead of throwing 503.
+  // Definitive 404/403/409 source rejections return undefined immediately without retrying.
   for (const status of [403, 404, 409]) {
+    let calls = 0;
     assert.equal(await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+      calls += 1;
       throw Object.assign(new Error("missing"), { status });
-    }), undefined);
+    }, async () => {}), undefined);
+    assert.equal(calls, 1, `status ${status} must not retry`);
   }
 
-  // Transient DB timeout / 5xx must fail closed with retryable 503 so raw JSON is never committed as a final reply.
+  // Single transient timeout recovers via bounded retry and resolves cleanly once.
+  let flakyCalls = 0;
+  const delays = [];
+  const recovered = await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+    flakyCalls += 1;
+    if (flakyCalls === 1) throw new Error("statement timeout");
+    return { metadata: { xmatrixVoiceHandoff: { callId, voiceBlockId: "transcript" } } };
+  }, async (ms) => { delays.push(ms); });
+  assert.deepEqual(recovered, { goodbye: "拜拜！", voiceAction });
+  assert.equal(flakyCalls, 2);
+  assert.deepEqual(delays, [50]);
+
+  // Persistent transient DB timeout / 408 exhausts retries and fails closed with retryable 503.
+  let persistentCalls = 0;
   await assert.rejects(
     resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+      persistentCalls += 1;
       throw new Error("statement timeout");
-    }),
+    }, async () => {}),
     (err) => err?.status === 503 && err?.code === "voice_source_unavailable" && err?.retryable === true,
   );
+  assert.equal(persistentCalls, 3);
   await assert.rejects(
     resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
       throw Object.assign(new Error("timeout"), { status: 408 });
-    }),
+    }, async () => {}),
     (err) => err?.status === 503 && err?.code === "voice_source_unavailable" && err?.retryable === true,
   );
 });
