@@ -7,7 +7,7 @@ import {
   PostgresPageRepository,
   copySelectedDocumentMediaInTx,
   moveDocumentCommentsInTx, lockFlowCommentAnchorsInTx, moveFlowCommentAnchorInTx,
-  flowDocumentInTx, saveFlowDocumentInTx, reanchorSourceSpansInTx, sourceEdit, type DocumentCrdt, type TreeEdit,
+  flowDocumentInTx, saveFlowDocumentInTx, reanchorSourceSpansInTx, sourceEdits, type DocumentCrdt, type TreeEdit,
   readSpaceCommandReplay,
   retryTransactionBeforeCommit,
   storeSpaceCommandReplay,
@@ -735,11 +735,11 @@ async function runUnifiedTransactionCore(
                 if (!prior || prior.body === chunk.body) continue;
                 const key = { ...commentScope, blockId };
                 const previous = await flowDocumentInTx(tx, key, prior.body);
-                const edits = input.treeEdits?.get(blockId) ?? sortedFlowEdits.flatMap(edit => {
-                  if (edit.from < prior.start || edit.to > prior.end) return [];
-                  const op = sourceEdit(previous, edit.from - prior.start, edit.to - prior.start, edit.insertText);
-                  return op ? [op] : [];
-                });
+                const edits = input.treeEdits?.get(blockId) ?? sourceEdits(previous, chunk.body,
+                  (plan.forwardEdits ?? []).flatMap(edit => {
+                    if (edit.from < prior.start || edit.to > prior.end) return [];
+                    return [{ from: edit.from - prior.start, to: edit.to - prior.start, insert: edit.insertText }];
+                  }));
                 const document = previous.advance(chunk.body, edits);
                 await saveFlowDocumentInTx(tx, key, document);
                 documents.set(blockId, document);

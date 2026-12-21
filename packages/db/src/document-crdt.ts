@@ -22,8 +22,15 @@ function parentAt(root: Y.XmlFragment, path: number[]) {
   return parent;
 }
 
+function pathOrder(a: number[], b: number[]) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    if (a[i] !== b[i]) return a[i]! - b[i]!;
+  }
+  return a.length - b.length;
+}
+
 function applyStructure(root: Y.XmlFragment, next: Source, changes: StructureEdit) {
-  for (const path of changes.removed.slice().reverse()) {
+  for (const path of changes.removed.slice().sort(pathOrder).reverse()) {
     const parent = parentAt(root, path);
     const index = path.at(-1)!;
     if (parent?.get(index) instanceof Y.XmlElement) parent.delete(index, 1);
@@ -31,7 +38,7 @@ function applyStructure(root: Y.XmlFragment, next: Source, changes: StructureEdi
   if (!changes.added.length) return;
   const target = new Y.Doc().getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
   writeTree(target, next.doc);
-  for (const path of changes.added) {
+  for (const path of changes.added.slice().sort(pathOrder)) {
     const parent = parentAt(root, path);
     const index = path.at(-1)!;
     const node = parentAt(target, path)?.get(index);
@@ -203,17 +210,36 @@ function coveredSubtrees(source: Source, start: number, end: number) {
   return paths;
 }
 
-export function sourceEdit(document: DocumentCrdt, start: number, end: number, insert: string): TreeEdit | undefined {
-  const markdown = document.markdown;
-  if (!insert && markdown.slice(start, end).includes("\n")) {
-    const removed = coveredSubtrees(document.source, start, end);
-    if (removed.length) return { removed, added: [] };
+/** Each input range addresses the original text. Removed nodes belong to
+ * that tree, while inserted paths must address the single final tree. */
+export function sourceEdits(document: DocumentCrdt, nextMarkdown: string,
+  changes: readonly { from: number; to: number; insert: string }[]): TreeEdit[] {
+  let delta = 0;
+  let target: Source | undefined;
+  const edits: TreeEdit[] = [];
+  for (const { from, to, insert } of changes.slice().sort((a, b) => a.from - b.from || a.to - b.to)) {
+    const at = from + delta;
+    delta += insert.length - (to - from);
+    if (!insert && document.markdown.slice(from, to).includes("\n")) {
+      const removed = coveredSubtrees(document.source, from, to);
+      if (removed.length) {
+        edits.push({ removed, added: [] });
+        continue;
+      }
+    }
+    if (from === to && insert.includes("\n") && nextMarkdown.slice(at, at + insert.length) === insert) {
+      target ??= markdownToPageDocSources(nextMarkdown);
+      const added = coveredSubtrees(target, at, at + insert.length);
+      if (added.length) edits.push({ removed: [], added });
+      continue;
+    }
+    const edit = textEdit(document, from, to, insert);
+    if (edit) edits.push(edit);
   }
-  if (start === end && insert.includes("\n")) {
-    const next = markdownToPageDocSources(markdown.slice(0, start) + insert + markdown.slice(end));
-    const added = coveredSubtrees(next, start, start + insert.length);
-    if (added.length) return { removed: [], added };
-  }
+  return edits;
+}
+
+function textEdit(document: DocumentCrdt, start: number, end: number, insert: string): TextEdit | undefined {
   if (start === end && insert && !insert.includes("\n")) {
     const at = document.source.sources.indexOf(start);
     const pos = at < 0 ? document.source.ends.lastIndexOf(start) + 1 : at;

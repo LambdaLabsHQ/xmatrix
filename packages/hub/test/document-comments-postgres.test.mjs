@@ -9,11 +9,12 @@ import { readDocumentCommentEnds } from "../src/channel-document-window.ts";
 import { channelMessageCommand } from "../src/channel-messages.ts";
 import {
   DocumentTransactionHttpError,
+  executeUnifiedDocumentPatch,
   executeUnifiedDocumentTransaction,
   executeDocumentSessionChanges,
   undoUnifiedDocumentTransaction,
 } from "../src/document-transactions.ts";
-import { postgresMessageAppend, postgresMessageOutline } from "../src/postgres-message-authority.ts";
+import { postgresMessageAppend, postgresMessageHistory, postgresMessageOutline } from "../src/postgres-message-authority.ts";
 import {
   appendOwnerBlock,
   openDocumentChannelFixture,
@@ -504,7 +505,7 @@ integration("Flow and Memory keep the selected Yjs item across cold loads with i
     const pages = new PostgresPageRepository(f.session);
     const actor = await messageMutationActor(env, ownerAuth, channelId);
     const post = await commentClient(env, channelId, ownerAuth);
-    for (const mode of ["socket", "window", "range"]) for (const start of [0, 3]) {
+    for (const mode of ["socket", "window", "range", "patch"]) for (const start of [0, 3]) {
       const blockId = "item-" + mode + "-" + start;
       await appendOwnerBlock(ctx, channelId, blockId, raw);
       if (mode === "window") {
@@ -547,6 +548,13 @@ integration("Flow and Memory keep the selected Yjs item across cold loads with i
         if (mode === "window") {
           await executeDocumentSessionChanges(env, { ...credentials, opId: randomUUID(),
             changes: [{ span, insertText: "" }], treeEdits: new Map([[blockId, liveEdits.edits]]) });
+        } else if (mode === "patch") {
+          const history = await postgresMessageHistory(env, { channelId, principal: actor.principal,
+            order: "position", limit: 200 });
+          receipt = await executeUnifiedDocumentPatch(env, { ...credentials, opId: randomUUID(),
+            patch: { snapshot: { rawMessages: history.messages, hasOlder: Boolean(history.hasMore), window: win },
+              request: { mode: "replace_range", text: "", range: { windowToken: win.view.windowToken,
+                anchor: { docOffset: span.from }, focus: { docOffset: span.to }, quote: span.expectedText } } } });
         } else {
           receipt = await executeUnifiedDocumentTransaction(env, { ...credentials,
             request: { opId: randomUUID(), insertText: "", spans: [span] } });

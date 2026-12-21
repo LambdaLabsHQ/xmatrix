@@ -1,5 +1,5 @@
 import { reanchorSourceSpansInTx } from "./document-source-spans.js";
-import { openDocumentCrdt, sourceEdit, type TreeEdit } from "./document-crdt.js";
+import { openDocumentCrdt, sourceEdits, type TreeEdit } from "./document-crdt.js";
 import { storedIso as iso } from "./stored-values.js";
 import type { QueryResultRow } from "pg";
 import { derivePublicSlugFromTitle, extractParagraphExcerptAtOffset, pageBlocks, pageChangeGist, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks } from "@xmatrix/protocol";
@@ -1372,10 +1372,8 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       const previousTitle = (headBody ? pageTitleLine(headBody)?.title : null) ?? resolvedPageTitle(row.title);
       const legacyLockedSlug = derivePublicSlugFromTitle(previousTitle) ?? "";
       const previous = headBody === null ? undefined : openDocumentCrdt(headBody, locked?.crdt_state);
-      const edits = input.treeEdits ?? input.sourceEdits?.flatMap(({ from, to, insert }) => {
-        const op = previous && sourceEdit(previous, from, to, insert);
-        return op ? [op] : [];
-      });
+      const edits = input.treeEdits ?? (previous && input.sourceEdits
+        ? sourceEdits(previous, text, input.sourceEdits) : undefined);
       const document = previous?.advance(text, edits) ?? openDocumentCrdt(text);
       await tx.query({
         name: "page_head_advance_v3",

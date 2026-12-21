@@ -150,6 +150,7 @@ export type ChannelDocumentPatchPlan =
       readonly totalChars: number;
       readonly clearsEntireWindow?: boolean;
       readonly clearedAnchorBlockId?: string;
+      readonly forwardEdits?: readonly RangeEditInput[];
       readonly inverseEdits?: readonly PlannedRangeInverseEdit[];
       readonly cursorAnchor?: ResolvedDocumentAnchor;
     }
@@ -840,6 +841,7 @@ export function planChannelDocumentRangeEdits(
       appliedStart: prefix?.appliedStart ?? appliedStart,
       appliedEnd,
       totalChars: appliedEnd,
+      forwardEdits: prefix?.forwardEdits ?? [],
       inverseEdits: [
         ...(prefix?.inverseEdits ?? []),
         { from: before, to: appliedEnd, expectedText: separator + appendedBody, restoreText: "" },
@@ -1283,6 +1285,7 @@ export function planChannelDocumentRangeEdits(
     totalChars: nextTotalChars,
     ...(clearsEntireWindow ? { clearsEntireWindow: true } : {}),
     ...(clearedAnchorBlockId ? { clearedAnchorBlockId } : {}),
+    forwardEdits: sorted,
     inverseEdits,
     ...(cursorAnchor ? { cursorAnchor } : {}),
   };

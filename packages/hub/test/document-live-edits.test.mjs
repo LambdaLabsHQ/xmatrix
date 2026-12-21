@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Y from "yjs";
-import { openDocumentCrdt, sourceEdit } from "@xmatrix/db";
+import { openDocumentCrdt, sourceEdits } from "@xmatrix/db";
 import { PAGE_DOCUMENT_FRAGMENT } from "@xmatrix/protocol";
 import { LiveDocumentEdits, liveIdentity } from "../src/document-live-edits.ts";
 
@@ -45,7 +45,7 @@ test("disjoint concurrent edits preserve the same items between them through und
 test("an exact insertion beside an equal occurrence preserves its item rather than its offset", () => {
   const saved = openDocumentCrdt("cat cat");
   const target = saved.pin({ start: 4, end: 7 }).relative;
-  const committed = saved.advance("cat cat cat", [sourceEdit(saved, 4, 4, "cat ")]);
+  const committed = saved.advance("cat cat cat", sourceEdits(saved, "cat cat cat", [{ from: 4, to: 4, insert: "cat " }]));
   assert.deepEqual(committed.locate(target)?.range, { start: 8, end: 11 });
 });
 
@@ -108,10 +108,21 @@ test("CLI source ranges keep the untouched paragraph ID on either side of a sepa
   for (const [start, end] of [[0, 5], [3, 8]]) {
     const original = openDocumentCrdt("cat\n\ncat");
     const second = original.pin({ start: 5, end: 8 }).relative;
-    const next = original.advance("cat", [sourceEdit(original, start, end, "")]);
+    const next = original.advance("cat", sourceEdits(original, "cat", [{ from: start, to: end, insert: "" }]));
     assert.equal(next.locate(second)?.range.start, start === 0 ? 0 : undefined);
     const remaining = next.pin({ start: 0, end: 3 }).relative;
-    const restored = next.advance("cat\n\ncat", [sourceEdit(next, 0, 0, "cat\n\n")]);
+    const restored = next.advance("cat\n\ncat", sourceEdits(next, "cat\n\ncat", [{ from: 0, to: 0, insert: "cat\n\n" }]));
     assert.equal(restored.locate(remaining)?.range.start, 5);
+  }
+});
+
+test("independent paragraph insertions use final paths in either input order", () => {
+  for (const offsets of [[0, 5], [5, 0]]) {
+    const original = openDocumentCrdt("cat\n\ncat");
+    const pins = [0, 5].map(start => original.pin({ start, end: start + 3 }).relative);
+    const text = "cat\n\ncat\n\ncat\n\ncat";
+    const edits = sourceEdits(original, text, offsets.map(from => ({ from, to: from, insert: "cat\n\n" })));
+    const cold = openDocumentCrdt(text, original.advance(text, edits).encode());
+    assert.deepEqual(pins.map(pin => cold.locate(pin)?.range.start), [5, 15]);
   }
 });
