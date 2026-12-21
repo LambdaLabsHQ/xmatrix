@@ -18,6 +18,7 @@ import {
   type DocumentTransactionFlowBlockUpdate,
   type DocumentWindowToken,
 } from "@xmatrix/protocol";
+import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as decoding from "lib0/decoding";
@@ -151,7 +152,9 @@ export class ChannelDocumentSession {
   private readonly clients = new Map<string, ChannelDocumentSessionClient>();
   private readonly clientAwarenessIds = new Map<string, Set<number>>();
   private head: ChannelDocumentLoadedHead | null = null;
-  private committedBodies = new Map<string, string>();
+  // The editor serializes equivalent Markdown differently (e.g. * vs - lists).
+  // Compare in editor form, but retain the exact source for range edits.
+  private committedBodies = new Map<string, { source: string; editor: string }>();
   private editableByBlockId = new Map<string, boolean>();
   private crdtEpoch = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
@@ -217,7 +220,7 @@ export class ChannelDocumentSession {
   private hydrateFromHead(head: ChannelDocumentLoadedHead): void {
     const { doc } = this.ensureDoc();
     this.head = head;
-    this.committedBodies = new Map(head.sections.map((s) => [s.blockId, normalizeBlockBody(s.body)]));
+    this.committedBodies.clear();
     this.editableByBlockId = new Map(head.sections.map((s) => [s.blockId, s.editable]));
     const root = doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
     doc.transact(() => {
@@ -238,10 +241,21 @@ export class ChannelDocumentSession {
 
     for (const sec of head.sections) {
       const docEl = this.findSectionDocElement(sec.blockId);
-      if (docEl) writeShardFragment(docEl, sec.body, ORIGIN_HYDRATE);
+      if (!docEl) throw new Error("Missing document section during hydration");
+      writeShardFragment(docEl, sec.body, ORIGIN_HYDRATE);
+      this.committedBodies.set(sec.blockId, { source: sec.body, editor: readShardFragment(docEl) });
     }
     const tailDocEl = this.findSectionDocElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
     if (tailDocEl) writeShardFragment(tailDocEl, "", ORIGIN_HYDRATE);
+  }
+
+  private baselineFor(sections: readonly ChannelDocumentSectionSnapshot[]) {
+    return new Map(sections.map(({ blockId, body }) => {
+      const prev = this.committedBodies.get(blockId);
+      return [blockId, prev?.source === body ? prev : {
+        source: body, editor: normalizeBlockBody(canonicalPageMarkdown(body)),
+      }] as const;
+    }));
   }
 
   private findSectionElement(blockId: string): Y.XmlElement | null {
@@ -509,7 +523,7 @@ export class ChannelDocumentSession {
       && options.mode === "edit" && !options.launch && !options.wait
       && !Object.keys(options.invocationSelections ?? {}).length
       && !tailBody.trim() && sections.length === this.committedBodies.size
-      && sections.every(section => section.body === this.committedBodies.get(section.blockId));
+      && sections.every(section => section.body === this.committedBodies.get(section.blockId)?.editor);
     if (stale && !covered) {
       this.ports.send(
         client.id,
@@ -527,10 +541,10 @@ export class ChannelDocumentSession {
     const edits: ChannelDocumentSectionChange[] = [];
     for (const sec of sections) {
       const prev = this.committedBodies.get(sec.blockId);
-      if (prev === undefined || sec.body === prev) continue;
+      if (prev === undefined || sec.body === prev.editor) continue;
       if (!client.canEdit || this.editableByBlockId.get(sec.blockId) !== true) {
         const docEl = this.findSectionDocElement(sec.blockId);
-        if (docEl) writeShardFragment(docEl, prev, ORIGIN_REVERT);
+        if (docEl) writeShardFragment(docEl, prev.source, ORIGIN_REVERT);
         this.ports.send(
           client.id,
           encodeNoticeFrame({
@@ -543,7 +557,7 @@ export class ChannelDocumentSession {
         );
         return;
       }
-      edits.push({ blockId: sec.blockId, previousBody: prev, nextBody: sec.body });
+      edits.push({ blockId: sec.blockId, previousBody: prev.source, nextBody: sec.body });
     }
 
     const wantTailAppend = tailBody.trim().length > 0;
@@ -598,7 +612,7 @@ export class ChannelDocumentSession {
         blocks: committed.blocks,
         sections: committed.sections,
       };
-      this.committedBodies = new Map(committed.sections.map((s) => [s.blockId, normalizeBlockBody(s.body)]));
+      this.committedBodies = this.baselineFor(committed.sections);
       this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
       // Keep the Y.Doc section count aligned with `head.sections` after deletions
@@ -718,10 +732,12 @@ export class ChannelDocumentSession {
     }
 
     if (input.head.contentRevision <= this.head.contentRevision) return { applied: false };
+    const incoming = this.baselineFor(input.head.sections);
     let hadConflict = false;
     for (const incomingSec of input.head.sections) {
-      const baseBody = this.committedBodies.get(incomingSec.blockId) ?? "";
-      const incomingBody = normalizeBlockBody(incomingSec.body);
+      const baseBody = this.committedBodies.get(incomingSec.blockId)?.editor ?? "";
+      const incomingBody = incoming.get(incomingSec.blockId)!.editor;
+      if (baseBody === incomingBody) continue;
       const docEl = this.findSectionDocElement(incomingSec.blockId);
       if (!docEl) continue;
       const liveBody = normalizeBlockBody(readShardFragment(docEl));
@@ -735,7 +751,7 @@ export class ChannelDocumentSession {
 
     this.editBases.clear();
     this.head = input.head;
-    this.committedBodies = new Map(input.head.sections.map((s) => [s.blockId, normalizeBlockBody(s.body)]));
+    this.committedBodies = incoming;
     this.editableByBlockId = new Map(input.head.sections.map((s) => [s.blockId, s.editable]));
 
     this.ports.broadcast(

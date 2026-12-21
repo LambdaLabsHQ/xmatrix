@@ -74,7 +74,8 @@ test("computeChannelDocumentWindowScopeHash isolates windows whenever ANY readab
   assert.equal(hEmpty, "empty");
 });
 
-test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuses readonly edits, and appends tail without touching readonly/foreign tail", async () => {
+test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuses readonly edits, and appends tail without touching readonly/foreign tail", async (t) => {
+  // Old Markdown can round-trip differently even when no one touches it.
   const scopeHash = await computeChannelDocumentWindowScopeHash(["b1", "ro-tail"]);
   const sent = [];
   const broadcasts = [];
@@ -90,15 +91,18 @@ test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuse
       { blockId: "ro-tail", start: 7, end: 17, entityVersion: 1, editable: false, hasAttachments: false },
     ],
     sections: [
-      { blockId: "b1", body: "Alpha", editable: true, entityVersion: 1 },
-      { blockId: "ro-tail", body: "OtherCard!", editable: false, entityVersion: 1 },
+      { blockId: "b1", body: "* Old", editable: true, entityVersion: 1 },
+      { blockId: "ro-tail", body: "__Other!__", editable: false, entityVersion: 1 },
     ],
   };
 
   const session = new ChannelDocumentSession({
     channelId: "ch-1",
     windowScopeHash: scopeHash,
-    loadHead: async () => initialHead,
+    loadHead: async () => ({
+      ...initialHead, contentRevision: 4, windowToken: { ...initialHead.windowToken, contentRevision: 4 },
+      sections: [initialHead.sections[0], { ...initialHead.sections[1], body: "__First!__" }],
+    }),
     commitChanges: async (input) => {
       commits.push(input);
       if (input.tailAppendText) {
@@ -143,6 +147,7 @@ test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuse
     close: (connId, code, reason) => closed.push({ connId, code, reason }),
   });
 
+  t.after(() => session.destroy());
   await session.connect({
     id: "c1",
     principal: { kind: "user", id: "u1", label: "Alice" },
@@ -154,13 +159,20 @@ test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuse
   assert.equal(sessionNotice?.windowScopeHash, scopeHash);
   assert.equal(sessionNotice?.canAppend, true);
 
+  // A fresh external revision must use the same comparison as hydration.
+  await session.receive("c1", encodeFlush({ reason: "pause", opId: "untouched" }));
+  assert.equal(decodeNotice(sent.at(-1).data)?.type, "committed");
+  assert.equal(commits.length, 0);
+  const sync = await session.applyExternalSync({ head: initialHead, authorLabel: "Bob" });
+  assert.equal(sync.hadConflict, false);
+
   // Verify exact prosemirror -> section[blockId] -> doc -> content hierarchy.
   const clientDoc = syncClientDocFromServer(session);
   const b1Doc = findClientSectionDoc(clientDoc, "b1");
   const roDoc = findClientSectionDoc(clientDoc, "ro-tail");
   const tailDoc = findClientSectionDoc(clientDoc, CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
-  assert.equal(readShardFragment(b1Doc).trim(), "Alpha");
-  assert.equal(readShardFragment(roDoc).trim(), "OtherCard!");
+  assert.equal(readShardFragment(b1Doc).trim(), "- Old");
+  assert.equal(readShardFragment(roDoc).trim(), "**Other!**");
   assert.equal(readShardFragment(tailDoc).trim(), "");
   // Inner doc element must have zero attributes (required by y-prosemirror).
   assert.deepEqual(b1Doc.getAttributes(), {});
@@ -181,7 +193,7 @@ test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuse
   assert.equal(roErr?.code, "document_readonly");
   // Server Y.Doc reverted ro-tail back to original text.
   const serverRoDoc = findClientSectionDoc(session.yDoc, "ro-tail");
-  assert.equal(readShardFragment(serverRoDoc).trim(), "OtherCard!");
+  assert.equal(readShardFragment(serverRoDoc).trim(), "**Other!**");
 
   // 2) Typing in the trailing blockId="" section appends a brand-new block without touching ro-tail!
   const clientDoc2 = syncClientDocFromServer(session);
@@ -201,13 +213,17 @@ test("ChannelDocumentSession hydrates prosemirror->section[blockId]->doc, refuse
   assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "b-new")).trim(), "New Tail!");
   assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, CHANNEL_DOC_YJS_TAIL_BLOCK_ID)).trim(), "");
 
+  await session.receive("c1", encodeFlush({ reason: "pause", opId: "after-append" }));
+  assert.equal(decodeNotice(sent.at(-1).data)?.type, "committed");
+  assert.equal(commits.length, 1, "a later save must still leave old Markdown untouched");
+
   // 3) External sync with a changed block set emits lineage_reset and closes sockets cleanly.
   const extOutcome = await session.applyExternalSync({
     authorLabel: "codex",
     head: {
       ...initialHead,
       contentRevision: 9,
-      sections: [{ blockId: "b1", body: "Alpha", editable: true }],
+      sections: [{ blockId: "b1", body: "* Old", editable: true }],
     },
   });
   assert.equal(extOutcome.reset, true);
