@@ -4,9 +4,12 @@ import { DatabaseCommitUnknownError, PostgresRuntimeRepository } from "../dist/i
 import { integration } from "./postgres-database.fixture.mjs";
 import { failingCommitDatabase, spaceSecretFixture } from "./space-secret-postgres.fixture.mjs";
 
-// XMATRIX-HUB-HW: prove the ordered presentation UPDATE committed via xmin on
-// a real PostgreSQL connection, and never rerun the UPDATE.
-integration("lost presentation COMMIT reconciles the exact row version on PostgreSQL (HUB-HW)", async () => {
+// XMATRIX-HUB-HW: reconcile lost COMMIT replies on real PostgreSQL:
+// 1) committed write -> confirmed by exact xmin without rerunning;
+// 2) committed write whose xmin was overwritten by a newer sequence -> returns recorded=false without overwriting;
+// 3) rolled-back ordered write -> proved rolled back by monotonic sequence and retried once cleanly;
+// 4) rolled-back unordered write -> fails closed with DatabaseCommitUnknownError.
+integration("lost presentation COMMIT reconciles exact xmin, superseded sequence, and proved rollback on PostgreSQL (HUB-HW)", async () => {
   const f = await spaceSecretFixture();
   try {
     const { database, state } = failingCommitDatabase({
@@ -27,14 +30,33 @@ integration("lost presentation COMMIT reconciles the exact row version on Postgr
       presentation_json->>'presenceSequence' AS ps FROM data.instances WHERE instance_id=$1`, [f.ids.instance]);
     assert.deepEqual(rows, [{ status: "busy", pv: "1", ps: "2" }]);
 
+    // Case 2: ordered COMMIT actually rolls back -> monotonic reconcile proves rollback and retries once.
+    state.commits = 0;
+    state.rollback = true;
+    state.writes = 0;
+    const retried = await new PostgresRuntimeRepository(database).recordInstancePresentation({
+      ...input, requestId: randomUUID(), expectedVersion: 1, runId: f.ids.run, presenceSequence: 3,
+      presentation: { model: "m3" },
+    });
+    assert.equal(retried.recorded, true);
+    assert.equal(state.writes, 2, "proved-aborted ordered write retries once cleanly");
+    const afterRetry = await f.client.query(`SELECT presentation_json->>'model' AS model,
+      presentation_json->>'presenceSequence' AS ps FROM data.instances WHERE instance_id=$1`, [f.ids.instance]);
+    assert.deepEqual(afterRetry.rows, [{ model: "m3", ps: "3" }]);
+
+    // Case 3: unordered write (after connection version advances so unordered guard admits it)
+    // cannot prove rollback without a monotonic sequence and keeps DatabaseCommitUnknownError.
+    await f.client.query(`UPDATE data.instances SET version = version + 1 WHERE instance_id = $1`, [f.ids.instance]);
     state.commits = 0;
     state.rollback = true;
     state.writes = 0;
     await assert.rejects(() => new PostgresRuntimeRepository(database).recordInstancePresentation({
-      ...input, requestId: randomUUID(), expectedVersion: 1, runId: f.ids.run, presenceSequence: 3,
+      requestId: randomUUID(), actorUserId: f.ids.owner, spaceId: f.ids.space,
+      instanceId: f.ids.instance, status: "idle", presentation: { model: "m-unordered" },
+      at: new Date().toISOString(),
     }), DatabaseCommitUnknownError);
     assert.equal(state.commits, 1);
-    assert.equal(state.writes, 1, "uncertain COMMIT is reconciled, never blindly replayed");
+    assert.equal(state.writes, 1, "unordered uncertain COMMIT is never blindly replayed");
   } finally {
     await f.close();
   }
