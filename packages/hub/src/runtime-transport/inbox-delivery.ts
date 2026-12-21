@@ -1,29 +1,61 @@
-import { isQuestionnaireAnswerMetadata, QUESTIONNAIRE_ANSWER_WAKE_KIND } from "@xmatrix/protocol";
+import { AGENT_INBOX_INSTRUCTIONS, isQuestionnaireAnswerMetadata, plainRecord, QUESTIONNAIRE_ANSWER_WAKE_KIND,
+  type AgentInstructionKind, type MessageSender } from "@xmatrix/protocol";
 import { AGENT_INBOX_FRAME_CAPABILITY, type AgentInstanceServerMessage } from "@xmatrix/protocol/connections/agent-instance";
 
 type InboxFrame = Extract<AgentInstanceServerMessage, { type: "agent_inbox_wake" }>;
+const system: MessageSender = { kind: "system", label: "xMatrix", userId: "", email: "" };
 
-/** The same socket adapter handles immediate delivery and pending replay.
- * Old CLIs read the request key and choices from metadata and echo the id in
- * a sequence-less ack. No sequence is allocated and no document cursor moves. */
-export function inboxDelivery(wake: InboxFrame, capabilities?: readonly string[]): AgentInstanceServerMessage | undefined {
-  if (capabilities?.includes(AGENT_INBOX_FRAME_CAPABILITY)) return wake;
-  if (wake.wakeKind !== QUESTIONNAIRE_ANSWER_WAKE_KIND || !isQuestionnaireAnswerMetadata(wake.payload)) return undefined;
+/** Sockets advertising only agent_inbox_frame understand answers only.
+ * All compatibility translation happens here, after the durable commit. */
+export function inboxDelivery(wake: InboxFrame, capabilities?: readonly string[],
+  recipient?: { run: { runId: string; instanceId: string }; principal: { ownerUserId: string } },
+): AgentInstanceServerMessage | undefined {
+  const { channelId, inboxId: messageId, payload, wakeKind } = wake;
+  if (wakeKind === QUESTIONNAIRE_ANSWER_WAKE_KIND && isQuestionnaireAnswerMetadata(payload)) {
+    if (capabilities?.includes(AGENT_INBOX_FRAME_CAPABILITY)) return wake;
+    return {
+      type: "channel_message_received", ackRequired: true,
+      message: { channelId, messageId, from: system, body: "", metadata: payload, sentAt: new Date().toISOString() },
+    };
+  }
+  const { kinds, capability, idPrefix } = AGENT_INBOX_INSTRUCTIONS;
+  if (!messageId.startsWith(idPrefix) || !Object.hasOwn(kinds, wakeKind)) return undefined;
+  const { body, sentAt } = payload;
+  const metadata = plainRecord(payload.metadata);
+  if (!metadata || typeof body !== "string" || typeof sentAt !== "string") return undefined;
+  // Reconnection may bind a successor Run to the same Instance. A retry
+  // permit only belongs to the original Run, including on the legacy wire.
+  if (wakeKind === "capacity-retry") {
+    const retry = plainRecord(metadata.xmatrixTurnRetry);
+    if (!recipient || !retry || retry.runId !== recipient.run.runId || retry.instanceId !== recipient.run.instanceId ||
+        retry.ownerUserId !== recipient.principal.ownerUserId ||
+        typeof retry.expiresAt !== "number" || retry.expiresAt <= Date.now()) return undefined;
+  }
+  if (metadata.xmatrixPrivateConnectorResultOwner !== undefined &&
+      metadata.xmatrixPrivateConnectorResultOwner !== recipient?.principal.ownerUserId) return undefined;
+  const app = plainRecord(metadata.xmatrixConnectorReceiptWake);
+  const from: MessageSender = app
+    ? { ...system, kind: "app", label: String(app.appName), identityId: `app:${app.appId}` } : system;
+  const control = kinds[wakeKind as AgentInstructionKind] === "control";
+  const interruptRequested = !app && kinds[wakeKind as AgentInstructionKind] === "work";
+  if (capabilities?.includes(capability)) return { ...wake, payload: { ...payload, from, interruptRequested } };
+
+  // Old Rust control decoders require a positive value to recognize Hub
+  // instructions. This constant exists only on that socket; the reserved
+  // id routes its ack to the inbox before any cursor or sequence handling.
   return {
-    type: "channel_message_received",
-    ackRequired: true,
-    message: {
-      channelId: wake.channelId,
-      messageId: wake.inboxId,
-      from: { kind: "system", label: "xMatrix", userId: "", email: "" },
-      body: "",
-      metadata: wake.payload,
-      sentAt: new Date().toISOString(),
-    },
+    type: "channel_message_received", ackRequired: true, interruptRequested, steerAllowed: interruptRequested,
+    ...(control ? { deliveryIntent: "context" as const } : {}),
+    prompt: `xMatrix ${from.label} [${wakeKind}]: ${body}`,
+    message: { channelId, messageId, from, body, sentAt, metadata,
+      ...(control ? { sequence: 1 } : {}),
+      ...(wake.sourceBlockId ? { replyToMessageId: wake.sourceBlockId } : {}) },
   };
 }
 
 export function legacyInboxAck(message: { messageId: string; sequence?: number }): boolean {
-  return message.sequence === undefined && typeof message.messageId === "string" &&
-    (message.messageId.startsWith(`${QUESTIONNAIRE_ANSWER_WAKE_KIND}:`) || message.messageId.startsWith("norn-harness-answer:"));
+  return typeof message.messageId === "string" && (
+    message.messageId.startsWith(AGENT_INBOX_INSTRUCTIONS.idPrefix) ||
+    (message.sequence === undefined && (message.messageId.startsWith(`${QUESTIONNAIRE_ANSWER_WAKE_KIND}:`) ||
+      message.messageId.startsWith("norn-harness-answer:"))));
 }

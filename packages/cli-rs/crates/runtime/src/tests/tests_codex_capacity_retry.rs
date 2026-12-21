@@ -43,8 +43,9 @@ async fn capacity_fixture_relay(
                 let retry = value["action"] == "failed" && failures == 1 && mode != "stop";
                 if retry && mode == "permit" {
                     Some(serde_json::json!({
-                        "type":"channel_message_received", "ackRequired":true, "deliveryIntent":"context",
-                        "message": { "messageId":"retry-message", "channelId":"channel-1", "sequence":7,
+                        "type":"agent_inbox_wake", "channelId":"channel-1",
+                        "inboxId":"instruction:capacity-retry:attempt", "wakeKind":"capacity-retry",
+                        "payload": {
                             "body":"Continue the previous request approved by Hub.",
                             "sentAt":"2026-10-14T10:00:00Z",
                             "from":{"identityId":"system:xmatrix", "kind":"system", "label":"xMatrix", "userId":"owner", "email":""},
@@ -118,7 +119,7 @@ async fn codex_capacity_never_retries_without_hub_authority() {
 }
 
 #[tokio::test]
-async fn codex_capacity_executes_channel_message_body_and_retains_selected_settings() {
+async fn codex_capacity_executes_inbox_permit_and_retains_selected_settings() {
     let mut agent = test_serialized_agent("capacity");
     agent.instance_id = Some("channel-1:1".into());
     let (relay, frames) = capacity_fixture_relay("permit", &agent).await;
@@ -143,6 +144,8 @@ async fn codex_capacity_executes_channel_message_body_and_retains_selected_setti
         .iter()
         .find(|r| r["type"] == "agent_turn_retry" && r["action"] == "failed")
         .unwrap();
+    assert!(reports.iter().any(|r| r["type"] == "agent_inbox_ack"
+        && r["inboxId"] == "instruction:capacity-retry:attempt"));
     assert_eq!(failed["safeToContinue"], true);
     assert!(failed.get("attempt").is_none());
     assert!(failed.get("delayMs").is_none());

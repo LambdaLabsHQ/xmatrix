@@ -1,3 +1,4 @@
+import { issueAgentInstruction } from "./agent-inbox";
 import {
   collaboratorBirthplaceSyncPlan,
   collaboratorInlineShouldReconcile,
@@ -32,7 +33,6 @@ import { createProductAgentInterventionAuthorityPort } from "./product-agent-int
 import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
 import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
 import { interruptAgentInstanceDirect } from "./product-agent-turn-interrupt";
-import { dispatchProductMessageAppend } from "./product-message-append";
 import { dispatchRegistrationInput } from "./registration-launch-dispatch";
 import { runtimeRepository } from "./runtime";
 import { getChannel } from "./spaces";
@@ -64,6 +64,7 @@ export interface ChannelCollaboratorReconcilePort {
     summary: string;
   }): Promise<void>;
   setGoal(input: {
+    instanceId?: string;
     target: string;
     goal: string | null;
   }): Promise<CollaboratorReconcileActionResult>;
@@ -238,6 +239,7 @@ async function executeCollaboratorActions(
         }
         if (action.goal !== undefined) {
           const result = await port.setGoal({
+            ...(resolvedInstanceId ? { instanceId: resolvedInstanceId } : {}),
             target: action.target,
             goal: action.goal,
           });
@@ -918,29 +920,17 @@ export function createChannelCollaboratorReconcilePort(input: {
         }
       : {}),
 
-    async setGoal({ target, goal }) {
+    async setGoal({ target, goal, instanceId }) {
       try {
-        const messageId = `collab-goal:${requestId}:${target}`.slice(0, 200);
-        const body = goal === null ? `@${target} /goal clear` : `@${target} /goal ${goal}`;
-        const response = await dispatchProductMessageAppend(env, channelId, {
-          commandId: `product:collab-goal:${messageId}`.slice(0, 200),
-          messageId,
-          channelId,
-          body,
-          messageKind: "xmatrix.quiet",
-          principal,
-          residual: {
-            appMetadata: {
-              xmatrixQuiet: true,
-              xmatrixCollaboratorGoalSync: true,
-              target,
-              goal: goal ?? null,
-            },
+        if (!instanceId) throw new Error(`No Instance found for @${target}`);
+        await issueAgentInstruction(env, {
+          actorUserId, channelId, key: JSON.stringify([requestId, instanceId]),
+          body: goal === null ? `@${target} /goal clear` : `@${target} /goal ${goal}`,
+          metadata: {
+            xmatrixQuiet: true, xmatrixCollaboratorGoalSync: true,
+            xmatrixRequesterInstanceId: instanceId, target, goal: goal ?? null,
           },
         });
-        if (!response.ok) {
-          return { kind: "reconfigure", target, status: "error", detail: `Goal update failed (${response.status})` };
-        }
         return {
           kind: "reconfigure",
           target,

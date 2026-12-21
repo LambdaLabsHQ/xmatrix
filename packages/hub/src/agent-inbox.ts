@@ -3,9 +3,8 @@ import {
   type AgentInboxEntry,
   type AuthorityDatabase,
   type DatabasePlacementContext,
-  type EnqueueAgentInboxInput,
 } from "@xmatrix/db";
-import { extractAgentInboxWakeSpec, plainRecord, QUESTIONNAIRE_ANSWER_WAKE_KIND } from "@xmatrix/protocol";
+import { AGENT_INBOX_INSTRUCTIONS, extractAgentInboxWakeSpec, QUESTIONNAIRE_ANSWER_WAKE_KIND, sha256Hex } from "@xmatrix/protocol";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import {
@@ -13,12 +12,8 @@ import {
   postgresMessageRoute,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
+import { wakeRestingInstances } from "./registration-launch-dispatch";
 import type { Env } from "./types";
-
-export interface MirrorAgentInboxWakeDependencies {
-  database?: AuthorityDatabase;
-  enqueue?: (input: EnqueueAgentInboxInput) => Promise<{ inserted: boolean }>;
-}
 
 /** Internal Runtime-cell route delivering one typed Agent Inbox wake frame. */
 export const RELAY_RUNTIME_AGENT_INBOX_WAKE_PATH = "/internal/product-agent/agent-inbox-wake";
@@ -54,62 +49,65 @@ async function resolveAgentInboxPlacement(
   return { spaceId: route.spaceId, shardId: route.shardId, placementEpoch: route.placementEpoch };
 }
 
-/**
- * Persists Agent-only runtime coordination wakes into `data.agent_inbox` at the
- * single Hub append boundary so runtime inbox state lives in its own table
- * independent of Document Blocks.
- */
-export async function mirrorAgentInboxWake(
-  env: Env,
-  input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly command: Record<string, unknown>;
-    readonly placement?: DatabasePlacementContext;
-  },
-  dependencies: MirrorAgentInboxWakeDependencies = {},
-): Promise<boolean> {
-  const residual = plainRecord(input.command.residual);
-  const appMetadata = plainRecord(residual?.appMetadata);
-  const replyToMessageId = typeof residual?.replyToMessageId === "string"
-    ? residual.replyToMessageId
-    : typeof input.command.replyToMessageId === "string"
-      ? input.command.replyToMessageId
-      : null;
-  const spec = extractAgentInboxWakeSpec({ metadata: appMetadata, replyToMessageId });
-  if (!spec) return false;
-  const inboxId = typeof input.command.messageId === "string" && input.command.messageId.trim()
-    ? input.command.messageId.trim().slice(0, 300)
-    : "";
-  if (!inboxId) return false;
-  const body = typeof input.command.body === "string" ? input.command.body : "";
-  await enqueueAgentInboxWake(env, {
-    requestId: `agent-inbox:${inboxId}`.slice(0, 200),
-    spaceId: input.spaceId,
-    channelId: input.channelId,
-    inboxId,
-    targetInstanceId: spec.targetInstanceId,
-    wakeKind: spec.wakeKind,
-    sourceBlockId: spec.sourceBlockId,
-    body,
-    payload: appMetadata ?? {},
-    ...(input.placement ? { placement: input.placement } : {}),
-  }, dependencies);
-  return true;
+/** Each producer passes only Hub-authored metadata. Delivery and reconnect
+ * consume the same stored body and metadata, including the App identity. */
+export function agentInboxFrame(entry: Pick<AgentInboxEntry,
+  "channelId" | "inboxId" | "wakeKind" | "sourceBlockId" | "payload" | "body" | "createdAt">): AgentInboxWakeFrame {
+  const { channelId, inboxId, wakeKind, sourceBlockId, payload } = entry;
+  return {
+    type: "agent_inbox_wake", channelId, inboxId, wakeKind,
+    ...(sourceBlockId ? { sourceBlockId } : {}),
+    payload: wakeKind === QUESTIONNAIRE_ANSWER_WAKE_KIND ? payload :
+      { body: entry.body, sentAt: entry.createdAt, metadata: payload },
+  };
 }
 
-/** Insert one durable runtime wake into `data.agent_inbox` (idempotent by inboxId). */
-export async function enqueueAgentInboxWake(
-  env: Env,
-  input: EnqueueAgentInboxInput,
-  dependencies: { database?: AuthorityDatabase; enqueue?: (entry: EnqueueAgentInboxInput) => Promise<{ inserted: boolean }> } = {},
-): Promise<{ inserted: boolean }> {
-  if (dependencies.enqueue) return dependencies.enqueue(input);
-  const placement = await resolveAgentInboxPlacement(env, input.channelId, input.requestId, input.placement);
-  return agentInboxRepository(env, dependencies).enqueue({ ...input, placement });
+export async function issueAgentInstruction(env: Env, input: {
+  channelId: string; actorUserId: string; key: string; body: string;
+  metadata: Record<string, unknown>; sourceBlockId?: string;
+  ownerUserId?: string; runId?: string;
+}) {
+  const spec = extractAgentInboxWakeSpec({ metadata: input.metadata, replyToMessageId: input.sourceBlockId });
+  if (!spec || (!spec.targetInstanceId && spec.wakeKind !== "page-co-write")) {
+    throw new Error("Missing Agent instruction target");
+  }
+  const { channelId } = input;
+  const inboxId = AGENT_INBOX_INSTRUCTIONS.idPrefix + spec.wakeKind + ":" + await sha256Hex(input.key);
+  const requestId = `agent-inbox:${inboxId}`;
+  const placement = await resolveAgentInboxPlacement(env, channelId, requestId);
+  const entries = await agentInboxRepository(env).issue({
+    ...spec, channelId, inboxId, requestId, placement, spaceId: placement.spaceId,
+    actorUserId: input.actorUserId, body: input.body, payload: input.metadata,
+    ownerUserId: input.ownerUserId, runId: input.runId,
+  });
+  // A coordinator recheck can recover a transient relay failure while
+  // the Run is still connected. Never reissue an acknowledged permit.
+  if (!entries.length && spec.wakeKind === "capacity-retry" && spec.targetInstanceId) {
+    entries.push(...await listPendingAgentInboxWakes(env, {
+      requestId, placement, spaceId: placement.spaceId, channelId, instanceId: spec.targetInstanceId, inboxId,
+    }));
+  }
+  // A failed socket delivery leaves a durable pending entry. Only actual
+  // work starts a resting Run. Its initial prompt carries this same id.
+  await Promise.all(entries.map(async entry => {
+    const instanceId = entry.targetInstanceId!;
+    const result = await deliverAgentInboxWake(env, { channelId, instanceId, wake: agentInboxFrame(entry) })
+      .catch(() => ({ delivered: false }));
+    if (!result.delivered && AGENT_INBOX_INSTRUCTIONS.kinds[spec.wakeKind] === "work") {
+      await wakeRestingInstances(env, {
+        commandId: requestId, channelId, sourceMessageId: inboxId, targetInstanceId: instanceId, prompt: entry.body,
+      });
+    }
+  }));
+  return inboxId;
 }
 
-/** Replay only wakes consumed by the runtime. Mirrors must not fill the pending window. */
+export async function currentInboxCoWrite(env: Env, channelId: string) {
+  const requestId = `agent-co-write:${crypto.randomUUID()}`;
+  const placement = await resolveAgentInboxPlacement(env, channelId, requestId);
+  return agentInboxRepository(env).coWriteState({ placement, requestId, channelId });
+}
+
 export async function listPendingAgentInboxWakes(
   env: Env,
   input: {
@@ -118,14 +116,15 @@ export async function listPendingAgentInboxWakes(
     readonly channelId: string;
     readonly instanceId: string;
     readonly limit?: number;
+    readonly inboxId?: string;
+    readonly afterInboxId?: string;
     readonly placement?: DatabasePlacementContext;
   },
   dependencies: { database?: AuthorityDatabase; listPending?: (entry: Parameters<PostgresAgentInboxRepository["listPendingForInstance"]>[0]) => Promise<AgentInboxEntry[]> } = {},
 ): Promise<AgentInboxEntry[]> {
-  const wakeKind = QUESTIONNAIRE_ANSWER_WAKE_KIND;
-  if (dependencies.listPending) return dependencies.listPending({ ...input, wakeKind });
+  if (dependencies.listPending) return dependencies.listPending(input);
   const placement = await resolveAgentInboxPlacement(env, input.channelId, input.requestId, input.placement);
-  return agentInboxRepository(env, dependencies).listPendingForInstance({ ...input, placement, wakeKind });
+  return agentInboxRepository(env, dependencies).listPendingForInstance({ ...input, placement });
 }
 
 /** Mark one runtime inbox wake consumed so reconnect never replays it. */
@@ -141,10 +140,9 @@ export async function acknowledgeAgentInboxWake(
   },
   dependencies: { database?: AuthorityDatabase; acknowledge?: (entry: Parameters<PostgresAgentInboxRepository["acknowledge"]>[0]) => Promise<boolean> } = {},
 ): Promise<boolean> {
-  const wakeKind = QUESTIONNAIRE_ANSWER_WAKE_KIND;
-  if (dependencies.acknowledge) return dependencies.acknowledge({ ...input, wakeKind });
+  if (dependencies.acknowledge) return dependencies.acknowledge(input);
   const placement = await resolveAgentInboxPlacement(env, input.channelId, input.requestId, input.placement);
-  return agentInboxRepository(env, dependencies).acknowledge({ ...input, placement, wakeKind });
+  return agentInboxRepository(env, dependencies).acknowledge({ ...input, placement });
 }
 
 /**

@@ -1,4 +1,4 @@
-import { dispatchProductMessageAppend } from "./product-message-append";
+import { issueAgentInstruction } from "./agent-inbox";
 import type { AuthorityDatabase, DatabaseTransaction } from "@xmatrix/db";
 import type { QueryResultRow } from "pg";
 import type { AgentInstanceServerMessage, AgentInstanceTurnRetryMessage, ChannelTurnRetry } from "@xmatrix/protocol/connections/agent-instance";
@@ -73,7 +73,7 @@ export async function reportAgentTurnRetry(env: Env, session: Readonly<AgentInst
     operationId: report.operationId, threadId: "none", turnId: "none", attemptToken: "none", action: "stop", reason: "not_pending" };
   // Durable work is handed to its Channel before the report may acknowledge.
   if (active(state)) await wakeAgentLaunchCoordinator(env, session.run.channelId, ["turnRetry"]);
-  // An issued retry is replayed through its committed Channel message, never a private input.
+  // An issued retry is replayed through the target Instance inbox.
   if (!active(state)) return { ...decision(state), requestId: report.requestId! };
 }
 
@@ -128,21 +128,16 @@ export async function reconcileAgentTurnRetries(env: Env, database: AuthorityDat
     const { run, state } = result;
     if (state.state === "issued") {
       const id = runtimeCommandId("capacity-retry-message", `${run.run_id}:${state.attemptToken}`);
-      // The instruction itself is a durable Channel message. Reusing this
-      // command republishes the exact committed message through normal fanout.
-      // A commit/publication failure leaves the Run due for bounded recovery.
-      const published = await dispatchProductMessageAppend(env, channelId, { commandId: runtimeCommandId("agent-append", id), messageId: id,
-        // Display names are untrusted data, not executable continuation input.
-        channelId, body: `${CAPACITY_CONTINUATION}\n\n${turnRetryNotice({ ...state, agentLabel: undefined })}`,
-        messageKind: "xmatrix.capacity-retry", principal: { kind: "user", id: String(run.owner_user_id) },
-        xmatrixAuthor: true,
-        residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
+      // The attempt token is stable across coordinator retries.
+      await issueAgentInstruction(env, {
+        actorUserId: String(run.owner_user_id), runId: String(run.run_id), channelId, key: id,
+        body: `${CAPACITY_CONTINUATION}\n\n${turnRetryNotice({ ...state, agentLabel: undefined })}`,
+        metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
           xmatrixTurnRetry: { version: 1, state: "issued", attempt: state.attempt,
             runId: String(run.run_id), instanceId: String(run.instance_id), ownerUserId: String(run.owner_user_id),
             operationId: state.operationId, requestId: state.requestId, attemptToken: state.attemptToken,
-            expiresAt: state.expiresAt } satisfies ChannelTurnRetry } },
+            expiresAt: state.expiresAt } satisfies ChannelTurnRetry },
       });
-      if (!published.ok) throw new Error("Channel retry message commit is unavailable");
     }
     else if (!active(state)) await deliver(env, run, decision(state));
   }

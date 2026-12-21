@@ -199,6 +199,7 @@ async fn cmd_external_inner(
     runtime_capabilities.push(crate::SWITCH_CONTINUATION_FRAME.to_string());
     // Every backend consumes durable Agent Inbox wakes as typed frames instead of messages.
     runtime_capabilities.push(protocol::AGENT_INBOX_FRAME_CAPABILITY.to_string());
+    runtime_capabilities.push(protocol::INBOX_INSTRUCTIONS.capability.clone());
     // What a turn is doing is reported live to whoever watches its Channel
     // (runtime_live_output), as far as the backend reports it to this runtime.
     runtime_capabilities.push(protocol::AGENT_RUNTIME_LIVE_OUTPUT.to_string());

@@ -396,7 +396,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       const wakePayload = plainObject(wake?.payload);
       if (!channelId || !instanceId || wake?.channelId !== channelId || !inboxId || !wakeKind ||
           (wake?.sourceBlockId !== undefined && !sourceBlockId) || !wakePayload ||
-          JSON.stringify(wakePayload).length > 64 * 1024) {
+          JSON.stringify(wakePayload).length > 512 * 1024) {
         return Response.json({ error: "Invalid Agent Inbox wake delivery" }, {
           status: 400, headers: { "cache-control": "no-store" },
         });

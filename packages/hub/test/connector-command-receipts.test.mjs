@@ -35,8 +35,11 @@ async function harness(credentials = { mailboxes: JSON.stringify([mailbox]), com
       usableAppConnections: async () => [{ id: "space:gmail", providerId: "gmail", status: "configured" }],
     };
     if (name === "../spaces") return { getChannel: async () => ({ channel: { spaceId: "space" } }) };
+    if (name === "../agent-inbox") return {
+      issueAgentInstruction: async (_env, input) => { receipts.push(input); },
+    };
     if (name === "../product-message-append") return {
-      dispatchProductMessageAppend: async (_env, _channel, input) => { receipts.push(input); return new Response(null, { status: 200 }); },
+      dispatchProductMessageAppend: async () => assert.fail("A command receipt must not append a separate document block"),
     };
     if (name === "./agent-caller") return { callingAgentOf: async () => ({ name: "claude", harness: "claude" }) };
     assert.fail(`unexpected support import ${name}`);
@@ -76,8 +79,8 @@ test("an Agent's Gmail search and read reply to its message with what they found
     assert.equal(h.receipts.length, 1);
     assert.match(h.receipts[0].body, /Gmail (search|read): completed;/u);
     assert.ok(h.receipts[0].body.includes("SYNTHETIC-ALPHA9"), body);
-    assert.equal(h.receipts[0].residual.replyToMessageId, "command-1");
-    assert.equal(h.receipts[0].residual.appMetadata.xmatrixConnectorRequesterInstanceId, "instance");
+    assert.equal(h.receipts[0].sourceBlockId, "command-1");
+    assert.equal(h.receipts[0].metadata.xmatrixConnectorRequesterInstanceId, "instance");
     const finalized = h.persisted.find(p => p.command === "finalize-execution").input;
     assert.equal(finalized.status, "completed");
     assert.ok(finalized.resultSummary.length > 0);
@@ -103,10 +106,10 @@ test("an approved request's receipt replies to the message that asked for it", a
     body: { data: Buffer.from(mailText).toString("base64url") } } })],
   () => h.commands.runConnectorAction("gmail", { ...agentMessage("command-4:approved", ""), commandMessageId: "command-4" },
     "read", GMAIL_ACTIONS.read, { target: id, text: "" }));
-  assert.equal(h.receipts[0].residual.replyToMessageId, "command-4");
-  assert.equal(h.receipts[0].messageId, "system:command-4:approved:gmail");
-  assert.equal(h.receipts[0].messageKind, protocol.CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND);
-  assert.equal(h.receipts[0].residual.appMetadata.xmatrixConnectorRequesterInstanceId, "instance");
+  assert.equal(h.receipts[0].sourceBlockId, "command-4");
+  assert.equal(h.receipts[0].key, "system:command-4:approved:gmail");
+  assert.equal(h.receipts[0].metadata.xmatrixConnectorReceiptWake.appId, "gmail");
+  assert.equal(h.receipts[0].metadata.xmatrixConnectorRequesterInstanceId, "instance");
   assert.equal(h.recorded.length, 1);
   assert.equal(h.recorded[0].messageId, "command-4");
   assert.equal(h.recorded[0].entry.connectorReceipt.id, "system:command-4:approved:gmail");
@@ -134,17 +137,17 @@ test("a statement a person can fix carries its fix in the receipt's Hub-only met
   const h = await harness();
   await h.commands.connectorCommands("gmail", actions).run(agentMessage("command-fix", `@gmail:read:${id}`));
   assert.match(h.receipts[0].body, /Gmail read: failed;/u);
-  const fixes = h.receipts[0].residual.appMetadata.xmatrixConnectorFixes;
+  const fixes = h.receipts[0].metadata.xmatrixConnectorFixes;
   assert.equal(fixes.length, 1);
   assert.deepEqual({ ...fixes[0], executionId: undefined }, { providerId: "gmail", actionId: "read", executionId: undefined,
     remedy: { kind: "reconnect" } });
   assert.equal(fixes[0].executionId, h.persisted.find(p => p.command === "finalize-execution").input.executionId);
-  assert.deepEqual(protocol.connectorReceiptFixesOf(h.receipts[0].residual.appMetadata), fixes, "the Web reads the same fix back");
+  assert.deepEqual(protocol.connectorReceiptFixesOf(h.receipts[0].metadata), fixes, "the Web reads the same fix back");
 
   const fine = await harness();
   await withProviderResponses([gmail({ payload: { mimeType: "text/plain", headers: [], body: { data: "" } } })],
     () => fine.commands.connectorCommands("gmail", GMAIL_ACTIONS).run(agentMessage("command-ok", `@gmail:read:${id}`)));
-  assert.equal(fine.receipts[0].residual.appMetadata.xmatrixConnectorFixes, undefined, "a completed command offers no fix");
+  assert.equal(fine.receipts[0].metadata.xmatrixConnectorFixes, undefined, "a completed command offers no fix");
 });
 
 test("a receipt's fixes are read only for a known App and a field a person types", () => {
