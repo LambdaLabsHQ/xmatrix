@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep the first picture visible and respect keyboard navigation
+
+A picture stays visible when a new Flow saves its first paragraph. Pressing Home and then Backspace immediately after focusing the editor leaves the last character intact.
+
+Ship Web. Verify the picture across a delayed conversation creation and check Backspace at the start of a paragraph while the first save is pending. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Keep repeated selections safe during a full save
 
 When you split one paragraph and delete a repeated phrase from another, the discussion stays available without highlighting the surviving copy. Flow and Memory use the same selection rules for a full save and a range edit.
