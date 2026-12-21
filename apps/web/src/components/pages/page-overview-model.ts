@@ -386,7 +386,7 @@ export function overviewSystemCellAttention(brief: string): string {
   if (brief === "Out of quota · window unavailable") return "Limit";
   if (brief === "Out of balance") return "Balance";
   if (brief === "Provider refusing requests") return "Refused";
-  if (/ limit reached$/u.test(brief)) return "Limit";
+  if (brief.endsWith(" limit reached")) return "Limit";
   return brief;
 }
 
