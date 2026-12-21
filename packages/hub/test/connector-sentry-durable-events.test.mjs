@@ -165,11 +165,16 @@ test("a token rotated after Channel append retries before Automation with the sa
   assert.equal(run.calls.appended[0].command.messageId, run.calls.appended[1].command.messageId);
 });
 
-test("Sentry drain failures name their stage and safe provider status, retain retries, and reveal no private error", async () => {
+async function withDrainConsole(body) {
   const errors = [], warnings = [];
   const captureError = mock.method(console, "error", (...args) => errors.push(args));
   const captureWarn = mock.method(console, "warn", (...args) => warnings.push(args));
-  try {
+  try { return await body({ errors, warnings }); }
+  finally { captureError.mock.restore(); captureWarn.mock.restore(); }
+}
+
+test("Sentry drain failures name their stage and safe provider status, retain retries, and reveal no private error", async () => {
+  await withDrainConsole(async ({ errors, warnings }) => {
     // Provider 429/5xx warn only (HUB-8Z); auth refusals and unreported Hub-side failures stay errors.
     for (const [channel, flag, stage, extra] of [
       ["warn", "failRefresh", "refresh", { providerStatus: 503 }], ["warn", "failProvider", "project", { providerStatus: 429 }],
@@ -190,13 +195,10 @@ test("Sentry drain failures name their stage and safe provider status, retain re
     assert.equal(warnings.length, 2);
     assert.equal(errors.length, 4);
     assert.doesNotMatch(JSON.stringify([...warnings, ...errors]), /private|PRIVATE|company|space|test-project/iu);
-  } finally { captureError.mock.restore(); captureWarn.mock.restore(); }
+  });
 });
 test("already-reported Channel DB outages warn with channelStatus instead of duplicating CaptureConsole errors (XMATRIX-HUB-JK/7G)", async () => {
-  const errors = [], warnings = [];
-  const captureError = mock.method(console, "error", (...args) => errors.push(args));
-  const captureWarn = mock.method(console, "warn", (...args) => warnings.push(args));
-  try {
+  await withDrainConsole(async ({ errors, warnings }) => {
     const unavailable = drainer();
     unavailable.state.appendResponse = () => Response.json(
       { error: "PRIVATE_DB_MESSAGE", code: "postgres_message_authority_unavailable", retryable: true }, { status: 503 },
@@ -222,7 +224,7 @@ test("already-reported Channel DB outages warn with channelStatus instead of dup
     }]);
     assert.equal(forbidden.calls.finish[0].outcome, "retry");
     assert.doesNotMatch(JSON.stringify([...warnings, ...errors]), /PRIVATE_/u);
-  } finally { captureError.mock.restore(); captureWarn.mock.restore(); }
+  });
 });
 test("a typed drain failure names its class and code without its message", async () => {
   const logs = [];

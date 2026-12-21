@@ -39,19 +39,20 @@ const ALREADY_REPORTED_CHANNEL_CODES = new Set([
 /** Typed failure for connector Channel delivery that keeps bounded status/code without leaking payloads. */
 export class ConnectorChannelDeliveryError extends Error {
   readonly code: string;
-  readonly status?: number;
+  readonly channelStatus?: number;
   readonly retryable: boolean;
   readonly alreadyReported: boolean;
-  constructor(input: { status?: number; responseCode?: string; retryable?: boolean; cause?: unknown }) {
+  constructor(input: { channelStatus?: number; responseCode?: string; retryable?: boolean; cause?: unknown }) {
     super("Connector Channel delivery failed", input.cause !== undefined ? { cause: input.cause } : undefined);
     this.name = "ConnectorChannelDeliveryError";
-    const status = typeof input.status === "number" && Number.isInteger(input.status) && input.status >= 100 && input.status <= 599
-      ? input.status : undefined;
+    const channelStatus = typeof input.channelStatus === "number" && Number.isInteger(input.channelStatus)
+      && input.channelStatus >= 100 && input.channelStatus <= 599
+      ? input.channelStatus : undefined;
     const responseCode = typeof input.responseCode === "string" && SAFE_DELIVERY_CODE.test(input.responseCode)
       ? input.responseCode : undefined;
-    this.status = status;
-    this.code = responseCode ?? (status !== undefined ? `http_${status}` : "delivery_failed");
-    this.retryable = input.retryable === true || status === 429 || status === 502 || status === 503 || status === 504;
+    this.channelStatus = channelStatus;
+    this.code = responseCode ?? (channelStatus !== undefined ? `http_${channelStatus}` : "delivery_failed");
+    this.retryable = input.retryable === true || channelStatus === 429 || channelStatus === 502 || channelStatus === 503 || channelStatus === 504;
     this.alreadyReported = responseCode !== undefined && ALREADY_REPORTED_CHANNEL_CODES.has(responseCode);
   }
 }
@@ -304,7 +305,7 @@ export async function appendToRoutes(
     if (failed.length > 0) {
       const first = failed.find(item => !(item.responseCode && ALREADY_REPORTED_CHANNEL_CODES.has(item.responseCode))) ?? failed[0]!;
       throw new ConnectorChannelDeliveryError({
-        status: first.status,
+        channelStatus: first.status,
         responseCode: first.responseCode,
         retryable: failed.every(item => item.retryable || item.status === 429 || item.status === 502 || item.status === 503 || item.status === 504),
         cause: first.cause,

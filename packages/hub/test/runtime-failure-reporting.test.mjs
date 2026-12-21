@@ -226,10 +226,8 @@ test("quota probe future-skew rejection logs bounded futureSkewSec (XMATRIX-HUB-
 // unexpected authority rejections stay errors.
 test("retryable authority rejections and transient DO restarts warn at socket failure stage (XMATRIX-HUB-HR)", async (t) => {
   const { ControlError } = await import("@xmatrix/db");
-  const errors = [];
-  const warnings = [];
-  t.mock.method(console, "error", (...args) => { errors.push(args); });
-  t.mock.method(console, "warn", (...args) => { warnings.push(args); });
+  const captured = { error: [], warn: [] };
+  for (const level of ["error", "warn"]) t.mock.method(console, level, (...args) => captured[level].push(args));
 
   const replies = [];
   const sockets = new RuntimeSocketState("agent_instance", (_id, message, failure) => ({ message, failure }), () => {});
@@ -241,8 +239,8 @@ test("retryable authority rejections and transient DO restarts warn at socket fa
   }, () => "relay.authenticate");
   assert.equal(replies.at(-1).failure.code, "runtime.authority_rejected");
   assert.equal(replies.at(-1).failure.retryable, true);
-  assert.equal(errors.length, 0, "retryable 503 authority rejection must not log console.error");
-  assert.ok(warnings.some((args) => args[0] === "xMatrix runtime failure stage" && args[1].stage === "relay.authenticate"));
+  assert.equal(captured.error.length, 0, "retryable 503 authority rejection must not log console.error");
+  assert.ok(captured.warn.some((args) => args[0] === "xMatrix runtime failure stage" && args[1].stage === "relay.authenticate"));
 
   // 2. Transient Durable Object reset -> service_restarting, retryable=true -> warn only.
   await sockets.answerOperation(ws, "connect-2", "Connect failed", async () => {
@@ -250,7 +248,7 @@ test("retryable authority rejections and transient DO restarts warn at socket fa
   }, () => "relay.authenticate");
   assert.equal(replies.at(-1).failure.code, "service_restarting");
   assert.equal(replies.at(-1).failure.retryable, true);
-  assert.equal(errors.length, 0, "transient DO restart must not log console.error");
+  assert.equal(captured.error.length, 0, "transient DO restart must not log console.error");
 
   // 3. Non-retryable unexpected authority rejection stays console.error.
   await sockets.answerOperation(ws, "connect-3", "Connect failed", async () => {
@@ -258,5 +256,5 @@ test("retryable authority rejections and transient DO restarts warn at socket fa
   }, () => "relay.authenticate");
   assert.equal(replies.at(-1).failure.code, "runtime.authority_rejected");
   assert.equal(replies.at(-1).failure.retryable, false);
-  assert.ok(errors.some((args) => args[0] === "xMatrix runtime failure stage"), "non-retryable authority rejection stays error");
+  assert.ok(captured.error.some((args) => args[0] === "xMatrix runtime failure stage"), "non-retryable authority rejection stays error");
 });

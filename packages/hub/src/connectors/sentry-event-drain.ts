@@ -79,8 +79,8 @@ export async function drainSentryEvents(env: Env, dependencies: SentryDrainDepen
         ...(classified ? { errorClass: classified } : {}),
         ...(error instanceof ProviderRequestError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599
           ? { providerStatus: error.status } : {}),
-        ...(error instanceof ConnectorChannelDeliveryError && error.status !== undefined
-          ? { channelStatus: error.status } : {}) };
+        ...(error instanceof ConnectorChannelDeliveryError && error.channelStatus !== undefined
+          ? { channelStatus: error.channelStatus } : {}) };
       (warnOnlyDrainFailure(error) ? console.warn : console.error)("Sentry event attempt failed", facts);
     }
     await receipts.finish({ ...job, requestId: crypto.randomUUID(), outcome });

@@ -104,21 +104,12 @@ test("automatic read failures retain their phase and origin once, with a content
 test("Gmail notification failure reports retain PG SQLSTATE and database failure evidence (XMATRIX-HUB-JX)", async (t) => {
   const envelopes = captureErrorReports(t);
   t.mock.method(console, "warn", () => {});
+  const pgErr = Object.assign(new Error("remaining connection slots are reserved PRIVATE_SENTINEL"), {
+    name: "error", code: "53300", stack: "error: PRIVATE_SENTINEL\n    at query (index.js:442:22)",
+  });
   const database = createDiagnosticDatabase({
-    connectionString: "postgres://PRIVATE_SENTINEL",
-    shardId: "shard-0",
-    clientFactory: () => ({
-      connect: async () => {},
-      end: async () => {},
-      async query() {
-        const err = Object.assign(new Error("remaining connection slots are reserved PRIVATE_SENTINEL"), {
-          name: "error",
-          code: "53300",
-        });
-        err.stack = "error: PRIVATE_SENTINEL\n    at query (index.js:442:22)";
-        throw err;
-      },
-    }),
+    connectionString: "postgres://PRIVATE_SENTINEL", shardId: "shard-0",
+    clientFactory: () => ({ connect: async () => {}, end: async () => {}, query: async () => { throw pgErr; } }),
   });
   try {
     await database.transaction({ requestId: "PRIVATE_SENTINEL", operation: "app.credentials.resolve", statement: "single_read" },
