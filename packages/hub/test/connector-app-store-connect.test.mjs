@@ -482,3 +482,59 @@ test("every declared App Store Connect action has an executor with the declared 
   const catalog = connectorActionCatalog("appstoreconnect", ACTIONS);
   assert.deepEqual([...catalog.keys()].sort(), Object.keys(ACTIONS).sort());
 });
+
+test("XMATRIX-HUB-FZ: mid-session GET 401 re-signs once while initial/write 401s fail closed with http_status", async () => {
+  let clock = 1_766_262_360_000;
+  let groupHits = 0;
+  const recovered = await withApple({
+    ...apps,
+    "GET /v1/apps/6760000001/subscriptionGroups": () => {
+      groupHits += 1;
+      clock += 2_000;
+      return groupHits === 1
+        ? { status: 401, errors: [{ code: "NOT_AUTHORIZED", detail: "Transient edge auth miss." }] }
+        : { data: [{ type: "subscriptionGroups", id: "g1" }] };
+    },
+  }, async () => {
+    const api = appStoreConnect(credentials, () => clock);
+    await api.listComplete("/v1/apps");
+    return api.listComplete("/v1/apps/6760000001/subscriptionGroups");
+  });
+  assert.equal(recovered.value.rows.length, 1);
+  assert.equal(groupHits, 2);
+  assert.notEqual(recovered.calls[1].authorization, recovered.calls[2].authorization, "retry mints a fresh ES256 token");
+
+  /* An unauthenticated initial 401 never retries and preserves failureKind=http_status. */
+  const initial401 = await withApple({
+    "GET /v1/apps": { status: 401, errors: [{ code: "NOT_AUTHORIZED", detail: "Invalid key." }] },
+  }, () => appStoreConnect(credentials, () => clock).listComplete("/v1/apps").catch((error) => error));
+  assert.equal(initial401.calls.length, 1);
+  assert.equal(initial401.value.status, 401);
+  assert.equal(initial401.value.failureKind, "http_status");
+
+  /* A persistent mid-session GET 401 stops after one re-signed retry and preserves failureKind=http_status. */
+  const persistent401 = await withApple({
+    ...apps,
+    "GET /v1/apps/6760000001/subscriptionGroups": { status: 401, errors: [{ code: "NOT_AUTHORIZED", detail: "Still denied." }] },
+  }, async () => {
+    const api = appStoreConnect(credentials, () => clock);
+    await api.listComplete("/v1/apps");
+    return api.listComplete("/v1/apps/6760000001/subscriptionGroups").catch((error) => error);
+  });
+  assert.equal(persistent401.calls.length, 3, "initial /v1/apps + failed GET + 1 re-signed GET retry");
+  assert.equal(persistent401.value.status, 401);
+  assert.equal(persistent401.value.failureKind, "http_status");
+
+  /* A non-GET write 401 after an authenticated call never retries. */
+  const write401 = await withApple({
+    ...apps,
+    "POST /v1/webhooks": { status: 401, errors: [{ code: "NOT_AUTHORIZED", detail: "Denied write." }] },
+  }, async () => {
+    const api = appStoreConnect(credentials, () => clock);
+    await api.listComplete("/v1/apps");
+    return api.request("/v1/webhooks", { method: "POST", data: { type: "webhooks", attributes: {} } }).catch((error) => error);
+  });
+  assert.equal(write401.calls.length, 2);
+  assert.equal(write401.value.status, 401);
+  assert.equal(write401.value.failureKind, "http_status");
+});
