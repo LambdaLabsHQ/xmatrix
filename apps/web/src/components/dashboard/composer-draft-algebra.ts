@@ -3,7 +3,6 @@
 import {
   draftClampCursor,
   draftNormalizeWriteTargetMode,
-  draftPlanMentionInsert,
   draftPlanSendSplit,
   draftShouldClearReplyOnRecall,
 } from "@xmatrix/core-mbt";
@@ -110,28 +109,10 @@ export function overChannel(book: DraftBook, channel: ChannelKey, transform: (dr
 export const hasAnyDraftAttachments = (book: DraftBook): boolean =>
   [...book.drafts.values()].some((draft) => draft.attachments.length > 0);
 
-// --- Pure text-block insertion primitives ---
-
-export function insertMentionIntoDraft(draft: string, cursor: number, mention: string): { value: string; cursor: number } {
-  const target = mention.trim().replace(/^[@＠]/u, "");
-  if (!target) return { value: draft, cursor };
-  const splitAt = draftClampCursor(cursor, draft.length);
-  const before = draft.slice(0, splitAt);
-  const needsSpace = Boolean(before && !/\s$/u.test(before));
-  const plan = draftPlanMentionInsert({ draftLen: draft.length, cursor, targetLen: target.length, needsLeadingSpace: needsSpace });
-  const insert = `${needsSpace ? " " : ""}@${target} `;
-  return { value: `${before}${insert}${draft.slice(plan.splitAt)}`, cursor: plan.nextCursor };
-}
-
 // --- Pure Draft → Draft endomorphisms ---
 
 export const patchDraft = (draft: ComposerDraft, patch: Partial<ComposerDraft>): ComposerDraft => normalizeDraft({ ...draft, ...patch });
 export const editText = (draft: ComposerDraft, text: string, cursor = text.length): ComposerDraft => normalizeDraft({ ...draft, text, cursor });
-
-const applyInserted = (draft: ComposerDraft, next: { value: string; cursor: number }): ComposerDraft =>
-  normalizeDraft({ ...draft, text: next.value, cursor: next.cursor, workspaceTarget: null });
-export const insertMention = (draft: ComposerDraft, mention: string): ComposerDraft =>
-  applyInserted(draft, insertMentionIntoDraft(draft.text, draft.cursor, mention));
 
 /** Clears `replyTarget` if and only if the recalled/deleted message is the reply target itself. */
 export const reconcileRecalled = (draft: ComposerDraft, messageId: string): ComposerDraft =>

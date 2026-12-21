@@ -123,8 +123,6 @@ import type {
   PageSummary,
 } from "@xmatrix/protocol";
 
-export { insertMentionIntoDraft } from "./composer-draft-algebra";
-
 export function localWorkspacesForDesktop(
   workspaces: SerializedWorkspace[],
   context: DesktopContext | null

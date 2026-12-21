@@ -1,0 +1,18 @@
+id: no-direct-postgres-message-write
+language: TypeScript
+severity: error
+message: "Do not bypass the single persistence write boundary (`packages/hub/src/postgres-message-authority.ts`) by calling mutating PostgresMessageRepository methods directly."
+files:
+  - packages/hub/src/**/*.ts
+ignores:
+  - packages/hub/src/postgres-message-authority.ts
+  - "**/*.test.*"
+  - "**/*.spec.*"
+rule:
+  any:
+    - pattern: new PostgresMessageRepository($$$).append($$$)
+    - pattern: new PostgresMessageRepository($$$).edit($$$)
+    - pattern: new PostgresMessageRepository($$$).applyDocumentPatchBatch($$$)
+    - pattern: new PostgresMessageRepository($$$).undoBlockRevision($$$)
+    - pattern: new PostgresMessageRepository($$$).mutateCollection($$$)
+    - pattern: new PostgresMessageRepository($$$).repairSenderSnapshots($$$)

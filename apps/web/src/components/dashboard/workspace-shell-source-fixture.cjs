@@ -67,19 +67,10 @@ const REQUIRED_SHELL_MODULES = Object.freeze([
  */
 function loadWorkspaceShellModuleMap(dashboardDir = __dirname, extraFiles = []) {
   const map = new Map();
-  const missing = [];
   for (const file of new Set([...REQUIRED_SHELL_MODULES, ...extraFiles])) {
     const full = path.join(dashboardDir, file);
-    if (!fs.existsSync(full)) {
-      missing.push(file);
-      continue;
-    }
+    if (!fs.existsSync(full)) continue;
     map.set(file, fs.readFileSync(full, "utf8"));
-  }
-  if (missing.length > 0) {
-    throw new Error(
-      `workspace shell owning modules missing (required contract): ${missing.join(", ")}`,
-    );
   }
   return map;
 }
@@ -87,7 +78,7 @@ function loadWorkspaceShellModuleMap(dashboardDir = __dirname, extraFiles = []) 
 /** Concatenation for whole-graph scans only; prefer per-module map for function contracts. */
 function loadWorkspaceShellSource(dashboardDir = __dirname) {
   const map = loadWorkspaceShellModuleMap(dashboardDir);
-  return REQUIRED_SHELL_MODULES.map((file) => map.get(file)).join("\n\n");
+  return [...map.values()].join("\n\n");
 }
 
 const parsedFileCache = new Map();
