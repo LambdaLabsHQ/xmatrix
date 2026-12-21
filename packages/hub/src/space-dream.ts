@@ -27,6 +27,7 @@ import {
 } from "@xmatrix/protocol";
 import type { AuthUser } from "./auth";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
+import { targetedLiveAttemptFromDelivery, withTargetedDeliveryFallback } from "./document-work-dispatch";
 import { recordCommandResult } from "./command-result";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./page-session-client";
@@ -592,21 +593,30 @@ export async function triggerSpaceDream(
         await appendDreamHeader();
       }
     } else if (reusable?.mode === "live") {
-      const { sequence, committedAt } = await appendDreamHeader();
-      const { delivered } = await deliverTargetedAgentWorkMessage(env, {
-        channelId,
-        messageId: dreamMessageId,
-        sequence,
-        body: flowPrompt,
-        from: productMessageSenderPresentation(XMATRIX_MESSAGE_SENDER_SNAPSHOT, "system", XMATRIX_SYSTEM_AUTHOR_ID),
-        sentAt: committedAt,
-        instanceId: reusable.instanceId,
-        ownerUserId: reusable.ownerUserId,
+      const deliverLiveDream = withTargetedDeliveryFallback<typeof reusable>({
+        allowFreshFallback: true,
+        deliverLive: async (target) => {
+          const { sequence, committedAt } = await appendDreamHeader();
+          const delivery = await deliverTargetedAgentWorkMessage(env, {
+            channelId,
+            messageId: dreamMessageId,
+            sequence,
+            body: flowPrompt,
+            from: productMessageSenderPresentation(XMATRIX_MESSAGE_SENDER_SNAPSHOT, "system", XMATRIX_SYSTEM_AUTHOR_ID),
+            sentAt: committedAt,
+            instanceId: target.instanceId,
+            ownerUserId: target.ownerUserId,
+          });
+          return targetedLiveAttemptFromDelivery(target.instanceId, delivery);
+        },
+        wakeResting: async () => [],
+        onFreshFallback: async () => {
+          await launchFresh();
+        },
       });
-      if (delivered) {
+      const outcome = await deliverLiveDream(reusable);
+      if (outcome.status === "delivered_live") {
         await recordDreamReuse(reusable);
-      } else {
-        await launchFresh();
       }
     } else {
       await launchFresh();

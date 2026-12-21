@@ -821,6 +821,30 @@ export function document_flush_plan(stale: MoonBit.Bool,
                                     tail: MoonBit.Bool,
                                     same_tail: MoonBit.Bool): MoonBit.Int;
 
+export function resolve_mention_address_policy(is_operational: MoonBit.Bool,
+                                               has_ordinal: MoonBit.Bool,
+                                               exact_instance_exists: MoonBit.Bool,
+                                               same_name_count: MoonBit.Int,
+                                               has_message_scoped_target: MoonBit.Bool,
+                                               is_bare_capability: MoonBit.Bool): any;
+
+export function decide_targeted_delivery_outcome(receipt_verified: MoonBit.Bool,
+                                                 live_confirmed: MoonBit.Bool,
+                                                 resting_attempted: MoonBit.Bool,
+                                                 resting_woken: MoonBit.Bool,
+                                                 allow_fresh_fallback: MoonBit.Bool): any;
+
+export function plan_document_work_delivery(surface: MoonBit.Int,
+                                            actor_kind: MoonBit.Int,
+                                            is_crystallize: MoonBit.Bool,
+                                            is_lifecycle_control: MoonBit.Bool,
+                                            has_broadcast: MoonBit.Bool,
+                                            has_exact_target: MoonBit.Bool,
+                                            has_new_summon: MoonBit.Bool,
+                                            has_explicit_source_flows: MoonBit.Bool,
+                                            is_source_flow: MoonBit.Bool,
+                                            cross_source_restricted: MoonBit.Bool): any;
+
 export function draft_plan_mention_insert(draft_len: MoonBit.Int,
                                           cursor: MoonBit.Int,
                                           target_len: MoonBit.Int,

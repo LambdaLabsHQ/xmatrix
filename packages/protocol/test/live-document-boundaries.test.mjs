@@ -25,7 +25,7 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("packages/db/src/message-control.ts", "enqueueQuestionnaireAnswer(transaction, input);");
     write("packages/hub/src/questionnaire-answer-inbox.ts", "deliverAgentInboxWake(x);");
     write("packages/hub/src/agent-inbox.ts", "export const ok = new PostgresAgentInboxRepository(db);");
-    write("packages/hub/src/channel-messages.ts", "isNonDocumentRuntimeRecord(x);");
+    write("packages/hub/src/channel-messages.ts", "isNonDocumentRuntimeRecord(x); const receiptVerified = true;");
     write("packages/hub/src/postgres-message-authority.ts", "AGENT_INBOX_INSTRUCTIONS.idPrefix; extractAgentInboxWakeSpec(x);");
     write("packages/db/src/norn-programs.ts", "INSERT INTO data.agent_inbox");
     write("packages/hub/src/runtime-transport/human-port.ts", "isNonDocumentRuntimeRecord(x);");
@@ -34,6 +34,11 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("packages/db/src/space-control.ts", "const s = [\"channel_move_agent_inbox_v1\"];");
     write("packages/db/src/space-deletion.ts", "const t = [\"data.agent_inbox\"];");
     write("packages/db/scripts/space-shard-move.mjs", "const t = [\"agent_inbox\"];");
+    write("packages/hub/src/document-work-dispatch.ts", "planDocumentWorkDelivery(x); decideTargetedDeliveryOutcome(y);");
+    write("packages/hub/src/page-change-delivery.ts", "planDocumentWork(x);");
+    write("packages/hub/src/space-dream.ts", "withTargetedDeliveryFallback(x);");
+    write("packages/hub/src/registration-launch-dispatch.ts", "withTargetedDeliveryFallback(x);");
+    write("apps/web/src/components/dashboard/mention-directory.ts", "resolveMentionAddressPolicy(x);");
     assert.deepEqual(scanLiveDocumentBoundaries(tmp), []);
 
     write("packages/hub/src/leak.ts", "async function appendHubNotice() { return 'xmatrix.questionnaire.withdrawn'; } const k = 'xmatrix.questionnaire_answer.v1';");
