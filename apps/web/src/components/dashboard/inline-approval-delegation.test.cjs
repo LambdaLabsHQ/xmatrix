@@ -642,3 +642,95 @@ test("NornRequestCard and AskCard keep live thinking cursors outside card header
     "AskCard liveStatus must render below card body children so it never squeezes header/question",
   );
 });
+
+test("NornRequestCard supports Overview hosting: rich options on ask cards, inline markdown in options, collapsed freeform Write trigger, and custom header/footer slots", () => {
+  const { load } = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard } = load("norn-request-card.tsx");
+
+  const richAskHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: {
+      ref: "req-overview-rich",
+      verb: "ask",
+      holder: "@Daniel",
+      holderKind: "person",
+      holderUserId: "u1",
+      text: "视频广告 `43419996` 已花 **$134.51 / $150.00**。\n\n详见第二段补充说明。",
+      about: null,
+      context: null,
+      options: [],
+      by: "2026-12-21T12:00:00.000Z",
+      asker: "antigravity:7",
+      otherwise: null,
+      delegatedBy: null,
+      header: "43419996 即将触顶（余 $15.49）",
+      selectionMode: "single",
+      allowOther: true,
+      richOptions: [
+        {
+          value: "自动停投等新赠金后起新系列",
+          label: "自动停投等新赠金后起新系列",
+          description: "改用独立 `paid_social` UTM，确保 **$150** 归因清晰",
+          recommended: true,
+        },
+        {
+          value: "给原系列加预算",
+          label: "给原系列加预算",
+          description: "延续原系列投放",
+        },
+      ],
+    },
+    channelId: "ch-ads",
+    token: "tok",
+    userId: "u1",
+    collapseFreeformComposer: true,
+    hideDeadlineFootnote: true,
+    cardDataTestId: "overview-request",
+    cardDataOpen: true,
+    cardTopRight: React.createElement("span", { "data-testid": "overview-top-right" }, "Closes 12:00"),
+    cardFooterLeft: React.createElement("span", { "data-testid": "overview-need-meta" }, "x-ads-watch · antigravity:7"),
+    render: (text) => React.createElement("span", { "data-rendered": "rich" }, text),
+  }));
+
+  assert.match(richAskHtml, /data-testid="overview-request"/u);
+  assert.match(richAskHtml, /data-open="true"/u);
+  assert.match(richAskHtml, /43419996 即将触顶（余 \$15\.49）/u);
+  assert.match(richAskHtml, /data-rendered="rich"[^>]*>视频广告/u);
+  assert.match(richAskHtml, /详见第二段补充说明/u);
+  assert.match(richAskHtml, /<code>paid_social<\/code>/u);
+  assert.match(richAskHtml, /<strong>\$150<\/strong>/u);
+  assert.match(richAskHtml, /推荐/u);
+  assert.match(richAskHtml, /其他，直接输入你的想法/u);
+  assert.match(richAskHtml, /data-testid="overview-top-right"/u);
+  assert.match(richAskHtml, /data-testid="overview-need-meta"/u);
+  assert.doesNotMatch(richAskHtml, /Without an answer by then it counts as no reply/u);
+
+  const freeformAskHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: {
+      ref: "req-overview-freeform",
+      verb: "ask",
+      holder: "@Daniel",
+      holderKind: "person",
+      holderUserId: "u1",
+      text: "今天的英文主帖用 **OpenAI EIM1** 初步报告，请拍板。",
+      about: null,
+      context: null,
+      options: [],
+      by: null,
+      asker: "grok:12",
+      otherwise: null,
+      delegatedBy: null,
+      suggestions: ["批准发布", "先改配图"],
+    },
+    channelId: "ch-x",
+    token: "tok",
+    userId: "u1",
+    collapseFreeformComposer: true,
+    render: (text) => React.createElement("span", { "data-rendered": "rich" }, text),
+  }));
+
+  assert.match(freeformAskHtml, /批准发布/u);
+  assert.match(freeformAskHtml, /先改配图/u);
+  assert.match(freeformAskHtml, /Write…/u);
+  assert.doesNotMatch(freeformAskHtml, /<textarea/u);
+  assert.doesNotMatch(freeformAskHtml, /Waiting for your answer/u);
+});

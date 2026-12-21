@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Render Overview ask cards with rich text and full options
+
+Ask cards under Overview's **Needs you** now reuse the rich `NornRequestCard` renderer with Markdown prose, headers, follow-up detail paragraphs, rich options (descriptions with inline formatting, recommendations, previews, multi-select, multi-question forms, and Other input), suggestions, delegation, and separate paper cards per item.
+
+Ship Web. Verify rich Markdown ask cards, options, freeform Write, and opening the source conversation in the Overview checks. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Recover stalled workspace reads at startup
 
 A stalled first request for the conversation list or a deep-linked Flow now yields to the usual reader after 3.5 seconds. Cancelling the load stops the outstanding request. Short preloaded histories report when their messages were ready even if a larger window is still loading.
