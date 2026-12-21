@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 /**
  * In-page API fixtures.
@@ -817,16 +817,6 @@ export async function fixtureJson(
   });
 }
 
-/** The id a created Channel takes: the Hub derives it from the create key, so a spec cannot name it. */
-export const CREATED_CHANNEL_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-
-/** Channel creates, each answered with this Channel under the id the Hub would give it. */
-export async function fixtureChannelCreate(page: Page, id: string, channel: Record<string, unknown>,
-  options: { held?: boolean; loseFirstReceipt?: boolean } = {}): Promise<void> {
-  await fixtureRule(page, { id, pattern: /\/api\/xmatrix\/channels$/u, method: "POST",
-    responder: { kind: "channelCreate", channel, userId: "e2e-user", ...options } });
-}
-
 /** Stub both paged catalog reads and exact channel resolution. */
 export async function fixtureChannelCatalog(
   page: Page,
@@ -862,21 +852,6 @@ export async function fixtureRequestRecords(
 
 export async function fixtureRequests(page: Page, id: string): Promise<string[]> {
   return (await fixtureRequestRecords(page, id)).map((entry) => entry.url);
-}
-
-/** The ids of the Channels a `channelCreate` rule created, in order. */
-export async function fixtureCreatedChannelIds(page: Page, id: string): Promise<string[]> {
-  return page.evaluate(({ storeKey, ruleId }) => {
-    const store = (window as unknown as Record<string, { state: Record<string, unknown> }>)[storeKey];
-    return (store?.state[`created:${ruleId}`] as string[] | undefined) ?? [];
-  }, { storeKey: STORE_KEY, ruleId: id });
-}
-
-/** The one Channel a `channelCreate` rule has created, once it has. */
-export async function fixtureCreatedChannelId(page: Page, id: string): Promise<string> {
-  let created: string[] = [];
-  await expect.poll(async () => (created = await fixtureCreatedChannelIds(page, id)).length).toBe(1);
-  return created[0]!;
 }
 
 /** Parsed JSON bodies a rule received, for specs that assert on what was sent. */
