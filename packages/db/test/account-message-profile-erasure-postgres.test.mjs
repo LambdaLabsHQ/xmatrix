@@ -47,10 +47,18 @@ integration('account deletion erases canonical Human and Agent-owner profiles pl
   const before=[];
   for(let i=1;i<=9;i++) before.push(await message(f,'own-'+i,i,i===9?'agent':'user'));
   const other=await message(f,'other-message',10,'user','other');
+  await f.run(`INSERT INTO data.channel_documents(space_id,channel_id,storage_mode) VALUES('shared','channel','document')`);
+  await f.run(`INSERT INTO data.channel_document_blocks
+   (space_id,channel_id,block_id,position,entity_version,author_kind,author_id,body,created_at,updated_at)
+   SELECT space_id,channel_id,message_id,timeline_sequence::text,entity_version,author_kind,author_id,
+    preview_json->>'bodyPreview',created_at,updated_at FROM data.messages`);
   await f.repo.begin(f.proof);await f.repo.advance('gone',async()=>true);
   assert.deepEqual(await f.repo.status(f.proof.requestId,f.proof.receiptHash),{state:'committed'});
   await f.repo.advance('gone',async()=>true);
   assert.deepEqual(await f.repo.status(f.proof.requestId,f.proof.receiptHash),{state:'completed'});
+  assert.deepEqual(await f.run(`SELECT content_revision::int, count(*)::int AS changed
+   FROM data.channel_documents JOIN data.channel_document_blocks USING(space_id,channel_id)
+   WHERE channel_id='channel' AND entity_version=2 GROUP BY content_revision`), [{content_revision:9,changed:9}]);
   const rows=await f.run(`SELECT message_id,payload_bundle_base64,body_hash,sender_snapshot_digest,record_digest,
    field_presence_base64,entity_version,preview_json,invocation_input_version FROM data.messages ORDER BY timeline_sequence`);
   for(let i=0;i<9;i++) {

@@ -11,7 +11,7 @@ import {
   readSelectionHistory,
 } from "./channel-document-window";
 import { executeDocumentSessionChanges, type DocumentWriteActor } from "./document-transactions";
-import { channelDocumentSessionAccess } from "./postgres-message-authority";
+import { channelDocumentSessionAccess, postgresMessageFailure } from "./postgres-message-authority";
 import { channelDocumentSessionId } from "./page-session-id";
 import type { Env } from "./types";
 
@@ -74,13 +74,24 @@ export class ChannelDocumentDoHost {
     private readonly env: Env,
   ) {}
 
-  private async authorized(att: ChannelDocumentSocketAttachment | ChannelDocumentTicket): Promise<boolean> {
+  private async accessStatus(att: ChannelDocumentSocketAttachment | ChannelDocumentTicket): Promise<200 | 403 | 503> {
     try {
       const access = await channelDocumentSessionAccess(this.env, att.channelId, att.principal.id);
-      return access.canRead !== false && (access.canWrite === true || (!att.canEdit && !att.canAppend));
-    } catch {
-      return false;
+      if (access.canRead !== true) return 403;
+      return access.canWrite === true || (!att.canEdit && !att.canAppend) ? 200 : 403;
+    } catch (error) {
+      // A failed lookup must also stop the socket, but only a decided denial
+      // should permanently lock the editor. Reconnect requires a fresh ticket.
+      const { status } = postgresMessageFailure(error);
+      return status === 401 || status === 403 || status === 404 ? 403 : 503;
     }
+  }
+
+  private async checkSocket(socket: WebSocket, att: ChannelDocumentSocketAttachment, ping = false) {
+    const status = await this.accessStatus(att);
+    if (status === 503) socket.close(1013, "access_check_unavailable");
+    else if (status === 403) socket.close(4003, "forbidden");
+    else if (ping) socket.send("pong");
   }
 
   private bind(channelId: string, windowScopeHash: string): ChannelDocumentSession {
@@ -277,7 +288,10 @@ export class ChannelDocumentDoHost {
       if (!ticket || ticket.expiresAt < Date.now()) {
         return new Response("Invalid or expired channel document ticket", { status: 401 });
       }
-      if (!await this.authorized(ticket)) return new Response("Channel access changed", { status: 403 });
+      const status = await this.accessStatus(ticket);
+      if (status !== 200) {
+        return new Response(status === 503 ? "Access check unavailable" : "Channel access changed", { status });
+      }
       const session = this.bind(ticket.channelId, ticket.windowScopeHash);
       const pair = new WebSocketPair();
       const client = pair[0];
@@ -321,9 +335,7 @@ export class ChannelDocumentDoHost {
         socket.close(4009, "lineage_reset");
         return;
       }
-      checks.push(this.authorized(att).then(ok => {
-        if (!ok) socket.close(4003, "forbidden");
-      }));
+      checks.push(this.checkSocket(socket, att));
     });
     await Promise.allSettled(checks);
   }
@@ -337,9 +349,7 @@ export class ChannelDocumentDoHost {
       return;
     }
     if (typeof message === "string") {
-      if (!await this.authorized(att)) socket.close(4003, "forbidden");
-      else if (message === "ping") socket.send("pong");
-      return;
+      return this.checkSocket(socket, att, message === "ping");
     }
     try {
       await session.receive(att.connectionId, new Uint8Array(message));

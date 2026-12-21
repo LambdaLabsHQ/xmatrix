@@ -84,6 +84,13 @@ export interface MessageInlineRowUpdateInput {
   nextBody?: string | null;
 }
 
+/** A profile change advances the block version without changing the document body. */
+export const SYNC_PROFILE_BLOCK_VERSION = `UPDATE data.channel_document_blocks b
+  SET entity_version = u.entity_version, updated_at = GREATEST(b.updated_at, u.updated_at)
+  FROM updated u
+  WHERE u.container_kind = 'channel' AND b.space_id = u.space_id
+    AND b.channel_id = u.channel_id AND b.block_id = u.message_id`;
+
 const DOC_BLOCK_EDIT_CTE_TAIL = `, doc_block AS (
   INSERT INTO data.channel_document_blocks
     (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body,
@@ -94,7 +101,7 @@ const DOC_BLOCK_EDIT_CTE_TAIL = `, doc_block AS (
     CASE WHEN updated.message_kind = 'xmatrix.message.text' THEN 'prose' ELSE updated.message_kind END,
     COALESCE($16::text, ''),
     updated.entity_version, updated.author_kind, updated.author_id,
-    updated.attachments_json, '{}'::jsonb, '[]'::jsonb, NULL,
+    updated.attachments_json, COALESCE($17::jsonb, '{}'::jsonb), '[]'::jsonb, NULL,
     LEAST(updated.created_at, $6::timestamptz), $6::timestamptz
   FROM updated
   WHERE updated.container_kind = 'channel'
@@ -104,6 +111,7 @@ const DOC_BLOCK_EDIT_CTE_TAIL = `, doc_block AS (
     block_kind = EXCLUDED.block_kind,
     body = CASE WHEN $16::text IS NOT NULL THEN EXCLUDED.body ELSE data.channel_document_blocks.body END,
     entity_version = EXCLUDED.entity_version,
+    metadata_json = COALESCE($17::jsonb, data.channel_document_blocks.metadata_json),
     archived_at = NULL,
     updated_at = GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)
 ) SELECT message_id FROM updated`;
@@ -125,7 +133,8 @@ export async function runMessageEditRowUpdate(
     input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
     input.senderSnapshotDigest, input.recordDigest, input.prepared.recordEncodedBytes,
     input.expectedVersion, input.previewJson,
-    typeof input.nextBody === "string" ? input.nextBody : null,
+    input.prepared.document?.body ?? input.nextBody ?? null,
+    input.prepared.document ? JSON.stringify(input.prepared.document.metadata ?? {}) : null,
   ];
   const hasLaunchTargets = input.agentInvocationTargetsJson !== undefined;
   const updated = await transaction.query({
@@ -135,7 +144,7 @@ export async function runMessageEditRowUpdate(
         updated_at = $6, codec_id = $7, payload_schema_version = $8,
         field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
         sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
-        preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $17::jsonb" : ""}
+        preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $18::jsonb" : ""}
         WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
           AND entity_version = $14
         ${UPDATED_MESSAGE_RETURNING}
@@ -191,7 +200,7 @@ export async function runMessageTombstoneRowUpdate(
         block_kind = EXCLUDED.block_kind,
         body = '',
         entity_version = EXCLUDED.entity_version,
-        attachments_json = '[]'::jsonb,
+        attachments_json = '[]'::jsonb, metadata_json = '{}'::jsonb, media_refs_json = '[]'::jsonb,
         archived_at = $4::timestamptz,
         updated_at = GREATEST(data.channel_document_blocks.updated_at, $4::timestamptz)
     ) SELECT message_id FROM updated`,
@@ -212,7 +221,7 @@ export async function runMessageRestoreRowUpdate(
     name: "message_document_restore_update_v1",
     text: `WITH updated AS (
       UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
-          content_hash = $5, payload_kind = 'hot-inline', payload_ref = $17,
+          content_hash = $5, payload_kind = 'hot-inline', payload_ref = $18,
           edited_at = $6, recalled_at = NULL, updated_at = $6, codec_id = $7,
           payload_schema_version = $8, field_presence_base64 = $9, payload_bundle_base64 = $10,
           body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
@@ -228,7 +237,8 @@ export async function runMessageRestoreRowUpdate(
       input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
       input.senderSnapshotDigest, input.recordDigest, input.prepared.recordEncodedBytes,
       input.expectedVersion, input.previewJson,
-      typeof input.nextBody === "string" ? input.nextBody : null,
+      input.prepared.document?.body ?? input.nextBody ?? null,
+      input.prepared.document ? JSON.stringify(input.prepared.document.metadata ?? {}) : null,
       `inline:${input.bodyHash}`,
     ],
     maxRows: 1,

@@ -9,7 +9,7 @@ import * as commentsStore from "../src/channel-document-comments-store.ts";
 import * as storageCutover from "../src/channel-document-storage-cutover.ts";
 import * as windows from "../src/channel-document-window.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-import { PostgresPageRepository } from "@xmatrix/db";
+import { PostgresPageRepository, PostgresSpaceControlRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { deleteInlineComment } from "../src/delete-inline-comment.ts";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
@@ -1059,6 +1059,86 @@ integration(
     }
   },
 );
+
+// The cutover suite seeds legacy SQL rows. Exercise the real create command
+// here, before any editor ticket could repair a missing or incomplete head.
+integration("new Flows start at document revision zero and preserve silent prose and card boundaries", async () => {
+  const f = await isolatedPostgres("flow_creation", { shard: true });
+  const env = makeIsolatedEnv(f);
+  const spaceId = "flow-space", channelId = "fresh";
+  const principal = { kind: "user", id: "owner" };
+  const repo = new PostgresSpaceControlRepository(f.session, "shard-0");
+  const create = (id, mode, extra = {}) => repo.createChannel({
+    requestId: randomUUID(), commandId: `create-${id}`, spaceId, channelId: id, name: id, mode, principal, ...extra,
+  });
+  const read = (options = {}) => readSelectionHistory(env, { channelId, principal, limit: 1, ...options });
+  const append = (messageId, body, extra = {}) => postgresMessageAppend(env, channelId, {
+    channelId, principal, commandId: `append-${messageId}`, messageId, body, ...extra,
+  });
+  try {
+    await seedIsolatedChannel(f, { spaceId, channelId: "legacy", members: [
+      { ...makeAuthUser("owner"), role: "owner" }, { ...makeAuthUser("member"), role: "member" },
+    ] });
+    await assert.rejects(create("denied", "closed", { creatorAgentInstanceId: "absent" }),
+      error => error.code === "forbidden");
+    const created = await create(channelId, "closed");
+    await create("public", "open");
+    const heads = await f.run(`SELECT channel_id, storage_mode, content_revision::int, cutover_revision::int,
+        cutover_at = created_at AS at_creation FROM data.channel_documents
+      LEFT JOIN data.channels USING (space_id, channel_id) WHERE space_id = $1 ORDER BY channel_id`, [spaceId]);
+    assert.deepEqual(heads, [channelId, "public"].map(channel_id => ({
+      channel_id, storage_mode: "document", content_revision: 0, cutover_revision: 0, at_creation: true,
+    })));
+    assert.equal((await read({ channelId: "legacy" })).documentStorage, undefined);
+    await assert.rejects(read({ principal: { kind: "user", id: "member" } }), error => error.status === 404);
+    const empty = await read();
+    assert.equal(empty.documentStorage, true);
+    assert.equal(empty.historyHeadSequence, 0);
+    assert.deepEqual(empty.messages, []);
+
+    const body = "@codex 历史记录 📝";
+    const [imported, opening] = await Promise.all([
+      append("import", body, { importedAuthor: { source: "slack", id: "U123", name: "Ada" } }),
+      read(),
+    ]);
+    assert.equal(opening.historyHeadSequence, opening.messages.length);
+    assert.equal(imported.attentionTargetCount, 0);
+    const first = await read();
+    assert.equal(first.historyHeadSequence, 1);
+    assert.equal(first.messages[0].body, body);
+
+    await Promise.all([
+      append("card", "Choose", { residual: { appMetadata: { xmatrixQuestionnaire: { requestKey: "choice" } } } }),
+      create(channelId, "closed").then(replay => assert.deepEqual(replay, created)),
+    ]);
+    const tail = await read();
+    assert.equal(tail.documentStorage, true);
+    assert.equal(tail.historyHeadSequence, 2);
+    assert.equal(tail.hasMore, true);
+    assert.equal(projectHistoryPayloadWindow(channelId, tail).view.blocks[0].editable, false);
+    const earlier = await read({ beforePosition: tail.messages[0].position, beforeMessageId: "card" });
+    assert.deepEqual(earlier.messages, first.messages);
+    assert.equal(earlier.contentAuthority.contentRevision, tail.contentAuthority.contentRevision);
+    await postgresMessageMutation(env, "edit-message", {
+      channelId, principal, commandId: "edit-import", messageId: "import", baseBody: body, body: "Corrected",
+    });
+    await create(channelId, "closed");
+    const edited = await read({ limit: 2 });
+    assert.equal(edited.contentAuthority.contentRevision, 1);
+    assert.equal(edited.messages[0].body, "Corrected");
+    await postgresMessageMutation(env, "message-reaction", {
+      channelId, principal, commandId: "react", messageId: "import", emoji: "👍",
+    });
+    assert.equal((await read({ limit: 2 })).messages[0].entityVersion, 3);
+    await postgresMessageMutation(env, "delete-message", {
+      channelId, principal, commandId: "delete-card", messageId: "card",
+    });
+    const tombstone = await storageCutover.resolveChannelDocumentLegacyLink(env, { channelId, principal, blockId: "card" });
+    assert.equal(tombstone, null);
+    assert.deepEqual(await f.run(`SELECT body, metadata_json FROM data.channel_document_blocks
+      WHERE space_id=$1 AND channel_id=$2 AND block_id='card'`, [spaceId, channelId]), [{ body: "", metadata_json: {} }]);
+  } finally { await f.close(); }
+});
 
 integration(
   "Storage cutover verifies >200 blocks inside the locked tx, serializes concurrent writes, serves old windows, and mirrors post-cutover legacy client writes",

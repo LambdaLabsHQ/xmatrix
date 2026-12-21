@@ -13,6 +13,7 @@ export function preparedTestMessage(body = "hello", hash = TEST_MESSAGE_HASH) {
     senderSnapshotDigest: TEST_MESSAGE_HASH,
     recordDigest: hash,
     recordEncodedBytes: 64,
+    document: { body },
     preview: { bodyPreview: body, senderSnapshot: { kind: "user", label: "Ada" } },
   };
 }
