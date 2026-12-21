@@ -106,7 +106,42 @@ export function useReadInlineCommentLayout(options: {
     const fonts = container.ownerDocument.fonts;
     fonts?.addEventListener("loadingdone", runMeasure);
     const stopFontTracking = () => fonts?.removeEventListener("loadingdone", runMeasure);
-    if (typeof ResizeObserver === "undefined") return stopFontTracking;
+
+    let scrollFrame = 0;
+    const handleTableScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        !(target instanceof Element)
+        || (!target.classList.contains("message-table-scroll")
+          && !target.classList.contains("page-table-scroll"))
+      ) {
+        return;
+      }
+      if (typeof window === "undefined") {
+        runMeasure();
+        return;
+      }
+      if (scrollFrame) return;
+      scrollFrame = window.requestAnimationFrame(() => {
+        scrollFrame = 0;
+        runMeasure();
+      });
+    };
+    container.addEventListener("scroll", handleTableScroll, true);
+    const stopScrollTracking = () => {
+      container.removeEventListener("scroll", handleTableScroll, true);
+      if (scrollFrame && typeof window !== "undefined") {
+        window.cancelAnimationFrame(scrollFrame);
+        scrollFrame = 0;
+      }
+    };
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        stopFontTracking();
+        stopScrollTracking();
+      };
+    }
 
     let lastWidth = Math.round(container.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => {
@@ -118,6 +153,7 @@ export function useReadInlineCommentLayout(options: {
     observer.observe(container);
     return () => {
       stopFontTracking();
+      stopScrollTracking();
       observer.disconnect();
     };
   }, [enabled, anchorSignature, bodyKey, containerRef]);

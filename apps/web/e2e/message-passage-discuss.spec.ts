@@ -585,6 +585,79 @@ test("table toolbar comments on the active cell even when a one-character value 
   await expect(host.locator("[data-comment-card-id='c-cell']")).toBeVisible();
 });
 
+test("table cell comments mount directly below the commented row across read and edit modes without clipping on horizontal scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 520, height: 900 });
+  const body = [
+    "| 变现方式 | 开通门槛 | 收益参考 | 长期备注说明 |",
+    "| --- | --- | --- | --- |",
+    "| 流量主 | 500 粉 | 约 ¥0.02-0.10 / 阅读（随广告主竞价波动） | 早期即可打开的稳定基线收入 |",
+    "| 商务合作 | 稳定均阅（通常头条 1,000+ 起有人问） | 科技/AI 垂类常见 ¥0.5-2.0 / 均阅 | 依赖垂直受众与长期内容质量 |",
+    "| 赞赏 | 已开通 | 单篇几十到几百元（出圈深度文可达数千） | 读者自发打赏 |",
+    "| 付费专栏 | 原创号 / 私域引流 | 单篇付费或知识星球/专栏（如 100-300/年） | 高粘性复购 |",
+    "| 外部导流 | 无门槛 | 无固定上限 | 适合自有产品转化 |",
+  ].join("\n");
+  const start = body.indexOf("500 粉");
+  const end = start + "500 粉".length;
+  const hostMessage = {
+    messageId: "m-table-rows",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body,
+  };
+  const commentMessage = {
+    messageId: "c-row-500",
+    channelId: E2E_CHANNEL.id,
+    sequence: 2,
+    parentMessageId: hostMessage.messageId,
+    sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+    from: E2E_USER_SENDER,
+    body: [
+      "```comment",
+      "target: m-table-rows",
+      "quote: 500 粉",
+      `range: ${start}:${end}`,
+      "```",
+      "好像现在只需要100粉了",
+    ].join("\n"),
+  };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [hostMessage, commentMessage]);
+
+  const host = page.locator("[data-message-body='m-table-rows']");
+  const assertRowMounted = async () => {
+    const commentRow = host.locator("tr[data-table-comment-row='true']");
+    await expect(commentRow).toHaveCount(1);
+    await expect(commentRow.locator("td[data-table-comment-cell='true']")).toHaveAttribute("colspan", "4");
+    await expect(host.locator("tr").first().locator("th")).toHaveCount(4);
+    const card = host.locator("[data-comment-card-id='c-row-500']");
+    await expect(card).toBeVisible();
+
+    const row1Box = (await host.locator("tr", { hasText: "500 粉" }).boundingBox())!;
+    const row2Box = (await host.locator("tr", { hasText: "稳定均阅" }).boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    expect(cardBox.y).toBeGreaterThanOrEqual(row1Box.y + row1Box.height - 4);
+    expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(row2Box.y + 4);
+
+    // Horizontally scroll the wide table and confirm the card stays sticky inside the visible scrollport.
+    const scroller = host.locator(".message-table-scroll").first();
+    await scroller.evaluate((el) => { el.scrollLeft = 140; });
+    await page.waitForTimeout(80);
+    const scrollerBox = (await scroller.boundingBox())!;
+    const scrolledCardBox = (await card.boundingBox())!;
+    expect(scrolledCardBox.x).toBeGreaterThanOrEqual(scrollerBox.x - 2);
+    expect(scrolledCardBox.x + scrolledCardBox.width).toBeLessThanOrEqual(scrollerBox.x + scrollerBox.width + 2);
+  };
+
+  // 1. Read mode: mounted directly beneath row 1, above row 2.
+  await assertRowMounted();
+
+  // 2. Enter edit mode (ProseMirror LiveBlockEditor): identical row-mounted placement.
+  await host.locator("td", { hasText: "500 粉" }).click();
+  await expect(host.locator(".ProseMirror")).toBeVisible();
+  await assertRowMounted();
+});
+
 test("unified Comment toolbar anchors repeated passages with links across read and edit mode and supports Turn into Channel", async ({ page }) => {
   const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
   const body = [

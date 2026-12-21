@@ -226,3 +226,49 @@ test("PAGE_DOC_COLLABORATIVE_CURSOR_TAG lives in leaf page-doc-hast so cyclic bu
     /import\s*\{[^}]*\bPAGE_DOC_COLLABORATIVE_CURSOR_TAG\b[^}]*\}\s*from\s*["']\.\/page-doc-hast["']/u,
   );
 });
+
+test("table row comments inject xmatrix-comment-slot directly after the owning <tr> with table column count", () => {
+  const sample = [
+    "| 开通门槛 | 收益参考 |",
+    "| --- | --- |",
+    "| 500 粉 | 约 ¥0.02-0.10 / 阅读 |",
+    "| 稳定均阅 | 科技/AI 垂类常见 |",
+    "| 无门槛 | 无固定上限 |",
+  ].join("\n");
+  const start = sample.indexOf("500 粉");
+  assert.ok(start >= 0);
+  const { hast, applied } = buildAnchoredHast(sample, [
+    { start, end: start + "500 粉".length, color: "#f2b632", kind: "anchor", commentId: "c-row1" },
+  ]);
+  assert.equal(applied, true);
+  assert.equal(hast.children.length, 1, "comment slot must stay inside tbody, not after table");
+  const tbody = hast.children[0].children[0];
+  assert.equal(tbody.tagName, "tbody");
+  assert.deepEqual(
+    tbody.children.map((node) =>
+      node.tagName === "xmatrix-comment-slot"
+        ? `slot:${node.properties.dataCommentIds}:colspan=${node.properties.dataTableRowColspan}`
+        : node.tagName,
+    ),
+    ["tr", "tr", "slot:c-row1:colspan=2", "tr", "tr"],
+  );
+  const seenCalls = [];
+  const html = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(
+      "div",
+      null,
+      renderPageHastToReact(hast, {
+        renderInlineCommentSlot: (rawIds, tableRowColSpan) => {
+          seenCalls.push({ rawIds, tableRowColSpan });
+          return React.createElement(
+            "tr",
+            { "data-table-comment-row": "true" },
+            React.createElement("td", { colSpan: tableRowColSpan }, rawIds),
+          );
+        },
+      }),
+    ),
+  );
+  assert.deepEqual(seenCalls, [{ rawIds: "c-row1", tableRowColSpan: 2 }]);
+  assert.match(html, /<tr data-table-comment-row="true"><td colspan="2">c-row1<\/td><\/tr>/iu);
+});

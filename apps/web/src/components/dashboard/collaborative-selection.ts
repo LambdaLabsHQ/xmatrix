@@ -545,7 +545,7 @@ interface ExpectedCommentAnchor {
   readonly rawEnd: number;
 }
 
-const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
+const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "tr"]);
 const CONTAINER_COMMENT_BLOCKS = new Set(["ul", "ol", "blockquote", "div", "section", "details"]);
 
 function collectCommentIds(node: SelectionHastNode, out: Set<string>, skipContainers: boolean): void {
@@ -664,11 +664,43 @@ function splitHastNodesAtOffsets(
   return segments;
 }
 
-function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
+function countHastRowColumns(row: SelectionHastNode): number {
+  if (!Array.isArray(row.children)) return 0;
+  let cols = 0;
+  for (const cell of row.children) {
+    if (cell.type !== "element" || (cell.tagName !== "th" && cell.tagName !== "td")) continue;
+    const raw = Number(cell.properties?.colSpan ?? cell.properties?.colspan ?? 1);
+    cols += Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 1;
+  }
+  return cols;
+}
+
+function countHastTableColumns(table: SelectionHastNode): number {
+  let maxCols = 0;
+  const walk = (node: SelectionHastNode): void => {
+    if (!Array.isArray(node.children)) return;
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      if (child.tagName === "tr") {
+        const cols = countHastRowColumns(child);
+        if (cols > maxCols) maxCols = cols;
+      } else if (child.tagName === "thead" || child.tagName === "tbody" || child.tagName === "tfoot") {
+        walk(child);
+      }
+    }
+  };
+  walk(table);
+  return Math.max(1, maxCols);
+}
+
+function makeCommentSlotNode(ids: readonly string[], tableRowColSpan?: number): SelectionHastNode {
   return {
     type: "element",
     tagName: INLINE_COMMENT_SLOT_TAG,
-    properties: { dataCommentIds: ids.join(",") },
+    properties: {
+      dataCommentIds: ids.join(","),
+      ...(tableRowColSpan && tableRowColSpan > 0 ? { dataTableRowColspan: String(tableRowColSpan) } : {}),
+    },
     children: [],
   };
 }
@@ -818,11 +850,17 @@ function insertInlineCommentSlots(
       readonly onLeafBlock: (
         child: SelectionHastNode,
         target: SelectionHastNode[] | null,
+        tableColSpan?: number,
       ) => void;
     },
     mutate: boolean,
+    enclosingTableColSpan?: number,
   ): void => {
     if (!Array.isArray(node.children) || node.children.length === 0) return;
+    const nextTableColSpan =
+      node.type === "element" && node.tagName === "table"
+        ? countHastTableColumns(node)
+        : enclosingTableColSpan;
     const nextChildren = mutate ? ([] as SelectionHastNode[]) : null;
 
     if (node.type === "element" && node.tagName === "li") {
@@ -840,12 +878,18 @@ function insertInlineCommentSlots(
       for (const child of node.children) {
         if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
           flushOwnInline();
-          handlers.onLeafBlock(child, nextChildren);
+          handlers.onLeafBlock(child, nextChildren, nextTableColSpan);
           continue;
         }
         if (child.type === "element" && child.tagName && CONTAINER_COMMENT_BLOCKS.has(child.tagName)) {
           flushOwnInline();
-          walkSlotTree(child, handlers, mutate);
+          walkSlotTree(child, handlers, mutate, nextTableColSpan);
+          nextChildren?.push(child);
+          continue;
+        }
+        if (child.type === "element" && child.tagName === "table") {
+          flushOwnInline();
+          walkSlotTree(child, handlers, mutate, countHastTableColumns(child));
           nextChildren?.push(child);
           continue;
         }
@@ -859,10 +903,10 @@ function insertInlineCommentSlots(
 
     for (const child of node.children) {
       if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
-        handlers.onLeafBlock(child, nextChildren);
+        handlers.onLeafBlock(child, nextChildren, nextTableColSpan);
         continue;
       }
-      walkSlotTree(child, handlers, mutate);
+      walkSlotTree(child, handlers, mutate, nextTableColSpan);
       nextChildren?.push(child);
     }
     if (nextChildren) node.children = nextChildren;
@@ -883,10 +927,15 @@ function insertInlineCommentSlots(
       onLeafBlock: (child) => {
         const childIds = new Set<string>();
         collectCommentIds(child, childIds, false);
+        const ownBounds = nodeRawBounds(child);
+        const bounds =
+          ownBounds.hasPos || child.tagName !== "tr"
+            ? ownBounds
+            : tightInlineRawBounds(child.children ?? []);
         hosts.push({
           index: hosts.length,
           highlightedIds: childIds,
-          bounds: nodeRawBounds(child),
+          bounds,
         });
       },
     },
@@ -955,11 +1004,16 @@ function insertInlineCommentSlots(
     blockNode: SelectionHastNode,
     fresh: readonly string[],
     target: SelectionHastNode[],
+    tableColSpan?: number,
   ): void => {
     if (fresh.length === 0) {
       target.push(blockNode);
       return;
     }
+    const rowColSpan =
+      blockNode.type === "element" && blockNode.tagName === "tr"
+        ? Math.max(1, tableColSpan ?? countHastRowColumns(blockNode))
+        : undefined;
     const canSplitParagraph =
       blockNode.type === "element"
       && blockNode.tagName === "p"
@@ -967,7 +1021,7 @@ function insertInlineCommentSlots(
       && Boolean(visualLineBreaks && visualLineBreaks.size > 0);
     if (!canSplitParagraph) {
       target.push(blockNode);
-      target.push(makeCommentSlotNode(fresh));
+      target.push(makeCommentSlotNode(fresh, rowColSpan));
       return;
     }
 
@@ -1041,16 +1095,16 @@ function insertInlineCommentSlots(
           target.push(...inlineNodes);
         }
       },
-      onLeafBlock: (child, target) => {
+      onLeafBlock: (child, target, tableColSpan) => {
         if (!target) return;
         const ids = takeHostIds();
         if (child.tagName === "p" && ids.length > 0) {
           // Keep the logical paragraph boundary after every visual line and
           // its comments, including a slot on the last (or only) line.
-          emitBlockWithSlots({ ...child, paragraphEnd: null }, ids, target);
+          emitBlockWithSlots({ ...child, paragraphEnd: null }, ids, target, tableColSpan);
           target[target.length - 1]!.paragraphEnd = child;
         } else {
-          emitBlockWithSlots(child, ids, target);
+          emitBlockWithSlots(child, ids, target, tableColSpan);
         }
       },
     },
