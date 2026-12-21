@@ -1459,7 +1459,6 @@ export function planDocumentCommentMoves(
   undo = false,
   entries = iterateDocumentCommentEntries(before),
   documents?: ReadonlyMap<string, import("@xmatrix/db").DocumentCrdt>,
-  operations?: ReadonlyMap<string, readonly import("@xmatrix/db").TreeEdit[]>,
 ) {
   if (!edits.length || !before.chunks.length) return [];
   const byId = new Map(before.chunks.map(chunk => [chunk.chunkId, chunk]));
@@ -1514,43 +1513,24 @@ export function planDocumentCommentMoves(
     const next = nextById.get(chunkId);
     const sameDocument = documents?.get(chunkId);
     const oldRange = { start: payload.charStart, end: payload.charEnd };
-    const relative = payload.passage?.kind === "tree" ? payload.passage.relative
-      : !payload.passage && !tail ? sameDocument?.pinPrevious?.(oldRange)?.relative : undefined;
-    const located = relative && relative.epoch === sameDocument?.epoch
-      ? (sameDocument.locatePrevious ?? sameDocument.locate)(relative) : undefined;
-    const live = operations?.get(chunkId);
-    const operation = !tail && live?.length && payload.charStart < payload.charEnd
-      ? sameDocument?.operationRange?.(oldRange) : undefined;
-    if (next && operation) {
-      start = next.start + operation.start;
-      end = next.start + operation.end;
-      touched = true;
-    } else if (operation === null || located === "ambiguous") {
-      end = start;
-    } else if (!tail && next && located && (start !== end || live?.length)) {
-      start = next.start + located.range.start;
-      end = next.start + located.range.end;
-      passage = located.passage;
-    } else if (!tail && next && located === null && live?.length) {
-      end = start;
-    } else if (enclosingRewrite && !tail && previous && next && payload.charEnd > payload.charStart) {
-      let project = transforms.get(chunkId);
-      if (!project) {
-        project = documentPassageTransform(previous.body, next.body);
+    if (!tail && next && previous && oldRange.end > oldRange.start) {
+      let move = sameDocument?.move ?? transforms.get(chunkId);
+      if (!move && enclosingRewrite) {
+        const project = documentPassageTransform(previous.body, next.body);
         transforms.set(chunkId, project);
+        move = project;
       }
-      const mapped = project({ start: payload.charStart, end: payload.charEnd }, payload.passage);
+      const mapped = move?.(oldRange, payload.passage);
       if (mapped) {
         start = next.start + mapped.range.start;
         end = next.start + mapped.range.end;
         passage = mapped.passage;
-      } else if (mapped === null) {
-        end = start;
-      }
+        touched = true;
+      } else if (mapped === null) end = start;
     }
     const point = buildResolvedAnchorFromDocSpan(after, start, end);
     const sameBlock = point.singleChunk || start === end;
-    if (payload.passage && sameBlock && !passage) {
+    if (payload.passage && sameBlock && !passage && !documents?.has(point.startChunkId)) {
       if (start === end) passage = { kind: "detached" };
       else {
         const target = nextById.get(point.startChunkId)!;

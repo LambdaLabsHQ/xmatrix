@@ -54,8 +54,11 @@ test("old compact tables acquire stable IDs, including when a separate paragraph
   const raw = "|A|B|\n|---|---|\n|x|y|\n\ncat cat\n\nend";
   const after = "| A | B |\n| --- | --- |\n| x | y |\n\ncat cat\n\nnew";
   const at = raw.lastIndexOf("cat");
-  const updated = openDocumentCrdt(raw).advance(after);
-  const legacy = updated.pinPrevious({ start: at, end: at + 3 });
+  const doc = openDocumentCrdt(raw);
+  const range = { start: at, end: at + 3 };
+  const legacy = doc.pin(range);
+  const updated = doc.advance(after);
+  assert.equal(updated.move(range).range.start, after.lastIndexOf("cat"));
   assert.equal(updated.locate(legacy.relative)?.range.start, after.lastIndexOf("cat"));
   const oldWriter = openDocumentCrdt("entirely different", updated.encode());
   assert.notEqual(oldWriter.epoch, updated.epoch);
@@ -67,7 +70,7 @@ test("an explicit replacement keeps the discussion on the replacement, a deletio
   for (const insert of ["dog", ""]) {
     const original = openDocumentCrdt("cat cat.");
     const saved = original.advance("cat " + insert + ".", [{ from: 5, to: 8, insert }]);
-    assert.deepEqual(saved.operationRange(range), insert ? range : null);
+    assert.deepEqual(saved.move(range)?.range ?? null, insert ? range : null);
   }
 });
 
@@ -142,7 +145,8 @@ test("a retained passage transfers to a newly created container, even with ident
   ]) for (const live of [false, true]) {
     const original = openDocumentCrdt(before);
     const start = before.lastIndexOf(quote);
-    const pin = original.pin({ start, end: start + quote.length }).relative;
+    const range = { start, end: start + quote.length };
+    const pin = original.pin(range);
     const { root } = replica(original);
     const old = liveIdentity(root);
     const changed = replica(openDocumentCrdt(after));
@@ -150,7 +154,7 @@ test("a retained passage transfers to a newly created container, even with ident
     root.insert(0, changed.root.toArray().map(node => node.clone()));
     const edits = new LiveDocumentEdits(old, liveIdentity(root)).edits;
     const next = original.advance(after, live ? edits : []);
-    const moved = next.locatePrevious(pin);
+    const moved = next.move(range, pin);
     const at = after.lastIndexOf(quote);
     assert.equal(moved?.range.start, at, JSON.stringify({ before, after, live }));
     const cold = openDocumentCrdt(after, next.encode());
@@ -168,13 +172,14 @@ test("a deleted occurrence cannot adopt a surviving sibling during a simultaneou
   root.get(1).get(0).insert(3, "!");
   const next = saved.advance("cat\n\nend!", new LiveDocumentEdits(old, liveIdentity(root)).edits);
   assert.equal(next.locate(pin.relative), null);
-  const move = passageTransition({ document: next, previousBody: saved.markdown, nextBody: next.markdown, exact: true });
+  const move = passageTransition({ document: next, previousBody: saved.markdown, nextBody: next.markdown });
   assert.equal(move(range, pin), null);
 });
 
 test("a simultaneous prefix rewrite cannot disambiguate which of two lost copies survived", () => {
   const doc = openDocumentCrdt("old cat cat");
-  const pins = [4, 8].map(start => doc.pin({ start, end: start + 3 }).relative);
+  const ranges = [4, 8].map(start => ({ start, end: start + 3 }));
+  const pins = ranges.map(range => doc.pin(range));
   const next = doc.advance("new\n\ncat");
-  for (const pin of pins) assert.equal(next.locatePrevious(pin), "ambiguous");
+  for (const [i, range] of ranges.entries()) assert.equal(next.move(range, pins[i]), null);
 });

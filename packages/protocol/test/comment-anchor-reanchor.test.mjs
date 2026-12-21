@@ -296,3 +296,14 @@ test("reanchorCommentSpan preserves anchor and quote when inserting or deleting 
   assert.ok(tokRes.range);
   assert.equal(tokAfter.slice(tokRes.range.start, tokRes.range.end), "Initial");
 });
+
+test("a legacy quote without coordinates cannot identify one of several originals", () => {
+  assert.deepEqual(reanchorCommentSpan({ previousBody: "cat cat", nextBody: "cat", quote: "cat" }),
+    { status: "unmatched", changed: false });
+  assert.deepEqual(reanchorCommentSpan({ previousBody: "old cat", nextBody: "🐈 old cat", quote: "cat" }).range,
+    { start: 7, end: 10 });
+});
+
+test("a shared high surrogate is never a retained character", () => {
+  assert.deepEqual(diffTextEditHunks("a🐈b", "a🐕b"), [{ start: 1, delLen: 2, insLen: 2 }]);
+});

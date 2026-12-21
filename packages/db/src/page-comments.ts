@@ -2,7 +2,7 @@ import { passageTransition, type DocumentCrdt } from "./document-crdt.js";
 import { passageBasis, passageOfSourceRange, sourceRangeOfPassage } from "@xmatrix/protocol/page-document";
 import type { QueryResultRow } from "pg";
 import {
-  pageBlockAt, pageSection,
+  locateQuoteRangeForReanchor, pageBlockAt, pageSection,
   pageCommentTransition,
   type PageComment,
   type PageCommentReply,
@@ -296,7 +296,6 @@ export async function updatePageCommentInTx(
  */
 export interface ReanchorPageCommentsInput {
   readonly document?: DocumentCrdt;
-  readonly exact?: boolean;
   readonly previousRevision?: number;
   readonly revision?: number;
   readonly spaceId: string;
@@ -329,11 +328,8 @@ export async function reanchorPageCommentsInTx(
     // evidence. Migrate only a unique exact occurrence in that same section.
     if (!initial && !anchor.passage && anchor.quote && !Object.keys(anchor.from ?? {}).length && !Object.keys(anchor.to ?? {}).length) {
       const section = pageSection(input.previousBody, row.block_id);
-      const text = section && input.previousBody.slice(section.start, section.end);
-      const at = text?.indexOf(anchor.quote) ?? -1;
-      if (section && at >= 0 && at === text?.lastIndexOf(anchor.quote)) {
-        initial = { start: section.start + at, end: section.start + at + anchor.quote.length };
-      }
+      const match = section && locateQuoteRangeForReanchor(input.previousBody.slice(section.start, section.end), anchor.quote);
+      if (section && match) initial = { start: section.start + match.start, end: section.start + match.end };
     }
     if (!initial) continue;
     const moved = project(initial, anchor.passage);
