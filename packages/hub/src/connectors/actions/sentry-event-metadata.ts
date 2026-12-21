@@ -118,7 +118,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
       if (tag.key === "component" && ["hub", "web"].includes(tag.value)) lines.push(`Component: ${tag.value}`);
       if (tag.key === "environment" && token(tag.value)) lines.push(`Environment: ${tag.value}`);
       if (tag.key === "operation" && (["launch.dispatch.registration", "postgres.transaction-conflict", "postgres.unavailable", "runtime.database", "runtime.machine-credential", "runtime.machine-registry", "runtime.agent-binding", "runtime.ordered_socket_budget",
-        "machine.text-task.apply-budget", "connector.oauth.callback", "resource.load", "sw.fetch", "screen.route_error", "screen.global_error"].includes(tag.value) || safeHttpRouteOperation(tag.value))) {
+        "machine.text-task.apply-budget", "connector.oauth.callback", "gmail.notification", "resource.load", "sw.fetch", "screen.route_error", "screen.global_error"].includes(tag.value) || safeHttpRouteOperation(tag.value))) {
         lines.push(`Capture operation: ${tag.value}`);
       }
       if (tag.key === "operation" && typeof tag.value === "string" &&

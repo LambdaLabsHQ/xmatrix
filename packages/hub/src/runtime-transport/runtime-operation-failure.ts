@@ -78,6 +78,8 @@ export class RuntimeAuthorityOperationError extends Error {
   readonly status: number;
   /** The authority's bounded rejection code, even when it is not public. */
   readonly authorityCode: string;
+  /** Whether the authority constructor already logged this rejection at warn level (retryable/expected fence). */
+  readonly warnOnly: boolean;
   /** `reported`: the original failure already owns its Sentry event, with its evidence. */
   constructor(operation: string, status: number, body: unknown, readonly reported = false) {
     super(`PostgreSQL rejected ${operation} (${status})`);
@@ -103,14 +105,15 @@ export class RuntimeAuthorityOperationError extends Error {
     // A retryable 503/429 (coordinator handover, catalog timeout, conflict) is
     // the answer that tells the caller to replay; CaptureConsole must not open
     // a Hub issue for it (XMATRIX-HUB-FE / HUB-8V).
-    (reported || this.committedIdentityConflict || this.failure.retryable ||
+    this.warnOnly = reported || this.committedIdentityConflict || this.failure.retryable ||
       code === SUPERSEDED_CONNECTION_CODE ||
       code === STALE_COMMAND_LEASE_CODE || code === TRANSACTION_CONFLICT.code ||
       ORDINARY_GONE_CODES.has(authorityCode) || authorityCode === ACK_AHEAD_OF_COMMIT_CODE ||
       (authorityCode === "agent_run_forbidden" && authorityReason !== undefined &&
         ENDED_AGENT_RUN_REASONS.has(authorityReason)) ||
       (authorityCode === "launch_transition_conflict" && authorityReason !== undefined &&
-        TERMINAL_LAUNCH_CONFLICT_REASONS.has(authorityReason)) ? console.warn : console.error)(
+        TERMINAL_LAUNCH_CONFLICT_REASONS.has(authorityReason));
+    (this.warnOnly ? console.warn : console.error)(
       "xMatrix runtime authority rejection", { ...this.failure, authorityCode, operation, status,
         ...(authorityReason ? { authorityReason } : {}), ...(commandType ? { commandType } : {}),
         ...leaseTimingDiagnostic(value), ...quotaSkewDiagnostic(value) });
@@ -180,6 +183,17 @@ function authorityRejection(error: object): RuntimeAuthorityOperationError | und
 /** Whether a socket failure's original already owns its report, so a stage log only warns. */
 export function runtimeFailureReported(error: unknown): boolean {
   return error instanceof RuntimeClientOperationError || authorityOperationError(error)?.reported === true;
+}
+
+/**
+ * Whether a socket failure stage log should stay at warn level rather than
+ * opening a duplicate CaptureConsole error (XMATRIX-HUB-HR): retryable 503/429
+ * authority rejections, expected lifecycle fences, transient DO restarts, and
+ * errors already reported with structured evidence.
+ */
+export function runtimeFailureStageWarnOnly(error: unknown): boolean {
+  return runtimeFailureReported(error) || authorityOperationError(error)?.warnOnly === true ||
+    transientDurableObjectFailure(error);
 }
 
 /** The authority fenced this frame because a newer connect replaced its connection. */
