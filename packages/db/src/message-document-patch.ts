@@ -167,14 +167,17 @@ export async function runMessageTombstoneRowUpdate(
     kind: "recall" | "delete";
     now: string;
     redactedContentHash: string;
+    clearAttachments?: boolean;
   },
 ): Promise<boolean> {
   const field = input.kind === "recall" ? "recalled_at" : "deleted_at";
+  const clearAttachments = input.clearAttachments ?? (input.kind === "delete");
   const updated = await transaction.query({
     name: input.kind === "recall" ? "message_recall_update_v1" : "message_delete_update_v1",
     text: `WITH updated AS (
       UPDATE data.messages SET ${field} = $4, entity_version = $5, invocation_input_version = $5, updated_at = $4,
         content_hash = $6, payload_kind = 'redacted', payload_ref = $8,
+        attachments_json = CASE WHEN $9::boolean THEN '[]'::jsonb ELSE attachments_json END,
         archive_source_json = NULL, field_presence_base64 = NULL,
         payload_bundle_base64 = NULL, legacy_body = NULL, body_hash = NULL,
         sender_snapshot_digest = NULL, record_digest = NULL, record_encoded_bytes = NULL,
@@ -182,6 +185,12 @@ export async function runMessageTombstoneRowUpdate(
         WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
           AND entity_version = $7
         ${UPDATED_MESSAGE_RETURNING}
+    ), cleared_refs AS (
+      DELETE FROM data.message_attachment_refs
+      WHERE $9::boolean
+        AND space_id = $1
+        AND message_id = $3
+        AND EXISTS (SELECT 1 FROM updated)
     ), doc_block AS (
       INSERT INTO data.channel_document_blocks
         (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body,
@@ -191,7 +200,7 @@ export async function runMessageTombstoneRowUpdate(
         updated.timeline_sequence,
         CASE WHEN updated.message_kind = 'xmatrix.message.text' THEN 'prose' ELSE updated.message_kind END,
         '', updated.entity_version, updated.author_kind, updated.author_id,
-        '[]'::jsonb, '{}'::jsonb, '[]'::jsonb, $4::timestamptz,
+        updated.attachments_json, '{}'::jsonb, '[]'::jsonb, $4::timestamptz,
         LEAST(updated.created_at, $4::timestamptz), $4::timestamptz
       FROM updated
       WHERE updated.container_kind = 'channel'
@@ -201,13 +210,14 @@ export async function runMessageTombstoneRowUpdate(
         block_kind = EXCLUDED.block_kind,
         body = '', crdt_state = NULL,
         entity_version = EXCLUDED.entity_version,
-        attachments_json = '[]'::jsonb, metadata_json = '{}'::jsonb, media_refs_json = '[]'::jsonb,
+        attachments_json = EXCLUDED.attachments_json, metadata_json = '{}'::jsonb, media_refs_json = '[]'::jsonb,
         archived_at = $4::timestamptz,
         updated_at = GREATEST(data.channel_document_blocks.updated_at, $4::timestamptz)
     ) SELECT message_id FROM updated`,
     values: [
       input.spaceId, input.channelId, input.messageId, input.now, input.entityVersion,
       input.redactedContentHash, input.expectedVersion, `redacted:${input.redactedContentHash}`,
+      clearAttachments,
     ],
     maxRows: 1,
   });

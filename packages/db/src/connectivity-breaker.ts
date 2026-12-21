@@ -1,3 +1,5 @@
+import { isDatabaseConnectivityCode } from "./database-failure-classification.js";
+
 /**
  * A per-isolate, per-shard circuit breaker for PostgreSQL connectivity.
  *
@@ -52,21 +54,13 @@ export class DatabaseCircuitOpenError extends Error {
   }
 }
 
-const CONNECTIVITY_CODES = new Set([
-  "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETDOWN", "ENETUNREACH", "ENOTFOUND",
-  "EPIPE", "ETIMEDOUT", "53300", "57P03",
-  // Code-less node-postgres transport failures, as named by the client's errorCode.
-  "CONNECT_TIMEOUT", "QUERY_READ_TIMEOUT", "CONNECTION_TERMINATED", "CONNECTION_UNUSABLE",
-]);
-
 /**
  * Whether a database error code says the path to the shard failed, rather than
  * the transaction: serialization, deadlock, constraint, statement-timeout and
  * contract failures are per-request and never trip the breaker.
  */
 export function connectivityFailureCode(code: string): boolean {
-  const normalized = code.trim().toUpperCase();
-  return CONNECTIVITY_CODES.has(normalized) || /^08[0-9A-Z]{3}$/u.test(normalized);
+  return isDatabaseConnectivityCode(code);
 }
 
 /** What `admit` granted: an ordinary session, or the single half-open probe. */

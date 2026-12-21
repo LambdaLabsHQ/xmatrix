@@ -126,7 +126,7 @@ export async function syncChannelDocumentBlockInTx(
   input: ChannelDocumentBlockSyncInput,
 ): Promise<void> {
   await tx.query({
-    name: "channel_document_block_upsert_v3",
+    name: "channel_document_block_upsert_v4",
     text: `INSERT INTO data.channel_document_blocks
       (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body, entity_version,
        author_kind, author_id, attachments_json, metadata_json, media_refs_json, archived_at, created_at, updated_at, crdt_state)
@@ -135,7 +135,10 @@ export async function syncChannelDocumentBlockInTx(
         crdt_state = CASE WHEN EXCLUDED.archived_at IS NOT NULL THEN NULL ELSE data.channel_document_blocks.crdt_state END,
         position = EXCLUDED.position,
         legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
-        block_kind = EXCLUDED.block_kind,
+        block_kind = CASE
+          WHEN $20 THEN EXCLUDED.block_kind
+          ELSE data.channel_document_blocks.block_kind
+        END,
         body = CASE
           WHEN $18 THEN EXCLUDED.body
           ELSE data.channel_document_blocks.body
@@ -149,7 +152,10 @@ export async function syncChannelDocumentBlockInTx(
           WHEN $17 THEN EXCLUDED.metadata_json
           ELSE data.channel_document_blocks.metadata_json
         END,
-        media_refs_json = EXCLUDED.media_refs_json,
+        media_refs_json = CASE
+          WHEN $21 THEN EXCLUDED.media_refs_json
+          ELSE data.channel_document_blocks.media_refs_json
+        END,
         archived_at = EXCLUDED.archived_at,
         updated_at = GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)`,
     values: [
@@ -172,6 +178,8 @@ export async function syncChannelDocumentBlockInTx(
       input.metadata !== undefined,
       input.body !== undefined,
       input.entityVersion === 1 && input.body && (input.blockKind ?? "prose") === "prose" ? openDocumentCrdt(input.body).encode() : null,
+      input.blockKind !== undefined,
+      input.mediaRefs !== undefined,
     ],
     maxRows: 0,
   });
@@ -1285,10 +1293,17 @@ export async function syncBlockAttachmentsInTx(
     });
   }
   await tx.query({
-    name: "document_block_attachments_update_json_v1",
-    text: `UPDATE data.messages
+    name: "document_block_attachments_update_json_v2",
+    text: `WITH updated_msg AS (
+      UPDATE data.messages
       SET attachments_json = $4::jsonb
-      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND container_kind = 'channel'`,
+      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND container_kind = 'channel'
+      RETURNING message_id
+    )
+    UPDATE data.channel_document_blocks
+    SET attachments_json = $4::jsonb
+    WHERE space_id = $1 AND channel_id = $2 AND block_id = $3
+      AND EXISTS (SELECT 1 FROM updated_msg)`,
     values: [input.spaceId, input.channelId, input.messageId, JSON.stringify(input.attachments)],
     maxRows: 0,
   });

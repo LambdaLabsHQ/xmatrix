@@ -707,7 +707,15 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           attachments: body.attachments,
           actorUserId: actorUserId(authUser),
           principal: runPrincipal
-            ? { kind: "agent", id: runPrincipal.agentId }
+            ? {
+                kind: "agent",
+                id: runPrincipal.agentId,
+                writeProof: {
+                  runId: runPrincipal.runId,
+                  instanceId: runPrincipal.instanceId ?? "",
+                  executionKey: runPrincipal.executionKey,
+                },
+              }
             : { kind: "user", id: authUser.id },
         };
       return channelMessageResponse(() => channelMessageCommand(c.env, channelId, "message-attachment", command));

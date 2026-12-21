@@ -1,4 +1,4 @@
-import { currentRoutingQuotaWindows, type AgentRegistrationSummary } from "@xmatrix/protocol";
+import { currentRoutingQuotaWindows, isQuotaBalanceExhausted, type AgentRegistrationSummary } from "@xmatrix/protocol";
 import type { StatusTone } from "@/components/ui/status-tone";
 import { formatRelativeAge } from "./time-display";
 
@@ -81,7 +81,7 @@ export function registrationActivity(registration: AgentRegistrationSummary, opt
   }
   if (status) return say("attention", status.label, 2);
   // A prepaid account the provider refuses, or with no money left, cannot take work.
-  if (live?.balance && (live.balance.allowed === false || live.balance.amount <= 0)) return say("attention", "Out of balance", 2);
+  if (live?.balance && isQuotaBalanceExhausted(live.balance)) return say("attention", "Out of balance", 2);
   const quota = live?.quota;
   // The provider refused its account (it asked for payment): no window explains it.
   if (quota?.account?.allowed === false) return say("attention", "Provider refusing requests", 2);

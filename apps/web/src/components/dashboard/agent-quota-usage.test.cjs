@@ -97,6 +97,13 @@ test("a prepaid account reads as the money left, not as a window", () => {
     { label: "Provider", value: "Refusing requests", high: true },
     { label: "Balance", value: "¥0.00 left", high: true },
   ]);
+  // Provider's explicit `allowed: true` verdict wins even at ¥0.00, matching Protocol routingQuotaObservation.
+  assert.deepEqual(agentBalanceReadings(prepaid(0, true)),
+    [{ key: "balance", label: "Balance", value: "¥0.00 left", high: false }]);
+  assert.deepEqual(agentBalanceReadings(prepaid(10, false)).map(({ label, value, high }) => ({ label, value, high })), [
+    { label: "Provider", value: "Refusing requests", high: true },
+    { label: "Balance", value: "¥10.00 left", high: true },
+  ]);
 });
 
 // An account the provider refuses (a billing hold) has no used-up window: the

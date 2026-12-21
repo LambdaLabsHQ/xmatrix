@@ -385,7 +385,13 @@ test("channel-control-contract.json SSOT stays in lockstep with message-interact
     await readFile(new URL("../src/message-interaction-grammar.json", import.meta.url), "utf8"),
   );
   const byId = new Map(grammar.rules.map((r) => [r.id, r]));
-  assert.ok(CHANNEL_CONTROL_CONTRACT.retiredChatControlRuleIds.length >= 7);
+  const grammarRetiredIds = grammar.rules.filter((r) => r.retired === true).map((r) => r.id).sort();
+  const contractRetiredIds = [...CHANNEL_CONTROL_CONTRACT.retiredChatControlRuleIds].sort();
+  assert.deepEqual(
+    contractRetiredIds,
+    grammarRetiredIds,
+    "channel-control-contract.json retiredChatControlRuleIds must match message-interaction-grammar.json retired rules bidirectionally",
+  );
   for (const ruleId of CHANNEL_CONTROL_CONTRACT.retiredChatControlRuleIds) {
     const rule = byId.get(ruleId);
     assert.ok(rule, `contract rule ${ruleId} must exist in message-interaction-grammar.json`);
