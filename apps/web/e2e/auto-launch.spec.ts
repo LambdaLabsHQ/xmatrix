@@ -403,7 +403,9 @@ test("end-of-line @ declarations in lists and headings preserve trailing space s
 });
 
 test("end-of-line @ declaration before another paragraph inserts a space and lets Enter split the line", async ({ page }) => {
-  const input = page.locator('[data-live-block-editor="insert"]').first();
+  await fixtureJson(page, "paragraph-post", "**/api/xmatrix/channels/channel-general/messages",
+    e2eMessagePayload("paragraph-1", "line one @codex"), { method: "POST" });
+  const input = page.getByTestId("document-tail-slot").locator("[data-live-block-editor]");
   const overlay = page.locator(".app-mention-suggestions");
   await input.click();
   await input.pressSequentially("line one @codex");
@@ -415,7 +417,7 @@ test("end-of-line @ declaration before another paragraph inserts a space and let
 
   // Place caret right at the end of `@codex` on line 1 (directly before the second paragraph).
   const eolOffset = "line one @codex".length;
-  await setDraftSelection(input, eolOffset, eolOffset);
+  await setDraftSelection(input, eolOffset);
   await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
 
   // First Enter accepts `@codex` and appends a horizontal space before `\n\n` instead of looping.

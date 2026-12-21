@@ -833,6 +833,23 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     }
   };
 
+  // Only unsent confirmations can wait for this binding. A transmitted FLUSH
+  // owns its own receipt and must never be retried here.
+  let pendingConfirmation: {
+    binding: DocumentEditorBinding;
+    doc: DocNode;
+    landed: string;
+    closeAfter: boolean;
+  } | null = null;
+  const resumeConfirmation = (beforeSync: DocNode): boolean => {
+    const pending = pendingConfirmation;
+    pendingConfirmation = null;
+    if (!pending || pending.binding !== crdtSession || !isCrdtActive() || dismissed || view.isDestroyed
+      || !view.editable || !view.hasFocus() || isImeBusy() || pending.doc !== beforeSync
+      || !pending.doc.eq(view.state.doc) || pending.landed !== landedMarkdown()) return false;
+    return commitIfDirty("shortcut", pending.closeAfter);
+  };
+
   const executeCommitRequest = (request: LiveBlockCommitRequest): boolean | Promise<void> => {
     const { reason, settleAutoSummon = false } = request;
     // First reconcile the immutable opening send, then land any later typing
@@ -972,10 +989,15 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const canAttachViaCrdt = addressed || Boolean(propsRef.current.crdtSession?.onAttachAttachments);
     const firstAppend = propsRef.current.crdtSession?.appendAtTail && !isBoundInsert && propsRef.current.mode === "insert";
     const appendThroughDocument = firstAppend && addressed && crdtSession?.append && !crdtFallback && !crdtSession.fallback;
-    if (appendThroughDocument && !isCrdtActive()) {
-      scheduleAutoCommit(view);
+    // A reconnecting editor still owns its writes. Do not fall through to HTTP.
+    const documentWrite = appendThroughDocument || (!firstAppend && crdtAttached && !crdtFallback && canAttachViaCrdt);
+    if (documentWrite && !isCrdtActive()) {
+      if (hasPendingShortcutCommands && crdtSession && request.shortcutBody === rawMd.trim()) {
+        pendingConfirmation = { binding: crdtSession, doc: view.state.doc, landed: landedMarkdown(), closeAfter: request.closeAfter };
+      } else if (appendThroughDocument) scheduleAutoCommit(view);
       return false;
     }
+    pendingConfirmation = null;
     if (appendThroughDocument && hasReferenceBindings) canonicalizeReferenceBindingsInDoc();
     if (!firstAppend && isCrdtActive() && canAttachViaCrdt) {
       if (!hasUserDocChange && !hasPendingShortcutCommands && !settleFlush && attachments.length === 0) {
@@ -1077,12 +1099,6 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         })();
       }
     }
-    // Single-writer invariant: if CRDT is attached (not in explicit fallback) and temporarily
-    // reconnecting (`synced === false`), never fall through to a dual-writer HTTP PATCH.
-    if (!firstAppend && crdtAttached && !crdtFallback && canAttachViaCrdt) {
-      return false;
-    }
-
     const prevBaseline = baselineMarkdown;
     const prevDirty = hasUserDocChange;
     const prevPicks = picksRef.current;
@@ -1458,6 +1474,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       scheduleCrdtAttach = schedule;
       updateMentionMenu = updateMenu;
     },
+    resumeConfirmation,
+    cancelConfirmation() { pendingConfirmation = null; },
+    get awaitingConfirmationSync() { return pendingConfirmation !== null; },
     deferComposingDraft, reportConfirmedDraft, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty, currentMarkdown, insertStagedAppendAtEnd,
     clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle, releaseBoundOwnership,
     landedMarkdown, dropPendingCommands, history, cancelAndRevertIfBuffered, escapeEditing,

@@ -1898,7 +1898,6 @@ test.describe("mobile touch command confirmation separation", () => {
 
   async function openPendingCommand(page: Page, { waitForAutosave = false } = {}) {
     await openMobileFlow(page);
-    await page.getByRole("button", { name: "Write in document" }).tap();
     const tailWrap = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor-wrap]');
     const tailEditor = tailWrap.locator("[data-live-block-editor]");
     await expect(tailEditor).toBeVisible();
