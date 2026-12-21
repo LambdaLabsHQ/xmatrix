@@ -343,7 +343,11 @@ function aggregateLane(lane) {
 
 function ewma(previous, current) {
   if (previous === null) return current;
-  return Math.round(previous * 0.7 + current * 0.3);
+  // When a passing file speeds up by >=2x (e.g. after splitting or optimizing a
+  // slow monolith), adapt downward rapidly so bin packing does not stay
+  // poisoned by stale history across multiple runs.
+  const alpha = current > 0 && current * 2 <= previous ? 0.75 : 0.3;
+  return Math.round(previous * (1 - alpha) + current * alpha);
 }
 
 export function updateTimingHistory(history, fileResults, sourceRevision, generatedAt) {

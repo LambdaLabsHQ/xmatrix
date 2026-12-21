@@ -1,5 +1,5 @@
 import { feishuAppIdentity } from "@xmatrix/db";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import type { Env } from "../types";
 import { connectorFeishuAppRepository, connectorFeishuRoomRepository, connectorAppRepository } from "./credentials";
 import { CONNECTOR_DELIVERY_EFFECTS, deliverConnectorRoom, deliverEvent } from "./event-ingress";

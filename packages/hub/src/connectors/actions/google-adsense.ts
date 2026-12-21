@@ -14,7 +14,7 @@ import { quoteRetrievedText } from "./common";
 import { createDeclarativeGatewayActions } from "../gateway";
 import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import type { ConnectorAction } from "../provider";
-import { record } from "../command-support";
+import { record } from "../record";
 
 const API = "https://adsense.googleapis.com/v2";
 const SERVICE = "Google AdSense";

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "suite": "hub",
-  "sourceRevision": "f90225af71fc1e4a832cbe2801823a074bb6c28c",
-  "generatedAt": "2026-12-05T14:45:37.817Z",
+  "sourceRevision": "5984d172d99a5afd1d417dd6742fcfa943bbdf66",
+  "generatedAt": "2026-12-21T10:13:23.910Z",
   "files": {
     "test/account-deletion-auth.test.mjs": {
       "durationMs": 2061,
@@ -25,6 +25,14 @@
       "peakRssBytes": 83927046,
       "peakFdCount": 20,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/admin-user-deletion.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -65,6 +73,14 @@
       "peakRssBytes": 104054784,
       "peakFdCount": 16,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/agent-inbox-isolation.test.mjs": {
+      "durationMs": 27,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -220,6 +236,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/agent-problem-notice.test.mjs": {
+      "durationMs": 51,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/agent-registration-routes.test.mjs": {
       "durationMs": 103,
       "peakRssBytes": null,
@@ -340,11 +364,27 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/agent-work-block-inference.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/app-connector-message-author.test.mjs": {
       "durationMs": 75,
       "peakRssBytes": 102350353,
       "peakFdCount": 20,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/app-executions-bounded.test.mjs": {
+      "durationMs": 23,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -604,6 +644,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/block-stream-v1.test.mjs": {
+      "durationMs": 518,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/browser-read.test.mjs": {
       "durationMs": 81,
       "peakRssBytes": null,
@@ -724,6 +772,38 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/channel-document-adapter.test.mjs": {
+      "durationMs": 105,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-document-do-host.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-document-history.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-document-session.test.mjs": {
+      "durationMs": 69,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/channel-family-authority.e2e.mjs": {
       "durationMs": 10591,
       "peakRssBytes": 670600845,
@@ -748,6 +828,14 @@
       "failures": 1,
       "timeouts": 0
     },
+    "test/channel-inline-comments.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/channel-live-delivery.test.mjs": {
       "durationMs": 78,
       "peakRssBytes": null,
@@ -761,6 +849,22 @@
       "peakRssBytes": 95188940,
       "peakFdCount": 19,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-open-bundle.test.mjs": {
+      "durationMs": 747,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-outline-projection.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -785,6 +889,22 @@
       "peakRssBytes": 102813332,
       "peakFdCount": 19,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-sharing.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-subscriptions.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -828,6 +948,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/client-handshake-metadata.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/client-network-metrics.test.mjs": {
       "durationMs": 74,
       "peakRssBytes": 83927028,
@@ -849,6 +977,14 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/collaborators-reconcile-route-auth.test.mjs": {
+      "durationMs": 27,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -889,6 +1025,14 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/connector-app-fact-upsert.test.mjs": {
+      "durationMs": 96,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -1292,6 +1436,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/connector-gcp-ops.test.mjs": {
+      "durationMs": 47,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/connector-gcp.test.mjs": {
       "durationMs": 96,
       "peakRssBytes": null,
@@ -1313,6 +1465,14 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/connector-google-admob.test.mjs": {
+      "durationMs": 42,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -1476,6 +1636,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/connector-mail.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/connector-member-authorization-postgres.test.mjs": {
       "durationMs": 1909,
       "peakRssBytes": null,
@@ -1505,6 +1673,14 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/connector-oauth-grant-failure.test.mjs": {
+      "durationMs": 114,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -1553,6 +1729,14 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/connector-repl-gateway.test.mjs": {
+      "durationMs": 333,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -1748,11 +1932,19 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/connector-x-billing.test.mjs": {
-      "durationMs": 94,
+    "test/connector-x-ads.test.mjs": {
+      "durationMs": 20,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 7,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/connector-x-article.test.mjs": {
+      "durationMs": 21,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -1764,19 +1956,11 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/connector-x-oauth.test.mjs": {
-      "durationMs": 143,
+    "test/connector-x-oauth1.test.mjs": {
+      "durationMs": 62,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 7,
-      "failures": 0,
-      "timeouts": 0
-    },
-    "test/connector-x-refresh-postgres.test.mjs": {
-      "durationMs": 3652,
-      "peakRssBytes": null,
-      "peakFdCount": null,
-      "samples": 7,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -1860,8 +2044,32 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/document-comment-delivery.test.mjs": {
+      "durationMs": 24,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/document-comments-postgres.test.mjs": {
       "durationMs": 6500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-cutover-recovery.test.mjs": {
+      "durationMs": 41,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-read-recovery.test.mjs": {
+      "durationMs": 20,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 1,
@@ -1929,6 +2137,14 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/fresh-ink-read-fanout.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -2556,6 +2772,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/mail-relay.test.mjs": {
+      "durationMs": 51,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/mail-snapshot-link.test.mjs": {
       "durationMs": 77,
       "peakRssBytes": null,
@@ -2652,6 +2876,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/norn-evaluated-value.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/norn-events-libraries.test.mjs": {
       "durationMs": 241,
       "peakRssBytes": null,
@@ -2716,11 +2948,43 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/norn-trace.test.mjs": {
+      "durationMs": 36,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/norn-vendored.test.mjs": {
       "durationMs": 82,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/notion-migration-media.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/notion-migration-oauth.test.mjs": {
+      "durationMs": 41,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/notion-migration-routes.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -2900,6 +3164,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/page-session-error-diagnostics.test.mjs": {
+      "durationMs": 23,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/page-session.test.mjs": {
       "durationMs": 11757,
       "peakRssBytes": 190000000,
@@ -3012,6 +3284,22 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/postgres-breaker-response.test.mjs": {
+      "durationMs": 225,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/postgres-cache-key.test.mjs": {
+      "durationMs": 225,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/postgres-content-authority.test.mjs": {
       "durationMs": 74,
       "peakRssBytes": 107741938,
@@ -3116,6 +3404,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/presence-audiences.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/product-agent-intervention.test.mjs": {
       "durationMs": 93,
       "peakRssBytes": 90898157,
@@ -3164,11 +3460,11 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/product-registered-reborn.test.mjs": {
-      "durationMs": 76,
-      "peakRssBytes": 160000000,
-      "peakFdCount": 16,
-      "samples": 7,
+    "test/public-share-http.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -3185,6 +3481,14 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/questionnaire-answer.e2e.mjs": {
+      "durationMs": 4500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -3596,11 +3900,27 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/space-flow-subscription.test.mjs": {
+      "durationMs": 48,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/space-invite-token.test.mjs": {
       "durationMs": 74,
       "peakRssBytes": 83127993,
       "peakFdCount": 20,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/space-live-overview.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -3625,6 +3945,22 @@
       "peakRssBytes": 150000000,
       "peakFdCount": 20,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/standby-collaborator.e2e.mjs": {
+      "durationMs": 4500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/standby-collaborator.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -3721,6 +4057,22 @@
       "peakRssBytes": 104602199,
       "peakFdCount": 19,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/voice-handoff-postgres.test.mjs": {
+      "durationMs": 1800,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/voice-handoff.test.mjs": {
+      "durationMs": 20,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },

@@ -2,7 +2,7 @@ import { sha256Hex } from "@xmatrix/protocol";
 import { sentryEventIdentity } from "./sentry-event-identity";
 import { drainSentryEvents } from "./sentry-event-drain";
 import type { Env } from "../types";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import { connectorCredentialRepository, connectorSentryEventRepository } from "./credentials";
 import { sentryInstallationClient } from "./sentry-installation";
 import { deliveryProven } from "./delivery-proof";

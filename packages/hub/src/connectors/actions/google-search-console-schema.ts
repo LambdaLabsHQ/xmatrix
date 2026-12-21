@@ -1,4 +1,4 @@
-import { record } from "../command-support";
+import { record } from "../record";
 import { describeGoogleError } from "../google-provider-error";
 import { providerJson, ProviderRequestError } from "../http";
 import type { ConnectorAction } from "../provider";

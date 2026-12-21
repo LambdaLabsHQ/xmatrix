@@ -2,7 +2,7 @@ import type { PostgresAppCredentialRepository, ResolvedAppCredentials } from "@x
 import type { Env } from "../types";
 import { upstreamMeter } from "../usage-cost-metering";
 import { getChannel } from "../spaces";
-import { record } from "./command-support";
+import { record } from "./record";
 import { connectorCredentialRepository } from "./credentials";
 import { ConnectorRemedy, ProviderRequestError } from "./http";
 import { parseXAccountInventory, parseXAccounts, retryXCredentialWrite, xAccountFields, type XAccount, type XAccountView, type XActionCapability } from "./x-accounts";

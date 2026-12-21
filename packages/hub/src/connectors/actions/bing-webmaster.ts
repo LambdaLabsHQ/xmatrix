@@ -1,5 +1,5 @@
 import { providerJson, ProviderRequestError } from "../http";
-import { record } from "../command-support";
+import { record } from "../record";
 import type { ConnectorAction } from "../provider";
 import type { ProviderEgress } from "../provider-egress";
 import { cell } from "./google-report";

@@ -1,6 +1,6 @@
 import { sha256Hex } from '@xmatrix/protocol';
 import type { Env } from '../types';
-import { readBoundedRequestBody } from '../index-shared';
+import { readBoundedRequestBody } from '../request-body';
 import { connectorDingTalkCompanyRepository, connectorDingTalkSuiteRepository, connectorDingTalkVisibilityRepository } from './credentials';
 import { dingtalkNativeCompany } from './dingtalk-native';
 import { dingtalkStructuredJson, parseDingTalkSyncHTTP } from './dingtalk-synchttp';

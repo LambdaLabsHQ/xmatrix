@@ -8,8 +8,6 @@ import { appStoreConnect, appleApp, type AppStoreConnectApi, type AppleResource 
 import { appleCommerceRepository, connectorCredentialRepository } from "./credentials";
 import { appendToRoutes } from "./event-ingress";
 import { connectorEvent, text } from "./event-format";
-import { appOnly } from "./app-store-connect-web";
-import type { ConnectorAction } from "./provider";
 import { ProviderRequestError } from "./http";
 import { appleCommerceWatchPhase, classifyAppleCommerceWatchFailure, markAppleCommerceWatchPhase,
   recordAppleCommerceWatchFailure, type AppleCommerceWatchEvidence } from "./apple-commerce-watch-failure";
@@ -144,9 +142,4 @@ export function appleCommerceStatusCapability(env:Env,scope:{spaceId:string;chan
       `${state.pending} pending changes${state.retrying ? "; retry/work pending":""}. Next eligible observation ${state.nextPollAt ?? "next scheduled pass"}; backlog can delay it.`;
   } };
 }
-export const APP_STORE_CONNECT_COMMERCE_ACTIONS:Record<string,ConnectorAction>={
-  commerce_status:{effect:"read",requires:[],parse:appOnly,async execute(context,input){
-    if(!context.appleCommerce)throw new ProviderRequestError(503,"Commerce notification status is unavailable");
-    return {summary:await context.appleCommerce.status(input.app!)};
-  }},
-};
+export { APP_STORE_CONNECT_COMMERCE_ACTIONS } from "./app-store-connect-actions";

@@ -54,7 +54,8 @@ import {
   RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH,
 } from "./relay-r2-private-api";
 import { agentRunUploadScopeId } from "./agent-run-upload-scope";
-import { base64UrlEncodeValue } from "./relay-v2-primitives";
+import { base64UrlDecode, base64UrlEncodeValue } from "./relay-v2-primitives";
+export { base64UrlDecode };
 import { AgentRunDelegationError, requireAgentRunChannelDelegation } from "./agent-run-channel-delegation";
 import { reportError, type ErrorReportContext } from "@xmatrix/protocol/error-reporting";
 import { AgentChannelAccessError, ControlError } from "@xmatrix/db";
@@ -280,11 +281,6 @@ export function buildSpaceInviteEmail(payload: SpaceInviteEmailPayload) {
 
   return { subject, text, html };
 }
-export function base64UrlDecode(value: string): string {
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
-  return atob(padded);
-}
-
 export async function signGitHubAppState(payload: Record<string, unknown>, secret: string): Promise<string> {
   const encodedPayload = base64UrlEncodeValue(JSON.stringify(payload));
   const signature = await hmacBytes("SHA-256", secret, encodedPayload);

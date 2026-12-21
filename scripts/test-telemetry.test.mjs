@@ -131,6 +131,20 @@ test("history is validated and schedules longest files first", () => {
     status: "passed",
   }], "b".repeat(40), "2026-07-19T00:01:00.000Z");
   assert.equal(recovered.files["test/long.test.mjs"].durationMs, 650);
+  // A >=2x speedup (e.g. after splitting a monolith test) adapts rapidly downward
+  // instead of lingering near the old monolith estimate for 6+ runs.
+  const split = updateTimingHistory({
+    schemaVersion: 1,
+    suite: "hub",
+    files: { "test/monolith.test.mjs": { durationMs: 60_000, peakRssBytes: 100, peakFdCount: 20, samples: 5, failures: 0, timeouts: 0 } },
+  }, [{
+    file: "test/monolith.test.mjs",
+    durationMs: 7_000,
+    peakRssBytes: 100,
+    peakFdCount: 20,
+    status: "passed",
+  }], "e".repeat(40), "2026-07-19T00:01:30.000Z");
+  assert.equal(split.files["test/monolith.test.mjs"].durationMs, 20_250);
   const failedNewFile = updateTimingHistory(history, [{
     file: "test/new.test.mjs",
     durationMs: 5,

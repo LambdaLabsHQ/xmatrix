@@ -1,5 +1,5 @@
 import { getAppConnectorProvider } from "../app-connectors";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import { connectorEventArrived } from "../outside-events";
 import { dispatchProductMessageAppend } from "../product-message-append";
 import type { Env } from "../types";

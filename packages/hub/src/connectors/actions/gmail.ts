@@ -1,7 +1,7 @@
 import { dropHtmlElements, stripHtmlTags } from "@xmatrix/protocol";
 import type { ConnectorAction } from "../provider";
 import type { UpstreamMeter } from "../../usage-cost-metering";
-import { record } from "../command-support";
+import { record } from "../record";
 import { MAIL_SNAPSHOT_RESPONSE_BYTES, ProviderRequestError } from "../http";
 import { composioGet, composioPost, type ComposioBound } from "../composio";
 import { quoteRetrievedText, requireText, titleAndBody } from "./common";

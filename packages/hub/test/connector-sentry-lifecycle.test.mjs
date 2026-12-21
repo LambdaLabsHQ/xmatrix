@@ -23,7 +23,7 @@ function lifecycle() {
   const retired = [];
   let failure;
   const imports = {
-    "../index-shared": { readBoundedRequestBody }, "./sentry-installation": { sentryInstallationClient },
+    "../request-body": { readBoundedRequestBody }, "./sentry-installation": { sentryInstallationClient },
     "@xmatrix/protocol": { sha256Hex },
     "./sentry-event-identity": { sentryEventIdentity: () => undefined },
     "./sentry-event-drain": { drainSentryEvents: async () => {} },

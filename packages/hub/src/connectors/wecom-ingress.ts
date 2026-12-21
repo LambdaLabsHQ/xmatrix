@@ -1,7 +1,7 @@
 import { sha256Hex } from "@xmatrix/protocol";
 import { wecomRecipientRef } from "@xmatrix/db";
 import type { Env } from "../types";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import { connectorAppRepository, connectorWeComCompanyRepository } from "./credentials";
 import { connectorEvent } from "./event-format";
 import { CONNECTOR_DELIVERY_EFFECTS, deliverEvent } from "./event-ingress";

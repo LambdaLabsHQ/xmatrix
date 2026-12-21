@@ -1,4 +1,4 @@
-import { record } from "../command-support";
+import { record } from "../record";
 import { providerJson, ProviderRequestError } from "../http";
 import type { ConnectorAction } from "../provider";
 import { quoteRetrievedText, requireText } from "./common";
