@@ -118,7 +118,27 @@ test("the JavaScript and TypeScript halves read every shipped file exactly once,
 test("codeql builds swift via autobuild and never uses manual build mode", () => {
   const codeql = readFileSync(new URL("../.github/workflows/codeql.yml", import.meta.url), "utf8");
   assert.match(codeql, /matrix\.language == 'swift' && 'autobuild' \|\| 'none'/u);
+  assert.match(codeql, /queries:\s*\$\{\{\s*matrix\.queries\s*\}\}/u);
   assert.doesNotMatch(codeql, /manual/u);
+});
+
+test("codeql javascript-typescript analyses include the custom xmatrix query pack", () => {
+  const analyses = codeqlAnalyses(["hub", "web"], "beta");
+  const jsAnalyses = analyses.filter((a) => a.language === "javascript-typescript");
+  assert.equal(jsAnalyses.length, 2);
+  for (const a of jsAnalyses) {
+    assert.equal(a.queries, "security-extended,./.github/codeql/xmatrix-js-queries");
+  }
+  const actionsAnalysis = analyses.find((a) => a.language === "actions");
+  assert.equal(actionsAnalysis?.queries, "security-extended");
+  const packYml = readFileSync(new URL("../.github/codeql/xmatrix-js-queries/qlpack.yml", import.meta.url), "utf8");
+  assert.match(packYml, /name:\s*lambdalabshq\/xmatrix-js-queries/u);
+  for (const queryFile of ["secret-value-logged.ql", "dynamic-sql-query-argument.ql", "unsafe-dynamic-code-eval.ql"]) {
+    const ql = readFileSync(new URL(`../.github/codeql/xmatrix-js-queries/${queryFile}`, import.meta.url), "utf8");
+    assert.match(ql, /@id\s+xmatrix\//u, queryFile);
+    assert.match(ql, /@kind\s+problem/u, queryFile);
+    assert.match(ql, /import javascript/u, queryFile);
+  }
 });
 
 test("code scanning runs on beta and daily, and no release train waits for it", () => {

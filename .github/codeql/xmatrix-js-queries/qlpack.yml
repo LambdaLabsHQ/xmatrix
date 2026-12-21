@@ -1,0 +1,5 @@
+name: lambdalabshq/xmatrix-js-queries
+version: 0.1.0
+library: false
+dependencies:
+  codeql/javascript-all: "*"
