@@ -379,12 +379,10 @@ export async function upsertBlockEvaluationTraceInTx(
   };
 }
 
-function traceInputCapabilityCte(capability: "message_active_command_preflight" | "message_content_read"): string {
-  return `WITH trace_input AS (
-      SELECT $1::text AS space_id, $2::text AS channel_id,
-        $3::text AS principal_kind, $4::text AS principal_id
-    ), ${channelCapabilityCte({ capability, inputCte: "trace_input" })}`;
-}
+const TRACE_INPUT_CTE = `trace_input AS (
+  SELECT $1::text AS space_id, $2::text AS channel_id,
+    $3::text AS principal_kind, $4::text AS principal_id
+)`;
 
 export class PostgresBlockEvaluationTraceRepository {
   constructor(private readonly database: AuthorityDatabase) {}
@@ -433,7 +431,7 @@ export class PostgresBlockEvaluationTraceRepository {
           name: input.excludeEvaluationId
             ? "block_evaluation_trace_has_other_running_v1"
             : "block_evaluation_trace_has_running_v1",
-          text: `${traceInputCapabilityCte("message_active_command_preflight")}
+          text: `WITH ${TRACE_INPUT_CTE}, ${channelCapabilityCte({ capability: "message_active_command_preflight", inputCte: "trace_input" })}
             SELECT
               EXISTS (SELECT 1 FROM authorized_channel) AS traces_authorized,
               EXISTS (
@@ -504,7 +502,7 @@ export class PostgresBlockEvaluationTraceRepository {
           traces_authorized: boolean;
         }>({
           name: "block_evaluation_trace_list_channel_v2",
-          text: `${traceInputCapabilityCte("message_content_read")},
+          text: `WITH ${TRACE_INPUT_CTE}, ${channelCapabilityCte({ capability: "message_content_read", inputCte: "trace_input" })},
             trace_meta AS MATERIALIZED (
               SELECT COALESCE(granted.authorized, FALSE) AS traces_authorized
               FROM (SELECT 1) one LEFT JOIN authorized_channel granted ON TRUE
