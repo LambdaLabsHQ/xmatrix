@@ -194,25 +194,39 @@ const endedByHolder = (q: string, owner: string) =>
  * its Instances are released). Every other Instance a request started is let go
  * once its request has ended, or once its Agent delegated the request.
  */
-const instanceStays = (instance: string) => `(EXISTS (SELECT 1 FROM data.norn_requests other
-      JOIN data.norn_programs theirs ON theirs.space_id=other.space_id AND theirs.program_id=other.program_id
-    WHERE other.space_id=r.space_id AND other.channel_id=r.channel_id AND other.delivered_at IS NOT NULL
-      AND other.holder_user_id IS NULL AND ${requestInstance("other")}=${instance}
-      AND (other.settled_at IS NULL
-        OR (theirs.page_id IS NOT NULL AND theirs.state='running' AND theirs.stop_reason IS NULL AND other.holder<>'@auto'
+const instanceStays = (instance: string) => `(
+    EXISTS (SELECT 1 FROM data.norn_requests other
+        JOIN data.norn_programs theirs ON theirs.space_id=other.space_id AND theirs.program_id=other.program_id
+      WHERE other.space_id=r.space_id AND other.channel_id=r.channel_id
+        AND other.settled_at IS NULL AND other.delivered_at IS NOT NULL AND other.holder_user_id IS NULL
+        AND ${requestInstance("other")}=${instance})
+    OR EXISTS (SELECT 1 FROM (
+        SELECT other.instance_id, other.channel_id, other.delivery_message_id
+        FROM data.norn_requests other
+        JOIN data.norn_programs theirs ON theirs.space_id=other.space_id AND theirs.program_id=other.program_id
+        WHERE other.space_id=r.space_id AND other.channel_id=r.channel_id
+          AND other.delivered_at IS NOT NULL AND other.holder_user_id IS NULL
+          AND other.settled_at IS NOT NULL
+          AND theirs.page_id IS NOT NULL AND theirs.state='running' AND theirs.stop_reason IS NULL
+          AND other.holder<>'@auto'
           AND NOT EXISTS (SELECT 1 FROM data.norn_requests later WHERE later.space_id=other.space_id
             AND later.program_id=other.program_id AND later.channel_id=other.channel_id AND later.holder=other.holder
-            AND later.delivered_at IS NOT NULL AND later.settled_at>other.settled_at))
-        OR (theirs.page_id IS NOT NULL AND theirs.stop_reason IS NULL
+            AND later.delivered_at IS NOT NULL AND later.settled_at>other.settled_at)
+        OFFSET 0
+      ) latest_holder WHERE ${requestInstance("latest_holder")}=${instance})
+    OR EXISTS (SELECT 1 FROM (
+        SELECT other.instance_id, other.channel_id, other.delivery_message_id
+        FROM data.norn_requests other
+        JOIN data.norn_programs theirs ON theirs.space_id=other.space_id AND theirs.program_id=other.program_id
+        WHERE other.space_id=r.space_id AND other.channel_id=r.channel_id
+          AND other.delivered_at IS NOT NULL AND other.holder_user_id IS NULL
+          AND other.settled_at IS NOT NULL
+          AND theirs.page_id IS NOT NULL AND theirs.stop_reason IS NULL
           AND COALESCE(theirs.ledger_json->'ended'->>'error','')<>'${NORN_REMOVED_FROM_PAGE}'
           AND ${endedByHolder("other", "theirs")}
-          AND NOT EXISTS (SELECT 1 FROM data.norn_requests newer
-              JOIN data.norn_programs newest ON newest.space_id=newer.space_id AND newest.program_id=newer.program_id
-            WHERE newer.space_id=other.space_id AND newer.channel_id=other.channel_id AND newer.delivered_at IS NOT NULL
-              AND newer.holder_user_id IS NULL AND newer.settled_at>other.settled_at AND newest.page_id IS NOT NULL
-              AND newest.stop_reason IS NULL
-              AND COALESCE(newest.ledger_json->'ended'->>'error','')<>'${NORN_REMOVED_FROM_PAGE}'
-              AND ${endedByHolder("newer", "newest")}))))
+        ORDER BY other.settled_at DESC
+        FETCH FIRST 1 ROWS WITH TIES
+      ) newest_ended WHERE ${requestInstance("newest_ended")}=${instance})
     OR EXISTS (SELECT 1 FROM data.norn_programs asking WHERE asking.space_id=r.space_id AND asking.channel_id=r.channel_id
       AND asking.state='running' AND asking.author_kind='agent' AND asking.author_id=${instance}))`;
 /** Whether the Instance of request `r` stays in the conversation. */
@@ -870,14 +884,14 @@ export class PostgresNornProgramRepository {
                 AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
                 AND registration.harness=binding.harness
             WHERE instance.instance_id=${instance} LIMIT 1) started ON TRUE`;
-      const releases = await tx.query<QueryResultRow>({ name: "norn_channel_releases_v7", text: `SELECT r.program_id,r.request_id,
+      const releases = await tx.query<QueryResultRow>({ name: "norn_channel_releases_v8", text: `SELECT r.program_id,r.request_id,
           r.holder,r.request_ref,r.delivery_message_id,p.authority_user_id,p.source,
           p.ledger_json->'requests'->r.request_id->'reply' AS reply_json,started.run_id,started.mention
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
           ${started(requestInstance("r"))}
         WHERE r.channel_id=$1 AND ${NORN_REQUEST_UNRELEASED_SQL} ORDER BY r.settled_at,r.request_id LIMIT 200`, values, maxRows: 200 });
       // So is the one whose Agent delegated the request, once nothing else keeps it here.
-      const delegatedAway = await tx.query<QueryResultRow>({ name: "norn_channel_delegated_away_v2", text: `SELECT r.program_id,
+      const delegatedAway = await tx.query<QueryResultRow>({ name: "norn_channel_delegated_away_v3", text: `SELECT r.program_id,
           r.request_id,p.authority_user_id,started.run_id,started.mention
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
           ${started("r.delegated_away_instance_id")}

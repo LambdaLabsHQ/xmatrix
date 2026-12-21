@@ -2031,30 +2031,37 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       const readable = new Set(tree.map((row) => row.page_id));
       const rows = await tx.query<QueryResultRow & { page_id: string; conversation_id: string; block_id: string;
         last_seen_at: string | Date; source: string }>({
-        name: "page_agents_v3",
-        text: `SELECT DISTINCT ON (src.page_id, src.conversation_id) src.page_id, src.conversation_id, src.block_id,
+        name: "page_agents_v4",
+        text: `WITH live_channels AS MATERIALIZED (
+            SELECT c.channel_id, MIN(i.created_at) AS earliest_live_created_at
+            FROM data.instances i
+            JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+            JOIN data.channels c ON c.channel_id=i.channel_id AND c.space_id=$1
+            WHERE i.status IN (${LIVE_AGENT_STATUS_SQL})
+              AND r.status IN ('running','stopping')
+              AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
+                principalKindSql: "'user'", principalIdSql: "$2" })}
+            GROUP BY c.channel_id
+          )
+          SELECT DISTINCT ON (src.page_id, src.conversation_id) src.page_id, src.conversation_id, src.block_id,
             src.last_seen_at, src.source
           FROM (
             SELECT pl.page_id, pl.conversation_id, pl.block_id, pl.last_seen_at, pl.source
-              FROM data.page_links pl
-              WHERE pl.space_id=$1 AND pl.source IN ('read','edit')
+              FROM live_channels lc
+              JOIN data.page_links pl ON pl.space_id=$1 AND pl.conversation_id=lc.channel_id
+              WHERE pl.source IN ('read','edit') AND pl.last_seen_at>=lc.earliest_live_created_at
             UNION ALL
             SELECT t.page_id, t.conversation_id, t.block_id, t.created_at AS last_seen_at,
                 CASE WHEN t.verb='editing' THEN 'edit' ELSE 'read' END AS source
-              FROM data.page_cursor_trail t
-              WHERE t.space_id=$1 AND t.actor_kind='agent' AND t.verb IN ('reading','editing')
+              FROM live_channels lc
+              JOIN data.page_cursor_trail t ON t.space_id=$1 AND t.conversation_id=lc.channel_id
+              WHERE t.actor_kind='agent' AND t.verb IN ('reading','editing')
+                AND t.created_at>=lc.earliest_live_created_at
                 AND NOT EXISTS (
                   SELECT 1 FROM data.page_unlinks u
                   WHERE u.space_id=t.space_id AND u.conversation_id=t.conversation_id AND u.page_id=t.page_id
                 )
           ) src
-          JOIN data.channels c ON c.space_id=$1 AND c.channel_id=src.conversation_id
-          WHERE EXISTS (SELECT 1 FROM data.instances i
-              JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
-              WHERE i.channel_id=src.conversation_id AND i.status IN (${LIVE_AGENT_STATUS_SQL})
-                AND r.status IN ('running','stopping') AND i.created_at<=src.last_seen_at)
-            AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-              principalKindSql: "'user'", principalIdSql: "$2" })}
           ORDER BY src.page_id, src.conversation_id,
             CASE WHEN src.source='edit' THEN 0 ELSE 1 END,
             src.last_seen_at DESC
