@@ -180,9 +180,39 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       reason: "`deliverTargetedAgentWorkMessage` must report explicit `receiptVerified` so unparsed/failed runtime receipts are never treated as confirmed socket absence",
     },
     {
+      file: "packages/hub/src/channel-messages.ts",
+      mustContain: "planDocumentWorkPolicy(",
+      reason: "Channel edit and Flow comment work planning must delegate to the Z3-backed `planDocumentWork` policy core",
+    },
+    {
+      file: "packages/hub/src/document-comment-delivery.ts",
+      mustContain: "createDocumentWorkDispatcher",
+      reason: "Flow comment delivery must orchestrate durable inbox persistence, live delivery, resting wake, and human push through `createDocumentWorkDispatcher`",
+    },
+    {
+      file: "packages/hub/src/document-comment-delivery.ts",
+      mustContain: "persistDocumentCommentInboxWakes(",
+      reason: "Flow comment Agent work must persist durable `data.agent_inbox` entries before live delivery so disconnected sockets replay on reconnect",
+    },
+    {
+      file: "packages/hub/src/document-comment-delivery.ts",
+      mustContain: "pushToPeople(",
+      reason: "Flow comments and replies addressing humans must deliver push notifications via `pushToPeople`",
+    },
+    {
       file: "apps/web/src/components/dashboard/mention-directory.ts",
       mustContain: "resolveMentionAddressPolicy(",
       reason: "Web MentionDirectory resolver must delegate multi-instance conflict immunity to Z3-proved `resolveMentionAddressPolicy`",
+    },
+    {
+      file: "apps/web/src/components/dashboard/mention-read-state.ts",
+      mustContain: "buildMentionDirectory(",
+      reason: "Web mention read index must construct its two-tier address table through `buildMentionDirectory`",
+    },
+    {
+      file: "apps/web/src/components/dashboard/mention-read-state.ts",
+      mustContain: "createMentionAddressResolver(",
+      reason: "Web written mention resolution must route through the Z3-backed `createMentionAddressResolver`",
     },
   ];
   for (const { file, mustContain, reason } of requiredBindings) {
